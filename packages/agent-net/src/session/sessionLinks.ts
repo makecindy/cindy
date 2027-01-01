@@ -10,6 +10,7 @@ import {
 } from '@cindy/device-link';
 import { EXPIRED_BEFORE_DELIVERY, SessionError, newSessionRequestId, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionResult } from './peer.js';
 import type { SessionLane } from './lanes.js';
+import { ReturnTrafficSummary, returnTrafficKind, type ReturnTrafficSample } from './returnTraffic.js';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinkMergedMethod, type PeerLinkRoutedMethod, type PeerLinks } from './peerLinks.js';
 
 type PushOwnerStamp = NonNullable<PushPayload['ownerStamp']>;
@@ -83,6 +84,7 @@ export interface AgentNetSessionLinksOptions {
   onSessionClosed?(deviceId: string): void;
   reopenLink?(deviceId: string): void;
   invokeEpoch?(deviceId: string): string | null;
+  onReturnTraffic?(line: string): void;
   log: { debug(message: string, ...rest: unknown[]): void; info(message: string, ...rest: unknown[]): void; warn(message: string, ...rest: unknown[]): void;
     error(message: string, ...rest: unknown[]): void };
 }
@@ -98,7 +100,7 @@ interface PeerState {
   pushDictionary: number | undefined;
   githubRead: boolean;
   pendingInvokes: number;
-  requests: Set<string>;
+  requests: Map<string, string>;
   pendingSubscriptions: Map<string, string>;
   sentAt: number | null;
   receivedAt: number | null;
@@ -160,7 +162,9 @@ function mergeCapabilities(current: unknown, additions: readonly string[]): stri
   return result;
 }
 
-function roughBytes(value: unknown, budget = { nodes: 20_000 }): number {
+const roughBudget = () => ({ nodes: 20_000 });
+
+function roughBytes(value: unknown, budget = roughBudget()): number {
   if (typeof value === 'string') return value.length + 2;
   if (value === null || typeof value !== 'object') return 8;
   if (--budget.nodes < 0) return 0;
@@ -189,6 +193,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   private readonly remoteControlDisabled = new Set<string>();
   private readonly pushDeflateRejected = new Set<string>();
   private readonly stallDiagnostics: StallDiagnostics;
+  private readonly returnTraffic: ReturnTrafficSummary | undefined;
   private readonly scheduler: InvokeScheduler;
   private readonly listingReadCoalescer = new RemoteListingReadCoalescer(() => performance.now());
   private readonly retiredReadInvokes = new RetiredInvokeTracker();
@@ -207,6 +212,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   constructor(private readonly options: AgentNetSessionLinksOptions) {
     this.stallDiagnostics = new StallDiagnostics(message => options.log.info(message));
+    this.returnTraffic = options.onReturnTraffic && new ReturnTrafficSummary(line => options.onReturnTraffic?.(line));
     this.scheduler = new InvokeScheduler(
       (peer) => (this.live(peer)?.bufferedAmount ?? 0) > SEND_BACKLOG_LIMIT_BYTES / 4,
       (dst, reason, snapshot) => {
@@ -433,6 +439,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       onPush: (channel, payload) => this.receivePush(deviceId, channel, payload),
       onClose: (reason) => this.receiveClose(deviceId, reason),
       onDrain: () => this.emitPeerSendProgress(deviceId),
+      onResultDropped: (id) => this.returnTraffic?.unsent(deviceId, id),
       onBroken: (code) => this.broken(deviceId, code),
     };
   }
@@ -757,10 +764,15 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const session = this.requireSession(dst);
     const transfer = this.options.transferCodec ? this.inboundTransfer.get(dst, requestId) : undefined;
     if (transfer) payload = encodeInvokeResultTransfer(transfer, payload, this.options.transferCodec!, { src: dst, bases: this.deltaBases });
-    if (roughBytes(payload) > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'invoke result too large for an Agent-Net session message');
-    if (session.bufferedAmount > SEND_BACKLOG_LIMIT_BYTES) throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
+    const budget = roughBudget();
+    const approxBytes = roughBytes(payload, budget);
+    if (approxBytes > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'invoke result too large for an Agent-Net session message');
+    const peer = this.peers.get(dst), channel = peer?.requests.get(requestId);
+    const waitingBytes = this.admitReturn(session, dst, channel);
     session.respond(requestId, { ok: true, result: payload });
-    const peer = this.peers.get(dst);
+    this.countReturn(dst, () => ({
+      channel, kind: returnTrafficKind(payload), approxBytes, sizeTruncated: budget.nodes < 0, waitingBytes, bufferedBytes: session.bufferedAmount, requestId,
+    }));
     peer?.requests.delete(requestId);
     if (peer) peer.sentAt = performance.now();
   }
@@ -780,10 +792,30 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const peer = this.peers.get(dst);
     const codec = this.options.transferCodec;
     if (codec?.deflateRawBase64 && peer?.pushDictionary !== undefined) push = encodePushTransfer(push, codec, peer.pushDictionary);
-    if (roughBytes(push) > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'push too large for an Agent-Net session message');
-    if (session.bufferedAmount > SEND_BACKLOG_LIMIT_BYTES) throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
+    const budget = roughBudget();
+    const approxBytes = roughBytes(push, budget);
+    if (approxBytes > MAX_MESSAGE_BYTES) throw new DeviceLinkError('PAYLOAD_TOO_LARGE', 'push too large for an Agent-Net session message');
+    const waitingBytes = this.admitReturn(session, dst, channel);
     session.push(channel, push);
+    this.countReturn(dst, () => ({
+      channel, kind: 'push', approxBytes, sizeTruncated: budget.nodes < 0, waitingBytes, bufferedBytes: session.bufferedAmount,
+    }));
     if (peer) peer.sentAt = performance.now();
+  }
+
+  private admitReturn(session: SessionHandle, dst: string, channel: string | undefined): number {
+    const waitingBytes = session.bufferedAmount;
+    if (waitingBytes > SEND_BACKLOG_LIMIT_BYTES) {
+      this.countReturn(dst, () => ({ channel, kind: 'refused', approxBytes: 0, sizeTruncated: false, waitingBytes, bufferedBytes: waitingBytes }));
+      throw new DeviceLinkError('BACKPRESSURE', 'Agent-Net session send backlog is full');
+    }
+    return waitingBytes;
+  }
+
+  private countReturn(dst: string, sample: () => Omit<ReturnTrafficSample, 'dst' | 'path'>): void {
+    if (!this.returnTraffic || this.stopped) return;
+    try { this.returnTraffic.record({ ...sample(), dst, path: this.options.path?.(dst) }); }
+    catch { }
   }
 
   onFrame(cb: FrameHandler): () => void { this.frameHandlers.add(cb); return () => this.frameHandlers.delete(cb); }
@@ -827,6 +859,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   stop(options?: { retainResultCache?: boolean }): void {
     this.stopped = true;
     this.stallDiagnostics.flush();
+    this.returnTraffic?.flush();
     for (const waits of this.sessionWaits.values()) for (const wait of waits) wait.release();
     const stoppedError = new DeviceLinkError('NOT_CONNECTED', 'Agent-Net sessions stopped');
     this.listingReadCoalescer.clear(stoppedError);
@@ -881,8 +914,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       return;
     }
     const peer = this.peer(src);
-    peer.requests.add(request.id);
-    if (peer.requests.size > MAX_TRACKED_REQUESTS) peer.requests.delete(peer.requests.values().next().value!);
+    peer.requests.set(request.id, request.channel);
+    if (peer.requests.size > MAX_TRACKED_REQUESTS) peer.requests.delete(peer.requests.keys().next().value!);
     peer.receivedAt = performance.now();
     const { agentNetResumeOnly: resumeOnly, ...extra } = request.extra ?? {};
     const payload: PeerInvokePayload = { ...extra, channel: request.channel, args: request.args };
@@ -1520,7 +1553,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     let peer = this.peers.get(deviceId);
     if (!peer) {
       peer = { generation: 0, outbound: 'idle', outboundLost: false, outboundClosed: false, inbound: false, offers: new Map(),
-        pushDictionary: undefined, githubRead: false, pendingInvokes: 0, requests: new Set(), pendingSubscriptions: new Map(), sentAt: null, receivedAt: null, linkOnSession: false, refuseOpen: null, hostInvokeEpoch: null, pendingReplaceOffline: null,
+        pushDictionary: undefined, githubRead: false, pendingInvokes: 0, requests: new Map(), pendingSubscriptions: new Map(), sentAt: null, receivedAt: null, linkOnSession: false, refuseOpen: null, hostInvokeEpoch: null, pendingReplaceOffline: null,
         directStallWatch: null, lastDirectStallReportedAt: Number.NEGATIVE_INFINITY };
       this.peers.set(deviceId, peer);
     }

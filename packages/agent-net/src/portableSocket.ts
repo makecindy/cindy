@@ -394,6 +394,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         onOpen: guard(handlers.onOpen), onClose: guard(handlers.onClose), onRequest: guard(handlers.onRequest),
         onPush: guard(handlers.onPush),
         onDrain: guard(handlers.onDrain),
+        onResultDropped: handlers.onResultDropped,
         onPresence: scope.role === 'both' ? guard((payload: unknown) => this.peerPresence(peer, payload)) : guard(handlers.onPresence),
         onBroken: (code) => {
           if (this.sessions.get(scope.key)?.session === session) this.sessions.delete(scope.key);

@@ -356,7 +356,7 @@ import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, 
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   refreshAgentNetLocalCandidates,
   agentNetPeerRoute, agentNetRelayStalled, agentNetDirectStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
-import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
+import { AgentNetSessionLinks, RETURN_TRAFFIC_LOG_SCOPE, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import {
   ensureInvokeLinkReady,
   invokeWithClosedLinkRecovery,
@@ -380,6 +380,7 @@ import {
 export { setBusyProbe };
 
 const log = createLogger('device-link');
+const returnTrafficLog = createLogger(RETURN_TRAFFIC_LOG_SCOPE);
 let linkedShareUpgrade: LinkedShareUpgradeController | null = null;
 const pendingShareSwitches = new Map<string, Set<symbol>>();
 let offLinkedShareSocketState: (() => void) | null = null;
@@ -1975,6 +1976,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       log.info(`re-opening control link for ${shortDeviceRef(deviceId)} on its new Agent-Net session`);
       transportTimeoutReopen.trigger(deviceId);
     },
+    onReturnTraffic: (line) => returnTrafficLog.info(line),
     log,
   });
   const noteSharedTaskHostSession = createSharedTaskHostSessionNotifier({

@@ -74,7 +74,7 @@ import { createDeviceShareGuest } from './agent/wave4/deviceShareGuestCore.js';
 import { createDeviceShareOwner } from './agent/wave4/deviceShareOwnerCore.js';
 import { agentNetNodeSharingView, createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
-import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
+import { AgentNetSessionLinks, RETURN_TRAFFIC_LOG_SCOPE, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import {
   PROJECT_IMPORTS_CANCEL_CHANNEL,
@@ -563,6 +563,7 @@ const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUnt
 
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
+  const returnTrafficLog = createLogger(RETURN_TRAFFIC_LOG_SCOPE);
   const rejoinCommand = deps.unattended ? 'cindy-host unattended remote rejoin' : 'cindy-host remote rejoin';
   const serviceLoginHint = 'Disable the boot service before signing in again. Run cindy-host help unattended for instructions.';
   const loginHint = deps.unattended ? serviceLoginHint : 'Sign in with cindy-host login to register an independent Host device.';
@@ -3021,6 +3022,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       connect: node.connect,
       agentNetPeer: node.agentNetPeer,
       invokeEpoch: (deviceId) => dispatch.remoteInvokeEpoch(deviceId),
+      onReturnTraffic: (line) => returnTrafficLog.info(line),
       log,
     });
     node.useSessions({ laneFor: agentNetSessionLane, handlers: (peer) => sessionLinks.handlers(peer) });
