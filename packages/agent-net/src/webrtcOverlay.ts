@@ -91,7 +91,7 @@ export interface AgentNetRtcSession {
 }
 
 export interface AgentNetRtcRuntime {
-  create(id: string, events: AgentNetRtcSessionEvents): AgentNetRtcSession;
+  create(id: string, events: AgentNetRtcSessionEvents, deviceId?: string): AgentNetRtcSession;
   loadIceServers?(): Promise<readonly AgentNetIceServer[]>;
   isAvailable?(): boolean;
   onAvailabilityChanged?(cb: (available: boolean) => void): () => void;
@@ -1268,7 +1268,7 @@ export class AgentNetWebRtcOverlay {
           if (attempt.closed || peer.attempt !== attempt) return;
           this.failAttempt(peer, attempt, reason ?? 'channel-closed', true);
         },
-      });
+      }, peer.deviceId);
     } catch (error) {
       attempt.closed = true;
       if (!this.isRuntimeAvailable() || (error instanceof Error && error.message === 'RTC_UNAVAILABLE')) {

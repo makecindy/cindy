@@ -33,6 +33,7 @@ import { peerDownloadResumes } from './peerFileResume';
 import { adoptDownloadPrefix } from './videoRangeCache';
 import { observeTransportAppState } from "./transportAppState";
 import { backgroundTransfersHeld, onBackgroundTransfersReleased } from "./backgroundTransferHold";
+import { holdRtcUpload } from "./rtcUploadHold";
 import { getEffectiveAppState } from "@/platform/appForegroundState";
 import { View } from "react-native";
 import { WebView } from "react-native-webview";
@@ -549,8 +550,10 @@ export function PeerFileTransport() {
         p.reject(new Error('FILE_PEER_UNAVAILABLE'));
       }
     };
+    let activeRtcUpload: { device: string; release(): void } | undefined;
     const unregisterReset = installPeerReset((device) => {
       deviceGenerations.set(device, {});
+      if (activeRtcUpload?.device === device) activeRtcUpload.release();
       peerDownloadResumes.clearForDevice(device);
       if (connection?.device === device) close(false);
     });
@@ -1359,6 +1362,15 @@ export function PeerFileTransport() {
             const deliveryRoute = getSelfHostedRelayRouteGeneration();
             const deliveryRevocation = revokedDevicesStore.getRevocationToken(device);
             const deliveryUserClose = link.getUserCloseEpoch?.(device) ?? 0;
+            const deliveryScopeCurrent = () =>
+              liveAccount.current === deliveryAccount &&
+              getActiveMobileSessionRealm() === deliveryRealm &&
+              isMobileAuthOwnerCurrent(deliveryOwner) &&
+              getSelfHostedRelayRouteGeneration() === deliveryRoute &&
+              !revokedDevicesStore.has(device) &&
+              revokedDevicesStore.getRevocationToken(device) === deliveryRevocation &&
+              (link.getUserCloseEpoch?.(device) ?? 0) === deliveryUserClose;
+            options?.onScopeCheck?.(deliveryScopeCurrent);
             const check = () => {
               if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
               options?.assertCurrent?.();
@@ -1396,7 +1408,15 @@ export function PeerFileTransport() {
             if (requireStream && !requireStream()) return null;
             let handle: ReturnType<File["open"]> | undefined;
             let deliveryRejected: unknown;
+            let rtcUpload: typeof activeRtcUpload;
+            const holdDirectUpload = () => {
+              if (rtcUpload || peerStreamPath(device) !== "direct") return;
+              rtcUpload = { device, release: holdRtcUpload(device) };
+              activeRtcUpload = rtcUpload;
+              signal?.addEventListener("abort", rtcUpload.release, { once: true });
+            };
             try {
+              if (requireStream) holdDirectUpload();
               const trace = options?.trace ?? nextFileTrace();
               await transfer(
                 device,
@@ -1424,6 +1444,7 @@ export function PeerFileTransport() {
               handle = new File(uri).open();
               const transferStartedAt = Date.now();
               const sessionStream = streams.current.get(active.id);
+              if (sessionStream) holdDirectUpload();
               const ensureStreamDataAllowed = () => {
                 check();
                 if (
@@ -1526,16 +1547,7 @@ export function PeerFileTransport() {
                   try {
                     if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
                     options?.assertCurrent?.();
-                    if (
-                      liveAccount.current !== deliveryAccount ||
-                      getActiveMobileSessionRealm() !== deliveryRealm ||
-                      !isMobileAuthOwnerCurrent(deliveryOwner) ||
-                      getSelfHostedRelayRouteGeneration() !== deliveryRoute ||
-                      !available.current ||
-                      revokedDevicesStore.has(device) ||
-                      revokedDevicesStore.getRevocationToken(device) !== deliveryRevocation ||
-                      (link.getUserCloseEpoch?.(device) ?? 0) !== deliveryUserClose
-                    ) {
+                    if (!available.current || !deliveryScopeCurrent()) {
                       throw new Error("FILE_PEER_CANCELLED");
                     }
                   } catch (error) {
@@ -1580,6 +1592,11 @@ export function PeerFileTransport() {
               }
               return null;
             } finally {
+              if (rtcUpload) {
+                signal?.removeEventListener("abort", rtcUpload.release);
+                rtcUpload.release();
+                if (activeRtcUpload === rtcUpload) activeRtcUpload = undefined;
+              }
               try {
                 handle?.close();
               } catch {}
@@ -1643,6 +1660,7 @@ export function PeerFileTransport() {
       unregisterUpload();
       unregisterUploadProbe();
       unregisterReset();
+      activeRtcUpload?.release();
       for (const p of pending.current.values()) {
         clearTimeout(p.timer);
         p.reject(new Error("FILE_PEER_CLOSED"));

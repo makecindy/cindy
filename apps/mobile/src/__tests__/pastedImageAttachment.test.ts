@@ -118,7 +118,7 @@ describe('粘贴接线源码断言(防重构掉线)', () => {
   it('占位卡有超时兜底、计入附件限额、兑现按 FIFO 批次出列(hook 内闭环)', () => {
     const source = read('src/session/useMobileLocalAttachments.ts');
     expect(source).toContain('PASTE_PLACEHOLDER_TIMEOUT_MS');
-    expect(source).toContain('const getPendingSlotCount = () => controller.pendingCount() + getPastePlaceholderTotal();');
+    expect(source).toContain('const getPendingSlotCount = () => controller.pendingCount() + batch.waitingCount() + getPastePlaceholderTotal();');
     expect(source).toContain('- getPendingSlotCount()');
     expect(source).toContain('getPendingUploadCount: () => (isAttachmentScopeActive() ? getPendingSlotCount() : 0),');
     expect(source).toContain('const pastePlaceholderBatchesRef = useRef<number[]>([]);');

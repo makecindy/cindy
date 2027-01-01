@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import { useAuth } from '@/auth/AuthContext';
 import { holdBackgroundTransfers } from '@/device-link/backgroundTransferHold';
+import { holdGrantedRtcUploads } from '@/device-link/rtcUploadHold';
 import { DeviceLinkStateStoreContext, useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import i18n from '@/i18n';
@@ -10,6 +11,7 @@ import {
 } from '@/notifications/backgroundWork';
 import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { createFileDownloadBackground } from './fileDownloadBackground';
+import { installFileUploadBackground } from './fileUploadBackground';
 import { downloadDeliveredFile, isPermanentDownloadError } from './fileDownloadRunner';
 import { fileDownloads, installFileDownloadHost } from './fileDownloads';
 
@@ -31,31 +33,60 @@ export function FileDownloadBridge() {
   latest.current = { apiFetch, invoke, holdBackgroundConnection };
 
   useEffect(() => {
-    const background = createFileDownloadBackground({
+    const transfers = {
       isBackground: () => getEffectiveAppState() === 'background',
       hold() {
         const releases = [holdBackgroundTransfers(), latest.current.holdBackgroundConnection?.()];
         return () => { for (const release of releases) release?.(); };
       },
       ...(supportsContinuedWork() ? { beginContinued: beginContinuedWork } : {}),
+    };
+    const background = createFileDownloadBackground({
+      ...transfers,
       beginShort: beginShortBackgroundWork,
       describe: ({ names }) => ({
         title: i18n.t('files.browser.downloadBackground'),
         subtitle: names.length > 1 ? names[0] + ' +' + (names.length - 1) : names[0] ?? '',
       }),
     });
+    const uploads = Platform.OS === 'ios' ? installFileUploadBackground({
+      ...transfers,
+      hold() {
+        const releaseLink = transfers.hold();
+        const releaseRtc = holdGrantedRtcUploads();
+        return () => { releaseRtc(); releaseLink(); };
+      },
+      async beginShort(onExpiring) {
+        const lease = await beginExpiringBackgroundWork(SHORT_BACKGROUND_MS, { name: 'file-upload', onExpiring });
+        if (!lease.granted) return lease;
+        const timer = setTimeout(onExpiring, lease.budgetMs);
+        return { granted: true, end: () => { clearTimeout(timer); lease.end(); } };
+      },
+      describe: ({ loaded, total }) => ({
+        title: i18n.t('session.new.slowSend.uploading'),
+        subtitle: loaded && total
+          ? i18n.t('composer.attachments.uploadPercent', { percent: Math.floor(100 * loaded / total) })
+          : i18n.t('composer.attachments.preparing'),
+      }),
+    }) : null;
     const uninstall = installFileDownloadHost({
       download: (...args) => downloadDeliveredFile(latest.current, ...args),
       isPermanent: isPermanentDownloadError,
       onActivity: background.setActivity,
     });
     const subscription = subscribeAppForegroundState(state => {
-      if (state !== 'inactive') background.setBackground(state === 'background');
+      if (state === 'inactive') {
+        uploads?.prepareForBackground();
+        return;
+      }
+      background.setBackground(state === 'background');
+      uploads?.setBackground(state === 'background');
     });
     return () => {
       fileDownloads.clear();
       subscription.remove();
       background.setActivity(null);
+      uploads?.dispose();
       uninstall();
     };
   }, [accountGeneration]);

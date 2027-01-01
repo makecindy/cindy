@@ -5,6 +5,9 @@ import {
 } from '@cindy/agent-net/portable';
 import { readNativeThermalState, type NativeRtcEvent } from '../../modules/cindy-remote-presentation/src';
 import { createMobileAgentNetWebRtc } from '@/device-link/agentNetWebRtc';
+import { holdGrantedRtcUploads, holdRtcUpload } from '@/device-link/rtcUploadHold';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const fake = vi.hoisted(() => ({
   module: {} as Record<string, unknown>, relay: false, request: vi.fn(),
@@ -45,6 +48,10 @@ const runtime = (getToken: () => Promise<string | null> = getAccessToken, guard 
   createMobileAgentNetWebRtc(getToken, guard, async () => true)!;
 const events = () => ({ open: vi.fn(), routeChanged: vi.fn(), writable: vi.fn(), datagram: vi.fn(), closed: vi.fn() });
 const emit = (event: NativeRtcEvent) => { for (const listener of fake.listeners) listener(event); };
+const setState = (state: string) => {
+  fake.state.currentState = state;
+  for (const listener of fake.state.listeners) listener(state);
+};
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.clearAllMocks();
@@ -52,7 +59,153 @@ beforeEach(() => {
   Object.assign(fake.module, native);
 });
 afterEach(() => {
+  delete fake.module.rtcSetUploadState;
   fake.state.listeners.clear(); fake.listeners.clear(); fake.relayListeners.clear(); vi.useRealTimers();
+});
+
+it('maps the overlay device to its native handle and keeps only the uploading peer during a granted lease', async () => {
+  const mark = vi.fn(() => true);
+  fake.module.rtcSetUploadState = mark;
+  fake.request.mockResolvedValue(config('file'));
+  const rtc = runtime();
+  const overlay = new AgentNetWebRtcOverlay({ role: 'initiator', runtime: rtc });
+  overlay.attachPeer('desktop', { sendControl() {}, deliverDatagram() {}, relayRttMs: () => 20 });
+  overlay.onControl('desktop', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+  await vi.advanceTimersByTimeAsync(0);
+  const target = native.rtcOffer.mock.calls[0][0];
+  const unrelated = events();
+  await rtc.create('other', unrelated, 'other-device').offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+  emit({ id: native.rtcOffer.mock.calls[1][0], type: 'open', route: 'direct' });
+  emit({ id: target, type: 'open', route: 'direct' });
+  const finish = holdRtcUpload('desktop');
+  const finishSecond = holdRtcUpload('desktop');
+  expect(mark).toHaveBeenCalledExactlyOnceWith(target, 'pending');
+  setState('background');
+  expect(unrelated.closed).toHaveBeenCalledExactlyOnceWith('suspended');
+  expect(rtc.isAvailable()).toBe(false);
+  expect(() => rtc.create('new', events(), 'desktop')).toThrow('RTC_UNAVAILABLE');
+  const expire = holdGrantedRtcUploads();
+  expect(mark).toHaveBeenLastCalledWith(target, 'granted');
+  finish();
+  finish();
+  expect(native.rtcClose).not.toHaveBeenCalledWith(target);
+  expire();
+  expect(native.rtcClose).toHaveBeenCalledWith(target);
+  finishSecond();
+  overlay.close();
+  rtc.dispose();
+});
+
+it.each(['finished', 'revoked', 'signed-out', 'suspended', 'self-hosted'] as const)(
+  'releases a granted upload channel when %s', async reason => {
+    fake.module.rtcSetUploadState = () => true;
+    const rtc = runtime(), peer = events();
+    const session = rtc.create('local-id', peer, 'desktop');
+    await session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+    const id = native.rtcOffer.mock.calls[0][0];
+    emit({ id, type: 'open', route: 'direct' });
+    const finish = holdRtcUpload('desktop');
+    setState('background');
+    await vi.advanceTimersByTimeAsync(2_499);
+    const expire = holdGrantedRtcUploads();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(session.send(Uint8Array.of(1))).toBe(true);
+    if (reason === 'finished') finish();
+    if (reason === 'revoked') revokedDevicesStore.markRevoked('desktop');
+    if (reason === 'signed-out') setMobileAuthOwner('other');
+    if (reason === 'suspended') rtc.suspend();
+    if (reason === 'self-hosted') {
+      fake.relay = true;
+      for (const listener of fake.relayListeners) listener();
+    }
+    expect(session.send(Uint8Array.of(2))).toBe(false);
+    expect(peer.closed).toHaveBeenCalledExactlyOnceWith('suspended');
+    revokedDevicesStore.clearRevoked('desktop');
+    setMobileAuthOwner(null);
+    finish();
+    expire();
+    rtc.dispose();
+  });
+
+it('expires pending uploads after 2.5 seconds and ignores late permission', async () => {
+  const mark = vi.fn(() => true);
+  fake.module.rtcSetUploadState = mark;
+  const rtc = runtime(), peer = events();
+  const session = rtc.create('local-id', peer, 'desktop');
+  await session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+  const finish = holdRtcUpload('desktop');
+  expect(mark).not.toHaveBeenCalled();
+  emit({ id: native.rtcOffer.mock.calls[0][0], type: 'open', route: 'direct' });
+  setState('background');
+  await vi.advanceTimersByTimeAsync(2_499);
+  expect(peer.closed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  const expire = holdGrantedRtcUploads();
+  expect(mark).toHaveBeenCalledOnce();
+  expect(peer.closed).toHaveBeenCalledExactlyOnceWith('suspended');
+  expect(session.send(Uint8Array.of(3))).toBe(false);
+  expire();
+  finish();
+  rtc.dispose();
+});
+
+it('does not keep uploads when native support is absent or denied', async () => {
+  for (const supported of [false, true]) {
+    if (supported) fake.module.rtcSetUploadState = () => false;
+    const rtc = runtime(), peer = events();
+    const session = rtc.create('local-id', peer, 'desktop');
+    await session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+    emit({ id: native.rtcOffer.mock.calls.at(-1)![0], type: 'open', route: 'direct' });
+    const finish = holdRtcUpload('desktop');
+    setState('background');
+    expect(peer.closed).toHaveBeenCalledExactlyOnceWith('suspended');
+    finish();
+    rtc.dispose();
+    setState('active');
+  }
+});
+
+it('does not transfer old grants or uploads to a replacement runtime after settings change', async () => {
+  const mark = vi.fn(() => true);
+  fake.module.rtcSetUploadState = mark;
+  const old = runtime();
+  const finishOld = holdRtcUpload('desktop');
+  const expireOld = holdGrantedRtcUploads();
+  old.dispose();
+  const rtc = runtime(), peer = events();
+  await rtc.create('new', peer, 'desktop').offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+  const id = native.rtcOffer.mock.calls[0][0];
+  emit({ id, type: 'open', route: 'direct' });
+  expect(mark).not.toHaveBeenCalled();
+  const finish = holdRtcUpload('desktop');
+  finishOld();
+  expireOld();
+  expect(mark).toHaveBeenCalledExactlyOnceWith(id, 'pending');
+  finish();
+  rtc.dispose();
+});
+
+it('drops a background grant on foregrounding without disconnecting an ongoing upload', async () => {
+  const mark = vi.fn(() => true);
+  fake.module.rtcSetUploadState = mark;
+  const rtc = runtime(), peer = events();
+  const session = rtc.create('local-id', peer, 'desktop');
+  await session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+  const id = native.rtcOffer.mock.calls[0][0];
+  emit({ id, type: 'open', route: 'direct' });
+  const finish = holdRtcUpload('desktop');
+  setState('background');
+  const expire = holdGrantedRtcUploads();
+  setState('active');
+  expire();
+  expect(mark).toHaveBeenLastCalledWith(id, 'pending');
+  finish();
+  expect(mark).toHaveBeenLastCalledWith(id, 'none');
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(session.send(Uint8Array.of(4))).toBe(true);
+  setState('background');
+  expect(peer.closed).toHaveBeenCalledOnce();
+  rtc.dispose();
 });
 
 it('leaves old binaries, partial native upgrades and self-hosted routes on the original transport', () => {

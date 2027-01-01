@@ -8,6 +8,7 @@ final class AgentNetRtcBridge {
   private let emit: ([String: Any]) -> Void
   private var sessions: [String: AgentNetRtcPeer] = [:]
   private var background = false
+  private var uploadDeadline: DispatchTime?
   private static let factory: RTCPeerConnectionFactory = {
     RTCInitializeSSL()
     return RTCPeerConnectionFactory()
@@ -39,10 +40,27 @@ final class AgentNetRtcBridge {
 
   func send(_ id: String, _ frame: Data) -> Bool {
     let session: AgentNetRtcPeer? = withStateLock {
-      guard !background else { return nil }
-      return sessions[id]
+      guard let peer = sessions[id], !background || canContinueUpload(peer) else { return nil }
+      return peer
     }
     return session?.send(frame) ?? false
+  }
+
+  private func canContinueUpload(_ peer: AgentNetRtcPeer) -> Bool {
+    switch peer.upload {
+    case .none: return false
+    case .pending: return uploadDeadline.map { DispatchTime.now() < $0 } ?? false
+    case .granted: return true
+    }
+  }
+
+  func setUploadState(_ id: String, _ raw: String) -> Bool {
+    withStateLock {
+      guard let state = AgentNetRtcPeer.Upload(rawValue: raw), let peer = sessions[id], peer.canHoldUpload else { return false }
+      if background && (state != .granted || !canContinueUpload(peer)) { return false }
+      peer.upload = state
+      return true
+    }
   }
 
   func close(_ id: String) {
@@ -65,16 +83,36 @@ final class AgentNetRtcBridge {
 
   func setBackground(_ value: Bool) {
     let removed: [AgentNetRtcPeer] = withStateLock {
+      guard background != value else { return [] }
       background = value
-      guard value else { return [] }
-      let all = Array(sessions.values)
-      sessions.removeAll()
-      return all
+      guard value else {
+        uploadDeadline = nil
+        for peer in sessions.values where peer.upload == .granted { peer.upload = .pending }
+        return []
+      }
+      let ids = sessions.keys.filter { sessions[$0]?.upload == AgentNetRtcPeer.Upload.none }
+      let dropped = ids.compactMap { sessions.removeValue(forKey: $0) }
+      if sessions.values.contains(where: { $0.upload == .pending }) {
+        let deadline = DispatchTime.now() + .milliseconds(2500)
+        uploadDeadline = deadline
+        queue.asyncAfter(deadline: deadline) { [weak self] in self?.expirePendingUploads(deadline) }
+      }
+      return dropped
     }
     for session in removed {
       session.markClosed()
       queue.async { session.shutdown() }
     }
+  }
+
+  private func expirePendingUploads(_ deadline: DispatchTime) {
+    let removed: [AgentNetRtcPeer] = withStateLock {
+      guard background, uploadDeadline == deadline else { return [] }
+      uploadDeadline = nil
+      let ids = sessions.keys.filter { sessions[$0]?.upload == .pending }
+      return ids.compactMap { sessions.removeValue(forKey: $0) }
+    }
+    for session in removed { session.shutdown(reason: "suspended") }
   }
 
   private func closeFromQueue(_ id: String, reason: String? = nil) {
@@ -92,6 +130,13 @@ final class AgentNetRtcBridge {
 }
 
 private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate {
+  enum Upload: String { case none, pending, granted }
+  var upload: Upload = .none
+  var canHoldUpload: Bool {
+    sendLock.lock()
+    defer { sendLock.unlock() }
+    return isOpen && !isClosed
+  }
   private static let maxFrame = 16_384, maxSdp = 24_576
   private static let highWater: UInt64 = 256 * 1024, lowWater: UInt64 = 64 * 1024
   private static let offerGatherDeadlineSeconds: TimeInterval = 3.0

@@ -17,12 +17,12 @@ export const CONTINUED_WORK_DELAY_MS = 1_500;
 
 export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
   let activity: FileDownloadActivity | null = null;
-  let generation = 0;
+  let generation = { success: true };
   let continued: ContinuedWork | null = null;
   let requested = false;
   let delay: ReturnType<typeof setTimeout> | null = null;
   let short: { end(): void } | null = null;
-  let shortPending = false;
+  let shortPending: typeof generation | null = null;
   let releaseHold: (() => void) | null = null;
 
   const drop = () => {
@@ -37,13 +37,17 @@ export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
       releaseHold = deps.hold();
       return;
     }
-    if (shortPending) return;
-    shortPending = true;
+    if (shortPending === generation) return;
     const captured = generation;
-    void deps.beginShort(drop).catch(() => null).then(lease => {
-      shortPending = false;
+    shortPending = captured;
+    let expired = false;
+    void deps.beginShort(() => {
+      expired = true;
+      if (captured === generation) drop();
+    }).catch(() => null).then(lease => {
+      if (shortPending === captured) shortPending = null;
       if (!lease?.granted) return;
-      if (captured !== generation || !activity || !deps.isBackground() || releaseHold) {
+      if (expired || captured !== generation || !activity || !deps.isBackground() || releaseHold) {
         lease.end();
         return;
       }
@@ -66,7 +70,7 @@ export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
       if (captured === generation) requested = false;
       if (!granted) return;
       if (captured !== generation || !activity) {
-        granted.end(true);
+        granted.end(captured.success);
         return;
       }
       work = continued = granted;
@@ -84,16 +88,24 @@ export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
     continued.update(title, subtitle, activity.loaded, activity.total);
   };
 
+  function prepareForBackground() {
+    if (!delay) return;
+    clearTimeout(delay);
+    requestContinued(true);
+  }
+
   return {
-    setActivity(next: FileDownloadActivity | null) {
+    prepareForBackground,
+    setActivity(next: FileDownloadActivity | null, success = true) {
       const started = !activity && !!next;
       activity = next;
       if (!next) {
-        generation += 1;
+        generation.success = success;
+        generation = { success: true };
         requested = false;
         if (delay) clearTimeout(delay);
         delay = null;
-        continued?.end(true);
+        continued?.end(success);
         continued = null;
         drop();
         return;
@@ -104,10 +116,7 @@ export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
     },
     setBackground(background: boolean) {
       if (background) {
-        if (delay) {
-          clearTimeout(delay);
-          requestContinued(true);
-        }
+        prepareForBackground();
         keepRunning();
       } else {
         drop();

@@ -57,7 +57,7 @@
     "emptyFile": "Ce fichier est vide et ne peut pas être envoyé en pièce jointe.",
     "fileTooLarge": "Le fichier dépasse {{limit}} : il ne peut être envoyé que via une connexion directe à l'ordinateur, actuellement indisponible. Vérifiez que Cindy est à jour sur l'ordinateur, gardez cette app ouverte et réessayez.",
     "cancelled": "Envoi de la pièce jointe annulé.",
-    "interrupted": "L'envoi a été interrompu. Après avoir réessayé, restez dans cette conversation, sinon il sera de nouveau interrompu.",
+    "interrupted": "Envoi interrompu. Touchez Réessayer pour relancer l’envoi.",
     "peerUnavailable": "Impossible d'atteindre votre ordinateur, l'envoi s'est arrêté.",
     "incompleteRead": "Lecture du fichier incomplète : {{expected}} octets attendus, {{actual}} octets reçus.",
     "integrityUnavailable": "L'intégrité du contenu de cette pièce jointe ne peut pas être vérifiée.",

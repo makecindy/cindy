@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, StrictMode, useEffect } from 'react';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSerializedAttachment } from '@/session/types';
@@ -902,4 +905,263 @@ it('releases deferred candidate.cleanupLocalUris when preview is dropped or on u
   expect(cleanupUnmounted).toHaveBeenCalledExactlyOnceWith(['file:///photos/original.png']);
   expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/dropped.png', expect.anything());
   expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/original.png', expect.anything());
+});
+
+describe('unsent uploads across conversation navigation', () => {
+  const source: MobileLocalAttachmentUploadCandidate = {
+    kind: 'file', name: 'plan.pdf', size: 1000, uri: 'file:///cache/plan.pdf',
+  };
+  const result: RemoteSerializedAttachment = {
+    id: 'plan', name: source.name, size: source.size, category: 'file', ext: 'pdf',
+    path: 'peer:plan', mimeType: 'application/pdf',
+  };
+  const open = (
+    sessionId: string,
+    upload?: UseMobileLocalAttachmentsOptions['upload'],
+    deviceId = 'desktop',
+    editable = true,
+    hydrated = true,
+    strict = false,
+  ) => {
+    let current!: UseMobileLocalAttachmentsResult;
+    let attachments: RemoteSerializedAttachment[] = [];
+    const onUploaded = vi.fn((item: RemoteSerializedAttachment) => {
+      attachments = current.insertUploadedAttachment(attachments, item);
+    });
+    const onError = vi.fn();
+    function Composer() {
+      current = useMobileLocalAttachments({
+        draftOwner: getMobileAuthOwner(), attachmentScopeKey: sessionId, deviceId, upload,
+        getAccessToken: async () => 'token',
+        getAttachmentCount: () => attachments.length,
+        onUploaded, onError,
+        getDraftOnLeave: () => editable ? attachments : null,
+      });
+      useEffect(() => {
+        if (hydrated) current.restoreUploadDraft();
+      }, [current.restoreUploadDraft]);
+      return null;
+    }
+    act(() => root.render(strict ? <StrictMode><Composer /></StrictMode> : <Composer />));
+    return { local: () => current, onUploaded, onError, attachments: () => attachments };
+  };
+  const leave = () => act(() => root.render(null));
+  const pick = async (local: UseMobileLocalAttachmentsResult, candidate = source) => {
+    await act(async () => {
+      local.enqueueUploads([candidate], { token: 'token' });
+      await flush();
+    });
+  };
+  beforeEach(() => setMobileAuthOwner('test-draft'));
+  afterEach(() => {
+    leave();
+    setMobileAuthOwner(null);
+    revokedDevicesStore.clearAll();
+  });
+
+  it('keeps 24% progress through a conversation switch, with no duplicate transfer or delivery', async () => {
+    const transfer = Promise.withResolvers<RemoteSerializedAttachment>();
+    const upload = vi.fn<NonNullable<UseMobileLocalAttachmentsOptions['upload']>>((_candidate, _uri, opts) => {
+      opts.onProgress?.(240, 1000);
+      return transfer.promise;
+    });
+    const first = open('a', upload);
+    await pick(first.local());
+    const pending = first.local().pendingUploads[0];
+    expect(pending.progress).toEqual({ loaded: 240, total: 1000 });
+    expect(first.local().canKeepUploadDraft()).toBe(true);
+    leave();
+    expect(first.local().didKeepUploadDraft()).toBe(true);
+    const other = open('b');
+    expect(other.local().pendingUploads).toEqual([]);
+    leave();
+    expect(open('a', undefined, 'different-desktop').local().pendingUploads).toEqual([]);
+    leave();
+    const back = open('a', upload);
+    expect(back.local().pendingUploads).toEqual([pending]);
+    expect(upload.mock.calls[0][2].signal?.aborted).toBe(false);
+    await act(async () => {
+      transfer.resolve(result);
+      await back.local().waitForPendingUploads();
+    });
+    expect(upload).toHaveBeenCalledOnce();
+    expect(first.onUploaded).not.toHaveBeenCalled();
+    expect(other.onUploaded).not.toHaveBeenCalled();
+    expect(back.attachments()).toEqual([result]);
+    expect(back.local().getUploadedSource(result.id)?.uri).toBe('file:///stage/plan');
+    expect(back.local().getUploadedAttachmentId(pending.localId)).toBe(result.id);
+    leave();
+    const again = open('a');
+    expect(again.attachments()).toEqual([result]);
+    again.local().restoreUploadDraft();
+    expect(again.onUploaded).toHaveBeenCalledOnce();
+    again.local().releaseUploadedSources([result.id]);
+    leave();
+    expect(open('a').attachments()).toEqual([]);
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///stage/plan', { idempotent: true });
+  });
+
+  it('holds a completed file until the original draft is ready, including a second quick switch', async () => {
+    const first = open('a');
+    await pick(first.local());
+    leave();
+    const other = open('b');
+    await act(async () => { runtime.uploads[0].resolve(); await flush(); });
+    expect(other.onUploaded).not.toHaveBeenCalled();
+    expect(first.onUploaded).not.toHaveBeenCalled();
+    expect(runtime.deleteFile).not.toHaveBeenCalled();
+    leave();
+    const waiting = open('a', undefined, 'desktop', true, false);
+    expect(waiting.onUploaded).not.toHaveBeenCalled();
+    leave();
+    const back = open('a');
+    expect(back.attachments().map(a => a.name)).toEqual(['plan.pdf']);
+    expect(back.local().pendingUploads).toEqual([]);
+    expect(runtime.uploads).toHaveLength(1);
+  });
+
+  it('hands a file back to the current page if navigation overlaps staging', async () => {
+    const stage = Promise.withResolvers<string>();
+    runtime.retain.mockImplementationOnce(() => stage.promise);
+    const first = open('a');
+    await pick(first.local());
+    await act(async () => { runtime.uploads[0].resolve(); await flush(); });
+    expect(runtime.retain).toHaveBeenCalledOnce();
+    leave();
+    const back = open('a');
+    await act(async () => {
+      stage.resolve('file:///stage/later');
+      await back.local().waitForPendingUploads();
+    });
+    expect(first.onUploaded).not.toHaveBeenCalled();
+    expect(back.onUploaded).toHaveBeenCalledOnce();
+  });
+
+  it('can cancel after returning without a late success resurrecting the file', async () => {
+    const first = open('a');
+    await pick(first.local());
+    leave();
+    const back = open('a');
+    act(() => back.local().removePendingUpload(back.local().pendingUploads[0].localId));
+    await act(async () => { runtime.uploads[0].resolve(); await flush(); });
+    expect(back.local().pendingUploads).toEqual([]);
+    expect(back.attachments()).toEqual([]);
+    expect(runtime.discarded).toHaveLength(1);
+    leave();
+    expect(open('a').local().pendingUploads).toEqual([]);
+  });
+
+  it('shows a retry in the original draft when the peer fails off screen', async () => {
+    const transfer = Promise.withResolvers<RemoteSerializedAttachment>();
+    const upload = vi.fn().mockReturnValueOnce(transfer.promise).mockResolvedValue(result);
+    const first = open('a', upload);
+    await pick(first.local());
+    leave();
+    const other = open('b');
+    await act(async () => { transfer.reject(new Error('FILE_PEER_CANCELLED')); await flush(); });
+    expect(other.onError).not.toHaveBeenCalled();
+    leave();
+    const back = open('a', upload);
+    const failed = back.local().pendingUploads[0];
+    expect(failed.failed).toBe(true);
+    expect(back.onError).toHaveBeenCalledWith(i18n.t('composer.upload.interrupted'), { uploadLocalId: failed.localId });
+    await act(async () => {
+      back.local().retryPendingUpload(failed.localId);
+      await back.local().waitForPendingUploads();
+    });
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(back.attachments()).toEqual([result]);
+  });
+
+  it('accepts a new pick after a layout effect reconnects in strict mode', async () => {
+    const first = open('strict', undefined, 'desktop', true, true, true);
+    await pick(first.local());
+    expect(runtime.uploads).toHaveLength(1);
+    leave();
+    const back = open('strict', undefined, 'desktop', true, true, true);
+    await act(async () => { runtime.uploads[0].resolve(); await back.local().waitForPendingUploads(); });
+    expect(back.onUploaded).toHaveBeenCalledOnce();
+    expect(runtime.uploads).toHaveLength(1);
+  });
+
+  it('reserves the completed slot and prevents sending the text alone during hydration', async () => {
+    const first = open('a');
+    await pick(first.local());
+    leave();
+    await act(async () => { runtime.uploads[0].resolve(); await flush(); });
+    const back = open('a', undefined, 'desktop', true, false);
+    expect(back.local().getPendingUploadCount()).toBe(1);
+    expect(back.local().isRestoringUploadDraft).toBe(true);
+    expect(back.local().hasAttachmentInput()).toBe(true);
+    const onReady = vi.fn();
+    const send = back.local().beginOutboxAttachmentHandoff().then(handoff => {
+      onReady(back.attachments());
+      handoff.release(false);
+    });
+    await flush();
+    expect(onReady).not.toHaveBeenCalled();
+    await act(async () => { back.local().restoreUploadDraft(); await send; });
+    expect(onReady).toHaveBeenCalledWith([expect.objectContaining({ name: 'plan.pdf' })]);
+    expect(back.local().isRestoringUploadDraft).toBe(false);
+    expect(back.local().getPendingUploadCount()).toBe(0);
+  });
+
+  it('expires only idle local copies and preserves already delivered remote attachments', async () => {
+    const first = open('a');
+    await pick(first.local());
+    leave();
+    vi.useFakeTimers();
+    try {
+      runtime.uploads[0].resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      const back = open('a');
+      expect(back.onUploaded).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+      expect(runtime.deleteFile).not.toHaveBeenCalled();
+      expect(back.local().getUploadedSource('att-plan.pdf')).toBeDefined();
+      leave();
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000 + 1);
+      expect(runtime.deleteFile).toHaveBeenCalledWith('file:///stage/att-plan.pdf', { idempotent: true });
+      expect(runtime.discarded).toHaveLength(0);
+      expect(open('a').attachments()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cleans a file completed away from a conversation when the conversation is deleted', async () => {
+    const first = open('a');
+    await pick(first.local());
+    leave();
+    runtime.uploads[0].resolve();
+    await flush();
+    remoteSessionStore.applySessionPatch('desktop', 'a', { status: 'deleted' });
+    expect(runtime.discarded).toEqual([expect.objectContaining({ name: 'plan.pdf' })]);
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///stage/att-plan.pdf', { idempotent: true });
+    expect(open('a').attachments()).toEqual([]);
+  });
+
+  it.each(['logout', 'revoke', 'editing', 'archived', 'deleted'])('abandons the transfer on %s', async mode => {
+    const abandoned = vi.fn();
+    const first = open('a', undefined, 'desktop', mode !== 'editing');
+    await pick(first.local(), { ...source, onAbandoned: abandoned });
+    leave();
+    if (mode === 'archived' || mode === 'deleted') {
+      remoteSessionStore.applySessionPatch('desktop', 'a', { status: mode });
+    }
+    if (mode === 'logout') {
+      setMobileAuthOwner(null);
+      setMobileAuthOwner('test-draft');
+    }
+    if (mode === 'revoke') {
+      revokedDevicesStore.markRevoked('desktop');
+      revokedDevicesStore.clearRevoked('desktop');
+    }
+    await act(async () => { runtime.uploads[0].resolve(); await flush(); });
+    expect(abandoned).toHaveBeenCalledOnce();
+    const back = open('a');
+    expect(back.local().pendingUploads).toEqual([]);
+    expect(back.attachments()).toEqual([]);
+    expect(runtime.discarded).toHaveLength(1);
+  });
 });

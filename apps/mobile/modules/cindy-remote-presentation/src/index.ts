@@ -21,6 +21,7 @@ interface NativeAgentNetRtc {
   rtcSend(id: string, frame: Uint8Array): boolean;
   rtcClose(id: string): void;
   rtcSuspend(scope: string): void;
+  rtcSetUploadState?(id: string, state: "none" | "pending" | "granted"): boolean;
   addListener(name: "onAgentNetRtc", listener: (event: NativeRtcEvent) => void): { remove(): void };
 }
 

@@ -7,6 +7,7 @@ export interface PeerUploadOptions {
   requireDirectStream?: boolean;
   requireAgentNetStream?: boolean;
   assertCurrent?: () => void;
+  onScopeCheck?: (check: () => boolean) => void;
 }
 type PeerUpload = (
   device: string,
@@ -17,6 +18,7 @@ type PeerUpload = (
   options?: PeerUploadOptions,
 ) => Promise<string | null>;
 let upload: PeerUpload | null = null;
+const uploadWaiters = new Set<() => void>();
 type PeerUploadAvailability = (device: string, size: number) => boolean;
 let uploadAvailability: PeerUploadAvailability | null = null;
 let reset: ((device: string) => void) | null = null;
@@ -50,12 +52,27 @@ export function peerStreamPath(device: string): 'direct' | 'relay' | null { retu
 export function installPeerUpload(value: PeerUpload, available?: PeerUploadAvailability) {
   upload = value;
   uploadAvailability = available ?? null;
+  for (const ready of uploadWaiters) ready();
   return () => {
     if (upload === value) {
       upload = null;
       uploadAvailability = null;
     }
   };
+}
+export async function waitForMobilePeerUpload(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  if (upload || signal?.aborted) return;
+  await new Promise<void>(resolve => {
+    const ready = () => {
+      clearTimeout(timer);
+      uploadWaiters.delete(ready);
+      signal?.removeEventListener('abort', ready);
+      resolve();
+    };
+    const timer = setTimeout(ready, timeoutMs);
+    uploadWaiters.add(ready);
+    signal?.addEventListener('abort', ready, { once: true });
+  });
 }
 export function canAttemptMobilePeerUpload(device: string, size: number): boolean {
   if (!upload) return false;

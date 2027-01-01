@@ -57,7 +57,7 @@
     "emptyFile": "這個檔案為空，不能作為附件傳送。",
     "fileTooLarge": "檔案超過 {{limit}}，只能在與電腦直連時傳送，目前未能直連。請確認電腦端 Cindy 已更新到最新版本，並保持 App 在前景後重試。",
     "cancelled": "附件上傳已取消。",
-    "interrupted": "上傳中斷了，重試後請留在本對話，否則會再次中斷。",
+    "interrupted": "上傳中斷了。點選「重試」重新上傳。",
     "peerUnavailable": "連不上你的電腦，上傳已停止。",
     "incompleteRead": "檔案讀取不完整：預期 {{expected}} 位元組，實際 {{actual}} 位元組。",
     "integrityUnavailable": "目前附件的上傳內容無法進行完整性驗證。",

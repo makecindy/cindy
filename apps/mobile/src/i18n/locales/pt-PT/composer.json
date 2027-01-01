@@ -57,7 +57,7 @@
     "emptyFile": "Este ficheiro está vazio e não pode ser enviado como anexo.",
     "fileTooLarge": "O ficheiro excede {{limit}}, pelo que só pode ser enviado através de uma ligação direta ao computador, que não está disponível neste momento. Certifique-se de que o Cindy do computador está atualizado, mantenha esta aplicação aberta e tente novamente.",
     "cancelled": "Carregamento do anexo cancelado.",
-    "interrupted": "O carregamento foi interrompido. Fique nesta conversa depois de tentar novamente, caso contrário será interrompido outra vez.",
+    "interrupted": "O carregamento foi interrompido. Toque em Tentar novamente para voltar a carregar.",
     "peerUnavailable": "Não foi possível ligar ao seu computador, por isso o carregamento parou.",
     "incompleteRead": "Leitura incompleta do ficheiro: esperados {{expected}} bytes, recebidos {{actual}} bytes.",
     "integrityUnavailable": "Não é possível verificar a integridade do corpo de carregamento deste anexo.",

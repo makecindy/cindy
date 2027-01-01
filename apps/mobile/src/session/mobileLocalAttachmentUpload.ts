@@ -7,6 +7,7 @@ import type { AnnotationStroke } from '@/session/imageAnnotationModel';
 import { pendingUploadProgressPercent } from '@/session/attachments';
 import { registerAdoptedInFlightUpload } from './inFlightUploadAdoption';
 import { MobileImageWorkCancelledError } from './mobileImageWorkQueue';
+import { prepareFileUploadActivity } from './fileUploadBackground';
 
 export type MobileLocalAttachmentKind = 'image' | 'file';
 
@@ -414,6 +415,8 @@ export function createMobileLocalAttachmentUploadController(
     };
     task.progress = undefined;
     task.uploaded = false;
+    const preparing = task.candidate.deviceId ? prepareFileUploadActivity(0, signal) : undefined;
+    preparing?.start();
     try {
       if (signal.aborted) onAbort();
       const token = uploadToken = await step(task.token);
@@ -453,6 +456,7 @@ export function createMobileLocalAttachmentUploadController(
         },
       );
       task.uploadPromise = uploadPromise;
+      preparing?.finish(true);
       task.uploadToken = token;
       const attachment = uploadedAttachment = await step(uploadPromise, (late) => {
         if (!task.adopted) deps.discard(late, token);
@@ -508,6 +512,7 @@ export function createMobileLocalAttachmentUploadController(
         outcome = 'failed';
       }
     } finally {
+      preparing?.finish(false);
       reportingProgress = false;
       task.progress = undefined;
       task.uploaded = false;

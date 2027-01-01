@@ -12,6 +12,7 @@ import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
 import { installPeerStreamTransport, PEER_FILE_DISK_RESERVE_BYTES, resetMobilePeer } from "@/device-link/peerFileRegistry";
 import { revokedDevicesStore } from "@/device-link/revokedDevicesStore";
+import { rtcUploadState, subscribeRtcUploadHolds } from "@/device-link/rtcUploadHold";
 import { setActiveSelfHostedRelay } from "@/device-link/selfHostedRelayRouting";
 import { parseAttachmentOssRef } from "@/session/attachmentOssRef";
 import { uploadMobileAttachmentFromFile } from "@/session/mobileAttachmentUpload";
@@ -1372,7 +1373,8 @@ it("streams peer attachment uploads with a 3-chunk window, separate body, and or
 });
 
 it("forwards separate body and 3-chunk window over Agent-Net stream-rpc and aborts cleanly mid-upload", async () => {
-  const off = installPeerStreamTransport((device) => device === "device");
+  const off = installPeerStreamTransport((device) => device === "device", () => "direct");
+  const offRtc = subscribeRtcUploadHolds(() => {});
   const chunk = 1024 * 1024;
   const payload = new Uint8Array(chunk * 3 + 64);
   state.uploadBytes = payload;
@@ -1435,9 +1437,11 @@ it("forwards separate body and 3-chunk window over Agent-Net stream-rpc and abor
       progress,
     );
     await vi.waitFor(() => expect(pendingWrites.length).toBe(3));
+    expect(rtcUploadState("device")).toBe("pending");
     gateOpen = true;
     for (const release of pendingWrites.splice(0)) release();
     const ref = await upload;
+    expect(rtcUploadState("device")).toBe("none");
     expect(ref).toMatch(/^cindy-peer-attach:\/\//);
     expect(maxInFlight).toBe(3);
     expect(seenBodies).toEqual([chunk, chunk, chunk, 64]);
@@ -1458,12 +1462,15 @@ it("forwards separate body and 3-chunk window over Agent-Net stream-rpc and abor
       abort.signal,
     );
     await vi.waitFor(() => expect(pendingWrites.length).toBe(3));
+    expect(rtcUploadState("device")).toBe("pending");
     abort.abort();
+    expect(rtcUploadState("device")).toBe("none");
     await expect(cancelled).rejects.toThrow("FILE_PEER_CANCELLED");
     await vi.waitFor(() => expect(cancelledTickets).toEqual([ticket]));
   } finally {
     gateOpen = true;
     for (const release of pendingWrites.splice(0)) release();
+    offRtc();
     off();
   }
 });
@@ -1971,6 +1978,8 @@ it.each(["session-reset", "user-abort", "owner-changed", "relay-changed"] as con
   async (scenario) => {
     setMobileAuthOwner("alice");
     setActiveSelfHostedRelay(null);
+    const observed: string[] = [];
+    const offRtc = subscribeRtcUploadHolds(() => { observed.push(rtcUploadState("device")); });
     const offStream = installPeerStreamTransport(
       (device) => device === "device",
       () => "direct",
@@ -2047,6 +2056,7 @@ it.each(["session-reset", "user-abort", "owner-changed", "relay-changed"] as con
       );
       if (scenario === "session-reset") {
         const attachment = await work;
+        expect(observed).toEqual(["pending", "none"]);
         expect(seenOps).toEqual(["begin"]);
         expect(cloudUpload).toHaveBeenCalledOnce();
         expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe("agent-net-v3/reset-fallback");
@@ -2061,6 +2071,7 @@ it.each(["session-reset", "user-abort", "owner-changed", "relay-changed"] as con
       expect(legacy).not.toHaveBeenCalled();
     } finally {
       setActiveSelfHostedRelay(null);
+      offRtc();
       offMedia();
       offStream();
     }

@@ -33,7 +33,10 @@ import {
   peerStreamPath,
   peerStreamTransport,
   tryMobilePeerUpload,
+  waitForMobilePeerUpload,
 } from '@/device-link/peerFileRegistry';
+import { BACKGROUND_TRANSITION_TIMEOUT_MS } from '@/device-link/backgroundConnection';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
 import { deviceLinkMediaApiBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
@@ -43,6 +46,7 @@ import { noteAccountRequestFailure } from '@/device-link/remoteAccessTargets';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { isAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
 import { AttachmentCopyError } from '@/session/attachmentUploadFailure';
+import { prepareFileUploadActivity } from './fileUploadBackground';
 import {
   buildMobileUploadedAttachment,
   effectiveUploadMimeType,
@@ -623,38 +627,69 @@ function isDirectPeerAbortError(error: unknown): boolean {
     || error.message === 'MEDIA_CANCELLED';
 }
 
+interface FileUploadOptions {
+  token: string | null;
+  sharedTaskId?: string;
+  deviceId?: string;
+  id?: string;
+  deps?: UploadDeps;
+  signal?: AbortSignal;
+  isActive?: () => boolean;
+  onProgress?: (loaded: number, total: number) => void;
+  restartProgress?: () => (loaded: number, total: number) => void;
+  pendingTransfer?: MobileAttachmentOssPendingTransfer;
+  timing?: AttachmentUploadTiming;
+  onPreparationProgress?: (hashedBytes?: number) => void;
+  onPendingTransfer?: (transfer: MobileAttachmentOssPendingTransfer | null) => Promise<void> | void;
+}
+
+function isMediaNetworkError(error: unknown) {
+  const failure = error as { status?: number; code?: string } | null;
+  return failure?.status === 0 && (failure.code === 'AGENT_NET_REQUEST_TIMEOUT' || failure.code === 'AGENT_NET_NETWORK_ERROR');
+}
+
 export async function uploadMobileAttachmentFromFile(
   candidate: MobileAttachmentUploadCandidate,
   fileUri: string,
-  options: {
-    token: string | null;
-    sharedTaskId?: string;
-    deviceId?: string;
-    id?: string;
-    deps?: UploadDeps;
-    signal?: AbortSignal;
-    isActive?: () => boolean;
-    onProgress?: (loaded: number, total: number) => void;
-    restartProgress?: () => (loaded: number, total: number) => void;
-    pendingTransfer?: MobileAttachmentOssPendingTransfer;
-    timing?: AttachmentUploadTiming;
-    onPreparationProgress?: (hashedBytes?: number) => void;
-    onPendingTransfer?: (transfer: MobileAttachmentOssPendingTransfer | null) => Promise<void> | void;
-  },
+  options: FileUploadOptions,
+): Promise<RemoteSerializedAttachment> {
+  assertMobileDocumentSize(candidate.size);
+  const activity = options.deviceId ? prepareFileUploadActivity(candidate.size, options.signal) : undefined;
+  activity?.start();
+  try {
+    return await uploadFileWithActivity(candidate, fileUri, options, activity);
+  } finally {
+    activity?.finish(false);
+  }
+}
+
+async function uploadFileWithActivity(
+  candidate: MobileAttachmentUploadCandidate,
+  fileUri: string,
+  options: FileUploadOptions,
+  activity: ReturnType<typeof prepareFileUploadActivity>,
 ): Promise<RemoteSerializedAttachment> {
   const owner = getMobileAuthOwner();
   const route = getSelfHostedRelayRouteGeneration();
   const isActive = () => !!owner.accountKey && isMobileAuthOwnerCurrent(owner)
     && !options.signal?.aborted && (options.isActive?.() ?? true);
-  assertMobileDocumentSize(candidate.size);
-  const assertCurrent = () => { if (!isActive()) throw new Error('AGENT_NET_OWNER_CHANGED'); };
-  let reportProgress = options.onProgress;
+  const device = options.deviceId;
+  const peerCandidate = !!device && !options.sharedTaskId && !isScopedPeer(device);
+  const trackScope = activity && peerCandidate;
+  const revocation = trackScope ? revokedDevicesStore.getRevocationToken(device) : undefined;
+  let peerScopeCurrent: (() => boolean) | undefined;
+  const assertCurrent = () => {
+    if (!isActive()) throw new Error('AGENT_NET_OWNER_CHANGED');
+    if (trackScope && (revokedDevicesStore.has(device) || revokedDevicesStore.getRevocationToken(device) !== revocation
+      || peerScopeCurrent?.() === false)) throw new Error('FILE_PEER_CANCELLED');
+  };
+  let reportProgress = activity?.track(options.onProgress) ?? options.onProgress;
   const restartProgress = () => {
-    if (options.restartProgress) reportProgress = options.restartProgress();
+    const next = options.restartProgress?.() ?? options.onProgress;
+    reportProgress = activity?.track(next) ?? next;
   };
   const prepared = await prepareMobileAgentNetMedia({ deviceId: options.deviceId, signal: options.signal, assertCurrent });
   prepared();
-  const peerCandidate = !!options.deviceId && !options.sharedTaskId && !isScopedPeer(options.deviceId);
   if (
     !isWithinMobileOssAttachmentLimit(candidate.size) &&
     !canUploadEncryptedMobileMedia(options.deviceId) &&
@@ -664,6 +699,7 @@ export async function uploadMobileAttachmentFromFile(
   }
   const { timing } = options;
   const startTransfer = (route: 'peer' | 'encrypted' | 'oss') => {
+    if (route === 'oss') activity?.finish(false);
     options.onPreparationProgress?.();
     if (!timing) return;
     timing.transfer = { route, startedAt: performance.now() };
@@ -680,6 +716,7 @@ export async function uploadMobileAttachmentFromFile(
     trace: timing.trace, ms: Math.round(performance.now() - snapshotStarted),
   });
   const retain = async (attachment: RemoteSerializedAttachment) => {
+    activity?.finish(true);
     if (attachment.category === 'image' && isActive()) {
       try {
         if (options.deps?.retainImage) {
@@ -716,22 +753,61 @@ export async function uploadMobileAttachmentFromFile(
       });
       return hash;
     };
+    const recover = async (transport: 'peer' | 'encrypted') => {
+      if (!activity || !peerCandidate || !isActive()) return false;
+      assertDirectEncryptedCurrent();
+      if (!await activity.waitForRecovery()) return false;
+      assertDirectEncryptedCurrent();
+      if (transport === 'peer') {
+        await waitForMobilePeerUpload(BACKGROUND_TRANSITION_TIMEOUT_MS, options.signal);
+        assertDirectEncryptedCurrent();
+        if (!canAttemptMobilePeerUpload(device, candidate.size)) return false;
+      }
+      restartProgress();
+      return true;
+    };
+    const uploadPeer = async (sha256: string, mode: 'direct' | 'agentNet' | 'legacy') => {
+      const send = () => {
+        startTransfer('peer');
+        return tryMobilePeerUpload(
+          options.deviceId!,
+          snapshot.uri,
+          { size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name },
+          options.signal,
+          reportProgress,
+          {
+            ...(mode === 'direct' ? { requireDirectStream: true } : mode === 'agentNet' ? { requireAgentNetStream: true } : {}),
+            trace: timing?.trace,
+            assertCurrent: assertDirectEncryptedCurrent,
+            ...(trackScope ? { onScopeCheck: (check: () => boolean) => { peerScopeCurrent = check; } } : {}),
+          },
+        );
+      };
+      let peerRef: string | null;
+      try {
+        peerRef = await send();
+      } catch (error) {
+        if (!(error instanceof Error) || !['FILE_PEER_TIMEOUT', 'FILE_PEER_UNAVAILABLE', 'FILE_PEER_CLOSED',
+          'FILE_PEER_RESET', 'FILE_PEER_CANCELLED'].includes(error.message)
+          || (error.message === 'FILE_PEER_CANCELLED' && !peerScopeCurrent)
+          || !await recover('peer')) throw error;
+        if (mode === 'legacy') assertMobileLegacyMediaAllowed();
+        else if (!canUploadEncryptedMobileMedia(device)) throw error;
+        return send();
+      }
+      if (!peerRef && mode === 'legacy' && !isWithinMobileOssAttachmentLimit(candidate.size) && await recover('peer')) {
+        assertMobileLegacyMediaAllowed();
+        return send();
+      }
+      return peerRef;
+    };
     let snapshotHash: string | undefined;
     const uploadBySession = async (directOnly: boolean) => {
       const sha256 = snapshotHash ??= await hashSnapshot();
       assertDirectEncryptedCurrent();
       let peerRef: string | null;
       try {
-        startTransfer('peer');
-        peerRef = await tryMobilePeerUpload(
-          options.deviceId!,
-          snapshot.uri,
-          { size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name },
-          options.signal,
-          reportProgress,
-          { ...(directOnly ? { requireDirectStream: true } : { requireAgentNetStream: true }),
-            trace: timing?.trace, assertCurrent: assertDirectEncryptedCurrent },
-        );
+        peerRef = await uploadPeer(sha256, directOnly ? 'direct' : 'agentNet');
       } catch (error) {
         if (!directOnly || options.signal?.aborted || isDirectPeerAbortError(error)) throw error;
         mobileDebugLog('warn', 'files', 'direct encrypted peer upload fallback', {
@@ -760,33 +836,41 @@ export async function uploadMobileAttachmentFromFile(
     let nativeEncryptedReadHandle: { offset: number | null; readBytes(length: number): Promise<Uint8Array>; close(): void } | undefined;
     let encrypted: { key: string; sha256: string } | null = null;
     let cloudFailure: unknown;
-    try {
-      encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
-        size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
-        assertCurrent,
-        onProgress: reportProgress,
-        read: async (offset, length) => {
-          if (!options.deps?.readFileChunk && (options.deps?.openFile || snapshot.uri.startsWith('file://'))) {
-            if (!nativeEncryptedReadHandle) {
-              if (options.deps?.openFile) {
-                nativeEncryptedReadHandle = await options.deps.openFile(snapshot.uri);
-              } else {
-                const { File } = await import('expo-file-system');
-                nativeEncryptedReadHandle = new File(snapshot.uri).open();
-              }
+    const uploadEncrypted = () => tryUploadEncryptedMobileMedia({
+      deviceId: options.deviceId,
+      size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
+      assertCurrent,
+      onProgress: reportProgress,
+      read: async (offset, length) => {
+        if (!options.deps?.readFileChunk && (options.deps?.openFile || snapshot.uri.startsWith('file://'))) {
+          if (!nativeEncryptedReadHandle) {
+            if (options.deps?.openFile) {
+              nativeEncryptedReadHandle = await options.deps.openFile(snapshot.uri);
+            } else {
+              const { File } = await import('expo-file-system');
+              nativeEncryptedReadHandle = new File(snapshot.uri).open();
             }
-            nativeEncryptedReadHandle.offset = offset;
-            return await nativeEncryptedReadHandle.readBytes(length);
           }
-          const base64 = options.deps?.readFileChunk ? await options.deps.readFileChunk(snapshot.uri, offset, length)
-            : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
-          return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
-        } }, prepared, () => startTransfer('encrypted'));
+          nativeEncryptedReadHandle.offset = offset;
+          return await nativeEncryptedReadHandle.readBytes(length);
+        }
+        const base64 = options.deps?.readFileChunk ? await options.deps.readFileChunk(snapshot.uri, offset, length)
+          : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
+        return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+      },
+    }, prepared, () => startTransfer('encrypted'));
+    try {
+      encrypted = await uploadEncrypted();
     } catch (error) {
-      const failure = error as { status?: number; code?: string } | null;
-      if (failure?.status !== 0 || (failure.code !== 'AGENT_NET_REQUEST_TIMEOUT' && failure.code !== 'AGENT_NET_NETWORK_ERROR')
-        || !peerCandidate || candidate.size > SMALL_MEDIA_STREAM_FALLBACK_BYTES) throw error;
-      cloudFailure = error;
+      if (!isMediaNetworkError(error) || !peerCandidate) throw error;
+      if (await recover('encrypted')) {
+        if (!canUploadEncryptedMobileMedia(device)) throw error;
+        encrypted = await uploadEncrypted();
+        if (!encrypted) throw error;
+      } else {
+        if (candidate.size > SMALL_MEDIA_STREAM_FALLBACK_BYTES) throw error;
+        cloudFailure = error;
+      }
     } finally {
       try {
         nativeEncryptedReadHandle?.close();
@@ -859,10 +943,7 @@ export async function uploadMobileAttachmentFromFile(
     if (attemptPeer) {
       sha256 = await hashSnapshot();
       prepared();
-      startTransfer('peer');
-      const peerRef = await tryMobilePeerUpload(options.deviceId!, snapshot.uri, {
-        size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name,
-      }, options.signal, reportProgress, { trace: timing?.trace, assertCurrent: assertDirectEncryptedCurrent });
+      const peerRef = await uploadPeer(sha256, 'legacy');
       assertDirectEncryptedCurrent();
       if (peerRef) {
         const attachment = buildMobileUploadedAttachment({ ...candidate, sha256, peerRef, id: options.id });

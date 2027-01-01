@@ -57,7 +57,7 @@
     "emptyFile": "Diese Datei ist leer und kann nicht als Anhang gesendet werden.",
     "fileTooLarge": "Die Datei überschreitet {{limit}} und kann daher nur über eine direkte Verbindung zum Computer gesendet werden. Diese ist gerade nicht verfügbar. Stelle sicher, dass Cindy auf dem Computer aktuell ist, lass diese App geöffnet und versuch es erneut.",
     "cancelled": "Hochladen des Anhangs abgebrochen.",
-    "interrupted": "Das Hochladen wurde unterbrochen. Bleib nach dem erneuten Versuch in dieser Unterhaltung, sonst wird es erneut unterbrochen.",
+    "interrupted": "Upload unterbrochen. Tippe auf „Erneut versuchen“, um die Datei noch einmal hochzuladen.",
     "peerUnavailable": "Keine Verbindung zu deinem Computer, deshalb wurde das Hochladen beendet.",
     "incompleteRead": "Datei unvollständig gelesen: {{expected}} Bytes erwartet, {{actual}} Bytes erhalten.",
     "integrityUnavailable": "Die Integrität der Upload-Daten dieses Anhangs kann nicht geprüft werden.",

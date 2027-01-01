@@ -32,6 +32,9 @@ public class CindyRemotePresentationModule: Module {
     }
     Function("rtcClose") { (id: String) in self.agentNetRtc.close(id) }
     Function("rtcSuspend") { (scope: String) in self.agentNetRtc.suspend(scope) }
+    Function("rtcSetUploadState") { (id: String, state: String) -> Bool in
+      self.agentNetRtc.setUploadState(id, state)
+    }
     Function("thermalState") { () -> String in
       switch ProcessInfo.processInfo.thermalState {
       case .nominal: return "nominal"

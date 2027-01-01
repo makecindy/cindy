@@ -1820,6 +1820,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     retryPendingUpload,
     discardAllPendingUploads,
     discardAllPendingUploadsForScopeChange,
+    canKeepUploadDraft,
+    didKeepUploadDraft,
+    isRestoringUploadDraft,
+    restoreUploadDraft,
     waitForPendingUploads,
     beginOutboxAttachmentHandoff,
     getUploadedSource,
@@ -1833,10 +1837,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     watchForNewAttachments,
   } = useMobileLocalAttachments({
     attachmentScopeKey: sessionId,
+    draftOwner: !isScopedPeer(deviceId) ? outboxOwner : undefined,
+    getDraftOnLeave: () => (
+      queueEditingRef.current || messageEditingRef.current || sessionRemovedKeyRef.current === sessionId
+      || currentSession?.status === 'archived' || currentSession?.status === 'deleted'
+        ? null : attachmentsRef.current.filter(outboxAttachmentNeedsLocalBytes)
+    ),
     deviceId,
-    getAccessToken: () => auth.getAccessToken(),
+    getAccessToken: auth.getAccessToken,
     getAttachmentCount: () => attachmentsRef.current.length,
-    onUploaded: (rawAttachment, candidate) => {
+    onUploaded: (rawAttachment, candidate, _localId, previouslyDelivered) => {
+      if (attachmentsRef.current.some(item => item.id === rawAttachment.id)) return;
       const attachment = composerAnnotationsRef.current
         ?.decorateUploadedAttachment(rawAttachment, candidate) ?? rawAttachment;
       attachmentsRef.current = insertUploadedAttachment(attachmentsRef.current, attachment);
@@ -1856,7 +1867,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         });
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
-      syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
+      if (!previouslyDelivered) syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
     },
     onError: setAttachmentError,
     onPickerSettled: () => { resumeHomeMoveIfIdle(); },
@@ -2003,12 +2014,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   };
   useEffect(() => () => {
-    discardAllPendingUploadsForScopeChange();
-    discardSessionComposerAttachmentStateRef.current();
-  }, [discardAllPendingUploadsForScopeChange, sessionId]);
+    if (!didKeepUploadDraft()) discardSessionComposerAttachmentStateRef.current();
+  }, [didKeepUploadDraft, sessionId]);
   useLayoutEffect(() => {
     const discard = () => {
       cancelPendingAttachmentCreation(sessionId, deviceId);
+      if (canKeepUploadDraft()) return;
       discardAllPendingUploadsForScopeChange();
       discardSessionComposerAttachmentStateRef.current();
     };
@@ -2016,7 +2027,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return () => {
       if (beforeSessionSwitchRef.current === discard) beforeSessionSwitchRef.current = null;
     };
-  }, [beforeSessionSwitchRef, discardAllPendingUploadsForScopeChange, sessionId, deviceId]);
+  }, [beforeSessionSwitchRef, canKeepUploadDraft, discardAllPendingUploadsForScopeChange, sessionId, deviceId]);
   const queueEditLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const queueEditSaveOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const [settlingState, setSettlingState] = useState<{
@@ -3082,6 +3093,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [activePendingKind, activePendingRequestId, sessionOperationLayout.composerSlot]);
   const canUseComposer = sessionOperationLayout.canUseComposer && !sessionResourceCards.blocked && companionEntry.canCompose
+    && !isRestoringUploadDraft
     && !cancellingCreation
     && creationTask?.status !== 'create-failed'
     && !(creationTask?.attachmentPreview && !taskOutboxRecords.some(r => r.creation));
@@ -3106,7 +3118,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerDisabledReason = cancellingCreation
     ? t(cancellingCreation.creation?.worktree ? 'session.new.worktreeCleanupPending' : 'session.screen.deleteUnconfirmed')
     : companionEntry.readOnly ? t('session.presentation.overview.readOnly')
-    : !companionEntry.canCompose ? t('shared.syncing') : composerDisabledReasonKey
+    : !companionEntry.canCompose || isRestoringUploadDraft ? t('shared.syncing') : composerDisabledReasonKey
     ? t(composerDisabledReasonKey)
     : (sessionOperationLayout.composerDisabledReason
       ?? (sessionResourceCards.blocked
@@ -3114,6 +3126,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             : null));
   const queueAvailabilityReason = cacheSeededReason
     ?? pendingCreationReason
+    ?? (isRestoringUploadDraft ? t('shared.syncing') : null)
     ?? (sessionOperationLayout.showQueue ? null : composerDisabledReason);
   const inlineFeedbackInteraction = activePendingKind === 'issue_confirm'
     && activePendingInteraction?.request.remoteConfirmSupported === true
@@ -3795,12 +3808,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const switchSession = () => queueDrawerNavigation(() => {
-      discardAllPendingUploadsForScopeChange();
-      discardSessionComposerAttachmentStateRef.current();
+      beforeSessionSwitchRef.current?.();
       switchDrawerSessionInPlace(navigation, destination);
     });
     if (!deferSendNavigation(switchSession)) return switchSession();
-  }, [closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
+  }, [beforeSessionSwitchRef, closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
   const guardedPush = useGuardedPush();
   const liveScreensFocused = useIsFocused();
   const shortcutScope = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
@@ -6504,6 +6516,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     resolvePreviewUrl: (url) =>
       resolveRemoteMedia({ kind: 'image', url, thumbnail: true }).then((resolved) => resolved.url),
   });
+
+  const canRestoreUploadDraft = composerDraftHydrated && !queueEditing && !messageEditing
+    && (syncedComposerDraft.hydrated || isCompanionSubpage);
+  useEffect(() => {
+    if (canRestoreUploadDraft) restoreUploadDraft();
+  }, [canRestoreUploadDraft, restoreUploadDraft]);
 
   const shareLightboxImage = useCallback(async (
     media: MobileMessageGalleryImage['payload']['media'],

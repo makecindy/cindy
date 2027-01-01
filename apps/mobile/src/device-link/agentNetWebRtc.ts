@@ -11,6 +11,16 @@ import { apiFetchRaw } from '@/api/client';
 import { getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
 import { getNativeAgentNetRtc } from '../../modules/cindy-remote-presentation/src';
 import { getActiveSelfHostedRelay, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
+import { BACKGROUND_STOP_GRACE_MS } from './backgroundConnection';
+import { rtcUploadState, subscribeRtcUploadHolds } from './rtcUploadHold';
+
+interface Session {
+  events: AgentNetRtcSessionEvents;
+  writable: boolean;
+  open: boolean;
+  deviceId?: string;
+  upload: ReturnType<typeof rtcUploadState>;
+}
 
 let nextScope = 0;
 
@@ -20,7 +30,7 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
   const native = getNativeAgentNetRtc();
   if (!native) return undefined;
   const scope = `${++nextScope}:`;
-  const sessions = new Map<string, { events: AgentNetRtcSessionEvents; writable: boolean }>();
+  const sessions = new Map<string, Session>();
   const availabilityListeners = new Set<(available: boolean) => void>();
   let nextHandle = 0, disposed = false;
   let cache: { until: number; servers: readonly AgentNetIceServer[] } | undefined;
@@ -42,12 +52,39 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
     if (!await isOfficialRelay()) throw new Error('RTC_UNAVAILABLE');
     check();
   };
+  const stopSession = (handle: string, session: Session) => {
+    if (!sessions.delete(handle)) return;
+    native.rtcClose(handle);
+    session.events.closed('suspended');
+  };
+  const syncUploads = () => {
+    if (typeof native.rtcSetUploadState !== 'function') return;
+    const state = getEffectiveAppState();
+    for (const [handle, session] of [...sessions]) {
+      if (!session.open || (session.upload === 'none' && state !== 'active')) continue;
+      const next = rtcUploadState(session.deviceId);
+      if (next === session.upload) continue;
+      if (state === 'background' && next !== 'granted') {
+        stopSession(handle, session);
+        continue;
+      }
+      let updated = false;
+      try { updated = native.rtcSetUploadState(handle, next); } catch {}
+      if (updated) session.upload = next;
+      else if (session.upload !== 'none') stopSession(handle, session);
+    }
+  };
+  const offUploads = typeof native.rtcSetUploadState === 'function' ? subscribeRtcUploadHolds(syncUploads) : undefined;
   const listener = native.addListener('onAgentNetRtc', event => {
     const session = sessions.get(event.id);
     if (!session) return;
     const { events } = session;
     switch (event.type) {
-      case 'open': session.writable = true; events.open({ route: event.route, ...(event.pairType ? { pairType: event.pairType } : {}), ...(event.pairGeneration !== undefined ? { pairGeneration: event.pairGeneration } : {}) }); break;
+      case 'open':
+        session.open = session.writable = true;
+        syncUploads();
+        events.open({ route: event.route, ...(event.pairType ? { pairType: event.pairType } : {}), ...(event.pairGeneration !== undefined ? { pairGeneration: event.pairGeneration } : {}) });
+        break;
       case 'route':
         events.routeChanged?.(event.route, { ...(event.pairType ? { pairType: event.pairType } : {}), ...(event.pairGeneration !== undefined ? { pairGeneration: event.pairGeneration } : {}) });
         break;
@@ -55,21 +92,44 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
       case 'datagram': events.datagram(event.frame); break;
       case 'closed':
         sessions.delete(event.id);
-        events.closed(event.reason === 'network-failed' ? 'network-failed' : 'channel-closed');
+        events.closed(event.reason === 'network-failed' || event.reason === 'suspended' ? event.reason : 'channel-closed');
         break;
     }
   });
-  const suspend = () => {
+  let uploadTimer: ReturnType<typeof setTimeout> | undefined;
+  const suspend = (keepUploads = false) => {
     pending?.abort.abort();
     pending = undefined;
     cache = undefined;
+    if (keepUploads && [...sessions.values()].some(s => s.upload !== 'none')) {
+      for (const [handle, session] of [...sessions]) {
+        if (session.upload === 'none') stopSession(handle, session);
+      }
+      if (!uploadTimer && [...sessions.values()].some(s => s.upload === 'pending')) {
+        uploadTimer = setTimeout(() => {
+          uploadTimer = undefined;
+          if (getEffectiveAppState() !== 'background') return;
+          for (const [handle, session] of [...sessions]) {
+            if (session.upload === 'pending') stopSession(handle, session);
+          }
+        }, BACKGROUND_STOP_GRACE_MS);
+      }
+      return;
+    }
+    clearTimeout(uploadTimer);
+    uploadTimer = undefined;
     const entries = [...sessions.values()];
     sessions.clear();
     native.rtcSuspend(scope);
     for (const { events } of entries) events.closed('suspended');
   };
   const appState = subscribeAppForegroundState(state => {
-    if (state === 'background') suspend();
+    if (state === 'background') suspend(true);
+    if (state === 'active') {
+      clearTimeout(uploadTimer);
+      uploadTimer = undefined;
+      syncUploads();
+    }
     notifyAvailability();
   });
   const offRelayRoute = typeof subscribeSelfHostedRelayRoute === 'function'
@@ -122,11 +182,11 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
       pending = { abort, result };
       return result;
     },
-    create(_id, events) {
+    create(_id, events, deviceId?: string) {
       check();
       if (sessions.size >= 16) throw new Error('RTC_CAPACITY');
       const handle = scope + ++nextHandle;
-      sessions.set(handle, { events, writable: false });
+      sessions.set(handle, { events, deviceId, open: false, writable: false, upload: 'none' });
       const checkSession = () => {
         check();
         if (!sessions.has(handle)) throw new Error('RTC_SESSION_CLOSED');
@@ -168,6 +228,7 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
       disposed = true;
       appState.remove();
       offRelayRoute();
+      offUploads?.();
       listener.remove();
       notifyAvailability();
       availabilityListeners.clear();
