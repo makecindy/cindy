@@ -1857,7 +1857,7 @@ it('sends one Android Stop for a double tap, hides the button at once, and resto
   }) as () => void;
   press();
   press();
-  expect(stop).toHaveBeenCalledExactlyOnceWith(target.sessionId, { keepQueue: true, pauseQueue: true });
+  expect(stop).toHaveBeenCalledExactlyOnceWith(target.sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
   expect(sessionStopRequests.phase(target)).toBe('requested');
   failStop(new Error('fixture connection interrupted'));
   await vi.waitFor(() => expect(failed).toHaveBeenCalledExactlyOnceWith(new Error('fixture connection interrupted')));

@@ -255,7 +255,7 @@ afterEach(() => {
 });
 
 describe('Stop pressed before the message is acknowledged', () => {
-  const stopChoice = { keepQueue: true, pauseQueue: true };
+  const stopChoice = { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' } as const;
 
   it('stops a remote message again once the computer acknowledges it, and leaves a message sent afterwards alone', async () => {
     const enqueueGate = Promise.withResolvers<void>();

@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { LocalHistoryPageRead } from './localHistoryPageRead';
 import {
@@ -27,7 +28,7 @@ import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { isMemberTokenLimitPaused } from '../../shared/providerShareBudget';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
-import { sharedTaskRecoveryReason } from '../../shared/sharedTaskRecovery';
+import { sharedTaskRecoveryI18nKey } from '../../shared/sharedTaskRecovery';
 import { readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import {
   isRestoredQuestionAlreadyAnswered,
@@ -460,14 +461,14 @@ function resolveEstimatedTurnCostUsd(
 export function remoteErrorI18nKey(msg: string): string | undefined {
   const held = hostProfileHoldI18nKey(msg, 'send');
   if (held) return held;
-  const recovery = sharedTaskRecoveryReason(msg);
-  if (recovery) return `sharedTaskRecovery.reason.${recovery}`;
+  const recoveryKey = sharedTaskRecoveryI18nKey(msg);
+  if (recoveryKey) return recoveryKey;
   const limitKey = remoteAgentLimitErrorKey(msg);
   if (limitKey) return limitKey;
   const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
   if (remoteTargetKey) return remoteTargetKey;
   const parsed = parseAgentErrorCode(msg);
-  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null, msg) : undefined;
+  return chatRemoteErrorGuidanceKey(parsed?.code, null, msg);
 }
 
 export function decodeRemoteErrorMessage(msg: string): string {
@@ -477,16 +478,15 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (routeGuidance) return routeGuidance;
   const subscriptionGuidance = localizeSubscriptionSelectionError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance) return subscriptionGuidance;
-  const recovery = sharedTaskRecoveryReason(msg);
-  if (recovery) return i18n.t(`sharedTaskRecovery.reason.${recovery}`);
+  const recoveryKey = sharedTaskRecoveryI18nKey(msg);
+  if (recoveryKey) return i18n.t(recoveryKey);
   const limitKey = remoteAgentLimitErrorKey(msg);
   if (limitKey) return i18n.t(limitKey);
   const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
   if (remoteTargetKey) return i18n.t(remoteTargetKey);
   const parsed = parseAgentErrorCode(msg);
-  return parsed
-    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null, msg)!, { defaultValue: parsed.fallback })
-    : msg;
+  const guidanceKey = chatRemoteErrorGuidanceKey(parsed?.code, null, msg);
+  return guidanceKey ? i18n.t(guidanceKey, { defaultValue: parsed?.fallback ?? msg }) : msg;
 }
 
 function remoteInputRefusalForError(error: unknown) {
@@ -987,6 +987,7 @@ interface StopSessionOpts {
   keepQueue?: boolean;
   pauseQueue?: boolean;
   expectedClearBoundaryMs?: number | null;
+  stopTrigger?: TurnStopTrigger;
 }
 
 interface LocalEnqueue {
@@ -18949,7 +18950,11 @@ function stopArrivedSend(sessionId: string, clientId: string, opts: StopSessionO
 
 function stopSession(sessionId: string, opts?: StopSessionOpts): void {
   if (!sessionId) return;
-  stopSendsOnArrival(sessionId, { keepQueue: opts?.keepQueue, pauseQueue: opts?.pauseQueue });
+  stopSendsOnArrival(sessionId, {
+    keepQueue: opts?.keepQueue,
+    pauseQueue: opts?.pauseQueue,
+    ...(opts?.stopTrigger ? { stopTrigger: opts.stopTrigger } : {}),
+  });
   requestSessionStop(sessionId, opts);
 }
 

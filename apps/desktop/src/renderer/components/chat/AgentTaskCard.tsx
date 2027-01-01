@@ -126,6 +126,7 @@ interface AgentTaskCardProps {
   update?: AgentTaskUpdate;
   result?: string;
   persistedStatus?: AgentTaskTerminalStatus;
+  fallbackStatus?: 'stopped';
   durableStatus?: AgentTaskStatus;
   subagentModel?: string;
   sessionId?: string;
@@ -303,6 +304,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   update,
   result,
   persistedStatus,
+  fallbackStatus,
   durableStatus,
   subagentModel,
   sessionId,
@@ -370,7 +372,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
 
   const status = isWorkflow
     ? (update?.status ?? historyFileStatus ?? (result ? 'completed' : 'running'))
-    : deriveAgentTaskStatus(update?.status, result, {
+    : deriveAgentTaskStatus(update?.status ?? fallbackStatus, result, {
         persistedStatus,
         durableStatus,
         resultIsLaunchReceipt:

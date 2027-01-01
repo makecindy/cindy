@@ -133,7 +133,7 @@ import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAtta
 import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
-import type { UnsentInputMutation } from '@cindy/device-link';
+import type { Topic, UnsentInputMutation } from '@cindy/device-link';
 import {
   useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
@@ -237,7 +237,10 @@ import {
   resolveVisibleConnectionError,
 } from '@/components/connectionBannerVisibility';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLinkPeerDetail } from '@/device-link/deviceLinkStateStore';
+import {
+  useDeviceLinkPeerDetail,
+  useDeviceLinkSubscriptionIdentity,
+} from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
 import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
@@ -1289,6 +1292,7 @@ const ENQUEUE_RECONNECT_BACKOFF_MS = 300;
 const COMPOSER_ACTIVITY_SETTLE_MS = 600;
 const MOBILE_AGENT_PREWARM_INTERVAL_MS = 30_000;
 const EMPTY_PROVIDER_VIEWS: readonly ProviderView[] = [];
+const EMPTY_SUBSCRIPTION_TOPICS: readonly Topic[] = [];
 const EMPTY_MODEL_OPTIONS: readonly MobileModelOption[] = [];
 const RETURN_FALSE_ASYNC = () => Promise.resolve(false);
 const RETURN_FALSE = () => false;
@@ -2293,8 +2297,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const pluginEngineTargetIsRemote = !!pluginEngineTargetId && pluginEngineTargetId !== deviceId;
   const pluginEngineSwitchEligible = !!currentSession && !!deviceId && !isSharedTaskPeer(deviceId)
     && !currentSession.remoteHostId
-    && isPluginEngineSwitchSourceAllowed(currentSession.source)
-    && currentSession.status !== 'archived';
+    && isPluginEngineSwitchSourceAllowed(currentSession.source);
   const [pluginAppActive, setPluginAppActive] = useState(() => AppState.currentState === 'active');
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -2407,9 +2410,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [readAckSyncedKey, setReadAckSyncedKey] = useState<string | null>(null);
   const [contentSyncedKey, setContentSyncedKey] = useState<string | null>(null);
-  const subscriptionAck = deviceId && sessionId
-    ? (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null)
-      : null;
+  const subscriptionTopics = useMemo<readonly Topic[]>(
+    () => (deviceId && sessionId ? ['sessions', `session:${sessionId}`] : EMPTY_SUBSCRIPTION_TOPICS),
+    [deviceId, sessionId],
+  );
+  const subscriptionAck = useDeviceLinkSubscriptionIdentity(deviceId, subscriptionTopics);
   const contentRecoveryKey = subscriptionAck === null ? null
     : JSON.stringify([deviceId, sessionId, connectionEpoch, subscriptionAck]);
   const contentRecoveryKeyRef = useRef(contentRecoveryKey);
@@ -9556,7 +9561,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!outboxConnectionDispatchBlocked) setError(null);
     sessionStopRequests.begin(target, arriving);
     if (!stopHost) return;
-    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true });
+    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
     const projectionEpochAtRequestStart = remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
     void sessionStopRequests.deliver(target, async () => {
       applyProjectionIfCurrent(await requestStop(), projectionEpochAtRequestStart);
@@ -12054,8 +12059,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const sessionModelGroupsEligible = !!currentSession && !!deviceId && !isSharedTaskPeer(deviceId)
     && (!pluginEngineTask || sessionAgentSwitchSupported)
-    && currentSession.source !== 'review'
-    && currentSession.status !== 'archived';
+    && currentSession.source !== 'review';
   const activeSessionModelGroupBinding = sessionModelGroupsEligible
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
@@ -16835,6 +16839,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 openVoiceOverlayRef={openVoiceOverlayRef}
                 voiceOverlayAvailableRef={voiceOverlayAvailableRef}
                 holdToTalkHybridDriver={holdToTalkHybridDriver}
+                screenFocused={pluginScreenFocused}
                   />
                 </>
                         ) : null}
@@ -17574,6 +17579,7 @@ interface SessionComposerInputProps {
   openVoiceOverlayRef: RefObject<((options?: OpenTapOverlayOptions) => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
+  screenFocused: boolean;
 }
 
 const ignoreCollapsedPress = () => undefined;
@@ -17587,7 +17593,7 @@ function SessionComposerInput({
   preserveEditsBeforeSendClear,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canStopSending, remoteStopUnavailable, remoteUnavailableReason, voiceState, voiceStartPending, onKeyboardVoice, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
   composerSendUnavailableReason, attachmentCount, pendingUploadCount,
-  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, voiceBubbleShown, onVoiceSendPending, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver,
+  onPasteImages, onDragActiveChange, onInputTopLayout, composerPullThrough, renderControls, onHoldToTalkStart, onHoldToTalkAction, voiceDraftSnapshotRef, voiceBubbleShown, onVoiceSendPending, onHoldToTalkActiveChange, beginSendHandoff, openVoiceOverlayRef, voiceOverlayAvailableRef, holdToTalkHybridDriver, screenFocused,
 }: SessionComposerInputProps) {
   const { document: composerDocument, draft } = useSyncExternalStore(source.subscribe, source.getSnapshot);
   const usesNativeComposer = nativeComposerAvailable && (nativeComposerEarlyEditsAvailable || !preserveEditsBeforeSendClear);
@@ -17693,6 +17699,7 @@ function SessionComposerInput({
       voiceStartPending,
       sending,
     }),
+    focused: screenFocused,
     tapEnabled: canUseComposer && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending && !sending && !voiceBubbleShown,
     inputFocused: composerFocused,
     onHoldStart: () => {

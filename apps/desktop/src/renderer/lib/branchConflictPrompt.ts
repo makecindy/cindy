@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 export interface BranchConflictPromptInput {
   branch: string;
   remoteRef: string;
+  repoPath?: string | null;
   ahead?: number;
   behind?: number;
   dirtyFiles?: number;
@@ -21,6 +22,13 @@ export function buildBranchConflictResolvePrompt(
   input: BranchConflictPromptInput,
 ): string {
   const details: string[] = [];
+  if (input.repoPath) {
+    details.push(
+      t('newChat.branchSync.agentPromptRepo', {
+        repoPath: input.repoPath,
+      }),
+    );
+  }
   if (input.ahead || input.behind) {
     details.push(
       t('newChat.branchSync.agentPromptDivergedCounts', {

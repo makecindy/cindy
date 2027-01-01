@@ -4130,6 +4130,17 @@ it.each(['pointer', 'Space'] as const)('does not activate a changed companion ac
   expect(onStartVoiceConversation).toHaveBeenCalledOnce();
 });
 
+it('stops immediately on one Escape and tells it apart from the stop button', async () => {
+  const onStop = vi.fn();
+  render(<ChatInput {...companionProps()} onSend={vi.fn()} onStop={onStop} isStreaming />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => { h.editor?.commands.clearContent(); });
+  fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+  expect(onStop.mock.calls).toEqual([['escape-key']]);
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.stop' }));
+  expect(onStop.mock.calls).toEqual([['escape-key'], ['stop-button']]);
+});
+
 it('keeps attachment-only sends and the running stop/queue actions available for companions', async () => {
   const onStop = vi.fn();
   const inputProps = { ...companionProps(), onSend: vi.fn(), onStop, onStartVoiceConversation: vi.fn() };

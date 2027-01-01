@@ -588,7 +588,7 @@ export function MobileOutboxBridge() {
       stop: ({ deviceId, sessionId }) => {
         const requestStop = captureRemoteInputStop(
           createMobileMakerTransport({ deviceId, invoke: ownerInvoke }).input,
-          deviceId, sessionId, { keepQueue: true, pauseQueue: true },
+          deviceId, sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' },
         );
         return async () => {
           const apply = bindOutboxProjection(

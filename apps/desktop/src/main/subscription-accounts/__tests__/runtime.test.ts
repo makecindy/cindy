@@ -2616,7 +2616,34 @@ describe('read-only subscription usage', () => {
     expect((await readSubscriptionUsage()).accounts.map(a => [a.providerId, a.accountId])).toEqual([['my-claude', 'second']]);
     expect(h.read).toHaveBeenCalledTimes(1);
     expect((await readSubscriptionUsage('anthropic')).accounts).toEqual([]);
-    expect((await readSubscriptionUsage('not-a-local-provider')).accounts).toEqual([]);
+    expect((await readSubscriptionUsage('xai')).accounts).toEqual([]);
+    await expect(readSubscriptionUsage('not-a-local-provider')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(readSubscriptionUsage('anthropic-sub-00000000')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it.each(['anthropic', 'openai'] as const)('reads a %s account through the provider id it had before joining the main pool', async provider => {
+    const alias = `${provider}-sub-a1b2c3d4`;
+    h.created[alias] = { kind: provider, name: 'Work', account: 'second' };
+    h.placement[`${provider}:second`] = provider;
+    const updatedAt = Date.now();
+    h.pools[provider] = { strategy: 'rotate', accounts: [account('default'), account('second')] };
+    h.read.mockImplementation(async (_kind: string, directory: string) => ({ authenticated: true, identity: directory,
+      plan: provider === 'anthropic' ? 'max' : 'plus' }));
+    h.usage.mockImplementation(async (_kind: string, directory: string) => {
+      const used = directory.endsWith('second') ? 35 : 5;
+      return provider === 'anthropic'
+        ? { claudeUsage: { source: 'oauth-endpoint', updatedAt, fiveHour: { utilization: used, resetsAt: 9_999_999_999 } } }
+        : { codexUsage: { appServerBuckets: { codex: { limitId: 'codex', limitName: null, updatedAt,
+          primary: { usedPercent: used, windowMinutes: 300, resetsAt: 9_999_999_999 }, secondary: null } }, webSnapshot: null } };
+    });
+    const { accounts } = await readSubscriptionUsage(alias);
+    expect(accounts).toMatchObject([{ accountId: 'second', providerId: provider, status: 'connected', windows: [{ usedPercent: 35 }] }]);
+    const pooled = await readSubscriptionPoolUsage(alias);
+    expect(provider === 'anthropic' ? pooled?.claudeUsage?.fiveHour?.utilization
+      : pooled?.codexUsage?.appServerBuckets?.codex?.primary?.usedPercent).toBe(35);
+    h.pools[provider]!.disconnected = true;
+    expect((await readSubscriptionUsage(alias)).accounts).toEqual([]);
+    expect(await readSubscriptionPoolUsage(alias)).toBeNull();
   });
 
   it.each(['remove', 'move', 'revoke'] as const)('drops a %s during another account read', async change => {
@@ -6658,6 +6685,41 @@ describe('native account assignment on the executing computer', () => {
     if (age) expect(limits).toBeNull();
     else expect(limits).toMatchObject({ rateLimits: { primary: null }, rateLimitsByLimitId: { spark: { primary: { usedPercent: 100 } } } });
   });
+  it.each([true, false])('does not probe implicit OpenAI accounts on configured-only reads (bound: %s)', async bound => {
+    h.bound = bound;
+    const read = () => runSubscriptionAccountCommand({ action: 'read', providerId: 'openai', configuredOnly: true });
+    await expect(read()).resolves.toMatchObject({ configured: false, accounts: [] });
+    h.pools.openai = { strategy: 'expiring', accounts: [] };
+    await expect(read()).resolves.toMatchObject({ configured: true, accounts: [] });
+    h.pools.openai.accounts.push(account('second'));
+    await expect(read()).resolves.toMatchObject({ accounts: [{ id: 'second', status: 'ready' }] });
+    await read();
+    expect(h.read).toHaveBeenCalledExactlyOnceWith('openai', 'openai/second');
+    expect(h.usage).toHaveBeenCalledTimes(1);
+    expect(h.legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('shares a delayed OpenAI picker read, backs off after close and recovers the bound default', async () => {
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    const read = () => runSubscriptionAccountCommand({ action: 'read', providerId: 'openai', configuredOnly: true });
+    vi.useFakeTimers();
+    try {
+      let close!: (error: Error) => void;
+      h.read.mockImplementationOnce(() => new Promise((_, reject) => { close = reject; }));
+      const pending = Promise.all([read(), read()]);
+      close(new CodexAccountReadClosedError('codex_cli_exited'));
+      await pending;
+      await read();
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.usage).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3_001);
+      await expect(read()).resolves.toMatchObject({ accounts: [{ id: 'default', status: 'ready' }] });
+      await read();
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['anthropic', 'openai'] as const)(
     'previews an unbound %s login without authorizing it',
     async (providerId) => {

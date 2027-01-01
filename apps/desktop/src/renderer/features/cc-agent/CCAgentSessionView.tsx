@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
@@ -29,6 +30,7 @@ import { useMessageReadAloud } from '../bots/voice/useMessageReadAloud';
 import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudContext';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
 import { workingDirEquals } from '../../../shared/workingDir';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import { useQuestionDecisionInFlight } from '@/lib/questionDecisionsInFlight';
@@ -145,7 +147,7 @@ import {
 } from '@cindy/model-providers';
 import type { SubagentRunsListResponse } from '@cindy/maker-shared/subagent-workspace';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
-import { useSubagentRunStatusIndex } from '@/hooks/useSubagentRunStatusIndex';
+import { useSubagentRunStatusSnapshot } from '@/hooks/useSubagentRunStatusIndex';
 import {
   AlertCircle,
   ArrowDown,
@@ -1454,7 +1456,7 @@ function CCAgentSessionContent({
     if (!sessionId || !canRestoreSideChats) return;
     return watchSideChatTabs(sessionId);
   }, [sessionId, canRestoreSideChats, rightSidebarDeviceLinkDeviceId, session?.deviceLinkConnectionStatus]);
-  const subagentRunStatuses = useSubagentRunStatusIndex({
+  const { index: subagentRunStatuses, complete: subagentRunsLoaded } = useSubagentRunStatusSnapshot({
     sessionId: confirmedSessionId,
     deviceId: rightSidebarDeviceLinkDeviceId,
     enabled: !awaitingCreation && rightSidebarDeviceLinkDeviceId !== undefined,
@@ -2295,8 +2297,7 @@ function CCAgentSessionContent({
     && !session.remoteHostId;
   const scheduleSessionInfo = useAutomationScheduleSessionInfo(sessionId);
   const pluginEngineSwitchEligible = pluginEngineOnTaskComputer && !!sessionId && !readOnly
-    && isPluginEngineSwitchSourceAllowed(session.source)
-    && session.status !== 'archived';
+    && isPluginEngineSwitchSourceAllowed(session.source);
   const localPluginEngines = usePluginEngines(!pluginEngineDeviceId && (pluginEngineTask || pluginEngineSwitchEligible));
   const remotePluginCatalogue = useRemotePluginEngines(
     pluginEngineOnTaskComputer && !readOnly && (pluginEngineTask || pluginEngineSwitchEligible)
@@ -3582,6 +3583,14 @@ function CCAgentSessionContent({
     mainTurnActive: mainTurnActiveForSession,
     session,
   });
+  const settledSubagentTurn = useMemo(() => {
+    if (!subagentRunsLoaded || !historyLoaded || !session || session.id !== confirmedSessionId ||
+      agentStatus.isRunning || remoteTurnActive || session.autoContinuePending) return undefined;
+    if (interruptedFromSession && activeTurnStartedAt) return { interruptedSince: activeTurnStartedAt };
+    const endedAt = session.lastTurnEndedAt;
+    return endedAt && endedAt >= (activeTurnStartedAt ?? 0) ? { endedAt } : undefined;
+  }, [subagentRunsLoaded, historyLoaded, session?.id, confirmedSessionId, agentStatus.isRunning,
+    remoteTurnActive, session?.autoContinuePending, interruptedFromSession, activeTurnStartedAt, session?.lastTurnEndedAt]);
   const interruptedAwaitingAskClientId = useInterruptedAskClientId(
     interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
   );
@@ -3635,6 +3644,7 @@ function CCAgentSessionContent({
   const showRemoteConnectionNotice =
     remoteSync.suspectStall ||
     remoteSync.syncHalted ||
+    remoteSync.appNotRunning ||
     remoteConn === 'reconnecting' ||
     remoteConn === 'identity-untrusted' ||
     remoteConn === 'host-offline' ||
@@ -4454,8 +4464,7 @@ function CCAgentSessionContent({
     options?: PluginEngineSwitchOptions,
   ): Promise<boolean> => {
     if (!sessionId || !session || !pluginEngineSwitchEligible || remoteWritesBlocked) {
-      if (session?.status === 'archived') options?.onFailure?.(t('modelGroups.picker.taskGone'));
-      else if (remoteWritesBlocked) options?.onFailure?.(t('ccAgent.remoteSession.actionsUnavailable'));
+      if (remoteWritesBlocked) options?.onFailure?.(t('ccAgent.remoteSession.actionsUnavailable'));
       return false;
     }
     if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
@@ -5202,9 +5211,10 @@ function CCAgentSessionContent({
         })
         .catch((err) => {
           const ipcError = extractIpcError(err);
+          const remoteAppNotRunning = remoteAppNotRunningI18nKey(err);
           updateSystemCardData(cardClientId, {
             usage: null,
-            error: ipcError?.message || (err instanceof Error ? err.message : String(err)),
+            error: remoteAppNotRunning ? t(remoteAppNotRunning) : ipcError?.message || (err instanceof Error ? err.message : String(err)),
           });
         });
       return true;
@@ -5963,12 +5973,12 @@ function CCAgentSessionContent({
     });
   }, [sessionId, messageReadAloud.stopForVoiceMode, openVoiceSettings, t]);
 
-  const handleStopSession = useCallback(() => {
+  const handleStopSession = useCallback((trigger: TurnStopTrigger) => {
     if (remoteSessionUnavailable) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    stopSession();
+    stopSession(trigger);
   }, [remoteSessionUnavailable, stopSession, t]);
 
   useEffect(() => {
@@ -7633,6 +7643,7 @@ function CCAgentSessionContent({
     historyClearedAtMs: session?.clearedAt ? Date.parse(session.clearedAt) : null,
     taskUpdates,
     subagentRunStatuses,
+    settledSubagentTurn,
     isSessionStreaming: isStreaming || pluginEngineBackgroundWork,
     isPlanTurnWorking,
     continuationTurnClientId,
@@ -7873,7 +7884,7 @@ function CCAgentSessionContent({
 
         {remoteSync.suspectStall ? (
           <RemoteSessionBanner
-            status="suspect-stall"
+            status={remoteSync.appNotRunning ? 'app-not-running' : 'suspect-stall'}
             onResync={remoteSync.resync}
             onFinalize={remoteSync.forceFinalize}
           />
@@ -7890,7 +7901,9 @@ function CCAgentSessionContent({
                       ? 'degraded'
                       : remoteConn === 'reconnecting'
                         ? 'reconnecting'
-                        : 'sync-halted'
+                        : remoteSync.appNotRunning
+                          ? 'app-not-running'
+                          : 'sync-halted'
             }
             issue={remoteLinkIssue}
             onResync={remoteSync.resync}

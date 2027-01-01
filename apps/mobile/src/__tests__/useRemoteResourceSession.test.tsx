@@ -180,7 +180,7 @@ describe('companion task visibility refresh', () => {
     expect(h.router.replace).toHaveBeenCalledWith({ pathname: '/resources/[collectionId]/[resourceId]', params: {
       collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
     } });
-    expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
+    expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1', 'mac');
   });
   it.each(['NOT_FOUND', 'ACCESS_REVOKED'])('keeps the drill-down entry when resource access fails with %s', async (code) => {
     h.entry = { sessionEntry: 'drillDown' };
@@ -581,7 +581,7 @@ it('keeps the iOS stop entry usable through continuous message and read updates 
   const button = screenStop(stop);
   expect(button.disabled).toBe(false);
   button.press();
-  expect(stop).toHaveBeenCalledExactlyOnceWith('task-1', { keepQueue: true, pauseQueue: true });
+  expect(stop).toHaveBeenCalledExactlyOnceWith('task-1', { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
   await act(async () => vi.advanceTimersByTimeAsync(100));
   expect(result.ready).toBe(true);
 });

@@ -13,7 +13,7 @@ import { stallPhases } from './stallWork';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
-import { isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
+import { classifySyncErrorCode as classifyMobileSyncError, isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
 import {
   JS_ERROR_NAMES,
@@ -329,6 +329,7 @@ export function buildProjectCatalogReadFailureDiagnostic(
     meta: compactMeta({
       source: 'new-session',
       phase: 'project-catalog',
+      reason: classifyMobileSyncError(error),
       durationMs: boundedCount(input.durationMs),
       retryCount: boundedCount(input.consecutiveFailures),
     }),
@@ -508,8 +509,10 @@ function stallMeasurements(fields: Record<string, unknown>, burst: boolean) {
   delete values.externalMiBTotal;
   delete values.gcCount;
   if (burst) delete values.storeSubscriberCount;
+  const longestCallMs = fields.longestCallMs as Record<string, unknown> | undefined;
   let phase = 'none';
   let phaseMs = 0;
+  let phaseLongestMs: number | undefined;
   let classifiedMs = (values.messageBuildMs ?? 0) + (values.cryptoMs ?? 0);
   for (const key of [...stallPhases, 'frameHandleMs']) {
     const ms = fields[key];
@@ -518,13 +521,16 @@ function stallMeasurements(fields: Record<string, unknown>, burst: boolean) {
     if (ms > phaseMs) {
       phase = key === 'frameHandleMs' ? 'frame_handle' : key;
       phaseMs = ms;
+      phaseLongestMs = boundedCount(longestCallMs?.[key]);
     }
   }
   delete values.historyConsumerCount;
   delete values.mountedWebViewCount;
   delete values.frameHandleMs;
+  delete values.stallCount;
+  delete values.storeSubscriberCount;
   const unclassifiedMs = boundedCount(Math.max(0, Number(fields.durationMs) - classifiedMs));
-  return { ...values, phase, phaseMs: Math.round(phaseMs), unclassifiedMs };
+  return { ...values, phase, phaseMs: Math.round(phaseMs), phaseLongestMs, unclassifiedMs };
 }
 
 export function buildJsStallDiagnostic(

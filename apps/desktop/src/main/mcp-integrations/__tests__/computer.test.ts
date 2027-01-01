@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { app, powerMonitor } from 'electron';
 import { PassThrough } from 'node:stream';
 import sharp from 'sharp';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { decodeComputerRpcError, encodeComputerRpcError } from '../computer-contract.js';
@@ -132,6 +132,14 @@ vi.mock('../../maker-host/outbound-proxy-resolver.js', () => ({
   resolveDesktopOutboundProxy: resolveDesktopOutboundProxyMock,
 }));
 
+const hostTempRoot = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-computer-test-'));
+});
+
+afterAll(() => rmSync(hostTempRoot, { recursive: true, force: true }));
+
 const powerMonitorState = vi.hoisted(() => ({
   idleSeconds: 3600,
   idleState: 'active' as 'active' | 'idle' | 'locked' | 'unknown',
@@ -141,7 +149,7 @@ const powerMonitorState = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: {
     getAppPath: () => fileURLToPath(new URL('../../../../', import.meta.url)),
-    getPath: vi.fn((name: string) => (name === 'temp' ? '/tmp' : '/Users/tester')),
+    getPath: vi.fn((name: string) => (name === 'temp' ? hostTempRoot : '/Users/tester')),
   },
   powerMonitor: {
     getSystemIdleTime: () => powerMonitorState.idleSeconds,
@@ -1699,7 +1707,7 @@ describe('computer mcp integration', () => {
   it('cleans up host-managed get_window_state screenshots on cap, failure, and session close without deleting explicit files', async () => {
     const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
     const createdPaths: string[] = [];
-    const explicitFile = path.join('/tmp', `explicit-window-shot-${Date.now()}.png`);
+    const explicitFile = path.join(hostTempRoot, `explicit-window-shot-${Date.now()}.png`);
     actualFs.writeFileSync(explicitFile, 'explicit');
 
     mcpCallToolMock.mockImplementation(async (call) => {
