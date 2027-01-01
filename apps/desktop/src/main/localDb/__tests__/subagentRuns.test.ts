@@ -16,6 +16,7 @@ import {
   listSubagentRuns,
   persistSubagentTaskUpdate,
 } from '../subagentRuns.js';
+import { persistSubagentTranscript } from '../subagentTranscriptStore.js';
 
 describe('durable Subagent runs', () => {
   let rawDb: Database.Database;
@@ -1588,6 +1589,151 @@ describe('durable Subagent runs', () => {
 
       expect((await listSubagentRuns('session-1'))?.runs).toEqual([]);
       expect(await getSubagentRunDetail('session-1', 'pi', runId)).toBeNull();
+    });
+  });
+
+  describe('replayed Subagent transcript entries', () => {
+    const entry = (id: string, content: string, extra: Record<string, unknown> = {}) =>
+      ({ childId: 'child', id, role: 'subagent', content, occurredAt: 1, ...extra });
+    const later = (entries: Record<string, unknown>[]) => entries.map(item => ({ ...item, occurredAt: 2 }));
+    const write = (runId: string, entries: unknown[]) => persistSubagentTranscript(runId, entries, ['child']);
+    const rows = (runId: string) => rawDb.prepare(
+      'SELECT event_id, sequence, revision, entry FROM subagent_transcript_entries WHERE run_id = ? ORDER BY sequence',
+    ).all(runId) as { event_id: string; sequence: number; revision: number; entry: string }[];
+
+    async function openTranscriptFile(taskIds: string[]) {
+      const updates = taskIds.map(taskId => observed(
+        { provider: 'codex', taskId, status: 'running' },
+        { providerRunIds: [`${taskId}-thread`] },
+      ));
+      const runIds: string[] = [];
+      for (const update of updates) runIds.push((await persistSubagentTaskUpdate('session-1', update))!.runId);
+      walDirectory = mkdtempSync(join(tmpdir(), 'subagent-transcript-wal-'));
+      const dbPath = join(walDirectory, 'transcript.db');
+      await rawDb.backup(dbPath);
+      rawDb.close();
+      rawDb = new Database(dbPath);
+      client.drizzle = drizzle(rawDb, { schema });
+      rawDb.pragma('journal_mode = WAL');
+      rawDb.pragma('wal_autocheckpoint = 0');
+      const frameSize = (rawDb.pragma('page_size', { simple: true }) as number) + 24;
+      const resetWal = () => rawDb.pragma('wal_checkpoint(TRUNCATE)');
+      const walWrites = () => {
+        const wal = readFileSync(`${dbPath}-wal`);
+        let frames = 0;
+        let commits = 0;
+        for (let offset = 32; offset < wal.length; offset += frameSize) {
+          frames += 1;
+          if (wal.readUInt32BE(offset + 4)) commits += 1;
+        }
+        return { frames, commits };
+      };
+      resetWal();
+      return { runIds, updates, resetWal, walWrites };
+    }
+
+    it('writes nothing for a replay and still applies every real change', async () => {
+      const { runIds: [run, other], updates, resetWal, walWrites } = await openTranscriptFile(['first', 'second']);
+      const stored = [
+        entry('answer', 'done'),
+        entry('empty', ''),
+        entry('tool', '', { role: 'tool', toolName: '', isError: true }),
+      ];
+      await write(run, stored);
+      await write(other, stored);
+      const before = rows(run);
+      const otherBefore = rows(other);
+      resetWal();
+
+      await write(run, later(stored));
+      await write(other, later(stored));
+
+      expect(walWrites()).toEqual({ frames: 0, commits: 0 });
+      expect(rows(run)).toEqual(before);
+      expect(rows(other)).toEqual(otherBefore);
+
+      await write(run, [
+        stored[0],
+        entry('added', 'new'),
+        entry('empty', 'filled'),
+        entry('tool', '', { role: 'tool' }),
+      ]);
+
+      expect(walWrites().commits).toBe(3);
+      const after = rows(run);
+      expect(after.map(row => JSON.parse(row.entry).content)).toEqual(['done', 'filled', '', 'new']);
+      expect(after.slice(0, 3).map(row => row.sequence)).toEqual(before.map(row => row.sequence));
+      expect(after[3].sequence).toBeGreaterThan(before[2].sequence);
+      expect(after[0]).toEqual(before[0]);
+      expect(after[3].revision).toBeGreaterThan(before[2].revision);
+      expect(after[1].revision).toBeGreaterThan(after[3].revision);
+      expect(after[2].revision).toBeGreaterThan(after[1].revision);
+      expect(JSON.parse(after[2].entry)).not.toHaveProperty('toolName');
+      expect(JSON.parse(after[2].entry)).not.toHaveProperty('isError');
+      expect(rows(other)).toEqual(otherBefore);
+
+      await write(run, [entry('a', 'draft'), entry('b', 'between'), entry('a', 'final')]);
+
+      const [a, b] = rows(run).slice(-2);
+      expect([JSON.parse(a.entry).content, JSON.parse(b.entry).content]).toEqual(['final', 'between']);
+      expect(b.sequence).toBeGreaterThan(a.sequence);
+      expect(a.revision).toBeGreaterThan(b.revision);
+
+      const kept = rows(run);
+      for (const column of ['deleted_at', 'rewind_at']) {
+        rawDb.prepare(`UPDATE subagent_runs SET ${column} = 100 WHERE id = ?`).run(run);
+        resetWal();
+        await write(run, [entry('answer', 'changed'), entry('late', 'new')]);
+        expect(walWrites().commits).toBe(0);
+        expect(rows(run)).toEqual(kept);
+        rawDb.prepare(`UPDATE subagent_runs SET ${column} = NULL WHERE id = ?`).run(run);
+      }
+
+      const aliases = () => rawDb.prepare('SELECT alias FROM subagent_run_aliases WHERE run_id = ? ORDER BY alias').all(run);
+      const projected = aliases();
+      expect(projected).not.toEqual([]);
+      rawDb.prepare('DELETE FROM subagent_run_aliases WHERE run_id = ?').run(run);
+      await persistSubagentTaskUpdate('session-1', updates[0]);
+      expect(aliases()).toEqual(projected);
+    });
+
+    it('keeps the written prefix on failure and leaves every retry to the caller', async () => {
+      const { runIds: [run], resetWal, walWrites } = await openTranscriptFile(['first']);
+      const stored = entry('stored', 'kept');
+      await write(run, [stored]);
+      const batch = [stored, entry('small', 'fits'), entry('huge', 'x'.repeat(100_000)), entry('last', 'after')];
+      const exec = client.exec;
+      let calls = 0;
+      client.exec = (sql, params) => {
+        calls += 1;
+        return exec(sql, params);
+      };
+      rawDb.pragma(`max_page_count = ${(rawDb.pragma('page_count', { simple: true }) as number) + 1}`);
+
+      await expect(write(run, batch)).rejects.toMatchObject({ code: 'SQLITE_FULL' });
+      expect(calls).toBe(3);
+      const prefix = rows(run);
+      expect(prefix.map(row => JSON.parse(row.entry).content)).toEqual(['kept', 'fits']);
+      resetWal();
+
+      await expect(write(run, batch)).rejects.toMatchObject({ code: 'SQLITE_FULL' });
+      expect(calls).toBe(6);
+      expect(walWrites().commits).toBe(0);
+      expect(rows(run)).toEqual(prefix);
+
+      rawDb.pragma('max_page_count = 1000000');
+      await write(run, batch);
+      expect(walWrites().commits).toBe(2);
+      expect(rows(run).slice(0, 2)).toEqual(prefix);
+      expect(rows(run)).toHaveLength(4);
+
+      calls = 0;
+      client.exec = async () => {
+        calls += 1;
+        throw new Error('unknown failure');
+      };
+      await expect(write(run, batch)).rejects.toThrow('unknown failure');
+      expect(calls).toBe(1);
     });
   });
 

@@ -52,9 +52,11 @@ export async function persistSubagentTranscript(runId: string, raw: unknown, all
       `INSERT INTO subagent_transcript_entries (run_id, event_id, entry, revision)
        SELECT id, ?, ?, (SELECT coalesce(max(revision), 0) + 1 FROM subagent_transcript_entries WHERE run_id = ?)
        FROM subagent_runs WHERE id = ? AND deleted_at IS NULL AND rewind_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM subagent_transcript_entries WHERE run_id = ? AND event_id = ?
+           AND json_remove(entry, '$.occurredAt') = json_remove(?, '$.occurredAt'))
        ON CONFLICT (run_id, event_id) DO UPDATE SET entry = excluded.entry, revision = excluded.revision
        WHERE json_remove(entry, '$.occurredAt') <> json_remove(excluded.entry, '$.occurredAt')`,
-      [id, payload, runId, runId],
+      [id, payload, runId, runId, runId, id, payload],
     );
   }
 }
