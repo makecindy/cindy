@@ -643,30 +643,48 @@ describe('chat private media', () => {
       }
       return t.api(route, method, data, actor);
     }) as unknown as ChatApi;
-    const readFirst = vi.fn(async () => Buffer.from('%PDF-1.7\nfirst'));
-    const readSecond = vi.fn(async () => Buffer.from('%PDF-1.7\nsecond'));
-    const readThird = vi.fn(async () => Buffer.from('%PDF-1.7\nthird'));
+    const firstBytes = Buffer.from('%PDF-1.7\nfirst');
+    const secondBytes = Buffer.from('%PDF-1.7\nsecond');
+    const thirdBytes = Buffer.from('%PDF-1.7\nthird');
+    const readFirst = vi.fn(async () => firstBytes);
+    const readSecond = vi.fn(async () => secondBytes);
+    const readThird = vi.fn(async () => thirdBytes);
     const files = [
-      { ...attachment, id: 'first', name: 'first.pdf', category: 'file' as const, mimeType: 'application/pdf', size: 14, url: null, readBytes: readFirst },
-      { ...attachment, id: 'second', name: 'second.pdf', category: 'file' as const, mimeType: 'application/pdf', size: 15, url: null, readBytes: readSecond },
-      { ...attachment, id: 'third', name: 'third.pdf', category: 'file' as const, mimeType: 'application/pdf', size: 14, url: null, readBytes: readThird },
+      { ...attachment, id: 'first', name: 'first.pdf', category: 'file' as const, mimeType: 'application/pdf', size: firstBytes.length, url: null, readBytes: readFirst },
+      { ...attachment, id: 'second', name: 'second.pdf', category: 'file' as const, mimeType: 'application/pdf', size: secondBytes.length, url: null, readBytes: readSecond },
+      { ...attachment, id: 'third', name: 'third.pdf', category: 'file' as const, mimeType: 'application/pdf', size: thirdBytes.length, url: null, readBytes: readThird },
     ];
     const media = createChatMedia(api, () => true, 'https://chat.example.test');
     const onUploaded = vi.fn();
     const partial = new Map<number, { type: 'media'; mediaId: string; caption?: string }>();
     const partialOrder: number[] = [];
+    const partialHashes = new Map<number, string | undefined>();
+    const observedHashes = new Map<number, string>();
 
     await expect(
       media.upload('room', 'op-partial', files, 'actor', undefined, undefined, onUploaded, {
-        onPartialUploaded: (index, item, block) => {
+        onContentHash: (index, item, contentSha256) => {
+          expect(item.name).toBe(files[index]!.name);
+          observedHashes.set(index, contentSha256);
+        },
+        onPartialUploaded: (index, item, block, contentSha256) => {
           partialOrder.push(index);
           expect(item.name).toBe(files[index]!.name);
           partial.set(index, block as { type: 'media'; mediaId: string; caption?: string });
+          partialHashes.set(index, contentSha256);
         },
       }),
     ).rejects.toMatchObject({ message: 'SERVICE_UNAVAILABLE', status: 503 });
 
     expect(onUploaded).not.toHaveBeenCalled();
+    expect(readFirst).toHaveBeenCalledTimes(1);
+    expect(readSecond).toHaveBeenCalledTimes(1);
+    expect(readThird).toHaveBeenCalledTimes(1);
+    expect(observedHashes.get(0)).toBe(createHash('sha256').update(firstBytes).digest('hex'));
+    expect(observedHashes.get(1)).toBe(createHash('sha256').update(secondBytes).digest('hex'));
+    expect(observedHashes.get(2)).toBe(createHash('sha256').update(thirdBytes).digest('hex'));
+    expect(partialHashes.get(0)).toBe(observedHashes.get(0));
+    expect(partialHashes.get(2)).toBe(observedHashes.get(2));
     expect(partialOrder).toEqual([0, 2]);
     expect(partial.get(0)).toMatchObject({ type: 'media', caption: 'first.pdf' });
     expect(partial.get(2)).toMatchObject({ type: 'media', caption: 'third.pdf' });

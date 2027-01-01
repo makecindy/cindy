@@ -2874,4 +2874,164 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('reads each attachment once per attempt on idempotent partial upload failure and retry reuse', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-agent-single-read-'));
+    const blobDir = path.join(tmpDir, 'blobs');
+    await fs.mkdir(blobDir, { recursive: true });
+    try {
+      const makePng = (tag: number) => Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, tag,
+      ]);
+      const payloads = [makePng(0x51), makePng(0x52), makePng(0x53)];
+      const blobs = payloads.map(bytes => {
+        const hash = createHash('sha256').update(bytes).digest('hex');
+        const name = `${hash}.png`;
+        return {
+          bytes,
+          hash,
+          name,
+          url: `cindy-media://blobs/${name}`,
+          absPath: path.join(blobDir, name),
+        };
+      });
+      const now = Date.now();
+      const sqlQuote = (v: string) => `'${v.replaceAll("'", "''")}'`;
+      for (const blob of blobs) {
+        await fs.writeFile(blob.absPath, blob.bytes);
+        await db.exec(
+          `INSERT INTO media_refs (hash, ref_kind, ref_id, origin_kind, origin_id, origin_session_id, created_at) VALUES (${sqlQuote(blob.hash)}, 'session-attachment', 'bot-private', 'tool', 'gen', 'bot-private', ${now})`,
+        );
+      }
+
+      const readCounts = new Map<string, number>();
+      const blobStore = {
+        parseBlobUrl(url: string) {
+          const match = /^(?:cindy-media|xdt-image):\/\/blobs\/([0-9a-f]{64})(\.[a-z0-9]+)$/i.exec(url);
+          return match ? { hash: match[1]!.toLowerCase(), ext: match[2]!.toLowerCase() } : null;
+        },
+        resolveSafe(url: string) {
+          const parsed = this.parseBlobUrl(url)!;
+          return { absPath: path.join(blobDir, `${parsed.hash}${parsed.ext}`), mimeType: 'image/png', hash: parsed.hash };
+        },
+        async readFile(url: string) {
+          readCounts.set(url, (readCounts.get(url) ?? 0) + 1);
+          const resolved = this.resolveSafe(url);
+          return { buffer: await fs.readFile(resolved.absPath), mimeType: resolved.mimeType };
+        },
+      };
+      const prepareReplyImages = createChatReplyImagePreparer({
+        blobStore,
+        db: () => db,
+        materializeTaskImageTextResult: async (_sid, text) => ({ text, replacements: new Map(), failures: [] }),
+      });
+
+      const uploadedNames: string[] = [];
+      const uploadAttempts = new Map<string, number>();
+      let failSecond = true;
+      const putFetch = vi.fn(async () => new Response('', { status: 200 }));
+      const mediaCore = createChatMediaCore(
+        {
+          fetch: putFetch,
+          readMedia: async () => { throw new Error('unexpected readMedia'); },
+          supportedMime: () => true,
+          cacheGeneration: () => 0,
+          captureCacheValidity: () => () => {},
+          isTransientGetTransportReset: () => false,
+          persistentImageCache: () => null,
+        },
+        async (route, _method, data) => {
+          if (route.endsWith('/media')) {
+            const body = data as { name: string };
+            uploadedNames.push(body.name);
+            const attempt = (uploadAttempts.get(body.name) ?? 0) + 1;
+            uploadAttempts.set(body.name, attempt);
+            if (body.name === blobs[1]!.name && failSecond) {
+              failSecond = false;
+              throw new ChatResponseError('SERVICE_UNAVAILABLE', 503);
+            }
+            const id = `single-read-${body.name}-${attempt}`;
+            return { id, uploadUrl: `https://upload.example.test/${id}` } as never;
+          }
+          if (route.endsWith('/complete')) return {} as never;
+          throw new Error(`unexpected ${route}`);
+        },
+        () => true,
+        'https://chat.example.test',
+      );
+
+      const uploadReadCountsPerCall: number[][] = [];
+      const h = createHarness({
+        uploadMedia: (roomId, source, attachments, actorId, assertCurrent, onFileOmitted, onUploaded, uploadOptions) => {
+          const callCounts = attachments.map(() => 0);
+          uploadReadCountsPerCall.push(callCounts);
+          const instrumented = attachments.map((item, index) => (
+            item.readBytes
+              ? {
+                ...item,
+                readBytes: async () => {
+                  callCounts[index] = (callCounts[index] ?? 0) + 1;
+                  return item.readBytes!();
+                },
+              }
+              : item
+          ));
+          return mediaCore.upload(
+            roomId,
+            source,
+            instrumented,
+            actorId,
+            assertCurrent,
+            onFileOmitted,
+            onUploaded,
+            uploadOptions,
+          );
+        },
+        attachments: { blobStore, prepareReplyImages },
+      });
+
+      const urls = blobs.map(blob => blob.url);
+      const first = await h.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '单次读取校验',
+        attachments: urls,
+        asTeammate: true,
+        idempotencyKey: 'idem-single-read-1',
+      });
+      expect(first.ok).toBe(false);
+      expect(blobs.map(blob => readCounts.get(blob.url) ?? 0)).toEqual([1, 1, 1]);
+      expect(uploadReadCountsPerCall).toEqual([[1, 1, 1]]);
+      expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages'))).toHaveLength(0);
+
+      readCounts.clear();
+      uploadedNames.length = 0;
+      putFetch.mockClear();
+      const retry = await h.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '单次读取校验',
+        attachments: urls,
+        asTeammate: true,
+        idempotencyKey: 'idem-single-read-1',
+      });
+      expect(blobs.map(blob => readCounts.get(blob.url) ?? 0)).toEqual([1, 1, 1]);
+      expect(uploadReadCountsPerCall).toEqual([[1, 1, 1], [0, 1, 0]]);
+      expect(uploadedNames).toEqual([blobs[1]!.name]);
+      expect(putFetch).toHaveBeenCalledTimes(1);
+      expect(retry).toMatchObject({
+        ok: true,
+        attachments: [
+          { media_id: `single-read-${blobs[0]!.name}-1`, name: blobs[0]!.name },
+          { media_id: `single-read-${blobs[1]!.name}-2`, name: blobs[1]!.name },
+          { media_id: `single-read-${blobs[2]!.name}-1`, name: blobs[2]!.name },
+        ],
+      });
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -385,7 +385,8 @@ type SavedSend = {
 
 type PartialAttachmentUpload = {
   signature: string;
-  fingerprints: string[];
+  attachmentMetas: string[];
+  fingerprints: Map<number, string>;
   uploadedBlocks: Map<number, ChatContentBlock>;
   pluginScope?: 'public' | 'organization';
 };
@@ -407,7 +408,15 @@ function shouldDiscardPartialUploadCache(error: unknown): boolean {
   return isPermanentAttachmentUploadError(error);
 }
 
-function sameFingerprints(left: readonly string[], right: readonly string[]): boolean {
+function attachmentMeta(attachment: ChatUploadAttachment): string {
+  return JSON.stringify([attachment.id, attachment.name, attachment.mimeType, attachment.size]);
+}
+
+function attachmentFingerprint(attachment: ChatUploadAttachment, contentSha256: string): string {
+  return JSON.stringify([attachment.id, attachment.name, attachment.mimeType, attachment.size, contentSha256]);
+}
+
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) {
     if (left[index] !== right[index]) return false;
@@ -415,24 +424,28 @@ function sameFingerprints(left: readonly string[], right: readonly string[]): bo
   return true;
 }
 
-async function fingerprintExplicitAttachments(
-  attachments: readonly ChatUploadAttachment[],
-  assertCurrent: () => Promise<void>,
-): Promise<string[]> {
-  const fingerprints: string[] = [];
-  for (const attachment of attachments) {
-    await assertCurrent();
-    attachment.assertCurrent?.();
-    if (!attachment.readBytes) {
-      throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `无法读取附件文件：${attachment.name}`);
-    }
-    const bytes = await attachment.readBytes();
-    await assertCurrent();
-    attachment.assertCurrent?.();
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    fingerprints.push(JSON.stringify([attachment.id, attachment.name, attachment.mimeType, attachment.size, sha256]));
+function compatibleFingerprints(existing: ReadonlyMap<number, string>, next: ReadonlyMap<number, string>): boolean {
+  for (const [index, fingerprint] of next) {
+    const previous = existing.get(index);
+    if (previous && previous !== fingerprint) return false;
   }
-  return fingerprints;
+  return true;
+}
+
+async function readAttachmentFingerprint(
+  attachment: ChatUploadAttachment,
+  assertCurrent: () => Promise<void>,
+): Promise<string> {
+  await assertCurrent();
+  attachment.assertCurrent?.();
+  if (!attachment.readBytes) {
+    throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `无法读取附件文件：${attachment.name}`);
+  }
+  const bytes = await attachment.readBytes();
+  await assertCurrent();
+  attachment.assertCurrent?.();
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  return attachmentFingerprint(attachment, sha256);
 }
 
 function attachmentReceipts(content: unknown): Array<{ media_id: string | null; name: string }> {
@@ -488,7 +501,8 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
   const savePartialAttachmentUpload = (
     key: string,
     signature: string,
-    fingerprints: string[],
+    attachmentMetas: string[],
+    fingerprints: ReadonlyMap<number, string>,
     uploadedBlocks: ReadonlyMap<number, ChatContentBlock>,
     pluginScope?: 'public' | 'organization',
   ) => {
@@ -498,9 +512,15 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       if (
         existing.signature !== signature
         || existing.pluginScope !== pluginScope
-        || !sameFingerprints(existing.fingerprints, fingerprints)
+        || !sameStringList(existing.attachmentMetas, attachmentMetas)
+        || !compatibleFingerprints(existing.fingerprints, fingerprints)
       ) {
         return;
+      }
+      for (const [index, fingerprint] of fingerprints) {
+        if (!existing.fingerprints.has(index)) {
+          existing.fingerprints.set(index, fingerprint);
+        }
       }
       for (const [index, block] of uploadedBlocks) {
         if (!existing.uploadedBlocks.has(index)) {
@@ -512,7 +532,8 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     }
     rememberPartialAttachmentUpload(key, {
       signature,
-      fingerprints,
+      attachmentMetas,
+      fingerprints: new Map(fingerprints),
       uploadedBlocks: new Map(uploadedBlocks),
       ...(pluginScope ? { pluginScope } : {}),
     });
@@ -574,7 +595,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
       guard.check?.();
     };
     let prepared: Awaited<ReturnType<typeof prepareExplicitGroupAttachments>>;
-    let fingerprints: string[] = [];
     try {
       await assertCurrent();
       prepared = await prepareExplicitGroupAttachments(
@@ -591,28 +611,71 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           assertCurrent,
         );
       }
-      fingerprints = await fingerprintExplicitAttachments(prepared.attachments, assertCurrent);
     } catch (error) {
       if (idempotency && shouldDiscardPartialUploadCache(error)) {
         partialAttachmentUploads.delete(idempotency.cacheKey);
       }
       throw error;
     }
+    const attachmentMetas = prepared.attachments.map(attachmentMeta);
     const partial = partialAttachmentUploads.get(idempotency.cacheKey);
     if (
       partial
       && (partial.signature !== idempotency.signature
         || partial.pluginScope !== idempotency.pluginScope
-        || !sameFingerprints(partial.fingerprints, fingerprints))
+        || !sameStringList(partial.attachmentMetas, attachmentMetas))
     ) {
       throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
     }
-    const reusedBlocks = partial ? new Map(partial.uploadedBlocks) : undefined;
+    const reusedBlocks = new Map<number, ChatContentBlock>();
+    const observedFingerprints = new Map<number, string>();
+    if (partial) {
+      for (const [index, block] of partial.uploadedBlocks) {
+        const attachment = prepared.attachments[index];
+        const expectedFingerprint = partial.fingerprints.get(index);
+        if (!attachment || !expectedFingerprint) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+        }
+        let currentFingerprint: string;
+        try {
+          currentFingerprint = await readAttachmentFingerprint(attachment, assertCurrent);
+        } catch (error) {
+          if (shouldDiscardPartialUploadCache(error)) {
+            partialAttachmentUploads.delete(idempotency.cacheKey);
+          }
+          throw error;
+        }
+        if (currentFingerprint !== expectedFingerprint) {
+          throw new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+        }
+        observedFingerprints.set(index, currentFingerprint);
+        reusedBlocks.set(index, block);
+      }
+    }
     const partialUploaded = new Map<number, ChatContentBlock>(reusedBlocks);
     let uploadErrors: readonly unknown[] = [];
+    let contentConflictError: AgentGroupToolError | null = null;
+    const uploadAssertCurrent = async () => {
+      await assertCurrent();
+      if (contentConflictError) throw contentConflictError;
+    };
     const uploadOptions: ChatMediaUploadOptions = {
-      ...(reusedBlocks?.size ? { reusedBlocks } : {}),
-      onPartialUploaded: (index, _attachment, block) => {
+      ...(reusedBlocks.size ? { reusedBlocks } : {}),
+      onContentHash: (index, attachment, contentSha256) => {
+        const currentFingerprint = attachmentFingerprint(attachment, contentSha256);
+        const expectedFingerprint = partial?.fingerprints.get(index);
+        if (expectedFingerprint && expectedFingerprint !== currentFingerprint) {
+          contentConflictError ??= new AgentGroupToolError('INVALID_PARAMS', '同一幂等键只能重试原消息。');
+          throw contentConflictError;
+        }
+        observedFingerprints.set(index, currentFingerprint);
+      },
+      onPartialUploaded: (index, attachment, block, contentSha256) => {
+        const fingerprint = contentSha256
+          ? attachmentFingerprint(attachment, contentSha256)
+          : observedFingerprints.get(index);
+        if (!fingerprint) return;
+        observedFingerprints.set(index, fingerprint);
         partialUploaded.set(index, block);
       },
       onPartialFailed: errors => {
@@ -625,20 +688,27 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         `agent-tool:${operationId}`,
         prepared.attachments,
         authorActorId,
-        assertCurrent,
+        uploadAssertCurrent,
         undefined,
         undefined,
         uploadOptions,
       );
     } catch (error) {
       const allErrors = uploadErrors.length ? uploadErrors : [error];
+      const conflictError = allErrors.find(
+        item => item instanceof AgentGroupToolError && item.errorCode === 'INVALID_PARAMS',
+      );
+      if (conflictError) {
+        throw conflictError;
+      }
       if (allErrors.some(shouldDiscardPartialUploadCache)) {
         partialAttachmentUploads.delete(idempotency.cacheKey);
       } else if (partialUploaded.size > 0) {
         savePartialAttachmentUpload(
           idempotency.cacheKey,
           idempotency.signature,
-          fingerprints,
+          attachmentMetas,
+          observedFingerprints,
           partialUploaded,
           idempotency.pluginScope,
         );
