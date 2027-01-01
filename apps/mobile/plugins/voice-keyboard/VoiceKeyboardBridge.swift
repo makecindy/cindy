@@ -353,7 +353,12 @@ final class VoiceKeyboardBridge: ObservableObject {
             lastUndoEntry = (insertedText: text, previousText: replacedSelection)
           }
           canUndo = true
-          UINotificationFeedbackGenerator().notificationOccurred(.success)
+          if let message = state.errorMessage, !message.isEmpty {
+            showNotice(message)
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+          } else {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+          }
         }
       }
       pendingTranslationCharCount = nil

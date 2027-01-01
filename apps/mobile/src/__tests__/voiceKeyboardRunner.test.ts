@@ -685,4 +685,190 @@ describe('VoiceKeyboardRunner', () => {
     expect(captureEvents).toEqual([true, false]);
     expect(states.at(-1)?.phase).toBe('idle');
   });
+
+  it('aborts an in-flight superseding start when stop arrives during previous session cleanup', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    let resolveFirstCancel!: () => void;
+    const firstSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => ''),
+      cancel: vi.fn(() => new Promise<void>((resolve) => {
+        resolveFirstCancel = resolve;
+      })),
+      currentDraft: vi.fn(() => ''),
+    };
+    const secondStartSpy = vi.fn(async () => undefined);
+    const secondSession: MobileVoiceControllerSession = {
+      start: secondStartSpy,
+      stop: vi.fn(async () => ''),
+      cancel: vi.fn(async () => undefined),
+      currentDraft: vi.fn(() => ''),
+    };
+    const createSession = vi.fn()
+      .mockReturnValueOnce(firstSession)
+      .mockReturnValueOnce(secondSession);
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession,
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-first',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    const supersedingStart = runner.handleCommand({
+      id: 'utt-second',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_001_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-second',
+      action: 'stop',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_002_000,
+    });
+
+    resolveFirstCancel();
+    await supersedingStart;
+
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(secondStartSpy).not.toHaveBeenCalled();
+    expect(captureEvents).toEqual([true, false]);
+    expect(states.at(-1)?.phase).toBe('idle');
+    expect(states.at(-1)?.commandId).toBe('utt-second');
+  });
+
+  it('delivers salvaged transcript with notice when terminal ASR error occurs after recognition', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    let onDraftChangedCb: ((next: string) => void) | undefined;
+    let onErrorCb: ((message: string) => void) | undefined;
+    const cancelSpy = vi.fn(async () => undefined);
+    const fakeSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => ''),
+      cancel: cancelSpy,
+      currentDraft: vi.fn(() => ''),
+    };
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: (options) => {
+        onDraftChangedCb = options.onDraftChanged;
+        onErrorCb = options.onError;
+        return fakeSession;
+      },
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-salvage',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    onDraftChangedCb?.('今天下午三点开会');
+    onErrorCb?.('语音连接中断，已保留识别内容');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(captureEvents).toEqual([true, false]);
+    expect(states.at(-1)?.phase).toBe('committed');
+    expect(states.at(-1)?.commandId).toBe('utt-salvage');
+    expect(states.at(-1)?.finalText).toBe('今天下午三点开会');
+    expect(states.at(-1)?.errorMessage).toBe('语音连接中断，已保留识别内容');
+  });
+
+  it('ignores stale stop and cancel commands for superseded utterances', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    const firstCancelSpy = vi.fn(async () => undefined);
+    const secondCancelSpy = vi.fn(async () => undefined);
+    const firstSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => ''),
+      cancel: firstCancelSpy,
+      currentDraft: vi.fn(() => ''),
+    };
+    const secondSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => 'Second utterance text'),
+      cancel: secondCancelSpy,
+      currentDraft: vi.fn(() => ''),
+    };
+    const createSession = vi.fn()
+      .mockReturnValueOnce(firstSession)
+      .mockReturnValueOnce(secondSession);
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession,
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-old',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-new',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_001_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-old',
+      action: 'stop',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_002_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-old',
+      action: 'cancel',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_003_000,
+    });
+
+    expect(secondCancelSpy).not.toHaveBeenCalled();
+    expect(states.at(-1)?.phase).toBe('listening');
+    expect(states.at(-1)?.commandId).toBe('utt-new');
+
+    await runner.handleCommand({
+      id: 'utt-new',
+      action: 'stop',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_004_000,
+    });
+
+    expect(captureEvents).toEqual([true, true, false]);
+    expect(states.at(-1)?.phase).toBe('committed');
+    expect(states.at(-1)?.finalText).toBe('Second utterance text');
+  });
 });

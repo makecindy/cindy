@@ -58,27 +58,22 @@ interface ActiveCapture {
   deliveryMode: VoiceKeyboardDeliveryMode;
   targetLanguage: VoiceKeyboardTargetLanguage;
   captureReleased: boolean;
+  draftText: string;
   rawSubmittedText: string;
   settled: string;
   pending: string;
   level: number;
 }
 
-interface PendingFinalization {
-  commandId: string;
-  generation: number;
-  session: MobileVoiceControllerSession;
-}
-
-interface PendingStart {
-  commandId: string;
-  generation: number;
-}
+type CaptureLifecycle =
+  | { kind: 'idle' }
+  | { kind: 'starting'; commandId: string; generation: number }
+  | { kind: 'listening'; capture: ActiveCapture }
+  | { kind: 'finalizing'; capture: ActiveCapture };
 
 export class VoiceKeyboardRunner {
-  private activeCapture: ActiveCapture | null = null;
-  private pendingStart: PendingStart | null = null;
-  private pendingFinalization: PendingFinalization | null = null;
+  private lifecycle: CaptureLifecycle = { kind: 'idle' };
+  private pendingTeardown: Promise<void> | null = null;
   private captureGeneration = 0;
   private lastHandledCommandKey: string | null = null;
   private readonly armDurationSeconds: number;
@@ -110,10 +105,11 @@ export class VoiceKeyboardRunner {
     }));
   }
 
-  publishIdle(): void {
+  publishIdle(commandId = ''): void {
     this.publish(createVoiceKeyboardState({
       armedUntilMs: this.deps.native.getArmedUntilMs(),
       phase: 'idle',
+      commandId,
       updatedAtMs: this.now(),
     }));
   }
@@ -144,31 +140,90 @@ export class VoiceKeyboardRunner {
 
   async dispose(): Promise<void> {
     this.captureGeneration += 1;
-    const active = this.activeCapture;
-    const pending = this.pendingFinalization;
-    this.activeCapture = null;
-    this.pendingStart = null;
-    this.pendingFinalization = null;
-    if (active) {
-      await active.session.cancel().catch(() => undefined);
-    }
-    if (pending && pending.session !== active?.session) {
-      await pending.session.cancel().catch(() => undefined);
+    const session = this.sessionFromLifecycle(this.lifecycle);
+    this.lifecycle = { kind: 'idle' };
+    if (session) {
+      await this.runTeardown(session);
+    } else if (this.pendingTeardown) {
+      await this.pendingTeardown;
     }
     this.deps.native.setAudioCaptureActive(false);
   }
 
+  private sessionFromLifecycle(lifecycle: CaptureLifecycle): MobileVoiceControllerSession | null {
+    if (lifecycle.kind === 'listening' || lifecycle.kind === 'finalizing') {
+      return lifecycle.capture.session;
+    }
+    return null;
+  }
+
+  private runTeardown(session: MobileVoiceControllerSession, onSettled?: () => void): Promise<void> {
+    const teardown = session.cancel().catch(() => undefined).finally(() => {
+      if (this.pendingTeardown === teardown) {
+        this.pendingTeardown = null;
+      }
+      onSettled?.();
+    });
+    this.pendingTeardown = teardown;
+    return teardown;
+  }
+
+  private readSalvagedTranscript(capture: ActiveCapture): string {
+    return (
+      capture.session.currentDraft().trim()
+      || capture.draftText.trim()
+      || capture.rawSubmittedText.trim()
+      || capture.settled.trim()
+    );
+  }
+
+  private publishFailureOrSalvage(
+    capture: ActiveCapture,
+    salvaged: string,
+    message: string,
+    armedUntilMs?: number,
+  ): void {
+    if (salvaged) {
+      this.publish(createVoiceKeyboardState({
+        armedUntilMs: armedUntilMs ?? this.deps.native.getArmedUntilMs(),
+        phase: 'committed',
+        commandId: capture.commandId,
+        finalText: salvaged,
+        finalMode: capture.deliveryMode,
+        targetLanguage: capture.targetLanguage,
+        errorMessage: message,
+        updatedAtMs: this.now(),
+      }));
+      return;
+    }
+    this.publishError(capture.commandId, message);
+  }
+
   private publishCurrentStatus(): void {
     const armedUntilMs = this.deps.native.getArmedUntilMs();
-    if (this.activeCapture) {
+    if (this.lifecycle.kind === 'listening') {
+      const { capture } = this.lifecycle;
       this.publish(createVoiceKeyboardState({
         armedUntilMs,
         phase: 'listening',
-        commandId: this.activeCapture.commandId,
-        settled: this.activeCapture.settled,
-        pending: this.activeCapture.pending,
-        level: this.activeCapture.level,
-        targetLanguage: this.activeCapture.targetLanguage,
+        commandId: capture.commandId,
+        settled: capture.settled,
+        pending: capture.pending,
+        level: capture.level,
+        targetLanguage: capture.targetLanguage,
+        updatedAtMs: this.now(),
+      }));
+      return;
+    }
+    if (this.lifecycle.kind === 'finalizing') {
+      const { capture } = this.lifecycle;
+      this.publish(createVoiceKeyboardState({
+        armedUntilMs,
+        phase: capture.deliveryMode === 'translate' ? 'translating' : 'refining',
+        commandId: capture.commandId,
+        settled: capture.settled,
+        pending: capture.pending,
+        targetLanguage: capture.targetLanguage,
         updatedAtMs: this.now(),
       }));
       return;
@@ -186,25 +241,18 @@ export class VoiceKeyboardRunner {
       return;
     }
     const generation = ++this.captureGeneration;
-    const previousActive = this.activeCapture;
-    const previousPending = this.pendingFinalization;
-    this.activeCapture = null;
-    this.pendingFinalization = null;
-    this.pendingStart = { commandId: command.id, generation };
-    if (previousActive) {
-      await previousActive.session.cancel().catch(() => undefined);
+    const previousSession = this.sessionFromLifecycle(this.lifecycle);
+    const priorTeardown = this.pendingTeardown;
+    this.lifecycle = { kind: 'starting', commandId: command.id, generation };
+
+    const cleanupTasks: Promise<void>[] = [];
+    if (priorTeardown) cleanupTasks.push(priorTeardown);
+    if (previousSession) cleanupTasks.push(this.runTeardown(previousSession));
+    if (cleanupTasks.length > 0) {
+      await Promise.all(cleanupTasks);
     }
-    if (previousPending && previousPending.session !== previousActive?.session) {
-      await previousPending.session.cancel().catch(() => undefined);
-    }
-    if (this.captureGeneration !== generation) {
-      if (this.pendingStart?.generation === generation) {
-        this.pendingStart = null;
-      }
+    if (this.lifecycle.kind !== 'starting' || this.lifecycle.generation !== generation || this.captureGeneration !== generation) {
       return;
-    }
-    if (this.pendingStart?.generation === generation) {
-      this.pendingStart = null;
     }
 
     const armedUntilMs = this.deps.native.armBackgroundAudio(this.armDurationSeconds);
@@ -231,7 +279,6 @@ export class VoiceKeyboardRunner {
       command.targetLanguage,
     );
 
-    let draftText = '';
     const createSession = this.deps.createSession ?? createMobileVoiceControllerSession;
     const capture: ActiveCapture = {
       commandId: command.id,
@@ -243,6 +290,7 @@ export class VoiceKeyboardRunner {
       deliveryMode: command.deliveryMode,
       targetLanguage: command.targetLanguage,
       captureReleased: false,
+      draftText: '',
       rawSubmittedText: '',
       settled: '',
       pending: '',
@@ -270,12 +318,18 @@ export class VoiceKeyboardRunner {
         onError: audioOptions.onError,
         signal: audioOptions.signal,
       }),
-      readCurrentDraft: () => draftText,
+      readCurrentDraft: () => capture.draftText,
       onDraftChanged: (nextDraft) => {
-        draftText = nextDraft;
+        capture.draftText = nextDraft;
       },
       onLiveTranscript: ({ settled, pending }) => {
-        if (this.captureGeneration !== generation || this.activeCapture?.commandId !== command.id) return;
+        if (
+          this.captureGeneration !== generation
+          || this.lifecycle.kind !== 'listening'
+          || this.lifecycle.capture !== capture
+        ) {
+          return;
+        }
         capture.settled = settled;
         capture.pending = pending;
         this.publish(createVoiceKeyboardState({
@@ -290,7 +344,13 @@ export class VoiceKeyboardRunner {
         }));
       },
       onAudioLevel: (level) => {
-        if (this.captureGeneration !== generation || this.activeCapture?.commandId !== command.id) return;
+        if (
+          this.captureGeneration !== generation
+          || this.lifecycle.kind !== 'listening'
+          || this.lifecycle.capture !== capture
+        ) {
+          return;
+        }
         capture.level = level;
         this.publish(createVoiceKeyboardState({
           armedUntilMs: this.deps.native.getArmedUntilMs() || armedUntilMs,
@@ -312,19 +372,27 @@ export class VoiceKeyboardRunner {
         }
       },
       onError: (message) => {
-        if (this.captureGeneration !== generation || this.activeCapture?.commandId !== command.id) return;
-        this.activeCapture = null;
-        void capture.session.cancel().catch(() => undefined).finally(() => {
-          if (this.captureGeneration === generation && !this.activeCapture && !this.pendingFinalization) {
+        if (
+          this.captureGeneration !== generation
+          || this.lifecycle.kind !== 'listening'
+          || this.lifecycle.capture !== capture
+        ) {
+          return;
+        }
+        const salvaged = this.readSalvagedTranscript(capture);
+        const settledGeneration = ++this.captureGeneration;
+        this.lifecycle = { kind: 'idle' };
+        void this.runTeardown(capture.session, () => {
+          if (this.captureGeneration === settledGeneration && this.lifecycle.kind === 'idle') {
             this.deps.native.setAudioCaptureActive(false);
           }
         });
-        this.publishError(command.id, message);
+        this.publishFailureOrSalvage(capture, salvaged, message);
       },
     });
 
     capture.session = session;
-    this.activeCapture = capture;
+    this.lifecycle = { kind: 'listening', capture };
 
     this.publish(createVoiceKeyboardState({
       armedUntilMs,
@@ -337,30 +405,49 @@ export class VoiceKeyboardRunner {
     try {
       await session.start();
     } catch (error) {
-      if (this.captureGeneration !== generation) return;
-      if (this.activeCapture?.commandId === command.id) {
-        this.activeCapture = null;
+      if (
+        this.captureGeneration !== generation
+        || this.lifecycle.kind !== 'listening'
+        || this.lifecycle.capture !== capture
+      ) {
+        return;
       }
-      await session.cancel().catch(() => undefined);
-      if (this.captureGeneration !== generation) return;
+      const salvaged = this.readSalvagedTranscript(capture);
+      const settledGeneration = ++this.captureGeneration;
+      this.lifecycle = { kind: 'idle' };
+      await this.runTeardown(session);
+      if (this.captureGeneration !== settledGeneration || this.lifecycle.kind !== 'idle') return;
       this.deps.native.setAudioCaptureActive(false);
-      this.publishError(command.id, error instanceof Error ? error.message : String(error));
+      this.publishFailureOrSalvage(
+        capture,
+        salvaged,
+        error instanceof Error ? error.message : String(error),
+      );
     }
   }
 
   private async stopCapture(command: VoiceKeyboardCommand): Promise<void> {
-    const active = this.activeCapture;
-    if (!active || active.commandId !== command.id) {
-      this.publishIdle();
+    if (this.lifecycle.kind === 'starting') {
+      if (this.lifecycle.commandId !== command.id) return;
+      this.captureGeneration += 1;
+      this.lifecycle = { kind: 'idle' };
+      this.deps.native.setAudioCaptureActive(false);
+      this.publishIdle(command.id);
+      return;
+    }
+    if (this.lifecycle.kind === 'finalizing') {
+      return;
+    }
+    if (this.lifecycle.kind === 'idle') {
+      this.publishIdle(command.id);
+      return;
+    }
+    const active = this.lifecycle.capture;
+    if (active.commandId !== command.id) {
       return;
     }
     const generation = active.generation;
-    this.activeCapture = null;
-    this.pendingFinalization = {
-      commandId: command.id,
-      generation,
-      session: active.session,
-    };
+    this.lifecycle = { kind: 'finalizing', capture: active };
     const deliveryChanged = command.deliveryMode !== active.initialDeliveryMode
       || command.targetLanguage !== active.initialTargetLanguage;
     active.deliveryMode = command.deliveryMode;
@@ -381,23 +468,39 @@ export class VoiceKeyboardRunner {
       let finalText: string;
       if (deliveryChanged) {
         const stoppedDraft = (await active.session.stop({ refinementDeadlineMs: 0 })).trim();
-        if (this.captureGeneration !== generation) return;
+        if (
+          this.captureGeneration !== generation
+          || this.lifecycle.kind !== 'finalizing'
+          || this.lifecycle.capture !== active
+        ) {
+          return;
+        }
         this.releaseCaptureToKeepAlive(active);
         const rawSource = (active.rawSubmittedText || stoppedDraft).trim();
         if (rawSource) {
           finalText = await this.refineModeSwitchWithFallback(active.refiner, rawSource, command.id);
-          if (this.captureGeneration !== generation) return;
+          if (
+            this.captureGeneration !== generation
+            || this.lifecycle.kind !== 'finalizing'
+            || this.lifecycle.capture !== active
+          ) {
+            return;
+          }
         } else {
           finalText = '';
         }
       } else {
         finalText = (await active.session.stop()).trim();
-        if (this.captureGeneration !== generation) return;
-      }
-      if (this.pendingFinalization?.generation === generation) {
-        this.pendingFinalization = null;
+        if (
+          this.captureGeneration !== generation
+          || this.lifecycle.kind !== 'finalizing'
+          || this.lifecycle.capture !== active
+        ) {
+          return;
+        }
       }
       const renewedUntil = this.releaseCaptureToKeepAlive(active);
+      this.lifecycle = { kind: 'idle' };
       if (!finalText) {
         this.publish(createVoiceKeyboardState({
           armedUntilMs: renewedUntil,
@@ -417,12 +520,22 @@ export class VoiceKeyboardRunner {
         updatedAtMs: this.now(),
       }));
     } catch (error) {
-      if (this.captureGeneration !== generation) return;
-      if (this.pendingFinalization?.generation === generation) {
-        this.pendingFinalization = null;
+      if (
+        this.captureGeneration !== generation
+        || this.lifecycle.kind !== 'finalizing'
+        || this.lifecycle.capture !== active
+      ) {
+        return;
       }
-      this.releaseCaptureToKeepAlive(active);
-      this.publishError(command.id, error instanceof Error ? error.message : String(error));
+      const salvaged = this.readSalvagedTranscript(active);
+      const renewedUntil = this.releaseCaptureToKeepAlive(active);
+      this.lifecycle = { kind: 'idle' };
+      this.publishFailureOrSalvage(
+        active,
+        salvaged,
+        error instanceof Error ? error.message : String(error),
+        renewedUntil,
+      );
     }
   }
 
@@ -491,34 +604,27 @@ export class VoiceKeyboardRunner {
   }
 
   private async cancelCapture(commandId: string): Promise<void> {
-    const active = this.activeCapture;
-    const pending = this.pendingFinalization;
-    const starting = this.pendingStart;
-    const cancelActive = Boolean(active && (!commandId || active.commandId === commandId));
-    const cancelPending = Boolean(pending && (!commandId || pending.commandId === commandId));
-    const cancelStarting = Boolean(starting && (!commandId || starting.commandId === commandId));
-    if (cancelActive || cancelPending || cancelStarting) {
-      this.captureGeneration += 1;
-      if (cancelActive && active) {
-        this.activeCapture = null;
-      }
-      if (cancelPending && pending) {
-        this.pendingFinalization = null;
-      }
-      if (cancelStarting && starting) {
-        this.pendingStart = null;
-      }
-      if (cancelActive && active) {
-        await active.session.cancel().catch(() => undefined);
-      }
-      if (cancelPending && pending && pending.session !== active?.session) {
-        await pending.session.cancel().catch(() => undefined);
-      }
-    }
-    if (!this.activeCapture && !this.pendingFinalization && !this.pendingStart) {
+    if (this.lifecycle.kind === 'idle') {
       this.deps.native.setAudioCaptureActive(false);
+      this.publishIdle(commandId);
+      return;
     }
-    this.publishIdle();
+    const currentCommandId = this.lifecycle.kind === 'starting'
+      ? this.lifecycle.commandId
+      : this.lifecycle.capture.commandId;
+    if (commandId && currentCommandId !== commandId) {
+      return;
+    }
+    const session = this.sessionFromLifecycle(this.lifecycle);
+    const cancelledGeneration = ++this.captureGeneration;
+    this.lifecycle = { kind: 'idle' };
+    if (session) {
+      await this.runTeardown(session);
+    }
+    if (this.captureGeneration === cancelledGeneration && this.lifecycle.kind === 'idle') {
+      this.deps.native.setAudioCaptureActive(false);
+      this.publishIdle(currentCommandId);
+    }
   }
 
   private async translateText(command: VoiceKeyboardCommand): Promise<void> {
