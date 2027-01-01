@@ -51,20 +51,28 @@ function program(root: string, name: string, ...beside: string[]) {
   return file;
 }
 
+async function explainTimeout<T>(t: TestContext, explanation: string, work: () => Promise<T>) {
+  const explain = () => t.diagnostic(explanation);
+  t.signal.addEventListener('abort', explain, { once: true });
+  try { return await work(); } finally { t.signal.removeEventListener('abort', explain); }
+}
+
 async function startUnderLaunchd(t: TestContext, file: string, code = IDLE) {
-  const parent = spawn(process.execPath, ['-e', `
+  const { groups } = cleanup(t);
+  const launcher = spawn(process.execPath, ['-e', `
     const child = require('node:child_process').spawn(process.argv[1], ['-e', process.argv[2]], { detached: true, stdio: 'ignore' });
-    child.once('spawn', () => { process.stdout.write(String(child.pid)); child.unref(); });
-  `, file, code], { stdio: ['ignore', 'pipe', 'inherit'] });
-  const closed = once(parent, 'close');
-  const [data] = await Promise.race([
-    once(parent.stdout, 'data'),
-    closed.then(([exitCode]) => assert.fail(`${file} could not be started (launcher exit code ${exitCode})`)),
-  ]);
-  const pid = Number(String(data));
-  assert.ok(pid > 1);
-  cleanup(t).groups.push(pid);
-  await closed;
+    if (child.pid) require('node:fs').writeSync(1, String(child.pid));
+    child.unref();
+  `, file, code], { stdio: ['ignore', 'pipe', 'inherit'], signal: t.signal, killSignal: 'SIGKILL' });
+  let pid = 0;
+  launcher.stdout.on('data', data => {
+    pid = Number(String(data));
+    assert.ok(pid > 1);
+    groups.push(pid);
+    if (t.signal.aborted) stopGroup(pid);
+  });
+  const [exitCode] = await explainTimeout(t, `the launcher of ${file} never finished`, () => once(launcher, 'close'));
+  assert.ok(pid, `${file} could not be started (launcher exit code ${exitCode})`);
   return { pid, stop: () => stopGroup(pid) };
 }
 
@@ -73,22 +81,19 @@ function isRunning(pid: number) {
 }
 
 async function waitForProgram(t: TestContext, pid: number, expected: string, ready: () => boolean) {
-  const explain = () => t.diagnostic(`program ${pid} is still running but never ${expected}`);
-  t.signal.addEventListener('abort', explain, { once: true });
-  try {
+  await explainTimeout(t, `program ${pid} is still running but never ${expected}`, async () => {
     while (!ready()) {
       if (!isRunning(pid) && !ready()) assert.fail(`program ${pid} exited before it ${expected}`);
       // real-wait: another process makes this condition true
       await delay(50, undefined, { signal: t.signal });
     }
-  } finally { t.signal.removeEventListener('abort', explain); }
+  });
 }
 
-async function childStartedBy(t: TestContext, pid: number, file: string) {
-  await waitForProgram(t, pid, 'recorded the process it started', () => existsSync(file) && readFileSync(file, 'utf8') !== '');
-  const child = Number(readFileSync(file, 'utf8'));
-  assert.ok(child > 1, `program ${pid} could not start its own process`);
-  return child;
+function startChild(ready: string, file?: string) {
+  const code = `require('node:fs').writeFileSync(${JSON.stringify(ready)}, String(process.pid)); ${IDLE}`;
+  return `require('node:child_process').spawn(${file ? JSON.stringify(file) : 'process.execPath'}, ['-e', ${JSON.stringify(code)}], { stdio: 'ignore' })
+    .once('error', () => process.exit()).once('exit', () => process.exit());`;
 }
 
 async function computer(t: TestContext, prepare?: (profile: string) => void | Promise<void>) {
@@ -135,7 +140,12 @@ async function computer(t: TestContext, prepare?: (profile: string) => void | Pr
       assert.equal(row?.parent, 1, `${file} is not running under launchd; it may have exited while starting`);
       return started;
     },
-    include(pid: number) { pids.add(pid); },
+    async includeChild(parent: number, ready: string) {
+      await waitForProgram(t, parent, 'had a running child', () => existsSync(ready) && readFileSync(ready, 'utf8') !== '');
+      const pid = Number(readFileSync(ready, 'utf8'));
+      pids.add(pid);
+      assert.equal(only((await capture()).before).get(pid)?.parent, parent, `program ${pid} is not running as a child of ${parent}`);
+    },
     launchd(answer: typeof launchctl) { launchctl = answer; },
   };
 }
@@ -159,14 +169,11 @@ test('an editor built on Electron may open more of its own processes while the p
   const editor = program(apps, 'Editor.app/Contents/MacOS/Electron', 'Editor.app/Contents/Info.plist');
   const mine = await computer(t);
   const child = join(apps, 'child');
-  const started = await mine.run(editor, `setTimeout(() => {
-    const child = require('node:child_process').spawn(process.execPath, ['-e', '${IDLE}'], { stdio: 'ignore' });
-    require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid));
-  }, 3500); process.once('SIGTERM', () => process.exit()); ${IDLE}`);
+  const started = await mine.run(editor, `setTimeout(() => { ${startChild(child)} }, 3500); process.once('SIGTERM', () => process.exit()); ${IDLE}`);
   // real-wait: a program counts as already running only when ps shows it started over a second ago
   await delay(2200);
   const startup = await mine.begin();
-  mine.include(await childStartedBy(t, started.pid, child));
+  await mine.includeChild(started.pid, child);
   await mine.finish(startup);
 });
 
@@ -260,9 +267,8 @@ test("Cindy's remote service restarted by launchd during the check does not ask 
   });
   const child = join(temporary(t, 'cutover-service-'), 'child');
   const startup = await mine.begin();
-  const started = await mine.run(service, `const child = require('node:child_process').spawn(${JSON.stringify(worker)}, ['-e', '${IDLE}'], { stdio: 'ignore' });
-    require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid)); ${IDLE}`);
-  mine.include(await childStartedBy(t, started.pid, child));
+  const started = await mine.run(service, `${startChild(child, worker)} ${IDLE}`);
+  await mine.includeChild(started.pid, child);
   mine.launchd(launchdRunning(service, started.pid));
   await mine.finish(startup);
 });
@@ -271,14 +277,11 @@ test('an older remote service that was already running before the check does not
   let service = '';
   const mine = await computer(t, profile => { service = installService(profile, 'remote-desktop-service/state/node'); });
   const child = join(temporary(t, 'cutover-service-'), 'child');
-  const started = await mine.run(service, `setTimeout(() => {
-    const child = require('node:child_process').spawn(process.execPath, ['-e', '${IDLE}'], { stdio: 'ignore' });
-    require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid));
-  }, 3500); ${IDLE}`);
+  const started = await mine.run(service, `setTimeout(() => { ${startChild(child)} }, 3500); ${IDLE}`);
   // real-wait: a program counts as already running only when ps shows it started over a second ago
   await delay(2200);
   const startup = await mine.begin();
-  mine.include(await childStartedBy(t, started.pid, child));
+  await mine.includeChild(started.pid, child);
   await mine.finish(startup);
 });
 
@@ -309,9 +312,8 @@ test("another Cindy program started by the remote service is still refused", mac
   });
   const child = join(temporary(t, 'cutover-service-'), 'child');
   const startup = await mine.begin();
-  const started = await mine.run(service, `const child = require('node:child_process').spawn(${JSON.stringify(host)}, ['-e', '${IDLE}'], { stdio: 'ignore' });
-    require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid)); ${IDLE}`);
-  mine.include(await childStartedBy(t, started.pid, child));
+  const started = await mine.run(service, `${startChild(child, host)} ${IDLE}`);
+  await mine.includeChild(started.pid, child);
   mine.launchd(launchdRunning(service, started.pid));
   await assert.rejects(mine.finish(startup), RESTART);
 });
@@ -501,9 +503,8 @@ test('clean shutdown with a running remote service still records clean_exit when
   });
   const child = join(temporary(t, 'cutover-service-shutdown-'), 'child');
   const startup = await mine.begin();
-  const started = await mine.run(service, `const child = require('node:child_process').spawn(${JSON.stringify(worker)}, ['-e', '${IDLE}'], { stdio: 'ignore' });
-    require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid)); ${IDLE}`);
-  mine.include(await childStartedBy(t, started.pid, child));
+  const started = await mine.run(service, `${startChild(child, worker)} ${IDLE}`);
+  await mine.includeChild(started.pid, child);
   mine.launchd(launchdRunning(service, started.pid));
 
   let shutdownLaunchctlCalls = 0;
