@@ -333,7 +333,8 @@ export function TeamPluginDetail({
   const nextAudience = audienceDialog ? audienceOf(audienceDialog.draft) : null;
   const audienceChanged = Boolean(nextAudience && audienceDialog &&
     !sameAuthorAudience(nextAudience, audienceOf(audienceDialog.base)));
-  const audienceSavable = audienceChanged && audienceDialog !== null && !audienceOverLimit(audienceDialog.draft);
+  const audienceLimit = audienceDialog ? audienceOverLimit(audienceDialog.draft) : null;
+  const audienceSavable = audienceChanged && audienceDialog !== null && !audienceLimit;
 
   const confirmListing = async (next: 'active' | 'disabled') => {
     const accepted = await confirmStill({
@@ -588,7 +589,7 @@ export function TeamPluginDetail({
                 <p role="alert" className="text-13 leading-[1.54] text-[var(--text-secondary)]">{t(`${teamCopy}.audienceChangedElsewhere`)}</p>
               ) : null}
               {audienceDialog ? (
-                <AudienceEditor draft={audienceDialog.draft} api={api} disabled={busy === 'audience'} hideLegend
+                <AudienceEditor draft={audienceDialog.draft} overLimit={audienceLimit} api={api} disabled={busy === 'audience'} hideLegend
                   departments={departments} onNeedsDepartmentsChange={setEditorNeedsDepartments}
                   onChange={(draft) => setAudienceDialog((current) => current && { ...current, draft })} />
               ) : null}

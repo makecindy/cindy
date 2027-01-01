@@ -52,6 +52,15 @@
       "max": "Maximum",
       "ultra": "Ultra",
       "persistent": "Persistent"
+    },
+    "codexEffortDescriptions": {
+      "low": "Fast responses with light reasoning",
+      "medium": "Balanced speed and reasoning depth",
+      "high": "Deeper reasoning for harder work",
+      "xhigh": "Extended reasoning for complex problems",
+      "max": "Deepest single-Agent reasoning; does not proactively spawn Subagents",
+      "ultra": "Automatically spawns parallel Subagents for complex multi-step work",
+      "persistent": "Long-running autonomous work; does not proactively spawn Subagents"
     }
   },
   "contextWindowSwitch": {
@@ -179,6 +188,7 @@
       "limitedUntil": "Out of quota until {{reset}}",
       "belowReserve": "Reached the minimum quota reserve",
       "belowReservePercent": "Reached the {{percent}}% minimum quota reserve",
+      "quotaUnreadable": "Can't read this model's quota right now, so nothing was sent to protect the minimum quota reserve. Try again later",
       "tight": "Its 5-hour quota is almost full, so it is skipped for now",
       "noVision": "The message has images and it cannot see images",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

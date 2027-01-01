@@ -1005,6 +1005,7 @@ for (const edge of ['account switch', 'owner generation', 'lost lease', 'documen
 test('manual diagnostics include one Host contribution upload failure and exclude general Host logs', async t => {
   const f = await fixture(t);
   initLogger({ logDir: path.join(f.ownerData, 'logs'), isPackaged: true, level: 'warn' });
+  flushMainLogSync({ enterSyncMode: true });
   createLogger('host').warn('PRIVATE_HOST_LOG');
   const route = 'PUT /dev-local/member-upload';
   f.server.statuses.set(route, 503);
@@ -1012,7 +1013,6 @@ test('manual diagnostics include one Host contribution upload failure and exclud
   const { prepared } = await prepareAndSubmit(f, f.scope);
   const view = await settle(f.untilRemoved(1), () => f.runtime.contributions.contributionTransferStatus(prepared.preparedId));
   assert.equal(view.errorCode, 'CONTRIBUTION_UPLOAD_UNCONFIRMED');
-  flushMainLogSync({ enterSyncMode: true });
   const { records } = await collectLogsFromDisk({ reason: 'manual', anchors: [] });
   const uploads = records.filter(record => record.scope === 'plugin-contributions:upload');
   assert.equal(uploads.length, 1);

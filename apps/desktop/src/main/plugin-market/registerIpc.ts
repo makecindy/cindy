@@ -304,7 +304,9 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     return invokePluginMarket(() => service().recommendations(pluginIds, 'public'));
   }));
   ipcMain.handle('plugin-market:organization-previews', scoped((_event, ids: string[]) =>
-    invokePluginMarket(() => service().organizationPreviews(ids))));
+    invokePluginMarket(() => service().groupPreviews(ids))));
+  ipcMain.handle('plugin-market:public-previews', scoped((_event, ids: string[]) =>
+    invokePluginMarket(() => service().groupPreviews(ids, 'public'))));
   ipcMain.handle('plugin-market:lookup', scoped((event, ghostIds: unknown) => {
     if (!Array.isArray(ghostIds)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin identities');
     return invokePluginMarket(() => service().lookup(ghostIds));
@@ -424,7 +426,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
     return invokePluginMarket(() => service().deleteMyReview(reviewTarget(target)));
   });
   ipcMain.handle('plugin-market:public-share-preview', scoped((_event, url: unknown) =>
-    readPublicPluginShare(requireString(url, 'url')).catch(() => null)));
+    readPublicPluginShare(requireString(url, 'url')).catch(() => throwIpcError('SHARE_READ_FAILED', 'Could not read public plugin share'))));
   ipcMain.handle('plugin-market:prepare-share', scoped((event, pluginId: unknown, options: unknown) => {
     return preparePluginShare(pluginId, options);
   }));

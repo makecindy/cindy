@@ -307,16 +307,23 @@ export function createHostPullRequestReader(deps: {
     };
   });
 
+  function readStatuses(ctx: Context, value: unknown, refresh: boolean, { allowCredentialRefresh = true } = {}) {
+    return withStatuses(ctx, parsePullRequestQueries(value), refresh, (service, queries) =>
+      service.getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal }), allowCredentialRefresh);
+  }
+
   return {
     invalidateStatuses() {
       for (const service of statusServices.values()) service.invalidate();
       statusServices.clear();
       deps.invalidated?.();
     },
-    async statuses(ctx: Context, value: unknown, options: unknown, allowCredentialRefresh = true) {
+    async statuses(ctx: Context, value: unknown, options: unknown) {
       const refresh = (options as { refresh?: unknown } | null)?.refresh === true;
-      return (await withStatuses(ctx, parsePullRequestQueries(value), refresh, (service, queries) =>
-        service.getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal }), allowCredentialRefresh)).map(withoutPrMetadata);
+      return (await readStatuses(ctx, value, refresh)).map(withoutPrMetadata);
+    },
+    archiveStatuses(ctx: Context, queries: readonly PrStatusQuery[]) {
+      return readStatuses(ctx, queries, false, { allowCredentialRefresh: false });
     },
     followed: <Cached extends boolean = false>(
       ctx: Context, queries: readonly PrStatusQuery[], { refresh = false, cached }: { refresh?: boolean; cached?: Cached },

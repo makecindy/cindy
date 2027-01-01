@@ -2670,7 +2670,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const before = seenRequests.length;
       if (mode === 'no-history') {
         const tree = await handle.getSessionTree!();
-        await expect(handle.send({ type: 'user', content: 'Continue the incomplete task' })).rejects.toThrow(/could not free enough context/);
+        await expect(handle.send({ type: 'user', content: 'Continue the incomplete task' })).rejects.toThrow('Pi had no history it could compact before retrying');
         expect(seenRequests).toHaveLength(before);
         expect(await handle.getSessionTree!()).toEqual(tree);
         return;
@@ -3357,7 +3357,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const probed = new WeakSet<PiRpcProcess>();
       const request = PiRpcProcess.prototype.request;
       const forkProbe = () => vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
-        if (!probed.has(this) && ['clone', 'fork', 'get_fork_messages'].includes(String(command.type))) {
+        if (!probed.has(this) && ['clone', 'fork', 'get_tree', 'get_fork_messages'].includes(String(command.type))) {
           probed.add(this);
           const listed = await request.call(this, { type: 'get_commands' });
           expect(listed.success).toBe(true);
@@ -3494,6 +3494,352 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       } finally {
         await handle?.close();
         await resumed?.close();
+        rmSync(workingDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
+    'rewinds and forks along the active branch after retries, image-only turns, compaction, and rejects out-of-range forks',
+    { timeout: 120_000 },
+    async () => {
+      const agent = new PiAgent(buildDeps());
+      const pngPath = path.join(agentHome, 'active-branch-image-only.png');
+      writeFileSync(
+        pngPath,
+        Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'),
+      );
+      const markers = ['ALPHA_TURN_1', 'BETA_TURN_2', 'GAMMA_TURN_3', 'DELTA_TURN_4'];
+      const seenMarkers = (text: string) => markers.filter((marker) => text.includes(marker));
+      const runScenario = async (mode: 'normal' | 'retry-once' | 'retry-twice' | 'image-only' | 'auto-retry') => {
+        const workingDir = mkdtempSync(path.join(tmpdir(), `pi-active-branch-${mode}-`));
+        let handle: AgentSessionHandle | null = null;
+        const createdFiles: string[] = [];
+        try {
+          handle = await agent.startSession({
+            sessionId: `active-branch-${mode}`,
+            workingDir,
+            model: 'pi-test-model',
+            permissionMode: 'bypassPermissions',
+          });
+          const sendTurn = async (
+            content: string | Array<{ type: 'image'; path: string; mimeType: string }>,
+            sendOpts: { retryTranscriptUserEntryId?: string; onTranscriptUserEntry?: (id: string) => void } = {},
+          ) => {
+            const done = (async () => {
+              for await (const event of handle!.events()) {
+                if (event.type === 'done') return (event.data as { status?: string }).status;
+              }
+              return undefined;
+            })();
+            await handle!.send({ type: 'user', content }, sendOpts);
+            return done;
+          };
+
+          expect(await sendTurn('ALPHA_TURN_1')).toBe('completed');
+          expect(await sendTurn('BETA_TURN_2')).toBe('completed');
+
+          const thirdContent = mode === 'image-only'
+            ? [{ type: 'image' as const, path: pngPath, mimeType: 'image/png' }]
+            : 'GAMMA_TURN_3';
+          if (mode === 'auto-retry') {
+            scriptedResponses.push(
+              { status: 502, message: 'temporary upstream error' },
+              anthropicStreamBody('recovered-auto-retry'),
+            );
+            expect(await sendTurn(thirdContent)).toBe('completed');
+            scriptedResponses.length = 0;
+          } else {
+            const failures = mode === 'retry-twice' ? 2 : mode === 'retry-once' ? 1 : 0;
+            let lastEntryId: string | undefined;
+            for (let remaining = failures; remaining >= 0; remaining -= 1) {
+              if (remaining > 0) {
+                scriptedResponses.push(
+                  ...Array.from({ length: 5 }, () => ({
+                    status: 400,
+                    type: 'invalid_request_error',
+                    message: 'invalid parameter',
+                  })),
+                );
+              }
+              const retryFrom = lastEntryId;
+              lastEntryId = undefined;
+              const status = await sendTurn(thirdContent, {
+                onTranscriptUserEntry: (id) => { lastEntryId = id; },
+                ...(retryFrom ? { retryTranscriptUserEntryId: retryFrom } : {}),
+              });
+              scriptedResponses.length = 0;
+              expect(status).toBe(remaining > 0 ? 'failed' : 'completed');
+              await vi.waitFor(() => expect(lastEntryId).toBeTruthy());
+            }
+          }
+
+          expect(await handle.getActiveBranchUserEntryIds?.()).toHaveLength(3);
+
+          await expect(
+            agent.forkSdkSession({
+              sourceSdkSessionId: handle.id,
+              upToMessageId: undefined,
+              workingDir,
+              tailTurnsToDrop: 4,
+            }),
+          ).rejects.toThrow(/pi fork target unavailable \(drop=4, userMessages=3\)/);
+
+          const forked = await agent.forkSdkSession({
+            sourceSdkSessionId: handle.id,
+            upToMessageId: undefined,
+            workingDir,
+            tailTurnsToDrop: 2,
+          });
+          createdFiles.push(forked.newSdkSessionId);
+          expect(seenMarkers(readFileSync(forked.newSdkSessionId, 'utf8'))).toEqual(['ALPHA_TURN_1']);
+
+          if (mode === 'retry-once') {
+            expect(await sendTurn('DELTA_TURN_4')).toBe('completed');
+            expect(await handle.getActiveBranchUserEntryIds?.()).toHaveLength(4);
+
+            const forkAfterRetried = await agent.forkSdkSession({
+              sourceSdkSessionId: handle.id,
+              upToMessageId: undefined,
+              workingDir,
+              tailTurnsToDrop: 1,
+            });
+            createdFiles.push(forkAfterRetried.newSdkSessionId);
+            expect(seenMarkers(readFileSync(forkAfterRetried.newSdkSessionId, 'utf8'))).toEqual([
+              'ALPHA_TURN_1',
+              'BETA_TURN_2',
+              'GAMMA_TURN_3',
+            ]);
+
+            const forkAtRetried = await agent.forkSdkSession({
+              sourceSdkSessionId: handle.id,
+              upToMessageId: undefined,
+              workingDir,
+              tailTurnsToDrop: 2,
+            });
+            createdFiles.push(forkAtRetried.newSdkSessionId);
+            expect(seenMarkers(readFileSync(forkAtRetried.newSdkSessionId, 'utf8'))).toEqual([
+              'ALPHA_TURN_1',
+              'BETA_TURN_2',
+            ]);
+
+            await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 1 });
+            const afterDropFourStart = seenRequests.length;
+            expect(await sendTurn('PROBE_AFTER_RETRY')).toBe('completed');
+            const afterDropFourBody = seenRequests.slice(afterDropFourStart).map((req) => req.body).join('');
+            expect(seenMarkers(afterDropFourBody)).toEqual(['ALPHA_TURN_1', 'BETA_TURN_2', 'GAMMA_TURN_3']);
+
+            await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 3 });
+          } else {
+            await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 2 });
+          }
+
+          const probeStart = seenRequests.length;
+          expect(await sendTurn('FOLLOWUP_PROBE')).toBe('completed');
+          const probeBody = seenRequests.slice(probeStart).map((req) => req.body).join('');
+          expect(seenMarkers(probeBody)).toEqual(['ALPHA_TURN_1']);
+        } finally {
+          scriptedResponses.length = 0;
+          await handle?.close();
+          for (const file of createdFiles) rmSync(file, { force: true });
+          rmSync(workingDir, { recursive: true, force: true });
+        }
+      };
+
+      for (const mode of ['normal', 'retry-once', 'retry-twice', 'image-only', 'auto-retry'] as const) {
+        await runScenario(mode);
+      }
+
+      const compactDir = mkdtempSync(path.join(tmpdir(), 'pi-active-branch-compact-'));
+      let compactHandle: AgentSessionHandle | null = null;
+      let compactForkFile: string | undefined;
+      try {
+        compactHandle = await agent.startSession({
+          sessionId: 'active-branch-compact',
+          workingDir: compactDir,
+          model: 'pi-test-model',
+          permissionMode: 'bypassPermissions',
+        });
+        const sendCompactTurn = async (text: string) => {
+          const done = (async () => {
+            for await (const event of compactHandle!.events()) {
+              if (event.type === 'done') return (event.data as { status?: string }).status;
+            }
+            return undefined;
+          })();
+          await compactHandle!.send({ type: 'user', content: text });
+          return done;
+        };
+        expect(await sendCompactTurn('ALPHA_TURN_1 ' + 'padding '.repeat(12_000))).toBe('completed');
+        expect(await sendCompactTurn('BETA_TURN_2 ' + 'padding '.repeat(12_000))).toBe('completed');
+        expect(await sendCompactTurn('GAMMA_TURN_3 ' + 'padding '.repeat(12_000))).toBe('completed');
+        scriptedResponses.push(anthropicStreamBody('COMPACT_SUMMARY_MARKER'));
+        const compacted = await compactHandle.compactSession?.();
+        scriptedResponses.length = 0;
+        expect(compacted?.noop).not.toBe(true);
+        expect(await sendCompactTurn('DELTA_TURN_4')).toBe('completed');
+        expect(await compactHandle.getActiveBranchUserEntryIds?.()).toHaveLength(4);
+
+        const forkAfterCompact = await agent.forkSdkSession({
+          sourceSdkSessionId: compactHandle.id,
+          upToMessageId: undefined,
+          workingDir: compactDir,
+          tailTurnsToDrop: 1,
+        });
+        compactForkFile = forkAfterCompact.newSdkSessionId;
+        expect(seenMarkers(readFileSync(compactForkFile, 'utf8'))).toEqual([
+          'ALPHA_TURN_1',
+          'BETA_TURN_2',
+          'GAMMA_TURN_3',
+        ]);
+
+        await compactHandle.commitRewindFiles?.('', '', { tailTurnsToDrop: 3 });
+        const afterCompactRewindStart = seenRequests.length;
+        expect(await sendCompactTurn('POST_COMPACT_REWIND_PROBE')).toBe('completed');
+        const afterCompactRewindBody = seenRequests.slice(afterCompactRewindStart).map((req) => req.body).join('');
+        expect(seenMarkers(afterCompactRewindBody)).toEqual(['ALPHA_TURN_1']);
+      } finally {
+        scriptedResponses.length = 0;
+        await compactHandle?.close();
+        if (compactForkFile) rmSync(compactForkFile, { force: true });
+        rmSync(compactDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
+    'rewinds and forks a 6,000-entry linear Pi session without calling get_tree',
+    { timeout: 60_000 },
+    async () => {
+      const agent = new PiAgent(buildDeps());
+      const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-deep-linear-'));
+      const deepFile = path.join(workingDir, 'deep-6000.jsonl');
+      const turnCount = 3_000;
+      const lines: string[] = [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'deep-linear-session',
+          timestamp: '2026-12-30T00:00:00.000Z',
+          cwd: workingDir,
+        }),
+      ];
+      let parentId: string | null = null;
+      for (let i = 0; i < turnCount; i += 1) {
+        const userId = `u-${i}`;
+        const assistantId = `a-${i}`;
+        lines.push(
+          JSON.stringify({
+            type: 'message',
+            id: userId,
+            parentId,
+            timestamp: '2026-12-30T00:00:01.000Z',
+            message: { role: 'user', content: `DEEP_TURN_${i}_END`, timestamp: 1000 + i * 2 },
+          }),
+          JSON.stringify({
+            type: 'message',
+            id: assistantId,
+            parentId: userId,
+            timestamp: '2026-12-30T00:00:02.000Z',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: `reply-${i}` }],
+              api: 'anthropic-messages',
+              provider: 'cindy',
+              model: 'pi-test-model',
+              usage: {
+                input: 10,
+                output: 5,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 15,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: 'stop',
+              timestamp: 1001 + i * 2,
+            },
+          }),
+        );
+        parentId = assistantId;
+      }
+      lines.push(
+        JSON.stringify({
+          type: 'label',
+          id: 'lbl-tail',
+          parentId,
+          targetId: 'u-0',
+          label: 'start',
+          timestamp: '2026-12-30T00:00:03.000Z',
+        }),
+      );
+      writeFileSync(deepFile, `${lines.join('\n')}\n`);
+
+      const rpcTypes: string[] = [];
+      const origRequest = PiRpcProcess.prototype.request;
+      const requestSpy = vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
+        if (command && typeof command === 'object' && 'type' in command && typeof command.type === 'string') {
+          rpcTypes.push(command.type);
+        }
+        return origRequest.call(this, command, options);
+      });
+      let handle: AgentSessionHandle | null = null;
+      let forkedFile: string | undefined;
+      try {
+        const forked = await agent.forkSdkSession({
+          sourceSdkSessionId: deepFile,
+          upToMessageId: undefined,
+          workingDir,
+          tailTurnsToDrop: turnCount - 2,
+        });
+        expect(rpcTypes).not.toContain('get_tree');
+        forkedFile = forked.newSdkSessionId;
+        const forkedBody = readFileSync(forkedFile, 'utf8');
+        expect(forkedBody).toContain('DEEP_TURN_0_END');
+        expect(forkedBody).toContain('DEEP_TURN_1_END');
+        expect(forkedBody).not.toContain('DEEP_TURN_2_END');
+        expect(forkedBody).not.toContain(`DEEP_TURN_${turnCount - 1}_END`);
+
+        handle = await agent.startSession({
+          sessionId: 'deep-linear-rewind',
+          workingDir,
+          model: 'pi-test-model',
+          permissionMode: 'bypassPermissions',
+          resumeSessionId: deepFile,
+        });
+        rpcTypes.length = 0;
+        const activeIds = await handle.getActiveBranchUserEntryIds?.();
+        expect(rpcTypes).not.toContain('get_tree');
+        expect(activeIds).toHaveLength(turnCount);
+        expect(activeIds?.[0]).toBe('u-0');
+        expect(activeIds?.at(-1)).toBe(`u-${turnCount - 1}`);
+
+        rpcTypes.length = 0;
+        const rewound = await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: turnCount - 2 });
+        expect(rpcTypes).not.toContain('get_tree');
+        expect(rewound?.sdkSessionId).toBeTruthy();
+        const rewoundBody = readFileSync(rewound!.sdkSessionId!, 'utf8');
+        expect(rewoundBody).toContain('DEEP_TURN_0_END');
+        expect(rewoundBody).toContain('DEEP_TURN_1_END');
+        expect(rewoundBody).not.toContain('DEEP_TURN_2_END');
+        expect(rewoundBody).not.toContain(`DEEP_TURN_${turnCount - 1}_END`);
+
+        const probeStart = seenRequests.length;
+        const done = (async () => {
+          for await (const event of handle!.events()) {
+            if (event.type === 'done') return (event.data as { status?: string }).status;
+          }
+          return undefined;
+        })();
+        await handle.send({ type: 'user', content: 'DEEP_PROBE_AFTER_REWIND' });
+        expect(await done).toBe('completed');
+        const probeBody = seenRequests.slice(probeStart).map((req) => req.body).join('');
+        expect(probeBody).toContain('DEEP_TURN_0_END');
+        expect(probeBody).toContain('DEEP_TURN_1_END');
+        expect(probeBody).not.toContain('DEEP_TURN_2_END');
+      } finally {
+        requestSpy.mockRestore();
+        await handle?.close();
+        if (forkedFile) rmSync(forkedFile, { force: true });
         rmSync(workingDir, { recursive: true, force: true });
       }
     },
