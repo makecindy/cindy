@@ -4352,6 +4352,136 @@ test('a queued-row steer retried after its row was delivered reports the deliver
   await h.queue.dispose();
 });
 
+function steerDedupeHost(t, id) {
+  t = lifoCleanup(t);
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-steer-dedupe-'));
+  const delivered = [];
+  let sqlite;
+  const close = () => { clearCurrentDbClient(); sqlite?.close(); };
+  t.after(() => { close(); rmSync(root, { recursive: true, force: true }); });
+  const start = async runningId => {
+    close();
+    sqlite = new Database(path.join(root, 'queue.sqlite'));
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
+      PRIMARY KEY(session_id, client_id));
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      provider_id TEXT)`);
+    sqlite.prepare('INSERT OR IGNORE INTO sessions(id) VALUES (?)').run(id);
+    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+    const h = createHarness({
+      getPersistedClientIds: getPersistedInputClientIds,
+      persistMessage: async (sessionId, row) => {
+        if (row.role !== 'user') return;
+        sqlite.prepare('INSERT OR IGNORE INTO messages(session_id,client_id) VALUES (?,?)').run(sessionId, row.clientId);
+      },
+    });
+    t.after(() => h.queue.dispose());
+    await enqueue(h, id, { clientId: runningId, text: 'long job' });
+    h.maker.getSession(id).steer = async message => { delivered.push(message.content); return { accepted: true }; };
+    return { steer: text => h.queue.steer(id, { clientId: text, text }, undefined, { touchUserSend: true }),
+      dispose: () => h.queue.dispose() };
+  };
+  return { delivered, start };
+}
+
+test('a steer sent again by another window is delivered once, however many steers came between', { timeout: 30_000 }, async t => {
+  const { delivered, start } = steerDedupeHost(t, 'steer-two-windows');
+  const host = await start('running');
+  assert.deepEqual(await Promise.all([host.steer('guide'), host.steer('guide')]), [true, true]);
+  assert.deepEqual(delivered, ['guide']);
+  const later = Array.from({ length: 33 }, (_, index) => `later-${index}`);
+  for (const text of later) assert.equal(await host.steer(text), true);
+  assert.equal(await host.steer('guide'), true);
+  assert.deepEqual(delivered, ['guide', ...later]);
+});
+
+test('a delivered steer sent again after the Host restarts is not delivered twice, and a new one still is', { timeout: 30_000 }, async t => {
+  const { delivered, start } = steerDedupeHost(t, 'steer-restart');
+  const first = await start('running-before');
+  assert.equal(await first.steer('guide'), true);
+  await first.dispose();
+  const restarted = await start('running-after');
+  assert.equal(await restarted.steer('guide'), true);
+  assert.deepEqual(delivered, ['guide']);
+  assert.equal(await restarted.steer('unsent guide'), true);
+  assert.deepEqual(delivered, ['guide', 'unsent guide']);
+});
+
+async function steerLookupHost(t, id, overrides) {
+  const lookup = { calls: 0, read: async () => new Set() };
+  const h = createHarness({ ...overrides,
+    getPersistedClientIds: async (_id, clientIds) => { lookup.calls++; return lookup.read(clientIds); } });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  const delivered = [];
+  h.maker.getSession(id).steer = async message => { delivered.push(message.content); return { accepted: true }; };
+  lookup.calls = 0;
+  return { h, lookup, delivered, steer: (item, control) => h.queue.steer(id, item, control) };
+}
+const unreadableRecord = async () => { throw new Error('SQLITE_BUSY: select client_id from messages'); };
+
+test('a steer whose delivery record cannot be read is refused without database details, and is delivered once after', async t => {
+  const { lookup, delivered, steer } = await steerLookupHost(t, 'steer-unreadable');
+  lookup.read = unreadableRecord;
+  await assert.rejects(steer({ clientId: 'guide', text: 'guide' }), error => {
+    assert.equal(error.code, 'INTERNAL');
+    assert.equal(error.message, '[INTERNAL] REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input dedupe state unavailable');
+    assert.equal(error.cause, undefined);
+    return true;
+  });
+  assert.deepEqual(delivered, []);
+  lookup.read = async () => new Set();
+  assert.equal(await steer({ clientId: 'guide', text: 'guide' }), true);
+  assert.equal(await steer({ clientId: 'guide', text: 'guide' }), true);
+  assert.deepEqual(delivered, ['guide']);
+});
+
+test('a steer this Host still remembers is answered while the delivery record cannot be read', async t => {
+  const { lookup, delivered, steer } = await steerLookupHost(t, 'steer-remembered');
+  assert.equal(await steer({ clientId: 'guide', text: 'guide' }), true);
+  lookup.calls = 0;
+  lookup.read = unreadableRecord;
+  assert.equal(await steer({ clientId: 'guide', text: 'guide' }), true);
+  assert.equal(lookup.calls, 0);
+  assert.deepEqual(delivered, ['guide']);
+});
+
+test('a repeated steer whose first delivery is uncertain is neither confirmed nor sent again', async t => {
+  const id = 'steer-uncertain';
+  const row = { clientId: 'parked', text: 'parked', persistedContent: 'parked', hostAcceptedAtMs: Date.now(), deliveryUncertain: true,
+    chatMessage: { clientId: 'parked', role: 'user', content: 'parked' }, createOpts: startupRow };
+  const { h, lookup, delivered, steer } = await steerLookupHost(t, id, { loadQueueSnapshot: async () => [structuredClone(row)] });
+  assert.equal(h.queue.projection(id).pendingQueue.find(item => item.clientId === 'parked')?.deliveryUncertain, true);
+  for (const saved of [[], ['parked']]) {
+    lookup.read = async () => new Set(saved);
+    assert.equal(await steer({ clientId: 'parked', text: 'parked' }), false);
+  }
+  assert.deepEqual(delivered, []);
+});
+
+test('a steer without a usable clientId is refused before the delivery record is read', async t => {
+  const { lookup, delivered, steer } = await steerLookupHost(t, 'steer-no-client-id');
+  for (const clientId of [undefined, null, 7, '', '  ']) {
+    await assert.rejects(steer({ clientId, text: 'guide' }), { code: 'INVALID_PARAMS' });
+  }
+  assert.equal(lookup.calls, 0);
+  assert.deepEqual(delivered, []);
+});
+
+test('a repeated steer is not confirmed once its authority is lost', async t => {
+  const id = 'steer-authority-lost';
+  const { h, lookup, delivered, steer } = await steerLookupHost(t, id);
+  const expired = { beforeMutation: async () => { throw new Error('authority revoked'); } };
+  const guest = sharedTaskMember(id, 'guest');
+  lookup.read = async () => new Set(['saved']);
+  await assert.rejects(steer({ clientId: 'saved', text: 'saved' }, expired), /authority revoked/);
+  await assert.rejects(steer({ clientId: 'running', text: 'long job' }, expired), /authority revoked/);
+  lookup.read = async () => { guest.access.revoked = true; return new Set(['saved']); };
+  await assert.rejects(guest.as('maker:input:steer', () =>
+    h.queue.steer(id, { clientId: 'saved', text: 'saved' })), /PERMISSION_DENIED/);
+  assert.deepEqual(delivered, []);
+});
+
 test('remote queue edit unlocks are scoped to the device and edit attempt', async t => {
   const h = createHarness();
   t.after(() => h.queue.dispose());
