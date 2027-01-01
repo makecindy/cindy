@@ -80,13 +80,16 @@ export default {
       const submenu = page.getByRole('menu').nth(1);
       for (const value of ['archived', 'all', 'active']) {
         const label = await ui.t(`ccAgent.sidebar.taskStatus.${value}`);
-        await submenu.getByRole('menuitem', { name: label, exact: true }).click();
+        const option = submenu.getByRole('menuitemradio', { name: label, exact: true });
+        await option.click();
         await page.waitForFunction(
           ({ heading, label }) => [...document.querySelectorAll('[role="menuitem"]')]
             .some((row) => row.textContent?.startsWith(heading) && row.textContent.includes(label)),
           { heading: await ui.t('ccAgent.sidebar.taskStatusHeading'), label },
         );
         assert.equal(await page.getByRole('menu').count(), 2, 'the status submenu stays open');
+        assert.equal(await option.getAttribute('aria-checked'), 'true');
+        assert.equal(await submenu.getByRole('menuitemradio', { checked: true }).count(), 1);
         assert.equal(await page.locator('[data-filter-reminder]').count(), 0);
         if (value === 'archived') await ui.capture('archived');
       }
@@ -109,7 +112,7 @@ export default {
     const cindy = page.getByRole('menuitemcheckbox', { name: 'Cindy', exact: true });
     assert.equal(await cindy.count(), 1);
     assert.equal(await cindy.getAttribute('aria-checked'), 'true');
-    await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.filterCreatorsAny'), exact: true }).click();
+    await page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.filterCreatorsAny'), exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('[data-task]').length === 7);
     await page.locator('[data-task="remote"] [data-testid="bot-follow-mark"]').waitFor();
     await page.keyboard.press('ArrowLeft');
@@ -136,7 +139,7 @@ export default {
     await local.click();
     await page.waitForFunction(() => document.querySelectorAll('[data-task]').length === 1);
     assert.equal(await page.locator('[data-task]').getAttribute('data-task'), 'remote');
-    const all = page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.filterCreatorsAny'), exact: true });
+    const all = page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.filterCreatorsAny'), exact: true });
     await all.click();
     await page.waitForFunction(() => document.querySelectorAll('[data-task]').length === 7);
     await local.click();
