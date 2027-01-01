@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { lstatSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
+import { createSqliteExclusiveFileLock, isSqliteLockContention } from '@cindy/maker-core/runtime-owner-lock';
 import { stageExclusiveFileSync } from './utils/atomicWriteFile.js';
 import {
   inspectCustomVersionHandoverState,
@@ -520,11 +520,12 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
         requireMatch(grant.scope === targetScope);
         return { stage: 'authenticated', profile: target, endpoint };
       } finally { lock.release(); }
-    } catch { return { stage }; }
+    } catch (error) { return { stage: recoveryStage(error) === 'BUSY' ? 'timeout' : stage }; }
   }
   return () => pending ??= Promise.resolve().then(run).finally(() => { pending = undefined; });
 }
 
+const HANDOVER_RECEIPT_BUSY_TIMEOUT_MS = 2_000;
 const readClose = 'SELECT id,boot,scope,identity,owner,generation FROM transport_close LIMIT 2';
 const readTable = "SELECT name FROM sqlite_master WHERE type='table' AND name=?";
 const readWindows = 'SELECT * FROM windows_reboot WHERE id=1';
@@ -534,8 +535,9 @@ const readMacExit = 'SELECT 1 FROM clean_exit WHERE id=1 AND boot=? AND receipt=
 export function readManagedReceipt(raw: string, windows: boolean): TransportSnapshot {
   const file = windows ? verifyPhysicalPath(raw, 'file', 'win32') : raw;
   const key = retirementFileIdentity(file, 1n, windows);
-  const db = new DatabaseSync(file, { readOnly: true });
+  let db: DatabaseSync | undefined;
   try {
+    db = new DatabaseSync(file, { readOnly: true, timeout: HANDOVER_RECEIPT_BUSY_TIMEOUT_MS });
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
     const rows = db.prepare(readClose).all();
     const transport = rows[0];
@@ -557,7 +559,10 @@ export function readManagedReceipt(raw: string, windows: boolean): TransportSnap
     requireMatch(key === retirementFileIdentity(file, 1n, windows) &&
       (!windows || file === verifyPhysicalPath(raw, 'file', 'win32')));
     return { transport, reboot, cleanExit } as TransportSnapshot;
-  } finally { db.close(); }
+  } catch (error) {
+    if (isSqliteLockContention(error)) throw recoveryFailure('BUSY');
+    throw error;
+  } finally { db?.close(); }
 }
 
 type Installation = Pick<Context, 'platform' | 'version' | 'commit' | 'source' | 'appData' | 'region'>;
