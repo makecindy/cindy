@@ -10,10 +10,9 @@ import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, t
 import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
 import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '@/session/outboxBackgroundSend';
 import { buildOutboxItem } from '@/session/sessionOutbox';
-import { UnconfirmedCompanionHomeError } from '@/session/outboxResourceBinding';
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
-import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { UnconfirmedCompanionHomeError, captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';

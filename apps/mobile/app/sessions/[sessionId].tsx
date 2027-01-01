@@ -108,7 +108,6 @@ import { CloudHomeUnreachableNotice, isMessageWaitingForCloudHome, useSustained 
 import { PendingCloudHomeNotice } from '@/session/PendingCloudHomeNotice';
 import { CompanionOutboxRecovery } from '@/session/CompanionOutboxRecovery';
 import { companionRecoveryText, isCompanionRecoveryRecord, isRecoverableCompanionText } from '@/session/companionRecoveryScope';
-import { UnconfirmedCompanionHomeError } from '@/session/outboxResourceBinding';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from '@/session/ChatIdentityHeader';
 import { CompanionThreadPin } from '@/session/CompanionThreadPin';
@@ -133,7 +132,7 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isCompanionHomeRejectedInput, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { UnconfirmedCompanionHomeError, canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isCompanionHomeRejectedInput, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';

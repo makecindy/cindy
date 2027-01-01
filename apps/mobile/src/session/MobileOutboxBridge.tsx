@@ -64,8 +64,8 @@ import { remoteSessionStore, sessionMetaWriteGuard, sessionPendingWrites } from 
 import { unarchiveSessionAfterSend, type SessionPatchInvoke } from "./unarchiveAfterSend";
 import { cacheOutboxHistory, observedOutboxHistory, readHistoryAnchor } from "./outboxHistoryCache";
 import { readLegacyOutboxHistory } from "./outboxHistoryConfirmation";
-import { getConfirmedCloudCompanionActors } from '@/chat/useCloudCompanion';
-import { UnconfirmedCompanionHomeError, validateOutboxResourceBinding } from './outboxResourceBinding';
+import { getConfirmedCloudCompanionActors } from '@/chat/confirmedCloudCompanion';
+import { validateOutboxResourceBinding } from './outboxResourceBinding';
 import { findRemoteHistoryView, subscribeRemoteHistoryViewReadSuccess } from "./remoteHistoryViews";
 import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
 import { createAttachmentBackgroundContinuation } from './attachmentBackgroundContinuation';
@@ -88,7 +88,7 @@ if (Platform?.OS === 'ios' || Platform?.OS === 'android') {
     addAppStateListener: (listener) => subscribeAppForegroundState(listener),
   });
 }
-import { isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
+import { UnconfirmedCompanionHomeError, isDurableOutboxHandedOff, isDurableOutboxSettled, isDurableOutboxUnsent, type DurableOutboxRecord } from "./durableOutbox";
 import type { InputProjection, RemoteSession } from "./types";
 import {
   canConnectOutboxPeer,

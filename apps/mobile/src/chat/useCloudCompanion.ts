@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import type { ChatActor, ChatSetHomeResult } from './chatServerClient';
+import { publishCloudHomeReply } from './confirmedCloudCompanion';
 import { useChatClient } from './useChatServer';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
@@ -17,37 +18,7 @@ const NO_CINDY_IDS: string[] = [];
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 const NO_RETIRED: ReadonlySet<string> = new Set();
 
-type CloudHomeReply = { owner: ReturnType<typeof getMobileAuthOwner>; connectionEpoch: number; actors: readonly ChatActor[] };
-let latestReply: CloudHomeReply | null = null;
 let latestRefresh = 0;
-const replyListeners = new Set<() => void>();
-
-function publishCloudHomeReply(reply: CloudHomeReply | null): void {
-  if (latestReply === reply) return;
-  latestReply = reply;
-  replyListeners.forEach(listener => listener());
-}
-
-function subscribeCloudHomeReply(listener: () => void): () => void {
-  replyListeners.add(listener);
-  return () => { replyListeners.delete(listener); };
-}
-
-function readCloudHomeReply(): CloudHomeReply | null {
-  return latestReply;
-}
-
-function confirmedActorsFor(reply: CloudHomeReply | null, connectionEpoch: number): readonly ChatActor[] {
-  return reply?.connectionEpoch === connectionEpoch && isMobileAuthOwnerCurrent(reply.owner) ? reply.actors : NO_ACTORS;
-}
-
-export function getConfirmedCloudCompanionActors(connectionEpoch: number): readonly ChatActor[] {
-  return confirmedActorsFor(latestReply, connectionEpoch);
-}
-
-export function useConfirmedCloudCompanionActors(connectionEpoch: number): readonly ChatActor[] {
-  return confirmedActorsFor(useSyncExternalStore(subscribeCloudHomeReply, readCloudHomeReply), connectionEpoch);
-}
 
 export function useCloudCompanionHome(enabled: boolean) {
   const api = useChatClient();

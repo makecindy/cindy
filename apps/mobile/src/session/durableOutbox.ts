@@ -282,6 +282,12 @@ export function captureOutboxTimelineAnchor(input: {
   };
 }
 
+export class UnconfirmedCompanionHomeError extends Error {
+  constructor() {
+    super('COMPANION_HOME_UNCONFIRMED');
+  }
+}
+
 export interface DurableOutboxRecord {
   version: 1;
   accountId: string;

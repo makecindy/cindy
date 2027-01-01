@@ -3,9 +3,9 @@ import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
-import { UnconfirmedCompanionHomeError } from "./outboxResourceBinding";
 import { cancelSessionStart, cancelSessionStartAfterError } from "./sessionStarting";
 import {
+  UnconfirmedCompanionHomeError,
   canDiscardUncreatedSession,
   canRefineDurableOutboxText,
   createDurableOutbox,

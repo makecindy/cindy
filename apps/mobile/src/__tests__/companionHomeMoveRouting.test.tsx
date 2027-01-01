@@ -349,7 +349,8 @@ describe('companion home move with the same main task on both computers', { time
   it('does not reuse a different account or connection’s ownership reply', async () => {
     const app = await coldStartApp();
     const auth = await import('@/auth/authOwnerGeneration');
-    const { useCloudCompanionHome, useConfirmedCloudCompanionActors } = await import('@/chat/useCloudCompanion');
+    const { useCloudCompanionHome } = await import('@/chat/useCloudCompanion');
+    const { useConfirmedCloudCompanionActors } = await import('@/chat/confirmedCloudCompanion');
     let homes: readonly import('@/chat/chatServerClient').ChatActor[] = [];
     let refresh: (() => Promise<void>) | undefined;
     function Probe() {

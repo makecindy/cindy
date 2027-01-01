@@ -3,12 +3,6 @@ import { getRemoteResource } from '@/device-link/remoteResources';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from './types';
 
-export class UnconfirmedCompanionHomeError extends Error {
-  constructor() {
-    super('COMPANION_HOME_UNCONFIRMED');
-  }
-}
-
 export async function validateOutboxResourceBinding(
   invoke: RemoteInvoke, deviceId: string, sessionId: string, ref: RemoteResourceRef, locale: string,
   thread?: { rootSessionId: string; rootClientId: string },

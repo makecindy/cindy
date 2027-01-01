@@ -22,6 +22,7 @@ import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetr
 import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
 import { beginOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '../session/outboxBackgroundSend';
 import {
+  UnconfirmedCompanionHomeError,
   canDiscardUncreatedSession,
   canRefineDurableOutboxText,
   captureOutboxTimelineAnchor,
@@ -39,7 +40,6 @@ import {
   type DurableOutboxRecord,
   type OutboxStorage,
 } from "../session/durableOutbox";
-import { UnconfirmedCompanionHomeError } from '../session/outboxResourceBinding';
 import { canConnectOutboxPeer } from '../session/mobileOutboxSessionAdapter';
 import { createMobileOutboxCreationHandlers } from '../session/mobileOutboxCreation';
 import {

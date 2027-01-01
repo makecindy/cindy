@@ -4,7 +4,7 @@ import { forwardNavigationLock } from '@/utils/navigationLock';
 import { usePendingOpenArrival } from './pendingOpen';
 import type { Href } from 'expo-router';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { getConfirmedCloudCompanionActors, useConfirmedCloudCompanionActors } from '@/chat/useCloudCompanion';
+import { getConfirmedCloudCompanionActors, useConfirmedCloudCompanionActors } from '@/chat/confirmedCloudCompanion';
 import { useStableReturningCallback } from '@/hooks/useStableCallback';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useAuth } from '@/auth/AuthContext';
