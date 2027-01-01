@@ -58,7 +58,7 @@ describe('schedule script binding', () => {
     retain.mockClear();
     const optionWithValue = `node --conditions development ${shellQuotePath(operand)}`;
     expect(rebindPreRunHookScript(optionWithValue, retain)).toBe(optionWithValue);
-    expect(retain).toHaveBeenCalledExactlyOnceWith(operand, false, false);
+    expect(retain).toHaveBeenCalledExactlyOnceWith(operand, true, false);
   });
 
   it.each(['-r', '--require', '--require='])('keeps the %s value and only rebinds the main script', (flag) => {
@@ -76,7 +76,7 @@ describe('schedule script binding', () => {
   it('still checks explicit guest paths after an external operand of an unknown option', () => {
     const external = './external.cjs';
     const main = './guest.cjs';
-    const command = `node --conditions ${shellQuotePath(external)} ${shellQuotePath(main)}`;
+    const command = `node --future-option ${shellQuotePath(external)} ${shellQuotePath(main)}`;
     const rebind = vi.fn((file: string) => {
       if (file === main) throw new Error('Unavailable workspace content');
       return file;
@@ -84,6 +84,19 @@ describe('schedule script binding', () => {
     expect(() => rebindPreRunHookScript(command, rebind)).toThrow('Unavailable workspace content');
     expect(rebind.mock.calls).toEqual([[external, false, false], [main, false, false]]);
   });
+
+  it.each(['--conditions ./condition.json', '--conditions=development', '-C development'])(
+    'keeps the condition value and all arguments beyond the main script for %s', (option) => {
+      const main = './job fixture.cjs';
+      const destination = './account.cjs';
+      const suffix = ' ' + shellQuotePath('./guest data.json');
+      const prefix = 'node ' + option + ' ';
+      const rebind = vi.fn(() => destination);
+      expect(rebindPreRunHookScript(prefix + shellQuotePath(main) + suffix, rebind))
+        .toBe(prefix + shellQuotePath(destination) + suffix);
+      expect(rebind).toHaveBeenCalledExactlyOnceWith(main, true, false);
+    },
+  );
 
   it.runIf(process.platform !== 'win32')('checks only the relative executable operand in script mode', () => {
     const rebind = vi.fn((file: string) => file);

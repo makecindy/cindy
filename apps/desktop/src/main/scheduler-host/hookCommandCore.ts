@@ -309,16 +309,17 @@ export function shellQuotePath(p: string): string {
   return process.platform === 'win32' ? `"${p}"` : `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
-function nodeScheduleOperand(prefix: string): 'script' | 'terminated-script' | 'preload' | 'uncertain' {
+function nodeScheduleOperand(prefix: string): 'script' | 'terminated-script' | 'preload' | 'condition' | 'uncertain' {
   const args = tokenizeSimpleHookCommand(prefix);
   if (!args) return 'uncertain';
   for (let index = 1; index < args.length; index++) {
     const option = args[index];
-    if (option === '--no-warnings' || (option?.startsWith('--require=') && option.length > '--require='.length)) continue;
+    if (option === '--no-warnings' || (option && /^--(?:require|conditions)=.+$/.test(option))) continue;
     if (option === '--') return index === args.length - 1 ? 'terminated-script' : 'uncertain';
-    if (option !== '--require' && option !== '-r') return 'uncertain';
+    const condition = option === '--conditions' || option === '-C';
+    if (!condition && option !== '--require' && option !== '-r') return 'uncertain';
     const value = args[++index];
-    if (value === undefined) return 'preload';
+    if (value === undefined) return condition ? 'condition' : 'preload';
     if (!value || value.startsWith('-')) return 'uncertain';
   }
   return 'script';
@@ -357,6 +358,7 @@ export function rebindPreRunHookScript(
     if (!shape || (index && !/\s$/.test(prefix))) continue;
     const scriptPath = shellTokenPath(token[1], token[2], token[3]);
     const extension = path.extname(scriptPath).toLowerCase();
+    if (nodeOperand === 'condition') continue;
     if (nodeOperand === 'preload') {
       if (isExplicitNodePath(scriptPath) || NODE_SCRIPT_EXTENSIONS.has(extension)) rebind(scriptPath, false, false);
       continue;

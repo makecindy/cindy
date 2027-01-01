@@ -327,6 +327,7 @@ describe('guest adoption snapshot', () => {
     ['directory', '.sh'], ['collision', '.sh'], ['symlink', '.sh'], ['non-executable', '.sh'], ['interpreter', '.cjs'],
     ['comma', ''], ['comma', '.sh'], ['unicode', ''],
     ['node-option', '.cjs'], ['node-preload', '.cjs'], ['guest-preload', '.cjs'],
+    ['node-conditions', '.cjs'],
   ])(
     'validates direct and interpreted script bindings before publishing (%s%s)', async (scenario, extension) => {
       const userData = path.join(dir, 'script-binding-' + scenario + extension);
@@ -334,7 +335,7 @@ describe('guest adoption snapshot', () => {
       const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
       const external = path.join(userData, 'external', 'job' + extension);
       const operand = scenario === 'nested' ? 'bin/job fixture' + extension : scenario === 'parent' ? '../job' :
-        scenario === 'external' ? path.relative(guest, external) :
+        scenario === 'external' ? path.relative(guest, external) : scenario === 'node-conditions' ? external :
           scenario === 'absolute' || scenario === 'node-option' || scenario === 'node-preload' || scenario === 'guest-preload'
             ? path.join(guest, 'job fixture' + extension) :
           scenario === 'comma' ? './job,local' + extension : scenario === 'unicode' ? './任务-📁' : './job' + extension;
@@ -343,7 +344,8 @@ describe('guest adoption snapshot', () => {
       const preload = path.join(scenario === 'guest-preload' ? guest : userData, 'shared preload.cjs');
       const usesPreload = scenario === 'node-preload' || scenario === 'guest-preload';
       const interpreter = usesPreload ? `node --no-warnings --require ${shellQuotePath(preload)} ` :
-        scenario === 'node-option' ? 'node --no-warnings ' : scenario === 'interpreter' ? 'node ' : '';
+        scenario === 'node-option' ? 'node --no-warnings ' :
+          scenario === 'node-conditions' ? 'node --conditions development ' : scenario === 'interpreter' ? 'node ' : '';
       const mode = scenario === 'non-executable' || interpreter ? 0o600 : 0o700;
       const fixture = (label: string) => `#!${process.execPath}\nconsole.log(JSON.stringify({protocol:'cindy-script/1',type:'complete',resultText:${JSON.stringify(label)}+':'+process.argv[2]}))\n`;
       mkdirSync(guest, { recursive: true });
@@ -361,7 +363,8 @@ describe('guest adoption snapshot', () => {
         writeFileSync(adoptedScript, fixture('collision'), { mode: 0o700 });
       }
       if (scenario === 'directory') mkdirSync(adoptedScript, { recursive: true });
-      const suffix = ' "literal arg"';
+      const literalArg = scenario === 'node-conditions' ? path.join(guest, 'user data.json') : 'literal arg';
+      const suffix = scenario === 'node-conditions' ? ' ' + shellQuotePath(literalArg) : ' "literal arg"';
       const command = interpreter +
         (scenario === 'comma' || scenario === 'unicode' ? operand : shellQuotePath(operand)) + suffix;
       const target = freshDb();
@@ -390,13 +393,14 @@ describe('guest adoption snapshot', () => {
           return;
         }
         await prune();
-        if (scenario !== 'external') writeFileSync(adoptedScript, fixture('adopted'));
+        const sharedScript = scenario === 'external' || scenario === 'node-conditions';
+        if (!sharedScript) writeFileSync(adoptedScript, fixture('adopted'));
         const schedule = scheduleToCamel(drizzle(db).select().from(schedules).get()!);
         expect(schedule.workingDir).toBe(owner);
         const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
         expect(await runner.fire(schedule, {
           runId: 'fixture-relative', firedAt: 1, signal: new AbortController().signal,
-        })).toMatchObject({ resultText: `${scenario === 'external' ? 'source' : 'adopted'}:literal arg` });
+        })).toMatchObject({ resultText: `${sharedScript ? 'source' : 'adopted'}:${literalArg}` });
         expect(schedule.scriptConfig?.command).toBe(path.isAbsolute(operand) ? interpreter + shellQuotePath(adoptedScript) + suffix : command);
         expect(readFileSync(script, 'utf8')).toBe(fixture('source'));
         expect(lstatSync(adoptedScript).mode & 0o777).toBe(mode);
