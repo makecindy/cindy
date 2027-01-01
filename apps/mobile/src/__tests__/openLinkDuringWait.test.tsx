@@ -1213,6 +1213,14 @@ describe('a sessions subscription on a computer whose Cindy is closed', () => {
     }
   });
 
+  it('forgets an unconfirmed failure when the app moves to the background', async () => {
+    failure = 'CINDY_UPSTREAM_DISCONNECTED';
+    await subscribe('home', 'sessions');
+    expect(appNotRunningDevicesStore.isUnconfirmed('host')).toBe(true);
+    await act(async () => { background(); await vi.advanceTimersByTimeAsync(0); });
+    expect(appNotRunningDevicesStore.isUnconfirmed('host')).toBe(false);
+  });
+
   it('reports it as running again once the computer confirms, even if the task content then times out', async () => {
     failure = 'CINDY_UPSTREAM_DISCONNECTED';
     const failed = await subscribe('home', 'sessions');

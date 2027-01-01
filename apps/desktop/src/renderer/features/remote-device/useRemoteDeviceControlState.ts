@@ -13,7 +13,7 @@ import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
 import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
-import { capturePeerUpstreamAttempt, noteAppReplyFailure } from '@/features/device-link/remoteChannelBackoff';
+import { captureAppReplyAttempt, noteAppReplyFailure, noteAppReplySuccess } from '@/features/device-link/remoteChannelBackoff';
 import { toast } from '@/lib/toast';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import { isUnsupportedControlError, remoteControlErrorMessage } from './remoteControlErrors';
@@ -124,6 +124,21 @@ export function useRemoteDeviceControlState(
 
   const confirmAppNotRunningRef = useRef<(deviceId: string) => void>(() => {});
 
+  const readMachineStatus = useCallback(
+    async (deviceId: string): Promise<{ ok: true; runningTasks: number | null } | { ok: false }> => {
+      const attempt = captureAppReplyAttempt(deviceId);
+      try {
+        const raw = await window.electronAPI.deviceLink.invoke(deviceId, MACHINE_STATUS_CHANNEL, [], { background: true });
+        noteAppReplySuccess(deviceId, attempt);
+        return { ok: true, runningTasks: parseMachineStatus(raw)?.runningTasks ?? null };
+      } catch (error) {
+        if (noteAppReplyFailure(deviceId, error, attempt)) confirmAppNotRunningRef.current(deviceId);
+        return { ok: false };
+      }
+    },
+    [],
+  );
+
   const probeDevice = useCallback(
     async (
       target: { deviceId: string; appVersion: string; remoteDesktopEnabled: boolean },
@@ -169,25 +184,9 @@ export function useRemoteDeviceControlState(
                     return unsupported ? { kind: 'unsupported' as const } : { kind: 'error' as const };
                   });
 
-        const attempt = capturePeerUpstreamAttempt(deviceId);
-        const statusPromise: Promise<{ ok: true; runningTasks: number | null } | { ok: false }> = invoke(
-          deviceId,
-          MACHINE_STATUS_CHANNEL,
-          [],
-          { background: true },
-        )
-          .then((raw) => {
-            appNotRunningDevicesStore.clear(deviceId);
-            return { ok: true as const, runningTasks: parseMachineStatus(raw)?.runningTasks ?? null };
-          })
-          .catch((error) => {
-            if (noteAppReplyFailure(deviceId, error, attempt)) confirmAppNotRunningRef.current(deviceId);
-            return { ok: false as const };
-          });
-
         const [sessionsResult, statusResult] = await Promise.all([
           sessionsPromise,
-          statusPromise,
+          readMachineStatus(deviceId),
         ]);
         if (!mountedRef.current) return;
         if ((probeEpochRef.current.get(deviceId) ?? 0) !== epoch) return;
@@ -246,16 +245,22 @@ export function useRemoteDeviceControlState(
         }
       }
     },
-    [],
+    [readMachineStatus],
   );
 
   confirmAppNotRunningRef.current = (deviceId) => {
     const timers = confirmTimersRef.current;
-    if (!mountedRef.current || timers.has(deviceId) || appNotRunningDevicesStore.getSnapshot().has(deviceId)) return;
+    if (!mountedRef.current || timers.has(deviceId) || !appNotRunningDevicesStore.isUnconfirmed(deviceId)) return;
     timers.set(deviceId, window.setTimeout(() => {
       timers.delete(deviceId);
-      const target = probeTargetsRef.current.find((item) => item.deviceId === deviceId);
-      if (target) void probeDevice(target, true);
+      if (!appNotRunningDevicesStore.isUnconfirmed(deviceId)) return;
+      if (!probeTargetsRef.current.some((item) => item.deviceId === deviceId)) return;
+      void readMachineStatus(deviceId).then((status) => {
+        if (!status.ok || !mountedRef.current) return;
+        setActivityById((prev) => prev[deviceId]
+          ? { ...prev, [deviceId]: { ...prev[deviceId], runningTasks: status.runningTasks } }
+          : prev);
+      });
     }, APP_NOT_RUNNING_CONFIRM_MS));
   };
 

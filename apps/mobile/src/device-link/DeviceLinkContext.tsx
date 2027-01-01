@@ -2915,6 +2915,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       backgroundReleaseGenerationRef.current += 1;
       sessionUpgrade?.noteBackground();
       peerReconnectWaits.notify();
+      appNotRunningDevicesStore.clearUnconfirmed();
       suspendRemoteProjectAliases();
       markPluginResultCardCacheStaleForDevice();
       peerRecoverySchedulerRef.current?.pause();

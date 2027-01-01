@@ -64,6 +64,27 @@ it('keeps computers apart and ignores a clock that moved back', () => {
   expect(h.marked()).toEqual([]);
 });
 
+it('still marks a computer that is only asked every couple of minutes', () => {
+  const h = harness();
+  h.devices.noteNotRunning('mac');
+  h.advance(130_000);
+  h.devices.noteNotRunning('mac');
+  expect(h.marked()).toEqual(['mac']);
+});
+
+it('forgets a first failure on request without touching confirmed marks', () => {
+  const h = harness();
+  h.devices.noteNotRunning('mac');
+  h.advance(APP_NOT_RUNNING_CONFIRM_MS);
+  h.devices.noteNotRunning('mac');
+  h.devices.noteNotRunning('mini');
+  expect(h.devices.isUnconfirmed('mini')).toBe(true);
+  h.devices.clearUnconfirmed();
+  h.advance(APP_NOT_RUNNING_CONFIRM_MS);
+  h.devices.noteNotRunning('mini');
+  expect(h.marked()).toEqual(['mac']);
+});
+
 it('confirms again when nothing was asked for a long time', () => {
   const h = harness();
   h.devices.noteNotRunning('mac');

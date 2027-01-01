@@ -105,6 +105,20 @@ function isPeerUpstreamAttemptCurrent(deviceId: string, fence: PeerUpstreamAttem
     && currentPeerUpstreamGeneration(deviceId) === fence.generation;
 }
 
+export interface AppReplyAttempt extends PeerUpstreamAttemptFence {
+  failureMark: number;
+}
+
+export function captureAppReplyAttempt(deviceId: string): AppReplyAttempt {
+  return { ...capturePeerUpstreamAttempt(deviceId), failureMark: appNotRunningDevicesStore.failureMark(deviceId) };
+}
+
+export function noteAppReplySuccess(deviceId: string, attempt: AppReplyAttempt): void {
+  if (!isPeerUpstreamAttemptCurrent(deviceId, attempt)) return;
+  if (appNotRunningDevicesStore.failureMark(deviceId) !== attempt.failureMark) return;
+  appNotRunningDevicesStore.clear(deviceId);
+}
+
 export function noteAppReplyFailure(deviceId: string, error: unknown, fence: PeerUpstreamAttemptFence): boolean {
   if (!isPeerUpstreamAttemptCurrent(deviceId, fence)) return false;
   const target = appNotRunningTarget(error);
