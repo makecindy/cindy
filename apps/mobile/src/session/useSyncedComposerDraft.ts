@@ -2011,6 +2011,24 @@ export function useSyncedComposerDraft(
           const scope = localDraftScopes.get(scopeKey);
           if (preserveDraft && !scope?.textEdit) {
             revisionRef.current = Math.max(revisionRef.current, parsed.revision);
+            if (parsed.draft) {
+              const visibleHostAttachments = parsed.draft.attachments.filter(
+                (item) => !pendingRemovedIdsRef.current.has(item.id),
+              );
+              const hostIds = new Set(visibleHostAttachments.map((item) => item.id));
+              syncedAttachmentIdsRef.current = hostIds;
+              cachedHostAttachmentsRef.current = visibleHostAttachments.map((item) => ({ ...item }));
+              noteDraftPresence(parsed.draft.text, visibleHostAttachments);
+              if (hostIds.size > 0) {
+                updateLocalComposerDraftAttachments(deviceId, sessionKey, (current) =>
+                  current.filter((item) => !hostIds.has(item.attachment.id)),
+                );
+              }
+            } else {
+              noteClearedAt(parsed.clearedAt);
+              rememberEmptyHostState(deviceId, sessionKey, parsed.revision, parsed.clearedAt);
+            }
+            attachmentReplayTokenRef.current = currentRemoteSyncToken;
             return;
           }
           if (parsed.draft) {
@@ -2130,6 +2148,7 @@ export function useSyncedComposerDraft(
     applyCleared,
     getPendingText,
     noteClearedAt,
+    noteDraftPresence,
     rememberEmptyHostState,
     restorePendingText,
     settleAttachmentRemoval,

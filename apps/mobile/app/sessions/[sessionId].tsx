@@ -9097,6 +9097,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
+          const sentAttachmentIds = new Set(readyAttachments.map((attachment) => attachment.id));
+          if (!independent && deviceId && sentAttachmentIds.size > 0) {
+            updateLocalComposerDraftAttachments(deviceId, sessionId, (current) =>
+              current.filter((item) => !sentAttachmentIds.has(item.attachment.id)),
+            );
+          }
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
             if (!independent && !detachedTeammateDraft && stored
@@ -9107,7 +9113,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }
             return messageAccepted;
           }
-          const sentAttachmentIds = new Set(readyAttachments.map((attachment) => attachment.id));
           const remainingAttachments = attachmentsRef.current.filter((a) => !sentAttachmentIds.has(a.id));
           setAttachments(remainingAttachments);
           attachmentsRef.current = remainingAttachments;

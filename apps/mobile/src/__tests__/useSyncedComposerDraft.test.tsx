@@ -2397,9 +2397,148 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(aliasDeviceId, sessionKey)?.localAttachments?.[0]?.source?.candidate.uri).toBe('file:///stage/bundle.bin');
 
     hook.rerender({ deviceId: canonicalDeviceId, preserveLocalDraftOnRebind: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(releaseLarge).not.toHaveBeenCalled();
     expect(readSyncedComposerDraftSync(aliasDeviceId, sessionKey)?.localAttachments).toBeUndefined();
     expect(readSyncedComposerDraftSync(canonicalDeviceId, sessionKey)?.localAttachments?.[0]?.source?.candidate.uri).toBe('file:///stage/bundle.bin');
+  });
+
+  it('replays cached image-only offline draft attachments after draft-preserving device rebind and reconnect', async () => {
+    const aliasDeviceId = 'dev-rebind-replay-alias';
+    const canonicalDeviceId = 'dev-rebind-replay-canon';
+    const sessionKey = 'sess-rebind-replay';
+    const photoRef = buildAttachmentOssRef({
+      ossKey: 'uploads/rebind.png',
+      mimeType: 'image/png',
+      originalName: 'rebind.png',
+      size: 2048,
+      sha256: 'c'.repeat(64),
+    });
+    const photo: RemoteSerializedAttachment = {
+      id: 'att-rebind-photo',
+      name: 'rebind.png',
+      mimeType: 'image/png',
+      ext: '.png',
+      category: 'image',
+      size: 2048,
+      path: photoRef,
+      url: photoRef,
+    };
+    const photo2Ref = buildAttachmentOssRef({
+      ossKey: 'uploads/rebind-2.png',
+      mimeType: 'image/png',
+      originalName: 'rebind-2.png',
+      size: 1024,
+      sha256: 'd'.repeat(64),
+    });
+    const photo2: RemoteSerializedAttachment = {
+      id: 'att-rebind-photo-2',
+      name: 'rebind-2.png',
+      mimeType: 'image/png',
+      ext: '.png',
+      category: 'image',
+      size: 1024,
+      path: photo2Ref,
+      url: photo2Ref,
+    };
+    const releasePhoto = vi.fn();
+    const releasePhoto2 = vi.fn();
+    let visible: RemoteSerializedAttachment[] = [];
+    let hostAttachments: ComposerDraftAttachment[] = [];
+    let hostRevision = 1;
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return {
+          sessionKey,
+          draft: hostAttachments.length
+            ? { sessionKey, text: '', attachments: hostAttachments, revision: hostRevision, updatedAt: 200 }
+            : null,
+          revision: hostRevision,
+          clearedAt: 100,
+        };
+      }
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; attachment?: { id: string; name: string; mimeType: string; size: number; remoteRef: string } };
+        if (mut.op === 'addAttachment' && mut.attachment) {
+          hostRevision += 1;
+          const materialized: ComposerDraftAttachment = {
+            id: mut.attachment.id,
+            name: mut.attachment.name,
+            mimeType: mut.attachment.mimeType,
+            size: mut.attachment.size,
+            ext: '.png',
+            category: 'image',
+            mediaUrl: `cindy-media://blobs/${'c'.repeat(64)}.png`,
+            addedAt: 200,
+          };
+          hostAttachments = [...hostAttachments, materialized];
+          return {
+            applied: true,
+            revision: hostRevision,
+            attachment: materialized,
+            draft: {
+              sessionKey,
+              text: '',
+              attachments: hostAttachments,
+              revision: hostRevision,
+              updatedAt: 200,
+            },
+          };
+        }
+      }
+      return { applied: true, revision: hostRevision, draft: null };
+    });
+
+    const hook = mountHook({
+      deviceId: aliasDeviceId, sessionKey, connected: false, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => visible,
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { visible = []; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    visible = [photo];
+    act(() => {
+      hook.current.syncUploadedAttachment(photo, () => ({
+        candidate: { kind: 'image', uri: 'file:///stage/rebind.png', name: 'rebind.png', size: photo.size, mimeType: photo.mimeType },
+        retain: () => releasePhoto,
+        release: releasePhoto,
+      }));
+    });
+
+    hook.rerender({ deviceId: canonicalDeviceId, connected: true, preserveLocalDraftOnRebind: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    expect(invoke).toHaveBeenCalledWith(canonicalDeviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+    expect(invoke).toHaveBeenCalledWith(
+      canonicalDeviceId,
+      COMPOSER_DRAFT_MUTATE_CHANNEL,
+      [expect.objectContaining({ op: 'addAttachment', sessionKey, attachment: expect.objectContaining({ id: photo.id, remoteRef: photoRef }) })],
+    );
+    expect(releasePhoto).toHaveBeenCalledOnce();
+    expect(readSyncedComposerDraftSync(canonicalDeviceId, sessionKey)?.localAttachments ?? []).toEqual([]);
+
+    hook.rerender({ deviceId: canonicalDeviceId, connected: false, preserveLocalDraftOnRebind: true });
+    visible = [...visible, photo2];
+    act(() => {
+      hook.current.syncUploadedAttachment(photo2, () => ({
+        candidate: { kind: 'image', uri: 'file:///stage/rebind-2.png', name: 'rebind-2.png', size: photo2.size, mimeType: photo2.mimeType },
+        retain: () => releasePhoto2,
+        release: releasePhoto2,
+      }));
+    });
+    hook.rerender({ deviceId: canonicalDeviceId, connected: true, preserveLocalDraftOnRebind: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    expect(invoke).toHaveBeenCalledWith(
+      canonicalDeviceId,
+      COMPOSER_DRAFT_MUTATE_CHANNEL,
+      [expect.objectContaining({ op: 'addAttachment', sessionKey, attachment: expect.objectContaining({ id: photo2.id, remoteRef: photo2Ref }) })],
+    );
+    expect(releasePhoto2).toHaveBeenCalledOnce();
+    expect(readSyncedComposerDraftSync(canonicalDeviceId, sessionKey)?.localAttachments ?? []).toEqual([]);
   });
 
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {

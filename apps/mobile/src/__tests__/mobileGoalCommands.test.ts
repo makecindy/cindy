@@ -171,6 +171,9 @@ function existingHarness(args = 'target') {
     isPendingPlainText, hasOutboxBackgroundSend: () => true, beginOutboxBackgroundSend: vi.fn(() => noop), mobileDebugLog: noop,
     persistComposerDraftBeforeDetach: vi.fn(async () => () => {}), persistDetachedComposerSend: vi.fn(async () => {}),
     mobileDurableOutbox: { add: vi.fn(async (_record: unknown) => {}), showLocalSave: vi.fn(), dismissLocalSave: vi.fn(), noteLocalSaveFailure: vi.fn(), getLocalSaves: () => [], getSnapshot: () => [] }, rememberSentAttachmentPreviews: noop,
+    getDraftAttachmentSource: () => undefined, getActiveUploadedSource: () => undefined,
+    getAttachmentIncomingShareOrder: () => undefined, outboxAttachmentNeedsLocalBytes: () => false,
+    updateLocalComposerDraftAttachments: vi.fn(),
     releaseUploadedSources: noop, setMediaAssetAttachments: noop, setAttachmentPreviews: noop,
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
@@ -1092,5 +1095,28 @@ describe('existing task /goal send boundary', () => {
       item: expect.objectContaining({ sessionId: 'existing-task', text: 'ordinary follow-up' }),
       resourceRef: { collectionId: 'companions', kind: 'bot', id: 'bot-1' },
     }));
+  });
+
+  it('prunes sent cached attachments after durable outbox commit even when composer text changed mid-save', async () => {
+    const h = existingHarness();
+    const sentFile = { id: 'att-sent-large', name: 'archive.bin', mimeType: 'application/octet-stream', category: 'file', size: 21 * 1024 * 1024 };
+    const unsentFile = { id: 'att-unsent-next', name: 'next.bin', mimeType: 'application/octet-stream', category: 'file', size: 22 * 1024 * 1024 };
+    h.bindings.composerDocumentRef.current = textComposerDocument('send large file');
+    h.bindings.attachmentsRef.current = [sentFile];
+    h.bindings.mobileDurableOutbox.add.mockImplementationOnce(async () => {
+      h.bindings.composerDocumentRef.current = textComposerDocument('edited while saving');
+      h.bindings.attachmentsRef.current = [sentFile, unsentFile];
+    });
+    await h.run();
+    expect(h.bindings.applyComposerDocument).not.toHaveBeenCalled();
+    expect(h.bindings.updateLocalComposerDraftAttachments).toHaveBeenCalledOnce();
+    const [targetDeviceId, targetSessionId, updater] = h.bindings.updateLocalComposerDraftAttachments.mock.calls[0] as [
+      string,
+      string,
+      (current: Array<{ attachment: { id: string } }>) => Array<{ attachment: { id: string } }>,
+    ];
+    expect(targetDeviceId).toBe('host');
+    expect(targetSessionId).toBe('existing-task');
+    expect(updater([{ attachment: sentFile }, { attachment: unsentFile }]).map((item) => item.attachment.id)).toEqual([unsentFile.id]);
   });
 });
