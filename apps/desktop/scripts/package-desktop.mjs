@@ -307,6 +307,7 @@ async function finishDarwin({
   noSign,
   macSigningIdentity,
   webAuthnProvisioningProfile,
+  managedHost,
 }) {
   const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-darwin-${arch}`);
   const appPath = path.join(packagedDir, `${appName}.app`);
@@ -334,6 +335,7 @@ async function finishDarwin({
       baseName,
       identity: macSigningIdentity ?? { ...resolveAppleIdentity(), applePassword },
       webAuthnProvisioningProfile,
+      managedHost,
     });
     return { files, signing: { mode: 'developer-id+notarized' } };
   }
@@ -526,7 +528,8 @@ async function main() {
     cleanOutDir();
     runForgeMake({
       managedHost: args.managedHost && JSON.stringify({
-        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha, handover: args.managedHostSwitch,
+        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha, sha256: args.managedHostSha256,
+        handover: args.managedHostSwitch,
       }),
       platform,
       arch,
@@ -582,6 +585,7 @@ async function main() {
         macSigningIdentity,
         webAuthnProvisioningProfile,
         webAuthnAppleTeamId,
+        managedHost: { sha256: args.managedHostSha256, version, region, commit: meta.commitSha },
       });
 
       const buildInfo = buildBuildInfo({

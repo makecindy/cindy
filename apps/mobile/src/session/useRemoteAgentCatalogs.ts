@@ -7,7 +7,7 @@ import {
   type ProviderPickerModel,
 } from '@cindy/device-link';
 
-import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useAuth } from '@/auth/AuthContext';
 import {
   getMobileAuthOwner,

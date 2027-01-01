@@ -250,6 +250,9 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
       }
       existing.owner = opts.owner;
       this.trackOwner(opts.owner);
+      if (opts.cols !== undefined && opts.rows !== undefined) {
+        this.resize(opts.id, opts.cols, opts.rows);
+      }
       log.info('pty attached (already exists)', {
         safe: {
           id: opts.id,

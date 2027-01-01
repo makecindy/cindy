@@ -43,6 +43,7 @@ export function createRemoteContentRecovery(deps: {
   isTerminalError?(error: unknown): boolean;
   onHalted?(error: unknown): void;
   onUnhalted?(): void;
+  attemptFailed?(error: unknown): void;
   now?: () => number;
   retryMs?: number;
 }) {
@@ -95,8 +96,8 @@ export function createRemoteContentRecovery(deps: {
         deps.changed('ready');
         deps.completed(Math.max(0, now() - startedAt));
       } catch (error) {
-        if (generation === current) {
-          halt(error, current);
+        if (generation === current && !halt(error, current)) {
+          deps.attemptFailed?.(error);
         }
       } finally {
         if (inFlight === current) inFlight = null;
