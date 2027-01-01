@@ -25,6 +25,7 @@ import { firstNonEmpty, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle
 const HEAD_FIRST_PASS_BYTES = 384 * 1024;
 const HEAD_MAX_BYTES = 16 * 1024 * 1024;
 const HEAD_MAX_LINES = 400;
+const TAIL_TITLE_WINDOW_BYTES = 256 * 1024;
 const SESSION_ID = /^[0-9a-fA-F-]{20,}$/;
 const INTERNAL_CLAUDE_ENTRYPOINTS = new Set(['sdk-cli', 'sdk-py']);
 const INTERNAL_CLAUDE_SESSION_KINDS = new Set(['daemon', 'daemon-worker']);
@@ -215,23 +216,27 @@ export function parseClaudeLine(obj: Record<string, unknown>, lineNo: number, sd
   return out;
 }
 
-async function scanHead(file: string, maxBytes: number): Promise<{ title: string; cwd: string; internal: boolean; ok: boolean; cindy: boolean }> {
+async function scanHead(file: string, maxBytes: number): Promise<{ title: string; cwd: string; internal: boolean; ok: boolean; cindy: boolean; customTitle: string; aiTitle: string; lineCapped: boolean }> {
   let firstText = '';
   let aiTitle = '';
   let customTitle = '';
   let cwd = '';
   let saw = false;
   let cindy = false;
+  let lineCapped = false;
   let lines = 0;
   for await (const line of readLines(file, { maxBytes })) {
     lines += 1;
-    if (lines > HEAD_MAX_LINES && (firstText || aiTitle || customTitle)) break;
+    if (lines > HEAD_MAX_LINES && (firstText || aiTitle || customTitle)) {
+      lineCapped = true;
+      break;
+    }
     const obj = parseJsonLine(line);
     if (!obj || obj.isSidechain === true) continue;
     const entrypoint = str(obj.entrypoint);
     const sessionKind = str(obj.sessionKind);
     if (INTERNAL_CLAUDE_ENTRYPOINTS.has(entrypoint) || INTERNAL_CLAUDE_SESSION_KINDS.has(sessionKind)) {
-      return { title: '', cwd, internal: true, ok: true, cindy };
+      return { title: '', cwd, internal: true, ok: true, cindy, customTitle, aiTitle, lineCapped };
     }
     const lineCwd = str(obj.cwd);
     if (lineCwd) cwd = lineCwd;
@@ -248,18 +253,46 @@ async function scanHead(file: string, maxBytes: number): Promise<{ title: string
     if (type === 'assistant' && !cindy && isRecord(obj.message) && hasCindyToolCall(obj.message.content)) cindy = true;
     if (type === 'user' && !firstText && isRecord(obj.message) && obj.isCompactSummary !== true && obj.isMeta !== true) {
       const text = claudeUserText(obj.message.content).trim();
-      if (text && isInternalReviewText(text)) return { title: '', cwd, internal: true, ok: true, cindy };
+      if (text && isInternalReviewText(text)) return { title: '', cwd, internal: true, ok: true, cindy, customTitle, aiTitle, lineCapped };
       firstText = makeTitle(text, '');
     }
   }
   const title = makeTitle(customTitle, '') || makeTitle(aiTitle, '') || firstText;
-  return { title, cwd, internal: false, ok: saw, cindy };
+  return { title, cwd, internal: false, ok: saw, cindy, customTitle, aiTitle, lineCapped };
+}
+
+async function tailTitles(file: string, size: number): Promise<{ customTitle: string; aiTitle: string } | null> {
+  const start = Math.max(0, size - TAIL_TITLE_WINDOW_BYTES);
+  const readStart = start > 0 ? start - 1 : 0;
+  let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
+  try {
+    handle = await fsp.open(file, 'r');
+    const buf = Buffer.alloc(size - readStart);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, readStart);
+    const lines = buf.toString('utf8', start > 0 ? 1 : 0, bytesRead).split('\n');
+    if (start > 0 && buf[0] !== 0x0a) lines.shift();
+    const titles = { customTitle: '', aiTitle: '' };
+    for (const line of lines) {
+      const obj = parseJsonLine(line);
+      if (!obj || obj.isSidechain === true) continue;
+      if (obj.type === 'custom-title') titles.customTitle = str(obj.customTitle) || titles.customTitle;
+      else if (obj.type === 'ai-title') titles.aiTitle = str(obj.aiTitle) || titles.aiTitle;
+    }
+    return titles;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }
 
 async function headSummary(file: string, size: number) {
   const head = await scanHead(file, HEAD_FIRST_PASS_BYTES);
-  if (head.ok || head.internal || size <= HEAD_FIRST_PASS_BYTES) return head;
-  return scanHead(file, HEAD_MAX_BYTES);
+  const base = (head.ok || head.internal || size <= HEAD_FIRST_PASS_BYTES) ? head : await scanHead(file, HEAD_MAX_BYTES);
+  if (base.internal || !base.ok || (size <= HEAD_FIRST_PASS_BYTES && !base.lineCapped)) return base;
+  const tail = await tailTitles(file, size);
+  if (!tail) return base;
+  return { ...base, title: makeTitle(tail.customTitle, '') || makeTitle(base.customTitle, '') || makeTitle(tail.aiTitle, '') || makeTitle(base.aiTitle, '') || base.title };
 }
 
 async function list(): Promise<SourceListResult> {
