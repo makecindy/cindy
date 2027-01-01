@@ -2469,3 +2469,278 @@ describe('a head whose send just failed', () => {
   });
 
 });
+
+const drain = async () => {
+  for (let turn = 0; turn < 200; turn += 1) await new Promise<void>(resolve => setImmediate(resolve));
+};
+
+function controlledOutbox() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  const events = new EventTarget();
+  vi.stubGlobal('window', events);
+  const listeners = new Set<(event: BotGroupOutboxChanged) => void>();
+  const deliver = (event: BotGroupOutboxChanged) => { for (const listener of listeners) listener(event); };
+  let buffered: BotGroupOutboxChanged[] | undefined;
+  const bridge = coordinatedBridge(undefined, event => { if (buffered) buffered.push(event); else deliver(event); });
+  const command = mocks.command!;
+  const actions: string[] = [];
+  let heldReply: Promise<void> | undefined;
+  mocks.command = async request => {
+    actions.push(request.action);
+    const result = await command(request);
+    if (request.action === 'enqueue') await heldReply;
+    return result;
+  };
+  mocks.onOutboxChanged = listener => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  let stop = startBotGroupOutbox();
+  return {
+    bridge,
+    failedWrites: () => actions.filter(action => action === 'fail').length,
+    emit: (type: string) => { events.dispatchEvent(new Event(type)); },
+    async enqueue(value: BotGroupOutboxDraft, order: 'notification first' | 'reply first') {
+      let release!: () => void;
+      await drain();
+      if (order === 'notification first') heldReply = new Promise<void>(resolve => { release = resolve; });
+      else buffered = [];
+      const accepted = enqueueBotGroupSend(value);
+      await drain();
+      if (order === 'notification first') {
+        heldReply = undefined;
+        release();
+      } else {
+        const pending = buffered!;
+        buffered = undefined;
+        for (const event of pending) deliver(event);
+      }
+      await accepted;
+      await drain();
+    },
+    async restart() {
+      stop();
+      stop = startBotGroupOutbox();
+      await drain();
+    },
+    async switchOwner(owner: number) {
+      stop();
+      mocks.owner = owner;
+      mocks.generation += 1;
+      stop = startBotGroupOutbox();
+      await drain();
+    },
+    async advance(ms: number) {
+      await vi.advanceTimersByTimeAsync(ms);
+      await drain();
+    },
+    dispose() {
+      stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    },
+  };
+}
+
+const queuedClip: AttachedFile = { id: 'clip', name: 'clip.png', path: '/synthetic/clip.png', ext: '.png',
+  size: 4, category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/clip.png' };
+
+function heldMaterialize() {
+  const held: Array<{ succeed(): void; fail(): void }> = [];
+  mocks.materialize.mockImplementation(files => new Promise((resolve, reject) => {
+    held.push({ succeed: () => resolve([...files]), fail: () => reject(new Error('cache write failed')) });
+  }));
+  return held;
+}
+
+const sendFailure: BotGroupSendResult = { ok: false, errorCode: 'SERVICE_ERROR', message: '' };
+
+describe('an automatic send queued before the failure was recorded', () => {
+  it.each(['notification first', 'reply first'] as const)('posts once per interval when the enqueue has its %s', async order => {
+    const queue = controlledOutbox();
+    try {
+      mocks.send.mockResolvedValue(sendFailure);
+      await queue.enqueue(draft({ clientId: 'head' }), order);
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+      await queue.advance(4_999);
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+      await queue.advance(5_001);
+      expect(mocks.send.mock.calls.length).toBeGreaterThanOrEqual(2);
+      const attempts = mocks.send.mock.calls.length;
+      queue.emit('offline');
+      queue.emit('online');
+      await drain();
+      expect(mocks.send).toHaveBeenCalledTimes(attempts + 1);
+      mocks.send.mockResolvedValue({ ok: true, messageId: 'sent' });
+      await queue.advance(10_000);
+      expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent' });
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it.each(['notification first', 'reply first'] as const)('sends once while signed out when the enqueue has its %s', async order => {
+    const queue = controlledOutbox();
+    try {
+      mocks.send.mockResolvedValueOnce({ ok: false, errorCode: 'AUTH_REQUIRED', message: '' })
+        .mockResolvedValue({ ok: true, messageId: 'sent' });
+      await queue.enqueue(draft({ clientId: 'head' }), order);
+      await queue.advance(20_000);
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+      await queue.enqueue(draft({ groupId: 'g2', clientId: 'other' }), 'reply first');
+      expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['head', 'other', 'head']);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it.each(['notification first', 'reply first'] as const)('writes one attachment failure per interval with its %s', async order => {
+    const queue = controlledOutbox();
+    try {
+      mocks.materialize.mockRejectedValue(new Error('cache write failed'));
+      await queue.enqueue(draft({ clientId: 'head' }, { files: [queuedClip] }), order);
+      expect(queue.failedWrites()).toBe(1);
+      expect(mocks.materialize).toHaveBeenCalledTimes(1);
+      await queue.advance(10_000);
+      expect(mocks.materialize.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(mocks.send).not.toHaveBeenCalled();
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('does not repeat a follower that was queued twice', async () => {
+    const queue = controlledOutbox();
+    try {
+      const head = deferred();
+      mocks.send.mockReturnValueOnce(head.promise).mockResolvedValue(sendFailure);
+      await queue.enqueue(draft({ clientId: 'head' }), 'reply first');
+      await queue.enqueue(draft({ clientId: 'follower' }), 'notification first');
+      head.resolve({ ok: true, messageId: 'sent-head' });
+      await drain();
+      expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['head', 'follower']);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('keeps a retry clicked while the previous attempt is still preparing', async () => {
+    const queue = controlledOutbox();
+    try {
+      const held = heldMaterialize();
+      await queue.enqueue(draft({ clientId: 'head' }, { files: [queuedClip] }), 'reply first');
+      held[0]!.fail();
+      await drain();
+      await queue.advance(5_000);
+      expect(held).toHaveLength(2);
+      retryBotGroupSend('g1', 'head');
+      held[1]!.fail();
+      await drain();
+      expect(held).toHaveLength(3);
+    } finally {
+      queue.dispose();
+    }
+  });
+});
+
+describe('a send that settles after its scheduler was replaced', () => {
+  it('leaves the restarted scheduler its immediate attempt after a late preparation failure', async () => {
+    const queue = controlledOutbox();
+    try {
+      const held = heldMaterialize();
+      await queue.enqueue(draft({ clientId: 'head' }, { files: [queuedClip] }), 'reply first');
+      await queue.restart();
+      held[0]!.fail();
+      await drain();
+      queue.emit('focus');
+      await drain();
+      expect(held).toHaveLength(2);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('leaves the restarted scheduler its immediate attempt after a late send failure', async () => {
+    const queue = controlledOutbox();
+    try {
+      const first = deferred();
+      mocks.send.mockReturnValueOnce(first.promise).mockResolvedValue(sendFailure);
+      await queue.enqueue(draft({ clientId: 'head' }), 'reply first');
+      await queue.restart();
+      first.resolve(sendFailure);
+      await drain();
+      queue.emit('focus');
+      await drain();
+      expect(mocks.send).toHaveBeenCalledTimes(2);
+      queue.emit('focus');
+      await queue.advance(4_999);
+      expect(mocks.send).toHaveBeenCalledTimes(2);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it.each(['delivered', 'unconfirmed'] as const)('does not dispatch a %s message again after a restart', async outcome => {
+    const queue = controlledOutbox();
+    try {
+      const first = deferred();
+      mocks.send.mockReturnValue(first.promise);
+      await queue.enqueue(draft({ clientId: 'head' }), 'reply first');
+      await queue.restart();
+      if (outcome === 'delivered') first.resolve({ ok: true, messageId: 'sent-head' });
+      else first.reject(Object.assign(new Error('[RESULT_UNKNOWN] no receipt'), { code: 'RESULT_UNKNOWN', name: 'IpcError' }));
+      await drain();
+      queue.emit('focus');
+      await queue.advance(20_000);
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('holds the row for the old attempt across an account switch and back, then keeps the new interval', async () => {
+    const queue = controlledOutbox();
+    try {
+      const held = heldMaterialize();
+      await queue.enqueue(draft({ clientId: 'head' }, { files: [queuedClip] }), 'reply first');
+      await queue.switchOwner(2);
+      await queue.switchOwner(1);
+      expect(held).toHaveLength(1);
+      held[0]!.succeed();
+      await drain();
+      queue.emit('focus');
+      await drain();
+      expect(held).toHaveLength(2);
+      held[1]!.fail();
+      await drain();
+      queue.emit('focus');
+      await drain();
+      expect(held).toHaveLength(2);
+      expect(mocks.send).not.toHaveBeenCalled();
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('keeps the interval of another account after a late preparation success', async () => {
+    const queue = controlledOutbox();
+    try {
+      const held = heldMaterialize();
+      await queue.enqueue(draft({ clientId: 'head' }, { files: [queuedClip] }), 'reply first');
+      await queue.switchOwner(2);
+      await queue.enqueue(draft({ clientId: 'head' }, { files: [queuedClip] }), 'reply first');
+      expect(held).toHaveLength(2);
+      held[1]!.fail();
+      await drain();
+      held[0]!.succeed();
+      await drain();
+      queue.emit('focus');
+      await drain();
+      expect(held).toHaveLength(2);
+      expect(mocks.send).not.toHaveBeenCalled();
+    } finally {
+      queue.dispose();
+    }
+  });
+});

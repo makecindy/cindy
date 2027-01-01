@@ -187,8 +187,13 @@ function releaseStaged(files: readonly AttachedFile[]): void {
 const submitting = new Set<string>();
 const failureRetries = new Map<string, { revision: number | undefined; at: number }>();
 const entryKey = (groupId: string, clientId: string) => `${groupId}\n${clientId}`;
+let schedulerEpoch = 0;
 const delayAutoRetry = (groupId: string, clientId: string, revision: number) => {
   failureRetries.set(entryKey(groupId, clientId), { revision, at: Date.now() + COORDINATOR_POLL_MS });
+};
+const autoRetryAt = (key: string, revision: number | undefined) => {
+  const delayed = failureRetries.get(key);
+  return delayed && delayed.revision === revision && delayed.at > Date.now() ? delayed.at : undefined;
 };
 const durable = () => botGroupApi()?.botGroupOutbox;
 const coordinator = () => botGroupApi()?.botGroupOutboxCommand;
@@ -286,6 +291,8 @@ export function startBotGroupOutbox(): () => void {
   ensureOwner();
   loggedOutboxStops.clear();
   failureRetries.clear();
+  if (coordinator()) preparing.clear();
+  schedulerEpoch += 1;
   const owner = getDataOwnerGeneration();
   let stopped = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -333,6 +340,7 @@ export function startBotGroupOutbox(): () => void {
   const resumeFromAuth = () => {
     if (!current() || !authPaused) return;
     authPaused = false;
+    for (const [key, delayed] of failureRetries) if (delayed.at === Infinity) failureRetries.delete(key);
     attachBackgroundPolling();
     tick();
   };
@@ -363,9 +371,9 @@ export function startBotGroupOutbox(): () => void {
       const first = group.entries.find(waitingForSend);
       if (first && first.retryable !== false && !submitting.has(entryKey(groupId, first.input.clientId))) {
         if (first.retryAt === undefined) {
-          const delayed = failureRetries.get(entryKey(groupId, first.input.clientId));
-          if (delayed && delayed.revision === first.entryRevision && delayed.at > Date.now()) nextRetryAt = Math.min(nextRetryAt, delayed.at);
-          else if (first.status === 'failed') retryBotGroupSend(groupId, first.input.clientId);
+          const delayedUntil = autoRetryAt(entryKey(groupId, first.input.clientId), first.entryRevision);
+          if (delayedUntil !== undefined) nextRetryAt = Math.min(nextRetryAt, delayedUntil);
+          else if (first.status === 'failed') resend(groupId, first.input.clientId, false);
           else schedule(groupId, first.input.clientId);
         } else if (first.status === 'sending') {
           if (first.retryAt <= Date.now()) schedule(groupId, first.input.clientId);
@@ -605,10 +613,14 @@ function prepare(groupId: string, clientId: string): Promise<readonly AttachedFi
 }
 
 export function retryBotGroupSend(groupId: string, clientId: string): void {
+  resend(groupId, clientId, true);
+}
+
+function resend(groupId: string, clientId: string, manual: boolean): void {
   ensureOwner();
   const entry = groups.get(groupId)?.entries.find((candidate) => candidate.input.clientId === clientId);
   if (entry?.prepareStorageFailure) {
-    if (isDataOwnerGenerationCurrent(entry.prepareStorageFailure) && !submitting.has(entryKey(groupId, clientId))) schedule(groupId, clientId);
+    if (isDataOwnerGenerationCurrent(entry.prepareStorageFailure) && !submitting.has(entryKey(groupId, clientId))) schedule(groupId, clientId, manual);
     return;
   }
   if (!entry || entry.status !== 'failed' || entry.retryable === false || entry.editHold) return;
@@ -624,15 +636,15 @@ export function retryBotGroupSend(groupId: string, clientId: string): void {
     preparing.delete(entryKey(groupId, clientId));
     if ((hostOwnsOutbox || entry.retryAt !== undefined || requiresBotGroupOutboxManualRetry(entry)) && entry.entryRevision !== undefined) {
       void coordinate({ action: 'retry', owner: getDataOwnerGeneration(), groupId, clientId, entryRevision: entry.entryRevision })
-        .then(() => { schedule(groupId, clientId); wakeCoordinator(); }).catch(() => undefined);
+        .then(() => { schedule(groupId, clientId, manual); wakeCoordinator(); }).catch(() => undefined);
       return;
     }
-    schedule(groupId, clientId);
+    schedule(groupId, clientId, manual);
     return;
   }
   preparing.delete(entryKey(groupId, clientId));
   update(groupId, clientId, { status: 'sending', errorKey: undefined });
-  schedule(groupId, clientId);
+  schedule(groupId, clientId, manual);
 }
 
 export async function editBotGroupSend(groupId: string, clientId: string): Promise<boolean> {
@@ -681,12 +693,12 @@ export async function discardFailedBotGroupSend(entry: BotGroupOutboxEntry, owne
   wakeCoordinator();
 }
 
-function schedule(groupId: string, clientId: string): void {
+function schedule(groupId: string, clientId: string, manual = false): void {
   const group = groupOf(groupId);
   const requestGeneration = generation;
   const requestOwner = getDataOwnerGeneration();
   const files = group.entries.find((entry) => entry.input.clientId === clientId)?.files ?? [];
-  group.chain = group.chain.then(() => submit(groupId, clientId, requestGeneration, files, requestOwner)).catch(() => undefined);
+  group.chain = group.chain.then(() => submit(groupId, clientId, requestGeneration, files, requestOwner, manual)).catch(() => undefined);
 }
 
 async function submit(
@@ -695,6 +707,7 @@ async function submit(
   requestGeneration: number,
   files: readonly AttachedFile[],
   requestOwner: ReturnType<typeof getDataOwnerGeneration>,
+  manual: boolean,
 ): Promise<void> {
   ensureOwner();
   const isCurrent = () => requestGeneration === generation && !accountChanged()
@@ -708,6 +721,7 @@ async function submit(
   const owned = () =>
     isCurrent() && (groups.get(groupId)?.entries.some((candidate) => candidate.input.clientId === clientId) ?? false);
   const key = entryKey(groupId, clientId);
+  if (!manual && autoRetryAt(key, entry.entryRevision) !== undefined) return;
   submitting.add(key);
   let retryAfterAuthRecovery = false;
   try {
@@ -736,6 +750,8 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
   let execution: BotGroupOutboxExecution | undefined;
   let stage: 'claim' | 'materialize' | 'prepare' | 'send' = 'claim';
   let retryAfterAuthRecovery = false;
+  const scheduler = schedulerEpoch;
+  const ownsRetryState = () => scheduler === schedulerEpoch && isDataOwnerGenerationCurrent(owner);
   try {
     const claim = await coordinate({ action: 'claim', owner, groupId, clientId, entryRevision: entry.entryRevision,
     });
@@ -744,7 +760,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     update(groupId, clientId, { baseline: group.latestSequence });
     stage = 'materialize';
     const prepared = await prepare(groupId, clientId);
-    failureRetries.delete(entryKey(groupId, clientId));
+    if (ownsRetryState()) failureRetries.delete(entryKey(groupId, clientId));
     if (!owned()) return false;
     stage = 'prepare';
     const saved = await coordinate({ action: 'prepared', owner, execution,
@@ -776,8 +792,9 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
       }
       if (isRecoverableOnAuthStateChange(result.errorCode)) {
         if (pauseAuthControls(sendAuthEpochs)) retryAfterAuthRecovery = true;
+        else if (ownsRetryState()) failureRetries.set(entryKey(groupId, clientId), { revision: execution.entryRevision, at: Infinity });
       } else {
-        delayAutoRetry(groupId, clientId, execution.entryRevision);
+        if (ownsRetryState()) delayAutoRetry(groupId, clientId, execution.entryRevision);
         if (!CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode)) resumeAuthControls();
       }
       update(groupId, clientId, { status: 'failed', baseline: undefined,
@@ -791,7 +808,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     if (isDataOwnerGenerationCurrent(owner)) {
       if (execution && stage === 'materialize') {
         const retryable = error instanceof BotGroupAttachmentPrepareError ? error.retryable : true;
-        if (retryable) delayAutoRetry(groupId, clientId, execution.entryRevision);
+        if (retryable && ownsRetryState()) delayAutoRetry(groupId, clientId, execution.entryRevision);
         try {
           await coordinate({
             action: 'fail',
