@@ -8933,6 +8933,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(resourceRefAtSend ? { resourceRef: resourceRefAtSend } : {}),
             ...(requiresCurrentCompanionHome ? {
               requireCurrentCompanionHome: true as const,
+              companionTransportUnstarted: true as const,
               ...(!independent && !voiceDictationAtSend && !item.replyQuote && !item.sessionRefs?.length
                 && isRecoverableCompanionText(documentAtSend, item.text) ? { companionPlainText: true as const } : {}),
             } : {}),

@@ -39,6 +39,7 @@ import {
   type DurableOutboxRecord,
   type OutboxStorage,
 } from "../session/durableOutbox";
+import { UnconfirmedCompanionHomeError } from '../session/outboxResourceBinding';
 import { canConnectOutboxPeer } from '../session/mobileOutboxSessionAdapter';
 import { createMobileOutboxCreationHandlers } from '../session/mobileOutboxCreation';
 import {
@@ -4191,6 +4192,74 @@ it('persists companion identity across restart and refuses a changed resource be
   expect(validateResource).toHaveBeenCalledTimes(1); expect(deps.enqueue).not.toHaveBeenCalled();
   expect(restarted.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, resourceRef });
   expect(restarted.getSnapshot()[0].item.clientId).toBe('id-1');
+});
+
+it.each([true, false])('checks transport proof when reopening a prepared companion input (proof=%s)', async provedUnstarted => {
+  const first = await setup();
+  const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
+  await first.store.add({
+    ...message(), resourceRef, requireCurrentCompanionHome: true,
+    ...(provedUnstarted ? { companionTransportUnstarted: true as const } : {}),
+  });
+  let connected = true;
+  const validateResource = vi.fn(async () => { connected = false; });
+  await createDurableOutboxDelivery({ ...first.deps, validateResource, canRun: () => connected }).run();
+  expect(validateResource).toHaveBeenCalledOnce();
+  expect(first.deps.enqueue).not.toHaveBeenCalled();
+  const cold = await setup(first.storage);
+  expect(cold.store.getSnapshot()[0]).toMatchObject({
+    state: 'queued', enqueueStarted: false, sendAtMs: expect.any(Number),
+    prepared: { clientId: 'id-1' },
+  });
+  const refuseCurrentHome = vi.fn(async () => { throw new UnconfirmedCompanionHomeError(); });
+  await createDurableOutboxDelivery({
+    ...cold.deps, validateResource: refuseCurrentHome, retryable: () => false,
+  }).run();
+  expect(refuseCurrentHome).toHaveBeenCalledOnce();
+  expect(cold.deps.enqueue).not.toHaveBeenCalled();
+  const reopened = await setup(first.storage);
+  expect(reopened.store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
+  expect(reopened.store.getSnapshot()[0]?.companionHomeRefusal).toBe(provedUnstarted ? 'unsent' : undefined);
+});
+
+it.each(['remote refusal', 'unknown result'] as const)('keeps attempted companion input outside recovery after %s', async result => {
+  const first = await setup();
+  await first.store.add({
+    ...message(), resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+    requireCurrentCompanionHome: true, companionTransportUnstarted: true,
+  });
+  const transportError = new Error(result);
+  const enqueue = vi.fn(async (row: DurableOutboxRecord, preSend?: () => void, written?: () => void) => {
+    const saved = JSON.parse([...first.storage.data.values()][0]!);
+    expect(saved).toMatchObject({ state: 'sending', enqueueStarted: true });
+    expect(saved).not.toHaveProperty('companionTransportUnstarted');
+    expect(row.companionTransportUnstarted).toBeUndefined();
+    preSend?.();
+    written?.();
+    throw transportError;
+  });
+  await createDurableOutboxDelivery({
+    ...first.deps, enqueue, retryable: () => false,
+    isEnqueueRefusal: error => result === 'remote refusal' && error === transportError,
+  }).run();
+  expect(enqueue).toHaveBeenCalledOnce();
+  const cold = await setup(first.storage);
+  const [saved] = cold.store.getSnapshot();
+  expect(saved?.companionTransportUnstarted).toBeUndefined();
+  if (result === 'remote refusal') {
+    expect(saved).toMatchObject({ state: 'failed', enqueueStarted: false });
+    await cold.store.update(saved!, { state: 'queued', error: undefined });
+  } else {
+    expect(saved).toMatchObject({ state: 'confirming', enqueueStarted: true });
+  }
+  await createDurableOutboxDelivery({
+    ...cold.deps, validateResource: async () => { throw new UnconfirmedCompanionHomeError(); }, retryable: () => false,
+  }).run();
+  expect(cold.deps.enqueue).not.toHaveBeenCalled();
+  const reopened = await setup(first.storage);
+  expect(reopened.store.getSnapshot()).toHaveLength(1);
+  expect(reopened.store.getSnapshot()[0]?.companionHomeRefusal).toBeUndefined();
+  expect(reopened.store.getSnapshot()[0]?.companionTransportUnstarted).toBeUndefined();
 });
 
 it.each([true, false])('revalidates a tapped companion message in the background before enqueue (valid=%s)', async (valid) => {

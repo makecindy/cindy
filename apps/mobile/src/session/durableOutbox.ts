@@ -307,6 +307,7 @@ export interface DurableOutboxRecord {
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
   requireCurrentCompanionHome?: true;
   companionHomeRefusal?: 'unsent';
+  companionTransportUnstarted?: true;
   companionPlainText?: true;
   thread?: { rootSessionId: string; rootClientId: string };
   storageSessionId?: string;
@@ -817,6 +818,9 @@ export function isLoadableOutboxRecord(
       && typeof row.resourceRef.id === 'string' && !!row.resourceRef.id))
     && (row.requireCurrentCompanionHome === undefined || (row.requireCurrentCompanionHome === true
       && row.resourceRef?.collectionId === 'teammates' && row.resourceRef.kind === 'bot' && !row.thread))
+    && (row.companionTransportUnstarted === undefined || (row.companionTransportUnstarted === true
+      && row.requireCurrentCompanionHome === true && !row.creation && !row.chat && !row.thread
+      && (row.state === 'queued' || row.state === 'failed') && isDurableOutboxUnsent(row)))
     && (row.companionHomeRefusal === undefined || (row.companionHomeRefusal === 'unsent'
       && isCompanionHomeRejectedInput(row)))
     && (row.companionPlainText === undefined
