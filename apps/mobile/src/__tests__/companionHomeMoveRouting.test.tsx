@@ -136,14 +136,20 @@ async function openAirFromListAndGetNotFound(app: Awaited<ReturnType<typeof cold
 async function coldLinkSend(link: string) {
   const app = await coldStartApp();
   app.store.setDeviceSessions(AIR.deviceId, AIR.deviceName, [
-    app.sessions.teammateSessionPreview(row(AIR, 100), 'owner', 'en')!,
+    { ...app.sessions.teammateSessionPreview(row(AIR, 100), 'owner', 'en')!, companion: { id: 'bot-1', role: 'canonical' } },
   ]);
   const target = app.links.parseSessionDeepLinkUrl(link)!;
   h.route = { sessionId: target.sessionId, deviceId: target.deviceId!,
     ...(target.messageClientId ? { focusClientId: target.messageClientId } : {}) };
   let routed = '';
-  await mount(<app.layout.SessionTaskLayout>{chrome => { routed = chrome.resolvedDeviceId; return null; }}</app.layout.SessionTaskLayout>);
+  let blocked = false;
+  await mount(<app.layout.SessionTaskLayout>{chrome => {
+    routed = chrome.resolvedDeviceId;
+    blocked = Boolean(chrome.companionSendNeedsConfirmation);
+    return null;
+  }}</app.layout.SessionTaskLayout>);
   await settle();
+  expect(blocked).toBe(false);
   await app.transport.createMobileMakerTransport({ deviceId: routed, invoke: h.invoke })
     .input.enqueue(SESSION, { clientId: 'message-1', text: 'ping' } as never, {} as never);
   return h.invoke.mock.calls.filter(call => call[1] === 'maker:input:enqueue').map(call => call[0]);
@@ -182,6 +188,36 @@ describe('companion home move with the same main task on both computers', { time
     await openAirFromListAndGetNotFound(app);
 
     expect(await coldLinkSend(`cindy://session/${SESSION}?device=pro`)).toEqual(['pro']);
+  });
+
+  it.each([
+    ['canonical companion', 'bot', 'canonical', false, true],
+    ['canonical history anchor', 'bot', 'canonical', true, false],
+    ['unidentified bot', 'bot', undefined, false, false],
+    ['ordinary task', 'desktop', undefined, false, false],
+  ] as const)('preserves browsing and guards a conflicting explicit link for %s', async (_case, source, role, anchored, blocked) => {
+    const app = await coldStartApp();
+    const preview = app.sessions.teammateSessionPreview(row(AIR, 100), 'owner', 'en')!;
+    app.store.setDeviceSessions(AIR.deviceId, AIR.deviceName, [{
+      ...preview, source, companion: role ? { id: 'bot-1', role } : undefined,
+    }]);
+    h.route = { sessionId: SESSION, deviceId: PRO.deviceId, ...(anchored ? { focusClientId: 'message-1' } : {}) };
+    let chrome: import('@/session/SessionTaskLayout').SessionTaskChrome | undefined;
+    await mount(<app.layout.SessionTaskLayout>{value => { chrome = value; return null; }}</app.layout.SessionTaskLayout>);
+    expect(chrome?.resolvedDeviceId).toBe(anchored ? PRO.deviceId : AIR.deviceId);
+    expect(chrome?.companionSendNeedsConfirmation).toBe(blocked);
+
+    if (blocked) {
+      await act(async () => {
+        await app.cache.cacheRemoteResourceItems('owner', 'teammates', [row(PRO, 100)]);
+        await app.cache.cacheCloudHome('owner', app.realm, {
+          supported: true, deviceNames: [],
+          actors: [{ id: 'actor-1', kind: 'bot', externalId: 'bot-1', name: 'Buddy', homeDeviceId: 'pro', avatar: null } as never],
+        });
+      });
+      expect(chrome?.resolvedDeviceId).toBe(PRO.deviceId);
+      expect(chrome?.companionSendNeedsConfirmation).toBe(false);
+    }
   });
 
   it('keeps a message link on the computer that created it', async () => {

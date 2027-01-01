@@ -1405,7 +1405,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind, companionSendNeedsConfirmation }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const { colors, mode } = useTheme();
@@ -8314,6 +8314,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       },
     });
   };
+  const checkCompanionSendTarget = useStableReturningCallback(() => {
+    if (!companionSendNeedsConfirmation) return true;
+    setError(t('session.screen.sessionNotSyncedRetry'));
+    return false;
+  }, () => false);
+
   async function send(options: {
     draftOverride?: string;
     documentOverride?: ComposerDocument;
@@ -8324,13 +8330,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     clientId?: string;
   } = {}) {
     const clickedAt = Date.now();
+    const editsExistingInput = Boolean(queueEditingRef.current || options.messageEditResend);
+    const confirmNewInputTarget = () => editsExistingInput || checkCompanionSendTarget();
     const independent = options.independentText !== undefined;
     let messageAccepted = false;
     const cancellationPending = () => getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
       && record.item.sessionId === sessionId && record.cancelRequested && hasUncreatedHostSession(record));
     if (cancellationPending()) return;
     if (messageEditSubmittingRef.current && !options.messageEditResend) return;
-    if (!composerDraftHydrated) return;
+    if (!composerDraftHydrated || !confirmNewInputTarget()) return;
     if (boundByokNeedsReselection) {
       setError(t('session.common.boundByokReselect'));
       setModelSheetOpen(true);
@@ -8450,7 +8458,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const voiceDictationScopeAtSend = voiceDictationScope();
     const voiceDictationAtSend = !independent
       && (options.voiceDictation ?? voiceDictationMarks.has(voiceDictationScopeAtSend));
-    if (!canUseComposer || cancellationPending()) {
+    if (!canUseComposer || cancellationPending() || !confirmNewInputTarget()) {
       if (options.documentOverride) applyComposerDocument(options.documentOverride);
       else if (options.draftOverride !== undefined) setComposerDraft(options.draftOverride);
       return;
@@ -8724,7 +8732,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     let detachedTeammateDraft = false;
     let scopeExitDraftRecovered = false;
     const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId
-      && deviceIdRef.current === deviceId && !cancellationPending();
+      && deviceIdRef.current === deviceId && !cancellationPending() && confirmNewInputTarget();
     const recoverCapturedDraftForScopeExit = () => {
       if (independent || scopeExitDraftRecovered || !outboxEligible || useDurableOutbox) return;
       scopeExitDraftRecovered = true;
@@ -8958,6 +8966,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               }
             }
           }
+          if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
           noteLocalSend(record.item.clientId);
           const activeEarlyBackgroundSend = releaseEarlyBackgroundSend && hasOutboxBackgroundSend(record)
             ? releaseEarlyBackgroundSend : undefined;
