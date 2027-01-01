@@ -387,7 +387,7 @@ function canReusePassiveStatus(snapshot: StatusSnapshot | undefined, account: Pl
 export function readPluginEnginePoolModels(
   providerId: string,
   pending?: Promise<unknown>[],
-  options?: { allowStale?: boolean; passive?: boolean },
+  options?: { allowStale?: boolean; passive?: boolean; cachedOnly?: boolean },
 ): CachedPluginEngineModel[] {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || ref.hostProviderId || isAppSessionBoundaryPending()) return [];
@@ -404,7 +404,7 @@ export function readPluginEnginePoolModels(
     const catalog = state.modelCatalogs.get(key);
     const reuseStatus = options?.passive && !state.statusFlights.has(key) && canReusePassiveStatus(snapshot, account, now);
     if (!snapshot || (!reuseStatus && !isStatusFresh(snapshot, now))) {
-      if ((legacy.length || catalog?.pending || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
+      if (!options?.cachedOnly && (legacy.length || catalog?.pending || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
         const refresh = state.statusFlights.get(key) ?? readStatus(state, ref, account.id);
         if (pending) pending.push(refresh);
         else void refresh.catch(() => undefined);
