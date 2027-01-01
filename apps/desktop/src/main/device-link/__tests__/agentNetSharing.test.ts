@@ -308,14 +308,14 @@ it('retains an owned share for retry after a failed revoke and retires it only a
   await expect(revokeAgentNetDeviceShare(row.shareId)).rejects.toThrow();
   stopAgentNetSharing();
   state.http.mockResolvedValueOnce(Response.json({ shares: [row] }));
-  expect(await listAgentNetDeviceShares(false)).toEqual([row]);
+  expect(await listAgentNetDeviceShares(false)).toEqual({ shares: [row] });
   state.http.mockResolvedValueOnce(Response.json({ removed: false }));
   await expect(revokeAgentNetDeviceShare(row.shareId)).rejects.toThrow('DEVICE_SHARE_REVOKE_FAILED');
   expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBeFalsy();
   state.http.mockResolvedValueOnce(Response.json({ removed: true }));
   await revokeAgentNetDeviceShare(row.shareId);
   expect(agentNetSharingRoute('device-share', row.shareId)?.retired).toBe(true);
-  expect(await listAgentNetDeviceShares(false)).toEqual([]);
+  expect(await listAgentNetDeviceShares(false)).toEqual({ shares: [] });
 });
 
 it('isolates failed device directories without retiring their guest routes', async () => {
@@ -330,9 +330,15 @@ it('isolates failed device directories without retiring their guest routes', asy
     if (String(url).includes('unavailable.example.test')) throw new Error('offline');
     return Response.json({ shares: [row] });
   });
-  expect(await listAgentNetDeviceShares(true)).toEqual([row]);
+  expect(await listAgentNetDeviceShares(true)).toEqual({ shares: [row], unread: ['unavailable'] });
   expect(agentNetSharingRoute('device-share', 'unavailable')?.retired).toBeFalsy();
   expect(state.http).toHaveBeenCalledTimes(2);
+  state.http.mockImplementation(async (url: string) => {
+    if (String(url).includes('unavailable.example.test')) throw new Error('offline');
+    return Response.json({ shares: [] });
+  });
+  expect(await listAgentNetDeviceShares(true)).toEqual({ shares: [], unread: ['unavailable'] });
+  expect(agentNetSharingRoute('device-share', 'working')?.retired).toBe(true);
 });
 
 it.each(['join', 'create'] as const)('keeps a new device share when a directory read from before %s returns late', async action => {

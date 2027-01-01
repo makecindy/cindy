@@ -39,6 +39,7 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createSharedTaskJournal } from '../localDb/sharedTasks.js';
 import { agentNetMediaBinding, agentNetSharingSubject, delegationPrincipalMatches, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
+import type { DeviceShareList } from '../../shared/deviceShare.js';
 import { captureDeviceShareAccess, confirmDeviceShareRevocation, readDeviceShareSource } from './deviceShareManagementCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindLinkedProviderShares, ensureLinkedProviderShares, linkedProviderShareRouteViews,
@@ -2597,7 +2598,7 @@ function readDeviceShares(state: Session, origin: AgentNetSharingRoute, received
   return read;
 }
 
-export async function listAgentNetDeviceShares(received: boolean): Promise<AgentNetDeviceShare[]> {
+export async function listAgentNetDeviceShares(received: boolean): Promise<DeviceShareList<AgentNetDeviceShare>> {
   const state = owner();
   const known = state.vault.routes.filter(r => r.kind === 'device-share' && !r.retired && !!r.memberId === received);
   const sources = new Map<string, AgentNetSharingRoute>();
@@ -2613,6 +2614,7 @@ export async function listAgentNetDeviceShares(received: boolean): Promise<Agent
   }
   const result: AgentNetDeviceShare[] = [];
   const origins = [...sources.values()];
+  const unread: string[] = [];
   let available = 0;
   let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(4, origins.length) }, async () => {
@@ -2620,7 +2622,10 @@ export async function listAgentNetDeviceShares(received: boolean): Promise<Agent
       const origin = origins[cursor++];
       const rows = await readDeviceShareSource(() => readDeviceShares(state, origin, received), state.guard);
       state.guard();
-      if (!rows) continue;
+      if (!rows) {
+        for (const route of known) if (listIdentityKey(route) === listIdentityKey(origin)) unread.push(route.resourceId);
+        continue;
+      }
       available++;
       for (const row of rows) {
         const old = agentNetSharingRoute('device-share', row.shareId);
@@ -2642,7 +2647,7 @@ export async function listAgentNetDeviceShares(received: boolean): Promise<Agent
   }));
   state.guard();
   if (origins.length && !available) throw new Error('DEVICE_SHARE_UNAVAILABLE');
-  return result;
+  return { shares: result, ...(available < origins.length ? { unread } : {}) };
 }
 
 export async function revokeAgentNetDeviceShare(shareId: string): Promise<void> {
