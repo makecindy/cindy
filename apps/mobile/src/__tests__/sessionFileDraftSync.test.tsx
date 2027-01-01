@@ -967,23 +967,53 @@ describe('session file send draft sync', () => {
     expect(host.calls.filter(call => call.op === 'addAttachment')).toHaveLength(1);
   });
 
-  it('removes a restored file offline even when the old screen never received its add receipt', async () => {
+  it.each(['before applying', 'after applying'] as const)('orders an offline removal after an add delayed %s on the old screen', async (phase) => {
     const host = createHostDraftBackend();
     await uploadWhileAway(host, uploadedFile('plan'));
     const gate = Promise.withResolvers<void>();
     const first = await mountSyncedSession('a', host, {}, true, {
       invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL && phase === 'before applying') await gate.promise;
         const result = await host.invoke<T>(device, channel, args);
-        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) await gate.promise;
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL && phase === 'after applying') await gate.promise;
         return result;
       },
     });
-    expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(['plan']);
+    expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(phase === 'after applying' ? ['plan'] : undefined);
     first.unmount();
     const back = await mountSyncedSession('a', host, {}, false);
     expect(back.current().attachments.map(item => item.id)).toEqual(['plan']);
     act(() => back.current().removeRemoteFileAttachment('plan'));
+    back.unmount();
+    const reconnected = await mountSyncedSession('a', host);
+    expect(host.calls.some(call => call.op === 'removeAttachment')).toBe(false);
     gate.resolve();
+    await settleAsync();
+    expect(reconnected.current().attachments).toEqual([]);
+    expect(host.drafts.get('a')?.attachments).toEqual([]);
+    expect(host.calls.map(call => call.op).filter(Boolean)).toEqual(['addAttachment', 'removeAttachment']);
+  });
+
+  it('keeps the removal pending if an applied add loses its response', async () => {
+    const host = createHostDraftBackend();
+    await uploadWhileAway(host, uploadedFile('plan'));
+    const gate = Promise.withResolvers<void>();
+    const back = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        const result = await host.invoke<T>(device, channel, args);
+        if ((args?.[0] as ComposerDraftMutation)?.op === 'addAttachment') {
+          await gate.promise;
+          throw new Error('response lost');
+        }
+        return result;
+      },
+    });
+    expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(['plan']);
+    act(() => back.current().removeRemoteFileAttachment('plan'));
+    gate.resolve();
+    await settleAsync();
+    expect(readSyncedComposerDraftSync(back.deviceId, 'a')?.pendingRemovedAttachmentIds).toEqual(['plan']);
+    await back.disconnect();
     await back.reconnect();
     expect(back.current().attachments).toEqual([]);
     expect(host.drafts.get('a')?.attachments).toEqual([]);

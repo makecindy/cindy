@@ -166,6 +166,7 @@ interface PendingDraftText {
 
 interface LocalDraftScope {
   pending?: PendingClearFlight;
+  addsBeforeRemoval?: Map<string, Promise<ComposerDraftMutateResult | null>>;
   textEdit?: PendingDraftText;
   handoffEdit?: PendingDraftText;
   submittedEdit?: PendingDraftText;
@@ -311,6 +312,7 @@ function getOrCreateLocalDraftScope(key: string): LocalDraftScope {
 }
 
 function releaseIdleDraftScope(key: string, scope: LocalDraftScope): void {
+  if (scope.addsBeforeRemoval?.size) return;
   if (localDraftScopes.get(key) === scope && !scope.pending && !scope.textEdit && !scope.handoffEdit && !scope.submittedEdit && !scope.failedEdit && !scope.outstanding && scope.submittedText === undefined) {
     localDraftScopes.delete(key);
   }
@@ -1870,6 +1872,8 @@ export function useSyncedComposerDraft(
         }
 
         for (const attachmentId of [...pendingRemovedIdsRef.current]) {
+          const add = localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey))?.addsBeforeRemoval?.get(attachmentId);
+          if (add) await add;
           if (
             cancelled ||
             !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
@@ -1878,6 +1882,7 @@ export function useSyncedComposerDraft(
           ) {
             return;
           }
+          if (!pendingRemovedIdsRef.current.has(attachmentId)) continue;
           try {
             const res = await invokeMutate(deviceId, {
               op: 'removeAttachment',
@@ -2223,9 +2228,12 @@ export function useSyncedComposerDraft(
             },
             ...(add.baseRevision ? { baseRevision: add.baseRevision } : {}),
             updatedAt: add.updatedAt,
-          });
-          const res = await add.request.catch(() => null);
-          if (!res) delete add.request;
+          }).catch(() => null);
+          const res = await add.request;
+          if (!res) {
+            delete add.request;
+            return;
+          }
           if (
             !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
             scopeEpochRef.current !== epoch ||
@@ -2233,10 +2241,10 @@ export function useSyncedComposerDraft(
           ) {
             return;
           }
-          if (res) attachmentAdds.delete(attachment);
-          const record = res && observeAttachmentReceipt(targetDeviceId, targetSessionKey, 'addAttachment', res);
+          attachmentAdds.delete(attachment);
+          const record = observeAttachmentReceipt(targetDeviceId, targetSessionKey, 'addAttachment', res);
           if (pendingRemovedIdsRef.current.has(attachment.id)) {
-            if (res?.applied) {
+            if (res.applied) {
               void invokeMutate(targetDeviceId, {
                 op: 'removeAttachment',
                 sessionKey: targetSessionKey,
@@ -2265,7 +2273,7 @@ export function useSyncedComposerDraft(
             }
             return;
           }
-          if (!res || res.revision < revisionRef.current) return;
+          if (res.revision < revisionRef.current) return;
           if (!res.applied) {
             if (res.clearedAt !== undefined && !record?.attachments.some(item => item.id === attachment.id)) {
               const current = optionsRef.current.getCurrentAttachments();
@@ -2310,10 +2318,20 @@ export function useSyncedComposerDraft(
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
       const wasSynced = syncedAttachmentIdsRef.current.delete(attachmentId);
       const add = removed && attachmentAdds.get(removed);
-      const wasInFlight = inFlightAddIdsRef.current.has(attachmentId) || Boolean(
-        add && add.deviceId === targetDeviceId && add.sessionKey === targetSessionKey
-        && authOwnerGeneration.isMobileAuthOwnerCurrent(add.owner),
-      );
+      const scopedAdd = add && add.deviceId === targetDeviceId && add.sessionKey === targetSessionKey
+        && authOwnerGeneration.isMobileAuthOwnerCurrent(add.owner) ? add : undefined;
+      const wasInFlight = inFlightAddIdsRef.current.has(attachmentId) || !!scopedAdd;
+      if (scopedAdd?.request) {
+        const key = localDraftScopeKey(targetDeviceId, targetSessionKey);
+        const scope = getOrCreateLocalDraftScope(key);
+        const requests = scope.addsBeforeRemoval ??= new Map();
+        const request = scopedAdd.request;
+        requests.set(attachmentId, request);
+        void request.then(() => {
+          if (requests.get(attachmentId) === request) requests.delete(attachmentId);
+          releaseIdleDraftScope(key, scope);
+        });
+      }
       cachedHostAttachmentsRef.current = cachedHostAttachmentsRef.current.filter(
         (item) => item.id !== attachmentId,
       );
