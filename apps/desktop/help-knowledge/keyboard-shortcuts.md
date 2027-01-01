@@ -17,6 +17,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Previous / Next session (history)** — Mod+[ / Mod+]
 - **Quick switch to visible sessions 1–9** — Mod+1 … Mod+9 (expandable 3×3 grid in Settings)
 - **Keyboard shortcut cheatsheet** — Mod+/
+- **Show main window** — On macOS and Linux X11, choose a shortcut in **Settings > Keyboard Shortcuts** to enable this action. On Windows, the default is **Ctrl+Alt+C**. The shortcut brings Cindy to the front from any app and keeps your current task and draft in place. Pressing it again keeps the window visible.
 - **Open settings** — ⌘, (macOS)
 
 **Session Actions:**
@@ -42,6 +43,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Toggle review panel** — Mod+D (yields inside code editors)
 - **Toggle file browser** — Mod+O
 - **Previous / Next right sidebar tab** — macOS: ⌘⇧[ / ⌘⇧] or Ctrl+Shift+Tab / Ctrl+Tab; Windows / Linux: Ctrl+PageUp / Ctrl+PageDown or Ctrl+Shift+Tab / Ctrl+Tab
+- **Reopen closed tab** — Mod+Shift+T (reopens recently closed browser, file, media preview, and review tabs in the right sidebar in reverse order; in group chats, Mod+Shift+T still toggles the topic list)
 - **Screenshot (Global)** — macOS: ⌃⇧A; Windows / Linux: Alt+Shift+A
 - **Open privacy screen (Global)** — macOS 14+: ⌃⌘L (see below)
 - **Close tab or window** — Mod+W (system default, read-only; closes the active right-panel tab when focused there, otherwise closes the window on macOS)
@@ -55,7 +57,10 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 
 **Customizing shortcuts & Terminal compatibility:**
 
-- Click any shortcut badge directly to record a new combination, or click the trash button to clear it (showing **Click to set**).
+- Click a shortcut to record a new combination. To clear a binding, hover over its row or focus its keycap, then select **Clear shortcut**.
+- For **Show main window**, clearing the shortcut keeps it off across restarts. Select **Reset to default** on that row to restore the platform default. If another app holds the key, Cindy shows a warning in the row. You can choose a different combination there.
+- If **Reset all to defaults** would enable a global shortcut that another app already uses, Cindy shows which combination is occupied and keeps your current shortcuts. Release the combination in the other app, then try the reset again.
+- If you switch to an account that uses your saved **Show main window** shortcut for voice input, the keys activate voice input. Settings still shows your saved combination and lets you change or clear it. Switch back to the original account or change the voice input shortcut to use the saved combination again.
 - If a new key conflicts with another rebindable Cindy shortcut, an inline bar lets you **Replace binding**, **Record again**, or **Cancel** in one click.
 - Existing custom bindings and voice input shortcuts always take priority; newly added default shortcuts automatically yield rather than overwriting your setup.
 - Under **Terminal & Related Input**, **Let built-in terminal receive Ctrl shortcuts first** is on by default so Shell, Vim, and Tmux keys (Ctrl+B/C/E/K/N/F/R) stay inside the terminal. **Ctrl + backtick** still opens or focuses the terminal.

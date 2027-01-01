@@ -102,6 +102,12 @@ export function effortDisplayLabel(effort, locale, customNames) {
   return managementText(locale, 'models.options.effortLevels.' + effort) || effort;
 }
 
+export function codexEffortDescription(agent, efforts, effort, locale) {
+  if (agent !== 'codex' || !effort || !Array.isArray(efforts)) return '';
+  if (!efforts.includes('ultra') && !efforts.includes('persistent')) return '';
+  return managementText(locale, 'models.options.codexEffortDescriptions.' + effort) || '';
+}
+
 export function speedDisplayLabel(fast, locale) {
   return managementText(locale, 'models.options.speed.' + quickSpeedOf(fast));
 }
@@ -181,7 +187,15 @@ export function normalizePluginEngines(raw) {
   }
   return engines;
 }
-
+const PLUGIN_DEFAULT_PERMS = [{ id: 'ask', displayName: 'Default permissions' }, { id: 'auto', displayName: 'Auto-review' }, { id: 'bypassPermissions', displayName: 'Full access' }];
+export function pluginEnginePermissionModes(raw, providerId) {
+  if (typeof providerId !== 'string' || !providerId.trim()) return [PLUGIN_DEFAULT_PERMS[0], PLUGIN_DEFAULT_PERMS[2]];
+  const key = pluginEngineKeyFromProviderId(providerId);
+  const engine = (Array.isArray(raw) ? raw : Array.isArray(raw?.engines) ? raw.engines : []).find(e => e && (e.providerId === providerId || (key && e.key === key)));
+  if (!engine) return [PLUGIN_DEFAULT_PERMS[0], PLUGIN_DEFAULT_PERMS[2]];
+  const modes = Array.isArray(engine.permissionModes) ? engine.permissionModes.filter(m => m?.id).map(m => ({ id: String(m.id), displayName: String(m.displayName || m.id) })) : [];
+  return modes.length ? modes : PLUGIN_DEFAULT_PERMS;
+}
 export function normalizeModelGroups(raw) {
   const parsed = parseCompanionModelGroups(raw);
   if (!Array.isArray(parsed)) return [];

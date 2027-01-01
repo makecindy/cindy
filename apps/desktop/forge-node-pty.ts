@@ -16,11 +16,8 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
   const required =
     platform === 'win32'
       ? [
-          'pty.node',
           'conpty.node',
           'conpty_console_list.node',
-          'winpty-agent.exe',
-          'winpty.dll',
           path.join('conpty', 'conpty.dll'),
           path.join('conpty', 'OpenConsole.exe'),
         ]
@@ -52,7 +49,10 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
   if (platform === 'darwin') {
     fs.chmodSync(path.join(prebuildDir, 'spawn-helper'), 0o755);
   }
-  return { rebuild: false, nativePath: path.join(prebuildDir, 'pty.node') };
+  return {
+    rebuild: false,
+    nativePath: path.join(prebuildDir, platform === 'win32' ? 'conpty.node' : 'pty.node'),
+  };
 }
 
 function pruneBundledConptyCopies(packageDir: string): void {

@@ -17,6 +17,9 @@ const validators: Record<NeutralHookProvider, (url: string) => string> = {
   dingtalk: () => {
     throw new Error('DingTalk bindings carry no provider links');
   },
+  taptap: () => {
+    throw new Error('TapTap bindings carry no provider links');
+  },
 };
 
 export function providerActionUrlFromIpc(

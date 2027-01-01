@@ -4,6 +4,7 @@ import type { SshAccessAnnounce } from '@cindy/device-link';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
+import { linuxCutoverPaths, linuxDesktopTarget } from '../../desktop/src/main/linuxCutoverBinding.js';
 import { activeDataOwnerId } from '../../desktop/src/main/ownerContext.js';
 import {
   createSshAccessTarget,
@@ -14,6 +15,7 @@ import {
 import { createNodeSshAccessSystem } from '../../desktop/src/main/ssh-access/sshAccessSystem.js';
 import { connectSshTunnelLoopback } from '../../desktop/src/main/ssh-access/sshTunnelLoopback.js';
 import { createSshTunnelTarget, type SshTunnelConnect, type SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
+import { resolveHostAppDataDir, resolveHostRegion } from './profile-path.mjs';
 
 export type HostSshAccessMachine = Pick<SshAccessTargetPorts,
   'platform' | 'homeDir' | 'detectCloudGuest' | 'probeSshd' | 'readEndpointFacts' | 'readPublicIpv4' | 'terminator'>
@@ -45,12 +47,29 @@ export interface HostSshAccessPorts {
   canWrite(): boolean;
 }
 
+const profileKeyOf = (profileDir: string) => createHash('sha256').update(profileDir).digest('hex').slice(0, 12);
+
+function retiredDesktopProfiles(profileDir: string): string[] {
+  const paths = linuxCutoverPaths(resolveHostAppDataDir(), resolveHostRegion());
+  return paths.target === profileDir && linuxDesktopTarget(paths, paths.source) === profileDir ? [paths.source] : [];
+}
+
 export function createHostSshAccessTarget(ports: HostSshAccessPorts): SshAccessTarget {
+  const log = createLogger('ssh-access');
   const owner = () => (isAppSessionBoundaryPending() ? null : activeDataOwnerId());
   const { connectTunnel: _connectTunnel, ...machine } = ports.machine;
   return createSshAccessTarget({
     ...machine,
-    profileKey: createHash('sha256').update(ports.profileDir).digest('hex').slice(0, 12),
+    profileKey: profileKeyOf(ports.profileDir),
+    retiredProfileKeys: () => {
+      if (machine.platform !== 'linux') return [];
+      try {
+        return retiredDesktopProfiles(ports.profileDir).map(profileKeyOf);
+      } catch (error) {
+        log.warn('Could not confirm that the desktop profile was handed over; its SSH keys stay as they are', { error: String(error) });
+        return [];
+      }
+    },
     ownerScope: () => (owner() ? activeOwnerScopeKey() : null),
     recordPath: () => {
       const ownerId = owner();
@@ -65,7 +84,7 @@ export function createHostSshAccessTarget(ports: HostSshAccessPorts): SshAccessT
     deviceName: (deviceId) => ports.deviceName(deviceId),
     readDeviceDirectory: () => ports.readDeviceDirectory(),
     canWrite: () => ports.canWrite(),
-    log: createLogger('ssh-access'),
+    log,
   });
 }
 

@@ -6,6 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 const files = ['scripts/Game/Coach.lua', 'scripts/Menu/Coach.lua', 'scripts/Old.lua'];
+const searchFiles = {
+  'notes.txt': Array.from({ length: 160 }, (_, i) =>
+    i === 2 || i === 139 ? 'needle ' + (i + 1) : 'entry ' + (i + 1)),
+  'other.txt': ['intro', 'needle 2'],
+};
 const root = path.join(realpathSync(os.tmpdir()), 'cindy-review-file-locate-' + process.pid);
 const git = (workdir, ...args) => execFileSync('git', ['-C', workdir, ...args], { encoding: 'utf8' });
 const patch = files.map((file, index) => [
@@ -53,6 +58,16 @@ async function bridge(page, workdir) {
     };
     if (op === 'repoRoot') return git(workdir, 'rev-parse', '--show-toplevel').trim();
     if (op === 'diff') return git(workdir, 'diff', '--');
+    if (op === 'search') {
+      assert.equal(request.query, 'needle');
+      const searchId = 'notes';
+      const matches = Object.entries(searchFiles).flatMap(([relPath, lines]) =>
+        lines.flatMap((lineText, index) => lineText.startsWith(request.query) ? [{
+          type: 'match', searchId, relPath, lineNumber: index + 1, lineText,
+          submatches: [{ start: 0, end: request.query.length }],
+        }] : []));
+      return { ok: true, searchId, replay: [...matches, { type: 'end', searchId, truncated: false }] };
+    }
     if (op === 'stat') return metadata(target, relPath);
     if (op === 'listAllFiles') return { files: files.slice(0, 2), truncated: false, elapsedMs: 0 };
     if (op === 'listDir') {
@@ -80,6 +95,7 @@ export default {
   notCovered: 'Production IPC and OS file watcher; the fixture bridges renderer operations to a disposable real Git repository',
   cases: {
     default: { about: 'Locate same-named files from the turn review', data: { workdir: path.join(root, 'repo'), patch } },
+    'search-line': { about: 'Locate project search hits in another file and in the open editor', data: { workdir: path.join(root, 'search-line'), patch } },
     'detached-edits': { about: 'Detached last turn with matching files', data: { workdir: path.join(root, 'detached-edits'), patch } },
     'detached-empty': { about: 'Detached last turn with only older edits', data: { workdir: path.join(root, 'detached-empty'), patch } },
     worktree: { about: 'Locate and save files in an independent worktree', data: { workdir: path.join(root, 'worktree'), patch } },
@@ -89,8 +105,11 @@ export default {
     const workdir = ui.data.workdir;
     const repo = await setup(workdir, ui.case === 'worktree', ui.case === 'symlink');
     try {
+      if (ui.case === 'search-line') {
+        for (const [file, lines] of Object.entries(searchFiles)) await fs.writeFile(path.join(workdir, file), lines.join('\n'));
+      }
       await bridge(page, workdir);
-      const cardFile = page.getByRole('button', { name: new RegExp(files[0]) });
+      const cardFile = page.getByRole('button').filter({ hasText: files[0] });
       if (ui.case === 'detached-edits' || ui.case === 'detached-empty') {
         await cardFile.click();
         const rows = page.locator('[data-review-file-id]:visible');
@@ -122,6 +141,24 @@ export default {
       await page.getByRole('menuitem', { name: locate }).click();
       const editor = page.locator('.cm-content:visible');
       await editor.getByText('return 10', { exact: true }).waitFor();
+      if (ui.case === 'search-line') {
+        await page.getByRole('button', { name: await ui.t('ccAgent.workdirBrowse.projectTree'), exact: true }).click();
+        const search = page.getByRole('button', { name: await ui.t('ccAgent.workdirBrowse.searchPanel.searchFiles'), exact: true });
+        for (const [index, line] of [140, 3, 2, 140].entries()) {
+          await search.click();
+          if (index === 0) await page.locator('[data-workdir-search-input]:visible').fill('needle');
+          await page.getByTitle('Line ' + line, { exact: true }).click();
+          await page.waitForFunction(expected => {
+            const hit = document.querySelector('.cm-doc-search-active');
+            const bounds = hit?.closest('.cm-scroller')?.getBoundingClientRect();
+            const rect = hit?.getBoundingClientRect();
+            return hit?.closest('.cm-line')?.textContent === expected && bounds && rect &&
+              rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+          }, 'needle ' + line);
+          await ui.capture(index === 3 ? 'cached-return' : 'search-line-' + line);
+        }
+        return;
+      }
       await ui.capture('card-open-file');
       await cardFile.click();
       await page.locator('[data-review-file-id]').first().waitFor();

@@ -6,7 +6,9 @@ import { botProfiles, botSessionLinks, imNotificationOrigins, sessions } from '.
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
 import { isOfficialCompanionRouteKey } from '../../hook-control/officialCompanionLane';
-import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
+import { feishuLaneFromRoute, isFeishuPrivateTopic } from '../shared/imBotBindingRoute';
+import { bindingStore } from '../binding';
+import { isFeishuDirectRoot } from '../bindingSnapshot';
 import {
   captureImAccountGeneration,
   isImAccountGenerationCurrent,
@@ -47,7 +49,7 @@ export async function resolveFeishuReplyInput(
   if (!source || typeof source.scopeKey !== 'string' || source.ownerId !== im.getOwnerOpenId() ||
       im.getStatus().kind !== 'connected' || source.botContextId !== im.getBotAppId()) return null;
   const scope = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(source.scopeKey);
-  if (!scope) return null;
+  if (!isFeishuPrivateTopic(source.scopeKey)) return null;
   const generation = captureImAccountGeneration();
   if (generation === null) throw new ImAccountScopeClosedError();
   const [row] = await getDbClient().drizzle.select({
@@ -58,24 +60,32 @@ export async function resolveFeishuReplyInput(
   if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
   if (!row?.workingDir || row.status !== 'active' || row.orcaRole === 'worker') return null;
   let ordinaryTopic = false;
-  if (companionBotId) {
-    const [link] = await getDbClient().drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey }).from(botSessionLinks)
-      .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-      .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.botId, companionBotId),
-        isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'))).limit(1);
-    if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
-    if (!link || link.botId !== companionBotId) return null;
-    ordinaryTopic = link.role === 'channel' && !!link.routeKey &&
-      feishuLaneFromRoute(source.botContextId, link.routeKey, source.ownerId) === source.scopeKey;
-  } else {
-    ordinaryTopic = row.source === 'feishu' && row.feishuBotAppId === source.botContextId &&
-      row.feishuOpenId === source.scopeKey && row.imUserId === source.ownerId;
+  const directRoot = isFeishuDirectRoot('feishu', source.ownerId, source.scopeKey);
+  const binding = directRoot && row.source !== 'bot' ? bindingStore.findByTarget(sessionId) : null;
+  const directRootBinding = !!binding && binding.channel === 'feishu' &&
+    binding.botContextId === source.botContextId &&
+    binding.userId === source.ownerId && !binding.scopeKey;
+  if (!directRootBinding) {
+    if (companionBotId) {
+      const [link] = await getDbClient().drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey }).from(botSessionLinks)
+        .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+        .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.botId, companionBotId),
+          isNull(botSessionLinks.archivedAt), eq(botProfiles.status, 'active'))).limit(1);
+      if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
+      if (!link || link.botId !== companionBotId) return null;
+      ordinaryTopic = link.role === 'channel' && !!link.routeKey &&
+        feishuLaneFromRoute(source.botContextId, link.routeKey, source.ownerId) === source.scopeKey;
+    } else {
+      ordinaryTopic = !binding && row.source === 'feishu' && row.feishuBotAppId === source.botContextId &&
+        row.feishuOpenId === source.scopeKey && row.imUserId === source.ownerId;
+    }
   }
   if (!isImAccountGenerationCurrent(generation) || im.getStatus().kind !== 'connected' ||
       im.getBotAppId() !== source.botContextId || im.getOwnerOpenId() !== source.ownerId) {
     throw new ImAccountScopeClosedError();
   }
-  if (ordinaryTopic) return { userId: source.ownerId, scopeKey: source.scopeKey };
+  if (directRootBinding || ordinaryTopic) return { userId: source.ownerId, scopeKey: source.scopeKey };
+  if (!scope) return null;
   const target = await resolveFeishuNotificationReply(im, {
     senderId: source.ownerId, contextId: source.botContextId, chatId: scope[3]!,
     replyThread: { rootMessageId: scope[1]!, threadId: scope[2]! },

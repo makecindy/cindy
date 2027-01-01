@@ -43,6 +43,7 @@ import {
   formatCodexPlanLabel,
 } from '@/lib/subscriptionPlanLabel';
 import { toast } from '@/lib/toast';
+import { remainingPercentLabel } from '@/lib/quotaHeadline';
 import { subscriptionAccountErrorKey } from './subscriptionAccountErrors';
 import { cn } from '@/lib/utils';
 import {
@@ -75,7 +76,7 @@ import { useAccountsRoute } from '@/features/model-groups/modelGroupsClient';
 import { RouteStrategyControl } from './RouteStrategyControl';
 import { SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingDefinition } from './useSettingDefinition';
-import { codexResetScope } from '../../../shared/subscriptionAccounts';
+import { codexAccountErrorKeys, codexResetScope } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { CodexResetCredits } from '../status/CodexResetCredits';
@@ -213,6 +214,31 @@ function hasPluginQuotaReading(account: SubscriptionAccountView | undefined, now
   return Boolean(usage?.balances?.length || usage?.windows?.some(window => !window.resetsAt || window.resetsAt > now));
 }
 
+function verifiedAntigravityAccountKey(account: SubscriptionAccountView): string | null {
+  if (account.paused || account.apiKey || account.authIssue) return null;
+  if (account.status !== 'ready' && account.status !== 'limited') return null;
+  const key = account.accountKey?.trim();
+  return key ? key : null;
+}
+
+function sharedAntigravityQuotaAccountIds(
+  accounts: readonly SubscriptionAccountView[],
+  isAntigravity: boolean,
+): ReadonlySet<string> {
+  if (!isAntigravity || accounts.length < 2) return new Set();
+  const counts = new Map<string, number>();
+  for (const account of accounts) {
+    const key = verifiedAntigravityAccountKey(account);
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const ids = new Set<string>();
+  for (const account of accounts) {
+    const key = verifiedAntigravityAccountKey(account);
+    if (key && (counts.get(key) ?? 0) >= 2) ids.add(account.id);
+  }
+  return ids;
+}
+
 export function SubscriptionAccountsSection({
   providerId,
   kind = providerId as SubscriptionProvider,
@@ -222,6 +248,7 @@ export function SubscriptionAccountsSection({
   dashboard,
   expectAccounts = true,
   openAiAccounts,
+  localHost = false,
 }: {
   providerId: string;
   kind?: SubscriptionProvider;
@@ -231,6 +258,7 @@ export function SubscriptionAccountsSection({
   dashboard?: { label: string; onOpen: () => void };
   expectAccounts?: boolean;
   openAiAccounts?: readonly OpenAiGroupAccount[];
+  localHost?: boolean;
 }) {
   const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
@@ -275,9 +303,10 @@ export function SubscriptionAccountsSection({
         setView(next);
         setFailed(false);
         const refreshedAccount = manual?.refreshUsageAccountId ? next.accounts.find(account => account.id === manual.refreshUsageAccountId) : undefined;
-        if (retryStatus && next.accounts.some(account =>
-          (retryStatus === true || retryStatus === account.id) && account.status === 'unavailable')) {
-          onError?.('subscriptionAccounts.unavailable');
+        const unavailable = retryStatus && next.accounts.find(account =>
+          (retryStatus === true || retryStatus === account.id) && account.status === 'unavailable');
+        if (unavailable) {
+          onError?.(codexAccountErrorKeys.get(unavailable.codexErrorReason ?? '') ?? 'subscriptionAccounts.unavailable');
         } else if (manual?.refreshUsageAccountId && !refreshedAccount?.usageRefreshTimedOut && !hasPluginQuotaReading(refreshedAccount, Date.now())) {
           onError?.('providerShare.insights.usageUnavailable');
         }
@@ -444,6 +473,8 @@ export function SubscriptionAccountsSection({
   const expanded = openChoice ?? (autoOpened || accounts.length > 1);
   const summaryNow = Date.now();
   const summaryFamily = plugin ? providerId : kind;
+  const antigravity = plugin && isAntigravityProviderId(providerId, providerName);
+  const sharedQuotaAccountIds = sharedAntigravityQuotaAccountIds(accounts, antigravity);
   const sectionPool = computeSettingsAccountsPool(accounts, summaryFamily, summaryNow, providerName);
   const memberShareById = new Map(
     (sectionPool?.members ?? []).map((member) => [member.id, member.sharePercent]),
@@ -454,7 +485,7 @@ export function SubscriptionAccountsSection({
       { family: summaryFamily, usage: account.usage, ...(model ? { model } : {}) },
       summaryNow,
     );
-    const remaining = extracted !== null ? Math.round(extracted.usableNowPercent) : null;
+    const remaining = extracted?.usableNowPercent ?? null;
     return {
       id: account.id,
       name: account.label || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 }),
@@ -530,12 +561,20 @@ export function SubscriptionAccountsSection({
             <span key={item.id} className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
               <span className="min-w-0 [overflow-wrap:anywhere]">{item.name}</span>
               {item.remaining !== null && (
-                <span className={cn('shrink-0 tabular-nums', QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(100 - item.remaining)] ?? 'text-[var(--text-tertiary)]')}>
-                  {t('quotaCard.remainingPercent', { percent: item.remaining })}
+                <span className={cn('shrink-0 tabular-nums', QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(100 - Math.round(item.remaining))] ?? 'text-[var(--text-tertiary)]')}>
+                  {t('quotaCard.remainingPercent', { percent: remainingPercentLabel(item.remaining) })}
                 </span>
               )}
             </span>
           ))}
+          {sharedQuotaAccountIds.size > 0 && (
+            <span
+              data-testid="subscription-accounts-summary-shared-quota"
+              className="w-full text-12 text-[var(--text-secondary)]"
+            >
+              {t('chat.errorExplain.usageLimit.cause2')}
+            </span>
+          )}
         </button>
       )}
       <div data-testid="subscription-accounts-body" className={expanded ? undefined : 'hidden'}>
@@ -595,6 +634,7 @@ export function SubscriptionAccountsSection({
                     locale,
                   );
                 const running = t('providerGroup.member.runningCount', { count: account.running });
+                const codexErrorKey = account.codexErrorReason && codexAccountErrorKeys.get(account.codexErrorReason);
                 const state = account.authIssue === 'account-mismatch' && account.signedInIdentity
                   ? t('subscriptionAccounts.loginSignedInAs', { identity: account.signedInIdentity })
                   : account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
@@ -818,6 +858,22 @@ export function SubscriptionAccountsSection({
                               </Button>
                             )}
                           </div>
+                          {localHost && codexErrorKey && (
+                            <p className="mt-0.5 text-12 text-[var(--text-secondary)]">{t(codexErrorKey)}</p>
+                          )}
+                          {localHost && account.status === 'signed-out' && account.authIssue === 'codex-provider-managed-auth' && (
+                            <p className="mt-0.5 text-12 text-[var(--text-secondary)]">
+                              {t('subscriptionAccounts.providerManagedAuthRow')}
+                            </p>
+                          )}
+                          {sharedQuotaAccountIds.has(account.id) && (
+                            <p
+                              data-testid="subscription-account-shared-quota"
+                              className="mt-0.5 text-12 text-[var(--text-secondary)]"
+                            >
+                              {t('chat.errorExplain.usageLimit.cause2')}
+                            </p>
+                          )}
                         </div>
                       </div>
                       {!identityOnly && <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">

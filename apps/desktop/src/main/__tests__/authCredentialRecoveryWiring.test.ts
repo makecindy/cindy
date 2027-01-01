@@ -25,14 +25,20 @@ describe('production credential recovery wiring', () => {
           }),
       );
       const request = vi.fn();
+      const trusted = { sender: {} };
+      const document = new AbortController().signal;
       const guard = vi.fn((event) => {
-        if (event !== 'trusted') throw new Error('untrusted');
+        if (event !== trusted) throw new Error('untrusted');
       });
       const deps = {
         ipcMain: {
           handle: (_channel: string, callback: typeof handler) => {
             handler = callback;
           },
+        },
+        embeddedDocument: (sender: unknown) => {
+          expect(sender).toBe(trusted.sender);
+          return document;
         },
         authManager: { dispatchLoginAction: dispatch },
         authCredentialRecovery: { request },
@@ -42,8 +48,8 @@ describe('production credential recovery wiring', () => {
       await expect(handler('untrusted', { type: 'reset' })).rejects.toThrow('untrusted');
       expect(dispatch).not.toHaveBeenCalled();
       const action = { type: 'reset' };
-      const pending = handler('trusted', action);
-      expect(dispatch).toHaveBeenCalledWith(action);
+      const pending = handler(trusted, action);
+      expect(dispatch).toHaveBeenCalledWith(action, document);
       expect(request).not.toHaveBeenCalled();
       settle();
       if (rejects) await expect(pending).rejects.toBe(outcome);

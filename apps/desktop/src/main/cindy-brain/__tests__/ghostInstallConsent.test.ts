@@ -151,6 +151,59 @@ it('warns about plugin-selected full access on task creation when the host has n
   expect(evaluateGhostInstallConsent(null, { ...next, showTaskPreferences: true })?.risks ?? []).toEqual([]);
 });
 
+describe('plugin update that turns off the task settings card', () => {
+  const visible: GhostManifest = { ...manifest(['api.weather.test']), agent: { tasks: true } };
+  const hidden: GhostManifest = { ...visible, version: '1.1.0', showTaskPreferences: false };
+  const receiver = (base: GhostManifest): InstalledGhost => ({ ...installed(base), taskCapabilityApproved: true });
+
+  it.each([undefined, true])('pauses an automatic update when the old card setting is %s', async (showTaskPreferences) => {
+    const old = receiver({ ...visible, ...(showTaskPreferences === undefined ? {} : { showTaskPreferences }) });
+    await expect(obtainGhostInstallConsent({ mode: 'automatic' }, old, hidden, reviewedDigest)).rejects.toMatchObject({
+      name: 'GhostInstallConsentRequiredError',
+      facts: { kind: 'update', added: [{ key: 'agent:tasks' }], removed: [] },
+    });
+    expect(() => assertGhostInstallConsent({ mode: 'unprompted' }, old, hidden, reviewedDigest))
+      .toThrow(GhostInstallConsentRequiredError);
+  });
+
+  it.each(['market', 'custom-market'] as const)('confirms a manual update from %s with the existing task warning', async (origin) => {
+    const old = receiver(visible);
+    const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+    const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin }, old, hidden, reviewedDigest);
+    expect(prompt).toHaveBeenCalledOnce();
+    const facts = prompt.mock.calls[0][0].facts;
+    expect(facts).toMatchObject({ kind: 'update', added: [{ key: 'agent:tasks' }], removed: [] });
+    expect(facts.risks).toEqual([
+      { permission: expect.objectContaining({ key: 'agent:tasks' }), consequence: 'unrestrictedTasks' },
+    ]);
+    expect(verifyGhostPackageApproval(decision, old, hidden, reviewedDigest).taskCapabilityApproved).toBe(true);
+    await expect(obtainGhostInstallConsent({ mode: 'prompt', prompt: userPrompt(false), initiator: 'user', origin }, old, hidden, reviewedDigest))
+      .rejects.toThrow('用户取消了插件更新');
+  });
+
+  it.each([
+    ['an ordinary update', visible, { ...visible, version: '1.1.0' }],
+    ['an update whose card was already off', { ...hidden, version: '1.0.0' }, hidden],
+    ['an update that turns the card back on', { ...hidden, version: '1.0.0' }, { ...visible, version: '1.1.0' }],
+    ['a plugin that cannot create tasks', { ...visible, agent: undefined }, { ...hidden, agent: undefined }],
+  ] as [string, GhostManifest, GhostManifest][])('does not add a confirmation for %s', async (_label, before, next) => {
+    const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+    await expect(obtainGhostInstallConsent({ mode: 'automatic' }, receiver(before), next, reviewedDigest))
+      .resolves.toEqual({ mode: 'unprompted' });
+    await expect(obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'market' }, receiver(before), next, reviewedDigest))
+      .resolves.toEqual({ mode: 'unprompted' });
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it('asks only once on first install', async () => {
+    const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+    await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'market' }, null, hidden, reviewedDigest);
+    expect(prompt).toHaveBeenCalledOnce();
+    const facts = prompt.mock.calls[0][0].facts;
+    expect(facts.kind === 'install' && facts.permissions.filter(item => item.key === 'agent:tasks')).toHaveLength(1);
+  });
+});
+
 it('includes verified UI presentation only in the confirmation request', async () => {
   const next: GhostManifest = { ...manifest(['api.weather.test']), description: 'Insert saved prompts into a draft.', mcpApps: {
     ui: { resources: [{ uri: 'ui://append', file: 'append.html' }], tools: {} },
@@ -933,6 +986,31 @@ it('passes the Main-generated source identity only into custom-market confirmati
   await obtainGhostInstallConsent({ mode: 'prompt', prompt: market, initiator: 'user', origin: 'market', originSource: source },
     null, next, reviewedDigest);
   expect(market.mock.calls[0]?.[0]).not.toHaveProperty('originSource');
+});
+
+it('keeps legacy message buttons usable but binds new reply access to the confirmed tools and level', async () => {
+  const action = { id: 'notes', title: 'Notes', position: 'message.actions', tool: 'inspect', messageAccess: 'append' as const };
+  const ui = { resources: [{ uri: 'ui://notes', file: 'index.html' }], tools: { inspect: { visibility: ['app' as const] } } };
+  const next: GhostManifest = { ...manifest(['api.weather.test']), tools: [{ name: 'inspect', description: 'Inspect' }],
+    mcpApps: { ui, host: { contributions: [action] } } };
+  const old = { ...installed(next), uiCapabilityApproved: true as const };
+  const entry = (ghost: InstalledGhost) => getApprovedGhostHostUi(ghost)?.contributions?.[0];
+  expect(entry(old)?.tool).toBe('inspect');
+  expect(entry(old)?.messageAccess).toBeUndefined();
+  const prompt = userPrompt(true);
+  const consent = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, old, next, reviewedDigest);
+  expect(prompt).toHaveBeenCalledOnce();
+  const { approvedMessageActions } = verifyGhostPackageApproval(consent, old, next, reviewedDigest);
+  expect(approvedMessageActions).toBeTruthy();
+  const approved = { ...old, approvedMessageActions };
+  expect(entry(approved)?.messageAccess).toBe('append');
+  expect(evaluateGhostInstallConsent(approved, next)).toBeNull();
+  const changed: GhostManifest = { ...next, mcpApps: { ui,
+    host: { contributions: [{ ...action, messageAccess: 'transform' }] } } };
+  expect(entry({ ...approved, manifest: changed })?.messageAccess).toBeUndefined();
+  expect(evaluateGhostInstallConsent(approved, changed)).toMatchObject({ added: [
+    expect.objectContaining({ key: 'ui:host:messageAccess:transform' }),
+  ] });
 });
 
 it('requires explicit approval for composer events even if an old manifest had the same unknown field', async () => {

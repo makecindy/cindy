@@ -17,7 +17,6 @@ import {
   discardPendingSideChat,
   readPendingSideChatIds,
   readPendingSideChats,
-  resolveSideChatMenuAction,
   retrySideChatCreation,
   sideChatErrorKey,
   startSideChatCreation,
@@ -100,33 +99,18 @@ it('ignores an old account’s late reply and keeps its unfinished IDs private',
   expect(remoteSessionStore.getSessions()).toEqual([]);
 });
 
-it.each([
-  [{ source: undefined, status: 'active' as const }, 'create'],
-  [{ source: 'desktop', status: 'active' as const }, 'create'],
-  [{ source: 'side-chat', status: 'active' as const }, 'picker'],
-  [{ source: 'side-chat', status: 'archived' as const }, 'picker'],
-  [{ source: 'desktop', status: 'archived' as const }, 'picker'],
-  [{ source: 'desktop', status: 'deleted' as const }, 'picker'],
-  [null, 'picker'],
-])('resolves side-chat menu action for %j to %s', (session, expected) => {
-  expect(resolveSideChatMenuAction(session)).toBe(expected);
-});
-
-it('consumes a pending menu tap once and re-evaluates live task state at dismissal', () => {
+it('consumes a menu tap once: a main task enters its side chats, a side chat opens the list', () => {
   const pending = { pending: true };
-  const input = { canUseSideChats: true, usePickerFallback: false, session: parent };
-  expect(consumePendingSideChatMenuAction(pending, input)).toBe('create');
+  const input = { canUseSideChats: true, session: parent };
+  expect(consumePendingSideChatMenuAction(pending, input)).toBe('enter');
   expect(pending.pending).toBe(false);
   expect(consumePendingSideChatMenuAction(pending, input)).toBeNull();
 
   pending.pending = true;
-  expect(consumePendingSideChatMenuAction(pending, { ...input, usePickerFallback: true })).toBe('picker');
+  expect(consumePendingSideChatMenuAction(pending, { ...input, session: { source: 'side-chat' } })).toBe('list');
 
   pending.pending = true;
-  expect(consumePendingSideChatMenuAction(pending, {
-    ...input,
-    session: { ...parent, status: 'archived' },
-  })).toBe('picker');
+  expect(consumePendingSideChatMenuAction(pending, { ...input, session: null })).toBeNull();
 
   pending.pending = true;
   expect(consumePendingSideChatMenuAction(pending, { ...input, canUseSideChats: false })).toBeNull();
@@ -233,6 +217,9 @@ it('maps actionable side chat history errors without collapsing them into generi
     .toBe('session.sideChat.unavailable');
   expect(sideChatErrorKey(new Error(`[CODEX_FORK_STATE_UNAVAILABLE] ${CODEX_RESUME_NOT_READY_WIRE_MESSAGE}`)))
     .toBe('message.queue.codexResumeNotReady');
+  expect(sideChatErrorKey(new Error('[PRECONDITION_FAILED] [REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_CODE_APP_NOT_RUNNING] Could not create a side chat from this history')))
+    .toBe('deviceLink.remoteError.agentAppNotRunning');
+  expect(sideChatErrorKey(new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'))).toBe('deviceLink.remoteError.appNotRunning');
   expect(sideChatErrorKey(new Error('[PRECONDITION_FAILED] Could not create a side chat from this history')))
     .toBe('session.sideChat.createFailed');
 });

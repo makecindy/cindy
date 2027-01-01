@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ProviderShareReceived } from '@cindy/device-link';
+import type { ProviderShareInvitation, ProviderShareReceived } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { __testing as localProviderGroupsTesting } from '@/features/provider-group/useLocalProviderGroups';
 import { __resetForTest, addModelFavorite, listModelFavorites, setModelFavoritesOwner } from '@/state/modelFavorites';
@@ -14,6 +14,8 @@ import type {
   ProviderShareSettledEvent,
   ProviderShareReceivedSnapshot,
 } from '../../../../shared/providerShare';
+import type { ProviderShareGuestSession } from '../../../../main/device-link/providerShareGuestCore';
+import { createProviderShareGuestRequests, type ProviderShareGuestRequestSources } from '../../../../main/device-link/providerShareGuestRequestCore';
 import { ProviderShareGlobalHost } from '../ProviderShareGlobalHost';
 import { requestProviderShareJoin } from '../joinIntent';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
@@ -26,7 +28,7 @@ vi.mock('react-i18next', () => ({
     i18n: { language: 'en' },
   }),
 }));
-vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(() => 'provider-share-invitations'), dismiss: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => bus.auth }));
 vi.mock('@/lib/remoteCatalogSnapshot', () => ({ refreshRemoteCatalogSnapshot: vi.fn(async () => undefined) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
@@ -65,6 +67,7 @@ const bus = vi.hoisted(() => ({
   received: [] as ProviderShareReceived[],
   command: vi.fn(),
   requested: new Set<(event: ProviderShareRequestedEvent) => void>(),
+  receivedChanged: new Set<(list: ProviderShareReceived[]) => void>(),
   settled: new Set<(event: ProviderShareSettledEvent) => void>(),
   manage: new Set<(event: { providerId: string }) => void>(),
 }));
@@ -110,6 +113,7 @@ beforeEach(() => {
   setModelFavoritesOwner('recipient');
   bus.command.mockReset();
   bus.requested.clear();
+  bus.receivedChanged.clear();
   bus.settled.clear();
   bus.manage.clear();
   localCatalog.providers = [{ id: 'xd', source: 'builtin', auth: { method: 'apiKey' } }];
@@ -134,7 +138,7 @@ beforeEach(() => {
       providerShare: {
         command: bus.command,
         onOwnedChanged: () => () => undefined,
-        onReceivedChanged: () => () => undefined,
+        onReceivedChanged: listen(bus.receivedChanged),
         onRequested: listen(bus.requested),
         onSettled: listen(bus.settled),
         onOpenJoin: () => () => undefined,
@@ -167,6 +171,168 @@ function renderHost() {
 }
 
 describe('ProviderShareGlobalHost', () => {
+  it.each([
+    ['approved', 'done'],
+    ['rejected', 'rejected'],
+    ['expired', 'expired'],
+  ] as const)('moves the waiting dialog on when a phone gets %s for the same request', async (status, view) => {
+    const { toast } = await import('@/lib/toast');
+    for (const show of [toast.success, toast.info]) vi.mocked(show).mockClear();
+    const reply = (value: 'pending' | typeof status) => ({
+      requestId: 'shared-request', status: value, pairingCode: '4827', expiresAt: request.expiresAt,
+    });
+    const session: ProviderShareGuestSession = {
+      pending: new Map(), current: () => true, active: () => true,
+      refreshMembership: async () => {}, shareOfMember: () => null, noteLeft: () => {}, dropMember: () => {},
+      settled: (state, preview) => { for (const listener of bus.settled) listener({ state, preview }); },
+    };
+    const sendRequest = vi.fn(async (): Promise<ReturnType<typeof reply>> => reply(status)).mockResolvedValueOnce(reply('pending'));
+    const requests = createProviderShareGuestRequests({
+      session: () => session,
+      resolveLink: async (invitation: unknown) => ({ invitation: String(invitation), region: null }),
+      identityCard: async () => 'card',
+      refreshReceived: async () => {},
+      api: {
+        preview: async () => ({
+          shareId: 'share-1', providerLabel: 'Cindy AI', state: 'unused',
+          owner: { displayName: 'Magi', avatarUrl: null, region: 'global' },
+        }),
+        sendRequest,
+      },
+    } as unknown as ProviderShareGuestRequestSources);
+    const fallback = bus.command.getMockImplementation()!;
+    bus.command.mockImplementation(async (command: { action: string; link: string }) =>
+      command.action === 'preview' || command.action === 'send-request'
+        ? requests.execute({ action: command.action, link: command.link }) : fallback(command));
+    currentOwner = ownerState([]);
+    renderHost();
+    act(() => requestProviderShareJoin('https://x.test/provider-share/join#fixture'));
+    fireEvent.click(await screen.findByRole('button', { name: 'providerShare.apply.send' }));
+    await waitFor(() => expect(document.querySelector('[data-apply-state="wait"]')).not.toBeNull());
+
+    await act(async () => {
+      await expect(requests.receiveRemote({ operation: 'accept', link: 'fixture' }, 'phone')).resolves.toEqual({ status });
+    });
+
+    expect(document.querySelector('[data-apply-state]')?.getAttribute('data-apply-state')).toBe(view);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+    await requests.receiveRemote({ operation: 'accept', link: 'fixture' }, 'phone');
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  describe('when a phone accepts before the desktop receives its pending reply', () => {
+    type Status = ProviderShareSettledEvent['state']['status'];
+    const link = 'https://x.test/provider-share/join#fixture';
+    const stateOf = (requestId: string, status: Status) => ({
+      requestId, status, pairingCode: '4827', expiresAt: request.expiresAt,
+    });
+    const settle = (requestId: string, status: Status) => act(async () => {
+      for (const listener of [...bus.settled]) listener({ state: stateOf(requestId, status), preview: null });
+    });
+    const dialogView = () => document.querySelector('[data-apply-state]')?.getAttribute('data-apply-state');
+    const app = (owner: string) => <MemoryRouter key={owner}><ProviderShareGlobalHost /></MemoryRouter>;
+
+    async function start(phoneStatus: Status = 'approved') {
+      const { toast } = await import('@/lib/toast');
+      for (const show of [toast.success, toast.info]) vi.mocked(show).mockClear();
+      const settled = vi.fn();
+      const session: ProviderShareGuestSession = {
+        pending: new Map(), current: () => true, active: () => true,
+        refreshMembership: async () => {}, shareOfMember: () => null, noteLeft: () => {}, dropMember: () => {},
+        settled: (state, preview) => {
+          settled(state.status);
+          for (const listener of [...bus.settled]) listener({ state, preview });
+        },
+      };
+      const requests = createProviderShareGuestRequests({
+        session: () => session,
+        resolveLink: async (invitation: unknown) => ({ invitation: String(invitation), region: null }),
+        identityCard: async () => 'card',
+        refreshReceived: async () => {},
+        api: {
+          preview: async () => ({
+            shareId: 'share-1', providerLabel: 'Cindy AI', state: 'unused',
+            owner: { displayName: 'Magi', avatarUrl: null, region: 'global' },
+          }),
+          sendRequest: vi.fn(async () => stateOf('shared-request', phoneStatus))
+            .mockResolvedValueOnce(stateOf('shared-request', 'pending')),
+        },
+      } as unknown as ProviderShareGuestRequestSources);
+      const delivery = Promise.withResolvers<void>();
+      const replied = vi.fn();
+      const fallback = bus.command.getMockImplementation()!;
+      bus.command.mockImplementation(async (command: { action: string; link: string }) => {
+        if (command.action !== 'preview' && command.action !== 'send-request') return fallback(command);
+        const reply = await requests.execute({ action: command.action, link: command.link });
+        if (command.action === 'send-request') {
+          replied(reply);
+          await delivery.promise;
+        }
+        return reply;
+      });
+      currentOwner = ownerState([]);
+      const view = render(app('first'));
+      act(() => requestProviderShareJoin(link));
+      fireEvent.click(await screen.findByRole('button', { name: 'providerShare.apply.send' }));
+      await waitFor(() => expect(replied).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending' })));
+      return {
+        toast, view, settled,
+        phoneAccepts: () => act(async () => {
+          await expect(requests.receiveRemote({ operation: 'accept', link }, 'phone')).resolves.toEqual({ status: phoneStatus });
+        }),
+        deliverReply: () => act(async () => delivery.resolve()),
+      };
+    }
+
+    it.each([
+      ['approved', 'done'],
+      ['rejected', 'rejected'],
+      ['expired', 'expired'],
+    ] as const)('shows %s in the dialog without repeating it as a toast', async (status, expected) => {
+      const { toast, settled, phoneAccepts, deliverReply } = await start(status);
+      await phoneAccepts();
+      expect(settled.mock.calls).toEqual([[status]]);
+      await deliverReply();
+      expect(dialogView()).toBe(expected);
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.info).not.toHaveBeenCalled();
+    });
+
+    it('still announces another request decided during the send exactly once', async () => {
+      const { toast, deliverReply } = await start();
+      await settle('other-request', 'rejected');
+      await deliverReply();
+      expect(dialogView()).toBe('wait');
+      expect(toast.info).toHaveBeenCalledTimes(1);
+      await settle('shared-request', 'approved');
+      expect(dialogView()).toBe('done');
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('announces the decision when another link replaces the dialog before the reply', async () => {
+      const { toast, phoneAccepts, deliverReply } = await start();
+      await phoneAccepts();
+      await act(async () => requestProviderShareJoin(link + '-next'));
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      await deliverReply();
+      expect(dialogView()).toBe('ask');
+      expect(toast.success).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops the decision when the account changes before the reply', async () => {
+      const { toast, view, phoneAccepts, deliverReply } = await start();
+      await phoneAccepts();
+      bus.auth = { dataOwnerId: 'other', dataOwnerGeneration: 2 };
+      setDataOwnerGeneration('other', 2);
+      await act(async () => view.rerender(app('second')));
+      await deliverReply();
+      expect(dialogView()).toBeUndefined();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+  });
+
   it('resumes failed favorite cleanup after same-owner repair without a share push', async () => {
     currentOwner = ownerState([]);
     bus.received = [];
@@ -612,5 +778,414 @@ describe('ProviderShareGlobalHost', () => {
     expect(dialog.textContent).toContain('providerShare.approve.calloutPluginEngine');
     fireEvent.click(approve);
     await waitFor(() => expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' }));
+  });
+
+  it('keeps invitations isolated from received shares and opens one-time confirm dialog for a single unseen invitation', async () => {
+    currentOwner = ownerState([]);
+    bus.received = [];
+    window.localStorage.clear();
+    const invitation: ProviderShareInvitation = {
+      shareId: 'share-inv-1',
+      memberId: 'mem-inv-1',
+      providerId: 'anthropic',
+      providerLabel: 'Claude',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: false,
+    };
+    const { getReceivedProviderShare, getProviderShareInvitations } = await import('../providerShareStore');
+    bus.command.mockImplementation(async (command: { action: string; memberId?: string }) => {
+      if (command.action === 'owned') return currentOwner;
+      if (command.action === 'received') return [];
+      if (command.action === 'received-snapshot') return { ...membership(), received: [], invitations: [invitation] };
+      if (command.action === 'accept-invitation') {
+        return { shareId: invitation.shareId, memberId: invitation.memberId, status: 'active', ownerPaused: false };
+      }
+      return { ok: true };
+    });
+
+    const view = renderHost();
+    const dialog = await screen.findByTestId('provider-share-invitation-dialog');
+    expect(dialog.textContent).toContain('providerShare.invitation.title');
+    expect(dialog.textContent).toContain('providerShare.invitation.factAutoRoute');
+    expect(getReceivedProviderShare(invitation.shareId)).toBeNull();
+    expect(getProviderShareInvitations()).toEqual([invitation]);
+
+    fireEvent.click(screen.getByTestId('provider-share-invitation-later'));
+    await waitFor(() => expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull());
+    expect(bus.command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'accept-invitation' }));
+
+    view.unmount();
+    renderHost();
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull();
+  });
+
+  it('enables and declines invitations from the confirmation modal and shows paused done state when ownerPaused', async () => {
+    currentOwner = ownerState([]);
+    bus.received = [];
+    window.localStorage.clear();
+    const pausedInv: ProviderShareInvitation = {
+      shareId: 'share-inv-2',
+      memberId: 'mem-inv-2',
+      providerId: 'anthropic',
+      providerLabel: 'Claude',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: true,
+    };
+    bus.command.mockImplementation(async (command: { action: string; memberId?: string }) => {
+      if (command.action === 'owned') return currentOwner;
+      if (command.action === 'received') return [];
+      if (command.action === 'received-snapshot') return { ...membership(), received: [], invitations: [pausedInv] };
+      if (command.action === 'accept-invitation') {
+        return { shareId: pausedInv.shareId, memberId: pausedInv.memberId, status: 'paused', ownerPaused: true };
+      }
+      return { ok: true };
+    });
+
+    renderHost();
+    await screen.findByTestId('provider-share-invitation-dialog');
+    fireEvent.click(screen.getByTestId('provider-share-invitation-enable'));
+    await waitFor(() => expect(bus.command).toHaveBeenCalledWith({ action: 'accept-invitation', memberId: 'mem-inv-2' }));
+    expect(await screen.findByText(/providerShare\.invitation\.donePausedTitle/)).toBeTruthy();
+  });
+
+  it('shows a single toast instead of chained modals when multiple unseen invitations arrive together', async () => {
+    currentOwner = ownerState([]);
+    bus.received = [];
+    window.localStorage.clear();
+    const inv = (index: number): ProviderShareInvitation => ({
+      shareId: `share-inv-${index}`,
+      memberId: `mem-inv-${index}`,
+      providerId: 'anthropic',
+      providerLabel: `Claude ${index}`,
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: `Owner ${index}`, avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: false,
+    });
+    bus.command.mockImplementation(async (command: { action: string }) => {
+      if (command.action === 'owned') return currentOwner;
+      if (command.action === 'received') return [];
+      if (command.action === 'received-snapshot') return { ...membership(), received: [], invitations: [inv(1), inv(2)] };
+      return { ok: true };
+    });
+
+    renderHost();
+    const { toast } = await import('@/lib/toast');
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      expect.stringContaining('providerShare.invitation.toastMultiple'),
+      expect.objectContaining({
+        duration: 0,
+        action: expect.objectContaining({ label: 'providerShare.invitation.toastAction' }),
+      }),
+    ));
+    expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull();
+    const action = vi.mocked(toast.info).mock.calls.at(-1)?.[1]?.action;
+    act(() => { action?.onClick(); });
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=providers');
+  });
+
+  it('defers unseen invitations arriving while a modal is open and shows one persistent toast when closed', async () => {
+    currentOwner = ownerState([]);
+    bus.received = [];
+    window.localStorage.clear();
+    const invA: ProviderShareInvitation = {
+      shareId: 'share-a',
+      memberId: 'mem-a',
+      providerId: 'anthropic',
+      providerLabel: 'Claude A',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: false,
+    };
+    const invB: ProviderShareInvitation = {
+      shareId: 'share-b',
+      memberId: 'mem-b',
+      providerId: 'openai',
+      providerLabel: 'OpenAI B',
+      hostDeviceId: 'host-2',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Bob', avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:01:00.000Z',
+      ownerPaused: false,
+    };
+    let currentInvitations: ProviderShareInvitation[] = [invA];
+    bus.command.mockImplementation(async (command: { action: string }) => {
+      if (command.action === 'owned') return currentOwner;
+      if (command.action === 'received') return [];
+      if (command.action === 'received-snapshot') return { ...membership(), received: [], invitations: currentInvitations };
+      return { ok: true };
+    });
+
+    renderHost();
+    const dialog = await screen.findByTestId('provider-share-invitation-dialog');
+    expect(dialog.textContent).toContain('Claude A');
+
+    const { toast } = await import('@/lib/toast');
+    vi.mocked(toast.info).mockClear();
+    currentInvitations = [invA, invB];
+    act(() => {
+      for (const listener of bus.receivedChanged) listener([]);
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(toast.info).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('provider-share-invitation-later'));
+    await waitFor(() => expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull());
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      expect.stringContaining('providerShare.invitation.toastMultiple'),
+      expect.objectContaining({
+        duration: 0,
+        action: expect.objectContaining({ label: 'providerShare.invitation.toastAction' }),
+      }),
+    ));
+    expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull();
+  });
+
+  it('re-prompts when the same memberId is re-invited with a newer invitedAt timestamp', async () => {
+    currentOwner = ownerState([]);
+    bus.received = [];
+    window.localStorage.clear();
+    let currentInvitations: ProviderShareInvitation[] = [{
+      shareId: 'share-readd',
+      memberId: 'mem-readd',
+      providerId: 'anthropic',
+      providerLabel: 'Claude',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: false,
+    }];
+    bus.command.mockImplementation(async (command: { action: string }) => {
+      if (command.action === 'owned') return currentOwner;
+      if (command.action === 'received') return [];
+      if (command.action === 'received-snapshot') return { ...membership(), received: [], invitations: currentInvitations };
+      return { ok: true };
+    });
+
+    renderHost();
+    await screen.findByTestId('provider-share-invitation-dialog');
+    fireEvent.click(screen.getByTestId('provider-share-invitation-later'));
+    await waitFor(() => expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull());
+
+    currentInvitations = [{
+      ...currentInvitations[0]!,
+      invitedAt: '2026-12-28T02:00:00.000Z',
+    }];
+    act(() => {
+      for (const listener of bus.receivedChanged) listener([]);
+    });
+    expect(await screen.findByTestId('provider-share-invitation-dialog')).toBeTruthy();
+  });
+
+  it('auto-closes an open idle invitation modal and shows a toast when the invitation is revoked externally', async () => {
+    currentOwner = ownerState([]);
+    bus.received = [];
+    window.localStorage.clear();
+    let currentInvitations: ProviderShareInvitation[] = [{
+      shareId: 'share-revoked',
+      memberId: 'mem-revoked',
+      providerId: 'anthropic',
+      providerLabel: 'Claude',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: false,
+    }];
+    bus.command.mockImplementation(async (command: { action: string }) => {
+      if (command.action === 'owned') return currentOwner;
+      if (command.action === 'received') return [];
+      if (command.action === 'received-snapshot') return { ...membership(), received: [], invitations: currentInvitations };
+      return { ok: true };
+    });
+
+    renderHost();
+    await screen.findByTestId('provider-share-invitation-dialog');
+
+    const { toast } = await import('@/lib/toast');
+    vi.mocked(toast.info).mockClear();
+    currentInvitations = [];
+    act(() => {
+      for (const listener of bus.receivedChanged) listener([]);
+    });
+    await waitFor(() => expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull());
+    expect(toast.info).toHaveBeenCalledWith(
+      'providerShare.invitation.revokedToast',
+      expect.anything(),
+    );
+  });
+
+  it('quietly closes an open invitation modal with no toast when guest service becomes inactive', async () => {
+    currentOwner = ownerState([]);
+    bus.received = [];
+    window.localStorage.clear();
+    let active = true;
+    let currentInvitations: ProviderShareInvitation[] = [{
+      shareId: 'share-stop',
+      memberId: 'mem-stop',
+      providerId: 'anthropic',
+      providerLabel: 'Claude',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: false,
+    }];
+    bus.command.mockImplementation(async (command: { action: string }) => {
+      if (command.action === 'owned') return currentOwner;
+      if (command.action === 'received') return [];
+      if (command.action === 'received-snapshot') {
+        return { ...membership(), active, received: [], invitations: active ? currentInvitations : [] };
+      }
+      return { ok: true };
+    });
+
+    renderHost();
+    await screen.findByTestId('provider-share-invitation-dialog');
+
+    const { toast } = await import('@/lib/toast');
+    vi.mocked(toast.info).mockClear();
+    active = false;
+    currentInvitations = [];
+    act(() => {
+      for (const listener of bus.receivedChanged) listener([]);
+    });
+    await waitFor(() => expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull());
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('quietly closes an open invitation modal with no toast when accepted on another device', async () => {
+    currentOwner = ownerState([]);
+    bus.received = [];
+    window.localStorage.clear();
+    const invitation: ProviderShareInvitation = {
+      shareId: 'share-other-dev',
+      memberId: 'mem-other-dev',
+      providerId: 'anthropic',
+      providerLabel: 'Claude',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Chen', avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: false,
+    };
+    let currentInvitations: ProviderShareInvitation[] = [invitation];
+    bus.command.mockImplementation(async (command: { action: string }) => {
+      if (command.action === 'owned') return currentOwner;
+      if (command.action === 'received') return bus.received;
+      if (command.action === 'received-snapshot') {
+        return { ...membership(), received: bus.received, invitations: currentInvitations };
+      }
+      return { ok: true };
+    });
+
+    renderHost();
+    await screen.findByTestId('provider-share-invitation-dialog');
+
+    const { toast } = await import('@/lib/toast');
+    vi.mocked(toast.info).mockClear();
+    bus.received = [{
+      shareId: invitation.shareId,
+      memberId: invitation.memberId,
+      providerId: invitation.providerId,
+      providerLabel: invitation.providerLabel,
+      hostDeviceId: invitation.hostDeviceId,
+      deviceName: invitation.deviceName,
+      owner: invitation.owner,
+      status: 'active',
+      hostOnline: true,
+      hostCapable: true,
+    }];
+    currentInvitations = [];
+    act(() => {
+      for (const listener of bus.receivedChanged) listener(bus.received);
+    });
+    await waitFor(() => expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull());
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it('uses a single dismissible toast slot across invitation waves and auto-dismisses when cleared or switching accounts', async () => {
+    currentOwner = ownerState([]);
+    bus.received = [];
+    window.localStorage.clear();
+    const makeInv = (index: number): ProviderShareInvitation => ({
+      shareId: `share-wave-${index}`,
+      memberId: `mem-wave-${index}`,
+      providerId: 'anthropic',
+      providerLabel: `Claude ${index}`,
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: `Owner ${index}`, avatarUrl: null, region: 'cn' },
+      invitedAt: '2026-12-28T00:00:00.000Z',
+      ownerPaused: false,
+    });
+    let currentInvitations: ProviderShareInvitation[] = [makeInv(1), makeInv(2)];
+    bus.command.mockImplementation(async (command: { action: string }) => {
+      if (command.action === 'owned') return currentOwner;
+      if (command.action === 'received') return [];
+      if (command.action === 'received-snapshot') {
+        return { ...membership(), received: [], invitations: currentInvitations };
+      }
+      return { ok: true };
+    });
+
+    const view = renderHost();
+    const { toast } = await import('@/lib/toast');
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      expect.stringContaining('providerShare.invitation.toastMultiple:{"count":2}'),
+      expect.objectContaining({
+        id: 'provider-share-invitations',
+        duration: 0,
+        dismissLabel: 'common.dismiss',
+      }),
+    ));
+
+    vi.mocked(toast.info).mockClear();
+    currentInvitations = [makeInv(1), makeInv(2), makeInv(3)];
+    act(() => {
+      for (const listener of bus.receivedChanged) listener([]);
+    });
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      expect.stringContaining('providerShare.invitation.toastMultiple:{"count":3}'),
+      expect.objectContaining({
+        id: 'provider-share-invitations',
+        duration: 0,
+        dismissLabel: 'common.dismiss',
+      }),
+    ));
+    expect(screen.queryByTestId('provider-share-invitation-dialog')).toBeNull();
+
+    vi.mocked(toast.dismiss).mockClear();
+    currentInvitations = [];
+    act(() => {
+      for (const listener of bus.receivedChanged) listener([]);
+    });
+    await waitFor(() => expect(toast.dismiss).toHaveBeenCalledWith('provider-share-invitations'));
+
+    currentInvitations = [makeInv(4), makeInv(5)];
+    act(() => {
+      for (const listener of bus.receivedChanged) listener([]);
+    });
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+      expect.stringContaining('providerShare.invitation.toastMultiple:{"count":2}'),
+      expect.objectContaining({ id: 'provider-share-invitations' }),
+    ));
+
+    vi.mocked(toast.dismiss).mockClear();
+    bus.auth = { dataOwnerId: 'other-account', dataOwnerGeneration: 2 };
+    setDataOwnerGeneration('other-account', 2);
+    view.rerender(<MemoryRouter initialEntries={['/cc-agent']}><ProviderShareGlobalHost /><LocationProbe /></MemoryRouter>);
+    await waitFor(() => expect(toast.dismiss).toHaveBeenCalledWith('provider-share-invitations'));
   });
 });

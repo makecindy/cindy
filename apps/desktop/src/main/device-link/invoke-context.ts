@@ -6,6 +6,7 @@ import { sanitizeSourceName, type MessageSourceDevice } from '@cindy/maker-share
 
 import { isDesktopPlatform, isMobilePlatform } from './controllerPlatform';
 import * as subscriptions from './subscriptions.js';
+import type { RemoteInvokeTiming } from './remoteInvokeTiming.js';
 import type { SharedTaskPeerCapture } from './sharedTaskDispatch.js';
 
 export interface MobileBoundByokSelection {
@@ -19,6 +20,7 @@ export interface MobileBoundByokSelection {
 export interface DeviceLinkInvokeContext {
   controllerDeviceId: string;
   channel: string;
+  workdirTiming?: RemoteInvokeTiming;
   providerPicker?: 'available' | ProviderPickerModel;
   assertMobileBoundByokSelection?: () => void;
   admitMobileBoundByokSelection?: (target: MobileBoundByokSelection) => 'low' | 'medium' | 'high' | 'xhigh' | 'max' | '' | undefined;
@@ -42,7 +44,7 @@ export interface DeviceLinkInvokeContext {
   assertGithubPluginWriteAccess?: () => void;
 }
 
-const storage = new AsyncLocalStorage<DeviceLinkInvokeContext>();
+const storage = new AsyncLocalStorage<DeviceLinkInvokeContext | undefined>();
 
 export function runDeviceLinkInvokeContext<T>(
   context: DeviceLinkInvokeContext,
@@ -58,11 +60,11 @@ export function publishMemberChange(publish: (lead: string, scope?: DataOwnerBro
 }
 
 export function runOutsideDeviceLinkInvokeContext<T>(fn: () => T): T {
-  return storage.exit(fn);
+  return storage.run(undefined, fn);
 }
 
 export function runOutsideSharedTaskInvokeContext<T>(fn: () => T): T {
-  return storage.getStore()?.sharedTask ? storage.exit(fn) : fn();
+  return storage.getStore()?.sharedTask ? storage.run(undefined, fn) : fn();
 }
 
 export function getDeviceLinkInvokeContext(): DeviceLinkInvokeContext | null {

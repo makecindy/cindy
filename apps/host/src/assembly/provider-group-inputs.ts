@@ -1,8 +1,13 @@
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../../../desktop/src/main/device-link/broadcast-tap.js';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { readCompanionFailoverSnapshot } from '../../../desktop/src/main/localDb/companionFailoverSnapshot.js';
+import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { readProviderLocalLoadRoutes } from '../../../desktop/src/main/provider-group/localLoadRoutes.js';
 import { readProviderGroupSessionRow } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
 import { createProviderGroupHostInputs, type ProviderGroupOwnerServices } from '../agent/wave4/providerGroup/hostInputsCore.js';
+import type { ProviderGroupEligibilitySources, ProviderGroupGoalSource } from '../agent/wave4/providerGroup/ownerLoadCore.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { readDefaultSubscriptionPoolUsage, readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 import { readHostDeviceName } from '../platform/machine-status.js';
@@ -19,7 +24,28 @@ export type ProviderGroupInputServices = Pick<SharedWiringServices,
 
 export interface ProviderGroupOwnerHostServices {
   hostUsageService(): ProviderGroupOwnerServices['usage'];
-  codexRuntime(): ProviderGroupOwnerServices['codexRuntime'];
+  fastPolicies(): ProviderGroupOwnerServices['fastPolicies'];
+  goal?(): ProviderGroupGoalSource | null;
+  companionShadow?(): ((botId: string) => boolean) | null;
+}
+
+type EligibilityCoordinator = ReturnType<SharedWiringServices['inputQueue']['orcaCoordinator']>;
+
+export function hostProviderGroupEligibility(
+  coordinator: () => EligibilityCoordinator | null,
+  hosts: { goal?(): ProviderGroupGoalSource | null; companionShadow?(): ((botId: string) => boolean) | null },
+): Omit<ProviderGroupEligibilitySources, 'ownerKey'> {
+  return {
+    isPaused: sessionId => coordinator()?.isExecutionPaused(sessionId) ?? true,
+    readSession: sessionId => getSessionRowSnapshot(sessionId),
+    isShared: sessionId => isSessionSharedTaskActive(sessionId),
+    goal: () => hosts.goal?.() ?? null,
+    companionShadow: () => hosts.companionShadow?.() ?? null,
+    readCompanion: (sessionId, isShadowed) => readCompanionFailoverSnapshot(sessionId, isShadowed),
+    ownsCompanionInput: (sessionId, context) => (context.kind === 'failure' || context.kind === 'before-send')
+      && (coordinator()?.ownsCompanionProviderGroupInput(sessionId, context) ?? false),
+    ownsScheduledQuotaInput: (sessionId, clientId) => !!coordinator()?.scheduledQuotaOrigin(sessionId, clientId),
+  };
 }
 
 export function hostProviderGroupInputs(
@@ -27,11 +53,12 @@ export function hostProviderGroupInputs(
   hosts: ProviderGroupOwnerHostServices,
   bindings: Pick<HostProviderGroupCommandSources['storage']['bindings'], 'readProviderGroupBinding'>,
 ) {
+  const coordinator = () => services.inputQueue.orcaCoordinator();
   return createProviderGroupHostInputs({
     owner: () => ({
       usage: hosts.hostUsageService(),
       providerConfig: services.providerConfig,
-      codexRuntime: hosts.codexRuntime(),
+      fastPolicies: hosts.fastPolicies(),
       confirmations: services.ownerConfirmations ?? null,
       agentGraph: services.agentGraph,
     }),
@@ -40,12 +67,17 @@ export function hostProviderGroupInputs(
       pluginGroups: null,
       localDeviceName: readHostDeviceName,
       localAppVersion: () => services.layout.version,
-      deviceLinkEndpoint: () => readAuthEndpoints(services.account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl,
+      deviceLinkEndpoint() {
+        const { realm } = services.account;
+        return realm === 'cn' || realm === 'global' ? readAuthEndpoints(realm).deviceLinkApiBaseUrl : undefined;
+      },
       readSubscriptionPoolUsage: readDefaultSubscriptionPoolUsage,
     },
     readProviderGroupBinding: sessionId => bindings.readProviderGroupBinding(sessionId),
     readSessionRow: sessionId => readProviderGroupSessionRow(getDbClient().drizzle, sessionId, true),
     readPoolView: providerId => readDefaultSubscriptionPoolView(providerId, { localView: true }),
+    readLocalLoadRoutes: sessionIds => readProviderLocalLoadRoutes(getDbClient().drizzle, sessionIds),
+    eligibility: hostProviderGroupEligibility(coordinator, hosts),
     ownerKey: activeOwnerScopeKey,
     currentDeviceId: () => services.currentDeviceId,
     credentials: authorize => services.captureOwnerCredentials?.('codec', authorize) ?? null,

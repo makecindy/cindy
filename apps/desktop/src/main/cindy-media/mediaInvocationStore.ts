@@ -23,11 +23,28 @@ export interface StoredMediaInvocation {
   updatedAt: number;
 }
 
+export interface MediaValueTarget {
+  sessionId: string;
+  clientId: string;
+  key: string;
+  modelName?: string;
+}
+
 export interface MediaInvocationReceipt {
   settlementRef?: string;
+  valueTarget?: MediaValueTarget;
   submission?: unknown;
   poll?: unknown;
   result?: unknown;
+}
+
+function readMediaValueTarget(value: unknown): MediaValueTarget | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { sessionId, clientId, key, modelName } = value as Record<string, unknown>;
+  return typeof sessionId === 'string' && sessionId && typeof clientId === 'string' && clientId &&
+    typeof key === 'string' && key
+    ? { sessionId, clientId, key, ...(typeof modelName === 'string' && modelName ? { modelName } : {}) }
+    : undefined;
 }
 
 const SUBMISSION_RECEIPT_PREFIX = '{"__cindyMediaReceipt":"submission"';
@@ -38,8 +55,10 @@ export function readMediaInvocationReceipt(json?: string): MediaInvocationReceip
   if (value && typeof value === 'object' && !Array.isArray(value) && '__cindyMediaReceipt' in value &&
       (value.__cindyMediaReceipt === 'submission' || value.__cindyMediaReceipt === 'result')) {
     const receipt = value as MediaInvocationReceipt;
+    const valueTarget = readMediaValueTarget(receipt.valueTarget);
     return {
       ...(typeof receipt.settlementRef === 'string' && receipt.settlementRef ? { settlementRef: receipt.settlementRef } : {}),
+      ...(valueTarget ? { valueTarget } : {}),
       submission: receipt.submission,
       poll: receipt.poll,
       result: receipt.result,
@@ -207,6 +226,24 @@ export async function getMediaInvocation(
     [id, owner],
   );
   return row ? fromRow(row) : null;
+}
+
+export async function touchMediaInvocationBlobs(
+  hashes: readonly string[],
+  db: DbClient = getDbClient(),
+  preSend?: () => void,
+): Promise<boolean> {
+  if (hashes.length === 0) return false;
+  const now = Date.now();
+  for (const hash of hashes) {
+    const result = await db.exec(
+      `UPDATE media_blobs SET last_access_at = ? WHERE hash = ?`,
+      [now, hash],
+      preSend,
+    );
+    if (Number(result.changes) !== 1) return false;
+  }
+  return true;
 }
 
 export async function transitionMediaInvocation(

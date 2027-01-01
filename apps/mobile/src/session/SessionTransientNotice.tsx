@@ -15,10 +15,12 @@ import {
 } from '@/theme/tokens';
 
 const SESSION_TRANSIENT_NOTICE_MS = 1500;
+export const SESSION_TRANSIENT_NOTICE_READ_MS = 3000;
 
 export interface SessionTransientNoticeValue {
   id: number;
   message: string;
+  durationMs?: number;
 }
 
 export function SessionTransientNotice({
@@ -52,7 +54,7 @@ export function SessionTransientNotice({
     } else {
       opacity.setValue(1);
     }
-    const timer = setTimeout(() => onDismissRef.current(), SESSION_TRANSIENT_NOTICE_MS);
+    const timer = setTimeout(() => onDismissRef.current(), notice.durationMs ?? SESSION_TRANSIENT_NOTICE_MS);
     return () => clearTimeout(timer);
   }, [animate, notice, opacity]);
 

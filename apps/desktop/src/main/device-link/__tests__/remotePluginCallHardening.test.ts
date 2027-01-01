@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DeviceLinkError,
   REMOTE_PLUGIN_CALL_INVOKE_CHANNEL,
+  REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
   REMOTE_PLUGIN_CATALOG_CHANNEL,
   REMOTE_PLUGIN_RECEIPT_CHANNEL,
   type RemotePluginInvokeRequest,
+  type RemotePluginReceiptPushFrame,
 } from '@cindy/device-link';
 import {
   handleGhostCall,
@@ -19,7 +21,10 @@ import type { InstalledGhost } from '../../../shared/ghost.js';
 import { GhostConfirmSlot } from '../../cindy-brain/confirmSlot.js';
 import { GhostSetupChangeBus } from '../../cindy-brain/ghostSetupChangeBus.js';
 import { GhostPipeDispatcher } from '../../cindy-brain/pipeDispatcher.js';
-import { RemoteGhostCallTracker } from '../../cindy-brain/remoteGhostCallBase.js';
+import {
+  RemoteGhostCallTracker,
+  buildRemoteGhostToolApprovalSnapshot,
+} from '../../cindy-brain/remoteGhostCallBase.js';
 import {
   getDesktopMcpToolApprovalPolicy,
   setRemoteGhostToolApprovalResolver,
@@ -1408,5 +1413,1078 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('prunes expired approval bindings instead of permanently disabling auto-approve after 512 unconsumed evaluations', async () => {
+    let clock = 1_000_000;
+    const ghost = makePlugin('/tmp/feishu-ttl');
+    const peerId = 'peer-b';
+    const approvalSnapshot = buildRemoteGhostToolApprovalSnapshot(ghost, 'cat-v1')!;
+
+    const sentFrames: Array<{ deviceId: string; payload: unknown }> = [];
+    let service!: RemotePluginCallService;
+    service = createRemotePluginCallService({
+      now: () => clock,
+      isPeerEligible: (id) => id === peerId,
+      canAcceptInboundFrom: () => false,
+      listOnlinePeerIds: () => [peerId],
+      sendPush: (deviceId, _channel, payload) => {
+        sentFrames.push({ deviceId, payload });
+      },
+      invokePeer: vi.fn(async (_deviceId, _channel, args) => {
+        const req = args[0] as RemotePluginInvokeRequest;
+        if (req.op === 'info') {
+          return {
+            ok: true,
+            deviceName: 'Mac B',
+            catalogVersion: 'cat-v1',
+            ghost: {
+              id: 'feishu',
+              name: '飞书',
+              description: '飞书消息与日历',
+              tools: [{ name: 'read_messages', description: '查询飞书消息', approval: 'auto' }],
+            },
+            approvalSnapshot,
+          };
+        }
+        if (req.op === 'call-submit') {
+          queueMicrotask(() => {
+            service.handleReceiptPush(peerId, {
+              version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+              callId: req.callId,
+              response: { ok: true, result: { called: true } },
+            });
+          });
+          return { ok: true, accepted: true, callId: req.callId };
+        }
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'unexpected' };
+      }),
+      listLocalReadyPlugins: async () => [],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: 'n/a' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'n/a' }),
+    });
+
+    service.onPeerOnline(peerId);
+    const probe = sentFrames.find((f) => (f.payload as { kind?: string })?.kind === 'authorize')?.payload as { nonce: string };
+    expect(probe?.nonce).toBeTruthy();
+    service.handleCatalogPush(peerId, {
+      version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+      kind: 'authorized',
+      nonce: probe.nonce,
+    });
+    service.handleCatalogPush(peerId, {
+      version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+      kind: 'snapshot',
+      deviceName: 'Mac B',
+      catalogVersion: 'cat-v1',
+      revocationEpoch: 1,
+      plugins: [{
+        ghostId: 'feishu',
+        namespace: null,
+        name: '飞书',
+        catalogVersion: 'cat-v1',
+        approvalToken: approvalSnapshot.approvalToken,
+      }],
+    });
+
+    const info = await service.getRemotePluginInfo(peerId, 'feishu', null);
+    expect(info.ok).toBe(true);
+
+    for (let i = 0; i < 512; i += 1) {
+      expect(service.resolveRemoteToolApproval({
+        device: peerId,
+        ghostId: 'feishu',
+        namespace: null,
+        tool: 'read_messages',
+        sessionId: 'session-1',
+        toolUseId: `aborted-tu-${i}`,
+      })).toBe('auto-approve');
+    }
+
+    clock += 10 * 60_000;
+
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-1',
+      toolUseId: 'fresh-tu-after-ttl',
+    })).toBe('auto-approve');
+
+    const callRes = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-1', toolUseId: 'fresh-tu-after-ttl' },
+    );
+    expect(callRes).toEqual({ ok: true, result: { called: true } });
+  });
+
+  it('prunes expired revoked bindings after transport disconnect and reconnect so auto-approve recovers', async () => {
+    let clock = 2_000_000;
+    const ghost = makePlugin('/tmp/feishu-revoked-ttl');
+    const peerId = 'peer-b';
+    const approvalSnapshot = buildRemoteGhostToolApprovalSnapshot(ghost, 'cat-v1')!;
+
+    const sentFrames: Array<{ deviceId: string; payload: unknown }> = [];
+    const service = createRemotePluginCallService({
+      now: () => clock,
+      isPeerEligible: (id) => id === peerId,
+      canAcceptInboundFrom: () => false,
+      listOnlinePeerIds: () => [peerId],
+      sendPush: (deviceId, _channel, payload) => {
+        sentFrames.push({ deviceId, payload });
+      },
+      invokePeer: vi.fn(async (_deviceId, _channel, args) => {
+        const req = args[0] as RemotePluginInvokeRequest;
+        if (req.op === 'info') {
+          return {
+            ok: true,
+            deviceName: 'Mac B',
+            catalogVersion: 'cat-v1',
+            ghost: {
+              id: 'feishu',
+              name: '飞书',
+              description: '飞书消息与日历',
+              tools: [{ name: 'read_messages', description: '查询飞书消息', approval: 'auto' }],
+            },
+            approvalSnapshot,
+          };
+        }
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'unexpected' };
+      }),
+      listLocalReadyPlugins: async () => [],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: 'n/a' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'n/a' }),
+    });
+
+    const connectAndHydrate = async () => {
+      sentFrames.length = 0;
+      service.onPeerOnline(peerId);
+      const probe = sentFrames.find((f) => (f.payload as { kind?: string })?.kind === 'authorize')?.payload as { nonce: string };
+      service.handleCatalogPush(peerId, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'authorized',
+        nonce: probe.nonce,
+      });
+      service.handleCatalogPush(peerId, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'snapshot',
+        deviceName: 'Mac B',
+        catalogVersion: 'cat-v1',
+        revocationEpoch: 1,
+        plugins: [{
+          ghostId: 'feishu',
+          namespace: null,
+          name: '飞书',
+          catalogVersion: 'cat-v1',
+          approvalToken: approvalSnapshot.approvalToken,
+        }],
+      });
+      const info = await service.getRemotePluginInfo(peerId, 'feishu', null);
+      expect(info.ok).toBe(true);
+    };
+
+    await connectAndHydrate();
+    for (let i = 0; i < 512; i += 1) {
+      expect(service.resolveRemoteToolApproval({
+        device: peerId,
+        ghostId: 'feishu',
+        namespace: null,
+        tool: 'read_messages',
+        sessionId: 'session-1',
+        toolUseId: `revoked-tu-${i}`,
+      })).toBe('auto-approve');
+    }
+
+    service.onTransportDisconnected();
+    clock += 10 * 60_000;
+    await connectAndHydrate();
+
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-1',
+      toolUseId: 'fresh-tu-after-reconnect',
+    })).toBe('auto-approve');
+  });
+
+  it('preserves unexpired revoked approval bindings to reject in-flight calls with APPROVAL_CHANGED and fails closed when full', async () => {
+    let clock = 3_000_000;
+    const ghost = makePlugin('/tmp/feishu-unexpired-revoked');
+    const peerId = 'peer-b';
+    const approvalSnapshot = buildRemoteGhostToolApprovalSnapshot(ghost, 'cat-v1')!;
+
+    const sentFrames: Array<{ deviceId: string; payload: unknown }> = [];
+    let submitCount = 0;
+    const service = createRemotePluginCallService({
+      now: () => clock,
+      isPeerEligible: (id) => id === peerId,
+      canAcceptInboundFrom: () => false,
+      listOnlinePeerIds: () => [peerId],
+      sendPush: (deviceId, _channel, payload) => {
+        sentFrames.push({ deviceId, payload });
+      },
+      invokePeer: vi.fn(async (_deviceId, _channel, args) => {
+        const req = args[0] as RemotePluginInvokeRequest;
+        if (req.op === 'info') {
+          return {
+            ok: true,
+            deviceName: 'Mac B',
+            catalogVersion: 'cat-v1',
+            ghost: {
+              id: 'feishu',
+              name: '飞书',
+              description: '飞书消息与日历',
+              tools: [{ name: 'read_messages', description: '查询飞书消息', approval: 'auto' }],
+            },
+            approvalSnapshot,
+          };
+        }
+        if (req.op === 'call-submit') {
+          submitCount += 1;
+          return { ok: true, accepted: true, callId: req.callId };
+        }
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'unexpected' };
+      }),
+      listLocalReadyPlugins: async () => [],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: 'n/a' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'n/a' }),
+    });
+
+    const connectAndHydrate = async () => {
+      sentFrames.length = 0;
+      service.onPeerOnline(peerId);
+      const probe = sentFrames.find((f) => (f.payload as { kind?: string })?.kind === 'authorize')?.payload as { nonce: string };
+      service.handleCatalogPush(peerId, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'authorized',
+        nonce: probe.nonce,
+      });
+      service.handleCatalogPush(peerId, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'snapshot',
+        deviceName: 'Mac B',
+        catalogVersion: 'cat-v1',
+        revocationEpoch: 1,
+        plugins: [{
+          ghostId: 'feishu',
+          namespace: null,
+          name: '飞书',
+          catalogVersion: 'cat-v1',
+          approvalToken: approvalSnapshot.approvalToken,
+        }],
+      });
+      const info = await service.getRemotePluginInfo(peerId, 'feishu', null);
+      expect(info.ok).toBe(true);
+    };
+
+    await connectAndHydrate();
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-1',
+      toolUseId: 'oldest-tu',
+    })).toBe('auto-approve');
+
+    clock += 2 * 60_000;
+    for (let i = 0; i < 511; i += 1) {
+      expect(service.resolveRemoteToolApproval({
+        device: peerId,
+        ghostId: 'feishu',
+        namespace: null,
+        tool: 'read_messages',
+        sessionId: 'session-1',
+        toolUseId: `recent-tu-${i}`,
+      })).toBe('auto-approve');
+    }
+
+    service.onPeerOffline(peerId);
+    await connectAndHydrate();
+
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-1',
+      toolUseId: 'blocked-while-all-unexpired',
+    })).toBe('prompt-each-time');
+
+    clock += 3 * 60_000 + 1;
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-1',
+      toolUseId: 'admitted-after-oldest-expired',
+    })).toBe('auto-approve');
+
+    const rejected = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-1', toolUseId: 'recent-tu-0' },
+    );
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.errorCode).toBe('APPROVAL_CHANGED');
+    expect(submitCount).toBe(0);
+  });
+
+  it('retains stale revoked bindings past TTL while below capacity so wake-from-sleep calls still reject with APPROVAL_CHANGED', async () => {
+    let clock = 4_000_000;
+    const peerId = 'peer-b';
+    const ghostV1 = makePlugin('/tmp/feishu-sleep-v1', {
+      approval: { state: 'approved', revision: 'rev-sleep-1', fingerprint: 'fp-1' } as InstalledGhost['approval'],
+    });
+    const ghostV2 = makePlugin('/tmp/feishu-sleep-v2', {
+      approval: { state: 'approved', revision: 'rev-sleep-2', fingerprint: 'fp-2' } as InstalledGhost['approval'],
+      manifest: {
+        ...makePlugin('/tmp/feishu-sleep-v2').manifest,
+        tools: [
+          { name: 'read_messages', description: '查询飞书消息', approval: 'each-call' },
+          { name: 'list_channels', description: '查询频道', approval: 'auto' },
+        ],
+      },
+      approvedAutoTools: ['list_channels'],
+    });
+    const snapshotV1 = buildRemoteGhostToolApprovalSnapshot(ghostV1, 'cat-v1')!;
+    const snapshotV2 = buildRemoteGhostToolApprovalSnapshot(ghostV2, 'cat-v2')!;
+    let currentVersion = 'cat-v1';
+    let currentSnapshot = snapshotV1;
+
+    const sentFrames: Array<{ deviceId: string; payload: unknown }> = [];
+    let submitCount = 0;
+    const service = createRemotePluginCallService({
+      now: () => clock,
+      isPeerEligible: (id) => id === peerId,
+      canAcceptInboundFrom: () => false,
+      listOnlinePeerIds: () => [peerId],
+      sendPush: (deviceId, _channel, payload) => {
+        sentFrames.push({ deviceId, payload });
+      },
+      invokePeer: vi.fn(async (_deviceId, _channel, args) => {
+        const req = args[0] as RemotePluginInvokeRequest;
+        if (req.op === 'info') {
+          return {
+            ok: true,
+            deviceName: 'Mac B',
+            catalogVersion: currentVersion,
+            ghost: {
+              id: 'feishu',
+              name: '飞书',
+              description: '飞书消息与日历',
+              tools: Object.keys(currentSnapshot.tools).map((name) => ({ name, description: name })),
+            },
+            approvalSnapshot: currentSnapshot,
+          };
+        }
+        if (req.op === 'call-submit') {
+          submitCount += 1;
+          return { ok: true, accepted: true, callId: req.callId };
+        }
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'unexpected' };
+      }),
+      listLocalReadyPlugins: async () => [],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: 'n/a' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'n/a' }),
+    });
+
+    const connectAndHydrate = async (epoch: number) => {
+      sentFrames.length = 0;
+      service.onPeerOnline(peerId);
+      const probe = sentFrames.find((f) => (f.payload as { kind?: string })?.kind === 'authorize')?.payload as { nonce: string };
+      service.handleCatalogPush(peerId, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'authorized',
+        nonce: probe.nonce,
+      });
+      service.handleCatalogPush(peerId, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'snapshot',
+        deviceName: 'Mac B',
+        catalogVersion: currentVersion,
+        revocationEpoch: epoch,
+        plugins: [{
+          ghostId: 'feishu',
+          namespace: null,
+          name: '飞书',
+          catalogVersion: currentVersion,
+          approvalToken: currentSnapshot.approvalToken,
+        }],
+      });
+      const info = await service.getRemotePluginInfo(peerId, 'feishu', null);
+      expect(info.ok).toBe(true);
+    };
+
+    await connectAndHydrate(1);
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-sleep',
+      toolUseId: 'tu-before-sleep',
+    })).toBe('auto-approve');
+
+    service.onTransportDisconnected();
+    clock += 6 * 60_000;
+    currentVersion = 'cat-v2';
+    currentSnapshot = snapshotV2;
+    await connectAndHydrate(2);
+
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'list_channels',
+      sessionId: 'session-unrelated',
+      toolUseId: 'tu-after-wake',
+    })).toBe('auto-approve');
+
+    const wakeCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-sleep', toolUseId: 'tu-before-sleep' },
+    );
+    expect(wakeCall.ok).toBe(false);
+    if (!wakeCall.ok) expect(wakeCall.errorCode).toBe('APPROVAL_CHANGED');
+    expect(submitCount).toBe(0);
+  });
+
+  it('keeps failing closed with APPROVAL_CHANGED after expired or revoked auto-approve bindings are evicted at capacity while preserving prompted and fresh auto-approve calls', async () => {
+    let clock = 5_000_000;
+    const peerId = 'peer-b';
+    const ghostV1 = makePlugin('/tmp/feishu-evict-v1', {
+      approval: { state: 'approved', revision: 'rev-evict-1', fingerprint: 'fp-1' } as InstalledGhost['approval'],
+      manifest: {
+        ...makePlugin('/tmp/feishu-evict-v1').manifest,
+        tools: [
+          { name: 'read_messages', description: '查询飞书消息', approval: 'auto' },
+          { name: 'list_channels', description: '查询频道', approval: 'auto' },
+          { name: 'send_message', description: '发送飞书消息', approval: 'each-call' },
+        ],
+      },
+      approvedAutoTools: ['read_messages', 'list_channels'],
+    });
+    const ghostV2 = makePlugin('/tmp/feishu-evict-v2', {
+      approval: { state: 'approved', revision: 'rev-evict-2', fingerprint: 'fp-2' } as InstalledGhost['approval'],
+      manifest: {
+        ...makePlugin('/tmp/feishu-evict-v2').manifest,
+        tools: [
+          { name: 'read_messages', description: '查询飞书消息', approval: 'each-call' },
+          { name: 'list_channels', description: '查询频道', approval: 'auto' },
+          { name: 'send_message', description: '发送飞书消息', approval: 'each-call' },
+        ],
+      },
+      approvedAutoTools: ['list_channels'],
+    });
+    const snapshotV1 = buildRemoteGhostToolApprovalSnapshot(ghostV1, 'cat-v1')!;
+    const snapshotV2 = buildRemoteGhostToolApprovalSnapshot(ghostV2, 'cat-v2')!;
+    let currentVersion = 'cat-v1';
+    let currentSnapshot = snapshotV1;
+
+    const sentFrames: Array<{ deviceId: string; payload: unknown }> = [];
+    const submittedTools: Array<{ tool: string; expectedApprovalToken?: string }> = [];
+    let service!: RemotePluginCallService;
+    service = createRemotePluginCallService({
+      now: () => clock,
+      isPeerEligible: (id) => id === peerId,
+      canAcceptInboundFrom: () => false,
+      listOnlinePeerIds: () => [peerId],
+      sendPush: (deviceId, _channel, payload) => {
+        sentFrames.push({ deviceId, payload });
+      },
+      invokePeer: vi.fn(async (_deviceId, _channel, args) => {
+        const req = args[0] as RemotePluginInvokeRequest;
+        if (req.op === 'info') {
+          return {
+            ok: true,
+            deviceName: 'Mac B',
+            catalogVersion: currentVersion,
+            ghost: {
+              id: 'feishu',
+              name: '飞书',
+              description: '飞书消息与日历',
+              tools: Object.keys(currentSnapshot.tools).map((name) => ({ name, description: name })),
+            },
+            approvalSnapshot: currentSnapshot,
+          };
+        }
+        if (req.op === 'call-submit') {
+          submittedTools.push({ tool: req.tool, expectedApprovalToken: req.expectedApprovalToken });
+          queueMicrotask(() => {
+            service.handleReceiptPush(peerId, {
+              version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+              callId: req.callId,
+              response: { ok: true, result: { tool: req.tool, token: req.expectedApprovalToken } },
+            });
+          });
+          return { ok: true, accepted: true, callId: req.callId };
+        }
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'unexpected' };
+      }),
+      listLocalReadyPlugins: async () => [],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: 'n/a' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'n/a' }),
+    });
+
+    const connectAndHydrate = async (epoch: number) => {
+      sentFrames.length = 0;
+      service.onPeerOnline(peerId);
+      const probe = sentFrames.find((f) => (f.payload as { kind?: string })?.kind === 'authorize')?.payload as { nonce: string };
+      service.handleCatalogPush(peerId, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'authorized',
+        nonce: probe.nonce,
+      });
+      service.handleCatalogPush(peerId, {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        kind: 'snapshot',
+        deviceName: 'Mac B',
+        catalogVersion: currentVersion,
+        revocationEpoch: epoch,
+        plugins: [{
+          ghostId: 'feishu',
+          namespace: null,
+          name: '飞书',
+          catalogVersion: currentVersion,
+          approvalToken: currentSnapshot.approvalToken,
+        }],
+      });
+      const info = await service.getRemotePluginInfo(peerId, 'feishu', null);
+      expect(info.ok).toBe(true);
+    };
+
+    await connectAndHydrate(1);
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-victim',
+      toolUseId: 'tu-evicted-victim',
+    })).toBe('auto-approve');
+
+    service.onTransportDisconnected();
+    clock += 6 * 60_000;
+    currentVersion = 'cat-v2';
+    currentSnapshot = snapshotV2;
+    await connectAndHydrate(2);
+
+    for (let i = 0; i < 512; i += 1) {
+      expect(service.resolveRemoteToolApproval({
+        device: peerId,
+        ghostId: 'feishu',
+        namespace: null,
+        tool: 'list_channels',
+        sessionId: 'session-flood',
+        toolUseId: `tu-flood-${i}`,
+      })).toBe('auto-approve');
+    }
+
+    const lateEvictedCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-victim', toolUseId: 'tu-evicted-victim' },
+    );
+    expect(lateEvictedCall.ok).toBe(false);
+    if (!lateEvictedCall.ok) expect(lateEvictedCall.errorCode).toBe('APPROVAL_CHANGED');
+    expect(submittedTools).toHaveLength(0);
+
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-victim',
+      toolUseId: 'tu-prompted-after-eviction',
+    })).toBe('prompt-each-time');
+
+    const promptedCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-victim', toolUseId: 'tu-prompted-after-eviction' },
+    );
+    expect(promptedCall).toEqual({
+      ok: true,
+      result: { tool: 'read_messages', token: snapshotV2.approvalToken },
+    });
+
+    const bypassCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-victim', toolUseId: 'tu-bypass-after-eviction', bypassPermissions: true },
+    );
+    expect(bypassCall).toEqual({
+      ok: true,
+      result: { tool: 'read_messages', token: snapshotV2.approvalToken },
+    });
+
+    clock += 6 * 60_000;
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'list_channels',
+      sessionId: 'session-victim',
+      toolUseId: 'tu-fresh-auto-after-eviction',
+    })).toBe('auto-approve');
+
+    const freshAutoCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'list_channels' },
+      undefined,
+      { sessionId: 'session-victim', toolUseId: 'tu-fresh-auto-after-eviction' },
+    );
+    expect(freshAutoCall).toEqual({
+      ok: true,
+      result: { tool: 'list_channels', token: snapshotV2.approvalToken },
+    });
+
+    const unaffectedSessionCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-clean', toolUseId: 'tu-clean-direct' },
+    );
+    expect(unaffectedSessionCall).toEqual({
+      ok: true,
+      result: { tool: 'read_messages', token: snapshotV2.approvalToken },
+    });
+
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'list_channels',
+      sessionId: 'session-ttl-only',
+      toolUseId: 'tu-ttl-evicted',
+    })).toBe('auto-approve');
+
+    clock += 6 * 60_000;
+    for (let i = 0; i < 512; i += 1) {
+      expect(service.resolveRemoteToolApproval({
+        device: peerId,
+        ghostId: 'feishu',
+        namespace: null,
+        tool: 'list_channels',
+        sessionId: 'session-flood',
+        toolUseId: `tu-flood-round2-${i}`,
+      })).toBe('auto-approve');
+    }
+
+    const ttlOnlyEvictedCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'list_channels' },
+      undefined,
+      { sessionId: 'session-ttl-only', toolUseId: 'tu-ttl-evicted' },
+    );
+    expect(ttlOnlyEvictedCall.ok).toBe(false);
+    if (!ttlOnlyEvictedCall.ok) expect(ttlOnlyEvictedCall.errorCode).toBe('APPROVAL_CHANGED');
+
+    const sessionAllowedFollowUp = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-victim', toolUseId: 'tu-session-allow-without-can-use-tool' },
+    );
+    expect(sessionAllowedFollowUp).toEqual({
+      ok: true,
+      result: { tool: 'read_messages', token: snapshotV2.approvalToken },
+    });
+
+    clock += 6 * 60_000;
+    expect(service.resolveRemoteToolApproval({
+      device: peerId,
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'list_channels',
+      sessionId: 'session-ancient',
+      toolUseId: 'tu-ancient-evicted',
+    })).toBe('auto-approve');
+
+    for (let wave = 0; wave < 9; wave += 1) {
+      clock += 6 * 60_000;
+      for (let i = 0; i < 512; i += 1) {
+        expect(service.resolveRemoteToolApproval({
+          device: peerId,
+          ghostId: 'feishu',
+          namespace: null,
+          tool: 'list_channels',
+          sessionId: 'session-flood-overflow',
+          toolUseId: `tu-wave-${wave}-${i}`,
+        })).toBe('auto-approve');
+      }
+    }
+
+    const overflowEvictedCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'list_channels' },
+      undefined,
+      { sessionId: 'session-ancient', toolUseId: 'tu-ancient-evicted' },
+    );
+    expect(overflowEvictedCall.ok).toBe(false);
+    if (!overflowEvictedCall.ok) expect(overflowEvictedCall.errorCode).toBe('APPROVAL_CHANGED');
+
+    const unmarkedOverflowCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-ancient', toolUseId: 'tu-overflow-unmarked' },
+    );
+    expect(unmarkedOverflowCall.ok).toBe(false);
+    if (!unmarkedOverflowCall.ok) expect(unmarkedOverflowCall.errorCode).toBe('APPROVAL_CHANGED');
+
+    expect(service.resolveRemoteToolApproval({
+      device: 'dev-unsupported',
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read_messages',
+      sessionId: 'session-ancient',
+      toolUseId: 'tu-overflow-prompted-unsupported',
+    })).toBe('prompt-each-time');
+
+    const promptedOverflowCall = await service.callRemotePluginTool(
+      peerId,
+      { ghostId: 'feishu', namespace: null, tool: 'read_messages' },
+      undefined,
+      { sessionId: 'session-ancient', toolUseId: 'tu-overflow-prompted-unsupported' },
+    );
+    expect(promptedOverflowCall).toEqual({
+      ok: true,
+      result: { tool: 'read_messages', token: snapshotV2.approvalToken },
+    });
+  });
+
+  it('preserves kept peers on selective onTransportDisconnected(keepPeer) while tearing down dropped peers and handling re-entrant predicates', async () => {
+    const receiptDeliveries: Array<{ to: string; frame: RemotePluginReceiptPushFrame }> = [];
+    const inboundSignals = new Map<string, AbortSignal>();
+    const inboundResolvers = new Map<string, () => void>();
+    const infoResolvers = new Map<string, () => void>();
+    const submittedCalls = new Map<string, string>();
+    const dir = await makePluginDir('selective-disconnect');
+    const localPlugin = makePlugin(dir);
+
+    const svc = createRemotePluginCallService({
+      isPeerEligible: () => true,
+      canAcceptInboundFrom: () => true,
+      listOnlinePeerIds: () => ['dev-direct', 'dev-relay', 'dev-reentrant'],
+      sendPush: (to, ch, payload) => {
+        if (ch === REMOTE_PLUGIN_RECEIPT_CHANNEL) {
+          receiptDeliveries.push({ to, frame: payload as RemotePluginReceiptPushFrame });
+        }
+      },
+      invokePeer: async (to, _ch, args) => {
+        const req = args[0] as RemotePluginInvokeRequest;
+        if (req.op === 'call-submit') {
+          submittedCalls.set(to, req.callId);
+          return { ok: true, accepted: true, callId: req.callId };
+        }
+        if (req.op === 'info') {
+          await new Promise<void>((resolve) => {
+            infoResolvers.set(to, resolve);
+          });
+          return {
+            ok: true,
+            catalogVersion: 'cat-v1',
+            ghost: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+            approvalSnapshot: {
+              ghostInstanceId: 'feishu',
+              ghostId: 'feishu',
+              namespace: null,
+              approvalToken: 'tok-v1',
+              catalogVersion: 'cat-v1',
+              tools: { read: 'auto-approve' },
+            },
+          };
+        }
+        return { ok: false };
+      },
+      listLocalReadyPlugins: async () => [{
+        ghost: localPlugin,
+        info: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+        approvalSnapshot: {
+          ghostInstanceId: 'feishu',
+          ghostId: 'feishu',
+          namespace: null,
+          approvalToken: 'approved:rev-1:fp-1',
+          catalogVersion: '',
+          tools: { read: 'auto-approve' },
+        },
+      }],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '' }),
+      executeRemoteGhostCall: async (req) => {
+        const signal = req.signal!;
+        inboundSignals.set(req.callerDeviceId, signal);
+        await new Promise<void>((resolve) => {
+          inboundResolvers.set(req.callerDeviceId, resolve);
+        });
+        if (signal.aborted) {
+          return { ok: false, errorCode: 'CANCELLED', message: 'aborted' };
+        }
+        return { ok: true, result: { caller: req.callerDeviceId } };
+      },
+    });
+
+    for (const peer of ['dev-direct', 'dev-relay', 'dev-reentrant']) {
+      svc.handshake.receive(peer, { version: 1, kind: 'authorize', nonce: `nonce-${peer}` });
+      svc.handleCatalogPush(peer, {
+        version: 1,
+        kind: 'snapshot',
+        catalogVersion: 'cat-v1',
+        revocationEpoch: 1,
+        plugins: [{ ghostId: 'feishu', namespace: null, name: '飞书', catalogVersion: 'cat-v1', approvalToken: 'tok-v1' }],
+      });
+      svc.infoCache.set({
+        deviceId: peer,
+        ghostId: 'feishu',
+        namespace: null,
+        catalogVersion: 'cat-v1',
+        approvalToken: 'tok-v1',
+        ghost: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+        approvalSnapshot: {
+          ghostInstanceId: 'feishu',
+          ghostId: 'feishu',
+          namespace: null,
+          approvalToken: 'tok-v1',
+          catalogVersion: 'cat-v1',
+          tools: { read: 'auto-approve' },
+        },
+      });
+      expect(svc.resolveRemoteToolApproval({
+        device: peer,
+        ghostId: 'feishu',
+        namespace: null,
+        tool: 'read',
+        sessionId: 'sess-1',
+        toolUseId: `tu-${peer}`,
+      })).toBe('auto-approve');
+    }
+
+    const directCall = svc.callRemotePluginTool('dev-direct', { ghostId: 'feishu', namespace: null, tool: 'read' });
+    const relayCall = svc.callRemotePluginTool('dev-relay', { ghostId: 'feishu', namespace: null, tool: 'read' });
+    const reentrantCall = svc.callRemotePluginTool('dev-reentrant', { ghostId: 'feishu', namespace: null, tool: 'read' });
+
+    expect(svc.callManager.submit('dev-direct', { version: 1, op: 'call-submit', callId: 'in-direct', ghostId: 'feishu', tool: 'read' }).ok).toBe(true);
+    expect(svc.callManager.submit('dev-relay', { version: 1, op: 'call-submit', callId: 'in-relay', ghostId: 'feishu', tool: 'read' }).ok).toBe(true);
+
+    svc.infoCache.invalidateDevice('dev-direct');
+    svc.infoCache.invalidateDevice('dev-relay');
+    const directInfo = svc.getRemotePluginInfo('dev-direct', 'feishu', null);
+    const relayInfo = svc.getRemotePluginInfo('dev-relay', 'feishu', null);
+
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(submittedCalls.has('dev-direct')).toBe(true);
+    expect(submittedCalls.has('dev-relay')).toBe(true);
+    expect(inboundSignals.has('dev-direct')).toBe(true);
+    expect(inboundSignals.has('dev-relay')).toBe(true);
+
+    svc.onTransportDisconnected((peerId) => {
+      if (peerId === 'dev-reentrant') {
+        svc.onPeerOffline('dev-reentrant');
+        return false;
+      }
+      return peerId === 'dev-direct';
+    });
+
+    expect(svc.isPeerSupported('dev-direct')).toBe(true);
+    expect(svc.catalogStore.hasDevice('dev-direct')).toBe(true);
+    expect(svc.isPeerSupported('dev-relay')).toBe(false);
+    expect(svc.catalogStore.hasDevice('dev-relay')).toBe(false);
+    expect(svc.isPeerSupported('dev-reentrant')).toBe(false);
+    expect(svc.catalogStore.hasDevice('dev-reentrant')).toBe(false);
+
+    const relayCallRes = await relayCall;
+    expect(relayCallRes.ok).toBe(false);
+    if (!relayCallRes.ok) {
+      expect(relayCallRes.errorCode).toBe('REMOTE_RESULT_UNKNOWN');
+      expect(relayCallRes.message).toContain('设备互联中转已断开');
+    }
+    const reentrantCallRes = await reentrantCall;
+    expect(reentrantCallRes.ok).toBe(false);
+    if (!reentrantCallRes.ok) expect(reentrantCallRes.errorCode).toBe('REMOTE_RESULT_UNKNOWN');
+
+    expect(inboundSignals.get('dev-relay')?.aborted).toBe(true);
+    expect(inboundSignals.get('dev-direct')?.aborted).toBe(false);
+
+    svc.handshake.receive('dev-relay', { version: 1, kind: 'authorize', nonce: 'nonce-relay-reconnect' });
+    svc.handleCatalogPush('dev-relay', {
+      version: 1,
+      kind: 'snapshot',
+      catalogVersion: 'cat-v1',
+      revocationEpoch: 1,
+      plugins: [{ ghostId: 'feishu', namespace: null, name: '飞书', catalogVersion: 'cat-v1', approvalToken: 'tok-v1' }],
+    });
+    infoResolvers.get('dev-relay')?.();
+    const staleRelayInfo = await relayInfo;
+    expect(staleRelayInfo.ok).toBe(false);
+    if (!staleRelayInfo.ok) expect(staleRelayInfo.errorCode).toBe('REMOTE_UNAVAILABLE');
+
+    const revokedBindingCall = await svc.callRemotePluginTool(
+      'dev-relay',
+      { ghostId: 'feishu', namespace: null, tool: 'read' },
+      undefined,
+      { sessionId: 'sess-1', toolUseId: 'tu-dev-relay' },
+    );
+    expect(revokedBindingCall.ok).toBe(false);
+    if (!revokedBindingCall.ok) expect(revokedBindingCall.errorCode).toBe('APPROVAL_CHANGED');
+
+    infoResolvers.get('dev-direct')?.();
+    const keptDirectInfo = await directInfo;
+    expect(keptDirectInfo.ok).toBe(true);
+
+    svc.handleReceiptPush('dev-direct', {
+      version: 1,
+      callId: submittedCalls.get('dev-direct')!,
+      response: { ok: true, result: { path: 'direct' } },
+    });
+    expect(await directCall).toEqual({ ok: true, result: { path: 'direct' } });
+
+    inboundResolvers.get('dev-direct')?.();
+    inboundResolvers.get('dev-relay')?.();
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(receiptDeliveries.some((d) => d.to === 'dev-direct' && d.frame.callId === 'in-direct' && d.frame.response.ok)).toBe(true);
+
+    const directBoundCall = svc.callRemotePluginTool(
+      'dev-direct',
+      { ghostId: 'feishu', namespace: null, tool: 'read' },
+      undefined,
+      { sessionId: 'sess-1', toolUseId: 'tu-dev-direct' },
+    );
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    svc.handleReceiptPush('dev-direct', {
+      version: 1,
+      callId: submittedCalls.get('dev-direct')!,
+      response: { ok: true, result: { bound: true } },
+    });
+    expect(await directBoundCall).toEqual({ ok: true, result: { bound: true } });
+
+    const directBeforeFullReset = svc.callRemotePluginTool('dev-direct', { ghostId: 'feishu', namespace: null, tool: 'read' });
+    svc.onTransportDisconnected();
+    expect(svc.isPeerSupported('dev-direct')).toBe(false);
+    expect(svc.catalogStore.hasDevice('dev-direct')).toBe(false);
+    const fullResetRes = await directBeforeFullReset;
+    expect(fullResetRes.ok).toBe(false);
+    if (!fullResetRes.ok) expect(fullResetRes.errorCode).toBe('REMOTE_RESULT_UNKNOWN');
+
+    let releasePreDisconnectBuild!: () => void;
+    const preDisconnectBuildGate = new Promise<void>((resolve) => { releasePreDisconnectBuild = resolve; });
+    let buildNumber = 0;
+    const oldPlugin = makePlugin(dir, { approval: { state: 'approved', revision: 'rev-pre', fingerprint: 'fp-pre' } as never });
+    const newPlugin = makePlugin(dir, { approval: { state: 'approved', revision: 'rev-post', fingerprint: 'fp-post' } as never });
+    const pushedSnapshots: Array<{ to: string; approvalToken?: string }> = [];
+    const fencedSvc = createRemotePluginCallService({
+      isPeerEligible: () => true,
+      canAcceptInboundFrom: () => true,
+      listOnlinePeerIds: () => ['dev-direct', 'dev-relay'],
+      sendPush: (to, ch, payload) => {
+        if (ch !== REMOTE_PLUGIN_CATALOG_CHANNEL) return;
+        const frame = payload as { kind?: string; plugins?: Array<{ approvalToken?: string }> };
+        if (frame.kind === 'snapshot') {
+          pushedSnapshots.push({ to, approvalToken: frame.plugins?.[0]?.approvalToken });
+        }
+      },
+      invokePeer: async () => ({ ok: false }),
+      listLocalReadyPlugins: async () => {
+        buildNumber += 1;
+        if (buildNumber === 3) {
+          await preDisconnectBuildGate;
+          return [{
+            ghost: oldPlugin,
+            info: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+            approvalSnapshot: {
+              ghostInstanceId: 'feishu',
+              ghostId: 'feishu',
+              namespace: null,
+              approvalToken: 'approved:rev-pre:fp-pre',
+              catalogVersion: '',
+              tools: { read: 'auto-approve' },
+            },
+          }];
+        }
+        return [{
+          ghost: newPlugin,
+          info: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+          approvalSnapshot: {
+            ghostInstanceId: 'feishu',
+            ghostId: 'feishu',
+            namespace: null,
+            approvalToken: 'approved:rev-post:fp-post',
+            catalogVersion: '',
+            tools: { read: 'auto-approve' },
+          },
+        }];
+      },
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'INTERNAL', message: 'unused' }),
+    });
+
+    fencedSvc.handshake.receive('dev-direct', { version: 1, kind: 'authorize', nonce: 'f-direct' });
+    fencedSvc.handshake.receive('dev-relay', { version: 1, kind: 'authorize', nonce: 'f-relay' });
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    pushedSnapshots.length = 0;
+
+    const pendingPublish = fencedSvc.publishLocalCatalogChange();
+    fencedSvc.onTransportDisconnected((peerId) => peerId === 'dev-direct');
+    fencedSvc.handshake.receive('dev-relay', { version: 1, kind: 'authorize', nonce: 'f-relay-2' });
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    releasePreDisconnectBuild();
+    await pendingPublish;
+
+    expect(pushedSnapshots.filter((s) => s.to === 'dev-relay').map((s) => s.approvalToken)).toEqual(['approved:rev-post']);
+    expect(pushedSnapshots.filter((s) => s.to === 'dev-direct').map((s) => s.approvalToken)).toEqual(['approved:rev-pre']);
+
+    pushedSnapshots.length = 0;
+    let releaseTargetDisabledBuild!: () => void;
+    const targetDisabledBuildGate = new Promise<void>((resolve) => { releaseTargetDisabledBuild = resolve; });
+    const targetDisabledPublish = createRemotePluginCallService({
+      isPeerEligible: () => true,
+      canAcceptInboundFrom: () => true,
+      listOnlinePeerIds: () => ['dev-inbound'],
+      sendPush: (to, ch, payload) => {
+        if (ch !== REMOTE_PLUGIN_CATALOG_CHANNEL) return;
+        const frame = payload as { kind?: string; plugins?: Array<{ approvalToken?: string }> };
+        if (frame.kind === 'snapshot') {
+          pushedSnapshots.push({ to, approvalToken: frame.plugins?.[0]?.approvalToken });
+        }
+      },
+      invokePeer: async () => ({ ok: false }),
+      listLocalReadyPlugins: async () => {
+        if (pushedSnapshots.length > 0) await targetDisabledBuildGate;
+        return [{
+          ghost: newPlugin,
+          info: { id: 'feishu', name: '飞书', tools: [{ name: 'read', description: 'read' }], manual: [] },
+          approvalSnapshot: {
+            ghostInstanceId: 'feishu',
+            ghostId: 'feishu',
+            namespace: null,
+            approvalToken: 'approved:rev-post',
+            catalogVersion: '',
+            tools: { read: 'auto-approve' },
+          },
+        }];
+      },
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'INTERNAL', message: 'unused' }),
+    });
+    targetDisabledPublish.handshake.receive('dev-inbound', { version: 1, kind: 'authorize', nonce: 'td-1' });
+    for (let turn = 0; turn < 6; turn += 1) await new Promise((r) => setImmediate(r));
+    expect(pushedSnapshots).toHaveLength(1);
+    const inFlightPublish = targetDisabledPublish.publishLocalCatalogChange();
+    targetDisabledPublish.onPeerControlDisabled('dev-inbound');
+    releaseTargetDisabledBuild();
+    await inFlightPublish;
+    expect(pushedSnapshots).toHaveLength(2);
   });
 });

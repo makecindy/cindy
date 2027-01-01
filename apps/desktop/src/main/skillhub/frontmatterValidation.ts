@@ -1,4 +1,4 @@
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 export type MdKind = 'skill' | 'command' | 'agent' | 'sibling';
 
@@ -77,7 +77,7 @@ export function parseAndValidateFrontmatter(
 ): { issues: FrontmatterIssue[] } {
   let data: Record<string, unknown> | null = null;
   try {
-    data = (matter(content).data as Record<string, unknown>) ?? null;
+    data = (parseFrontmatterDocument(content).data as Record<string, unknown>) ?? null;
   } catch {
     return { issues: [] };
   }

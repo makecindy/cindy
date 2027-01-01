@@ -1,6 +1,6 @@
 import { useMinimizedVoiceOverlay, type MinimizedVoiceOverlay } from './useMinimizedVoiceOverlay';
 import { useVoiceSendPreview } from './useVoiceSendPreview';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { Keyboard, PanResponder, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { DL_VOICE_CALL_CHANNEL, isScopedPeer } from '@cindy/device-link';
@@ -27,6 +27,7 @@ import {
   updateMobileVoiceOverlay,
   type MobileVoiceOverlayStrings,
 } from './mobileVoiceOverlayStore';
+import { composeVoiceOverlayText, type VoiceDraftSnapshot } from './voiceDraftText';
 
 export interface HoldToTalkOverlaySink {
   update(input: {
@@ -39,34 +40,45 @@ export interface HoldToTalkOverlaySink {
 }
 
 export interface HoldToTalkHybridDriver {
-  limitSeconds?: number;
   start(
     overlay: HoldToTalkOverlaySink,
     readInteractionSound?: (deviceId: string) => Promise<boolean | undefined>,
   ): Promise<HoldToTalkOutcome | null>;
-  pauseForLimit?(): Promise<void>;
   finish(kind: HoldToTalkExternalActionKind): Promise<HoldToTalkOutcome>;
   cancel(): void;
 }
 
+export interface OpenTapOverlayOptions {
+  startsMinimized?: boolean;
+}
+
+export interface VoiceKeyboardTrace {
+  round: string;
+  mark(stage: 'edit' | 'refocusRequested' | 'refocusSkipped'): void;
+}
+
 export interface ComposerHoldToTalkOptions {
   enabled: boolean;
+  focused?: boolean;
   tapEnabled?: boolean;
   inputFocused?: boolean;
-  onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>): void;
+  onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>, trace?: VoiceKeyboardTrace): void;
   onHoldStart?(input?: { tapMode: boolean }): void;
   onHoldActiveChange?(active: boolean): void;
   onShortPress?(): void;
   hybridDriver?: HoldToTalkHybridDriver | null;
+  draftSnapshotRef?: RefObject<VoiceDraftSnapshot | null>;
+  accessibilityLabel?: string;
   testID?: string;
 }
 
 export interface ComposerHoldToTalk {
   available: boolean;
   tapOverlayAvailable: boolean;
-  openTapOverlay(): boolean;
+  openTapOverlay(options?: OpenTapOverlayOptions): boolean;
   element: ReactNode;
   pendingSend: string | null;
+  finishingEdit: boolean;
   minimized: MinimizedVoiceOverlay | null;
   keepCardOpen: boolean;
   closeCard(): void;
@@ -76,7 +88,6 @@ export interface ComposerHoldToTalk {
 }
 
 const NOTICE_MS = 5000;
-const HYBRID_HOLD_LIMIT_SECONDS = 180;
 const HOLD_PRESS_DURATION_MS = 300;
 const HOLD_ALLOWABLE_MOVEMENT = 24;
 const SHORT_PRESS_MAX_MOVEMENT = 16;
@@ -89,6 +100,7 @@ function voiceCallActive(): boolean {
 
 export function useComposerHoldToTalk({
   enabled,
+  focused = true,
   tapEnabled = true,
   inputFocused = false,
   onAction,
@@ -96,6 +108,8 @@ export function useComposerHoldToTalk({
   onHoldActiveChange,
   onShortPress,
   hybridDriver,
+  draftSnapshotRef,
+  accessibilityLabel,
   testID,
 }: ComposerHoldToTalkOptions): ComposerHoldToTalk {
   const { t, i18n } = useTranslation();
@@ -108,11 +122,11 @@ export function useComposerHoldToTalk({
     return parseRemoteVoiceSettingsResult(raw)?.playInteractionSound;
   }, [invoke]);
   const callActive = useSyncExternalStore(mobileVoiceCallStore.subscribe, voiceCallActive, voiceCallActive);
-  const { pendingSend, capture, release, clear, released } = useVoiceSendPreview();
+  const { pendingSend, finishingEdit, capture, release, finishEdit, clear, released } = useVoiceSendPreview();
   const {
     minimized, keepCardOpen, setKeepCardOpen, current: minimizedRef, latest: latestOverlayRef,
     enter: enterMinimized, leave: leaveMinimized, reset: resetMinimized, update: updateMinimized,
-  } = useMinimizedVoiceOverlay();
+  } = useMinimizedVoiceOverlay(focused);
   const closeCard = useCallback(() => setKeepCardOpen(false), [setKeepCardOpen]);
   const [notice, setNotice] = useState<HoldToTalkNotice | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -127,13 +141,14 @@ export function useComposerHoldToTalk({
   const hybridDriverRef = useRef(hybridDriver);
   hybridDriverRef.current = hybridDriver;
   const activeDriverRef = useRef<HoldToTalkHybridDriver | null>(null);
-  const holdGestureEnabled = enabled && !inputFocused && pendingSend === null;
+  const holdGestureEnabled = enabled && focused && !inputFocused && pendingSend === null;
   const enabledRef = useRef(holdGestureEnabled);
   enabledRef.current = holdGestureEnabled;
 
   const activeSessionIdRef = useRef<string | null>(null);
   const runSeqRef = useRef(0);
   const finishingSeqRef = useRef(-1);
+  const interruptActiveRunRef = useRef<(() => void) | null>(null);
   const activeHoldNotifyRef = useRef<ComposerHoldToTalkOptions['onHoldActiveChange']>(undefined);
 
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -184,9 +199,7 @@ export function useComposerHoldToTalk({
     releaseToSend: t('composer.holdToTalk.releaseToSend'),
     releaseToCancel: t('composer.holdToTalk.releaseToCancel'),
     releaseToEdit: t('composer.holdToTalk.releaseToEdit'),
-    secondsLeft: t('composer.holdToTalk.secondsLeft', { seconds: '{count}' }),
     tapToSend: t('composer.holdToTalk.tapToSend'),
-    tapLimitReached: t('composer.holdToTalk.tapLimitReached', { seconds: '{count}' }),
     cancel: t('composer.holdToTalk.cancel'),
     edit: t('composer.holdToTalk.edit'),
     send: t('composer.holdToTalk.send'),
@@ -210,7 +223,6 @@ export function useComposerHoldToTalk({
     resetMinimized();
     const seq = ++runSeqRef.current;
     const startedAtMs = Date.now();
-    const limitSeconds = driver.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS;
     const sessionId = `rn-voice-overlay-${++nextOverlaySessionId}`;
     activeSessionIdRef.current = sessionId;
     const previousDriver = activeDriverRef.current;
@@ -224,8 +236,14 @@ export function useComposerHoldToTalk({
     Keyboard.dismiss();
     onHoldStartRef.current?.({ tapMode });
 
+    const draftSnapshot = draftSnapshotRef?.current;
+    const updateOverlay = (input: Parameters<HoldToTalkOverlaySink['update']>[0]) => {
+      updateMobileVoiceOverlay(sessionId, { ...input, ...composeVoiceOverlayText(input, draftSnapshot) });
+    };
+
     const cleanupOverlayRun = () => {
       if (runSeqRef.current === seq) {
+        interruptActiveRunRef.current = null;
         runSeqRef.current += 1;
       }
       if (activeSessionIdRef.current === sessionId) {
@@ -240,10 +258,6 @@ export function useComposerHoldToTalk({
 
     const handleAction = (kind: HoldToTalkOverlayAction, options?: { preserveWithoutFocus?: boolean }) => {
       if (runSeqRef.current !== seq || finishingSeqRef.current === seq) return;
-      if (kind === 'limitReached') {
-        void driver.pauseForLimit?.().catch(() => undefined);
-        return;
-      }
       if (kind === 'minimize') {
         if (!tapMode || minimizedRef.current) return;
         enterMinimized({
@@ -252,25 +266,29 @@ export function useComposerHoldToTalk({
             if (runSeqRef.current !== seq || finishingSeqRef.current === seq || !minimizedRef.current) return;
             if (!present()) return;
             leaveMinimized();
-            updateMobileVoiceOverlay(sessionId, latestOverlayRef.current);
+            updateOverlay(latestOverlayRef.current);
           },
           stop: () => handleAction('edit', { preserveWithoutFocus: true }),
           interrupt: () => handleAction('interrupted'),
           edit: () => handleAction('edit'),
           cancel: () => handleAction('cancel'),
           send: () => handleAction('send'),
-        }, limitSeconds);
+        });
         return;
       }
       finishingSeqRef.current = seq;
       const wasMinimized = minimizedRef.current !== null;
+      const actsWithoutSpeech = wasMinimized || Boolean(draftSnapshot?.initialDraft.trim());
       const preserveWithoutFocus = options?.preserveWithoutFocus === true;
       if (kind === 'send') {
         if (!tapMode) playHaptic('selection');
         release();
         dismissMobileVoiceOverlay(sessionId);
         leaveMinimized();
-      }
+      } else if (kind === 'interrupted') {
+        dismissMobileVoiceOverlay(sessionId);
+        leaveMinimized();
+      } else if (kind === 'edit') finishEdit();
       void driver.finish(kind).then((outcome) => {
         if (runSeqRef.current !== seq) return;
         cleanupOverlayRun();
@@ -288,7 +306,7 @@ export function useComposerHoldToTalk({
             return;
           }
         }
-        if (wasMinimized && !preserveWithoutFocus && (kind === 'edit' || kind === 'send')
+        if (actsWithoutSpeech && !preserveWithoutFocus && (kind === 'edit' || kind === 'send')
           && (outcome.kind === 'empty' || outcome.kind === 'cancelled')) {
           onActionRef.current({ type: kind, text: '' });
           endHold();
@@ -306,8 +324,6 @@ export function useComposerHoldToTalk({
       sessionId,
       tapMode,
       minimizeSupported: tapMode,
-      startedAt: startedAtMs,
-      limitSeconds,
       strings: stringsRef.current,
       onAction: handleAction,
     });
@@ -320,6 +336,8 @@ export function useComposerHoldToTalk({
       endHold();
       return null;
     }
+    interruptActiveRunRef.current = () => handleAction('interrupted');
+    updateOverlay(latestOverlayRef.current);
 
     const overlaySink: HoldToTalkOverlaySink = {
       update: (input) => {
@@ -328,7 +346,7 @@ export function useComposerHoldToTalk({
         if (!released.current) {
           if (minimizedRef.current && finishingSeqRef.current === seq) return;
           if (tapMode) updateMinimized(input);
-          if (!minimizedRef.current) updateMobileVoiceOverlay(sessionId, input);
+          if (!minimizedRef.current) updateOverlay(input);
         }
       },
       dismiss: () => {
@@ -337,7 +355,7 @@ export function useComposerHoldToTalk({
       },
     };
 
-    void driver.start(overlaySink, tapMode ? readInteractionSound : undefined).then((earlyOutcome) => {
+    void driver.start(overlaySink, readInteractionSound).then((earlyOutcome) => {
       if (runSeqRef.current !== seq || !earlyOutcome) return;
       cleanupOverlayRun();
       deliverOutcome(earlyOutcome);
@@ -348,14 +366,14 @@ export function useComposerHoldToTalk({
     });
 
     return sessionId;
-  }, [capture, clearNotice, deliverOutcome, endHold, enterMinimized, latestOverlayRef, leaveMinimized,
+  }, [capture, clearNotice, deliverOutcome, draftSnapshotRef, endHold, enterMinimized, latestOverlayRef, leaveMinimized,
     minimizedRef, readInteractionSound, release, released, resetMinimized, setKeepCardOpen, updateMinimized]);
 
   const openTapOverlay = useCallback((): boolean => {
-    if (!canUseOverlay || !tapEnabled) return false;
+    if (!focused || !canUseOverlay || !tapEnabled) return false;
     playHaptic('commit');
     return beginOverlayRun(true) !== null;
-  }, [beginOverlayRun, canUseOverlay, tapEnabled]);
+  }, [beginOverlayRun, canUseOverlay, focused, tapEnabled]);
 
   const panResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => enabledRef.current && !voiceCallActive() && !isMobileVoiceOverlayActive(),
@@ -425,6 +443,7 @@ export function useComposerHoldToTalk({
   const cancelActiveRun = useCallback(() => {
     clearHoldTimer();
     holdEngagedRef.current = false;
+    interruptActiveRunRef.current = null;
     const sessionId = activeSessionIdRef.current;
     const activeDriver = activeDriverRef.current;
     activeSessionIdRef.current = null;
@@ -439,6 +458,13 @@ export function useComposerHoldToTalk({
   }, [clearHoldTimer, endHold, resetMinimized]);
 
   useEffect(() => {
+    if (focused) return;
+    clearHoldTimer();
+    holdEngagedRef.current = false;
+    interruptActiveRunRef.current?.();
+  }, [clearHoldTimer, focused]);
+
+  useEffect(() => {
     if (!canUseOverlay || (!tapEnabled && minimizedRef.current)) {
       cancelActiveRun();
     }
@@ -450,6 +476,13 @@ export function useComposerHoldToTalk({
     <View
       {...panResponder.panHandlers}
       collapsable={false}
+      {...(accessibilityLabel ? {
+        accessible: true,
+        accessibilityRole: 'button' as const,
+        accessibilityLabel,
+        accessibilityActions: [{ name: 'activate' }],
+        onAccessibilityAction: () => onShortPressRef.current?.(),
+      } : undefined)}
       style={StyleSheet.absoluteFill}
       testID={testID}
     />
@@ -461,6 +494,7 @@ export function useComposerHoldToTalk({
     openTapOverlay,
     element,
     pendingSend,
+    finishingEdit,
     minimized,
     keepCardOpen,
     closeCard,

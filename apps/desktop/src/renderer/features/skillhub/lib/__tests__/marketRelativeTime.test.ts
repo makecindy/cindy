@@ -28,6 +28,43 @@ describe('market relative time i18n', () => {
     }
   });
 
+  it('uses nonzero month and year counts at unit boundaries in Chinese and English', async () => {
+    const previousLanguage = i18n.language;
+    const relativeTimeAtDays = (days: number) => formatMarketRelativeTime(
+      new Date(NOW - days * 24 * 60 * 60 * 1000).toISOString(),
+      i18n.t,
+      NOW,
+    );
+
+    try {
+      await i18n.changeLanguage('zh-CN');
+      expect(relativeTimeAtDays(27)).toBe('3 周前');
+      expect(relativeTimeAtDays(28)).toBe('4 周前');
+      expect(relativeTimeAtDays(29)).toBe('4 周前');
+      expect(relativeTimeAtDays(30)).toBe('1 个月前');
+      expect(relativeTimeAtDays(359)).toBe('11 个月前');
+      expect(relativeTimeAtDays(360)).toBe('12 个月前');
+      expect(relativeTimeAtDays(364)).toBe('12 个月前');
+      expect(relativeTimeAtDays(365)).toBe('1 年前');
+      expect(relativeTimeAtDays(729)).toBe('1 年前');
+      expect(relativeTimeAtDays(730)).toBe('2 年前');
+
+      await i18n.changeLanguage('en');
+      expect(relativeTimeAtDays(27)).toBe('3 weeks ago');
+      expect(relativeTimeAtDays(28)).toBe('4 weeks ago');
+      expect(relativeTimeAtDays(29)).toBe('4 weeks ago');
+      expect(relativeTimeAtDays(30)).toBe('1 month ago');
+      expect(relativeTimeAtDays(359)).toBe('11 months ago');
+      expect(relativeTimeAtDays(360)).toBe('12 months ago');
+      expect(relativeTimeAtDays(364)).toBe('12 months ago');
+      expect(relativeTimeAtDays(365)).toBe('1 year ago');
+      expect(relativeTimeAtDays(729)).toBe('1 year ago');
+      expect(relativeTimeAtDays(730)).toBe('2 years ago');
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
+  });
+
   it('keeps market card keys aligned across supported locales', () => {
     const referenceKeys = Object.keys(zhCNCommon.skillhub.marketCard.relativeTime).sort();
     for (const common of [zhCNCommon, enCommon, jaCommon, koCommon]) {

@@ -15,6 +15,7 @@ import { botProfiles, botSessionLinks, schedules, sessions } from '../localDb/sc
 import { createLogger } from '../logger.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import type { GroupChatAgentService } from '../maker-ipc/chatServerAgentTools.js';
+import type { ScheduledGroupTurnContext } from '../maker-ipc/chatServerGroupAttachmentsCore.js';
 import {
   advanceGroupGrantFingerprint,
   groupDeliveryFingerprint,
@@ -397,6 +398,20 @@ export async function scheduledCindyGroupTarget(
   return resolveScheduledCindyGroupRoute(schedule, getService);
 }
 
+function isAllowedDialogueWorkspaceNormalization(previous: Schedule, next: Schedule): boolean {
+  return (
+    previous.workspaceKind !== 'dialogue' &&
+    next.workspaceKind === 'dialogue' &&
+    !next.targetSessionId &&
+    !previous.useWorktree &&
+    !next.useWorktree &&
+    !(previous.workingDir ?? '').trim() &&
+    !(next.workingDir ?? '').trim() &&
+    (previous.executionMode ?? 'agent') !== 'script' &&
+    (next.executionMode ?? 'agent') !== 'script'
+  );
+}
+
 export async function beginScheduledCindyGroupDelivery(
   schedule: Schedule,
   runId: string,
@@ -485,22 +500,40 @@ export async function beginScheduledCindyGroupDelivery(
 
   return {
     targetRoute: route,
-    async advancePersistentBinding(previous: Schedule, next: Schedule): Promise<void> {
-      if (!approved || !grant || !canonicalRoute || !expectedFingerprint
-        || !previous.persistentSession || !previous.groupDelivery
-        || previous.id !== schedule.id || next.id !== schedule.id
-        || previous.targetSessionId === next.targetSessionId
-        || groupDeliveryFingerprint(previous, canonicalRoute) !== expectedFingerprint
-        || groupDeliveryFingerprint({ ...next, targetSessionId: previous.targetSessionId }, canonicalRoute) !== expectedFingerprint) {
+    async advanceHostScheduleUpdate(previous: Schedule, next: Schedule): Promise<void> {
+      if (
+        !approved ||
+        !grant ||
+        !canonicalRoute ||
+        !expectedFingerprint ||
+        !previous.groupDelivery ||
+        previous.id !== schedule.id ||
+        next.id !== schedule.id
+      ) {
         return;
       }
+      const changesPersistentTarget =
+        Boolean(previous.persistentSession) && previous.targetSessionId !== next.targetSessionId;
+      const normalizesDialogueWorkspace = isAllowedDialogueWorkspaceNormalization(previous, next);
+      if (!changesPersistentTarget && !normalizesDialogueWorkspace) return;
+      if (groupDeliveryFingerprint(previous, canonicalRoute) !== expectedFingerprint) return;
+      const reverted: Schedule = {
+        ...next,
+        ...(changesPersistentTarget ? { targetSessionId: previous.targetSessionId } : {}),
+        ...(normalizesDialogueWorkspace ? { workspaceKind: previous.workspaceKind } : {}),
+      };
+      if (groupDeliveryFingerprint(reverted, canonicalRoute) !== expectedFingerprint) return;
       const fingerprint = groupDeliveryFingerprint(next, canonicalRoute);
       if (await advanceGroupGrantFingerprint(schedule.id, { ...grant, fingerprint: expectedFingerprint }, fingerprint, owner)) {
         expectedFingerprint = fingerprint;
         persistedTarget = next.targetSessionId;
       }
     },
-    async finish(text: string, silent = false): Promise<string | { needsConfirmation: true } | undefined> {
+    async finish(
+      text: string,
+      silent = false,
+      turn?: ScheduledGroupTurnContext,
+    ): Promise<string | { needsConfirmation: true } | undefined> {
       if (!route && !prepareError) return undefined;
       if (silent || isBotGroupNoReplyText(text)) {
         report.text = 'SILENT';
@@ -536,6 +569,7 @@ export async function beginScheduledCindyGroupDelivery(
             ...(resolved.botId ? { botId: resolved.botId } : {}),
             text,
             operationId: 'schedule-group:' + runId,
+            ...(turn ? { turn } : {}),
             beforeWrite: async () => { await checkRoute(); },
             assertWriteCurrent: assertConsentCurrent,
           });

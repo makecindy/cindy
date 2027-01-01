@@ -88,7 +88,7 @@ async function fixture(t: TestContext, contents = builtin) {
   });
   cleanup.push(() => config.close());
   const admin = createHostProviderAdmin({
-    withAvailabilityPolicyMutation: (_, run) => run(), enqueueDisableWrite: async run => run(),
+    withAvailabilityPolicyMutation: (_, run) => run(), stageClearRemoteProviderAccess: () => () => true, enqueueDisableWrite: async run => run(),
     codexHostChange: () => null, hasProviderGroup: () => false, withProviderGroupMutation: run => run(),
     pruneProviderGroupBindings: async () => assert.fail(), broadcastReferenceModelPricingChanged: () => assert.fail(),
     broadcastProviderChanged() { state.changes++; },

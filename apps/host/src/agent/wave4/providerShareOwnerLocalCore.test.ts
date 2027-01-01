@@ -113,7 +113,7 @@ test('owner views parse like the desktop command and list only shared providers 
   assert.deepEqual(await read(local({ views: () => stopped }), { action: 'shared-provider-ids' }), { ready: false, providerIds: [] });
 });
 
-test('owned keeps the owner active only while usage is requested from a running share host', async () => {
+test('owned asks the views to keep the owner active whenever usage is requested', async () => {
   const live = views();
   const port = local({ views: () => live });
   const owned = await read(port, { action: 'owned', range: '7d', includeUsage: false }) as { ready: boolean; shares: unknown[] };
@@ -124,7 +124,9 @@ test('owned keeps the owner active only while usage is requested from a running 
   assert.deepEqual(live.active, [PROVIDER_SHARE_OWNER_ACTIVE_MS]);
   const stopped = views({ running: () => false });
   assert.equal((await read(local({ views: () => stopped }), { action: 'owned', range: '7d' }) as { ready: boolean }).ready, false);
-  assert.deepEqual(stopped.active, []);
+  assert.deepEqual(stopped.active, [PROVIDER_SHARE_OWNER_ACTIVE_MS]);
+  await read(local({ views: () => stopped }), { action: 'owned', range: '7d', includeUsage: false });
+  assert.deepEqual(stopped.active, [PROVIDER_SHARE_OWNER_ACTIVE_MS]);
 });
 
 test('owner views refuse a reply when the share runtime changed while usage was loading', async () => {
@@ -141,6 +143,12 @@ test('owner views refuse a reply when the share runtime changed while usage was 
   const steady = await read(port, { action: 'usage-history', providerId: 'openai' }) as { providerId: string; members: unknown[] };
   assert.equal(steady.providerId, 'openai');
   assert.deepEqual(steady.members, []);
+  const failing = views({ usageStore: () => ({ preload: async () => { current = views(); throw Error('store gone'); } }) as never });
+  current = failing;
+  await assert.rejects(port(registration, 'owned')!.prepare({ action: 'owned', range: '7d' }, scope), code('PRECONDITION_FAILED'));
+  const broken = views({ usageStore: () => ({ preload: async () => { throw Error('store broken'); } }) as never });
+  current = broken;
+  await assert.rejects(port(registration, 'owned')!.prepare({ action: 'owned', range: '7d' }, scope), /store broken/);
 });
 
 test('fast policy for plugin engines needs no store and stays read-only', async () => {
@@ -193,7 +201,7 @@ test('fast policy writes through commit, publishes once and reports the stored v
 
 test('the host assembly refuses owner views until both the share and gateway pricing sources exist', async () => {
   const state = { ...views() };
-  const { partyUsage: _party, pricing: _pricing, ...shareState } = state;
+  const { pricing: _pricing, ...shareState } = state;
   const noShare = createHostProviderShareOwnerLocal({ gatewayPricing: async () => null, captureOwner: () => () => undefined, assertCurrent() {} });
   await assert.rejects(noShare(registration, 'owned')!.prepare({ action: 'owned', range: '7d' }, scope), code('PRECONDITION_FAILED'));
   const noPricing = createHostProviderShareOwnerLocal({ share: () => shareState, captureOwner: () => () => undefined, assertCurrent() {} });

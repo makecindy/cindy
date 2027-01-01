@@ -1,15 +1,18 @@
 import { spawn } from 'node:child_process';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
   isCiEnv,
+  resolveEffectiveMemBytes,
   resolveLocalConcurrency,
 } from '../../../scripts/run-ts7-typecheck.mjs';
 
 export const DESKTOP_TYPECHECK_SHARDS = Object.freeze([
   'tsconfig.renderer.json',
+  'tsconfig.renderer-tests.json',
+  'tsconfig.renderer-tests-b.json',
+  'tsconfig.renderer-tests-c.json',
   'tsconfig.main.json',
   'tsconfig.main-tests.json',
   'tsconfig.main-tests-b.json',
@@ -19,7 +22,7 @@ const DESKTOP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 
 export function resolveTypecheckShardConcurrency({
   env = process.env,
-  totalMemBytes = os.totalmem(),
+  totalMemBytes = resolveEffectiveMemBytes(),
   shardCount = DESKTOP_TYPECHECK_SHARDS.length,
 } = {}) {
   if (isCiEnv(env)) return 1;

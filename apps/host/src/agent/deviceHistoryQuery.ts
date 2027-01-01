@@ -9,6 +9,18 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { createHistoryQueryHandler, historyReaders } from '../../../desktop/src/main/localDb/ipc/sessionHistoryExecutionCore.js';
 import { requireObject, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
+export const DEVICE_HISTORY_AREAS = {
+  [DL_HISTORY_QUERY_CHANNEL]: 'records',
+  'maker:rewind:preview': 'sessionTools',
+  'maker:rewind:commit': 'sessionHistory',
+} as const;
+
+export type DeviceHistoryChannel = keyof typeof DEVICE_HISTORY_AREAS;
+
+export function isDeviceHistoryChannel(name: unknown): name is DeviceHistoryChannel {
+  return typeof name === 'string' && Object.hasOwn(DEVICE_HISTORY_AREAS, name);
+}
+
 type Check = () => void;
 type HistoryRequest = Required<Pick<HostIpcHandlerContext,
   'owner' | 'caller' | 'signal' | 'assertCallerAuthorized' | 'registerReplyCheck' | 'onReplyFinished'>>;
@@ -45,7 +57,7 @@ function captureReply(peer: string, id: string, authorize: Check) {
     onReplyFinished(release) { if (finished) release(); else releases.push(release); },
   };
   return {
-    peer, id, request, controller, claimed: false, completed: false, sent: false,
+    peer, id, request, controller, claimed: false, completed: false, refused: false, sent: false,
     current() {
       try {
         assertCallerAuthorized();
@@ -65,7 +77,7 @@ function captureReply(peer: string, id: string, authorize: Check) {
 }
 
 type Reply = ReturnType<typeof captureReply>;
-type Frame = { peer: string; id: string; reply?: Reply };
+type Frame = { peer: string; id: string; channel: DeviceHistoryChannel; reply?: Reply };
 
 export function createDeviceHistoryQuery<T extends Transport>(
   client: T, captureAccess: (peer: string) => Check, dispatch?: DispatchHistoryQuery,
@@ -130,8 +142,8 @@ export function createDeviceHistoryQuery<T extends Transport>(
         }
       }
     }
-    if (payload?.channel !== DL_HISTORY_QUERY_CHANNEL) return receive(env);
-    const frame: Frame = { peer, id };
+    if (!isDeviceHistoryChannel(payload?.channel)) return receive(env);
+    const frame: Frame = { peer, id, channel: payload.channel };
     if (!env.sharedTask && !env.providerShare && !isScopedPeer(peer) && !pending.has(key(peer, id)) && pending.size < 256) {
       try {
         const reply = captureReply(peer, id, captureAccess(peer));
@@ -154,11 +166,11 @@ export function createDeviceHistoryQuery<T extends Transport>(
     const frame = store?.peer === peer && store.id === id ? store : retries.get(k)?.frame;
     if (!frame) return client.sendInvokeResult(peer, id, payload, guard, legacy);
     const reply = frame.reply;
-    const isAuthorized = () => !!reply?.completed && reply.current() && (!guard || guard.isAuthorized());
+    const isAuthorized = () => !!(payload.ok ? reply?.completed : reply?.refused) && !!reply?.current() && (!guard || guard.isAuthorized());
     try {
       if (!payload.ok && !reply?.claimed) {
         client.sendInvokeResult(peer, id, payload, guard, legacy);
-      } else if (payload.ok && isAuthorized()) {
+      } else if (isAuthorized()) {
         client.sendInvokeResult(peer, id, payload, { isAuthorized, revokedPayload: unavailable }, legacy);
       } else {
         client.sendInvokeResult(peer, id, unavailable, undefined, legacy);
@@ -184,12 +196,19 @@ export function createDeviceHistoryQuery<T extends Transport>(
   });
 
   async function query(input: unknown) {
-    const reply = incoming.getStore()?.reply;
+    const frame = incoming.getStore();
+    const reply = frame?.reply;
     const source = getDeviceLinkInvokeContext();
     if (!reply || reply.claimed || !source || source.controllerDeviceId !== reply.peer ||
-        source.sharedTask || source.channel !== DL_HISTORY_QUERY_CHANNEL || !reply.current()) denied();
+        source.sharedTask || source.channel !== frame.channel || !reply.current()) denied();
     reply.claimed = true;
-    const result = await execute(reply.request, input);
+    let result: unknown;
+    try {
+      result = await execute(reply.request, input);
+    } catch (error) {
+      reply.refused = frame.channel !== DL_HISTORY_QUERY_CHANNEL;
+      throw error;
+    }
     if (!reply.current() || getDeviceLinkInvokeContext() !== source) denied();
     reply.completed = true;
     return result;

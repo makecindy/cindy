@@ -14,7 +14,7 @@ export interface SessionHistoryExecutor extends HistoryReadExecutor {
   readSession: HistoryReadRuntimePorts['readSession'];
 }
 
-export interface SessionHistoryReadPorts extends Omit<HistoryReadRuntimePorts, 'isDocumentCurrent' | 'executor' | 'readSession'> {
+export interface SessionHistoryReadPorts extends Omit<HistoryReadRuntimePorts, 'isDocumentCurrent' | 'isReplyTransportCurrent' | 'executor' | 'readSession'> {
   executor(): SessionHistoryExecutor | null;
 }
 
@@ -39,6 +39,11 @@ export function createSessionHistoryReads(ports: SessionHistoryReadPorts) {
       const call = callsByRequest.get(ctx);
       if (!call || call.document !== document || call.signal.aborted) return false;
       try { call.assertCurrent(); return true; } catch { return false; }
+    },
+    isReplyTransportCurrent(document, ctx) {
+      const call = callsByRequest.get(ctx);
+      if (!call || call.document !== document || call.request.signal.aborted) return false;
+      try { call.request.assertCallerAuthorized?.(); return true; } catch { return false; }
     },
   });
   return function read(channel: SessionHistoryReadChannel, args: readonly unknown[], call: SessionHistoryCall) {

@@ -28,16 +28,14 @@ function tree(root) {
 function authorUsageFixture() {
   const asOf = new Date().toISOString();
   const today = Date.parse(`${asOf.slice(0, 10)}T00:00:00.000Z`);
-  const unavailable = { state: 'unavailable' };
-  const counts = () => ({ total: unavailable, byKind: Object.fromEntries(
-    ['tool', 'execution', 'main-view', 'panel', 'task-view', 'card-action', 'control-point', 'engine-turn']
-      .map(kind => [kind, unavailable])) });
   return {
-    schemaVersion: 1, timeZone: 'UTC', asOf,
-    days: Array.from({ length: 7 }, (_, index) => ({
-      date: new Date(today - (7 - index) * 86_400_000).toISOString().slice(0, 10), ...counts(),
+    schemaVersion: 2, timeZone: 'UTC', asOf, metrics: ['installs', 'updates'],
+    days: Array.from({ length: 14 }, (_, index) => ({
+      date: new Date(today - (14 - index) * 86_400_000).toISOString().slice(0, 10),
+      counts: index === 0 ? null : index === 1 ? { installs: null, updates: 2 } : {
+        installs: 7, updates: 2, sources: { home: 1, browse: 0, search: 2, share: 0, proactive: 3 },
+      },
     })),
-    dailyAverage: counts(),
   };
 }
 
@@ -75,7 +73,7 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
         return;
       }
       if (capabilitiesFailure) return json(capabilitiesFailure.status, capabilitiesFailure.body);
-      return json(200, { schemaVersion: 1, authorUsageSchemaVersion: 1 });
+      return json(200, { schemaVersion: 1, authorUsageSchemaVersion: 2 });
     }
     if (request.url === `/api/plugins/${PLUGIN_ID}/author-usage`) {
       if (usageStatus !== 200) return json(usageStatus, { error: usageStatus === 401 ? 'UNAUTHORIZED' : 'INTERNAL' });
@@ -153,9 +151,13 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   }
 
   const before = tree(profile);
-  const usageResult = await call('author-usage', PLUGIN_ID);
+  assert.equal(await call('author-usage', PLUGIN_ID), null);
+  const usageResult = await call('author-installations', PLUGIN_ID);
   assert.equal(usageResult.timeZone, 'UTC');
-  assert.equal(usageResult.days.length, 7);
+  assert.equal(usageResult.days.length, 14);
+  assert.equal(usageResult.days[1].counts.installs, null);
+  assert.deepEqual(usageResult.days[2].counts, { installs: 7, updates: 2, uninstalls: null });
+  assert.deepEqual(usageResult.metrics, ['installs', 'updates']);
   const preflight = await call('git-preflight');
   assert.equal(typeof preflight.ok, 'boolean');
   assert.deepEqual(tree(profile), before, 'market reads must not write the profile');
@@ -171,7 +173,7 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   const release = Promise.withResolvers();
   beforeRead = async () => { entered.resolve(); await release.promise; };
   owner = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
-  const pending = invoke('author-usage', [PLUGIN_ID]);
+  const pending = invoke('author-installations', [PLUGIN_ID]);
   await entered.promise;
   owner = { dataOwnerId: 'owner-c', ownerGeneration: 3 };
   release.resolve();
@@ -184,7 +186,7 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
 
   boundaryPending = true;
   const beforeBoundary = requests.length;
-  const boundary = await invoke('author-usage', [PLUGIN_ID]);
+  const boundary = await invoke('author-installations', [PLUGIN_ID]);
   assert.equal(boundary.status, 409);
   assert.equal(boundary.body.error?.code, 'owner_scope_changed');
   boundaryPending = false;
@@ -192,7 +194,7 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
 
   usageStatus = 401;
   const beforeAggregate401 = count(`/api/plugins/${PLUGIN_ID}/author-usage`);
-  assert.equal(await call('author-usage', PLUGIN_ID), null);
+  assert.equal(await call('author-installations', PLUGIN_ID), null);
   assert.equal(count(`/api/plugins/${PLUGIN_ID}/author-usage`), beforeAggregate401 + 1);
   assert.equal(refreshCalls, 0);
   assert.equal(invalidateCalls, 0);
@@ -210,14 +212,14 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
 
   owner = { dataOwnerId: 'owner-d', ownerGeneration: 4 };
   capabilitiesFailure = { status: 403, body: { error: { code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE' } } };
-  const passthrough = await invoke('author-usage', [PLUGIN_ID]);
+  const passthrough = await invoke('author-installations', [PLUGIN_ID]);
   assert.equal(passthrough.body.ok, false);
   assert.equal(passthrough.body.error?.code, 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE');
   capabilitiesFailure = null;
   owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 
   usageStatus = 500;
-  const internal = await invoke('author-usage', [PLUGIN_ID]);
+  const internal = await invoke('author-installations', [PLUGIN_ID]);
   assert.equal(internal.body.ok, false);
   assert.deepEqual(internal.body.error, { code: 'INTERNAL', message: 'Host handler failed' });
   usageStatus = 200;
@@ -230,7 +232,7 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   const optionsBeforeAbort = fetchOptions.length;
   const arrived = Promise.withResolvers();
   capabilitiesArrived = arrived.resolve;
-  const aborted = invoke('author-usage', [PLUGIN_ID], controller.signal);
+  const aborted = invoke('author-installations', [PLUGIN_ID], controller.signal);
   await arrived.promise;
   assert.equal(count('/api/plugins/usage/capabilities'), beforeAbort + 1);
   assert.notEqual(fetchOptions.at(-1).signal, controller.signal,
@@ -254,7 +256,7 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   assert.ok(logs.length > 0);
   assert.ok(logs.every(event => typeof event.outcome === 'string'), JSON.stringify(logs));
   assert.equal(logs.some(event => event.outcome === 'result_mismatch'), false, JSON.stringify(logs));
-  for (const name of ['author-usage', 'git-preflight'])
+  for (const name of ['author-installations', 'git-preflight'])
     assert.equal(exercised.has(`plugin-market:${name}`), true, name);
 });
 
@@ -279,7 +281,7 @@ test('concurrent author-usage callers cancel independently', { timeout: 30_000 }
       response.on('close', () => { if (!response.writableFinished) capabilitiesClosedEarly += 1; });
       const waiting = gate;
       if (waiting) await waiting.promise;
-      return json(200, { schemaVersion: 1, authorUsageSchemaVersion: 1 });
+      return json(200, { schemaVersion: 1, authorUsageSchemaVersion: 2 });
     }
     if (request.url === `/api/plugins/${PLUGIN_ID}/author-usage`) return json(200, authorUsageFixture());
     return json(500, { error: 'unexpected fixture route' });
@@ -326,9 +328,9 @@ test('concurrent author-usage callers cancel independently', { timeout: 30_000 }
     } }),
     entries: PLUGIN_MARKET_IPC,
   });
-  const entry = PLUGIN_MARKET_IPC.find(item => item.channel === 'plugin-market:author-usage');
+  const entry = PLUGIN_MARKET_IPC.find(item => item.channel === 'plugin-market:author-installations');
   const invoke = signal => route.handle({
-    channel: 'plugin-market:author-usage',
+    channel: 'plugin-market:author-installations',
     caller: 'local-api:fixture',
     headers: {
       [HOST_INSTANCE_HEADER]: 'fixture-host',
@@ -354,7 +356,7 @@ test('concurrent author-usage callers cancel independently', { timeout: 30_000 }
   gate.release();
   const secondResponse = await secondCall;
   assert.equal(secondResponse.status, 200, JSON.stringify(secondResponse.body));
-  assert.equal(secondResponse.body.result.days.length, 7);
+  assert.equal(secondResponse.body.result.days.length, 14);
   assert.equal(count('/api/plugins/usage/capabilities'), 1, 'same owner still shares one probe');
   assert.equal(count(`/api/plugins/${PLUGIN_ID}/author-usage`), 1);
 
@@ -374,7 +376,7 @@ test('concurrent author-usage callers cancel independently', { timeout: 30_000 }
   gate.release();
   const thirdResponse = await thirdCall;
   assert.equal(thirdResponse.status, 200, JSON.stringify(thirdResponse.body));
-  assert.equal(thirdResponse.body.result.days.length, 7);
+  assert.equal(thirdResponse.body.result.days.length, 14);
   assert.equal(count('/api/plugins/usage/capabilities'), 2);
   assert.equal(count(`/api/plugins/${PLUGIN_ID}/author-usage`), 2);
   assert.deepEqual(tree(profile), [], 'the fixture profile stays untouched');

@@ -31,6 +31,7 @@ import {
   type HostPluginWorkspaceExecution,
 } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
 
 const MAX_ASSOCIATED_SESSIONS = 128;
 const ERRAND_START_TIMEOUT_MS = 60_000;
@@ -77,6 +78,7 @@ export interface HostPluginErrandStore {
 }
 
 export interface HostPluginAgentRequestPorts {
+  onAccepted?(id: string, source: 'user' | 'automatic'): void;
   getGhost(id: string): InstalledGhost | null;
   userActions: {
     peek(token: string, id: string): CardUserActionPeek;
@@ -393,6 +395,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
   }
 
   const agentSlot = new GhostAgentSlot({
+    onAccepted: ports.onAccepted,
     getGhost: id => ports.getGhost(id),
     userActions: {
       peek: (token, id) => ports.userActions.peek(token, id),
@@ -437,7 +440,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
   function errandDeps(ctx: Context, turn: { recorded?: ReturnType<typeof recordTurn>; done: boolean }): GhostErrandRunnerDeps {
     const onSilentStopSettled = ctx.tasks.onSilentStopSettled;
     return {
-      readConfig: id => store.readConfig(id),
+      readConfig: id => pluginTaskDefaultsOf(ports.getGhost(id), store.readConfig(id)) ?? {},
       readSessionId: (id, key) => store.readSessionId(id, key),
       writeSessionId(id, sessionId, key) {
         writable(ctx);
@@ -513,6 +516,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
   };
 
   const errandSlot = new GhostErrandSlot({
+    onAccepted: ports.onAccepted,
     getGhost: id => ports.getGhost(id),
     resolveSourceSessionId: (id, callId) => (callId === 'unattributed' ? undefined : ports.callSession(id, callId)),
     runner: runErrand,

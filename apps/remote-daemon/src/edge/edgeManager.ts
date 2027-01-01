@@ -172,7 +172,9 @@ export class RemoteDaemonEdgeManager {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
 
-  private standby = false;
+  private attached = false;
+  private yielding = false;
+  private get standby() { return this.attached || this.yielding; }
   private retryPersistence = false;
   private activeEdge: DeviceLinkEdge | null = null;
   private connectionEpochFloor = 0;
@@ -561,9 +563,19 @@ export class RemoteDaemonEdgeManager {
   }
 
   setStandby(standby: boolean): void {
-    if (this.disposed || this.standby === standby) return;
-    this.standby = standby;
-    if (standby) {
+    this.changeStandby(() => { this.attached = standby; });
+  }
+
+  yieldNetwork(yielding: boolean): void {
+    this.changeStandby(() => { this.yielding = yielding; });
+  }
+
+  private changeStandby(change: () => void): void {
+    if (this.disposed) return;
+    const previous = this.standby;
+    change();
+    if (this.standby === previous) return;
+    if (this.standby) {
       this.stopCurrentEdge();
     } else {
       void this.withConfigLock(async () => {
@@ -1013,8 +1025,11 @@ export class RemoteDaemonEdgeManager {
     return this.activeEdge?.sendNotify(payload) ?? false;
   }
 
-  reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
-    this.activeEdge?.reconcileUpstreamCapabilities(nextCapabilities);
+  reconcileUpstreamCapabilities(
+    nextCapabilities: readonly string[],
+    options?: { resetNonDesktopInboundLinks?: boolean },
+  ): void {
+    this.activeEdge?.reconcileUpstreamCapabilities(nextCapabilities, options);
   }
 
   async loadDesktopVideoIce(peer: string): Promise<DesktopVideoIceConfig> {

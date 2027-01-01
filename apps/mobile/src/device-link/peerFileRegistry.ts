@@ -3,6 +3,7 @@ import type { InvokeResultPayload, DeviceFileResult } from '@cindy/device-link';
 import type { FilePeerPreview, FilePeerRange, FilePeerVideoCompat } from '@cindy/device-link';
 import type { PeerAttachment } from '@cindy/device-link';
 export interface PeerUploadOptions {
+  trace?: number;
   requireDirectStream?: boolean;
   requireAgentNetStream?: boolean;
   assertCurrent?: () => void;
@@ -87,28 +88,64 @@ export interface LocalPeerMedia {
   version?: string;
   preview?: boolean;
 }
+const PEER_MEDIA_TTL_MS = 5 * 60_000;
 const localUris = new WeakMap<object, { uri: string; expiresAt: string }>();
-const owned = new Map<
-  string,
-  { size: number; dispose(): void; timer: ReturnType<typeof setTimeout> }
->();
+interface OwnedPeerMedia {
+  size: number;
+  dispose(): void;
+  timer: ReturnType<typeof setTimeout> | null;
+  protections: number;
+  releaseWhenUnprotected: boolean;
+}
+const owned = new Map<string, OwnedPeerMedia>();
 let ownedBytes = 0;
 export const peerMediaUri = (value: object) => localUris.get(value)?.uri;
 export const peerMediaExpiry = (value: object) =>
   localUris.get(value)?.expiresAt;
-export function releasePeerMedia(uri: string) {
-  const entry = owned.get(uri);
-  if (!entry) return;
+function disposeOwnedPeerMedia(uri: string, entry: OwnedPeerMedia) {
   owned.delete(uri);
   ownedBytes -= entry.size;
-  clearTimeout(entry.timer);
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = null;
   try {
     entry.dispose();
   } catch {
   }
 }
+export function releasePeerMedia(uri: string, force = false) {
+  const entry = owned.get(uri);
+  if (!entry) return;
+  if (entry.protections > 0 && !force) {
+    entry.releaseWhenUnprotected = true;
+    return;
+  }
+  disposeOwnedPeerMedia(uri, entry);
+}
+export function protectPeerMedia(uri: string, releaseOnClose = true): () => void {
+  const entry = owned.get(uri);
+  if (!entry) return () => undefined;
+  entry.protections += 1;
+  if (releaseOnClose) entry.releaseWhenUnprotected = true;
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (owned.get(uri) !== entry) return;
+    entry.protections = Math.max(0, entry.protections - 1);
+    if (entry.protections > 0) return;
+    if (entry.releaseWhenUnprotected) {
+      disposeOwnedPeerMedia(uri, entry);
+      return;
+    }
+    entry.timer = setTimeout(() => releasePeerMedia(uri), PEER_MEDIA_TTL_MS);
+  };
+}
 export function clearPeerMedia() {
-  for (const uri of owned.keys()) releasePeerMedia(uri);
+  for (const uri of [...owned.keys()]) releasePeerMedia(uri, true);
 }
 export function recordPeerMedia(
   value: LocalPeerMedia,
@@ -116,16 +153,19 @@ export function recordPeerMedia(
   dispose: () => void,
 ) {
   if (!canStagePeerMedia(value.size)) return false;
-  const timer = setTimeout(() => releasePeerMedia(uri), 5 * 60_000);
-  owned.set(uri, { size: value.size, dispose, timer });
+  const timer = setTimeout(() => releasePeerMedia(uri), PEER_MEDIA_TTL_MS);
+  owned.set(uri, { size: value.size, dispose, timer, protections: 0, releaseWhenUnprotected: false });
   ownedBytes += value.size;
   localUris.set(value, {
     uri,
-    expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+    expiresAt: new Date(Date.now() + PEER_MEDIA_TTL_MS).toISOString(),
   });
   return true;
 }
-type FileVersionMetadata = Pick<DeviceFileResult, 'version' | 'size' | 'mimeType'> & { skipCache?: boolean };
+type FileVersionMetadata = Pick<DeviceFileResult, 'version' | 'size' | 'mimeType'> & {
+  skipCache?: boolean;
+  yieldsToReads?: boolean;
+};
 type Download = (
   device: string,
   url: string,
@@ -139,11 +179,27 @@ type Download = (
   videoCompat?: FilePeerVideoCompat,
 ) => Promise<LocalPeerMedia | null>;
 let download: Download | null = null;
+const downloadWaiters = new Set<() => void>();
 export function installPeerFileDownload(value: Download) {
   download = value;
+  for (const ready of [...downloadWaiters]) ready();
   return () => {
     if (download === value) download = null;
   };
+}
+export function waitForPeerFileDownload(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  if (download || signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      downloadWaiters.delete(finish);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    downloadWaiters.add(finish);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
 }
 export async function tryMobilePeerFile(
   device: string,

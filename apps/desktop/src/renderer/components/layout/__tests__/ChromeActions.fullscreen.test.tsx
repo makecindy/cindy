@@ -149,7 +149,6 @@ import type { SessionBrowseHistory } from '@/features/cc-agent/sessionBrowseHist
 import { useSessionBrowseHistory } from '@/features/cc-agent/useSessionBrowseHistory';
 import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
 
-vi.mock('@/features/device-link/useSharedTaskTasks', () => ({ useSharedTaskTasks: vi.fn() }));
 vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({ JoinSharedTaskDialog: () => null }));
 vi.mock('@/features/device-link/SharedTaskEndedNotice', () => ({ SharedTaskEndedNotice: () => null }));
 

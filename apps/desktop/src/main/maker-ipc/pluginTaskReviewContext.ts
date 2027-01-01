@@ -1,4 +1,8 @@
-import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
+import {
+  createAutoReviewIntentProjection,
+  splitAutoReviewUserReferences,
+  withAutoReviewUserReferences,
+} from '@cindy/maker-shared/auto-review-intent';
 import { createHash } from 'node:crypto';
 import {
   normalizeAutoReviewUserIntent,
@@ -39,13 +43,17 @@ export function createPluginTaskReviewResolver(
     if (!request.sessionId) return base;
     const snapshot = await load(request.sessionId);
     if (!snapshot) return base;
-    const userIntent = snapshot.projection?.reviewIntent ?? pluginReviewUserIntent(snapshot);
+    const current = splitAutoReviewUserReferences(normalizeAutoReviewUserIntent(request.userIntent));
+    const userIntent = withAutoReviewUserReferences(
+      snapshot.projection?.reviewIntent ?? pluginReviewUserIntent(snapshot),
+      current.references,
+    );
     const denied = (reason: string): AutoReviewRequest => ({
       ...base,
       userIntent,
       authorizationError: reason,
     });
-    if (JSON.stringify(normalizeAutoReviewUserIntent(request.userIntent)) !==
+    if (JSON.stringify(current.intent) !==
       JSON.stringify(snapshot.projection?.sessionIntent ?? restoreAutoReviewUserIntent(snapshot.sessionHistory))) {
       return denied('Current user instructions are not synchronized with task history; automatic authorization is blocked.');
     }

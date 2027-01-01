@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +10,9 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { buildRegistry, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { acquireHostAdmission } from '../../../../packages/maker-core/src/handover-gate.js';
-import { activeOwnerScopeKey, commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.js';
+import {
+  activeOwnerScopeKey, commitVolatileAppSession, LOCAL_DATA_OWNER_ID, ownerScopedUserDataPath,
+} from '../../../desktop/src/main/appSessionState.js';
 import { writePluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import {
   getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
@@ -270,12 +273,12 @@ test('an open plugin route takes the auxiliary model, then the lightest new-task
   const auxiliary = f.created(await f.create());
   assert.deepEqual([auxiliary.agentKind, auxiliary.model, auxiliary.effort, auxiliary.permissionMode], ['codex', 'gpt-5.4-mini', 'low', 'ask']);
   assert.ok(f.aux.reported.length > 0 && f.aux.reported.every(entry => entry === null));
-  const reportedBeforeRefusal = f.aux.reported.length;
-  f.refused(await f.create({ permissionMode: 'auto' }), 'PERMISSION_DENIED');
-  assert.equal(f.aux.reported.length, reportedBeforeRefusal);
+  const independent = f.created(await f.create({ permissionMode: 'auto' }));
+  assert.deepEqual([independent.model, independent.permissionMode], ['gpt-5.4-mini', 'auto']);
+  assert.ok(f.aux.reported.every(entry => entry === null));
   f.aux.refs = [encodeCatalogModelPin({ agentKind: 'codex', providerId: 'xd', model: 'retired-model' })];
   f.refused(await f.create(), 'ROUTE_UNAVAILABLE');
-  assert.equal(f.tasks(), 1);
+  assert.equal(f.tasks(), 2);
   t.after(() => setNewMakerDraftCache({ lastByVendor: {}, fastModeByModel: {}, effortByModel: {} }, activeOwnerScopeKey()));
   setNewMakerDraftCache({
     lastByVendor: {}, fastModeByModel: {}, effortByModel: {},
@@ -323,7 +326,7 @@ test('a requested permission must stay within the plugin dispatch cap until the 
   assert.equal(f.tasks(), 4);
 });
 
-test('with task preferences hidden, a send is capped by the same permission its create used', async t => {
+test('with task preferences hidden, saved preferences no longer limit new or existing tasks', async t => {
   const f = await setup(t);
   f.configure({ permissionMode: 'auto' });
   const earlier = await f.create({ route, permissionMode: 'auto' });
@@ -336,9 +339,27 @@ test('with task preferences hidden, a send is capped by the same permission its 
   const sent = await f.send({ kind: 'send', taskId: task.taskId, expectedRevision: task.revision, text: 'Start', requestKey: 'hidden-first' });
   assert.equal(sent.ok, true, JSON.stringify(sent));
   const wider = (earlier as Extract<Result, { ok: true }>).data;
-  f.refused(await f.send({
+  const widerSent = await f.send({
     kind: 'send', taskId: wider.taskId, expectedRevision: wider.revision, text: 'Start', requestKey: 'hidden-wider',
-  }), 'PERMISSION_DENIED');
+  });
+  assert.equal(widerSent.ok, true, JSON.stringify(widerSent));
+});
+
+test('a plugin with hidden task preferences creates tasks with the permission it requests', async t => {
+  const f = await setup(t, { showTaskPreferences: false });
+  f.configure({ permissionMode: 'plan' });
+  const autonomous = f.created(await f.create({ route, permissionMode: 'auto' }));
+  assert.equal(autonomous.permissionMode, 'auto');
+  const full = f.created(await f.create({ route, permissionMode: 'bypassPermissions' }));
+  assert.equal(full.permissionMode, 'bypassPermissions');
+  const fallback = f.created(await f.create({ route }));
+  assert.equal(fallback.permissionMode, 'ask');
+  const auto = await f.create({ route, permissionMode: 'auto' });
+  const data = (auto as Extract<Result, { ok: true }>).data;
+  const sent = await f.send({
+    kind: 'send', taskId: data.taskId, expectedRevision: data.revision, text: 'Start', requestKey: 'hidden-auto-send',
+  });
+  assert.equal(sent.ok, true, JSON.stringify(sent));
 });
 
 test('an auto-titled task opens with the draft title and asks for a title after its first send', async t => {
@@ -367,6 +388,71 @@ test('an auto-titled task opens with the draft title and asks for a title after 
   // real-wait: lets the title port finish after the session read settles.
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.titles.length, 1);
+});
+
+test('a create without a route honors an unmigrated legacy pin without mutating preference files', async t => {
+  const f = await setup(t);
+  const cindyPath = ownerScopedUserDataPath('ghost-cindy-prefs.json');
+  const errandPath = ownerScopedUserDataPath('ghost-errand-prefs.json');
+  const legacyJson = JSON.stringify({ overrides: { [PLUGIN]: { 'text.oneshot': 'cat:xd:codex:gpt-5.4' } } });
+  const errandJson = JSON.stringify({ errand: { [PLUGIN]: { permissionMode: 'auto' } } });
+  await fs.mkdir(path.dirname(cindyPath), { recursive: true });
+  await fs.writeFile(cindyPath, legacyJson);
+  await fs.writeFile(errandPath, errandJson);
+
+  const created = f.created(await f.create());
+  assert.deepEqual(
+    [created.agentKind, created.model, created.providerId, created.permissionMode],
+    ['codex', 'gpt-5.4', 'xd', 'auto'],
+  );
+  assert.equal(await fs.readFile(cindyPath, 'utf8'), legacyJson);
+  assert.equal(await fs.readFile(errandPath, 'utf8'), errandJson);
+  assert.deepEqual(f.aux.reported, []);
+
+  let changed = false;
+  const migratedErrandJson = JSON.stringify({
+    errand: { [PLUGIN]: { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.4', permissionMode: 'auto' } },
+  });
+  f.admitting(body => {
+    if (!changed) {
+      changed = true;
+      fsSync.writeFileSync(errandPath, migratedErrandJson);
+      fsSync.rmSync(cindyPath);
+    }
+    return body;
+  });
+  const seamlesslyMigrated = f.created(await f.create());
+  assert.deepEqual(
+    [seamlesslyMigrated.agentKind, seamlesslyMigrated.model, seamlesslyMigrated.providerId, seamlesslyMigrated.permissionMode],
+    ['codex', 'gpt-5.4', 'xd', 'auto'],
+  );
+
+  await fs.writeFile(cindyPath, legacyJson);
+  await fs.writeFile(errandPath, errandJson);
+  let mutated = false;
+  f.admitting(body => {
+    if (!mutated) {
+      mutated = true;
+      fsSync.writeFileSync(
+        cindyPath,
+        JSON.stringify({ overrides: { [PLUGIN]: { 'text.oneshot': 'cat:xd:claude-code:claude-sonnet-4-6' } } }),
+      );
+    }
+    return body;
+  });
+  f.refused(await f.create(), 'PERMISSION_DENIED');
+
+  f.admitting(undefined);
+  await fs.writeFile(cindyPath, legacyJson);
+  await fs.writeFile(errandPath, errandJson);
+  f.hidePreferences();
+  const hidden = f.created(await f.create());
+  assert.deepEqual(
+    [hidden.agentKind, hidden.model, hidden.providerId, hidden.permissionMode],
+    ['codex', 'gpt-5.4-mini', 'xd', 'ask'],
+  );
+  assert.equal(await fs.readFile(cindyPath, 'utf8'), legacyJson);
+  assert.equal(await fs.readFile(errandPath, 'utf8'), errandJson);
 });
 
 test('a Host without the default route, title or model ports keeps refusing those creates', async t => {

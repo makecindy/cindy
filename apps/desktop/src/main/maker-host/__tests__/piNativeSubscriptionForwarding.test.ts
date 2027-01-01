@@ -104,8 +104,8 @@ import {
   invalidateChatgptBridgeAuth,
   type PiNativeSubscriptionHandlerDeps,
 } from '../anthropic-responses-bridge-host.js';
-import { buildUserProvider } from '@cindy/model-providers';
-import { setCustomProviders, setXaiDiscoveredModels } from '../active-catalog.js';
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
+import { setActiveCatalog, setCustomProviders, setXaiDiscoveredModels } from '../active-catalog.js';
 import { registerUsagePricing, clearUsagePricing } from '../model-usage-pricing.js';
 import { registerGuestProviderRoute } from '../guest-provider-route-store.js';
 import { bindHostedSessionProvider } from '../session-provider-store.js';
@@ -160,6 +160,54 @@ function deps(overrides: Partial<PiNativeSubscriptionHandlerDeps> = {}): PiNativ
 }
 
 describe('PI native subscription forwarding', () => {
+  it('forwards a created OpenAI subscription pool provider via its bound native account', async () => {
+    const openai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'openai')!;
+    const poolId = 'openai-sub-12345678';
+    setActiveCatalog({
+      ...BUNDLED_CATALOG,
+      providers: [
+        ...BUNDLED_CATALOG.providers,
+        { ...openai, id: poolId, name: 'Work Codex', subscriptionPool: 'openai' },
+      ],
+    });
+    desktopTransport.fetch.mockReset();
+    desktopTransport.fetch.mockResolvedValueOnce(new Response(
+      'event: response.completed\ndata: {"type":"response.completed"}\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    ));
+    const account: NativeSubscriptionAccount = {
+      id: 'pool:openai:first',
+      configDir: '/fixture/pool-first',
+      assertCurrent: () => {},
+      readState: async () => ({ authenticated: true }),
+      readCodexTokens: async () => ({ accessToken: 'pool-codex-token', chatgptAccountId: 'pool-acct-1' }),
+      invalidateAuth: vi.fn(),
+    };
+    const body = { model: 'gpt-6.3-astra', input: 'fixture prompt' };
+    const res = responseRecorder();
+    try {
+      await getPiNativeSubscriptionHandler(poolId, 'fixture-pool-session', undefined, account)({
+        rawBody: Buffer.from(JSON.stringify(body)),
+        parsedBody: body,
+        ctx: { method: 'POST', url: '/codex/responses', headers: {} },
+        res,
+      } as never);
+      expect(res.status).toBe(200);
+      expect(desktopTransport.fetch).toHaveBeenCalledExactlyOnceWith(
+        'https://chatgpt.com/backend-api/codex/responses',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            authorization: 'Bearer pool-codex-token',
+            'chatgpt-account-id': 'pool-acct-1',
+          }),
+        }),
+      );
+    } finally {
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
   it.each(['xai', 'openai'].flatMap(provider => [false, true].map(networkFailure => ({ provider, networkFailure }))))(
     'uses the default Desktop transport for $provider (networkFailure=$networkFailure)', async ({ provider, networkFailure }) => {
       desktopTransport.fetch.mockReset();

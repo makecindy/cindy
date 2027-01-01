@@ -71,7 +71,7 @@ export async function fixture(context: TestContext, options: { productionReader?
     return pause ? pause.then(read) : read();
   };
   const queue = createInputQueue({
-    supportsScheduledDeviceAgent: true,
+    supportsDeviceAgent: true,
     getMaker: () => maker, getOwner: getCurrentDbClientSnapshot, statDirectory: async () => ({ isDirectory: () => true }),
     readSession,
     persistMessage: async () => {}, readAuthorizationHistory: async () => [], sent: () => {}, admitLocalRoute: async () => {},

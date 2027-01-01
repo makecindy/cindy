@@ -11,6 +11,7 @@ import { t } from '../i18n.desktop.js';
 import { confirmInWindow } from '../mainConfirmation.js';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isCindyLearnSkillEnabledForListing, setCindySkillEnabled } from './activationPreferences';
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import { isLocalSkillTargetCurrent, isPluginManagedSkillPath, type LocalSkillTarget } from './localSkillTarget';
 import { tryAcquireSkillInstallLock } from './installLock';
 import { randomUUID } from 'node:crypto';
@@ -59,6 +60,7 @@ import {
   writeSkillFile,
 } from './scanner';
 import { computeSnapshotDiff, snapshotExists } from './snapshot';
+import { findIdleSkills } from './idleSkillsCore';
 import {
   getLocalSkillUsageDiagnosisContext,
   getLocalSkillUsageSummary,
@@ -116,6 +118,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     physicalIdentity: string;
   }>>();
   const broadcastLocalChange = () => {
+    invalidateAgentSkillListCache();
     if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
@@ -232,17 +235,20 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     success: false as const,
     error: 'path was not granted by this renderer\'s latest SkillHub scan',
   });
-  const readScannedSkillRawContent = async (
+  const readScannedSkillUsageTarget = async (
     event: Electron.IpcMainInvokeEvent,
     filePath: string,
-  ): Promise<string | null> => {
+  ): Promise<{ content: string | null; builtIn: boolean }> => {
     const grant = await findScannedSkillGrant(event, filePath);
-    if (!grant) return null;
+    if (!grant) return { content: null, builtIn: false };
     const raw = await readSkillRawFile({
       filePath,
       ...(grant.builtIn ? { attestedRoot: grant.root } : {}),
     });
-    return raw.success ? raw.content ?? null : null;
+    return {
+      content: raw.success ? raw.content ?? null : null,
+      builtIn: grant.builtIn === true,
+    };
   };
   const normalizePathForCompare = (value: string): string => {
     const withoutWindowsNamespace = process.platform === 'win32'
@@ -356,9 +362,10 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       throw new Error('localDb not ready: app session switched during Skill usage query');
     }
   };
-  const scheduleUsageAnalyticsRefresh = (snapshot: CurrentDbClientSnapshot) => {
+  const scheduleUsageAnalyticsRefresh = (snapshot: CurrentDbClientSnapshot): boolean => {
     const promise = requestLocalSkillUsageAnalyticsRefresh(snapshot.client);
-    if (!promise || usageRefreshBroadcastPromise === promise) return;
+    if (!promise) return false;
+    if (usageRefreshBroadcastPromise === promise) return true;
     usageRefreshBroadcastPromise = promise;
     void promise
       .catch((err) => {
@@ -376,6 +383,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
         }
         if (usageRefreshBroadcastPromise === promise) usageRefreshBroadcastPromise = null;
       });
+    return true;
   };
 
   ipcMain.handle(
@@ -837,19 +845,35 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
+  ipcMain.handle('skillhub:get-idle-skills', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const records = localSkillsBySender.get(event.sender.id);
+    if (!records || scannedSkillRootsBySender.get(event.sender.id)?.ownerId !== getCurrentDataOwnerId()) {
+      throwIpcError('PRECONDITION_FAILED', 'Refresh the Skill list and retry');
+    }
+    const snapshot = captureUsageDbSnapshot();
+    const check = () => assertUsageDbSnapshotCurrent(snapshot);
+    const result = await findIdleSkills({
+      client: snapshot.client, records, refreshing: scheduleUsageAnalyticsRefresh(snapshot), check,
+    });
+    check();
+    return result;
+  });
+
   ipcMain.handle(
     'skillhub:get-usage-summary',
     async (event, { name, mdPath }: { name: string; mdPath?: string }) => {
       try {
-        const currentSkillContent = mdPath
-          ? await readScannedSkillRawContent(event, mdPath)
-          : null;
+        const usageTarget = mdPath
+          ? await readScannedSkillUsageTarget(event, mdPath)
+          : { content: null, builtIn: false };
         const readSummary = async () => {
           const snapshot = captureUsageDbSnapshot();
           scheduleUsageAnalyticsRefresh(snapshot);
           const result = await getLocalSkillUsageSummary({
             skillName: name,
-            currentSkillContent,
+            currentSkillContent: usageTarget.content,
+            ...(usageTarget.builtIn ? { builtIn: true } : {}),
             client: snapshot.client,
           });
           assertUsageDbSnapshotCurrent(snapshot);
@@ -875,15 +899,16 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     'skillhub:get-usage-diagnosis-context',
     async (event, { name, mdPath }: { name: string; mdPath?: string }) => {
       try {
-        const currentSkillContent = mdPath
-          ? await readScannedSkillRawContent(event, mdPath)
-          : null;
+        const usageTarget = mdPath
+          ? await readScannedSkillUsageTarget(event, mdPath)
+          : { content: null, builtIn: false };
         const readDiagnosisContext = async () => {
           const snapshot = captureUsageDbSnapshot();
           const result = await getLocalSkillUsageDiagnosisContext({
             skillName: name,
-            currentSkillContent,
+            currentSkillContent: usageTarget.content,
             skillPath: mdPath ?? null,
+            ...(usageTarget.builtIn ? { builtIn: true } : {}),
             client: snapshot.client,
           });
           assertUsageDbSnapshotCurrent(snapshot);

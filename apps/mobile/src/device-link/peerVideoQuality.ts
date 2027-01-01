@@ -24,6 +24,11 @@ export function videoPreviewForRoute(device: string, path: Path, rttMs?: number 
   return path === 'relay' && rttMs && rttMs >= 200 ? 'mobile' : undefined;
 }
 
+export function videoPreviewForStalledStart(device: string, path: Path): NonNullable<DeviceFileResult['playbackPreview']> {
+  const last = path ? recentRate(`${path}:${device}`) : undefined;
+  return last && last.mbps < 1.1 ? 'compact' : 'mobile';
+}
+
 export function playbackRateSampler(device: string, path: Path = 'relay') {
   const key = `${path}:${device}`;
   let bytes = 0, count = 0, start = 0, last = 0, epoch = generation;

@@ -312,6 +312,7 @@ test('a populated submodule with its own filter makes the dirty state unknown', 
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
@@ -321,6 +322,7 @@ test('a populated submodule with its own filter makes the dirty state unknown', 
   fs.mkdirSync(sub);
   const subGit = gitIn(sub);
   subGit('init', '-b', 'main');
+  subGit('config', 'maintenance.autoDetach', 'false');
   subGit('config', 'user.email', 'fixture@example.invalid');
   subGit('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(sub, '.gitattributes'), '*.bin filter=subonly\n');
@@ -351,6 +353,7 @@ test('a renormalizing diverged preflight never runs filter programs', { timeout:
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(repo, '.gitattributes'), '*.bin filter=probe\n');
@@ -388,6 +391,7 @@ test('a diverged preflight never runs a custom merge driver', { timeout: 30_000 
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(repo, '.gitattributes'), '*.txt merge=probe\n');
@@ -425,6 +429,7 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
@@ -444,7 +449,7 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
   const started = Promise.withResolvers();
   const launches = [];
   const substituteGit = launch => (file, args, ...options) => {
-    if (file !== 'git') return launch(file, args, ...options);
+    if (path.basename(file) !== 'git') return launch(file, args, ...options);
     const child = launch(process.execPath, [probe, ...args], ...options);
     launches.push(child);
     child.stdout.once('data', () => started.resolve(child));
@@ -493,6 +498,7 @@ test('a partial clone read never fetches objects', { timeout: 30_000 }, async co
   fs.mkdirSync(source);
   const sourceGit = gitIn(source);
   sourceGit('init', '-b', 'main');
+  sourceGit('config', 'maintenance.autoDetach', 'false');
   sourceGit('config', 'user.email', 'fixture@example.invalid');
   sourceGit('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(source, 'README.md'), 'fixture\n');
@@ -522,6 +528,7 @@ test('old Git treats a promisor-only clone as partial and never fetches objects'
   fs.mkdirSync(source);
   const sourceGit = gitIn(source);
   sourceGit('init', '-b', 'main');
+  sourceGit('config', 'maintenance.autoDetach', 'false');
   sourceGit('config', 'user.email', 'fixture@example.invalid');
   sourceGit('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(source, 'README.md'), 'fixture\n');
@@ -561,6 +568,7 @@ test('an unprovable partial-clone probe is unknown and is not cached as complete
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
@@ -585,6 +593,7 @@ test('a warmed complete-repository read is re-probed after a filtered fetch', { 
   fs.mkdirSync(source);
   const sourceGit = gitIn(source);
   sourceGit('init', '-b', 'main');
+  sourceGit('config', 'maintenance.autoDetach', 'false');
   sourceGit('config', 'user.email', 'fixture@example.invalid');
   sourceGit('config', 'user.name', 'Fixture');
   sourceGit('config', 'uploadpack.allowFilter', 'true');
@@ -597,6 +606,7 @@ test('a warmed complete-repository read is re-probed after a filtered fetch', { 
   execFileSync('git', ['clone', 'file://' + source, repo], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   harness.insertSession('session-a', repo);
   const repoGit = gitIn(repo);
+  repoGit('config', 'maintenance.autoDetach', 'false');
 
   const shim = installGitShim(root, { version: '2.41.0', stripNoLazyFetch: true });
   try {
@@ -635,6 +645,7 @@ test('branch-sync-status refuses a repository whose common dir is outside the ac
   fs.mkdirSync(outside);
   const outsideGit = gitIn(outside);
   outsideGit('init', '-b', 'main');
+  outsideGit('config', 'maintenance.autoDetach', 'false');
   outsideGit('config', 'user.email', 'fixture@example.invalid');
   outsideGit('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(outside, 'README.md'), 'outside\n');
@@ -664,6 +675,7 @@ test('SSH sessions do not authorize local paths, and repository identity is veri
   const outside = path.join(root, 'remote-project');
   fs.mkdirSync(outside);
   gitIn(outside)('init', '-b', 'main');
+  gitIn(outside)('config', 'maintenance.autoDetach', 'false');
   harness.insertSession('ssh-session', outside, 'remote-host-1');
   await assert.rejects(harness.invoke('git-context:get', [outside]), { code: 'PERMISSION_DENIED' });
   assert.deepEqual(await harness.invoke('git-context:get-for-session', [{ sessionId: 'ssh-session' }]),
@@ -677,6 +689,7 @@ test('a repository path containing a colon still preflights diverged branches', 
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
@@ -708,6 +721,7 @@ test('a missing object is reported as unknown instead of internal', { timeout: 3
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
@@ -740,6 +754,7 @@ test('a .git file cannot hand this account another repository', { timeout: 20_00
   fs.mkdirSync(outside);
   const outsideGit = gitIn(outside);
   outsideGit('init', '-b', 'secret-work');
+  outsideGit('config', 'maintenance.autoDetach', 'false');
   outsideGit('config', 'user.email', 'fixture@example.invalid');
   outsideGit('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(outside, 'README.md'), 'outside\n');
@@ -762,6 +777,7 @@ test('Host reads resolve paths off the request thread', { timeout: 20_000 }, asy
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
@@ -802,6 +818,7 @@ test('a differently cased spelling of an authorized path is accepted', { timeout
   fs.mkdirSync(repo);
   const git = gitIn(repo);
   git('init', '-b', 'main');
+  git('config', 'maintenance.autoDetach', 'false');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');

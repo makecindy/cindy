@@ -1,11 +1,12 @@
 import { TaskDrawerPresentation, useTaskDrawerPresentation } from './TaskDrawerPresentation';
 import { SharedTaskListContent, useSharedTaskList } from './SharedTaskList';
+import { HomePopupsDismissedContext } from './homePopupState';
 import { useIsFocused } from 'expo-router/react-navigation';
 import type { ViewInstance } from 'react-native';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ComponentProps } from 'react';
 import { AccessibilityInfo, BackHandler, findNodeHandle, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
-  cancelAnimation, Easing, runOnJS, runOnUI, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue,
+  cancelAnimation, Easing, runOnJS, runOnUI, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -21,7 +22,8 @@ import { MobileHome } from './HomeSurface';
 import { PANE_DIVIDER_BAND, PaneEdgeInsetProvider, usePaneEdgeInset, useSessionPaneDivider } from './SessionPaneDivider';
 import { NativeHistoryHost, NativeHistorySlot, NativeTaskDrawerHost, taskDrawerHandoffAvailable } from './NativeResidentHistory';
 import { HomePresentationFocus } from './HomePresentationFocus';
-import { LocalHomeList } from './ResidentHomeList';
+import { LocalHomeList, useSlidingSidebarColumn } from './ResidentHomeList';
+import { PaneColumnClip, useSessionPaneMotion } from './sessionPaneMotion';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getActiveNativeModalCount } from './nativeModalPresentation';
 import { useWallpaper } from '@/theme/wallpaper';
@@ -29,6 +31,7 @@ import { useWallpaper } from '@/theme/wallpaper';
 const DRAWER_CLOSE_DISTANCE_RATIO = 1 / 3;
 const DRAWER_CLOSE_VELOCITY = -800;
 const DRAWER_EXIT_SPRING_WATCHDOG_MS = 1000;
+const DRAWER_OPEN_SPRING_WATCHDOG_MS = 1000;
 const FLOATING_MODAL_SETTLE_TIMEOUT_MS = 600;
 const DRAWER_OPEN_DISTANCE_RATIO = 1 / 3;
 const DRAWER_OPEN_VELOCITY = 800;
@@ -156,19 +159,42 @@ export function useSessionListDrawerOpenGesture({ motion, enabled, overlayMounte
 
 export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawerSurface>) {
   const presentation = useTaskDrawerPresentation();
-  if (!presentation) return <SessionListDrawerSurface {...props} />;
-  return <TaskDrawerPresentation element={<SessionListDrawerSurface {...props} motion={presentation.motion} />} />;
+  const column = useSlidingColumnProps(props.persistent === true);
+  if (!presentation) return <SessionListDrawerSurface {...props} {...column} />;
+  return <TaskDrawerPresentation element={<SessionListDrawerSurface {...props} {...column} motion={presentation.motion} />} />;
 }
 
-export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
-  onClose, onClosed, onModalDismissed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight: requestedRetainedHeight, onColumnReady, retainPresentation = false, immediateExit = false,
+function useSlidingColumnProps(persistent: boolean) {
+  const sidebar = useSlidingSidebarColumn();
+  const column = persistent ? sidebar : null;
+  const focused = useIsFocused();
+  const [retained, setRetained] = useState(column?.open === true);
+  const retainable = focused && column !== null;
+  const retain = retainable && (retained || column.open);
+  if (retained !== retain && (retain || !retainable)) setRetained(retain);
+  useEffect(() => {
+    if (!retainable || retain) return;
+    const handle = requestIdleCallback(() => setRetained(true));
+    return () => cancelIdleCallback(handle);
+  }, [retainable, retain]);
+  return column && {
+    open: column.open || retain, width: column.width, live: column.live, popupsHidden: column.dismissed, sliding: true,
+  };
+}
+
+export function SessionListDrawerSurface({ currentSessionId, yieldsToBody, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
+  onClose, onClosed, onModalDismissed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight: requestedRetainedHeight, onColumnReady, retainPresentation = false, immediateExit = false, live = true, popupsHidden = false, sliding = false,
 }: {
   currentSessionId: string;
+  yieldsToBody?: boolean;
   currentDeviceId?: string;
   currentBotId?: string;
   currentGroupId?: string;
   retainPresentation?: boolean;
   immediateExit?: boolean;
+  live?: boolean;
+  popupsHidden?: boolean;
+  sliding?: boolean;
   topInset?: number;
   persistent?: boolean;
   newSessionInSystemBar?: boolean;
@@ -178,8 +204,8 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   onClosed?(): void;
   onModalDismissed?(): void;
   onColumnReady?(): void;
-  onSelectSession?(item: RemoteSessionListItem): void;
-  runNavigation(action: () => void): void;
+  onSelectSession?(item: RemoteSessionListItem): boolean | void;
+  runNavigation(action: () => boolean | void): boolean | void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
   open: boolean;
@@ -199,6 +225,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const insets = useSafeAreaInsets();
   const reduceMotion = useReduceMotionEnabled();
   const sharedList = useSharedTaskList();
+  const paneMotion = useSessionPaneMotion();
   const focused = useIsFocused();
   const localSurfaceId = `task-drawer:${useId()}`;
   const surfaceId = sharedList?.surfaceId ?? localSurfaceId;
@@ -299,23 +326,82 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   useLayoutEffect(() => {
     if (open) dismissingRef.current = false;
   }, [open]);
+  const drawerStateConverged = presentedPersistent === persistent && !(handoff && !retainHome);
+  const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
+  const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
+  const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
+  const coordinateIosFloatingModal = Platform.OS === 'ios';
+  const [floatingModalHosted, setFloatingModalHosted] = useState(floatingModalVisible);
+  if (drawerStateConverged && floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
+  const [floatingModalPhase, setFloatingModalPhase] = useState<FloatingModalPhase>(
+    () => (floatingModalVisible ? (coordinateIosFloatingModal ? 'presenting' : 'presented') : 'idle'),
+  );
+  if (drawerStateConverged) {
+    if (coordinateIosFloatingModal) {
+      if (floatingModalVisible && floatingModalPhase === 'idle') setFloatingModalPhase('presenting');
+      else if (!floatingModalVisible && floatingModalPhase === 'presented') setFloatingModalPhase('dismissing');
+    } else {
+      const desiredPhase: FloatingModalPhase = floatingModalVisible ? 'presented' : 'idle';
+      if (floatingModalPhase !== desiredPhase) setFloatingModalPhase(desiredPhase);
+    }
+  }
+  const coordinatesFloatingModal = coordinateIosFloatingModal && !persistent && aboveSystemBar;
+  const holdsOpening = coordinatesFloatingModal && reduceMotion === false;
+  const awaitsFloatingModal = holdsOpening && floatingModalPhase !== 'presented';
+  const [openingSettled, setOpeningSettled] = useState(false);
+  if (!mounted && openingSettled) setOpeningSettled(false);
+  const openingAttemptRef = useRef(0);
+  const openingReadyRef = useRef(false);
+  const settleOpening = useStableCallback((attempt: number) => {
+    if (holdsOpening && attempt === openingAttemptRef.current) setOpeningSettled(true);
+  });
   const openIntent = useSharedValue(open);
+  const gestureOpening = useSharedValue(0);
+  useAnimatedReaction(
+    () => !tracking.value && !settling.value,
+    (idle, wasIdle) => {
+      if (!idle || wasIdle || gestureOpening.value === 0) return;
+      const attempt = gestureOpening.value;
+      gestureOpening.value = 0;
+      runOnJS(settleOpening)(attempt);
+    },
+  );
   useLayoutEffect(() => {
     openIntent.value = open;
-    if (!open) return;
+    const openingReady = open && !awaitsFloatingModal;
+    const startsOpening = openingReady && !openingReadyRef.current;
+    openingReadyRef.current = openingReady;
+    if (!openingReady) return;
+    const attempt = ++openingAttemptRef.current;
+    if (holdsOpening && startsOpening) setOpeningSettled(false);
     runOnUI((animate: boolean) => {
       'worklet';
       if (!openIntent.value) return;
       closeVelocity.value = null;
-      if (tracking.value || settling.value) return;
+      if (tracking.value || settling.value) {
+        gestureOpening.value = attempt;
+        return;
+      }
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
       progress.value = effective;
       dragX.value = 0;
-      progress.value = animate && effective < 1
-        ? withSpring(1, mobileDrawerSpring)
-        : 1;
+      if (!animate || effective === 1) {
+        progress.value = 1;
+        runOnJS(settleOpening)(attempt);
+        return;
+      }
+      progress.value = withSpring(1, mobileDrawerSpring, () => {
+        'worklet';
+        runOnJS(settleOpening)(attempt);
+      });
     })(reduceMotion === false && !persistent && !dismissingRef.current);
-  }, [closeVelocity, dragX, open, openIntent, panelWidth, persistent, progress, reduceMotion, settling, tracking]);
+    const watchdog = holdsOpening
+      ? setTimeout(settleOpening, DRAWER_OPEN_SPRING_WATCHDOG_MS, attempt) : undefined;
+    return () => {
+      openingAttemptRef.current += 1;
+      clearTimeout(watchdog);
+    };
+  }, [awaitsFloatingModal, closeVelocity, dragX, gestureOpening, holdsOpening, open, openIntent, panelWidth, persistent, progress, reduceMotion, settleOpening, settling, tracking]);
 
   useEffect(() => {
     if (open || !mountedRef.current) return;
@@ -512,35 +598,25 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const homeHost = useRef({ onSelectSession, runNavigation });
   homeHost.current = { onSelectSession, runNavigation };
   const selectHomeSession = useCallback((item: RemoteSessionListItem) => homeHost.current.onSelectSession?.(item), []);
-  const runHomeNavigation = useCallback((action: () => void) => homeHost.current.runNavigation(action), []);
+  const runHomeNavigation = useCallback((action: () => boolean | void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
   const highlightSidebarSelection = persistent && Platform.OS === 'ios' && Platform.isPad === true;
-  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
+  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} yieldsToBody={yieldsToBody} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
     highlightSidebarSelection={highlightSidebarSelection} newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
-  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
-  const drawerStateConverged = presentedPersistent === persistent && !(handoff && !retainHome);
-  const showSurface = mounted && !collapsingColumn && !(sharedList && retainHome && persistent && !handoff);
-  const floatingModalVisible = showSurface && ((!persistent && aboveSystemBar) || !!handoff);
-  const showColumnOverlay = showSurface && (persistent || !aboveSystemBar);
-  const coordinateIosFloatingModal = Platform.OS === 'ios';
-  const [floatingModalHosted, setFloatingModalHosted] = useState(floatingModalVisible);
-  if (drawerStateConverged && floatingModalVisible && !floatingModalHosted) setFloatingModalHosted(true);
-  const [floatingModalPhase, setFloatingModalPhase] = useState<FloatingModalPhase>(
-    () => (floatingModalVisible ? (coordinateIosFloatingModal ? 'presenting' : 'presented') : 'idle'),
-  );
-  if (drawerStateConverged) {
-    if (coordinateIosFloatingModal) {
-      if (floatingModalVisible && floatingModalPhase === 'idle') setFloatingModalPhase('presenting');
-      else if (!floatingModalVisible && floatingModalPhase === 'presented') setFloatingModalPhase('dismissing');
-    } else {
-      const desiredPhase: FloatingModalPhase = floatingModalVisible ? 'presented' : 'idle';
-      if (floatingModalPhase !== desiredPhase) setFloatingModalPhase(desiredPhase);
-    }
-  }
-  const listActive = mounted && !collapsingColumn
-    && (!coordinateIosFloatingModal || persistent || !aboveSystemBar || floatingModalPhase === 'presented');
-  const contentInteractive = open && (!sharedList || !retainHome || listActive);
+  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, yieldsToBody, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
+  const surfaceReady = mounted && !collapsingColumn && (!coordinatesFloatingModal || floatingModalPhase === 'presented');
+  const listActive = surfaceReady && (!holdsOpening || openingSettled);
+  const contentInteractive = open && !popupsHidden && (!sharedList || !retainHome || surfaceReady);
+  const [popupHost, setPopupHost] = useState<'idle' | 'presenting' | 'column' | 'drawer' | null>(persistent ? 'column' : 'idle');
+  const nextPopupHost = persistent ? 'column'
+    : open ? (contentInteractive ? 'drawer' : popupHost === 'idle' ? 'presenting' : popupHost)
+      : popupHost === 'column' || popupHost === 'idle' ? popupHost : null;
+  if (popupHost !== nextPopupHost) setPopupHost(nextPopupHost);
+  const popupsDismissed = popupsHidden || nextPopupHost === null;
+  const scopedHomeContent = useMemo(() => <HomePopupsDismissedContext.Provider value={popupsDismissed}>
+    {homeContent}
+  </HomePopupsDismissedContext.Provider>, [homeContent, popupsDismissed]);
   const homeContentRef = useRef<ViewInstance>(null);
   useEffect(() => {
     if (!contentInteractive || persistent) return;
@@ -553,11 +629,11 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
 
   const RetainedHost = NativeTaskDrawerHost ?? NativeHistoryHost;
   const retainedHome = retainHome && (prepared || mounted) && RetainedHost ? sharedList
-    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive} onDock={persistent && handoff ? finishHandoff : undefined}>{homeContent}</SharedTaskListContent>
+    ? <SharedTaskListContent retainPresentation={retainPresentation} width={shownWidth} height={retainedHeight!} active={listActive && live} onDock={persistent && handoff ? finishHandoff : undefined}>{scopedHomeContent}</SharedTaskListContent>
     : <RetainedHost key="home" surfaceId={surfaceId}
     testID="sessionDrawer.retainedHost" pointerEvents="none" accessibilityElementsHidden
     style={{ position: 'absolute', width: shownWidth, height: retainedHeight }}>
-    <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{homeContent}</HomePresentationFocus></LocalHomeList>
+    <LocalHomeList><HomePresentationFocus active={mounted && !collapsingColumn}>{scopedHomeContent}</HomePresentationFocus></LocalHomeList>
   </RetainedHost> : null;
   const floatingModalPhaseRef = useRef<FloatingModalPhase>(floatingModalPhase);
   floatingModalPhaseRef.current = floatingModalPhase;
@@ -606,6 +682,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         const nextPhase: FloatingModalPhase = wanted ? 'presenting' : 'idle';
         floatingModalPhaseRef.current = nextPhase;
         setFloatingModalPhase(nextPhase);
+        if (nextPhase === 'idle') setFloatingModalHosted(false);
         mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
           event: 'dismiss-timeout',
           open: openRef.current,
@@ -702,6 +779,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   }, [coordinateIosFloatingModal]);
   const panel = (handoffShell: boolean) => <Animated.View style={[styles.panel, { paddingLeft: insets.left, paddingTop: topInset ?? insets.top, width: panelWidth },
         persistent && wallpaper !== 'none' && { backgroundColor: 'transparent' },
+        sliding && { borderRightColor: 'transparent' },
         (!persistent || handoffShell) && panelSizeStyle,
         (!persistent || handoffShell) && panelSlideStyle,
         handoffShell && { width: handoff!.width, paddingTop: handoff!.top, backgroundColor: 'transparent', borderRightWidth: 0 },
@@ -711,7 +789,8 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
           {retainHome && NativeHistorySlot ? <NativeHistorySlot surfaceId={surfaceId} selected={!handoffShell && (!sharedList || (focused || retainPresentation) && !persistent)}
             onDock={persistent && !handoffShell && taskDrawerHandoffAvailable ? finishHandoff : undefined}
             testID="sessionDrawer.retainedSlot" style={styles.content} />
-            : Platform.OS === 'ios' ? <LocalHomeList>{homeContent}</LocalHomeList> : homeContent}
+            : Platform.OS === 'ios' ? <LocalHomeList>{scopedHomeContent}</LocalHomeList>
+              : <HomePresentationFocus active={live} screenFocused={focused}>{scopedHomeContent}</HomePresentationFocus>}
         </View>
 
       </Animated.View>;
@@ -739,7 +818,11 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         <GestureHandlerRootView style={[styles.window, { width: window.width, height: window.height }]}>{overlay(!!handoff)}</GestureHandlerRootView>
       ) : null}
     </Modal> : null}
-    {showColumnOverlay ? <View key="column" pointerEvents="box-none" style={StyleSheet.absoluteFill}>{overlay()}</View> : null}
+    {!showColumnOverlay ? null : paneMotion
+      ? <PaneColumnClip key="column" motion={paneMotion} width={window.width} still={!sliding}
+        backgroundColor={sliding && wallpaper === 'none' ? colors.surface : undefined}
+        dividerColor={sliding ? colors.border : undefined}>{overlay()}</PaneColumnClip>
+      : <View key="column" pointerEvents="box-none" style={StyleSheet.absoluteFill}>{overlay()}</View>}
   </>;
 
 }

@@ -1,7 +1,7 @@
 import type { Maker } from '@cindy/maker-core';
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
-import { readAllPluginTaskConfigs } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
+import { readPluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { readProviderOrder } from '../../../desktop/src/main/maker-host/provider-order-store.js';
@@ -22,7 +22,7 @@ export function createHostPluginOneshotTextPorts(
   const agents = new WeakMap<object, HostPluginOneshotAgent>();
   return {
     models: {
-      readTaskConfig: ghostId => readAllPluginTaskConfigs({ allowMigrate: false })[ghostId] ?? {},
+      readTaskConfig: ghostId => readPluginTaskConfig(ghostId, { allowMigrate: false }),
       routeCandidates: routeId => sources.modelGroups().localRouteCandidatesInPickOrder(routeId),
       catalog: () => getActiveCatalog(),
       disableOverrides: () => readModelDisableOverrides(),

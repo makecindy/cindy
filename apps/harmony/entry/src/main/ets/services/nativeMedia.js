@@ -168,7 +168,7 @@ export async function pickFile(ctx, image, remaining, capture = false) {
   return result;
 }
 
-export async function uploadFile(ctx, uri, token, transfer, existing, chatApi, displayName, sharedTaskId) {
+export async function uploadFile(ctx, uri, token, transfer, existing, chatApi, displayName, sharedTaskId, relayMedia) {
   const path = directory(ctx) + '/' + util.generateRandomUUID(true);
   let input, session;
   const check = () => { if (transfer.cancelled) throw new Error('附件已取消'); };
@@ -214,12 +214,13 @@ export async function uploadFile(ctx, uri, token, transfer, existing, chatApi, d
     transfer.tickets ??= new Map();
     let target = transfer.tickets.get(fingerprint);
     if (!target || Date.parse(target.expiresAt) <= Date.now() + 15000) {
-      const access = await token(); check();
+      const access = relayMedia ? null : await token(); check();
       const presignBody = { size, ext: ext.slice(1) || 'bin', contentType: mimeType };
       if (scope) presignBody.sharedTaskId = scope;
-      target = await request(deviceLinkApiBaseUrl + '/api/device-link/media/presign-put', presignBody, access);
+      target = relayMedia ? await relayMedia('put', presignBody) :
+        await request(deviceLinkApiBaseUrl + '/api/device-link/media/presign-put', presignBody, access);
       check();
-      if (typeof target.key !== 'string' || !target.key || !/^https:\/\//i.test(target.putUrl) ||
+      if (typeof target.key !== 'string' || !target.key || (!relayMedia && !/^https:\/\//i.test(target.putUrl)) ||
           !Number.isFinite(Date.parse(target.expiresAt))) throw new Error('附件服务返回了无效地址');
       if (transfer.tickets.size >= 20) transfer.tickets.delete(transfer.tickets.keys().next().value);
       transfer.tickets.set(fingerprint, target);

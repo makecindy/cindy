@@ -1,11 +1,11 @@
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { runByokAction } from '../../../desktop/src/main/model-access/byokAction.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
-import type { createByokProjection } from '../agent/byok-projection.js';
+import type { HostByokSurface } from '../agent/byok-runtime.js';
 import type { HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
 
-type Projection = ReturnType<typeof createByokProjection>;
+type Projection = Pick<HostByokSurface, 'identity' | 'getStatus' | 'sync'>;
 declare module './family-ports.js' {
   interface HostFamilySources { readonly byok: () => Projection | null; }
 }
