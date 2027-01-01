@@ -713,6 +713,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         void broadcastSessionRuntimeProjection(sessionId).catch(() => {});
       }
     },
+    onUserModelPickLanded: undefined,
     onUserRouteSelectionLanded: async sessionId => {
       await updateScheduledPreference(sessionId, null);
       await markImSessionManualRouteOverride(sessionId);
@@ -1092,6 +1093,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }));
   const axisPorts = {
     maker: axisMaker, updateScheduledPreference, agentSwitchPending: pendingSwitches, stagePendingUserRuntimeAxis,
+    reconcileThreadBeforeAxis: undefined,
     updateSavedScheduledAxis, resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
     markRemoteSettingPersistedInsideHandler: () => {},
@@ -1105,6 +1107,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const setSessionFastMode = createSetSessionFastMode(explicitPorts<Parameters<typeof createSetSessionFastMode>[0]>({
     ...axisPorts, readUsableAgentDeviceProviders, getDesktopProviderService: providerService, createSubscriptionFastPolicy,
     updateDeferredRouteFastMode: undefined,
+    rememberThreadFastMode: undefined,
     admitPluginEngineTarget: admitLocalPluginEngineSwitchTarget,
     admitRemotePluginEngineTarget: undefined,
   }));
