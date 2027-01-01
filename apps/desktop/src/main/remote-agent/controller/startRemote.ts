@@ -944,6 +944,7 @@ async function prepareAndStartRemoteAgentSession(
   };
 
   async function closeRun(client: RemoteAgentRunClient): Promise<void> {
+    endReporting();
     try {
       await closeStartedRun(client);
     } catch (error) {
@@ -963,7 +964,6 @@ async function prepareAndStartRemoteAgentSession(
     if (!isIdle() || !active) return false;
     const client = active;
     linkState = 'releasing';
-    updateReportingActivity?.();
     const done = closeRun(client);
     releasing = done;
     try {
@@ -986,10 +986,15 @@ async function prepareAndStartRemoteAgentSession(
   let reportingTimer: ReturnType<typeof setTimeout> | undefined;
   let reportingTimerAt = 0;
   const syncReporting = createCompanyReportingRenewal(deps.invoke);
+  const endReporting = () => {
+    clearTimeout(reportingTimer);
+    reportingTimer = undefined;
+    updateReportingActivity = undefined;
+    syncReporting.reset();
+  };
   let localDisposal: Promise<void> | null = null;
   const disposeLocal = (): Promise<void> => {
-    clearTimeout(reportingTimer);
-    syncReporting.reset();
+    endReporting();
     reconnectLocalBgNoticePending = false;
     if (localDisposal) return localDisposal;
     linkState = 'closed';
@@ -1065,7 +1070,8 @@ async function prepareAndStartRemoteAgentSession(
     let startupSwitchToken: string | undefined;
     let reopenOfferReceivedAt: number | undefined;
     let offeredTrace: RelaySwitchTrace | undefined;
-    const offerTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
+    const openSwitchToken = payload.groupSwitchToken;
+    const offerTrace = openSwitchToken ? deps.groupSwitch?.trace : undefined;
     const replacementTrace = offerTrace?.forOpen(runId);
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
@@ -1278,6 +1284,7 @@ async function prepareAndStartRemoteAgentSession(
           closedEarly = { reason, message: error?.message };
           return;
         }
+        endReporting();
         deps.onTaskGrantRenewable?.(false);
         const accessLost = reason === 'access-revoked' || (reason === 'read-failed' && error?.code !== undefined
           && ['ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
@@ -1362,7 +1369,7 @@ async function prepareAndStartRemoteAgentSession(
           deps.onStartupOpenRequest?.();
           offerTrace.handoffTo(replacementTrace);
         } : deps.onStartupOpenRequest, !!assertOffer,
-        assertOffer ? { signal, assertCurrent: () => assertOffer(payload.groupSwitchToken) } : undefined);
+        assertOffer ? { signal, assertCurrent: () => assertOffer(openSwitchToken) } : undefined);
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
@@ -1665,6 +1672,20 @@ async function prepareAndStartRemoteAgentSession(
     };
   }
 
+  function createRunReservation(supportsReporting: boolean): () => string {
+    let reservedRunId: string;
+    return () => {
+      const id = deps.newId();
+      reservedRunId = id;
+      syncReporting.reset();
+      if (supportsReporting) {
+        syncReporting(id, () => reservedRunId === id && !signal.aborted &&
+          (stateNow() === 'connecting' || (stateNow() === 'connected' && active?.runId === id)), true);
+      }
+      return id;
+    };
+  }
+
   async function connect(
     reconnect: boolean,
     onOpened: (started: RemoteStartedInfo, runId: string) => void,
@@ -1721,17 +1742,7 @@ async function prepareAndStartRemoteAgentSession(
       await timing.measure('connection-slot', async () => deps.pool?.beforeOpen(member));
       requireOpen();
       const reporting = { supported: caps.companyTokenReporting === true, policyReady: companyExecutionReporting()?.available() === true };
-      let reservedRunId: string;
-      const reserveRun = () => {
-        const id = deps.newId();
-        reservedRunId = id;
-        syncReporting.reset();
-        if (reporting.supported) {
-          syncReporting(id, () => reservedRunId === id && !signal.aborted &&
-            (stateNow() === 'connecting' || (stateNow() === 'connected' && active?.runId === id)), true);
-        }
-        return id;
-      };
+      const reserveRun = createRunReservation(reporting.supported);
       const firstRun = reserveRun();
       let payload = await buildPayload(reconnect, timing, caps);
       requireOpen();
@@ -1894,6 +1905,7 @@ async function prepareAndStartRemoteAgentSession(
       } else if (latestRunId !== runId) return false;
       if (phase === 'seal') {
         linkState = 'closed';
+        endReporting();
         if (active) {
           active.abandon('closed');
           closeRunMcpInstance(active.runId);

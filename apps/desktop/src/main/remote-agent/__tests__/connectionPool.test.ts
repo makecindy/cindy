@@ -22,6 +22,8 @@ import { RemoteExecutor } from '../executor/executor';
 import { newRecoveryArchiveRunId } from '../archiveIdentity';
 import { LEGACY_WORKSPACE_SEGMENTS, NAMED_WORKSPACE_LEVELS } from '../workspaceNames';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
+import { installExecutionReporting } from '../../usage/companyTokenFacts';
+import { collectGarbage, countAlive } from '../../../test/vitest/collectGarbage';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { GoalController } from '../../goal-host/controller';
 import type { GoalState } from '../../goal-host/types';
@@ -544,10 +546,14 @@ function newPool(): RemoteConnectionPool {
 
 const opened: AgentSessionHandle[] = [];
 
-async function start(pool: RemoteConnectionPool | undefined, extra: Partial<StartSessionOptions> = {}): Promise<AgentSessionHandle> {
+async function start(
+  pool: RemoteConnectionPool | undefined,
+  extra: Partial<StartSessionOptions> = {},
+  overrides: Partial<StartRemoteAgentDeps> = {},
+): Promise<AgentSessionHandle> {
   const handle = await startRemoteAgentSession('claude-code', {
     sessionId: randomUUID(), workingDir: project, model: 'm1', ...extra,
-  } as StartSessionOptions, deps(pool));
+  } as StartSessionOptions, { ...deps(pool), ...overrides });
   opened.push(handle);
   return handle;
 }
@@ -1223,6 +1229,70 @@ describe('remote connection pool with a real host', () => {
     })).rejects.toThrow();
     expect(attempts).toBe(1);
     expect(scenario.started).toHaveLength(0);
+  });
+
+  describe('startup files', () => {
+    const companyReporting = {
+      direct: () => false,
+      available: () => true,
+      challenge: (nonce: string) => ({ nonce, recipient: 'a'.repeat(64) }),
+      issue: async () => 'grant',
+      redeem: async () => ({ receipt: randomUUID(), record: () => {} }),
+    };
+
+    const openClient = RemoteAgentRunClient.prototype.open;
+
+    afterEach(() => {
+      RemoteAgentRunClient.prototype.open = openClient;
+      installExecutionReporting(undefined);
+    });
+
+    function trackStartup() {
+      const files: WeakRef<object>[] = [];
+      const clients: WeakRef<object>[] = [];
+      const file = (name: string) => {
+        const created = { path: name, data: Buffer.from(name).toString('base64') };
+        files.push(new WeakRef(created));
+        return created;
+      };
+      RemoteAgentRunClient.prototype.open = function (this: RemoteAgentRunClient, ...args) {
+        clients.push(new WeakRef(this));
+        return openClient.apply(this, args);
+      };
+      return {
+        files,
+        clients,
+        collectors: {
+          collectProjectFiles: async () => [file('CLAUDE.md')],
+          collectPersonal: async () => ({ roots: [], personal: { files: [file('skills/a/SKILL.md')] } }),
+        } satisfies Partial<StartRemoteAgentDeps>,
+      };
+    }
+
+    it.each([
+      ['without company reporting', undefined],
+      ['with company reporting', companyReporting],
+    ])('are freed once the task is open and stay freed across release and reconnect, %s', async (_label, reporting) => {
+      installExecutionReporting(reporting);
+      const pool = newPool();
+      const startup = trackStartup();
+      const a = await start(pool, {}, startup.collectors);
+      const events = watch(a);
+      expect(startup.files).toHaveLength(2);
+      await collectGarbage();
+      expect.soft(countAlive(startup.files), 'connected').toBe(0);
+
+      await ask(a, events, 'hello');
+      await vi.waitFor(async () => expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true));
+      await collectGarbage();
+      expect.soft(countAlive(startup.files), 'released').toBe(0);
+      expect.soft(countAlive(startup.clients), 'released connection').toBe(0);
+
+      expect(await ask(a, events, 'again')).toBe('ok:again');
+      expect(startup.files).toHaveLength(4);
+      await collectGarbage();
+      expect.soft(countAlive(startup.files), 'reconnected').toBe(0);
+    });
   });
 
   it('makes room when full, then reconnects the released task to the same conversation', async () => {
