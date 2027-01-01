@@ -802,7 +802,7 @@ export function useDeviceLinkRemoteProjects(
           }
           if (isPermanentRemoteRejection(err)) {
             sessionsSubscribeRetry.delete(deviceId);
-            clearPeerUpstreamDisconnected(deviceId);
+            clearPeerUpstreamDisconnected(deviceId, upstreamFence);
           } else {
             sessionsSubscribeRetry.add(deviceId);
             if (isPeerUpstreamDisconnected(deviceId)) {

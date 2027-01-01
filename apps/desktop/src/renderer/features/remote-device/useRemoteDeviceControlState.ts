@@ -13,7 +13,13 @@ import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
 import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
-import { capturePeerUpstreamAttempt, noteAppReplyFailure, noteAppReplySuccess } from '@/features/device-link/remoteChannelBackoff';
+import {
+  capturePeerUpstreamAttempt,
+  isPermanentRemoteRejection,
+  latestAppReplySentOrder,
+  noteAppReplyFailure,
+  noteAppReplySuccess,
+} from '@/features/device-link/remoteChannelBackoff';
 import { toast } from '@/lib/toast';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import { isUnsupportedControlError, remoteControlErrorMessage } from './remoteControlErrors';
@@ -47,6 +53,7 @@ export function useRemoteDeviceControlState(
   const probeEpochRef = useRef<Map<string, number>>(new Map());
   const inflightEpochRef = useRef<Map<string, number>>(new Map());
   const runningTasksRef = useRef<Map<string, { sentOrder: number; count: number | null }>>(new Map());
+  const awaitingTaskCountRef = useRef<Set<string>>(new Set());
   const confirmTimersRef = useRef<Map<string, number>>(new Map());
   const lastFocusRefreshRef = useRef(0);
   const prevLocalViewerIdsRef = useRef<Set<string>>(new Set());
@@ -105,6 +112,7 @@ export function useRemoteDeviceControlState(
     for (const [id] of probedAtRef.current) {
       if (!onlineIds.has(id)) {
         runningTasksRef.current.delete(id);
+        awaitingTaskCountRef.current.delete(id);
         probedAtRef.current.delete(id);
         bumpProbeEpoch(id);
       }
@@ -126,21 +134,28 @@ export function useRemoteDeviceControlState(
 
   const confirmAppNotRunningRef = useRef<(deviceId: string) => void>(() => {});
 
-  const setRunningTasks = useCallback((deviceId: string, sentOrder: number, count: number | null) => {
-    if (sentOrder < (runningTasksRef.current.get(deviceId)?.sentOrder ?? 0)) return;
+  const setRunningTasks = useCallback((deviceId: string, sentOrder: number, count: number | null): boolean => {
+    if (sentOrder < (runningTasksRef.current.get(deviceId)?.sentOrder ?? 0)) return false;
     runningTasksRef.current.set(deviceId, { sentOrder, count });
     setActivityById((prev) => {
       const known = prev[deviceId];
       return known && known.runningTasks !== count ? { ...prev, [deviceId]: { ...known, runningTasks: count } } : prev;
     });
+    return true;
   }, []);
 
-  useEffect(() => appNotRunningDevicesStore.subscribe(() => {
-    for (const deviceId of appNotRunningDevicesStore.getSnapshot()) {
-      const known = runningTasksRef.current.get(deviceId);
-      if (known && known.count !== null) setRunningTasks(deviceId, known.sentOrder, null);
-    }
-  }), [setRunningTasks]);
+  useEffect(() => {
+    let marked = appNotRunningDevicesStore.getSnapshot();
+    return appNotRunningDevicesStore.subscribe(() => {
+      const previous = marked;
+      marked = appNotRunningDevicesStore.getSnapshot();
+      for (const deviceId of new Set([...previous, ...marked])) {
+        if (previous.has(deviceId) === marked.has(deviceId)) continue;
+        setRunningTasks(deviceId, latestAppReplySentOrder(deviceId), null);
+        awaitingTaskCountRef.current.add(deviceId);
+      }
+    });
+  }, [setRunningTasks]);
 
   const readMachineStatus = useCallback(
     async (deviceId: string): Promise<void> => {
@@ -151,8 +166,11 @@ export function useRemoteDeviceControlState(
         noteAppReplySuccess(deviceId, attempt);
         if (!mountedRef.current || (probeEpochRef.current.get(deviceId) ?? 0) !== epoch) return;
         if (appNotRunningDevicesStore.getSnapshot().has(deviceId)) return;
-        setRunningTasks(deviceId, attempt.sentOrder, parseMachineStatus(raw)?.runningTasks ?? null);
+        if (setRunningTasks(deviceId, attempt.sentOrder, parseMachineStatus(raw)?.runningTasks ?? null)) {
+          awaitingTaskCountRef.current.delete(deviceId);
+        }
       } catch (error) {
+        if (isPermanentRemoteRejection(error)) awaitingTaskCountRef.current.delete(deviceId);
         if (noteAppReplyFailure(deviceId, error, attempt)) confirmAppNotRunningRef.current(deviceId);
       }
     },
@@ -383,7 +401,7 @@ export function useRemoteDeviceControlState(
     for (const target of probeTargetsRef.current) {
       const known = activityRef.current[target.deviceId];
       const active = known && (known.sessions.length > 0 || (known.runningTasks ?? 0) > 0);
-      if (active || appNotRunning.has(target.deviceId)) void probeDevice(target);
+      if (active || appNotRunning.has(target.deviceId) || awaitingTaskCountRef.current.has(target.deviceId)) void probeDevice(target);
     }
   }, [probeDevice]);
 

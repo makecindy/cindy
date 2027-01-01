@@ -5,6 +5,7 @@ import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
+import { clearPeerUpstreamDisconnected } from '@/features/device-link/remoteChannelBackoff';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import type { DeviceLinkDeviceView } from '../../../../shared/deviceLinkIpc';
 import { useRemoteDeviceControlState } from '../useRemoteDeviceControlState';
@@ -20,12 +21,13 @@ const status = (runningTasks: number) => ({
 let failure: string | null;
 let sessionsReply: () => Promise<unknown>;
 let statusReply: (() => Promise<unknown>) | null;
-const invoke = vi.fn(async (_id: string, channel: string) => {
+const answer = async (_id: string, channel: string): Promise<unknown> => {
   if (channel !== MACHINE_STATUS_CHANNEL) return sessionsReply();
   if (statusReply) return statusReply();
   if (failure) throw new Error(failure);
   return status(2);
-});
+};
+const invoke = vi.fn(answer);
 const marked = () => [...appNotRunningDevicesStore.getSnapshot()];
 const statusReads = () => invoke.mock.calls.filter(([, channel]) => channel === MACHINE_STATUS_CHANNEL).length;
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -183,6 +185,49 @@ it('drops the last task count once the app is known to be closed, but keeps remo
   await advance(APP_NOT_RUNNING_CONFIRM_MS);
   expect(marked()).toEqual(['mac']);
   expect(view.result.current.activityById.mac).toMatchObject({ runningTasks: null, sessions });
+});
+
+it.each([
+  ['a push', async () => clearPeerUpstreamDisconnected('mac')],
+  ['its task list', async () => { await refreshRemoteDeviceSessions('mac', 'Mac', { maxAttempts: 1 }); }],
+])('reads the task count again after %s shows the app is back', async (_name, comeBack) => {
+  failure = CLOSED;
+  const view = renderHook(() => useRemoteDeviceControlState(devices));
+  await advance(APP_NOT_RUNNING_CONFIRM_MS);
+  expect(marked()).toEqual(['mac']);
+  failure = null;
+  invoke.mockImplementationOnce(async () => []);
+  await act(comeBack);
+  invoke.mockReset().mockImplementation(answer);
+  expect(marked()).toEqual([]);
+  await advance(30_000);
+  act(() => view.result.current.refreshActive());
+  await advance(0);
+  expect(view.result.current.activityById.mac?.runningTasks).toBe(2);
+  await advance(30_000);
+  const asked = statusReads();
+  statusReply = async () => status(0);
+  act(() => view.result.current.refreshActive());
+  await advance(30_000);
+  act(() => view.result.current.refreshActive());
+  await advance(0);
+  expect(statusReads()).toBe(asked + 1);
+});
+
+it('ignores a task count asked for before the app was known to be closed', async () => {
+  const view = renderHook(() => useRemoteDeviceControlState(devices));
+  await advance(10_000);
+  failure = CLOSED;
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  await advance(APP_NOT_RUNNING_CONFIRM_MS - 100);
+  statusReply = () => new Promise((resolve) => setTimeout(() => resolve(status(2)), 1_000));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  statusReply = null;
+  await advance(100);
+  expect(marked()).toEqual(['mac']);
+  act(() => clearPeerUpstreamDisconnected('mac'));
+  await advance(1_000);
+  expect(view.result.current.activityById.mac?.runningTasks).toBeNull();
 });
 
 it('stops checking once the device page closes', async () => {

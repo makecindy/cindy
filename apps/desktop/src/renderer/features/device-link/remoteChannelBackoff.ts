@@ -110,10 +110,14 @@ function isPeerUpstreamAttemptCurrent(deviceId: string, fence: PeerUpstreamAttem
     && currentPeerUpstreamGeneration(deviceId) === fence.generation;
 }
 
+export function latestAppReplySentOrder(deviceId: string): number {
+  return latestAppReplySentOrders.get(deviceId) ?? appReplyFloor;
+}
+
 function acceptAppReply(deviceId: string, attempt: PeerUpstreamAttemptFence): boolean {
   if (!isDataOwnerGenerationCurrent(attempt.owner)) return false;
   if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== attempt.lifecycleEpoch) return false;
-  if (attempt.sentOrder < (latestAppReplySentOrders.get(deviceId) ?? appReplyFloor)) return false;
+  if (attempt.sentOrder < latestAppReplySentOrder(deviceId)) return false;
   latestAppReplySentOrders.set(deviceId, attempt.sentOrder);
   return true;
 }

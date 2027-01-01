@@ -39,6 +39,8 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { readAndSyncRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
+import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
+import { capturePeerUpstreamAttempt, noteAppReplyFailure } from '@/features/device-link/remoteChannelBackoff';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { remoteProjectsStore, requestRemoteReseed, requestRemoteSessionActivityReplay, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -1025,6 +1027,31 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(afterNextCycle[SUBSCRIBE]).toBe(afterLateReject[SUBSCRIBE]);
     expect(afterNextCycle[SESSIONS_LIST]).toBeGreaterThan(afterLateReject[SESSIONS_LIST]);
     expect(afterNextCycle[PROJECT_ALIASES]).toBeGreaterThan(afterLateReject[PROJECT_ALIASES]);
+  });
+
+  it.each([
+    ['keeps', 'before', true],
+    ['clears', 'after', false],
+  ])('%s a pending app failure when the rejected subscribe was sent %s it', async (_outcome, when, pending) => {
+    holdLists.add('healthy');
+    const closed = () => noteAppReplyFailure('healthy', new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'), capturePeerUpstreamAttempt('healthy'));
+    let reject: (error: Error) => void = () => {};
+    subscribe.mockImplementation((peer: string) => peer === 'healthy'
+      ? new Promise((_resolve, fail) => { reject = fail; })
+      : Promise.resolve({}));
+    if (when === 'after') closed();
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(subscribe.mock.calls.some(([peer]) => peer === 'healthy')).toBe(true);
+    if (when === 'before') closed();
+    expect(appNotRunningDevicesStore.isUnconfirmed('healthy')).toBe(true);
+    await act(async () => { reject(new Error(OLD_PEER)); });
+    const stillPending = appNotRunningDevicesStore.isUnconfirmed('healthy');
+    holdLists.clear();
+    rejectHeldLists('healthy', 'IPC_ERROR');
+    await advance(30_000);
+    appNotRunningDevicesStore.clearAll();
+    expect(stillPending).toBe(pending);
   });
 
   it('ignores a late subscribe CINDY_UPSTREAM_DISCONNECTED rejection after reconnect recovery', async () => {
