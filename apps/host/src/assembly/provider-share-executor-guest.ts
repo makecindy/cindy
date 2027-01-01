@@ -17,7 +17,6 @@ import { createHostStandbyUsage, type HostStandbyUsageScope } from './provider-s
 const log = createLogger('provider-share:executor-guest');
 
 export const HOST_SHARE_EXECUTOR_GUEST_NOTES = {
-  dormant: '休眠装配：没有生产模块加载，不注册通道、不进 main.ts。7b 把 factory 传给委托会话工厂，把 bindStandby 传给分享服务的 standby，把 usage 接到可用性同步，把 executors 接到执行者核对，用 guest 包住来宾运行时的执行端口，把 retryUsage 传给属主侧的定时清理，把 revokeGuest 接到按来宾断开连接，退出时调 close。',
   recheck: '直连授权每分钟向服务端复查一次，属主撤掉来宾时即使通知不到本机，也会在下次复查时停下。问不到就保留到原定期限，不当成已撤销。备用授权由重连刷新复查。',
   members: '备用名单整个进程只有一份读写对象。重连刷新和来宾开对话共用它，写入都排在同一条队列里，不会互相覆盖。',
   record: '来宾用量只在开对话时本机确实持有备用授权才记；委托会话换代后旧的记录句柄作废，已经落盘的行重连后照常上报。',

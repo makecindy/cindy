@@ -133,7 +133,7 @@ function setup(t: TestContext, listOwned?: HostOwnedSharesDeps['listOwned']) {
     notify, changed, boundaries, membership, file, index, directory, sources };
 }
 
-test('share lifecycle has no production importer, contract or implicit writer', async t => {
+test('share lifecycle is loaded only by the share command and the guest joint, and starts no writer by itself', async t => {
   const f = setup(t);
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
@@ -144,7 +144,7 @@ test('share lifecycle has no production importer, contract or implicit writer', 
     path.join('assembly', 'provider-share-guest-joint.ts'),
     path.join('assembly', 'provider-share-lifecycle.ts'),
   ]);
-  assert.equal(findHostIpcEntry('provider-share:command'), undefined);
+  assert.ok(findHostIpcEntry('provider-share:command'));
   await f.service.refresh();
   assert.equal(f.boundaries.size + f.membership.size + f.calls.length + f.state.writes, 0);
   assert.equal(fs.existsSync(f.file), false);

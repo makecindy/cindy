@@ -239,7 +239,7 @@ export function createShareEvents(sources: ShareEventsSources) {
     stop(): void {
       stopped = true;
       for (const off of detach.splice(0)) off();
-      state = null;
+      if (state) { state.owned = undefined; state.received = undefined; }
       shown = null;
     },
     guestEventsFor(current: () => boolean) {

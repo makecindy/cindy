@@ -26,7 +26,6 @@ export const PROVIDER_SHARE_LINKED_LIVE_LIMITS = {
 } as const;
 
 export const PROVIDER_SHARE_LINKED_LIVE_NOTES = {
-  dormant: '加入方套接字（§17 L3）：每个已加入分享一个作用域 DeviceLinkClient、一个租约和一个委托客户端，套接字由节点的 openScopedSocket 打开。休眠：没有生产模块加载，不注册通道；binding、node 端口缺省时什么都不装。',
   ports: '作用域连接参数与宿主上下线事件来自 device-link.ts 的 linkedShareBinding（PORTS §17.4.3，G1 时接）；套接字来自节点视图 openScopedSocket（§17.4.1）；委托客户端的 fetch、createWebSocket 由装配从 deps.agentNet 注入。',
   timers: '续期与退避用注入的 timers 端口，Core 不直接起全局计时器；stop/stopAll 清掉全部计时器、关客户端和租约，并让等待中的调用拿到 null。',
   business: '委托申请用的业务客户端按分享各建一个（种子取存储级种子，与桌面一致，不带成员授权），停掉时一并关闭。',

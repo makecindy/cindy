@@ -80,6 +80,7 @@ export interface ProviderGroupHostBundle {
   readonly scheduling: HostGroupScheduling;
   readonly execution: ProviderExecutionCore | null;
   readonly policy: HostGroupWriterPolicy;
+  notifyFastPolicyChanged(): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -327,6 +328,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
       let closing: Promise<void> | undefined;
       return {
         command, runtime, scheduling, policy, rebalance, execution,
+        notifyFastPolicyChanged: () => inputs.command.notifyFastPolicyChanged(),
         close: () => closing ??= (async () => {
           const stopping = execution?.close();
           try {

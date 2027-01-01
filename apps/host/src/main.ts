@@ -52,6 +52,8 @@ import {
   createHostLegacyShareAvailabilityDisabler,
   type HostLegacyShareAvailabilityDisableOptions,
 } from './assembly/agent-net-pool-revoke.js';
+import type { HostProviderShareCutover } from './assembly/provider-share-cutover.js';
+import { ownedDeviceLink, wireHostProviderShareCutover } from './assembly/provider-share-cutover-production.js';
 import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
@@ -1713,6 +1715,7 @@ let availabilityPolicy: ReturnType<typeof createAvailabilityPolicy> | null = nul
 let hostAvailabilityRevocation: ReturnType<typeof createHostAvailabilityRevocation> | null = null;
 let remoteProviderAccessStore: ReturnType<typeof createRemoteProviderAccessStore> | null = null;
 let hostUsageService: HostUsageService | null = null;
+let hostEnterpriseQuota: ReturnType<typeof createHostEnterpriseQuotaReader> | null = null;
 let disposeHostUsageRuntime: (() => void) | null = null;
 let offClaudeSessionRouteChange: (() => void) | null = null;
 let byokProjection: HostByokRuntime | null = null;
@@ -3893,6 +3896,7 @@ const sharedModelSource = createHostSharedModelSource({
   holdGeneration: () => inputQueue.profileHoldGeneration(),
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   onProfileHold: profileHolds.subscribe,
+  sharing: () => providerShareCutover.sharing(),
   warn: code => hostLog.warn('shared model source degraded', { code }),
 });
 const sharedModelGroupPort = createHostSharedModelGroupPort(() => agentGraph?.sharedModelTasks);
@@ -5004,10 +5008,19 @@ providerGroupCutover.start(hostWiringServices, {
   remoteModelAccess: () => pluginEngines?.remoteModelAccess,
   hostUsageService: () => hostUsageService,
   goal: () => hostGoal,
+  partyUsage: () => providerShareCutover.partyUsage(),
   companionShadow: hostCompanionShadow,
+  shareApprovals: () => providerShareCutover.approvals(),
   runtimeSelection: () => runtimeSelection,
   withAvailabilityPolicyMutation: hostProviderSettings.withAvailabilityPolicyMutation,
   shareExecution: () => sharedModelGroupPort,
+});
+const providerShareCutover: HostProviderShareCutover = wireHostProviderShareCutover(hostWiringServices, {
+  groupOwner: providerGroupCutover.owner, buildLink: startDeviceLink, onSharingChanged: sharedModelSource.sharingChanged,
+  onDesktopSettingsCommitted: hostSettingsObservation.onDesktopSettingsCommitted, fastPolicies: hostFastPolicies,
+  deviceLink: () => deviceLink, confirmations: () => hostConfirmations, pluginEngines: () => pluginEngines,
+  remoteAccess: () => remoteProviderAccessStore, credentials: () => ownerCredentials, availabilityPolicy: () => availabilityPolicy,
+  pricing: usagePricing, usageService: () => hostUsageService, enterpriseQuota: () => hostEnterpriseQuota,
 });
 const ipcRoute = createSkillhubHostIpcRoute({
   deletionReplies: true,
@@ -6008,11 +6021,17 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
   stopMultiboxAutoUpdate();
-  const remote = await withPlacesReturned(agentGraph?.sharedModelTasks, 'close', () => {
+  const errors: unknown[] = [];
+  const attempt = async (operation: () => unknown) => {
+    try { await operation(); } catch (error) { errors.push(error); }
+  };
+  const remote = await withPlacesReturned(agentGraph?.sharedModelTasks, 'close', async () => {
+    await attempt(() => providerShareCutover.retire());
     const link = deviceLink;
     deviceLink = null;
     return link;
   });
+  await attempt(() => providerShareCutover.notifyDeviceLinkReplaced());
   hostSettingsObservation.retire();
   retireMaintenanceHolder('deviceLink');
   hostRemoteAttachments.clearDeviceLinkTransfer();
@@ -6023,10 +6042,6 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   hostCompanyTokenReporting.refresh();
   coexistenceMonitor?.stop(); coexistenceMonitor = null; runtime.coexistence = undefined;
   hostCompanyTokenReporting.suspend();
-  const errors: unknown[] = [];
-  const attempt = async (operation: () => unknown) => {
-    try { await operation(); } catch (error) { errors.push(error); }
-  };
   try {
     startupQueuedResumeRunner?.cancel();
     startupQueuedResumeRunner = null;
@@ -6151,6 +6166,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     availabilityPolicy = null;
     remoteProviderAccessStore = null;
     hostUsageService = null;
+    hostEnterpriseQuota = null;
     disposeHostUsageRuntime = null;
     hostPeerUsageSyncDrain = null;
     offClaudeSessionRouteChange = null;
@@ -6218,7 +6234,7 @@ const hostGuestAdoption = assembleHostGuestAdoption({
     currentDeviceId = saved.deviceId; account = { authenticated: true, realm: saved.realm }; authClosed = false;
   },
   ensureRuntimeForAdoption: (ownerId) => runEnsureRuntime(ownerId, { skipGuestAdoptionPrepare: true }),
-  startDeviceLink, attachRemoteDaemon: () => { void maybeAttachHostRemoteDaemon(); },
+  startDeviceLink: () => providerShareCutover.begin(), attachRemoteDaemon: () => { void maybeAttachHostRemoteDaemon(); },
   hasRemoteDaemon: () => Boolean(remoteDaemonBridge),
   startRemoteWorkers: () => orca?.startRemoteWorkers() ?? Promise.resolve(),
   scheduleAuthRefresh, startLinuxCloudGuestCommands: startCloudGuestCommands,
@@ -6366,7 +6382,7 @@ const accountSwitcher = createHostAccountSwitcher({
     adoptAuthenticatedAccount(user, hostProfile.dispatchProjection(), realm, 'session');
     await runEnsureRuntime(ownerId);
     if (runtime.state !== 'ready') return;
-    startDeviceLink();
+    await providerShareCutover.begin();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
@@ -6380,7 +6396,7 @@ const accountSwitcher = createHostAccountSwitcher({
     account = { authenticated: false, realm };
     await runEnsureRuntime(ownerId);
     if (runtime.state !== 'ready') return;
-    startDeviceLink();
+    await providerShareCutover.begin();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
@@ -6608,6 +6624,7 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
     subject: () => accountUser?.id ?? null,
     deviceId: () => currentDeviceId,
     deviceName: readHostDeviceName,
+    authorizeDelegation: request => providerShareCutover.authorizeDelegation(request),
     bindPort: () => fixedUdpPort,
     readSecret: async key => (await credentials()).read(key),
     writeSecret: async (key, value) => { assertHostIpcWritable(); (await credentials()).write(key, value, assertHostIpcWritable); },
@@ -6660,7 +6677,7 @@ function initHostUsageRuntime(ownerScope: string): void {
     }
   }
   const isOwnerCurrent = () => activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
-  const enterpriseQuota = createHostEnterpriseQuotaReader({
+  const enterpriseQuota = hostEnterpriseQuota = createHostEnterpriseQuotaReader({
     isOrgAccount: () => Boolean(account.authenticated && accountUser?.membershipKind === 'org' && runtime.owner),
     modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
@@ -7063,8 +7080,10 @@ function initHostUsageRuntime(ownerScope: string): void {
   };
 }
 
-function startDeviceLink(): void {
-  if (deviceLink) return;
+function startDeviceLink(
+  shareDirectory: Parameters<HostProviderShareCutover['deviceLinkOptions']>[0] = null,
+): { stop(): Promise<void> } {
+  if (deviceLink) return { stop: async () => {} };
   const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const endpoint = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
   if (!endpoint) throw new Error('The endpoint manifest does not contain a Device Link relay');
@@ -7328,6 +7347,7 @@ function startDeviceLink(): void {
   readBotModelSelectionForMcp = config => botModelChainStore.readEffectiveBotModelSelection(config);
   const { onProjectAliasesChanged } = companionProfilePorts;
   companionAssembly = createHostCompanionAssembly({
+    attachments: companionAssembly?.handOff(),
     facts: () => ({
       owner: activeOwnerScopeKey(), realm: chatRealm(), endpoint: chatEndpoint(), device: currentDeviceId,
       snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady: hostDeviceIdentity.isRemoteIdentityReady(), authenticated: account.authenticated, authClosed,
@@ -7539,14 +7559,14 @@ function startDeviceLink(): void {
       hostFastPolicies().createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
     ...providerGroupCutover.hostingPorts,
   });
-  deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
+  const createdLink = deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
     unattended: !!unattended,
     remoteDesktop: hostRemoteDesktop,
     maintenance,
     remotePluginCalls: () => pluginGateway,
     deviceShare: { services: hostWiringServices, endpointDir: layout.configDir },
-    providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession },
+    ...providerShareCutover.deviceLinkOptions(shareDirectory, { services: hostWiringServices, link: () => deviceLink, realm, shareSession: () => sharedModelSource.directorySession }),
     ...providerGroupCutover.linkPorts,
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
@@ -7792,15 +7812,27 @@ function startDeviceLink(): void {
     deviceLink.settings.onDeviceLinkSettingChanged,
     deviceLink.relay.onChanged,
   ]);
-  maintenanceLifecycle.registerDeviceLink(deviceLink, getActiveDataOwnerPushStamp());
+  providerShareCutover.notifyDeviceLinkReplaced();
+  maintenanceLifecycle.registerDeviceLink(createdLink, getActiveDataOwnerPushStamp());
   cloudGuestBinding?.check();
+  unsubscribeCompanionAuth?.();
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
   startupResume.start();
   hostAvailabilityRevocation?.attachDeviceLink(deviceLink);
+  return ownedDeviceLink(createdLink, () => deviceLink, () => {
+    deviceLink = null;
+    refreshCompanionRuntime = undefined;
+    unsubscribeCompanionAuth?.();
+    unsubscribeCompanionAuth = undefined;
+    groupEntry?.stopExecution();
+    companionAssembly?.handOff();
+    providerShareCutover.notifyDeviceLinkReplaced();
+  }, hostSettingsObservation.retire);
 }
 
 function disableShareAvailability(shareId: string, options?: HostLegacyShareAvailabilityDisableOptions): Promise<void> {
+  providerShareCutover.clearAvailabilityCache(shareId);
   return createHostLegacyShareAvailabilityDisabler({
     serverApi,
     deviceLinkApiBaseUrl: () => readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl,
@@ -7887,7 +7919,7 @@ server.listen(PORT, '127.0.0.1', async () => {
     }
     await runEnsureRuntime(owner, { startup: true });
     if (resolved.mode === 'local' || runtime.state !== 'ready') return;
-    startDeviceLink();
+    await providerShareCutover.begin();
     void maybeAttachHostRemoteDaemon();
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
@@ -8007,7 +8039,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
       const errors: unknown[] = [];
-      for (const close of [disposeOwnerRuntime, providerGroupCutover.close]) {
+      for (const close of [disposeOwnerRuntime, providerShareCutover.close, providerGroupCutover.close]) {
         try { await close(); } catch (error) { errors.push(error); }
       }
       if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Host runtime cleanup failed');

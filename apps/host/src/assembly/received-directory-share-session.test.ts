@@ -1008,7 +1008,7 @@ async function setupJointFixture(context: TestContext, options: FixtureOptions =
   };
 }
 
-test('received directory share session composition stays dormant with zero production importers and lazy construction', () => {
+test('received directory share session composition is loaded only by the share directory and constructs lazily', () => {
   const root = path.join(import.meta.dirname, '..');
   const nonTestFiles = fs.readdirSync(root, { recursive: true })
     .map(String)
@@ -1031,7 +1031,7 @@ test('received directory share session composition stays dormant with zero produ
       /setInterval|registerHost|hostIpcEntries|hostIpcDomains|provider-share-local-domain|createHostProviderShareLocalDomain/,
     );
   }
-  assert.equal(findHostIpcEntry('provider-share:command'), undefined);
+  assert.ok(findHostIpcEntry('provider-share:command'));
   assert.doesNotThrow(() => createHostReceivedDirectoryShareSession({
     services: {} as ProviderDirectoryServices,
     link: () => { throw new Error('eager link read'); },

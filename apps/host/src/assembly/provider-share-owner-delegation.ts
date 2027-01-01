@@ -10,7 +10,6 @@ import {
 import type { OwnerInboundJointActiveSession } from '../agent/wave4/providerShareOwnerInboundJointCore.js';
 
 export const HOST_SHARE_OWNER_DELEGATION_NOTES = {
-  dormant: 'B14b 属主域委托与租约的独立休眠工厂装配：按同一 active、owner、device、signal 绑定委托与租约作用域，不改 D6 接口与已有核心文件、不造第二写者、不注册生产通道、不触碰 main.ts 或开关。',
   reuse: '直接复用既有 proof/fence、待命（standby）与授权（control/provider）来源，写操作经 active 单写者校验在 hold 下拒绝落盘，hold 下只读查看租约与内存收紧撤销仍可用，换代/中止后旧租约与旧句柄立即失效并清理队列。',
 } as const;
 

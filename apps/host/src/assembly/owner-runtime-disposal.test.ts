@@ -3,7 +3,7 @@ import test from 'node:test';
 import { runMainFunctions } from '../test-support/main-function-scope.js';
 import { withPlacesReturned } from './shared-model-tasks.js';
 
-function fixture(failures: Partial<Record<'recovery' | 'link' | 'queue' | 'group' | 'storage', Error>>) {
+function fixture(failures: Partial<Record<'retire' | 'notify' | 'recovery' | 'link' | 'queue' | 'group' | 'storage', Error>>) {
   const steps: string[] = [];
   const step = (name: keyof typeof failures) => async () => {
     steps.push(name);
@@ -14,6 +14,13 @@ function fixture(failures: Partial<Record<'recovery' | 'link' | 'queue' | 'group
     productionOwner: undefined,
     wave4: { async retire() {} },
     companionAssembly: { stop() { steps.push('companion'); } },
+    providerShareCutover: {
+      retire: step('retire'),
+      notifyDeviceLinkReplaced() {
+        steps.push('notify');
+        if (failures.notify) throw failures.notify;
+      },
+    },
     providerGroupCutover: { beforeOwnerChange: step('recovery'), retire: step('group') },
     deviceLink: { stop: step('link') },
     inputQueue: { dispose: step('queue'), async drainHistories() {} },
@@ -29,7 +36,7 @@ function fixture(failures: Partial<Record<'recovery' | 'link' | 'queue' | 'group
   return { steps, state, runtime, dispose: () => dispose(() => {}) };
 }
 
-const cleanup = ['companion', 'link', 'recovery', 'queue', 'group', 'storage', 'lease'];
+const cleanup = ['companion', 'retire', 'notify', 'link', 'recovery', 'queue', 'group', 'storage', 'lease'];
 
 function assertReleased(f: ReturnType<typeof fixture>) {
   assert.deepEqual(f.steps, cleanup);
@@ -40,32 +47,34 @@ function assertReleased(f: ReturnType<typeof fixture>) {
   assert.deepEqual(f.runtime, { state: 'uninitialized', storage: 'unopened', owner: null, coexistence: undefined });
 }
 
-test('a clean sign-out releases the device link, saves waiting recoveries, then releases the queue, the provider group and storage in order', async () => {
+test('a clean sign-out releases sharing, the device link, saves waiting recoveries, then releases the queue, the provider group and storage in order', async () => {
   const f = fixture({});
   await f.dispose();
   assertReleased(f);
 });
 
-test('a failed provider group shutdown still closes storage and is reported', async () => {
-  const failure = new Error('group failed');
-  const f = fixture({ group: failure });
-  await assert.rejects(f.dispose(), (error: unknown) => {
-    assert.ok(error instanceof AggregateError);
-    assert.deepEqual(error.errors, [failure]);
-    return true;
+for (const failed of ['retire', 'notify'] as const) {
+  test(`a failed sharing ${failed} still releases the device link, the queue and storage`, async () => {
+    const failure = new Error(`${failed} failed`);
+    const f = fixture({ [failed]: failure });
+    await assert.rejects(f.dispose(), (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      assert.deepEqual(error.errors, [failure]);
+      return true;
+    });
+    assertReleased(f);
   });
-  assertReleased(f);
-});
+}
 
-test('every cleanup failure is reported together', async () => {
+test('every cleanup failure after a failed sharing shutdown is reported together', async () => {
   const failures = {
-    link: new Error('link failed'), recovery: new Error('recovery failed'),
+    retire: new Error('retire failed'), link: new Error('link failed'), recovery: new Error('recovery failed'),
     queue: new Error('queue failed'), group: new Error('group failed'), storage: new Error('storage failed'),
   };
   const f = fixture(failures);
   await assert.rejects(f.dispose(), (error: unknown) => {
     assert.ok(error instanceof AggregateError);
-    assert.deepEqual(error.errors, [failures.link, failures.recovery, failures.queue, failures.group, failures.storage]);
+    assert.deepEqual(error.errors, [failures.retire, failures.link, failures.recovery, failures.queue, failures.group, failures.storage]);
     return true;
   });
   assertReleased(f);

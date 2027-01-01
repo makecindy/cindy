@@ -6,7 +6,6 @@ import {
 } from '../agent/wave4/providerShareLinkedInboundCore.js';
 
 export const HOST_PROVIDER_SHARE_LINKED_INBOUND_NOTES = {
-  dormant: '休眠装配：没有生产模块加载，不注册通道。第 7 单把 authorize 传给 Host Agent-Net 节点的 authorizeDelegation，把 live 传给 6c-3 的关联执行器装配，把 supportsLinked 传给关联属主装配，执行者入站处理按 link 层核验过的调用方设备走 proof/wait。',
   sources: 'node 取 device-link 的 agentNetSharingNode()，linked 取 L1 的关联属主装配，routeView 取共享保险箱路由只读视图，guests 取属主实时来宾准入视图，reserve 取 6c-4 的清理凭据，authority 取统一写权。',
   preferPrimary: 'Host 的 RoutedDeviceLinkClient 在 apps/host/src/device-link.ts:2802 仅传 legacy 连接且不设 crossAccount 连接（crossAccount 为 undefined），routed(scopedPeer) 与 crossAccountConnection() 默认走主连接，不需额外接入 preferPrimaryScopedConnection。',
 } as const;

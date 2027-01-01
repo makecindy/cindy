@@ -1019,6 +1019,65 @@ test('4: owner switch, profile hold, and disconnect/close invalidate groupRelay,
   raceBridge.close();
 });
 
+test('4b: clearing a removed guest on another computer is refused, never reported done, while the group relay is out of reach', async () => {
+  const noGroup = createHostShareGroupGuestRuntime({
+    group: () => null, admit() {}, selfDeviceId: () => 'here-device', connect: () => { throw new Error('unused'); },
+  });
+  await assert.rejects(noGroup.groupRelay.forget('peer-dev-1', 'key'), /PROVIDER_SHARE_GROUP_RELAY_UNAVAILABLE/);
+
+  const cleared: string[] = [];
+  let held = false;
+  const bridge = createHostProviderShareDeviceLinkInboundBridge({
+    pluginRemoteUse: { isOfferedToGuests: () => false, isModelTurnedOff: () => false },
+    groupRelay: {
+      plan: async () => null,
+      connect: () => { throw new Error('unused'); },
+      noteStartFailure: () => false,
+      noteRunFailure: () => false,
+      trackRun: () => ({ setRunning() {}, release() {} }),
+      forget: async device => { cleared.push(device); },
+    },
+  });
+  const session: OwnerInboundShareSession = {
+    ownerScope: 'owner-a',
+    ownerDeviceId: 'here-device',
+    runtimeKey: () => 'rk-forget',
+    policyRevision: () => 1,
+    captureOwner: () => () => {},
+    captureWritable: () => () => {},
+    access: { guestAccess: () => null, ensureKnown: async () => {}, hasShares: () => false },
+    guest: {
+      providerAccess: { resolve: async () => null, isAllowed: () => false },
+      bindGuestProviderRoute: async () => null,
+      captureGuestExecution: () => ({ current: () => false, recordGuestUsage() {} }),
+      reshare: { sync: async () => ({ entries: [] }), allows: () => false },
+    },
+    pruneReshares: async () => {},
+    assertPluginEngineBudget() {},
+    models: { read: () => ({ models: null, providerModels: null }), allows: () => false },
+  };
+  const inbound = createHostProviderShareOwnerInbound({ live: () => session, ...bridge.inboundDeps });
+  const binding = bridge.createSeam({ deviceLink: inbound, attachRunHost() {} })({
+    current: () => true,
+    assertCurrent() {},
+    refuseWhileHeld() {},
+    businessWriteHold: () => held,
+    isNormalControllerAuthorized: () => false,
+    pluginEngines: { getMaker: () => null, supportsHostToolsOnly: () => false, isOffered: () => false },
+  });
+  assert.ok(binding);
+  const { forget } = binding.remoteAgentHostDeps.groupRelay!;
+  await forget('peer-dev-1', 'key');
+  assert.deepEqual(cleared, ['peer-dev-1']);
+  held = true;
+  await assert.rejects(forget('peer-dev-1', 'key'), /Shared provider group relay is unavailable/);
+  held = false;
+  binding.dispose();
+  await assert.rejects(forget('peer-dev-1', 'key'), /inbound host is not bound/);
+  assert.deepEqual(cleared, ['peer-dev-1']);
+  bridge.close();
+});
+
 test('5a: a replacement account is offered only while it is above the quota kept back, and never while that setting cannot be read', async t => {
   const pluginReserves: Array<number | undefined> = [];
   const f = await createJointFixture(t, {

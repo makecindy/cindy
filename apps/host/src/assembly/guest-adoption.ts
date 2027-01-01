@@ -40,7 +40,7 @@ export interface HostGuestAdoptionAssemblyPorts {
   readonly captureAuth: () => HostGuestAdoptionAuthSnapshot;
   readonly restoreAuth: (snapshot: HostGuestAdoptionAuthSnapshot) => void;
   readonly ensureRuntimeForAdoption: (ownerId: string) => Promise<void>;
-  readonly startDeviceLink: () => void;
+  readonly startDeviceLink: () => void | Promise<void>;
   readonly attachRemoteDaemon: () => void;
   readonly hasRemoteDaemon: () => boolean;
   readonly startRemoteWorkers: () => Promise<unknown>;
@@ -106,9 +106,9 @@ export function assembleHostGuestAdoption(ports: HostGuestAdoptionAssemblyPorts)
     ports.runtime.storage = 'unopened';
   };
 
-  const startCloudRuntimeServices = (options?: { readonly linuxCommands?: boolean; readonly recoverSkills?: boolean }) => {
+  const startCloudRuntimeServices = async (options?: { readonly linuxCommands?: boolean; readonly recoverSkills?: boolean }) => {
     if (ports.runtime.state !== 'ready') return;
-    ports.startDeviceLink();
+    await ports.startDeviceLink();
     ports.attachRemoteDaemon();
     void ports.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
@@ -124,7 +124,7 @@ export function assembleHostGuestAdoption(ports: HostGuestAdoptionAssemblyPorts)
     const saved = ports.captureAuth();
     try {
       await ports.ensureRuntimeForAdoption(ownerId);
-      startCloudRuntimeServices(serviceOptions);
+      await startCloudRuntimeServices(serviceOptions);
     } catch (error) {
       if (ports.runtime.state !== 'blocked' && ports.runtime.state !== 'ready') {
         const stillCurrent =

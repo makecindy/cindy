@@ -19,7 +19,6 @@ import {
 } from './providerShareCrossRegionHostCore.js';
 
 export const HOST_CROSS_REGION_LIVE_NOTES = {
-  dormant: '休眠核心：仅提供工厂，无生产导入者、不注册通道、不启动定时器和网络连接。',
   singleClient: '每个对端区在同一时刻最多保持一条来宾 DeviceLinkClient；换属主、hold、失去写权、退出、撤权或列表为空时立即停掉旧连接并清理定时器和内存凭据，旧回调不得进入新代。',
   credential: '对端区来宾凭据仅保存在当前运行时的内存中，绝不写入标记文件、绝不输出到日志，也不通过对外接口暴露原始凭据字符串。',
   timers: '所有刷新和退避定时器在停用或失效后立即清除且不会再次触发，默认节点定时器全部调用 unref，不阻塞进程退出。',

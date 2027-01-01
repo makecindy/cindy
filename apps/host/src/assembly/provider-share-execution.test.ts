@@ -146,7 +146,7 @@ async function setup(t: TestContext) {
   };
 }
 
-test('execution assembly has no production importer, registered channel or installed writer', () => {
+test('execution assembly is loaded only by the guest runtime and installs no writer', () => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
@@ -157,7 +157,7 @@ test('execution assembly has no production importer, registered channel or insta
   for (const file of readers) {
     assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'), /setProviderShareAccess|installProviderShareUsageStore|setProviderShareReshareEvents/);
   }
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
   const { guest } = createHostProviderShareExecution(() => null);
   assert.equal(guest.providerAccess.isAllowed(provider, peer, 'allowed'), false);
   assert.equal(guest.reshare.canUse(peer), false);

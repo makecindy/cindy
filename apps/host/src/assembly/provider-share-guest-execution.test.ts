@@ -53,6 +53,11 @@ import { createHostDeviceLink } from '../device-link.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { LOCAL, owner as FIXTURE_OWNER, providerGroupFixture } from '../test-support/provider-group-fixture.js';
 import { waitFor } from '../test-support/share-guest-outbound-owner.js';
+import { createHostShareDirectory, SHARE_DIRECTORY_CHANNEL } from '../agent/provider-share-directory.js';
+import { createHostCrossRegionInvokePorts } from '../agent/wave4/providerShareCrossRegionInvokeCore.js';
+import { createShareCatalogRead } from '../agent/wave4/providerShareCatalogRouteCore.js';
+import { createHostShareRevocation } from '../device-link/hostShareRevocationCore.js';
+import { createHostSharedModelSource, type SharedModelLink, type SharedModelSharing } from './shared-model-source.js';
 import { createHostSharedModelGroupPort, createHostSharedModelTasks, withPlacesReturned } from './shared-model-tasks.js';
 import {
   createHostShareGuestExecution,
@@ -275,6 +280,10 @@ function createHostedRemotePeer(
     }
     if (frame.kind === 'invoke') {
       const payload = frame.payload as InvokePayload;
+      if (payload.channel === SHARE_DIRECTORY_CHANNEL && deviceId === ownerDeviceId) {
+        client.sendInvokeResult(frame.src!, frame.id!, { ok: true, result: { providers: [SHARED_PROVIDER] } });
+        return;
+      }
       if (payload.channel !== REMOTE_AGENT_CHANNEL) {
         client.sendInvokeResult(frame.src!, frame.id!, {
           ok: false,
@@ -409,6 +418,12 @@ async function startRegionRelay(
     setRejectGuestUpgrade: (value: boolean) => { rejectGuestUpgrade = value; },
   };
 }
+
+const SHARED_PROVIDER = {
+  id: PROVIDER_ID, name: 'Shared', source: 'builtin', connected: true, agents: ['claude-code'],
+  auth: { method: 'oauth', native: 'claude' }, remoteInvocationEnabled: true,
+  models: { 'claude-code': [{ id: MODEL, name: MODEL, contextWindow: 200_000, efforts: [], defaultEffort: null }] },
+};
 
 function emptyLedger(): HostedRegionLedger {
   return {
@@ -738,7 +753,7 @@ test('guest execution reaches tasks only through the shared model assembly and i
     'apps/host/src/assembly/shared-model-source.ts',
     'apps/host/src/assembly/shared-model-tasks.ts',
   ]);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
   assert.match(HOST_SHARE_GUEST_EXECUTION_NOTES.wiring, /shared-model-tasks/);
 
   const eager = () => { throw new Error('eager'); };
@@ -1152,6 +1167,32 @@ test('cross-region two-peer loopback starts, continues, and stops a shared conve
   assert.equal(w.sameRelay.countGuestTraffic(), 0);
 });
 
+for (const [region, share, executor] of [['same', SAME_SHARE, SAME_EXEC_DEV], ['cross', CROSS_SHARE, CROSS_EXEC_DEV]] as const) {
+  test(`stopping a running turn on a ${region}-region share stops it once on the owner side and the conversation can continue`, async t => {
+    const w = await setupLoopbackWorld(t);
+    const [ledger, other] = region === 'same' ? [w.sameLedger, w.crossLedger] : [w.crossLedger, w.sameLedger];
+    const admission = w.admitShare(share);
+    assert.equal(await w.execution.handoff.handoff(SESSION_ID, admission, () => {}, new AbortController().signal), true);
+    const handle = await w.execution.starter.startDeviceAgentSession({
+      deviceId: `share:${share}`,
+      agentKind: 'claude-code',
+      options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID },
+    });
+    t.after(() => { ledger.releaseHeldSend?.(); return handle.close(); });
+    ledger.holdNextSend = true;
+    const turn = collectTurn(handle, 'long');
+    await waitFor(() => ledger.releaseHeldSend !== null, 'the turn to be running');
+    assert.equal(ledger.aborts, 0);
+    await handle.abort();
+    await turn;
+    assert.deepEqual([ledger.aborts, ledger.closed, other.aborts, other.sends.length], [1, 0, 0, 0]);
+    const next = await collectTurn(handle, 'next');
+    assert.ok(next.some(e => e.type === 'text' && (e.data as { text?: string }).text === `echo:${executor}:next`));
+    assert.deepEqual(ledger.sends, [`${executor}:long`, `${executor}:next`]);
+    assert.equal(ledger.aborts, 1);
+  });
+}
+
 test('cross-region missing live or allocate failure never falls back to same-region', async t => {
   const wMissing = await setupLoopbackWorld(t, { withCrossRegion: false });
   assert.equal(wMissing.admit(CROSS_SHARE).kind, 'refused');
@@ -1326,9 +1367,9 @@ test('dispose is idempotent and releases active cross-region slot to owner withi
   assert.equal(w.admit(CROSS_SHARE).kind, 'refused');
 });
 
-function sharedModelTasks(w: Awaited<ReturnType<typeof setupLoopbackWorld>>) {
+function sharedModelTasks(w: Awaited<ReturnType<typeof setupLoopbackWorld>>, source?: ReturnType<typeof createHostSharedModelSource>) {
   return createHostSharedModelTasks({
-    source: {
+    source: source ?? {
       session: w.shareSession,
       deviceLink: () => w.deviceLink,
       onChanged: listener => w.deviceLink.relay.onChanged(listener),
@@ -1416,4 +1457,64 @@ test('leaving the account while a group is still taking a place gives that place
   reply.resolve();
   await Promise.all([returning, refused]);
   assert.deepEqual([w.sameLedger.allocations.length, w.sameLedger.releases.length, w.sameLedger.slots.size], [1, 1, 0]);
+});
+
+test('while sharing runs on this Host an ordinary task picks and starts a model shared from another region, and never tries this region for it', async t => {
+  const w = await setupLoopbackWorld(t);
+  const crossRegion = { live: w.crossLive!, ports: createHostCrossRegionInvokePorts(w.crossLive!) };
+  const sharing = { crossRegion: crossRegion as typeof crossRegion | null };
+  const directory = createHostShareDirectory({
+    ownerKey: () => 'owner', isBoundaryPending: () => false, holdGeneration: () => w.state.holdGeneration,
+    shares: { list: () => w.state.shares, accessEpoch: () => w.state.accessEpoch, refreshAfterAccessFailure() {} },
+    revocation: () => createHostShareRevocation({
+      settingsReadable: () => true, readDisabledControlDeviceIds: () => [],
+      remoteControlAccessGeneration: () => 0, deviceAccessGeneration: () => 0, readCloseEpoch: () => 0,
+    }),
+    read: createShareCatalogRead({
+      realm: 'global', received: () => w.state.shares, crossRegion: () => sharing.crossRegion?.ports ?? null,
+      sameRegion: async () => assert.fail('a share from another region is never read in this region'),
+    }),
+  });
+  const active = {
+    session: {
+      access: {
+        ...w.shareSession.access,
+        shareDirectory: () => directory,
+        receivedShares: () => ({ list: () => w.state.shares, removed: () => false, requests: () => ({ refresh: async () => {} }) }),
+      },
+      lifecycle: w.shareSession.lifecycle,
+    },
+    get crossRegion() { return sharing.crossRegion; },
+  } as SharedModelSharing;
+  const source = createHostSharedModelSource({
+    serverApi: async () => assert.fail('the share session is the only reader of the received list'),
+    account: () => ({ authenticated: true, realm: 'global' }), deviceId: () => 'guest-host-dev',
+    deviceLink: () => w.deviceLink as unknown as SharedModelLink, passportId: () => null,
+    holdGeneration: () => w.state.holdGeneration, isProfileHeld: () => w.state.held, onProfileHold: () => () => {},
+    sharing: () => active, warn() {},
+  });
+  t.after(() => source.close());
+  const tasks = sharedModelTasks(w, source);
+  t.after(() => tasks.dispose());
+  const agentDeviceId = `share:${CROSS_SHARE}`;
+  const start = () => tasks.startDeviceAgentSession({
+    deviceId: agentDeviceId, agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+
+  const catalog = await source.location.readRuntimeCatalog(agentDeviceId, 'claude-code', MODEL, PROVIDER_ID, false);
+  assert.deepEqual(catalog.views.map(view => view.id), [PROVIDER_ID]);
+  const handle = await start();
+  const events = await collectTurn(handle, 'hello');
+  assert.ok(events.some(e => e.type === 'text' && (e.data as { text?: string }).text === `echo:${CROSS_EXEC_DEV}:hello`));
+  await handle.close();
+  tasks.release(SESSION_ID);
+  await waitFor(() => w.crossLedger.slots.size === 0, 'the other region gets its place back');
+  assert.deepEqual([w.crossLedger.allocations.length, w.crossLedger.releases.length], [1, 1]);
+
+  sharing.crossRegion = null;
+  source.sharingChanged();
+  await assert.rejects(source.location.readRuntimeCatalog(agentDeviceId, 'claude-code', MODEL, PROVIDER_ID, false));
+  await assert.rejects(start());
+  assert.deepEqual([w.crossLedger.allocations.length, w.sameLedger.allocations.length, w.sameRelay.countGuestTraffic()], [1, 0, 0]);
 });

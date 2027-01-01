@@ -11,6 +11,7 @@ export interface ProviderGroupHostCommandOwner {
   forgetFastPolicy?(hostSessionIds: readonly string[]): Promise<void>;
   startFastPolicyRefresh?(): void;
   captureShareRecovery?(): (agentDeviceIds: readonly string[]) => Promise<void>;
+  captureShareWatchConnection?(deviceId: string): () => void;
 }
 
 export interface ProviderGroupHostOwnerSources<Owner extends { close(): Promise<void> }> {

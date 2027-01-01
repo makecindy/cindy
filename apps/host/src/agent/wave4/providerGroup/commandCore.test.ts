@@ -407,6 +407,24 @@ test('a read loses authority on writer replacement or a new DB epoch before fina
   assert.equal(f.groups.readProviderGroup('anthropic'), null);
 });
 
+test('a share watch check ends with its connection, with the access it was given, and with the group that gave it', async t => {
+  const f = await fixture(t);
+  const take = () => f.core.captureShareWatchConnection('desk');
+  let check = take();
+  check();
+  f.state.epoch++;
+  assert.throws(check, /connection changed/);
+  check = take();
+  f.state.allowed = false;
+  assert.throws(check);
+  assert.throws(take);
+  f.state.allowed = true;
+  check();
+  await f.core.close();
+  assert.throws(check);
+  assert.throws(take);
+});
+
 const peer = <T>(run: () => Promise<T>) => runDeviceLinkInvokeContext({ channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: 'peer' }, run);
 function linkedSource(assertCurrent = () => {}) {
   const owner = getActiveDataOwnerPushStamp();

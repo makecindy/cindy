@@ -6,6 +6,7 @@ import type {
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import { PROVIDER_GROUP_LOCAL_MEMBER_KEY } from '../../../../desktop/src/shared/providerGroup.js';
+import { createPartyUsageFileWriter } from '../party-usage-file.js';
 import type { SharePartyWrites } from './providerSharePartyGrantCore.js';
 import type { ShareUsageLedgerWriter } from './providerShareUsageLedgerCore.js';
 
@@ -64,6 +65,7 @@ interface Instance {
   readonly file: string;
   store: Store;
   readonly reports: Map<string, number>;
+  readonly othersWrote: number;
   saved: ReadonlyMap<string, ProviderGroupUsageReportRow[]> | null;
   recovered: boolean;
   dropped: boolean;
@@ -119,6 +121,7 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
   let reader: { key: string; view: Store } | null = null;
   let recoveries = 0;
   const saves = new Map<string, number>();
+  const files = createPartyUsageFileWriter();
 
   const keyOf = (scope: PartyUsageScope) => JSON.stringify([writer.state().generation, sources.holdGeneration(), accountOf(scope)]);
 
@@ -128,9 +131,11 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
   }
 
   function acquire(key: string, scope: PartyUsageScope): Instance {
-    if (cache && cache.key === key && !cache.dropped) return cache;
+    const othersWrote = files.othersWrote(scope.file);
+    if (cache && cache.key === key && !cache.dropped && cache.othersWrote === othersWrote) return cache;
+    const reports = cache?.key === key ? cache.reports : new Map<string, number>();
     if (cache) drop(cache);
-    const instance = { key, file: scope.file, reports: new Map(), saved: null, recovered: false, dropped: false, guard: null } as unknown as Instance;
+    const instance = { key, file: scope.file, reports, othersWrote, saved: null, recovered: false, dropped: false, guard: null } as unknown as Instance;
     instance.store = sources.open(scope.file, { transactionCheck: () => (instance.guard ?? changed)() });
     cache = instance;
     return instance;
@@ -207,7 +212,7 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
     if (accountOf(scope) !== options.account) changed();
     const key = keyOf(scope);
     const transact = options.grant === 'account' ? sources.account.transact.bind(sources.account) : writer.transact.bind(writer);
-    const receipt = await transact<T | null>(scope.file, async tx => {
+    const receipt = await transact<T | null>(scope.file, tx => files.write(scope.file, async () => {
       const check = () => {
         tx.check();
         options.admit?.();
@@ -247,7 +252,7 @@ export function createSharePartyUsage(sources: SharePartyUsageSources) {
         if (left > 0) saves.set(scope.file, left);
         else saves.delete(scope.file);
       }
-    });
+    }));
     return receipt.value;
   }
 

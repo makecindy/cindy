@@ -585,7 +585,7 @@ async function createRealDelegationFactoryHarness(t: TestContext) {
   };
 }
 
-test('owner delegation factory stays dormant with zero production importers and creates no second writer', async context => {
+test('owner delegation factory is loaded only by the cutover execution and creates no second writer', async context => {
   const t = lifoCleanup(context);
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
@@ -594,7 +594,7 @@ test('owner delegation factory stays dormant with zero production importers and 
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(
     readers.sort(),
-    ['agent/wave4/providerShareOwnerDelegationCore.ts', 'assembly/provider-share-owner-delegation.ts'].map(f => path.normalize(f)),
+    ['agent/wave4/providerShareOwnerDelegationCore.ts', 'assembly/provider-share-cutover-execution.ts', 'assembly/provider-share-owner-delegation.ts'].map(f => path.normalize(f)),
   );
   for (const file of readers) {
     assert.doesNotMatch(
@@ -602,7 +602,7 @@ test('owner delegation factory stays dormant with zero production importers and 
       /setInterval|registerHost|hostIpcEntries|hostIpcDomains|setProviderShareAccess|installProviderShareUsageStore|setProviderShareReshareEvents/,
     );
   }
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
   for (const key of Object.keys(HOST_SHARE_DELEGATION_PORT_CLASSES) as Array<keyof typeof HOST_SHARE_DELEGATION_PORT_CLASSES>) {
     assert.equal(HOST_DISPATCH_PORTS_WHILE_HELD[key], 'unbound');
     assert.equal(HOST_SHARE_DELEGATION_PORT_CLASSES[key], 'read');

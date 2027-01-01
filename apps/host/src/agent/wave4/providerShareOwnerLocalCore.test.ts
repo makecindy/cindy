@@ -69,7 +69,7 @@ async function read(port: ReturnType<typeof local>, raw: Record<string, unknown>
   return prepared.result;
 }
 
-test('the owner local actions are assembled but no production module loads them yet', () => {
+test('the owner local actions are loaded only through the share command', () => {
   const importers: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -86,7 +86,7 @@ test('the owner local actions are assembled but no production module loads them 
   };
   walk(src);
   assert.deepEqual(importers, [path.join('agent', 'wave4', 'providerShareCommandRoutesCore.ts'), path.join('assembly', 'provider-share-command.ts')]);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 });
 
 test('owner views refuse without a share source and leave other actions to the next local port', async () => {

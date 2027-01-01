@@ -12,7 +12,7 @@ import { createHostProviderShareLocalPolicy } from './provider-share-local-polic
 const src = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const engine = 'acp-plugin:sample-plugin:sample';
 
-test('the provider share local policy is assembled but no production module loads it yet', () => {
+test('the provider share local policy is loaded only through the share command', () => {
   const importers: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -24,7 +24,7 @@ test('the provider share local policy is assembled but no production module load
   };
   walk(src);
   assert.deepEqual(importers, [path.join('assembly', 'provider-share-command.ts')]);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 });
 
 test('the assembled policy writes model ranges through the shared store and looks engines up by provider', async t => {

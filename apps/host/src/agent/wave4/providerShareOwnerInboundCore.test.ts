@@ -70,6 +70,7 @@ function createHarness() {
     pluginStarts: 0,
     forkCalls: 0,
     normalResolveCalls: 0,
+    normalLimitReached: false,
     guestResolveCalls: 0,
     abortControllersLog: [] as string[][],
     purgeControllersLog: [] as Array<{ peers: string[]; requireComplete?: boolean }>,
@@ -260,7 +261,7 @@ function createHarness() {
         state.normalResolveCalls++;
         return 'provider-normal';
       },
-      isAllowed: providerId => providerId === 'provider-normal',
+      isAllowed: (providerId, _controller, _model, _sessionId, purpose) => providerId === 'provider-normal' && (!state.normalLimitReached || purpose === 'text-result'),
     },
   };
 
@@ -440,6 +441,15 @@ test('R3 splits providerAccess/startHosted cleanly, guards rotation & hold, and 
   assert.equal(h.state.forkCalls, 1);
   assert.throws(() => deps.captureGuestExecution!(PEER_A), /PRECONDITION_FAILED/);
   await assert.rejects(h.inbound.membership.pruneReshares(() => true, () => {}), /PRECONDITION_FAILED/);
+});
+
+test('once its limit is reached another computer of the account starts nothing new but still gets the text it already paid for', () => {
+  const h = createHarness();
+  const { isAllowed } = h.inbound.remoteAgentHostDeps.providerAccess!;
+  assert.equal(isAllowed('provider-normal', NORMAL_PEER), true);
+  h.state.normalLimitReached = true;
+  assert.equal(isAllowed('provider-normal', NORMAL_PEER), false);
+  assert.equal(isAllowed('provider-normal', NORMAL_PEER, undefined, undefined, 'text-result'), true);
 });
 
 test('R4 exposes all four delegation ports with read hold class, local proof checks, and hold-safe invalidation', () => {

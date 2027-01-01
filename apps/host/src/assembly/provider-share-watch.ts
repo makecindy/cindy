@@ -10,7 +10,6 @@ import {
 } from '../agent/wave4/providerShareWatchCore.js';
 
 export const HOST_PROVIDER_SHARE_WATCH_NOTES = {
-  dormant: 'B14b M3 休眠装配：不注册 Host 通道、不接生产入口、不另建定时器或存储文件，供切换包在同一个 ShareEvents 与远端管理端口之间接线。',
   ports: 'remoteManage 暴露 onApprovalWatchRegistered 与 forgetWatchedRequest，直接交给 createProviderGroupRemoteManage；刷新节奏复用既有属主生命周期的 onOwnedChanged / onRuntimeChanged 与 markActive。',
 } as const;
 

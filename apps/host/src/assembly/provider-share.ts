@@ -17,22 +17,33 @@ export type HostProviderShareEntryPort = () => {
   readonly bindings: Readonly<Record<typeof PROVIDER_SHARE_HOST_COMMAND | typeof PROVIDER_SHARE_HOST_EXPORT_ROSTER, HostIpcBinding>>;
 } | null;
 
-export function createProviderShareFamily(entry: HostProviderShareEntryPort) {
+declare module './family-ports.js' {
+  interface HostFamilySources {
+    readonly providerShareEntry: HostProviderShareEntryPort;
+  }
+}
+
+function shareBindings(entry: HostProviderShareEntryPort) {
   const bindings = () => entry()?.bindings ?? throwIpcError('PRECONDITION_FAILED', 'Provider sharing is not ready on this computer');
   return {
-    family: 'provider-share',
-    nativeOwnerPushChannels: [PUSH.OWNED_CHANGED, PUSH.RECEIVED_CHANGED, PUSH.REQUESTED, PUSH.SETTLED, PUSH.RESHARE_REQUESTED],
-    resultFields: {
-      [PROVIDER_SHARE_HOST_EXPORT_ROSTER]: { result: {
-        providerId: 'required', generation: 'required', rows: 'required', membership: 'required',
-      } satisfies ResultFields<ProviderShareIpcRosterSnapshot>,
-      'result.rows[]': {
-        shareId: 'required', memberId: 'required', displayName: 'required', note: 'required', status: 'required',
-      } satisfies ResultFields<ProviderShareIpcRosterRow> },
-    },
-    bind: () => ({
-      [PROVIDER_SHARE_HOST_COMMAND]: async (args, caller) => bindings()[PROVIDER_SHARE_HOST_COMMAND](args, caller),
-      [PROVIDER_SHARE_HOST_EXPORT_ROSTER]: async (args, caller) => bindings()[PROVIDER_SHARE_HOST_EXPORT_ROSTER](args, caller),
-    }),
-  } satisfies HostFamilyAssembly;
+    [PROVIDER_SHARE_HOST_COMMAND]: async (args, caller) => bindings()[PROVIDER_SHARE_HOST_COMMAND](args, caller),
+    [PROVIDER_SHARE_HOST_EXPORT_ROSTER]: async (args, caller) => bindings()[PROVIDER_SHARE_HOST_EXPORT_ROSTER](args, caller),
+  } satisfies Record<string, HostIpcBinding>;
 }
+
+export const providerShareFamily = {
+  family: 'provider-share',
+  nativeOwnerPushChannels: [PUSH.OWNED_CHANGED, PUSH.RECEIVED_CHANGED, PUSH.REQUESTED, PUSH.SETTLED, PUSH.RESHARE_REQUESTED],
+  resultFields: {
+    [PROVIDER_SHARE_HOST_EXPORT_ROSTER]: { result: {
+      providerId: 'required', generation: 'required', rows: 'required', membership: 'required',
+    } satisfies ResultFields<ProviderShareIpcRosterSnapshot>,
+    'result.rows[]': {
+      shareId: 'required', memberId: 'required', displayName: 'required', note: 'required', status: 'required',
+    } satisfies ResultFields<ProviderShareIpcRosterRow> },
+  },
+  ports: { providerShareEntry: 'lazy' },
+  bind: ctx => shareBindings(ctx.providerShareEntry),
+} satisfies HostFamilyAssembly;
+
+export const createProviderShareFamily = (entry: HostProviderShareEntryPort) => ({ ...providerShareFamily, bind: () => shareBindings(entry) });

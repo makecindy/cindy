@@ -9,9 +9,8 @@ import {
 } from '../agent/wave4/providerShareOwnerWriteLocalCore.js';
 
 export const HOST_PROVIDER_SHARE_OWNER_WRITE_NOTES = {
-  dormant: '休眠装配：第 7 单切换前不进 hostIpcEntries，也不被生产模块加载。',
   agentNet: 'agentNet 在 4c-1（#22995）合入前不接，缺这个端口时所有服务器写一律 UNSUPPORTED，Host 不写 provider-share 路由。',
-  approvalWindows: '请求免打扰窗口是桌面通知界面的状态，Host 不接；未接时 create-link 拒绝，第 7 单随切换补。',
+  approvalWindows: '请求免打扰窗口由写闸传入，create-link 成功后清掉；没传时 create-link 拒绝。',
 } as const;
 
 export interface HostProviderShareOwnerWriteDeps {

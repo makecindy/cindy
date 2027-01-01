@@ -164,7 +164,7 @@ function fixture(t: TestContext) {
   return { state, lifetime, authority, writer, deps, inbound, handler, send, clean, documents, checks, changes, receives, effects, groupCalls, notes, user };
 }
 
-test('remote routing stays dormant: no production importer, no host IPC entry, main and device-link untouched', () => {
+test('remote routing still has no production importer, main and device-link untouched', () => {
   const importers = new Map<string, string[]>([
     ['provider-share-remote-routing', []],
     ['providerShareRemoteRoutingCore', []],
@@ -185,7 +185,7 @@ test('remote routing stays dormant: no production importer, no host IPC entry, m
   assert.deepEqual(importers.get('provider-share-remote-routing'), []);
   assert.deepEqual(importers.get('providerShareRemoteRoutingCore'), [path.join('assembly', 'provider-share-remote-routing.ts')]);
   assert.equal(fs.readFileSync(path.join(src, 'main.ts'), 'utf8').includes('createHostShareRemoteRouting'), false);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 });
 
 test('ordinary management and continuity stay with D8 and its original allowlist', async t => {

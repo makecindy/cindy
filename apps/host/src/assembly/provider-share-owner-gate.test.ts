@@ -279,7 +279,7 @@ function setup(t: TestContext, options: { notes?: { set: typeof providerShareMem
   };
 }
 
-test('the owner gate package is dormant: only its own files load it and no host IPC entry exists', () => {
+test('the owner gate package is loaded only by its own files and the local ports', () => {
   const root = path.join(import.meta.dirname, '..');
   const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
   const localPortsUse = [
@@ -297,7 +297,7 @@ test('the owner gate package is dormant: only its own files load it and no host 
     path.join('agent', 'wave4', 'providerShareOwnerGateCore.ts'),
     path.join('assembly', 'provider-share-owner-gate.ts'),
   ]);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 });
 
 test('an inbound removal that the server settles as a pause applies the returned status before the follow-up read and notifies once', async t => {

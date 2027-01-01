@@ -11,7 +11,6 @@ const log = createLogger('provider-share:direct-guest');
 const SWEEP_MS = 60_000;
 
 export const HOST_SHARE_DIRECT_GUEST_NOTES = {
-  dormant: '休眠装配：没有生产模块加载，不注册通道、不进 main.ts。7b 把 sources 填进来宾运行时的 journal()，把 direct 传给 createRemoteAgentHost，把委托会话和分组调度接到对应端口。',
   journal: '分配和切换只用来宾运行时当前那一份日志。属主、账号或写入者换代后日志会换新，这里跟着重建，旧的负载、待发切换和预留全部作废。',
   idle: '来宾运行时还没就绪或已经关闭时，所有操作按不可用拒绝；只问会话是否放行的两个入口回答否。委托会话单独判断：它没接上时只拒绝替别的电脑执行的操作，来宾在本机开对话不受影响。',
   sweep: '每分钟对一次账，分组、设置或模型权限变化后由调用方再调 refresh。并发的请求合并，失败只记一次日志并留到下一轮，不把失败当成已清理。',

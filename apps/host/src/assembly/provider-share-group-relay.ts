@@ -13,7 +13,6 @@ import {
 import { createReserveFailureLog } from './subscription-accounts.js';
 
 export const HOST_SHARE_GROUP_GUEST_RUNTIME_NOTES = {
-  dormant: '来宾使用分享模型分组的休眠装配：复用 createHostShareGroupRelay 与 7a 分组属主来源，不往 main.ts 堆接线，不注册通道，由 7b 接入 groupRelay、sharedGroupStatus、canSwitchLocalAccount、bindLocalGroupFastPolicy 与 resolveMembers。',
   fence: '按当前 7a 分组 bundle 身份钉住中继实例；换属主、断线、停写或 7a 退役后旧中继立即作废，plan 返回 unavailable，绝不回落到本机普通路由。',
 } as const;
 
@@ -170,7 +169,7 @@ export function createHostShareGroupGuestRuntime(deps: HostShareGroupGuestRuntim
     noteStartFailure: (providerId, member, error, model) => activePort()?.groupRelay.noteStartFailure(providerId, member, error, model) ?? false,
     noteRunFailure: (providerId, member, error, model) => activePort()?.groupRelay.noteRunFailure(providerId, member, error, model) ?? false,
     trackRun: (providerId, memberKey) => requirePort().groupRelay.trackRun(providerId, memberKey),
-    forget: async (device, key) => { const port = activePort(); if (port) await port.groupRelay.forget(device, key); },
+    forget: async (device, key) => requirePort().groupRelay.forget(device, key),
   };
 
   async function sharedGroupStatus(providerId: string, guestController?: string): Promise<ProviderShareGroupState[] | null> {

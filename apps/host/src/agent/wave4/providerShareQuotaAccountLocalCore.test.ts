@@ -46,7 +46,7 @@ function ports(overrides: Partial<ProviderShareQuotaAccountPorts> = {}) {
   return { calls, state, value };
 }
 
-test('the quota port is built but no production module loads it yet', () => {
+test('the quota port is loaded only through the share command', () => {
   const importers: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -58,7 +58,7 @@ test('the quota port is built but no production module loads it yet', () => {
   };
   walk(src);
   assert.deepEqual(importers, [path.join('assembly', 'provider-share-command.ts')]);
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
 });
 
 test('quota-account is a read that refuses bad ids and a missing quota source', async () => {
