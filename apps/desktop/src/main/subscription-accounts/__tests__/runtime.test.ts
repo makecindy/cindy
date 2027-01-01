@@ -12565,6 +12565,7 @@ describe('unreachable account service', () => {
     'login expires', 'source disabled', 'model disabled', 'model disabled beside another account', 'model disabled beside any account', 'already moved', 'new task',
   ] as const)('keeps a waiting Codex input on its source while the account service is unreachable: %s', async scenario => {
     vi.useFakeTimers();
+    const bindSpy = vi.spyOn(modelGroupBindings, 'bindModelGroupSession').mockReturnValue(true);
     const id = 'keep-waiting-source';
     const clientId = 'waiting-input';
     const codex = { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6', agentDeviceId: null };
@@ -12745,6 +12746,7 @@ describe('unreachable account service', () => {
         expect(coordinator.isAwaitingCodexAccount(id, codex)).toBe(false);
       }
     } finally {
+      bindSpy.mockRestore();
       coordinator.clearSession(id);
       clearSessionRuntimeControlState(id);
       await Promise.all([...sessions.values()].map(session => session.close()));
