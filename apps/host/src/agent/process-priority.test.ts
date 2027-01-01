@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate as nextLoopTurn } from 'node:timers/promises';
 import { registerAgentProcess, trackTaskExecutionProcess } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { startHostProcessPriority } from './process-priority.js';
@@ -65,4 +66,31 @@ it('applies the saved process priority to Host commands and engines, including w
     save('normal');
     await settle(false);
   }
+});
+
+it('applies the default low priority to Host commands only after the Host itself stalls', { timeout: 60_000 }, async t => {
+  const profile = mkdtempSync(path.join(os.tmpdir(), 'host-stall-'));
+  configureUserDataDir(profile);
+  const command = spawn(process.execPath, ['-e', IDLE], { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => {
+    command.kill('SIGKILL');
+    rmSync(profile, { recursive: true, force: true });
+  });
+  await once(command.stdout!, 'data');
+  if (process.platform === 'win32') os.setPriority(command.pid!, os.constants.priority.PRIORITY_NORMAL);
+  trackTaskExecutionProcess(command, 'claude', 'task');
+  const lowered = () => process.platform === 'darwin'
+    ? slowed(command.pid!)
+    : os.getPriority(command.pid!) === os.constants.priority.PRIORITY_BELOW_NORMAL;
+
+  const watcher = startHostProcessPriority();
+  t.after(() => watcher.stop());
+  await watcher.tickOnce();
+  assert.equal(lowered(), false);
+
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500);
+  await nextLoopTurn();
+  await nextLoopTurn();
+  await watcher.tickOnce();
+  assert.equal(lowered(), true);
 });

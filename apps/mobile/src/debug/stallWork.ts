@@ -5,7 +5,8 @@ const additionalWork = {
   history_compare: 0, react_render: 0,
 };
 export const stallPhases = Object.freeze(Object.keys(additionalWork) as (keyof typeof additionalWork)[]);
-export type StallWork = typeof additionalWork & { frameHandleMs: number; messageBuildMs: number; cryptoMs: number };
+type StallTotals = typeof additionalWork & { frameHandleMs: number; messageBuildMs: number; cryptoMs: number };
+export type StallWork = StallTotals & { longestCallMs: Partial<Record<keyof StallTotals, number>> };
 
 const localOnlyWork = { home_snapshot: 0, schedule_index: 0, direct_parse: 0 };
 type LocalOnlyPhase = keyof typeof localOnlyWork;
@@ -20,7 +21,7 @@ const localPhaseLabels: Partial<Record<LocalPhase, string>> = {
   cryptoMs: 'crypto',
 };
 
-function emptyWork(): StallWork {
+function emptyWork(): StallTotals {
   return { ...additionalWork, frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 };
 }
 
@@ -34,11 +35,14 @@ export function markRenderTimed(): void {
   renderTimed = true;
 }
 
-let active: ReturnType<typeof createWindow<keyof StallWork>> | undefined;
-let local: ReturnType<typeof createWindow<keyof StallWork | LocalOnlyPhase>> | undefined;
+let active: ReturnType<typeof createWindow<keyof StallTotals>> | undefined;
+let local: ReturnType<typeof createWindow<keyof StallTotals | LocalOnlyPhase>> | undefined;
 
 function createWindow<K extends string>(now: () => number, totals: Record<K, number>, reportFailure?: () => void) {
-  const window = { now: readClock, totals, parent: undefined as K | undefined, failed: false };
+  const window = {
+    now: readClock, totals, longestCallMs: {} as Partial<Record<K, number>>,
+    parent: undefined as K | undefined, nestedMs: 0, failed: false,
+  };
   function readClock(): number {
     try {
       return now();
@@ -59,12 +63,13 @@ export function startStallWork(now: () => number) {
   });
   active = window;
   return {
-    take() {
+    take(): StallWork | undefined {
       if (window.failed) return undefined;
-      const totals = window.totals;
+      const { totals, longestCallMs } = window;
       window.totals = emptyWork();
+      window.longestCallMs = {};
       if (!renderTimed) totals.react_render = NaN;
-      return totals;
+      return { ...totals, longestCallMs };
     },
     stop() {
       if (active === window) active = undefined;
@@ -104,16 +109,20 @@ function timeInWindow<K extends string, A extends unknown[], T>(
   work: (...args: A) => T,
   args: A,
 ): T {
-  const { parent, totals, now } = window;
+  const { parent, totals, longestCallMs, nestedMs, now } = window;
+  if (parent === key) return work(...args);
   const started = now();
   window.parent = key;
+  window.nestedMs = 0;
   try {
     return work(...args);
   } finally {
     const elapsed = now() - started;
+    const ownMs = elapsed - window.nestedMs;
     window.parent = parent;
-    totals[key] += elapsed;
-    if (parent) totals[parent] -= elapsed;
+    window.nestedMs = nestedMs + elapsed;
+    totals[key] += ownMs;
+    longestCallMs[key] = Math.max(longestCallMs[key] ?? 0, ownMs);
   }
 }
 
@@ -125,7 +134,7 @@ export function timedLocalStallWork<A extends unknown[], T>(key: LocalOnlyPhase,
   };
 }
 
-export function timedStallWork<A extends unknown[], T>(key: keyof StallWork, work: (...args: A) => T) {
+export function timedStallWork<A extends unknown[], T>(key: keyof StallTotals, work: (...args: A) => T) {
   const timeAutomatic = (...args: A): T => {
     const window = active;
     if (!window || window.failed) return work(...args);

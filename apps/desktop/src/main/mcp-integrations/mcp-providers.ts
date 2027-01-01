@@ -236,7 +236,7 @@ import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.j
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
 import { parseBlobUrl, readFile as readAvatarBlob, resolveSafe as resolveMediaSafe } from '../cindy-media/blobStore.desktop.js';
-import { summarizeDirectGroupAttachments } from '../maker-ipc/chatServerGroupAttachmentsCore.js';
+import { directAttachmentTargetResolver, summarizeDirectGroupAttachments } from '../maker-ipc/chatServerGroupAttachmentsCore.js';
 import { sessionCanRead } from '../cindy-media/ledger.js';
 import { authorizeGroupAvatar, authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
 import { parseSessionCreatedBy, resolveDispatchGroupOrigin } from '../../shared/sessionOrigin.js';
@@ -801,14 +801,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             readFile: url => readAvatarBlob(url),
             resolveSafe: url => resolveMediaSafe(url),
           },
-          resolveGroupName: async (callerSessionId, selector) => {
-            const service = tryGetBotGroupChatService()?.agentTools;
-            if (!service) return undefined;
-            const target = selector ?? service.defaultGroupForSession(callerSessionId);
-            if (!target) return undefined;
-            const group = await service.getGroup({ groupId: target });
-            return group.ok && typeof group.name === 'string' && group.name ? group.name : undefined;
-          },
+          resolveTarget: directAttachmentTargetResolver({
+            getService: () => tryGetBotGroupChatService()?.agentTools,
+            withAccountDataAccess,
+            authorizeGroupLane: (id, botId) => authorizeGroupTool(id, botId, 'owner-action'),
+            readLiveGroupSource: id => readGroupToolSource(id),
+          }),
         }),
     }),
   });
