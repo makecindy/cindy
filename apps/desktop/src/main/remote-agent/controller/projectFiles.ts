@@ -235,7 +235,9 @@ async function scan(
 }
 
 async function readCandidates(candidates: readonly Candidate[], budget: Budget, out: RemoteAgentWireFile[]): Promise<void> {
-  for (const candidate of candidates) {
+  const ordered = [...candidates].sort((a, b) =>
+    Number(a.path.endsWith('/agents/openai.yaml')) - Number(b.path.endsWith('/agents/openai.yaml')));
+  for (const candidate of ordered) {
     if (!candidate.entry) continue;
     const data = await readLimited(candidate.local, budget);
     if (data) out.push({ path: candidate.path, data: data.toString('base64') });
@@ -409,11 +411,21 @@ export async function collectPersonalConfig(
   const home = options.home ?? os.homedir();
   const budget = newBudget(options);
   const personal: RemoteAgentWirePersonal = { files: [] };
-  const projectEntries = new Set(projectFiles.map((file) => file.path.split('/').slice(0, 3).join('/')));
+  const occupiedPaths = projectFiles.map(file => file.path);
+  if (kind === 'codex' && options.workingDir && occupiedPaths.some(file => file.startsWith('.agents/skills/'))) {
+    const [agents, codex] = await Promise.all(['.agents', '.codex'].map(dir =>
+      fs.realpath(path.join(options.workingDir!, dir, 'skills')).catch(() => undefined)));
+    if (agents && agents === codex) {
+      for (const file of projectFiles) {
+        if (file.path.startsWith('.agents/skills/')) occupiedPaths.push('.codex' + file.path.slice('.agents'.length));
+      }
+    }
+  }
+  const projectEntries = new Set(occupiedPaths.map(file => file.split('/').slice(0, 3).join('/')));
   const seenDirectSkills = new Set<string>();
   const seenSubEntries = new Set<string>();
-  for (const file of projectFiles) {
-    const parts = file.path.split('/');
+  for (const file of occupiedPaths) {
+    const parts = file.split('/');
     if (parts.length < 3 || parts[1] !== 'skills') continue;
     if ((parts.length === 3 && /\.md$/i.test(parts[2])) || (parts.length === 4 && /^skill\.md$/i.test(parts[3]))) {
       seenDirectSkills.add(parts.slice(0, 3).join('/'));

@@ -859,6 +859,31 @@ describe('what gets synced', () => {
     });
   });
 
+  it('allocates the project budget to Pi skill manifests before optional metadata', async () => {
+    const project = path.join(root, 'many-skills');
+    for (let i = 0; i < 300; i++) {
+      const dir = path.join(project, '.agents', 'skills', String(i));
+      write(path.join(dir, 'SKILL.md'), 'manifest');
+      write(path.join(dir, 'agents', 'openai.yaml'), 'metadata');
+    }
+    const files = await collectProjectInstructionFiles(project, { kind: 'pi' });
+    expect(files.filter(file => file.path.endsWith('/SKILL.md'))).toHaveLength(300);
+    expect(files).toHaveLength(512);
+  });
+
+  it('keeps a linked Codex project skill ahead of a personal skill with the same name', async () => {
+    const workingDir = path.join(root, 'linked-codex');
+    const home = path.join(root, 'home-codex');
+    write(path.join(workingDir, '.agents', 'skills', 'deploy', 'SKILL.md'), 'project');
+    linkDir(path.join(workingDir, '.agents', 'skills'), path.join(workingDir, '.codex', 'skills'));
+    write(path.join(home, '.codex', 'skills', 'deploy', 'SKILL.md'), 'personal');
+    const files = await collectProjectInstructionFiles(workingDir, { kind: 'codex' });
+    const config = await collectPersonalConfig('codex', files, { workingDir, home, env: {} });
+    expect(decode(files)).toEqual({ '.agents/skills/deploy/SKILL.md': 'project' });
+    expect(config.personal.files).toEqual([]);
+    expect(config.roots).toEqual([]);
+  });
+
   it('skips disabled project skills including nested namespace skills', async () => {
     const project = path.join(root, 'proj-disabled-skills');
     const kept = path.join(project, '.agents', 'skills', 'kept', 'SKILL.md');
