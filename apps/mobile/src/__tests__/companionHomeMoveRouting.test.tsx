@@ -8,13 +8,15 @@ const h = vi.hoisted(() => ({
   disk: new Map<string, string>(),
   route: {} as Record<string, string>,
   get: vi.fn(),
+  cloudActors: vi.fn(),
+  realm: 'global',
   invoke: vi.fn(),
   router: { replace: vi.fn(), setParams: vi.fn(), back: vi.fn(), dismiss: vi.fn(), canGoBack: () => true },
   auth: { user: { id: 'owner' }, accountGeneration: 1, isAuthenticated: true },
   translation: { t: (key: string) => key, i18n: { language: 'en' } },
   link: {
     openLink: async () => {}, invoke: (...args: unknown[]) => h.invoke(...args), connectionEpoch: 1, status: 'online',
-    onRemoteResourceChanged: () => () => {}, subscribe: () => {}, unsubscribe: () => {},
+    readDeviceList: async () => ({ devices: [] }), getPresenceAvailability: () => true, onRemoteResourceChanged: () => () => {}, subscribe: () => {}, unsubscribe: () => {},
   },
 }));
 
@@ -51,6 +53,15 @@ vi.mock('expo-router', async () => {
   };
 });
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
+vi.mock('@/chat/useChatServer', () => {
+  const adapter = {
+    userId: 'owner', get realm() { return h.realm; }, owner: 'owner', enabled: true,
+    current: () => true, subscribeActorsChanged: () => () => undefined,
+    client: { capabilities: async () => ({ companionHome: true }), actors: h.cloudActors,
+      cindyCompanionIds: async () => [] },
+  };
+  return { useChatClient: () => adapter };
+});
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('react-i18next', () => ({ useTranslation: () => h.translation }));
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key, language: 'en' }, i18n: { t: (key: string) => key } }));
@@ -103,7 +114,8 @@ async function coldStartApp() {
     import('@/device-link/mobileMakerTransport'), import('@/session/useRemoteResourceSession'),
   ]);
   const { getActiveMobileSessionRealm } = await import('@/config/env');
-  auth.setMobileAuthOwner('owner', 'global');
+  h.realm = getActiveMobileSessionRealm();
+  auth.setMobileAuthOwner('owner', getActiveMobileSessionRealm());
   await cache.readRemoteResourceSnapshot('owner');
   return { realm: getActiveMobileSessionRealm(), cache, store: store.remoteSessionStore, sessions, layout, links, transport, resourceSession };
 }
@@ -143,10 +155,15 @@ async function coldLinkSend(link: string) {
     ...(target.messageClientId ? { focusClientId: target.messageClientId } : {}) };
   let routed = '';
   let blocked = false;
+  const { useCloudCompanionHome } = await import('@/chat/useCloudCompanion');
+  function ReadOwnership() {
+    useCloudCompanionHome(true);
+    return null;
+  }
   await mount(<app.layout.SessionTaskLayout>{chrome => {
     routed = chrome.resolvedDeviceId;
     blocked = Boolean(chrome.companionSendNeedsConfirmation);
-    return null;
+    return <ReadOwnership />;
   }}</app.layout.SessionTaskLayout>);
   await settle();
   expect(blocked).toBe(false);
@@ -161,6 +178,9 @@ beforeEach(() => {
   h.disk.clear();
   h.route = {};
   h.invoke.mockResolvedValue({});
+  h.cloudActors.mockRejectedValue(new Error('fixture offline'));
+  h.auth.user.id = 'owner';
+  h.link.connectionEpoch = 1;
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
@@ -220,6 +240,94 @@ describe('companion home move with the same main task on both computers', { time
     }
   });
 
+  it('does not rewrite an explicit link using restored cloud ownership', async () => {
+    const warm = await coldStartApp();
+    await warm.cache.cacheRemoteResourceItems('owner', 'teammates', [row(AIR, 100)]);
+    await warm.cache.cacheCloudHome('owner', warm.realm, {
+      supported: true, deviceNames: [],
+      actors: [{ id: 'actor-1', kind: 'bot', externalId: 'bot-1', name: 'Buddy', homeDeviceId: 'air', avatar: null } as never],
+    });
+    const app = await coldStartApp();
+    const preview = app.sessions.teammateSessionPreview(row(AIR, 100), 'owner', 'en')!;
+    app.store.setDeviceSessions(AIR.deviceId, AIR.deviceName, [{ ...preview, companion: { id: 'bot-1', role: 'canonical' } }]);
+    h.route = { sessionId: SESSION, deviceId: PRO.deviceId };
+    let chrome: import('@/session/SessionTaskLayout').SessionTaskChrome | undefined;
+    await mount(<app.layout.SessionTaskLayout>{value => { chrome = value; return null; }}</app.layout.SessionTaskLayout>);
+    expect(chrome?.resolvedDeviceId).toBe(AIR.deviceId);
+    expect(chrome?.companionSendNeedsConfirmation).toBe(true);
+    expect(h.router.setParams).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('keeps a mounted draft during ownership change, attachment=%s', async attachment => {
+    const app = await coldStartApp();
+    const { useIncomingShareComposer } = await import('@/session/useIncomingShareComposer');
+    const { createComposerDraftSource } = await import('@/session/composerDraftSource');
+    const { textComposerDocument } = await import('@/session/composerDocument');
+    const { useCloudCompanionHome } = await import('@/chat/useCloudCompanion');
+    const preview = app.sessions.teammateSessionPreview(row(AIR, 100), 'owner', 'en')!;
+    app.store.setDeviceSessions(AIR.deviceId, AIR.deviceName, [{ ...preview, companion: { id: 'bot-1', role: 'canonical' } }]);
+    h.route = { sessionId: SESSION, deviceId: PRO.deviceId };
+    h.cloudActors.mockRejectedValue(new Error('fixture pending'));
+    type Chrome = import('@/session/SessionTaskLayout').SessionTaskChrome;
+    let chrome: Chrome | undefined;
+    let refresh: (() => Promise<void>) | undefined;
+    let draft: ReturnType<typeof createComposerDraftSource> | undefined;
+    function Probe({ value }: {value: Chrome}) {
+      const [source] = React.useState(() => createComposerDraftSource(textComposerDocument('keep synthetic draft')));
+      draft = source;
+      const cloud = useCloudCompanionHome(true);
+      refresh = cloud.refresh;
+      useIncomingShareComposer({ destination: '', ready: false, shareRouteHandoff: value.shareRouteHandoff,
+        sessionTarget: { deviceId: value.resolvedDeviceId, sessionId: SESSION, draftSource: source,
+          hasAttachmentInput: () => attachment, hasPendingAction: () => false, resumeHomeMove: value.resumeHomeMove },
+        appendText: () => undefined, attachmentCount: Number(attachment), enqueueUploads: vi.fn(), getPendingUploadCount: () => 0,
+        onError: () => undefined });
+      return null;
+    }
+    await mount(<app.layout.SessionTaskLayout>{value => { chrome = value; return <Probe value={value} />; }}</app.layout.SessionTaskLayout>);
+    const originalDraft = draft!;
+    await act(async () => {
+      await app.cache.cacheRemoteResourceItems('owner', 'teammates', [row(PRO, 100)]);
+      h.cloudActors.mockResolvedValue([{ id: 'actor-1', kind: 'bot', externalId: 'bot-1', name: 'Buddy', homeDeviceId: 'pro', avatar: null }]);
+      await refresh!();
+    });
+    expect(chrome?.resolvedDeviceId).toBe(AIR.deviceId);
+    expect(chrome?.companionSendNeedsConfirmation).toBe(true);
+    expect(chrome?.confirmedCompanionDraftMove).toBeDefined();
+    if (!attachment) {
+      await act(async () => { expect(chrome?.confirmedCompanionDraftMove?.continue()).toBe(true); });
+      expect(chrome?.resolvedDeviceId).toBe(PRO.deviceId);
+      expect(draft).toBe(originalDraft);
+      expect(draft?.getSnapshot().draft).toBe('keep synthetic draft');
+    } else {
+      expect(chrome?.confirmedCompanionDraftMove?.continue()).toBe(false);
+      expect(chrome?.resolvedDeviceId).toBe(AIR.deviceId);
+      expect(draft).toBe(originalDraft);
+    }
+  });
+
+  it('does not reuse a different account or connection’s ownership reply', async () => {
+    const app = await coldStartApp();
+    const auth = await import('@/auth/authOwnerGeneration');
+    const { useCloudCompanionHome, useConfirmedCloudCompanionActors } = await import('@/chat/useCloudCompanion');
+    let homes: readonly import('@/chat/chatServerClient').ChatActor[] = [];
+    let refresh: (() => Promise<void>) | undefined;
+    function Probe() {
+      homes = useConfirmedCloudCompanionActors(h.link.connectionEpoch);
+      refresh = useCloudCompanionHome(true).refresh;
+      return null;
+    }
+    h.cloudActors.mockResolvedValue([{ id: 'actor-1', kind: 'bot', externalId: 'bot-1', name: 'Buddy', homeDeviceId: 'pro', avatar: null }]);
+    await mount(<Probe />);
+    await act(async () => { await refresh!(); });
+    expect(homes.map(actor => actor.homeDeviceId)).toEqual([PRO.deviceId]);
+    h.cloudActors.mockRejectedValue(new Error('fixture offline'));
+    await act(async () => { h.link.connectionEpoch += 1; root!.render(<Probe />); });
+    expect(homes).toEqual([]);
+    await act(async () => { auth.setMobileAuthOwner('other', app.realm); root!.render(<Probe />); });
+    expect(homes).toEqual([]);
+  });
+
   it('keeps a message link on the computer that created it', async () => {
     const app = await coldStartApp();
     await app.cache.cacheRemoteResourceItems('owner', 'teammates', [row(AIR, 100), row(PRO, 100)]);
@@ -236,6 +344,7 @@ describe('companion home move with the same main task on both computers', { time
       actors: [{ id: 'actor-1', kind: 'bot', externalId: 'bot-1', name: 'Buddy', homeDeviceId: 'pro', avatar: null } as never],
     });
 
+    h.cloudActors.mockResolvedValue([{ id: 'actor-1', kind: 'bot', externalId: 'bot-1', name: 'Buddy', homeDeviceId: 'pro', avatar: null }]);
     expect(await coldLinkSend(`cindy://session/${SESSION}?device=air`)).toEqual(['pro']);
   });
 });

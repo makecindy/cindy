@@ -1405,7 +1405,7 @@ export default function SessionScreen() {
   );
 }
 
-function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind, companionSendNeedsConfirmation }: SessionTaskChrome) {
+function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance, resolvedDeviceId, resolvedSessionId, shareRouteHandoff, resumeHomeMove, preserveLocalDraftOnRebind, companionSendNeedsConfirmation, canSubmitCompanionDraft, confirmedCompanionDraftMove }: SessionTaskChrome) {
   const styles = useThemedStyles(makeStyles);
   const composerPullThrough = useComposerPullThroughBridge();
   const { colors, mode } = useTheme();
@@ -6455,6 +6455,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     paused: Boolean(
       queueEditing ||
         messageEditing ||
+        companionSendNeedsConfirmation ||
         isCompanionSubpage ||
         !sessionId ||
         !deviceId ||
@@ -8314,9 +8315,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       },
     });
   };
-  const checkCompanionSendTarget = useStableReturningCallback(() => {
-    if (!companionSendNeedsConfirmation) return true;
-    setError(t('session.screen.sessionNotSyncedRetry'));
+  const checkCompanionSendTarget = useStableReturningCallback((offerMove: boolean) => {
+    if (canSubmitCompanionDraft?.() ?? !companionSendNeedsConfirmation) return true;
+    if (offerMove && confirmedCompanionDraftMove) {
+      if (!confirmedCompanionDraftMove.canContinue()) {
+        setError(t('session.screen.companionMoveKeepFiles'));
+      } else {
+        Alert.alert(t('session.screen.companionMoveDraftTitle', { name: confirmedCompanionDraftMove.deviceName }),
+          t('session.screen.companionMoveDraftBody'), [
+            { text: t('session.common.cancel'), style: 'cancel' },
+            { text: t('session.screen.companionMoveDraftAction'), onPress: () => {
+              if (confirmedCompanionDraftMove.continue()) setError(null);
+            } },
+          ]);
+      }
+    } else {
+      setError(t('session.screen.sessionNotSyncedRetry'));
+    }
     return false;
   }, () => false);
 
@@ -8331,14 +8346,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   } = {}) {
     const clickedAt = Date.now();
     const editsExistingInput = Boolean(queueEditingRef.current || options.messageEditResend);
-    const confirmNewInputTarget = () => editsExistingInput || checkCompanionSendTarget();
+    const confirmNewInputTarget = (offerMove = false) => editsExistingInput || checkCompanionSendTarget(offerMove);
     const independent = options.independentText !== undefined;
     let messageAccepted = false;
     const cancellationPending = () => getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
       && record.item.sessionId === sessionId && record.cancelRequested && hasUncreatedHostSession(record));
     if (cancellationPending()) return;
     if (messageEditSubmittingRef.current && !options.messageEditResend) return;
-    if (!composerDraftHydrated || !confirmNewInputTarget()) return;
+    if (!composerDraftHydrated || !confirmNewInputTarget(true)) return;
     if (boundByokNeedsReselection) {
       setError(t('session.common.boundByokReselect'));
       setModelSheetOpen(true);
@@ -14437,7 +14452,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const target = parseSessionDeepLinkUrl(url);
     if (!target) return;
     const sharedPeer = isSharedTaskPeer(target.deviceId) ? target.deviceId : null;
-    if (target.sessionId === sessionId && (!sharedPeer || sharedPeer === deviceId)) {
+    const targetSession = remoteSessionStore.getSessions().find((item) =>
+      item.id === target.sessionId && (!sharedPeer || item.deviceLinkDeviceId === sharedPeer));
+    const explicitCompanionDevice = !target.messageClientId && !sharedPeer
+      && targetSession?.source === 'bot' && targetSession.companion?.role === 'canonical' ? target.deviceId : null;
+    const changesCompanionDevice = explicitCompanionDevice
+      && remoteSessionStore.resolveCanonicalDeviceId(explicitCompanionDevice) !== remoteSessionStore.resolveCanonicalDeviceId(deviceId);
+    if (!changesCompanionDevice && target.sessionId === sessionId && (!sharedPeer || sharedPeer === deviceId)) {
       if (target.messageClientId) {
         router.setParams({
           focusClientId: target.messageClientId,
@@ -14446,14 +14467,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return;
     }
-    const targetSession = remoteSessionStore.getSessions().find((item) =>
-      item.id === target.sessionId && (!sharedPeer || item.deviceLinkDeviceId === sharedPeer));
-    const targetDeviceId = resolveSessionLinkDeviceId({
+    const targetDeviceId = explicitCompanionDevice || resolveSessionLinkDeviceId({
       listedDeviceId: targetSession?.canonicalDeviceId
         ?? targetSession?.deviceLinkDeviceId
         ?? remoteSessionStore.getSessionDeviceId(target.sessionId),
       linkedDeviceId: target.deviceId,
       currentDeviceId: deviceId,
+      preserveLinkedDevice: Boolean(target.messageClientId),
+      canonicalizeDeviceId: remoteSessionStore.resolveCanonicalDeviceId,
     });
     if (!targetDeviceId) {
       setError(t('session.screen.sessionDeviceNotFound'));
@@ -14462,7 +14483,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pushSessionDrillDown(router, {
       sessionId: target.sessionId,
       deviceId: targetDeviceId,
-      deviceName: targetSession?.deviceLinkDeviceName
+      deviceName: (explicitCompanionDevice && explicitCompanionDevice !== targetSession?.deviceLinkDeviceId
+        ? explicitCompanionDevice : targetSession?.deviceLinkDeviceName)
         ?? (targetDeviceId === deviceId ? deviceName : undefined)
         ?? (sharedPeer ? t('sharedTask.hostDevice') : targetDeviceId),
       ...(target.messageClientId

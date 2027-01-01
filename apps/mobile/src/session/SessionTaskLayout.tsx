@@ -4,7 +4,8 @@ import { forwardNavigationLock } from '@/utils/navigationLock';
 import { usePendingOpenArrival } from './pendingOpen';
 import type { Href } from 'expo-router';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { getActiveMobileSessionRealm } from '@/config/env';
+import { getConfirmedCloudCompanionActors, useConfirmedCloudCompanionActors } from '@/chat/useCloudCompanion';
+import { useStableReturningCallback } from '@/hooks/useStableCallback';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
@@ -12,7 +13,6 @@ import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import {
-  peekCachedCloudHome,
   peekRemoteResourceSnapshot,
   readRemoteResourceSnapshot,
   remoteResourceCacheRevision,
@@ -63,6 +63,8 @@ export interface SessionTaskChrome {
   resumeHomeMove?: () => void;
   resolvedDeviceId: string;
   companionSendNeedsConfirmation?: boolean;
+  canSubmitCompanionDraft?: () => boolean;
+  confirmedCompanionDraftMove?: { deviceName: string; canContinue(): boolean; continue(): boolean };
   preserveLocalDraftOnRebind: boolean;
   resolvedSessionId?: string;
   shareRouteHandoff: ReturnType<typeof useIncomingShareRouteHandoff>;
@@ -95,6 +97,8 @@ export function SessionTaskLayout({ children }: {
   const pageLink = explicitlyLinked?.source === 'plugin-page' || listedSession?.source === 'plugin-page';
   const { user, accountGeneration } = useAuth();
   const { status, connectionEpoch } = useDeviceLinkPeerConnection();
+  const confirmedActors = useConfirmedCloudCompanionActors(connectionEpoch);
+  const [approvedDraftMove, setApprovedDraftMove] = useState<string | null>(null);
   const { getPresenceAvailability } = useDeviceLinkActions();
   const cachedHome = pageLink
     || readRouteParam(params.resourceThreadRootSessionId)
@@ -225,18 +229,35 @@ export function SessionTaskLayout({ children }: {
         companion && linkedDeviceId === previous.deviceId ? readRouteParam(params.deviceName) : undefined,
       ) || previous.deviceId
     : previous?.deviceId;
-  const heldTarget = sameOwner && companion && composer
+  const linkedPhysicalDevice = linkedDeviceId && (remoteSessionStore.resolveCanonicalDeviceId?.(linkedDeviceId) || linkedDeviceId);
+  const marker = listedSession?.source === 'bot' && listedSession.companion?.role === 'canonical' ? listedSession.companion : null;
+  const matchesHome = (actors: typeof confirmedActors) => Boolean(status === 'online' && canResolveHome && marker
+    && companionHomeTarget?.botId === marker.id && actors.some(actor => actor.kind === 'bot' && !actor.retired
+      && actor.externalId === marker.id
+      && (remoteSessionStore.resolveCanonicalDeviceId?.(actor.homeDeviceId) || actor.homeDeviceId) === entryDeviceId));
+  const confirmedHome = matchesHome(confirmedActors);
+  const draftMoveKey = confirmedHome && entrySessionId === sessionId && sameOwner
+    && previous.deviceId !== entryDeviceId && composer?.sessionId === sessionId
+    ? JSON.stringify([authOwner.generation, connectionEpoch, sessionId, marker!.id, previous.deviceId, entryDeviceId]) : null;
+  const draftMoveApproved = !!draftMoveKey && approvedDraftMove === draftMoveKey && !!composer?.canMoveTextDraft();
+  const continueDraftMove = useStableReturningCallback((key: string) => {
+    if (!draftMoveKey || draftMoveKey !== key || !composer?.canMoveTextDraft()
+      || !matchesHome(getConfirmedCloudCompanionActors(connectionEpoch))) return false;
+    setApprovedDraftMove(key);
+    return true;
+  }, () => false);
+  const heldTarget = !draftMoveApproved && sameOwner && companion && composer
     && (entryDeviceId !== previousTransport || entrySessionId !== composer.sessionId)
     && composer.hasUnsentWork() ? composer : null;
   const needsCompanionCanonicalLookup = !heldTarget && entrySessionId === null;
   const activeSessionId = heldTarget?.sessionId ?? entrySessionId ?? sessionId;
   const activeDeviceId = heldTarget ? previousTransport || heldTarget.deviceId : entryDeviceId;
-  const sameEntry = sameOwner && previous.sessionId === activeSessionId && previousTransport === activeDeviceId;
+  const sameEntry = sameOwner && previous.sessionId === activeSessionId && (previousTransport === activeDeviceId || draftMoveApproved);
   const boundaryKey = sameEntry ? previous.key : (previous?.key ?? 0) + 1;
   const preserveMountedCompanion = Boolean(sameEntry && companion && previous.handoff.composer
     && (previous.rebound || previous.deviceId !== activeDeviceId));
   const preserveLocalDraftOnRebind = Boolean(sameEntry && canRebind
-    && (previous.preserveDraft || previous.deviceId !== activeDeviceId)
+    && (previous.preserveDraft || previous.deviceId !== activeDeviceId || draftMoveApproved)
     && previous.handoff.composer?.hasUnsentWork());
   useLayoutEffect(() => {
     const committed = committedIdentity.current;
@@ -246,20 +267,15 @@ export function SessionTaskLayout({ children }: {
     };
     if (committed && committed.key !== boundaryKey) forwardNavigationLock.reset();
   }, [activeDeviceId, activeSessionId, authOwner.generation, boundaryKey, preserveLocalDraftOnRebind, preserveMountedCompanion, shareRouteHandoff]);
-  const linkedPhysicalDevice = linkedDeviceId && (remoteSessionStore.resolveCanonicalDeviceId?.(linkedDeviceId) || linkedDeviceId);
   const activePhysicalDevice = activeDeviceId && (remoteSessionStore.resolveCanonicalDeviceId?.(activeDeviceId) || activeDeviceId);
-  const conflictingCompanion = canResolveHome && !routeResourceKind && linkedPhysicalDevice && activePhysicalDevice
-    && linkedPhysicalDevice !== activePhysicalDevice && listedSession?.source === 'bot'
-    && listedSession.companion?.role === 'canonical' ? listedSession.companion : null;
-  const cloudHome = conflictingCompanion && authOwner.accountId
-    ? peekCachedCloudHome(authOwner.accountId, getActiveMobileSessionRealm()) : null;
-  const companionSendNeedsConfirmation = Boolean(conflictingCompanion && (
-    !companionHomeTarget || companionHomeTarget.botId !== conflictingCompanion.id
-    || companionHomeTarget.deviceId !== activeDeviceId || !cloudHome?.supported
-    || !cloudHome.actors.some(actor => actor.kind === 'bot' && !actor.retired
-      && actor.externalId === conflictingCompanion.id
-      && (remoteSessionStore.resolveCanonicalDeviceId?.(actor.homeDeviceId) || actor.homeDeviceId) === activePhysicalDevice)
-  ));
+  const conflictingLink = canResolveHome && marker && !routeResourceKind && linkedPhysicalDevice
+    && activePhysicalDevice && linkedPhysicalDevice !== activePhysicalDevice;
+  const heldOffHome = heldTarget && marker && entryDeviceId !== activeDeviceId;
+  const companionSendNeedsConfirmation = Boolean(heldOffHome
+    || (conflictingLink && (!confirmedHome || entryDeviceId !== activeDeviceId)));
+  const canSubmitCompanionDraft = useStableReturningCallback(() => !heldOffHome
+    && (!conflictingLink || (entryDeviceId === activeDeviceId && matchesHome(getConfirmedCloudCompanionActors(connectionEpoch)))),
+  () => false);
   const readyHome = !companionSendNeedsConfirmation && !heldTarget && focused && entrySessionId && activeDeviceId
     ? companionHomeTarget : null;
   const activeSessionDetail = useRemoteSessionDetail(activeDeviceId, activeSessionId);
@@ -272,7 +288,7 @@ export function SessionTaskLayout({ children }: {
       ) ?? '')
     : '';
   useLayoutEffect(() => {
-    if (!readyHome) return;
+    if (!readyHome || !canSubmitCompanionDraft() || (approvedDraftMove && preserveLocalDraftOnRebind)) return;
     const originDevices = [...new Set([
       linkedDeviceId,
       listedSession?.deviceLinkDeviceId,
@@ -302,6 +318,9 @@ export function SessionTaskLayout({ children }: {
     activeDeviceId,
     activeSessionId,
     readyHome,
+    canSubmitCompanionDraft,
+    approvedDraftMove,
+    preserveLocalDraftOnRebind,
     shareRouteHandoff.owners,
     deviceId,
     linkedDeviceId,
@@ -313,7 +332,7 @@ export function SessionTaskLayout({ children }: {
     sessionId,
   ]);
   useEffect(() => {
-    if (!readyHome) return;
+    if (!readyHome || !canSubmitCompanionDraft()) return;
     const needsDeviceUpdate = activeDeviceId !== linkedDeviceId;
     const needsSessionUpdate = activeSessionId !== sessionId;
     const needsResourceParams = routeResourceKind !== 'bot'
@@ -332,6 +351,7 @@ export function SessionTaskLayout({ children }: {
     activeDeviceId,
     activeSessionId,
     readyHome,
+    canSubmitCompanionDraft,
     companionTargetDeviceName,
     linkedDeviceId,
     routeResourceCollectionId,
@@ -589,6 +609,12 @@ export function SessionTaskLayout({ children }: {
               preserveLocalDraftOnRebind,
               resolvedDeviceId: activeDeviceId,
               companionSendNeedsConfirmation,
+              canSubmitCompanionDraft,
+              ...(heldTarget && draftMoveKey ? { confirmedCompanionDraftMove: {
+                deviceName: companionTargetDeviceName || entryDeviceId,
+                canContinue: heldTarget.canMoveTextDraft,
+                continue: () => continueDraftMove(draftMoveKey),
+              } } : {}),
               shareRouteHandoff,
               beforeSessionSwitchRef,
               deferSendNavigationRef,

@@ -64,6 +64,7 @@ export function useIncomingShareComposer(options: {
   const selectedDeviceId = options.deviceSelection?.selectedId;
   const selectDevice = options.deviceSelection?.select;
   const pendingBatch = useRef<PendingShare | null>(null);
+  const batchRef = useRef(batch); batchRef.current = batch;
   const handoff = options.shareRouteHandoff;
 
   const targetDeviceId = options.sessionTarget?.deviceId;
@@ -74,11 +75,16 @@ export function useIncomingShareComposer(options: {
       || target.hasPendingAction()
       || composerDocumentHasContent(target.draftSource.getSnapshot().document));
   }, []);
+  const canMoveTextDraft = useCallback(() => {
+    const target = latest.current.sessionTarget;
+    return !!target && !batchRef.current && !pendingBatch.current && !target.hasAttachmentInput() && !target.hasPendingAction()
+      && target.draftSource.getSnapshot().document.nodes.every(node => node.type === 'text' && !node.slashCommand);
+  }, []);
   useLayoutEffect(() => {
     if (!handoff || !targetDeviceId || !targetSessionId) return;
-    handoff.composer = { deviceId: targetDeviceId, sessionId: targetSessionId, hasUnsentWork };
+    handoff.composer = { deviceId: targetDeviceId, sessionId: targetSessionId, hasUnsentWork, canMoveTextDraft };
     return () => { handoff.composer = null; };
-  }, [handoff, targetDeviceId, targetSessionId, hasUnsentWork]);
+  }, [handoff, targetDeviceId, targetSessionId, hasUnsentWork, canMoveTextDraft]);
   const resumeHomeMove = options.sessionTarget?.resumeHomeMove;
   const draftSource = options.sessionTarget?.draftSource;
   const resumeHomeMoveIfIdle = useCallback(() => {

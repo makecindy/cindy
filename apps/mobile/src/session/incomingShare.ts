@@ -395,7 +395,7 @@ export function useIncomingShareRouteHandoff(routeKey: string, taskDestination: 
   const handoff = useMemo(() => ({
     routeKey,
     owners,
-    composer: null as { deviceId: string; sessionId: string; hasUnsentWork(): boolean } | null,
+    composer: null as { deviceId: string; sessionId: string; hasUnsentWork(): boolean; canMoveTextDraft(): boolean } | null,
     mounted: false,
     retain(batch: IncomingShareBatch) {
       const current = pendingBatches.find(item => item === batch);
