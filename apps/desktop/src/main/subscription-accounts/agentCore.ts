@@ -683,7 +683,8 @@ function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: Subscrip
         };
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
-          const retryIdentity = currentCodexAccountReadRetryIdentity();
+          const retryIdentity = currentCodexAccountReadRetryIdentity({ agentKind: target.kind,
+            providerId: options.providerId?.trim() || null, remoteHostId: options.remoteHostId, deviceHosted: !!options.deviceHosted });
           const startLegacy = async () => {
             if (retryIdentity) throw new AgentStartupStoppedError(codexAccountReadRetryIdentityChanged());
             const owner = activeOwnerScopeKey();

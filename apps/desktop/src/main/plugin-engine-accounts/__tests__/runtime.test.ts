@@ -155,6 +155,7 @@ const {
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
   onLocalPluginAccountQuotaModelsChanged,
+  pluginEngineFailureCause,
   pluginUsageState,
   warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
@@ -687,6 +688,35 @@ describe('plugin engine account pool', () => {
     h.status.set(A, { state: 'signed-in', fingerprint: 'different' });
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
     expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+  });
+
+  it.each([
+    ['declares no models', undefined, []],
+    ['declares a model without speeds', [{ id: 'extra', name: 'Extra', efforts: ['low', 'high'] }], [{ id: 'extra' }]],
+  ])('lists engines from saved data without asking the plugin to recheck its accounts when it %s', async (_name, declared, models) => {
+    const { registerPluginEnginesIpc, listPluginEngineViews } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {}, assertTrusted: () => {}, broadcast: () => {}, notifyRemoteChanged: () => {},
+      accountProviders: { list: listPluginEngineSeparateProviders, models: readPluginEnginePoolModels, onChange: () => () => {} },
+    });
+    if (declared) h.harnesses[0]!.models = declared;
+    const checks = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'extra' }]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+      checks.mockClear();
+      expect(listPluginEngineViews({ cachedOnly: true })).toMatchObject([{ providerId: PROVIDER, models }]);
+      expect(checks).not.toHaveBeenCalled();
+      expect(listPluginEngineViews()).toMatchObject([{ providerId: PROVIDER, models }]);
+      expect(checks).toHaveBeenCalled();
+      await warmPluginEnginePoolAccounts(PROVIDER);
+    } finally {
+      vi.useRealTimers();
+      dispose();
+    }
   });
 
   it.each(['before', 'after'])('keeps a cold default lease report %s initial account confirmation', async order => {
@@ -1571,6 +1601,49 @@ describe('plugin engine account pool', () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  it('does not switch or cool plugin accounts when session/new or prompt returns acp-action-required', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const actionError = new AcpActionRequiredError({
+      kind: 'action-required',
+      userMessage: 'HTTP 529 overloaded_error [SUBSCRIPTION_ACCOUNT_LIMITED] Configure plugin settings',
+      action: 'open-plugin-settings',
+    });
+    const startupError = new AgentStartupStoppedError(actionError);
+    expect(pluginEngineFailureCause(startupError)).toEqual({
+      message: 'acp-action-required',
+      reason: 'acp-action-required',
+    });
+
+    const start = vi.fn(async (_options: StartSessionOptions) => {
+      throw startupError;
+    });
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'action-required-start', model: 'dsh-v1', workingDir: '/w',
+    })).rejects.toBe(startupError);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(A);
+
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'dsh-v1', ['task:action-required-run']);
+    expect(lease!.accountId).toBe(A);
+    expect(
+      lease!.observeFailure(
+        {
+          reason: 'acp-action-required',
+          errorStatus: 429,
+          message: 'HTTP 529 overloaded_error [SUBSCRIPTION_ACCOUNT_LIMITED] authentication_failed quota exceeded',
+        },
+        'dsh-v1',
+        'run',
+      ),
+    ).toBe(false);
+    lease!.release();
+
+    const next = await acquirePluginEngineAccount(PROVIDER, 'dsh-v1', ['task:action-required-after']);
+    expect(next!.accountId).toBe(A);
+    next!.release();
   });
 
   describe('switch to a reviewed Antigravity sign-in', () => {

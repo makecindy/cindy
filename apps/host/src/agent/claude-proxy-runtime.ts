@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { InboundAdmissionCtx, InboundRejection } from '@cindy/anthropic-compat-proxy';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { resolveLocalAgentClaudeSessionId } from '../../../desktop/src/main/local-agent/runtime.js';
 import { createAnthropicCompatProxyHost, type AnthropicCompatProxyHostPorts } from '../../../desktop/src/main/maker-host/anthropicCompatProxyHostCore.js';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/claude-gateway-config.js';
 import { forgetClaudeSessionRoute } from '../../../desktop/src/main/maker-host/claude-session-route-registry.js';
@@ -34,6 +35,16 @@ const header = (headers: Readonly<Record<string, string>>, name: string): string
   const value = headers[name];
   return typeof value === 'string' && value.length > 0 ? value : null;
 };
+
+export function createClaudeTaskLookup(sources: {
+  activeTasks(): readonly { id: string; requestSessionId: string }[];
+  hostedTask(sdkSessionId: string): string | null | undefined;
+}) {
+  return (sdkSessionId: string): string | null =>
+    sources.activeTasks().find(task => task.requestSessionId === sdkSessionId)?.id
+      ?? sources.hostedTask(sdkSessionId)
+      ?? resolveLocalAgentClaudeSessionId(sdkSessionId);
+}
 
 export function createHostClaudeProxyRuntime(options: {
   profileDir: string;
@@ -134,6 +145,7 @@ export function createHostClaudeProxyRuntime(options: {
     endpoint: () => proxy.getClaudeEndpoint(),
     resolveAgentEndpoint: () => proxy.resolveClaudeAgentEndpoint(),
     piGatewayRequestAgent: proxy.piGatewayRequestAgent,
+    trackRequestSession: proxy.trackClaudeRequestSession,
     inboundSecret: () => runtimeSecret,
     gatewayInboundSecret: () => gatewaySecret,
     registerPiProxySession: ((...args: Parameters<typeof registerPiProxySession>) => {

@@ -293,6 +293,9 @@ test('runtime-selection providerGroupSessionSwitch skips local provider admissio
       isTurnRunning: () => false,
       isHeldForDesktop: () => false,
       profileRouteStartupSignal: () => new AbortController().signal,
+      startPorts: () => ({
+        checkWorkDirExists: async (_sessionId: string, workingDir: string) => workingDir,
+      }),
       wakeSession() {},
       refreshQueuedRoute() {},
       cancelUsageLimitWait() {},

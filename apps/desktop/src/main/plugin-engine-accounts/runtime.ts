@@ -4,7 +4,11 @@ import { PluginEngineAccountModelUnavailableError } from './accountSelectionFail
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
-import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
+import {
+  ACP_ACTION_REQUIRED_REASON,
+  pluginPoolUnavailableMessage,
+  type PluginPoolRejection,
+} from '@cindy/maker-shared/error-redaction';
 import {
   hasResolvedPluginWindowModels,
   labelHasModelScope,
@@ -890,7 +894,7 @@ function canReusePassiveStatus(
 export function readPluginEnginePoolModels(
   providerId: string,
   pending?: Promise<unknown>[],
-  options?: { allowStale?: boolean; passive?: boolean },
+  options?: { allowStale?: boolean; passive?: boolean; cachedOnly?: boolean },
 ): CachedPluginEngineModel[] {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || ref.hostProviderId || isAppSessionBoundaryPending()) return [];
@@ -908,7 +912,7 @@ export function readPluginEnginePoolModels(
     const reuseStatus = options?.passive && !state.statusFlights.has(key)
       && canReusePassiveStatus(snapshot, account, ref.engineKey, now);
     if (!snapshot || (!reuseStatus && !isStatusFresh(snapshot, now))) {
-      if ((legacy.length || catalog?.pending || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
+      if (!options?.cachedOnly && (legacy.length || catalog?.pending || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
         const refresh = state.statusFlights.get(key) ?? readStatus(state, ref, account.id);
         if (pending) pending.push(refresh);
         else void refresh.catch(() => undefined);
@@ -2740,9 +2744,14 @@ export async function acquirePluginEngineAccount(
 
 export function pluginEngineFailureCause(error: unknown): unknown {
   let current: unknown = error;
-  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+  const visited = new Set<unknown>();
+  for (let depth = 0; depth < 4 && current instanceof Error && !visited.has(current); depth += 1) {
+    visited.add(current);
     const signals = (current as { signals?: unknown }).signals;
     if (signals && typeof signals === 'object') return { message: current.message, ...(signals as object) };
+    if (current.name === 'AcpActionRequiredError' || (current as { reason?: unknown }).reason === ACP_ACTION_REQUIRED_REASON) {
+      return { message: current.message, reason: ACP_ACTION_REQUIRED_REASON };
+    }
     if (current.name === 'AcpAuthRequiredError') return { message: current.message, reason: 'acp-auth-required' };
     const cause = (current as { cause?: unknown }).cause;
     if (!(cause instanceof Error)) break;

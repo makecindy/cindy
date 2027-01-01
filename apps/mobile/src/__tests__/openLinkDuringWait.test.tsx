@@ -104,6 +104,8 @@ const wire = vi.hoisted(() => {
 });
 vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: () => wire.open('relay') }));
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getItemAsync } from 'expo-secure-store';
 import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import * as responsiveness from '../device-link/unresponsiveDevicesStore';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
@@ -112,7 +114,9 @@ import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '
 import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
 import { isSharedTaskHostSessionLost, onSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
 import { withTransientRemoteRetry } from '../device-link/remoteRetry';
+import { onSessionsSubscriptionOutcome } from '../device-link/sessionsSubscriptionOutcome';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
+import { getActiveSelfHostedRelay, setActiveSelfHostedRelay } from '../device-link/selfHostedRelayRouting';
 import { presignMobileAttachmentUpload } from '../session/mobileAttachmentUpload';
 import { acquireDeviceSendSlot, expediteDeviceResponsivenessProbe, resetDeviceResponsivenessTracking, settleDeviceSend, unresponsiveDevicesStore } from '../device-link/unresponsiveDevicesStore';
 
@@ -718,6 +722,88 @@ describe('retrying a request that was refused on the phone', () => {
   });
 });
 
+describe('retrying a refused request after the self-hosted relay changes', () => {
+  const home = { relayId: 'home', name: 'Home', baseUrl: 'https://home.example.test', credential: 'first', signing: null };
+  const office = { ...home, relayId: 'office', name: 'Office', baseUrl: 'https://office.example.test' };
+  const invoke = (peer: string) => () => context.invoke(peer, 'maker:send', ['session', 'message']);
+  const invokes = () => wire.sent.filter(env => env.kind === 'invoke').length;
+  const finishBackoff = async () => {
+    for (let i = 0; i < 6; i++) {
+      await finishDial('relay');
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    }
+  };
+  afterEach(() => { setActiveSelfHostedRelay(null); });
+
+  it.each([
+    ['another relay is selected', home, office, 1],
+    ['the relay moves to another address', home, { ...home, baseUrl: office.baseUrl }, 1],
+    ['a relay replaces the official one', null, home, 1],
+    ['the official relay is restored', home, null, 1],
+    ['the same relay renews its credential', home, { ...home, credential: 'second' }, 2],
+  ] as const)('decides whether to write it again when %s', async (_name, before, after, attempts) => {
+    setActiveSelfHostedRelay(before);
+    await mount();
+    const attempt = vi.fn(invoke('host'));
+    await openWhileDialing(() => withTransientRemoteRetry(attempt, { maxAttempts: 2 }));
+    expect(invokes()).toBe(0);
+    await act(async () => { setActiveSelfHostedRelay(after); await vi.advanceTimersByTimeAsync(0); });
+    await finishBackoff();
+    expect([attempt.mock.calls.length, invokes()]).toEqual([attempts, attempts - 1]);
+  });
+
+  it.each([
+    ['the saved relay is restored', false, 2],
+    ['the user joins another relay first', true, 1],
+  ] as const)('decides whether to write it again when %s at launch', async (_name, joins, attempts) => {
+    const key = 'A'.repeat(43);
+    let finishLoading!: (raw: string) => void;
+    const saved = new Promise<string>(resolve => { finishLoading = resolve; });
+    const readItem = vi.mocked(AsyncStorage.getItem);
+    readItem.mockImplementation(async name => name.startsWith('cindy.mobile.self-hosted-relay.v2.') ? saved : null);
+    vi.mocked(getItemAsync).mockResolvedValue(JSON.stringify({ credential: 'first', seed: key }));
+    try {
+      setMobileAuthOwner('launching-owner');
+      root = createRoot(document.createElement('div'));
+      await act(async () => render());
+      expect(context.status).toBe('connecting');
+      const attempt = vi.fn(invoke('host'));
+      await start(() => withTransientRemoteRetry(attempt, { maxAttempts: 2 }));
+      expect([attempt.mock.calls.length, invokes()]).toEqual([1, 0]);
+      if (joins) await act(async () => { setActiveSelfHostedRelay(office); await vi.advanceTimersByTimeAsync(0); });
+      else {
+        await act(async () => {
+          finishLoading(JSON.stringify({ version: 2, mode: 'self-hosted', relayId: home.relayId, name: home.name,
+            baseUrl: home.baseUrl, role: 'member', deviceId: 'mobile', ownerPublicKey: key }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      }
+      expect(getActiveSelfHostedRelay()?.relayId).toBe(joins ? 'office' : 'home');
+      await finishBackoff();
+      expect([attempt.mock.calls.length, invokes()]).toEqual([attempts, attempts - 1]);
+    } finally {
+      finishLoading('');
+      readItem.mockImplementation(async () => null);
+      vi.mocked(getItemAsync).mockResolvedValue(null);
+    }
+  });
+
+  it('keeps asking for the upload address of a shared task, which stays on the official relay', async () => {
+    await mount();
+    const upload = (sharedTaskId?: string) => {
+      const apiFetch = vi.fn(async () => { throw new Error('NETWORK_UNAVAILABLE'); });
+      return { apiFetch, run: () => presignMobileAttachmentUpload({ name: 'a.txt', size: 1, mimeType: 'text/plain' },
+        { token: 'synthetic', sharedTaskId, deps: { apiFetch: apiFetch as never } }, () => {}) };
+    };
+    const shared = upload('11111111-1111-4111-8111-111111111111'), own = upload();
+    await start(shared.run);
+    await start(own.run);
+    await act(async () => { setActiveSelfHostedRelay(home); await vi.advanceTimersByTimeAsync(0); });
+    await finishBackoff();
+    expect([shared.apiFetch.mock.calls.length, own.apiFetch.mock.calls.length]).toEqual([2, 1]);
+  });
+});
+
 describe('hearing from a silent computer again', () => {
   const shareId = '11111111-1111-4111-8111-111111111111';
   const fromHost = { sharedTaskId: shareId, source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } };
@@ -1041,5 +1127,71 @@ describe('checking whether a silent computer answers again', () => {
     await finishDial('relay');
     expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
     expect(opens()).toBe(1);
+  });
+});
+
+describe('a sessions subscription on a computer whose Cindy is closed', () => {
+  const outcomes = vi.fn();
+  let off: () => void;
+  let failure: string | null;
+  let reads: string[];
+  const channelOf = (env: Envelope) => (env.payload as { channel?: string } | undefined)?.channel ?? '';
+  const waitUntil = async (done: () => boolean) => {
+    for (let i = 0; i < 40 && !done(); i += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await finishDial('relay');
+    }
+    expect(done()).toBe(true);
+  };
+  const subscribe = async (owner: string, topic: 'sessions' | 'session:task') => {
+    const request = await start(() => context.subscribe(owner, 'host', [topic]));
+    await finishDial('relay');
+    return request;
+  };
+
+  beforeEach(async () => {
+    outcomes.mockClear();
+    off = onSessionsSubscriptionOutcome(outcomes);
+    failure = null;
+    reads = [];
+    wire.answer = env => acceptFor(env, { capabilities: [] });
+    wire.answerInvoke = env => {
+      if (!channelOf(env).startsWith('device-link:')) { reads.push(channelOf(env)); return null; }
+      const payload = failure
+        ? { ok: false, error: { code: 'IPC_ERROR', message: failure } }
+        : { ok: true, result: { ok: true, result: null } };
+      return { v: 1, kind: 'invoke-result', id: env.id, src: env.dst, dst: 'mobile', payload };
+    };
+    await mount();
+    await start();
+    await finishDial('relay');
+  });
+  afterEach(() => off());
+
+  it('reports it as running again once the computer confirms, even if the task content then times out', async () => {
+    failure = 'CINDY_UPSTREAM_DISCONNECTED';
+    const failed = await subscribe('home', 'sessions');
+    expect(String(failed.result()?.error)).toContain('CINDY_UPSTREAM_DISCONNECTED');
+    expect(outcomes.mock.calls.every(([, outcome]) => outcome === 'appNotRunning')).toBe(true);
+    await subscribe('task', 'session:task');
+    failure = null;
+    await waitUntil(() => reads.length > 0);
+    expect(outcomes).toHaveBeenLastCalledWith('host', 'acknowledged');
+  });
+
+  it.each([
+    ['CINDY_UPSTREAM_DISCONNECTED', true],
+    ['CINDY_APP_UPGRADING', false],
+  ])('reports a computer that already synced when its next subscription answers %s: %s', async (message, reported) => {
+    await subscribe('home', 'sessions');
+    expect(outcomes).toHaveBeenLastCalledWith('host', 'acknowledged');
+    outcomes.mockClear();
+    failure = message;
+    wire.sent.length = 0;
+    await act(async () => { relay().push({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile', payload: { reason: 'transport-timeout' } }); });
+    await waitUntil(() => wire.sent.filter(env => channelOf(env).startsWith('device-link:')).length > 1);
+    expect(outcomes.mock.calls).toEqual(reported ? expect.arrayContaining([['host', 'appNotRunning']]) : []);
+    failure = null;
+    await waitUntil(() => outcomes.mock.lastCall?.[1] === 'acknowledged');
   });
 });

@@ -108,6 +108,21 @@ it('plays a video from another computer without downloading it first', () => {
 });
 
 it.each([
+  ['a preview image', 'photo.png', device, '?preview=1024'],
+  ['only the file icon for a vector image', 'logo.svg', device, null],
+  ['only the file icon over SSH', 'photo.png', { kind: 'ssh', remoteHostId: 'host-1' } as const, null],
+])('shows %s while a remote picture downloads', (_case, name, origin, suffix) => {
+  const path = `/remote/workdir/${name}`;
+  open(path, origin);
+  report(10 * MB, 40 * MB);
+  const cover = document.querySelector<HTMLImageElement>('[data-remote-file-waiting] img');
+  expect(cover?.getAttribute('src') ?? null).toBe(suffix && remoteUrl(path) + suffix);
+  if (cover) fireEvent.load(cover);
+  expect(cover?.classList.contains('invisible') ?? false).toBe(false);
+  expect(meter()?.getAttribute('aria-valuenow')).toBe('25');
+});
+
+it.each([
   ['fails before the first frame', () => void fireEvent.error(player()!)],
   ['shows no frame in time', () => act(() => void vi.advanceTimersByTime(8_000))],
 ])('falls back to a download with visible progress when playback %s', (_case, breakPlayback) => {

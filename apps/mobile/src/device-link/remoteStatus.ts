@@ -11,6 +11,7 @@ import type { DeviceLinkConnectionIssue, DeviceLinkConnectionIssueKind, DeviceLi
 import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
+import { appNotRunningI18nKey } from './appNotRunningCopy';
 import { knownMobileDeviceName } from './deviceName';
 import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
 import { isBlockingConnectionIssue } from '@/components/connectionBannerVisibility';
@@ -138,6 +139,8 @@ function localizedRuntimeErrorCopy(error: unknown): string | null {
   if (attachmentKey) return i18n.t(attachmentKey);
   if (isCodexModelAccessDeniedMessage(formatted)) return i18n.t('session.tail.modelAccessDenied');
   const agentCode = parseAgentErrorCode(formatted)?.code;
+  const appNotRunningKey = appNotRunningI18nKey(error);
+  if (appNotRunningKey) return i18n.t(appNotRunningKey);
   if (agentCode && i18n.exists(`session.remoteError.${agentCode}`)) return i18n.t(`session.remoteError.${agentCode}`);
   if (formatted.includes('DEVICE_OFFLINE')) return i18n.t('session.menu.aiRenameOffline');
   if (formatted.includes('NOT_CONNECTED')) return i18n.t('session.screen.networkReconnecting');
@@ -366,7 +369,9 @@ export function newSessionErrorFromSubmit(error: unknown, deviceId: string, devi
 export function describeNewSessionError(error: NewSessionError): string {
   const failure = typeof error === 'string' ? { creationError: error, recovered: false as const } : error;
   const { creationError: raw, deviceName, recovered } = failure;
-  const message = describeAgentAuthError(raw) ?? describeCreateEngineFailure(raw, deviceName) ?? raw;
+  const appNotRunningKey = appNotRunningI18nKey(raw);
+  const message = describeAgentAuthError(raw) ?? describeCreateEngineFailure(raw, deviceName)
+    ?? (appNotRunningKey ? i18n.t(appNotRunningKey) : raw);
   return recovered === false ? message : i18n.t('session.screen.createFailedNotice', { message });
 }
 

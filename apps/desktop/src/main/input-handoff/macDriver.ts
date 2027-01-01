@@ -136,7 +136,7 @@ export async function readPictureQr(
 }
 
 export async function isSecureInputTarget(target: { pid: number; point?: { x: number; y: number } }): Promise<boolean> {
-  if (process.platform !== 'darwin') return false;
+  if (process.platform !== 'darwin') throw new Error('INPUT_HANDOFF_SECURE_PROBE_UNSUPPORTED');
   if (!Number.isSafeInteger(target.pid) || target.pid <= 0) throw new Error('INPUT_HANDOFF_SECURE_PROBE_INVALID_PID');
   const point = target.point && Number.isFinite(target.point.x) && Number.isFinite(target.point.y)
     ? [target.point.x, target.point.y] : undefined;

@@ -376,3 +376,24 @@ it.each(['project', 'dialogue'] as const)('does not loop when home is unreadable
   expect(h.picker?.loading).toBe(false);
   expect(h.patch).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['recovers when the app is opened again within seconds', 2, null],
+  ['explains that the app is not running after two retries', 3, 'deviceLink.remoteError.appNotRunning'],
+])('%s', async (_case, failures, error) => {
+  vi.useFakeTimers();
+  try {
+    for (let i = 0; i < failures; i += 1) h.invoke.mockRejectedValueOnce(new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'));
+    act(() => move.open(session, vi.fn()));
+    await act(async () => { move.parentClosed(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_749); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+    expect(h.picker?.error).toBe(error);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});

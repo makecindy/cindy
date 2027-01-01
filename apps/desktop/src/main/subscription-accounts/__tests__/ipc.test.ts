@@ -743,6 +743,17 @@ describe('subscription management boundary', () => {
     expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
       { action: 'login', providerId: 'openai', reason: 'SyntaxError' });
   });
+  it('limits configured-only account reads to the local OpenAI picker', async () => {
+    const read = { action: 'read', providerId: 'openai' };
+    const picker = { ...read, configuredOnly: true };
+    await invoke(picker);
+    expect(h.execute).toHaveBeenLastCalledWith(picker);
+    await invoke({ ...picker, forceRefresh: true });
+    expect(h.execute).toHaveBeenLastCalledWith({ ...read, forceRefresh: true });
+    h.context = {};
+    await invoke(picker);
+    expect(h.execute).toHaveBeenLastCalledWith(read);
+  });
   it('admits the trusted owner and paired owner remote context, never an untrusted frame or shared-task guest', async () => {
     const command = { action: 'read', providerId: 'anthropic', taskId: 'task-one' };
     await invoke(command);
