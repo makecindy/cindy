@@ -386,12 +386,12 @@
   "taskMove": {
     "sourceProjects": "Projects on the session’s computer",
     "offline": "Offline",
+    "wakes": "Wakes up automatically",
     "loading": "Loading…",
     "retry": "Could not load. Retry",
     "moved": "Session moved",
     "failed": "Could not move the session. Stop it, check the destination directory and retry.",
     "otherComputers": "Continue on another computer",
-    "remoteAgentUnavailable": "Its Agent runs on another computer, so the full session can’t move yet.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Move when this turn ends",
@@ -406,13 +406,19 @@
         "remoteControl": "Remote control is off",
         "upgrade": "Needs a Cindy update",
         "model": "No model for this session",
+        "sourceUpgrade": "The session’s computer needs a Cindy update",
         "unreachable": "Can’t reach it"
       },
+      "offlineCount_one": "{{count}} computer offline",
+      "offlineCount_other": "{{count}} computers offline",
+      "borrowsModel": "{{name}} has no model for this session, so it keeps using the one on {{source}}. Keep {{source}} on and online.",
       "sourceUpgrade": "Update Cindy on the computer this session is on to move it.",
       "autoContinue": "Continue automatically when it arrives",
       "autoContinueOn": "The session picks up where it left off as soon as it arrives.",
       "autoContinueOff": "The session waits on that computer for your next message.",
       "running": "The session is running",
+      "queued": "Some messages are still queued. The session moves by itself once they’re done.",
+      "waking": "Waking {{name}}…",
       "whenRunning": {
         "wait": "Move when this turn ends (a new message keeps it here)",
         "stop": "Stop now and move it"
@@ -420,7 +426,8 @@
       "bindings": "These stay on this computer and are paused once the session moves. Set them up again there if you need them:",
       "bindingsMove": "These go along with the session and keep working there:",
       "leavesBehind": "Not included: anything outside the project folder, running processes and servers, and this computer’s sign-ins and settings.",
-      "start": "Move to {{name}}"
+      "start": "Move to {{name}}",
+      "choose": "Choose a computer"
     },
     "bindings": {
       "schedule": "Automation",
@@ -439,12 +446,14 @@
     },
     "banner": {
       "waiting": "This session moves to {{name}} when this turn ends.",
+      "waitingQueue": "This session moves to {{name}} once its queued messages are done.",
+      "waitingDirectory": "Another session is using the same folder. This one moves to {{name}} by itself when that’s done.",
       "keepHere": "Keep it here",
       "moving": "Moving to {{name}}…",
       "movingProgress": "Moving to {{name}}… {{percent}}%",
       "movingLocked": "It takes no new messages until the move ends.",
       "cancel": "Cancel move",
-      "confirming": "Couldn’t confirm whether {{name}} received this session. It stays locked here until that’s clear.",
+      "confirming": "Checking whether {{name}} received this session. It continues by itself once that’s clear, and stays locked here until then.",
       "interrupted": "Moving to {{name}} was interrupted.",
       "retry": "Try again",
       "moved": "This session now continues on {{name}}. This copy is read-only.",
@@ -462,6 +471,8 @@
     "divider": {
       "moved": "Moved from {{from}} to {{to}}",
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
+      "modelHost": "The model still runs on {{host}}. Keep that computer on and online.",
+      "needsModel": "No model for this session is available here. Choose a model to continue.",
       "anotherComputer": "another computer"
     },
     "headerChip": {
@@ -525,7 +536,6 @@
       "MIGRATION_PATH_COLLISION": "Differs from another file only in letter case",
       "MIGRATION_UNSUPPORTED_ENTRY": "Special file (such as a socket or pipe) that can’t move"
     },
-    "selectedComputer": "selected computer",
     "estimating": "Counting files and calculating size…",
     "fileSummary": "Project files: {{count}}, totaling {{size}}",
     "changesSummary": "Only code changes go: {{count}} files, totaling {{size}}. Dependencies, build output and other files Git ignores stay here, except those listed in .worktreeinclude.",

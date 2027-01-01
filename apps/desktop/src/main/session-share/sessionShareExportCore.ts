@@ -662,9 +662,6 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     if (session.remoteHostId) {
       throw codedError('PRECONDITION_FAILED', 'remote sessions cannot be exported');
     }
-    if (session.agentDeviceId && opts.migration) {
-      throw codedError('PRECONDITION_FAILED', 'tasks whose agent runs on another computer cannot be exported');
-    }
     if (session.orcaRole === 'worker') {
       throw codedError(
         'PRECONDITION_FAILED',
