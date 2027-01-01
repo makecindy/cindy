@@ -26,6 +26,7 @@ const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
   'wecom',
   'wecom-hook',
   'dingtalk-hook',
+  'taptap-hook',
   'imessage',
 ]);
 

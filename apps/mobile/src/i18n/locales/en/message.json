@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "A Cindy message",
     "turnChanges": {
       "title": "Changed files ({{count}})",
+      "single": "Changed {{name}}",
       "partial": "Only the changes captured exactly are shown"
     },
     "sourceLocalApp": "Sent by local app “{{name}}”",
@@ -198,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "Copying",

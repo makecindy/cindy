@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { splitRichAnswer } from '@cindy/maker-shared/rich-answer';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
@@ -170,7 +170,7 @@ export function replyFileLinks(text: string) {
   return { links: parsed.links, text: parsed.text };
 }
 
-function localPath(url: string, workDir: string): string | null {
+export function resolveReplyLocalPath(url: string, workDir: string): string | null {
   url = withoutLineLocator(url);
   let value = url;
   try {
@@ -265,9 +265,13 @@ interface PreparedChatReplyFiles {
   unavailableFiles?: number;
 }
 
+export type ChatReplyTurnWindow =
+  | { input: string; reply: string }
+  | { input?: string; startedAt?: number; endAt: number; endRowid?: number | null };
+
 export async function prepareChatReplyFiles(text: string, sessionId: string, assertExecution: () => void,
   fallbackMessageClientId?: string | null, allowUploads = true, originalWorkingDir?: string | null,
-  turn?: { input: string; reply: string }): Promise<PreparedChatReplyFiles> {
+  turn?: ChatReplyTurnWindow): Promise<PreparedChatReplyFiles> {
   const snapshot = getCurrentDbClientSnapshot();
   let markdown = text;
   if (fallbackMessageClientId && snapshot) {
@@ -307,18 +311,38 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   if (turn && snapshot && originalWorkingDir) {
     const db = snapshot.client.drizzle;
     const anchor = async (role: 'user' | 'assistant', id: string) => {
-      const [row] = await db.select({ at: messages.createdAt }).from(messages).where(and(
+      const [row] = await db.select({ at: messages.createdAt, rowid: sql<number>`rowid` }).from(messages).where(and(
         eq(messages.sessionId, sessionId), eq(messages.clientId, id), eq(messages.role, role), isNull(messages.rewindAt),
       )).limit(1);
       assertExecution();
       if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('OWNER_CHANGED');
-      return row?.at;
+      return row;
     };
-    const start = await anchor('user', turn.input);
-    const end = await anchor('assistant', turn.reply);
-    if (start && end && start < end) {
-      const urls = await readTurnDeliveries(db, sessionId, start, end);
-      delivered.push(...urls.map((url, index) => ({ url, outputStart: index - urls.length })));
+    const startRow = turn.input ? await anchor('user', turn.input) : undefined;
+    if ('reply' in turn) {
+      const endRow = await anchor('assistant', turn.reply);
+      if (startRow && endRow && startRow.at < endRow.at) {
+        const urls = await readTurnDeliveries(db, sessionId, startRow.at, endRow.at);
+        delivered.push(...urls.map((url, index) => ({ url, outputStart: index - urls.length })));
+      }
+    } else {
+      const windowStart = startRow?.at ?? (turn.startedAt !== undefined ? turn.startedAt - 1 : undefined);
+      if (windowStart !== undefined && windowStart <= turn.endAt) {
+        const bounds = startRow || turn.endRowid !== undefined
+          ? {
+              ...(startRow ? { startRowid: startRow.rowid } : {}),
+              ...(turn.endRowid !== undefined ? { endRowid: turn.endRowid } : {}),
+            }
+          : undefined;
+        const urls = await readTurnDeliveries(
+          db,
+          sessionId,
+          windowStart,
+          turn.endAt,
+          bounds,
+        );
+        delivered.push(...urls.map((url, index) => ({ url, outputStart: index - urls.length })));
+      }
     }
   }
   const localImages = hasLocalChatReplyImages(parsed.text);
@@ -404,7 +428,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
   for (const link of [...delivered, ...activeRelativeImages, ...attachmentLinks]) {
     const imageMime = imagesByUrl.get(link.url);
     const within = imageMime ? withinCanonicalRoot : isPathWithin;
-    const source = localPath(link.url, imageMime ? root : scope.workingDir!);
+    const source = resolveReplyLocalPath(link.url, imageMime ? root : scope.workingDir!);
     if (!source) {
       unavailableFiles++;
       continue;

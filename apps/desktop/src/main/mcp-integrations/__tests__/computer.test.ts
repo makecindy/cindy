@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { app, powerMonitor } from 'electron';
 import { PassThrough } from 'node:stream';
 import sharp from 'sharp';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { decodeComputerRpcError, encodeComputerRpcError } from '../computer-contract.js';
@@ -21,7 +21,7 @@ import * as inputOwnership from '../../remote-desktop/inputOwnership';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { runPluginHostToolCall } from '../hostToolCaller.js';
 import { readComputerStatusForSettings } from '../../maker-ipc/computerStatusHandler.js';
-import '../../input-handoff/macDriver.js';
+import { isSecureInputTarget } from '../../input-handoff/macDriver.js';
 import { probeWindowsInputTarget } from '../windowsSecureInput.js';
 import { createComputerRuntime } from '../computer.js';
 import driver086 from './fixtures/cua-driver-0.86.0.json';
@@ -132,6 +132,14 @@ vi.mock('../../maker-host/outbound-proxy-resolver.js', () => ({
   resolveDesktopOutboundProxy: resolveDesktopOutboundProxyMock,
 }));
 
+const hostTempRoot = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-computer-test-'));
+});
+
+afterAll(() => rmSync(hostTempRoot, { recursive: true, force: true }));
+
 const powerMonitorState = vi.hoisted(() => ({
   idleSeconds: 3600,
   idleState: 'active' as 'active' | 'idle' | 'locked' | 'unknown',
@@ -141,7 +149,7 @@ const powerMonitorState = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: {
     getAppPath: () => fileURLToPath(new URL('../../../../', import.meta.url)),
-    getPath: vi.fn((name: string) => (name === 'temp' ? '/tmp' : '/Users/tester')),
+    getPath: vi.fn((name: string) => (name === 'temp' ? hostTempRoot : '/Users/tester')),
   },
   powerMonitor: {
     getSystemIdleTime: () => powerMonitorState.idleSeconds,
@@ -544,6 +552,48 @@ describe('computer mcp integration', () => {
       await cleanupAllComputerDriverSessions();
       pathSpy.mockRestore();
       rmSync(tempRoot, { recursive: true, force: true });
+    });
+
+    it('correlates slow window reads across layers without logging target, session or screenshot data', async () => {
+      let now = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+      const deps = getComputerMcpDeps();
+      const info = vi.spyOn(deps.logger!, 'info').mockImplementation(() => {});
+      const server = createComputerMcpServer({
+        ...deps,
+        callTool: (name, args, context) => deps.callTool(name, args, {
+          ...context,
+          onManagedScreenshot: png => { now += 750; context?.onManagedScreenshot?.(png); },
+        }),
+      }, { sessionId: 'private-session' });
+      mcpConnectMock.mockImplementationOnce(async () => { now += 1500; });
+      mcpCallToolMock.mockImplementation(async ({ name, arguments: args }) => {
+        if (name !== 'get_window_state') return { structuredContent: { ok: true } };
+        const file = args.screenshot_out_file as string;
+        if (file) {
+          now += 3500;
+          writeFileSync(file, Buffer.from('89504e470d0a1a0a', 'hex'));
+        }
+        return { structuredContent: { screenshot_file_path: file, tree_markdown: 'private-title' } };
+      });
+      try {
+        const call = (include_screenshot: boolean) =>
+          server.hostTools.call('get_window_state', { pid: 42, window_id: 7, include_screenshot });
+        expect((await call(true)).content).toHaveLength(2);
+        expect((await call(false)).isError).toBeFalsy();
+        const traces = info.mock.calls.filter(([label]) => label === 'slow Computer Use window read').map(([, value]) => value);
+        const readId = (traces[0] as { readId: string }).readId;
+        expect(readId).toMatch(/^[a-f0-9-]{36}$/);
+        expect(traces).toEqual([
+          { readId, layer: 'desktop', outcome: 'ok', totalMs: 5750, attempts: 1,
+            phasesMs: { session: 1500, driver: 3500, image: 750, result: 0 } },
+          { readId, layer: 'server', outcome: 'ok', totalMs: 5750, phasesMs: { prepare: 0, host: 5750, result: 0 } },
+        ]);
+      } finally {
+        info.mockRestore();
+        clock.mockRestore();
+        await server.close();
+      }
     });
 
     it('attaches only the current managed PNG to reads and final observations', async () => {
@@ -1383,6 +1433,37 @@ describe('computer mcp integration', () => {
     expect(mcpConnectMock).toHaveBeenCalledTimes(2);
   });
 
+  it('distinguishes overlapping cancelled and timed out window reads', async () => {
+    const info = vi.spyOn(getComputerMcpDeps().logger!, 'info').mockImplementation(() => {});
+    const controller = new AbortController();
+    const pending = createDeferred<unknown>();
+    mcpCallToolMock.mockImplementation(({ name, arguments: args }) => name !== 'get_window_state'
+      ? { structuredContent: { ok: true } }
+      : args.window_id === 1 ? pending.promise : new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      const read = (window_id: number, signal?: AbortSignal) => callComputerDriverTool('get_window_state',
+        { pid: 42, window_id, include_screenshot: false }, { sessionId: 'slow-reads', signal });
+      const cancelled = expect(read(1, controller.signal)).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+      const timeout = expect(read(2)).rejects.toThrow(/timed out/);
+      await vi.advanceTimersByTimeAsync(6_000);
+      controller.abort();
+      pending.reject(new Error('cancelled'));
+      await cancelled;
+      await vi.advanceTimersByTimeAsync(39_000);
+      await timeout;
+      const traces = info.mock.calls.filter(([label]) => label === 'slow Computer Use window read').map(([, value]) => value);
+      expect(traces).toMatchObject([
+        { layer: 'desktop', outcome: 'cancelled', totalMs: 6000 },
+        { layer: 'desktop', outcome: 'timeout', totalMs: 45000 },
+      ]);
+      expect(new Set(traces.map(value => (value as { readId: string }).readId)).size).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      info.mockRestore();
+    }
+  });
+
   it('writes get_window_state screenshots to a temp file by default', async () => {
     mcpCallToolMock
       .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true}' }] })
@@ -1626,7 +1707,7 @@ describe('computer mcp integration', () => {
   it('cleans up host-managed get_window_state screenshots on cap, failure, and session close without deleting explicit files', async () => {
     const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
     const createdPaths: string[] = [];
-    const explicitFile = path.join('/tmp', `explicit-window-shot-${Date.now()}.png`);
+    const explicitFile = path.join(hostTempRoot, `explicit-window-shot-${Date.now()}.png`);
     actualFs.writeFileSync(explicitFile, 'explicit');
 
     mcpCallToolMock.mockImplementation(async (call) => {
@@ -2366,6 +2447,38 @@ describe('computer mcp integration', () => {
     expect(calls[0]![0].arguments.delivery_mode).toBe('background');
   });
 
+  it('uses snapshot focus on Linux when a live secure probe is unavailable', async () => {
+    setPlatform('linux');
+    await expect(isSecureInputTarget({ pid: 7 })).rejects.toThrow('INPUT_HANDOFF_SECURE_PROBE_UNSUPPORTED');
+    let focused = false;
+    mcpCallToolMock.mockImplementation(({ name }) => ({
+      structuredContent: name === 'get_window_state' ? { elements: [
+        { element_index: 1, role: 'Edit', is_password: true },
+        { element_index: 2, role: 'Edit', focused },
+      ] } : { effect: 'confirmed' },
+    }));
+    const server = createComputerMcpServer(getComputerMcpDeps(), { sessionId: 'linux-unknown-focus' });
+    const call = async (name: string, args = {}) => {
+      const result = await server.hostTools.call(name, { pid: 7, window_id: 9, ...args });
+      const first = result.content[0];
+      if (first.type !== 'text') throw new Error('Expected a Computer Use result');
+      return JSON.parse(first.text);
+    };
+    try {
+      expect(await call('get_window_state')).toMatchObject({ ok: true });
+      expect(await call('hotkey', { keys: ['shift', 'a'] })).toMatchObject({ errorCode: 'SECURE_FIELD' });
+      expect(await call('type_text', { text: 'fixture' })).toMatchObject({
+        errorCode: 'SECURE_FIELD', data: { message: expect.stringContaining('unknown'), hint: expect.stringContaining('manually') },
+      });
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).not.toContain('type_text');
+      focused = true;
+      expect(await call('get_window_state')).toMatchObject({ ok: true });
+      expect(await call('type_text', { text: 'fixture' })).toMatchObject({ ok: true });
+    } finally {
+      await server.close();
+    }
+  });
+
   describe('Windows focused text input', () => {
     const target = { pid: 123, window_id: 7 };
     const context = { sessionId: 'windows-input' };
@@ -2411,7 +2524,8 @@ describe('computer mcp integration', () => {
         expect(await call('hotkey', { keys: ['Control', 'V'] })).toMatchObject(refusal);
         expect(await call('press_key', { modifiers: ['shift'], key: 'insert' })).toMatchObject(refusal);
         expect(await call('press_key', { key: 'x' })).toMatchObject(refusal);
-        expect(probe).toHaveBeenCalledTimes(5);
+        expect(await call('hotkey', { keys: ['control+option', 'x'] })).toMatchObject(refusal);
+        expect(probe).toHaveBeenCalledTimes(6);
         expect(probe.mock.calls.every(([pid, windowId]) => pid === 123 && windowId === 7)).toBe(true);
         expect(sent().map(call => call.name)).toEqual(['hotkey']);
         probe.mockResolvedValue('ordinary');
@@ -2423,7 +2537,7 @@ describe('computer mcp integration', () => {
           .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
         expect(await call('type_text', { snapshot_id: fresh.snapshot_id, element_token: 's12345678:2', text: 'fixture' }))
           .toMatchObject({ ok: true });
-        expect(probe).toHaveBeenCalledTimes(6);
+        expect(probe).toHaveBeenCalledTimes(7);
       } finally {
         await server.hostTools.close();
       }

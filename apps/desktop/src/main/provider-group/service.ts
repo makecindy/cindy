@@ -1,3 +1,4 @@
+import type { IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { formatUnavailableModelGroup, isAcpSourceUnavailableError } from '@cindy/maker-shared/error-redaction';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupReserveForDispatch, readModelGroupReservePolicyForDispatch } from '../model-groups/sessionBindings.js';
@@ -181,6 +182,7 @@ export interface ProviderGroupServiceDeps {
   readAutoRebalance?(sessionId: string): boolean;
   writeAutoRebalance?(sessionId: string): Promise<void>;
   readRebalanceDisabled?(sessionId: string): boolean;
+  isAwaitingCodexAccount?: IsAwaitingCodexAccount;
   writeRebalanceEnabled?(sessionId: string, enabled: boolean): Promise<void>;
   guestSwitch?: Pick<ProviderGroupGuestSwitch, 'offer' | 'hasOffer' | 'claim' | 'release' | 'drop'>;
   directGuestSession?(sessionId: string): {
@@ -1960,6 +1962,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
 
     async nextAfterStartFailure(context, error, options) {
       if (context.member.kind === 'share') deps.guestSwitch?.release(context.sessionId);
+      if (deps.isAwaitingCodexAccount?.(context.sessionId, { agentKind: context.agentKind, ...context.route })) return null;
       const signals = providerGroupFailureSignals(error);
       const decision = decide(context.sessionId, signals, 'start', context.member.key);
       const source = sourceFor(context.groupDeviceId);
@@ -2255,10 +2258,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         await releaseDeletedGroup(sessionId, groupOf(source, binding.providerId));
         return;
       }
-      const canSwitch = (config.autoSwitch || accepted !== undefined)
+      const eligible = (config.autoSwitch || accepted !== undefined)
         && await deps.isFailoverEligible(sessionId, { kind: 'before-send', clientId: options?.clientId, scheduled: options?.scheduled });
       const rawRow = await deps.readSessionRow(sessionId);
       if (!rawRow?.model || rawRow.remoteHostId) return;
+      const canSwitch = eligible && !deps.isAwaitingCodexAccount?.(sessionId, rawRow);
       let row: ProviderGroupSessionRow & { model: string } = { ...rawRow, model: rawRow.model };
       if (row.agentDeviceId && row.agentDeviceId === source.ownerDeviceId && !row.providerId) {
         const providerId = await remoteProviderId(row);

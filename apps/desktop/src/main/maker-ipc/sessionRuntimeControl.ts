@@ -5,6 +5,7 @@ import type { RecoveryCandidateReason } from '../../shared/modelGroupRecoverySto
 import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { clearAllSessionProviders } from '../maker-host/session-provider-store.js';
 import { clearAllSessionRuntimeAxes } from '../maker-host/session-effort-store.js';
+import { isLocalCodexSource, type CodexSourceDeparture } from '../subscription-accounts/accountServiceError.js';
 import {
   connectedProvidersForAgent,
   isModelSelectableForNewRoute,
@@ -235,7 +236,47 @@ export function recordSessionRuntimeRouteChange(
     to,
   };
   stateFor(sessionId).lastRouteChange = recorded;
+  settleCodexSourceDepartures(sessionId, recorded);
   return recorded;
+}
+
+interface CodexSourceDepartureState { leftByUser: boolean; count: number; leftAt: number }
+const codexSourceDepartures = new Map<string, Map<string, CodexSourceDepartureState>>();
+let codexSourceDepartureClock = 0;
+
+function codexSourceDepartureState(sessionId: string, providerId: string): CodexSourceDepartureState {
+  const departures = codexSourceDepartures.get(sessionId) ?? new Map<string, CodexSourceDepartureState>();
+  const current = departures.get(providerId) ?? { leftByUser: false, count: 0, leftAt: 0 };
+  codexSourceDepartures.set(sessionId, departures.set(providerId, current));
+  return current;
+}
+
+export function readCodexSourceDepartureClock(): number {
+  return codexSourceDepartureClock;
+}
+
+export function trackCodexSourceDeparture(sessionId: string, providerId: string, sendStartedAt: number): CodexSourceDeparture {
+  const current = codexSourceDepartureState(sessionId, providerId);
+  const leftDuringSend = current.leftAt > sendStartedAt;
+  if (!leftDuringSend) current.leftByUser = false;
+  const since = current.count - (leftDuringSend ? 1 : 0);
+  return { get leftByUser() { return current.leftByUser; }, get everLeft() { return current.count > since; } };
+}
+
+function settleCodexSourceDepartures(sessionId: string, { by, reason, from, to }: SessionRuntimeRouteChange): void {
+  const userSwitched = by === 'user' && reason === 'explicit' && (from.agentKind !== to.agentKind
+    || from.providerId !== to.providerId || from.agentDeviceId !== to.agentDeviceId);
+  const fromProviderId = from.providerId ?? 'openai';
+  if (userSwitched && isLocalCodexSource(from, fromProviderId)) codexSourceDepartureState(sessionId, fromProviderId);
+  for (const [providerId, departure] of codexSourceDepartures.get(sessionId) ?? []) {
+    if (isLocalCodexSource(to, providerId)) departure.leftByUser = false;
+    else if (userSwitched) {
+      departure.leftByUser = true;
+      departure.count += 1;
+      departure.leftAt = ++codexSourceDepartureClock;
+    }
+    else if (isLocalCodexSource(from, providerId)) departure.leftByUser = false;
+  }
 }
 
 export function getSessionRuntimeGeneration(sessionId: string): number {
@@ -630,6 +671,7 @@ export function clearSessionRuntimeRouteChange(sessionId: string): void {
 export function clearAllSessionRuntimeControlStates(): void {
   ownerEpoch += 1;
   states.clear();
+  codexSourceDepartures.clear();
 }
 
 export function clearOwnerScopedSessionRuntimeSelection(): void {

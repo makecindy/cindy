@@ -5200,6 +5200,31 @@ describe('utility one-shot candidates', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('uses the connected ChatGPT account when the built-in OpenAI entry is signed out', async () => {
+    const routing = { codex: { upstream: 'https://chatgpt.example/backend-api/codex', authStrategy: 'oauth-passthrough' } };
+    const account = { agents: ['codex'], routing, models: { codex: [{ id: 'gpt-6-luna', name: 'Luna', contextWindow: 272_000 }] } };
+    activeCatalog.mockReturnValue({ providers: [
+      { ...account, id: 'openai-work', name: 'Work', source: 'user', auth: { method: 'oauth', native: 'codex' } },
+      { ...account, id: 'openai', name: 'OpenAI', source: 'builtin', auth: { method: 'oauth' }, models: { codex: [] } },
+    ] } as never);
+    readCodexCreds.mockImplementation(async (providerId?: string) => {
+      if (providerId !== 'openai-work') throw new Error('signed out');
+      return { accessToken: 'work-token', accountId: 'work-account' };
+    });
+    const reply = () => ({ ok: true, text: async () =>
+      'data: {"type":"response.output_text.delta","delta":"{\\"verdict\\":\\"allow\\"}"}\ndata: [DONE]\n' }) as never;
+    fetchMock.mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply());
+
+    for (const [index, skippedReason] of [[1, 'not_authenticated'], [2, 'model_unavailable']] as const) {
+      const result = await requestDedicatedAutoReviewCandidateText('classify', DEDICATED_AUTO_REVIEW_CANDIDATES[index], { timeoutMs: 8_000 });
+      expect(result).toMatchObject({
+        ok: true, providerId: 'openai-work',
+        attempts: [expect.objectContaining({ providerId: 'openai', reason: skippedReason })],
+      });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('does not start OpenAI HTTP after credential refresh outlives the candidate', async () => {
     activeCatalog.mockReturnValue({
       providers: [{
