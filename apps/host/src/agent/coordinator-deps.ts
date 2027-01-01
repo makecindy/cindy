@@ -136,6 +136,7 @@ export interface HostCoordinatorExecutor {
     ReturnType<NonNullable<Deps['persistTerminalSendError']>>;
   autoResumeHistory(sessionId: string): { getLastAssistantTranscriptUuid(sessionId: string): string | undefined };
   onPersistedSendRejected(sessionId: string, message: string): void;
+  requiresExplicitResend?(sessionId: string): boolean;
 }
 
 export interface HostCoordinatorContext {
@@ -353,6 +354,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       return executor.beforeDispatchUserTurn(id, item, signal,
         snapshots => prepareQueuedPromptSnapshot(snapshots, ctx.scheduleDiscardWatchers, id, item, signal));
     },
+    requiresExplicitResend: id => executor.requiresExplicitResend?.(id) === true,
     onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
     onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
     onUndispatchedUserTurn: (id, item, disposition, error) => {

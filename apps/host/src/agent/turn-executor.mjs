@@ -1280,8 +1280,10 @@ export function createTurnExecutor(deps) {
   });
   const statDirectory = workingDirectory.statDirectory;
   const undispatchedInputs = new Map();
+  const undeliveredSharedHandoffs = new Set();
   const noteInputDispatch = (sessionId, turn, outcome) => {
     if (outcome === 'accepted') {
+      undeliveredSharedHandoffs.delete(sessionId);
       undispatchedInputs.delete(sessionId);
       return;
     }
@@ -1477,6 +1479,7 @@ export function createTurnExecutor(deps) {
             providerId: startOpts.providerId ?? null,
             model: startOpts.model,
           }, () => {
+            undeliveredSharedHandoffs.add(opts.id);
             rebuiltGrant = grant;
             if (turn) turn.rebuiltGrant = grant;
           }))
@@ -2077,6 +2080,7 @@ export function createTurnExecutor(deps) {
 
   return {
     send,
+    requiresExplicitResend: sessionId => undeliveredSharedHandoffs.has(sessionId),
     startPorts: {
       buildCreateOptsWithStderr: transactionDeps.buildCreateOptsWithStderr,
       checkWorkDirExists: transactionDeps.checkWorkDirExists,

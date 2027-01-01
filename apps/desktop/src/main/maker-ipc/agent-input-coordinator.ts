@@ -663,6 +663,7 @@ export interface AgentInputCoordinatorDeps {
     setTimer?(fn: () => void, ms: number): ReturnType<typeof setTimeout>;
     clearTimer?(timer: ReturnType<typeof setTimeout>): void;
   };
+  requiresExplicitResend?: (sessionId: string) => boolean;
   onRetryUndispatchedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   onUndispatchedUserTurn?: (
     sessionId: string,
@@ -11753,7 +11754,7 @@ export class AgentInputCoordinator {
     result: HostSendOutcome,
   ): { info: AutoResumeInfo; attemptToken: number } | null {
     const port = this.deps.remoteStartupRecovery;
-    if (!port) return null;
+    if (!port || this.deps.requiresExplicitResend?.(sessionId)) return null;
     if (!isRemoteStartupRestartRecoverableError(message, result.startupReplayScope)) {
       this.cancelRemoteStartupLease(state);
       return null;
@@ -13399,6 +13400,7 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     preferProviderGroup = true,
   ): AutoResumeInfo | null {
+    if (this.deps.requiresExplicitResend?.(sessionId)) return null;
     if (this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message })) return null;
     if (this.providerGroupOnlyDirectInputs.has(item)) return null;
     if (signals?.reason === 'codex_reconnect_stalled') {
@@ -13796,6 +13798,7 @@ export class AgentInputCoordinator {
     sleepHeld = this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message }) === true,
   ): void {
     const state = this.states.get(sessionId);
+    if (this.deps.requiresExplicitResend?.(sessionId)) return;
     if (!state || !this.willNotifyNetworkRecoverableError(state, item, beforeDispatch)) return;
     const recoverySignals: NetworkRecoveryErrorSignals = {
       ...(signals ?? {}),
@@ -13859,6 +13862,7 @@ export class AgentInputCoordinator {
     beforeDispatch = signals?.providerGroupUsageLimit !== undefined,
   ): void {
     const state = this.states.get(sessionId);
+    if (this.deps.requiresExplicitResend?.(sessionId)) return;
     if (!state || !this.willNotifyUsageLimitedTurnError(state, item, beforeDispatch)) return;
     if (!this.directAcpLeadRecoveries.has(state.recovery!) &&
         this.tryHoldTurnForSleep(sessionId, state, item, message, signals, beforeDispatch)) return;

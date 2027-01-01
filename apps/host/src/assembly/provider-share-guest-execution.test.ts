@@ -159,6 +159,7 @@ interface HostedRegionLedger {
   opens: Array<string | null>;
   onOpen: ((resume: string | null) => void) | null;
   failNextSend: boolean;
+  failFreshOpens: number;
   aborts: number;
   closed: number;
   failAllocate: boolean;
@@ -304,6 +305,13 @@ function createHostedRemotePeer(
         const resume = open.payload?.json?.options?.resumeSessionId ?? null;
         ledger.opens.push(resume);
         ledger.onOpen?.(resume);
+        if (resume === null && ledger.failFreshOpens > 0) {
+          ledger.failFreshOpens--;
+          client.sendInvokeResult(frame.src!, frame.id!, { ok: false, error: {
+            code: 'IPC_ERROR', message: '[DEVICE_OFFLINE] synthetic computer went offline while opening',
+          } });
+          return;
+        }
       }
       void host.handle(frame.src!, req).then(
         (result: unknown) => {
@@ -448,6 +456,7 @@ function emptyLedger(): HostedRegionLedger {
     opens: [],
     onOpen: null,
     failNextSend: false,
+    failFreshOpens: 0,
     aborts: 0,
     closed: 0,
     failAllocate: false,
@@ -1525,11 +1534,16 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
     return saved;
   };
   const armedRecoveries = new Set<() => void>();
+  const networkRecoveries: string[] = [];
   const queue = createInputQueue({
     getMaker: () => maker,
     hub: { publish() {} },
     sent() {},
     supportsDeviceAgent: true,
+    groupRecovery: { bindRuntime: () => ({
+      recovery: {}, afterProjection() {},
+      onNetworkRecoverableError: (_sessionId: string, signals: { message?: string }) => { networkRecoveries.push(String(signals.message)); },
+    }) },
     remoteStartupRecoverySetTimer: (fire: () => void) => { armedRecoveries.add(fire); return fire; },
     remoteStartupRecoveryClearTimer: (fire: () => void) => { armedRecoveries.delete(fire); },
     renewSharedModelTask: tasks.renew,
@@ -1574,8 +1588,13 @@ async function sharedResumeWorld(input: TestContext, agentKind: 'codex' | 'cc' =
       await waitFor(() => !queue.projection(SESSION_ID).autoResumePending && attemptSettled(), 'the automatic recovery settles');
     }
   };
+  const automaticReplays = () => [armedRecoveries.size, networkRecoveries.length, queue.projection(SESSION_ID).autoResumePending ?? null];
+  const reported = () => waitFor(() => {
+    const projection = queue.projection(SESSION_ID);
+    return !projection.turnInProgress && Boolean(projection.error || projection.autoResumePending);
+  }, 'the failed attempt is reported');
   return {
-    runArmedRecoveries,
+    runArmedRecoveries, automaticReplays, reported,
     ...w, maker, queue, patch, message, rows, catalogReads, catalogHooks, savedHooks, codexStarts, engineHooks,
     nativeId: () => db().drizzle.select().from(sessions).where(eq(sessions.id, SESSION_ID)).get()!.sdkSessionId,
     markers: () => rows().filter(row => row.role === 'context_rebuild').length,
@@ -1802,4 +1821,76 @@ test('a retried message whose delivery became unknown stays in the handed-over h
   await w.queue.retryLastError(SESSION_ID);
   await waitFor(() => w.handoffs().length === 2, 'history is handed over again');
   assert.match(w.handoffs()[1]!, /current-question/);
+});
+
+for (const [share, regrant] of [['is granted again', true], ['stays as it was', false]] as const) {
+  test(`an offline computer after the history handover waits for an explicit retry when the share ${share}`, async t => {
+    const w = await sharedResumeWorld(t);
+    await w.seedGoneConversation();
+    w.sameLedger.failFreshOpens = 1;
+
+    await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+    await w.reported();
+    if (regrant) w.state.accessEpoch++;
+    const replays = w.automaticReplays();
+    await w.runArmedRecoveries();
+
+    assert.deepEqual([w.sameLedger.sends.length, w.markers()], [0, 1]);
+    assert.deepEqual(replays, [0, 0, null]);
+    assert.match(w.queue.projection(SESSION_ID).error!, /DEVICE_OFFLINE/);
+
+    w.sameLedger.failFreshOpens = 1;
+    await w.queue.retryLastError(SESSION_ID);
+    await w.reported();
+    assert.deepEqual(w.automaticReplays(), [0, 0, null]);
+
+    await w.queue.retryLastError(SESSION_ID);
+    await waitFor(() => w.sameLedger.sends.length === 1, 'an explicit retry is delivered');
+    await w.runArmedRecoveries();
+    assert.equal(w.sameLedger.sends.length, 1);
+    assert.equal(occurrences(w.sameLedger.sends[0]!, 'current-question'), 1);
+    assert.equal(occurrences(w.sameLedger.sends[0]!, 'earlier-fact-149 '), 1);
+    assert.equal(w.markers(), 1);
+  });
+}
+
+test('an offline computer after a refused reconnect handed history over waits for an explicit retry', async t => {
+  const w = await sharedResumeWorld(t);
+  await w.queue.enqueue(SESSION_ID, w.message('first', 'remember-this'));
+  await waitFor(() => w.sameLedger.sends.length === 1, 'the first turn runs');
+  await waitFor(() => w.maker.getSession(SESSION_ID)?.isTurnRunning() === false, 'the first turn ends');
+  await waitFor(() => w.rows().some(row => row.role === 'assistant'), 'the first reply is saved');
+  await w.sameExecPeer.loseRunRecords(path.join(w.workDir, 'records-after-restart'));
+  w.sameLedger.failFreshOpens = 1;
+
+  await w.queue.enqueue(SESSION_ID, w.message('picture', ''));
+  await w.reported();
+  w.state.accessEpoch++;
+  const replays = w.automaticReplays();
+  await w.runArmedRecoveries();
+
+  assert.deepEqual([w.sameLedger.sends.length, w.markers()], [1, 1]);
+  assert.deepEqual(replays, [0, 0, null]);
+  assert.match(w.queue.projection(SESSION_ID).error!, /DEVICE_OFFLINE/);
+
+  await w.queue.retryLastError(SESSION_ID);
+  await waitFor(() => w.sameLedger.sends.length === 2, 'an explicit retry is delivered');
+  await w.runArmedRecoveries();
+  assert.equal(w.sameLedger.sends.length, 2);
+  assert.equal(occurrences(w.sameLedger.sends[1]!, '"type":"image"'), 1);
+  assert.match(w.sameLedger.sends[1]!, /remember-this/);
+  assert.equal(w.markers(), 1);
+});
+
+test('an offline computer without a history handover still recovers on its own', async t => {
+  const w = await sharedResumeWorld(t);
+  w.sameLedger.failFreshOpens = 1;
+
+  await w.queue.enqueue(SESSION_ID, w.message('current', 'current-question'));
+  await w.reported();
+  assert.equal(w.automaticReplays()[0], 1);
+  await w.runArmedRecoveries();
+
+  assert.equal(w.sameLedger.sends.length, 1);
+  assert.equal(w.markers(), 0);
 });
