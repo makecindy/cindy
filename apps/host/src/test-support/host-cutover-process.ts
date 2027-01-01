@@ -190,10 +190,13 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
   if (url === VIRTUAL_AGENT_RUNTIME) return { format: 'module', shortCircuit: true, source: `
     export * from ${JSON.stringify(agentRuntimeUrl)};
     import { createHostAgentGraph as create } from ${JSON.stringify(agentRuntimeUrl)};
-    import { startPiBackgroundRun } from ${JSON.stringify(new URL('./pi-background-run.ts', import.meta.url).href)};
+    import { homedir } from 'node:os';
+    import { join } from 'node:path';
+    import { createHarnessWithPlaceholderRipgrep, startPiBackgroundRun } from ${JSON.stringify(new URL('./pi-background-run.ts', import.meta.url).href)};
     import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
     export function createHostAgentGraph(options) {
-      const graph = create({ ...options, piBinaryPath: process.execPath });
+      const harnessRoot = createHarnessWithPlaceholderRipgrep(join(homedir(), 'harnesses'));
+      const graph = create({ ...options, harnessRoot, piBinaryPath: process.execPath });
       startPiBackgroundRun(graph.instances.pi, options.userDataDir, ${JSON.stringify(PI_BACKGROUND_RUN)})
         .catch(error => logHostProcessEvent({ type: 'pi_run_failed', error: String(error?.stack ?? error) }));
       return graph;

@@ -19,6 +19,13 @@ interface PiRunnerOwner {
   launchSubagentRunner(request: PiSubagentRunnerLaunchRequest): Promise<void>;
 }
 
+export function createHarnessWithPlaceholderRipgrep(root: string): string {
+  const dir = path.join(root, 'ripgrep-bin', `${process.platform}-${process.arch}`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, process.platform === 'win32' ? 'rg.exe' : 'rg'), '');
+  return root;
+}
+
 export async function startPiBackgroundRun(pi: PiRunnerOwner, profile: string, sessionId: string): Promise<void> {
   const runId = randomUUID();
   const runDir = path.join(profile, 'pi-agent-home', 'runtime', 'pi-subagent-runs', sessionId, runId);
