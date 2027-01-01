@@ -2442,15 +2442,17 @@ function ModelSelectorContentView({
     const reconciledEffort =
       effortOverride ??
       (selectedModel ? (rowEffortOf(providerId, selectedModel) ?? '') : undefined);
+    const writeProvider = dismiss ? onProviderChange : (onProviderConfigure ?? onProviderChange);
+    const writeModel = dismiss ? onModelChange : (onModelConfigure ?? onModelChange);
     if (isSelectedRow(providerId, id)) {
       let reselectApplied: void | boolean | Promise<void | boolean> = undefined;
       if (reselectEmitsChange) {
         if (sections && providerId) {
           reselectApplied = fastOverride !== undefined
-            ? onProviderChange?.(providerId, id, reconciledEffort, fastOverride)
-            : onProviderChange?.(providerId, id, reconciledEffort);
+            ? writeProvider?.(providerId, id, reconciledEffort, fastOverride)
+            : writeProvider?.(providerId, id, reconciledEffort);
         } else {
-          reselectApplied = onModelChange(id);
+          reselectApplied = writeModel(id);
         }
       }
       dismissAfterSelection();
@@ -2459,12 +2461,12 @@ function ModelSelectorContentView({
     if (sections && providerId) {
       const applied =
         fastOverride !== undefined
-          ? onProviderChange?.(providerId, id, reconciledEffort, fastOverride)
-          : onProviderChange?.(providerId, id, reconciledEffort);
+          ? writeProvider?.(providerId, id, reconciledEffort, fastOverride)
+          : writeProvider?.(providerId, id, reconciledEffort);
       dismissAfterSelection();
       return applied;
     }
-    const applied = onModelChange(id);
+    const applied = writeModel(id);
     dismissAfterSelection();
     return applied;
   };
