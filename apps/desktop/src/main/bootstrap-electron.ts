@@ -1317,6 +1317,7 @@ import {
   withSendToSessionLock,
   pendingRequestForAlert,
   tryGetBotGroupChatService,
+  checkHostOutboundConnectivity,
 } from './maker-ipc/register.js';
 import { acceptBotReadStateHostPush } from './maker-ipc/botReadStateHostPush.js';
 import { buildPermissionAlert, buildQuestionAlert } from './device-link/mobileNotify.js';
@@ -9405,6 +9406,7 @@ const registerIpcHandlers = () => {
     canRegisterPi: () => getMakerIfReady() === null || registerPiAgentIfAvailable(),
     createPiRecovery: () => createPiRuntimeRecovery({
       isOnline: () => net.isOnline(),
+      probeConnectivity: checkHostOutboundConnectivity,
       prepare: () => binaryPrepare('pi', {
         broadcastFailure: false,
         broadcastProgress: false,
