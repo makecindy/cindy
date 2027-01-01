@@ -1289,11 +1289,12 @@ export class Workspace {
       deviceId, botId:buddy.id, sessionId, locale:this.locale, createCallId:()=>util.generateRandomUUID(true),
       isAudioSupported:()=>!!this.native?.callAudio,
       requestMicPermission:async()=>{
+        const isCurrentCall=()=>!this.backgrounded && this.callController===controller && this.version===version && this.state.task===sessionId;
         if(this.backgrounded){if(this.callController===controller)void controller.pauseForBackground();return 'dismissed';}
-        if(this.callController!==controller)return 'dismissed';
-        const permission=await this.native.callPermission(this.context);
+        if(!isCurrentCall())return 'dismissed';
+        const permission=await this.native.callPermission(this.context,isCurrentCall);
         if(this.backgrounded){if(this.callController===controller)void controller.pauseForBackground();return 'dismissed';}
-        if(this.callController!==controller)return 'dismissed';
+        if(!isCurrentCall())return 'dismissed';
         return permission;
       },
       startAudio:options=>this.native.callAudio({...options,canStart:()=>!this.backgrounded && this.callController===controller && options.canStart()}),

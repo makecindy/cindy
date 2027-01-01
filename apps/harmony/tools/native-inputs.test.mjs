@@ -1006,14 +1006,47 @@ test('dictation retries denied microphone through settings only after prior deni
   assert.deepEqual(stillDenied, { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
   assert.deepEqual(settingsCalls, [['ohos.permission.MICROPHONE']]);
 
+  let clock = 1000000;
+  const warnings = [];
+  const originalWarn = console.warn;
+  const originalNow = Date.now;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  Date.now = () => clock;
+  t.after(() => {
+    console.warn = originalWarn;
+    Date.now = originalNow;
+  });
+
   settingsHandler = async () => {
-    const err = new Error('dialog unavailable');
+    const err = new Error('dialog unavailable secret detail');
     err.code = 12100012;
     throw err;
   };
   const settingsFailed = await runToCompletion();
   assert.deepEqual(settingsFailed, { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
   assert.equal(settingsCalls.length, 2);
+  assert.deepEqual(warnings, ['[audioAccess.requestPermissionOnSetting] code=12100012']);
+  assert.ok(!warnings[0].includes('secret detail'));
+
+  clock += 30000;
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(warnings.length, 1);
+
+  clock += 30000;
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.deepEqual(warnings, [
+    '[audioAccess.requestPermissionOnSetting] code=12100012',
+    '[audioAccess.requestPermissionOnSetting] code=12100012',
+  ]);
+
+  settingsHandler = async () => {
+    const err = new Error('untrusted raw error');
+    err.code = 'bad code\nwith newline';
+    throw err;
+  };
+  assert.deepEqual(await runToCompletion(), { text: '', error: '请在系统设置中允许 Cindy 使用麦克风' });
+  assert.equal(warnings.at(-1), '[audioAccess.requestPermissionOnSetting] code=UNKNOWN');
+  assert.ok(!warnings.at(-1).includes('untrusted raw error'));
 
   settingsHandler = async () => [0];
   let recordingHandle;
@@ -1207,8 +1240,15 @@ test('callAudio and callPermission guide prior denial through settings, ignore d
   assert.equal(await callPermission({}), 'granted');
   assert.deepEqual(settingsCalls, [['ohos.permission.MICROPHONE']]);
 
-  settingsResult = async () => { throw new Error('settings closed'); };
+  const callWarnings = [];
+  const originalCallWarn = console.warn;
+  console.warn = (...args) => callWarnings.push(args.join(' '));
+  t.after(() => { console.warn = originalCallWarn; });
+
+  settingsResult = async () => { throw new Error('settings closed private detail'); };
   assert.equal(await callPermission({}), 'denied');
+  assert.deepEqual(callWarnings, ['[audioAccess.requestPermissionOnSetting] code=UNKNOWN']);
+  assert.ok(!callWarnings[0].includes('private detail'));
   assert.equal(await callPermission({}, () => false), 'denied');
   assert.equal(settingsCalls.length, 2);
 

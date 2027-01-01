@@ -7346,6 +7346,82 @@ test('backgrounding pauses a companion call and aborts in-flight audio startup',
   app.foreground();await app.endCompanionCall();
 });
 
+test('beginCompanionCall passes call lifetime guard to callPermission so settings retry is skipped after hangup, background, or task switch',async t=>{
+  let releasePermission=null;
+  const settingsCalls=[];
+  globalThis.harmonyCallGuardAccess={
+    createAtManager:()=>({
+      requestPermissionsFromUser:()=>new Promise(resolve=>{releasePermission=resolve;}),
+      requestPermissionOnSetting:async(_ctx,perms)=>{settingsCalls.push(perms);return [0];},
+    }),
+  };
+  globalThis.harmonyCallGuardAudio={
+    createAudioCapturer:async()=>({on(){},off(){},start:async()=>{},stop:async()=>{},release:async()=>{}}),
+    createAudioRenderer:async()=>({on(){},off(){},start:async()=>{},stop:async()=>{},release:async()=>{},flush:async()=>{}}),
+    AudioSampleFormat:{},AudioEncodingType:{},SourceType:{},StreamUsage:{},AudioDataCallbackResult:{VALID:0},InterruptType:{},
+  };
+  t.after(()=>{
+    delete globalThis.harmonyCallGuardAccess;
+    delete globalThis.harmonyCallGuardAudio;
+    delete globalThis.harmonyPorts;
+  });
+  const ports={
+    '@ohos.abilityAccessCtrl':'export default globalThis.harmonyCallGuardAccess',
+    '@ohos.multimedia.audio':'export default globalThis.harmonyCallGuardAudio',
+    '@ohos.util':'export default {Base64Helper:class {decodeSync(){return new Uint8Array(0);}}}',
+  };
+  const adapter=await build({
+    entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/callAudio.js',import.meta.url))],
+    bundle:true,write:false,format:'esm',
+    plugins:[{name:'call-guard-ports',setup(builder){
+      builder.onResolve({filter:/^@ohos\./},args=>({path:args.path,namespace:'port'}));
+      builder.onLoad({filter:/.*/,namespace:'port'},args=>({contents:ports[args.path]}));
+    }}],
+  });
+  const {callAudio,callPermission}=await import('data:text/javascript;base64,'+Buffer.from(adapter.outputFiles[0].text).toString('base64'));
+  const app=await roomFixture('companion-call-permission-guard',async()=>assert.fail());
+  app.show({device:'computer',task:'session-a',taskCompanion:{id:'bot'},linked:true});
+  app.ready=true;
+  app.native={callPermission,callAudio};
+  app.client={async invoke(_peer,{args:[op]},_timeout,opts){
+    opts.beforeDispatch();
+    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:app.state.task,inputGeneration:1,modelName:'fixture',voice:'fixture'}:{}};
+  }};
+
+  const hungUpCall=app.beginCompanionCall();
+  await pause(0);
+  await app.endCompanionCall();
+  releasePermission({authResults:[-1],dialogShownResults:[false]});
+  await hungUpCall;
+  assert.equal(settingsCalls.length,0);
+
+  const backgroundedCall=app.beginCompanionCall();
+  await pause(0);
+  app.background();
+  releasePermission({authResults:[-1],dialogShownResults:[false]});
+  await backgroundedCall;
+  assert.equal(settingsCalls.length,0);
+  app.foreground();
+  await app.endCompanionCall();
+
+  const switchedCall=app.beginCompanionCall();
+  await pause(0);
+  app.version++;
+  app.show({task:'session-b'});
+  releasePermission({authResults:[-1],dialogShownResults:[false]});
+  await switchedCall;
+  assert.equal(settingsCalls.length,0);
+  await app.endCompanionCall();
+
+  const activeCall=app.beginCompanionCall();
+  await pause(0);
+  releasePermission({authResults:[-1],dialogShownResults:[false]});
+  await activeCall;
+  assert.deepEqual(settingsCalls,[['ohos.permission.MICROPHONE']]);
+  assert.equal(app.state.callPhase,'listening');
+  await app.endCompanionCall();
+});
+
 test('park accounts and restore across restarts without exposing tokens or deleting another account’s drafts',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const vault=new Map(), refreshes=[], invalid=new Set();
