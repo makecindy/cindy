@@ -48,7 +48,6 @@ import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
 import { installHandoverSwitch, installedHandoverSwitch } from './hostHandoverSwitchCore.js';
-import { classifyHandoverFailureStage } from './log-upload/outcomeDiagnosticsCore.js';
 import { inspectUpdateChannelSettings } from './updateChannelStore.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
@@ -360,7 +359,11 @@ async function startDesktop(): Promise<void> {
           await app.whenReady();
           safeStorage.isEncryptionAvailable();
         })).catch((error: unknown) => {
-          if (switching || handoverSwitch.abandon(classifyHandoverFailureStage(recoveryStage(error))) === 'refused') throw error;
+          let stage: string | undefined;
+          try { stage = recoveryStage(error); } catch { }
+          let abandoned: 'refused' | 'off' | 'unsaved' = 'unsaved';
+          try { abandoned = handoverSwitch.abandon(stage); } catch { }
+          if (switching || abandoned === 'refused') throw error;
           handover.reject(error);
           return 'legacy' as const;
         });
@@ -533,12 +536,15 @@ async function startDesktop(): Promise<void> {
   } catch (error) {
     if (!(error instanceof AdmissionError)) throw error;
     handover.reject(error);
-    installedHandoverSwitch()?.noteFailure(classifyHandoverFailureStage(recoveryStage(error)));
     const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
     const message = service && recoveryStage(error) === 'UPDATE'
       ? t('profileHandover.SERVICE_UPDATE')
       : recoveryMessage(await resolveRestart(error, linuxPaths), t, recoveryStage(error) === 'REBOOT' && isHostProfileAdopted(source));
     await showStartupErrorBox(app, dialog, message);
+    try {
+      installedHandoverSwitch()?.noteFailure(recoveryStage(error));
+    } catch {
+    }
     abort(1);
   }
   const occupied = new Set<string>();

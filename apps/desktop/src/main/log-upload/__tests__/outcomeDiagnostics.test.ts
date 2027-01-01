@@ -1,9 +1,12 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createHandoverSwitch } from '../../hostHandoverSwitchCore.js';
+import { createDiagnosticQueueFileStorage } from '../diagnosticQueueFile.js';
 import {
   OUTCOME_BACKOFF_STEPS_MS,
   OUTCOME_SEND_TIMEOUT_MS,
@@ -20,6 +23,8 @@ import {
   type OutcomeHttpResponse,
 } from '../outcomeDiagnosticsCore.js';
 
+const localRequire = createRequire(__filename);
+const mainDir = path.resolve(__dirname, '../..');
 const tempDirs: string[] = [];
 
 function makeCanonicalTempDir(prefix: string): string {
@@ -34,6 +39,12 @@ afterEach(() => {
   }
 });
 
+async function settleMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
+}
+
 function createReporterHarness(overrides: {
   userDataDir?: string;
   policy?: () => OutcomeAutoPolicy;
@@ -44,11 +55,11 @@ function createReporterHarness(overrides: {
   const queueFile = outcomeQueuePath(userDataDir);
   let nowMs = 1_700_000_000_000;
   let seq = 1;
-  const scheduled: Array<{ delayMs: number; callback: () => void; cancelled: boolean }> = [];
+  const scheduled: Array<{ dueAt: number; delayMs: number; callback: () => void; cancelled: boolean }> = [];
   const sentBodies: Array<{ url: string; body: string }> = [];
 
   const reporter = createOutcomeDiagnosticsReporter({
-    queueFile,
+    storage: createDiagnosticQueueFileStorage(queueFile),
     region: 'global',
     platform: 'desktop-darwin',
     arch: 'arm64',
@@ -68,7 +79,7 @@ function createReporterHarness(overrides: {
     randomBytes: (size) => Uint8Array.from({ length: size }, (_, i) => ((seq++ + i * 13) & 0xff)),
     now: () => nowMs,
     scheduleTimer: (callback, delayMs) => {
-      const item = { delayMs, callback, cancelled: false };
+      const item = { dueAt: nowMs + Math.max(0, delayMs), delayMs, callback, cancelled: false };
       scheduled.push(item);
       return () => {
         item.cancelled = true;
@@ -78,16 +89,20 @@ function createReporterHarness(overrides: {
 
   const activeScheduled = () => scheduled.filter((item) => !item.cancelled);
 
-  const runPendingTimers = async () => {
-    const pending = scheduled.splice(0);
-    for (const item of pending) {
-      if (item.cancelled) continue;
-      nowMs += item.delayMs;
-      item.callback();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+  const advance = async (ms: number) => {
+    const target = nowMs + ms;
+    while (true) {
+      const due = scheduled
+        .filter((item) => !item.cancelled && item.dueAt <= target)
+        .sort((a, b) => a.dueAt - b.dueAt)[0];
+      if (!due) break;
+      due.cancelled = true;
+      nowMs = Math.max(nowMs, due.dueAt);
+      due.callback();
+      await settleMicrotasks();
     }
+    nowMs = target;
+    await settleMicrotasks();
   };
 
   return {
@@ -97,8 +112,7 @@ function createReporterHarness(overrides: {
     scheduled,
     activeScheduled,
     sentBodies,
-    advanceNow: (ms: number) => { nowMs += ms; },
-    runPendingTimers,
+    advance,
   };
 }
 
@@ -144,6 +158,7 @@ describe('outcome diagnostics classifiers', () => {
 describe('outcome diagnostics double-moment policy checks', () => {
   it('neither persists nor sends when auto-diagnostics is off at event time', async () => {
     const h = createReporterHarness({ policy: () => 'off' });
+    await h.reporter.start();
     const pendingFile = pendingUpdateResultPath(h.userDataDir);
 
     expect(stagePendingUpdateLaunch(pendingFile, {
@@ -162,7 +177,8 @@ describe('outcome diagnostics double-moment policy checks', () => {
       code: 'UPDATE_DL_NETWORK',
       targetVersion: '0.1.242',
     })).toBe(false);
-    await h.runPendingTimers();
+    await h.reporter.whenPersisted();
+    await h.advance(5_000);
 
     expect(fs.existsSync(h.queueFile)).toBe(false);
     expect(h.sentBodies).toHaveLength(0);
@@ -184,6 +200,7 @@ describe('outcome diagnostics double-moment policy checks', () => {
     expect(fs.existsSync(pendingFile)).toBe(true);
 
     const h = createReporterHarness({ userDataDir, policy: () => policy, online: () => false });
+    await h.reporter.start();
     expect(h.reporter.record({
       category: 'update-result',
       stage: 'download',
@@ -191,6 +208,7 @@ describe('outcome diagnostics double-moment policy checks', () => {
       code: 'UPDATE_DL_NETWORK',
       targetVersion: '0.1.242',
     })).toBe(true);
+    await h.reporter.whenPersisted();
     expect(fs.existsSync(h.queueFile)).toBe(true);
 
     policy = 'off';
@@ -202,7 +220,8 @@ describe('outcome diagnostics double-moment policy checks', () => {
     expect(fs.existsSync(pendingFile)).toBe(false);
 
     h.reporter.refreshPolicy();
-    await h.runPendingTimers();
+    await h.reporter.whenPersisted();
+    await h.advance(5_000);
     expect(fs.existsSync(h.queueFile)).toBe(false);
     expect(h.reporter.pendingCount()).toBe(0);
     expect(h.sentBodies).toHaveLength(0);
@@ -223,6 +242,7 @@ describe('outcome diagnostics double-moment policy checks', () => {
     }, 'on')).toBe(true);
 
     const first = createReporterHarness({ userDataDir, policy: () => 'on', online: () => false });
+    await first.reporter.start();
     first.reporter.record({
       category: 'update-result',
       stage: 'verify',
@@ -231,6 +251,7 @@ describe('outcome diagnostics double-moment policy checks', () => {
       targetVersion: '0.1.242',
       attemptId: 'queued-before-unknown',
     });
+    await first.reporter.whenPersisted();
     first.reporter.dispose();
 
     policy = 'unknown';
@@ -242,14 +263,14 @@ describe('outcome diagnostics double-moment policy checks', () => {
     expect(fs.existsSync(pendingFile)).toBe(true);
 
     const second = createReporterHarness({ userDataDir, policy: () => policy, online: () => true });
-    second.reporter.start();
-    await second.runPendingTimers();
+    await second.reporter.start();
+    await second.advance(35_000);
     expect(fs.existsSync(second.queueFile)).toBe(true);
     expect(second.sentBodies).toHaveLength(0);
 
     policy = 'on';
     second.reporter.refreshPolicy();
-    await second.runPendingTimers();
+    await second.advance(5_000);
     expect(second.sentBodies).toHaveLength(1);
     expect(second.reporter.pendingCount()).toBe(0);
     second.reporter.dispose();
@@ -257,7 +278,7 @@ describe('outcome diagnostics double-moment policy checks', () => {
 });
 
 describe('outcome diagnostics resilience, dedupe, and wire sanitization', () => {
-  it('never throws on upload errors/timeouts/offline, retries with backoff, and sends each attemptId once without leaking attemptId or paths', async () => {
+  it('never throws on upload errors/timeouts/offline, retries with backoff via StructuredDiagnosticsReporter, and sends each attemptId once without leaking attemptId or paths', async () => {
     let online = true;
     let mode: 'throw' | 'timeout' | '429' | 'ok' = 'throw';
     const sentBodies: string[] = [];
@@ -272,49 +293,43 @@ describe('outcome diagnostics resilience, dedupe, and wire sanitization', () => 
           });
         }
         if (mode === '429') {
-          return { status: 429, headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '45' : null) } };
+          return { status: 429, headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '400' : null) } };
         }
         sentBodies.push(init.body);
         return { status: 200, headers: { get: () => null } };
       },
     });
+    await h.reporter.start();
 
     const outcome = classifyUpdateApplyFailure('mac_handoff_err:/Users/alice/MySecretProject/file.txt', '0.1.242');
     expect(h.reporter.record({ ...outcome, attemptId: 'dedupe-id-99' })).toBe(true);
     expect(h.reporter.record({ ...outcome, attemptId: 'dedupe-id-99' })).toBe(false);
 
-    await h.runPendingTimers();
+    await h.advance(2_000);
     expect(h.reporter.pendingCount()).toBe(1);
-    expect(h.activeScheduled()[0]?.delayMs).toBe(OUTCOME_BACKOFF_STEPS_MS[0]);
+    expect(h.activeScheduled().some((t) => t.delayMs === OUTCOME_BACKOFF_STEPS_MS[0])).toBe(true);
 
     mode = 'timeout';
-    const retryCallback = h.activeScheduled()[0]!.callback;
-    h.scheduled.length = 0;
-    retryCallback();
-    await Promise.resolve();
-    const timeoutTimer = h.activeScheduled()[0]!;
-    expect(timeoutTimer.delayMs).toBe(OUTCOME_SEND_TIMEOUT_MS);
-    h.scheduled.length = 0;
-    timeoutTimer.callback();
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await h.advance(OUTCOME_BACKOFF_STEPS_MS[0]!);
+    expect(h.activeScheduled().some((t) => t.delayMs === OUTCOME_SEND_TIMEOUT_MS)).toBe(true);
+    await h.advance(OUTCOME_SEND_TIMEOUT_MS);
     expect(h.reporter.pendingCount()).toBe(1);
-    expect(h.activeScheduled()[0]?.delayMs).toBe(OUTCOME_BACKOFF_STEPS_MS[1]);
+    expect(h.activeScheduled().some((t) => t.delayMs === OUTCOME_BACKOFF_STEPS_MS[1])).toBe(true);
 
     mode = '429';
-    await h.runPendingTimers();
-    expect(h.activeScheduled()[0]?.delayMs).toBe(45_000);
+    await h.advance(OUTCOME_BACKOFF_STEPS_MS[1]!);
+    expect(h.activeScheduled().some((t) => t.delayMs === 400_000)).toBe(true);
 
     online = false;
     mode = 'ok';
-    await h.runPendingTimers();
+    await h.advance(400_000);
     expect(sentBodies).toHaveLength(0);
     expect(h.reporter.pendingCount()).toBe(1);
 
     online = true;
     h.reporter.notifyOnline();
-    await h.runPendingTimers();
+    await h.advance(1_000);
+    await h.reporter.whenPersisted();
     expect(sentBodies).toHaveLength(1);
     expect(h.reporter.pendingCount()).toBe(0);
     expect(fs.existsSync(h.queueFile)).toBe(false);
@@ -332,6 +347,7 @@ describe('outcome diagnostics resilience, dedupe, and wire sanitization', () => 
 
   it('deduplicates repeated download/verify failures for the same target version and code within one run (5 failures -> 1 report) and rejects UPDATE_MANIFEST_FAILED', async () => {
     const h = createReporterHarness();
+    await h.reporter.start();
 
     expect(h.reporter.record({
       category: 'update-result',
@@ -356,7 +372,7 @@ describe('outcome diagnostics resilience, dedupe, and wire sanitization', () => 
       }
     }
     expect(recordedCount).toBe(1);
-    await h.runPendingTimers();
+    await h.advance(2_500);
     expect(h.sentBodies).toHaveLength(1);
 
     const checksum = classifyUpdateDownloadFailure('CHECKSUM', '0.1.242')!;
@@ -379,7 +395,7 @@ describe('outcome diagnostics resilience, dedupe, and wire sanitization', () => 
       attemptId: nextVer.dedupeKey,
     })).toBe(true);
 
-    await h.runPendingTimers();
+    await h.advance(2_500);
     expect(h.sentBodies).toHaveLength(2);
     h.reporter.dispose();
   });
@@ -431,7 +447,7 @@ describe('outcome diagnostics resilience, dedupe, and wire sanitization', () => 
   });
 });
 
-describe('handover switch pendingReport compatibility & profile verification invariance', () => {
+describe('handover switch pendingReport compatibility, startup failure resilience & profile verification invariance', () => {
   it('stays backward-compatible with older switch readers/files and never creates pendingReport when auto-diagnostics is off', () => {
     const appData = makeCanonicalTempDir('cindy-switch-compat-');
     const switchFile = path.join(appData, '.cindy-handover-switch-global.json');
@@ -454,15 +470,15 @@ describe('handover switch pendingReport compatibility & profile verification inv
 
     legacySw.choose(true);
     expect(legacySw.peekPendingReport()).toBeNull();
-    legacySw.noteFailure('PH_VERIFY');
+    legacySw.noteFailure('VERIFY');
     expect(legacySw.peekPendingReport()).toBeNull();
-    expect(legacySw.abandon('PH_KEYCHAIN')).toBe('off');
+    expect(legacySw.abandon('KEYCHAIN')).toBe('off');
     expect(legacySw.peekPendingReport()).toBeNull();
     expect(legacySw.failed()).toBe(true);
 
     const sw2 = createHandoverSwitch({ packaged: 'off', appData, region: 'global', argv: [], started: () => false });
     sw2.choose(true, { recordPendingReportId: 'sw_attempt_02' });
-    expect(sw2.abandon('PH_KEYCHAIN')).toBe('off');
+    expect(sw2.abandon('KEYCHAIN')).toBe('off');
     expect(sw2.consumePendingReport()).toEqual({
       id: 'sw_attempt_02',
       code: 'PH_KEYCHAIN',
@@ -472,6 +488,78 @@ describe('handover switch pendingReport compatibility & profile verification inv
     expect(sw2.peekPendingReport()).toBeNull();
     expect(sw2.failed()).toBe(true);
   });
+
+  it('still shows the startup error dialog once and preserves exit behavior even if switch failure recording throws', () => {
+    const appData = makeCanonicalTempDir('cindy-startup-record-throw-');
+    const profile = path.join(appData, 'CindyGlobal');
+    fs.mkdirSync(path.join(appData, 'CindyHost', '.profile-handover-global'), { recursive: true });
+    fs.mkdirSync(profile, { recursive: true });
+    const receipt = path.join(appData, 'receipt.json');
+    const exitReceipt = path.join(appData, 'exit-receipt.json');
+    const throwHook = path.join(appData, 'throw-on-note-failure.cjs');
+    fs.writeFileSync(
+      throwHook,
+      [
+        'const Module = require("node:module");',
+        'const origLoad = Module._load;',
+        'Module._load = function(request, parent, isMain) {',
+        '  const loaded = origLoad.apply(this, arguments);',
+        '  if (typeof request === "string" && request.includes("hostHandoverSwitchCore") && loaded && typeof loaded.installHandoverSwitch === "function" && !loaded.__wrappedThrow) {',
+        '    const origInstall = loaded.installHandoverSwitch;',
+        '    const origInstalled = loaded.installedHandoverSwitch;',
+        '    return {',
+        '      ...loaded,',
+        '      __wrappedThrow: true,',
+        '      installHandoverSwitch(...args) {',
+        '        const sw = origInstall(...args);',
+        '        return { ...sw, noteFailure() { throw new Error("simulated-noteFailure-crash"); } };',
+        '      },',
+        '      installedHandoverSwitch() {',
+        '        const sw = origInstalled();',
+        '        return sw ? { ...sw, noteFailure() { throw new Error("simulated-noteFailure-crash"); } } : sw;',
+        '      },',
+        '    };',
+        '  }',
+        '  return loaded;',
+        '};',
+      ].join('\n'),
+      'utf8',
+    );
+    const child = spawnSync(process.execPath, [
+      '--require', localRequire.resolve('tsx/cjs'),
+      '--require', throwHook,
+      path.join(mainDir, '__tests__', 'devKeychainStartup.fixture.cjs'),
+      path.join(mainDir, 'index.ts'),
+      profile,
+      receipt,
+      'gpu-linux-mid-cutover-offline',
+    ], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        CINDY_HOST_API: '',
+        CINDY_HOST_INSTANCE: '',
+        XDT_USER_DATA_DIR: '',
+        STARTUP_EXIT_RETURNS: '1',
+        STARTUP_EXIT_RECEIPT: exitReceipt,
+        CINDY_TEST_EXTRA_ARGV: JSON.stringify(['--profile-handover-result=OFFLINE']),
+      },
+      timeout: 30_000,
+    });
+    if (child.error) throw child.error;
+    expect(child.status, child.stderr).toBe(0);
+    const result = JSON.parse(fs.readFileSync(exitReceipt, 'utf8')) as {
+      exitCalls: number[];
+      reached: Array<{ name: string; afterExit: boolean }>;
+      dialogMessages: string[];
+      acquiredBusinessDirs: string[];
+    };
+    expect(result.exitCalls).toEqual([1]);
+    expect(result.dialogMessages).toHaveLength(1);
+    expect(result.reached).toEqual([]);
+    expect(result.acquiredBusinessDirs).toEqual([]);
+    expect(child.stderr).not.toContain('fatal');
+  }, 40_000);
 
   it('keeps scanSharedProfile fingerprint stable across switch, update, and restart verification windows', async () => {
     const { scanSharedProfile } = await vi.importActual<{
@@ -486,7 +574,7 @@ describe('handover switch pendingReport compatibility & profile verification inv
     const fSwitchBefore = (await scanSharedProfile(businessProfile)).fingerprint;
     const sw = createHandoverSwitch({ packaged: 'off', appData, region: 'global', argv: [], started: () => false });
     sw.choose(true, { recordPendingReportId: 'sw_fp_01' });
-    sw.noteFailure('PH_VERIFY');
+    sw.noteFailure('VERIFY');
     expect((await scanSharedProfile(businessProfile)).fingerprint).toBe(fSwitchBefore);
     sw.consumePendingReport();
     expect((await scanSharedProfile(businessProfile)).fingerprint).toBe(fSwitchBefore);
@@ -511,6 +599,7 @@ describe('handover switch pendingReport compatibility & profile verification inv
     }, 'on');
     expect(resolved?.event.code).toBe('UPDATE_OK');
     const h = createReporterHarness({ userDataDir: businessProfile });
+    await h.reporter.start();
     h.reporter.record({
       category: resolved!.event.category,
       stage: resolved!.event.stage,
@@ -520,7 +609,8 @@ describe('handover switch pendingReport compatibility & profile verification inv
       attemptId: resolved!.attemptId,
       ts: resolved!.event.ts,
     });
-    await h.runPendingTimers();
+    await h.advance(2_500);
+    await h.reporter.whenPersisted();
     expect(h.sentBodies).toHaveLength(1);
     h.reporter.dispose();
 

@@ -21,6 +21,26 @@ interface SavedHandoverSwitch {
 
 const PENDING_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 const PENDING_CODE_RE = /^(?:PH_[A-Z_]{2,32}|SWITCH_ROLLBACK_FAILED)$/;
+const PH_STAGES = new Set([
+  'WRITER', 'REBOOT', 'UPDATE', 'CLIENT', 'OFFLINE', 'BUSY', 'PENDING',
+  'VERIFY', 'DIRECTORY', 'LEDGER', 'ENDPOINT', 'INSTANCE', 'PROOF', 'KEYCHAIN',
+]);
+
+export function classifyHandoverFailureStage(stage: string | undefined): string {
+  if (typeof stage === 'string') {
+    if (PH_STAGES.has(stage)) return `PH_${stage}`;
+    if (PENDING_CODE_RE.test(stage)) return stage;
+  }
+  return 'PH_UNKNOWN';
+}
+
+function normalizeSwitchFailureCode(stageOrCode: string | undefined, fallback: 'SWITCH_ROLLBACK_FAILED' | 'PH_UNKNOWN'): string {
+  if (typeof stageOrCode === 'string') {
+    if (PH_STAGES.has(stageOrCode)) return `PH_${stageOrCode}`;
+    if (PENDING_CODE_RE.test(stageOrCode)) return stageOrCode;
+  }
+  return fallback;
+}
 
 function parsePendingReport(raw: unknown): HandoverSwitchPendingReport | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -96,15 +116,13 @@ export function createHandoverSwitch(input: {
       save(id ? { enabled, pendingReport: { id } } : { enabled });
       withdrawn = !enabled;
     },
-    abandon(failureCode?: string): 'refused' | 'off' | 'unsaved' {
+    abandon(failureStageOrCode?: string): 'refused' | 'off' | 'unsaved' {
       if (packaged === null || input.started()) return 'refused';
       if (withdrawn) return 'off';
       withdrawn = true;
       try {
         const existing = readSaved(file).pendingReport;
-        const code = typeof failureCode === 'string' && PENDING_CODE_RE.test(failureCode)
-          ? failureCode
-          : 'SWITCH_ROLLBACK_FAILED';
+        const code = normalizeSwitchFailureCode(failureStageOrCode, 'SWITCH_ROLLBACK_FAILED');
         save(existing
           ? { enabled: false, failed: true, pendingReport: { id: existing.id, code } }
           : { enabled: false, failed: true });
@@ -113,11 +131,11 @@ export function createHandoverSwitch(input: {
         return 'unsaved';
       }
     },
-    noteFailure(failureCode: string): void {
+    noteFailure(failureStageOrCode?: string): void {
       try {
         const current = readSaved(file);
         if (!current.pendingReport) return;
-        const code = PENDING_CODE_RE.test(failureCode) ? failureCode : 'PH_UNKNOWN';
+        const code = normalizeSwitchFailureCode(failureStageOrCode, 'PH_UNKNOWN');
         save({
           enabled: current.enabled === true,
           ...(current.failed ? { failed: true } : {}),

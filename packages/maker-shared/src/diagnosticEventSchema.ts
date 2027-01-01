@@ -9,7 +9,9 @@ export type StructuredDiagnosticCategory =
   | 'sync-error'
   | 'transport-issue'
   | 'media-error'
-  | 'manual-snapshot';
+  | 'manual-snapshot'
+  | 'update-result'
+  | 'host-switch-result';
 
 export type StructuredDiagnosticMetaValue = string | number | boolean | null;
 
@@ -59,6 +61,8 @@ export const STRUCTURED_DIAGNOSTIC_CATEGORIES: readonly StructuredDiagnosticCate
   'transport-issue',
   'media-error',
   'manual-snapshot',
+  'update-result',
+  'host-switch-result',
 ]);
 
 const LEVEL_SET = new Set<string>(STRUCTURED_DIAGNOSTIC_LEVELS);
@@ -250,7 +254,7 @@ export const STRUCTURED_DIAGNOSTIC_META_KEYS: readonly string[] = Object.freeze(
   'sizeBucket', 'mimeType', 'mediaType', 'uploadKind', 'kind', 'phase', 'stage', 'transport', 'channel',
   'direction', 'reason', 'errorName', 'component', 'source', 'fatal', 'handled', 'online', 'foreground',
   'appState', 'networkType', 'platform', 'os', 'osMajor', 'osVersion', 'arch', 'deviceModel', 'deviceClass',
-  'engine', 'protocolVersion', 'frameType', 'generation', 'connection', 'line', 'column',
+  'engine', 'protocolVersion', 'frameType', 'generation', 'connection', 'line', 'column', 'targetVersion',
 ]);
 
 const META_KEY_SET = new Set(STRUCTURED_DIAGNOSTIC_META_KEYS);

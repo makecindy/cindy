@@ -10,6 +10,7 @@ import { installedHandoverSwitch } from '../hostHandoverSwitchCore.js';
 import { onQuit } from '../lifecycle';
 import { createLogger } from '../logger';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop';
+import { createDiagnosticQueueFileStorage } from './diagnosticQueueFile';
 import {
   clearPendingUpdateLaunch,
   createOutcomeDiagnosticsReporter,
@@ -184,7 +185,7 @@ export function initDesktopOutcomeDiagnostics(options: DesktopOutcomeDiagnostics
   setOutcomeDiagnosticsPolicyReader(options.evaluatePolicy);
   lastHostClientMode = options.hostClientMode;
   const created = createOutcomeDiagnosticsReporter({
-    queueFile: outcomeQueuePath(app.getPath('userData')),
+    storage: createDiagnosticQueueFileStorage(outcomeQueuePath(app.getPath('userData'))),
     region: CURRENT_CINDY_REGION,
     platform: `desktop-${process.platform}`,
     arch: process.arch,
@@ -206,7 +207,7 @@ export function initDesktopOutcomeDiagnostics(options: DesktopOutcomeDiagnostics
   });
   reporter = created;
   setOutcomeDiagnosticsSink({ recordOutcome: recordUpdateOutcome, stagePendingUpdate: stagePendingUpdateLaunch });
-  created.start();
+  void created.start().catch((err) => log.warn('outcome diagnostics start failed (non-fatal)', err));
   settlePendingLaunchAndSwitch(options.hostClientMode);
 
   const onResume = () => notifyOutcomeDiagnosticsOnline();
