@@ -2,10 +2,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { act, createContext, createElement, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import { act, createContext, createElement, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
   measurements: null as Array<() => void> | null,
@@ -51,28 +52,48 @@ vi.mock('expo-modules-core', () => ({
     consumeTrim: trim.consumeTrim,
   } : null,
 }));
-const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>, push: vi.fn(), invoke: vi.fn() }));
+const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>,
+  topics: [] as Array<{ rootClientId: string; sessionId: string; replyCount: number }>,
+  profileError: null as Error | null, push: vi.fn(), invoke: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ connectionEpoch: 1, invoke: companionQueries.invoke }) }));
 vi.mock('@/session/BotGroupMessageText', () => ({ BotGroupMarkdownText: () => null }));
-vi.mock('@/session/MessageRenderer', () => ({ MessageRenderer: ({ companionThreads }: any) =>
-  <div data-companion-summary={companionThreads?.threads.get('root')?.replyCount ?? 'missing'} data-thread-busy={companionThreads?.busy}
-    onClick={() => companionThreads?.open({ source: { id: 'root' }, body: 'Synthetic message' })} /> }));
-vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: (_device: string, channel: string, args: any[], options: any) => {
-  const [value, setValue] = useState<unknown>(null);
-  const identity = JSON.stringify([channel, args]);
-  useEffect(() => {
-    if (!options.enabled) return;
-    let current = true;
-    companionQueries.pending.push(() => {
-      if (current) setValue(channel === 'local-db:bots:get'
-        ? { dmThreadsSupported: true, canonicalSessionId: args[0] }
-        : [{ rootClientId: 'root', sessionId: 'topic', replyCount: 3 }]);
-    });
-    return () => { current = false; };
-  }, [identity, options.enabled]);
-  return { value, online: true };
+const drawnRows = vi.hoisted(() => [] as string[][]);
+vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn(), deleteItemAsync: vi.fn() }));
+vi.mock('@/session/MessageRenderer', () => ({ MessageRenderer: ({ companionThreads, items, silentTurns }: any) => {
+  const [revealed, setRevealed] = useState(false);
+  const setRevealedAt = silentTurns?.setRevealedAt;
+  useLayoutEffect(() => { if (revealed) setRevealedAt?.(Date.now()); }, [revealed, setRevealedAt]);
+  useLayoutEffect(() => { if (items) drawnRows.push(items.map((item: { type: string }) => item.type)); }, [items]);
+  useEffect(() => { if (companionThreads) setRevealed(true); }, [companionThreads]);
+  return <div data-companion-summary={companionThreads?.threads.get('root')?.replyCount ?? 'missing'} data-thread-busy={companionThreads?.busy}
+    onClick={() => companionThreads?.open({ source: { id: 'root' }, body: 'Synthetic message' })} />;
 } }));
+vi.mock('@/session/useRemoteCompanionQuery', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/useRemoteCompanionQuery')>(),
+  useRemoteCompanionQuery: (_device: string, channel: string, args: any[], options: any) => {
+    const identity = JSON.stringify([channel, args]);
+    const [held, setHeld] = useState<{ identity: string; value: unknown; cause?: Error }>({ identity: '', value: null });
+    const [settledRevision, setSettledRevision] = useState(0);
+    useEffect(() => {
+      if (!options.enabled || options.active === false) return;
+      let current = true;
+      companionQueries.pending.push(() => {
+        if (!current) return;
+        const cause = channel === 'local-db:bots:get' ? companionQueries.profileError : null;
+        setHeld(previous => cause
+          ? { identity, value: previous.identity === identity ? previous.value : null, cause }
+          : { identity, value: channel === 'local-db:bots:get'
+            ? { dmThreadsSupported: true, canonicalSessionId: args[0] }
+            : companionQueries.topics });
+        setSettledRevision(count => count + 1);
+      });
+      return () => { current = false; };
+    }, [identity, options.enabled, options.active]);
+    const settled = held.identity === identity ? held : null;
+    return { value: options.enabled ? settled?.value ?? null : null, error: !!settled?.cause, cause: settled?.cause, online: true, settledRevision };
+  },
+}));
 vi.mock('@/session/NativeResidentHistory', () => {
   const Host = ({ children, surfaceId }: { children: ReactNode; surfaceId: string }) => <div data-host={surfaceId}>{children}</div>;
   const Slot = ({ surfaceId, selected }: { surfaceId: string; selected: boolean }) => <div data-slot={surfaceId} data-selected={selected} />;
@@ -97,18 +118,20 @@ vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({
   PaneEdgeInsetProvider: ({ children }: any) => children, usePaneEdgeInset: () => 0 }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/session/remoteSessionStore', () => ({
-  remoteSessionStore: { releaseIdleMessageCaches: trim.release },
+  remoteSessionStore: { releaseIdleMessageCaches: trim.release, upsertDeviceSession: () => undefined },
   countRemoteSessionStoreSubscribers: () => 5,
   RemoteSessionStoreSubscriptionGate: ({ children, enabled }: { children: ReactNode; enabled: boolean }) =>
     <div data-store-gate={String(enabled)}>{children}</div>,
 }));
+vi.mock('@/session/SidebarToggleEcho', () => ({ SidebarToggleEcho: () => null, SidebarToggleTouches: ({ children }: any) => children }));
 vi.mock('react-native-reanimated', () => ({
   useSharedValue: (value: number) => useRef({ value }).current,
+  useAnimatedRef: () => useRef(null),
   useAnimatedStyle: (factory: () => unknown) => factory(),
   cancelAnimation: () => {}, withSpring: (target: number) => target,
   default: {
-    View: ({ children, pointerEvents, style }: { children: ReactNode; pointerEvents?: string; style?: unknown }) =>
-      <div data-resident-host="true" data-input={pointerEvents} data-layout={JSON.stringify(style)}>{children}</div>,
+    View: ({ children, pointerEvents, ref, style }: { children: ReactNode; pointerEvents?: string; ref?: Ref<HTMLDivElement>; style?: unknown }) =>
+      <div ref={ref} data-resident-host="true" data-input={pointerEvents} data-layout={JSON.stringify(style)}>{children}</div>,
   },
 }));
 vi.mock('react-native', () => ({
@@ -142,6 +165,7 @@ vi.mock('react-native', () => ({
   },
 }));
 import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, releaseAndroidIdleMemoryCaches, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
+import { ChatContentMarker, ChatKeyboardContext, useInlineEditingReport, type ChatKeyboardFollow, type ScreenKeyboard } from '@/session/chatKeyboardFollow';
 import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
@@ -149,6 +173,10 @@ import { getRecentTasks, recentTaskKey, rememberRecentTask } from '@/session/rec
 import { useCompanionThreads } from '@/session/CompanionThreads';
 import { MessageRenderer } from '@/session/MessageRenderer';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
+import { companionProcessItems } from '@/session/companionConversationPresentation';
+import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
+import { companionChatScope } from '@/session/companionChatMemory';
+import { useCompanionSilentTurns } from '@/session/useCompanionSilentTurns';
 const key = (id: string) => recentTaskKey({ deviceId: 'pc', sessionId: id });
 const remember = (id: string) => rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: 'pc', deviceName: 'PC', sessionId: id } });
 
@@ -174,6 +202,23 @@ const queryOwner = ts.transpileModule(`function CompanionRoute({ id, controlsRea
 }`, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
 const CompanionRoute = new Function('React', 'RecentMessageHistories', 'MessageRenderer', 'SessionMessageHistory', 'useCompanionThreads', 'key', `${queryOwner}; return CompanionRoute;`)(
   { createElement }, RecentMessageHistories, MessageRenderer, SessionMessageHistory, useCompanionThreads, key);
+
+const topicTurn = companionProcessItems(buildMobileMessageRenderItems([
+  { id: 'root', role: 'user' as const, content: 'Sort the notes', toolUseId: null, agentMeta: { turnSilenced: true } },
+  { id: 'send', role: 'tool_use' as const, content: { toolName: 'send_to_session', input: {} }, toolUseId: 'send', agentMeta: null },
+  { id: 'sent', role: 'tool_result' as const, toolUseId: 'send', agentMeta: null,
+    content: { ok: true, target_session_id: 'topic', target_title: 'Notes', wake_kind: 'resumed' } },
+].map((row, index) => ({ ...row, clientId: row.id, sessionId: 'a', createdAt: new Date(Date.UTC(2026, 11, 1) + index * 1000).toISOString() }))), false);
+const NO_HIDDEN_STARTS = new Set<string>();
+function SilentTurnRoute({ id, botId = id, sharing = false }: { id: string; botId?: string; sharing?: boolean }) {
+  const { items, control, noteTopics } = useCompanionSilentTurns({ items: topicTurn, hiddenTurnStarts: NO_HIDDEN_STARTS, enabled: !sharing,
+    scope: companionChatScope(1, 'pc', id), onScreen: true, detached: false, accountGeneration: 1, deviceId: 'pc' });
+  const props = { items, silentTurns: control, onCompanionTopics: noteTopics,
+    companionThreadOptions: { deviceId: 'pc', deviceName: 'PC', sessionId: id, botId, enabled: true, avatar: null } };
+  return <RecentMessageHistories activeKey={key(id)}>
+    <SessionMessageHistory {...props as unknown as Parameters<typeof SessionMessageHistory>[0]} />
+  </RecentMessageHistories>;
+}
 
 describe('resident five-task message lists outside route lifetimes', () => {
   let root: Root;
@@ -222,7 +267,9 @@ describe('resident five-task message lists outside route lifetimes', () => {
     trim.clearWebViewRuntimeCache.mockClear();
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
-    companionQueries.pending = []; companionQueries.invoke.mockReset();
+    companionQueries.pending = []; companionQueries.topics = [{ rootClientId: 'root', sessionId: 'topic', replyCount: 3 }];
+    companionQueries.invoke.mockReset();
+    companionQueries.profileError = null; companionQueries.push.mockReset();
     container = document.createElement('div'); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); clearRemoteHistoryViews(); });
@@ -469,6 +516,223 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.dataset.companionSummary).toBe('3');
     expect(original.dataset.threadBusy).toBe('false');
   });
+  describe('a companion chat whose turn lives on in a topic', () => {
+    const FOLDED = ['message', 'silent_turns'];
+    const visit = (id: string | null, botId = id ?? '', sharing = false) => {
+      state.onTask = id !== null;
+      return act(async () => {
+        if (id) remember(id);
+        root.render(<RecentMessageHistoriesProvider>{id ? <SilentTurnRoute key={id} id={id} botId={botId} sharing={sharing} /> : <p>Home</p>}</RecentMessageHistoriesProvider>);
+      });
+    };
+    const answerQueries = async () => {
+      while (companionQueries.pending.length) await act(async () => { companionQueries.pending.splice(0).forEach(resolve => resolve()); });
+    };
+    const topicEntry = () => container.querySelector('[data-companion-summary="3"]');
+    const leaveAfterFirstVisit = async () => {
+      await visit('a');
+      await answerQueries();
+      expect(topicEntry()).not.toBeNull();
+      await visit(null);
+      drawnRows.length = 0;
+    };
+    beforeEach(() => { drawnRows.length = 0; });
+    afterEach(() => setActiveSelfHostedRelay(null));
+
+    it('is already folded by the time the reader comes back from the first visit', async () => {
+      await visit('a');
+      await answerQueries();
+      expect(topicEntry()).not.toBeNull();
+      expect(drawnRows.at(-1)).not.toContain('silent_turns');
+      await visit(null);
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+      drawnRows.length = 0;
+      await visit('a');
+      await answerQueries();
+      for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
+    });
+    it('folds the list of a page that stays open underneath, once', async () => {
+      await visit('a');
+      await answerQueries();
+      state.focused = false;
+      drawnRows.length = 0;
+      await visit('a');
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+      expect(drawnRows.length).toBeLessThanOrEqual(2);
+      drawnRows.length = 0;
+      state.focused = true;
+      await visit('a');
+      for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
+    });
+    it('shows every row while messages are picked for sharing after a trip to another page', async () => {
+      await visit('a');
+      await answerQueries();
+      state.focused = false;
+      await visit('a');
+      state.focused = true;
+      await visit('a');
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+      await visit('a', 'a', true);
+      expect(drawnRows.at(-1)).toEqual(topicTurn.map(item => item.type));
+      await visit('a');
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+    });
+    describe('the rows folded while away', () => {
+      type HistoryProps = Parameters<typeof SessionMessageHistory>[0];
+      const rows = (type: string) => [{ type, key: type }] as unknown as HistoryProps['items'];
+      const control = () => ({ leave: () => rows('silent_turns') }) as unknown as NonNullable<HistoryProps['silentTurns']>;
+      const opened = rows('opened');
+      const first = control();
+      const draw = (items: HistoryProps['items'], silentTurns: HistoryProps['silentTurns']) => act(async () => {
+        remember('a');
+        const props = { items, silentTurns, companionThreadOptions: { enabled: false } } as unknown as HistoryProps;
+        root.render(<RecentMessageHistoriesProvider><RecentMessageHistories activeKey={key('a')}>
+          <SessionMessageHistory {...props} />
+        </RecentMessageHistories></RecentMessageHistoriesProvider>);
+      });
+      beforeEach(async () => {
+        await draw(opened, first);
+        state.focused = false;
+        await draw(opened, first);
+        state.focused = true;
+        await draw(opened, first);
+        expect(drawnRows.at(-1)).toEqual(['silent_turns']);
+      });
+      it.each([
+        ['the page published other rows', rows('newer'), first],
+        ['folding was off', opened, undefined],
+        ['another page took over', opened, control()],
+      ])('are gone for good once %s', async (_case, items, silentTurns) => {
+        await draw(items, silentTurns);
+        expect(drawnRows.at(-1)).toEqual([items[0]!.type]);
+        await draw(opened, first);
+        expect(drawnRows.at(-1)).toEqual(['opened']);
+      });
+    });
+    it('does not change while the app is in the background', async () => {
+      await visit('a');
+      await answerQueries();
+      drawnRows.length = 0;
+      await changeState('background');
+      await changeState('active');
+      expect(drawnRows.flat()).not.toContain('silent_turns');
+    });
+    it('does not change while a side chat leaves the list in view', async () => {
+      await visit('a');
+      await answerQueries();
+      drawnRows.length = 0;
+      state.focused = false;
+      state.sheetParams = { sideChat: '1', sideChatParentId: 'a', deviceId: 'pc' };
+      await visit('a');
+      expect(drawnRows.flat()).not.toContain('silent_turns');
+    });
+    it('waits on iOS until the leaving transition is over, and drops it when the reader is back before that', async () => {
+      trim.platform = 'ios';
+      await visit('a');
+      await answerQueries();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        drawnRows.length = 0;
+        const wait = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+        state.focused = false;
+        await visit('a');
+        await wait(500);
+        expect(drawnRows.flat()).not.toContain('silent_turns');
+        state.focused = true;
+        await visit('a');
+        await wait(2000);
+        expect(drawnRows.flat()).not.toContain('silent_turns');
+        state.focused = false;
+        await visit('a');
+        await wait(600);
+        expect(drawnRows.at(-1)).toEqual(FOLDED);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+    it('stays folded when a new page takes over the list that is already on screen', async () => {
+      await leaveAfterFirstVisit();
+      await visit('a');
+      expect(topicEntry()).not.toBeNull();
+      expect(drawnRows).toEqual([FOLDED]);
+    });
+    it('stays folded with its topic entry while the companion details are still on their way', async () => {
+      await leaveAfterFirstVisit();
+      await visit('a', '');
+      expect(topicEntry()).not.toBeNull();
+      await visit('a');
+      expect(topicEntry()).not.toBeNull();
+      await answerQueries();
+      expect(topicEntry()).not.toBeNull();
+      expect(drawnRows.length).toBeGreaterThan(0);
+      for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
+    });
+    it('opens a topic only once the companion details have arrived', async () => {
+      await leaveAfterFirstVisit();
+      companionQueries.invoke.mockImplementation(async (_device: string, channel: string) => channel.endsWith(':ensure')
+        ? { ok: true, sessionId: 'topic' } : { id: 'topic', source: 'bot' });
+      const tapTopic = () => act(async () => container.querySelector<HTMLElement>('[data-companion-summary="3"]')!.click());
+      await visit('a', '');
+      expect(topicEntry()!.getAttribute('data-thread-busy')).toBe('true');
+      await tapTopic();
+      expect(companionQueries.invoke).not.toHaveBeenCalled();
+      await visit('a');
+      expect(topicEntry()!.getAttribute('data-thread-busy')).toBe('false');
+      await tapTopic();
+      expect(companionQueries.invoke).toHaveBeenCalledWith('pc', 'local-db:bots:dm-thread:ensure',
+        [expect.objectContaining({ botId: 'a', rootSessionId: 'a', rootClientId: 'root' })]);
+      expect(companionQueries.push).toHaveBeenCalledTimes(1);
+    });
+    it.each(['[NOT_FOUND] Companion unavailable', '[PERMISSION_DENIED] Member authority changed'])(
+      'forgets the companion and opens in full once the computer answers %s', async message => {
+        await leaveAfterFirstVisit();
+        companionQueries.profileError = new Error(message);
+        await visit('a', '');
+        await answerQueries();
+        expect(topicEntry()).toBeNull();
+        expect(drawnRows.at(-1)).not.toContain('silent_turns');
+        await visit(null);
+        await visit('a', '');
+        expect(topicEntry()).toBeNull();
+      });
+    it('stays folded with its topic entry when the companion details only time out', async () => {
+      await leaveAfterFirstVisit();
+      companionQueries.profileError = new Error('Request timed out');
+      await visit('a', '');
+      await answerQueries();
+      expect(topicEntry()).not.toBeNull();
+      for (const rows of drawnRows) expect(rows).toEqual(FOLDED);
+    });
+    it('opens as soon as the computer confirms there are no topics left', async () => {
+      await leaveAfterFirstVisit();
+      companionQueries.topics = [];
+      await visit('a', '');
+      expect(drawnRows.at(-1)).toEqual(FOLDED);
+      await answerQueries();
+      expect(topicEntry()).toBeNull();
+      expect(drawnRows.at(-1)).not.toContain('silent_turns');
+    });
+    it('drops the remembered companion as soon as a different one arrives', async () => {
+      await leaveAfterFirstVisit();
+      await visit('a', '');
+      expect(topicEntry()).not.toBeNull();
+      await visit('a', 'other');
+      expect(topicEntry()).toBeNull();
+      await visit(null);
+      await visit('a', '');
+      expect(topicEntry()).toBeNull();
+    });
+    it.each([
+      ['the account changes', () => setMobileAuthOwner('two')],
+      ['the relay changes', () => setActiveSelfHostedRelay({ relayId: 'r', name: 'Relay', baseUrl: 'https://relay.example', credential: null, signing: null })],
+    ])('carries nothing over when %s', async (_name, change) => {
+      await leaveAfterFirstVisit();
+      await act(async () => change());
+      await visit('a', '');
+      expect(topicEntry()).toBeNull();
+      expect(drawnRows.flat()).not.toContain('silent_turns');
+    });
+  });
   it('keeps the exact list instance after its route is destroyed, then publishes fresh props', async () => {
     await show('a');
     const original = container.querySelector<HTMLButtonElement>('[data-task="a"]')!;
@@ -661,6 +925,73 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.closest('[data-input="none"]')).not.toBeNull();
     expect(original.closest('[aria-hidden="true"]')).not.toBeNull();
     expect(unmounts).toEqual([]);
+  });
+  describe('switching tasks inside one screen', () => {
+    const keyboard: ScreenKeyboard = { height: { value: 0 }, settled: { value: false } };
+    const follows = new Map<string, ChatKeyboardFollow>();
+    let inlineEditing = false;
+    function ChatList({ id, onInlineEditingChange }: { id: string; onInlineEditingChange: (editing: boolean) => void }) {
+      const [editing, setEditing] = useState(false);
+      follows.set(id, useContext(ChatKeyboardContext)!);
+      useInlineEditingReport(editing, onInlineEditingChange);
+      return <section data-chat={id} onClick={() => setEditing(value => !value)}><ChatContentMarker at="contentTop" /></section>;
+    }
+    function ChatScreen({ id }: { id: string }) {
+      const [editing, setEditing] = useState(false);
+      inlineEditing = editing;
+      return <RecentMessageHistories activeKey={key(id)} keyboard={keyboard}>
+        <ChatList id={id} onInlineEditingChange={setEditing} />
+      </RecentMessageHistories>;
+    }
+    const open = (id: string) => act(async () => {
+      remember(id);
+      root.render(<RecentMessageHistoriesProvider><ChatScreen id={id} /></RecentMessageHistoriesProvider>);
+    });
+    const tap = (id: string) => act(async () => container.querySelector<HTMLElement>(`[data-chat="${id}"]`)!.click());
+    const markerOf = (id: string) => (follows.get(id)!.contentTop as unknown as { current: HTMLElement }).current.closest<HTMLElement>('[data-chat]')?.dataset.chat;
+    beforeEach(() => follows.clear());
+
+    it('keeps the keyboard state of each retained list to itself', async () => {
+      await open('a');
+      const before = follows.get('a')!;
+      await open('b');
+      const other = follows.get('b')!;
+      await open('a');
+      expect(follows.get('a')).toBe(before);
+      expect([markerOf('a'), markerOf('b')]).toEqual(['a', 'b']);
+      expect([before.height, before.settled]).toEqual([other.height, other.settled]);
+      expect(before.height).toBe(keyboard.height);
+      other.followsLatest.value = false;
+      other.questionStopTime.value = 7;
+      other.bottomAligned.value = false;
+      other.coveredHeight.current = 300;
+      expect([before.followsLatest.value, before.questionStopTime.value, before.bottomAligned.value,
+        before.coveredHeight.current]).toEqual([true, 0, true, 0]);
+    });
+
+    it('starts afresh for a task whose list was evicted', async () => {
+      await open('a');
+      const before = follows.get('a')!;
+      before.followsLatest.value = false;
+      await open('b'); await open('c'); await open('a');
+      expect(follows.get('a')).not.toBe(before);
+      expect([follows.get('a')!.followsLatest.value, markerOf('a')]).toEqual([true, 'a']);
+    });
+
+    it('only lets the task on screen say that a message is being edited', async () => {
+      await open('a'); await tap('a');
+      expect(inlineEditing).toBe(true);
+      await open('b');
+      expect(inlineEditing).toBe(false);
+      await open('a');
+      expect(inlineEditing).toBe(true);
+      await open('b'); await tap('a');
+      expect(inlineEditing).toBe(false);
+      await tap('b');
+      expect(inlineEditing).toBe(true);
+      await open('a');
+      expect(inlineEditing).toBe(false);
+    });
   });
   it('does not replace retained content with a new route loading shell', async () => {
     await show('a', 'cached'); await show(null); await show('a', 'loading', false);

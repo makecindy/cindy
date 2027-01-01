@@ -29,6 +29,7 @@ vi.mock('../remoteBrowseAdapters', async importOriginal => {
   };
 });
 import { AddRemoteProjectDialog } from '../AddRemoteProjectDialog';
+import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
 
 afterEach(() => {
   cleanup();
@@ -179,6 +180,82 @@ it.each([
     path: expectedPath,
   }));
   if (missing) expect(mocks.mkdirP).toHaveBeenCalledWith(expectedPath);
+});
+
+describe('device project paths ending in a space', () => {
+  async function openDevice(initialMode: 'existing' | 'browse') {
+    mocks.devices = [{ deviceId: 'B', name: 'Worker' }];
+    vi.stubGlobal('electronAPI', { remoteSsh: { list: async () => ({ hosts: [] }) }, deviceLink: { invoke: async () => [] } });
+    if (initialMode === 'browse') mocks.listDir.mockResolvedValueOnce({ resolvedPath: '/srv', parent: '/', entries: [
+      { name: 'project', kind: 'dir', childPath: '/srv/project' },
+      { name: 'project ', kind: 'dir', childPath: '/srv/project ' },
+    ] });
+    mocks.statPath.mockImplementation(async (path: string) => ({ kind: 'dir', resolvedPath: path }));
+    const onProjectAdded = vi.fn();
+    render(<AddRemoteProjectDialog open initialDeviceId="B" fixedDeviceId="B" initialMode={initialMode}
+      existingDeviceProjects={{ deviceId: 'B', loading: false, failed: false, onRetry: vi.fn(), rows: [
+        { path: '/srv/project', name: 'project' }, { path: '/srv/project ', name: 'project ' },
+      ] }} onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('device:B'));
+    const rows = await screen.findAllByRole('button', { name: /^project/ });
+    const row = rows.find(candidate => initialMode === 'existing'
+      ? candidate.title === '/srv/project ' : candidate.textContent === 'project ');
+    if (!row) throw new Error('The directory ending in a space was not listed');
+    return { row, onProjectAdded };
+  }
+
+  const add = () => fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+  const added = (path: string) => ({ kind: 'device-link', deviceId: 'B', deviceName: 'Worker', path });
+
+  it.each([
+    { mode: 'existing', action: 'select and add' },
+    { mode: 'existing', action: 'double-click' },
+    { mode: 'browse', action: 'select and add' },
+    { mode: 'browse', action: 'open and add' },
+    { mode: 'browse', action: 'select, refresh and add' },
+  ] as const)('keeps the picked path in $mode via $action', async ({ mode, action }) => {
+    const { row, onProjectAdded } = await openDevice(mode);
+    if (action === 'double-click') fireEvent.doubleClick(row);
+    else {
+      if (action !== 'select and add') {
+        mocks.listDir.mockResolvedValueOnce({ resolvedPath: '/srv/project ', parent: '/srv', entries: [] });
+      }
+      if (action === 'open and add') await act(async () => { fireEvent.doubleClick(row); });
+      else fireEvent.click(row);
+      if (action === 'select, refresh and add') {
+        await act(async () => { fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' }); });
+      }
+      if (action !== 'select and add') expect(mocks.listDir).toHaveBeenLastCalledWith('/srv/project ');
+      add();
+    }
+    await waitFor(() => expect(onProjectAdded).toHaveBeenCalledExactlyOnceWith(added('/srv/project ')));
+    expect(mocks.statPath.mock.calls).toEqual([['/srv/project ']]);
+  });
+
+  it.each([false, true])('trims a typed path before using it (Enter first=%s)', async refresh => {
+    const { row, onProjectAdded } = await openDevice('browse');
+    fireEvent.click(row);
+    const input = screen.getByRole('textbox') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '  /srv/project  ' } });
+    if (refresh) {
+      mocks.listDir.mockResolvedValueOnce({ resolvedPath: '/srv/project', parent: '/srv', entries: [] });
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+      expect(mocks.listDir).toHaveBeenLastCalledWith('/srv/project');
+      expect(input.value).toBe('/srv/project');
+    }
+    add();
+    await waitFor(() => expect(onProjectAdded).toHaveBeenCalledExactlyOnceWith(added('/srv/project')));
+    expect(mocks.statPath.mock.calls).toEqual([['/srv/project']]);
+  });
+
+  it('does not add a blank typed path', async () => {
+    const { onProjectAdded } = await openDevice('browse');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '   ' } });
+    expect(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }).hasAttribute('disabled')).toBe(true);
+    add();
+    expect(mocks.statPath).not.toHaveBeenCalled();
+    expect(onProjectAdded).not.toHaveBeenCalled();
+  });
 });
 
 it('locks the move folder picker to the task host and never falls back to another computer', async () => {
@@ -489,6 +566,27 @@ describe('attached SSH links listed above the current directory', () => {
     expect(listRemoteDir.mock.calls).toEqual([['audit', root + '/linked']]);
   });
 
+  it('keeps the grant when adding a listed link whose name ends in a space', async () => {
+    const { tree, statRemotePath, listRemoteDir, props } = await browseTree();
+    tree[root]!.push({ name: 'alias ', kind: 'symlink' }, { name: 'alias', kind: 'dir' });
+    await submit(root, 'refresh');
+    const path = root + '/alias ';
+    await submit(path);
+    await submit(path + '/inner', 'refresh');
+    await submit(path, 'add');
+    expect(toast.error).toHaveBeenCalledTimes(3);
+    expect(toast.error).toHaveBeenLastCalledWith('newChat.addRemoteProject.toast.addFailed');
+    expect(statRemotePath.mock.calls).toEqual([['audit', root, 'select-project']]);
+    expect(listRemoteDir).toHaveBeenCalledTimes(2);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(props.onProjectAdded).not.toHaveBeenCalled();
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe(path);
+    expect(screen.getByText('src')).toBeTruthy();
+    await submit(src);
+    expect(screen.getByText('inner')).toBeTruthy();
+    expect(statRemotePath.mock.calls.slice(1)).toEqual([['audit', src]]);
+  });
+
   it('asks the host again once its parent is listed with a regular directory in its place', async () => {
     const { tree, statRemotePath, listRemoteDir, props } = await browseTree();
     await openSrc();
@@ -543,6 +641,28 @@ describe('attached SSH links listed above the current directory', () => {
       expect(screen.queryByRole('textbox')).toBeNull();
       expect(props.onProjectAdded).not.toHaveBeenCalled();
     });
+});
+
+describe('SSH hosts in background service mode', () => {
+  it('keeps the SSH host listed but greyed out with the reason, and still offers other computers', async () => {
+    stubReadySshHost();
+    mocks.devices = [{ deviceId: 'desk-2', name: 'Studio Mac' }];
+    const onProjectAdded = vi.fn();
+    render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} sshUnavailableReason="hostClient.remoteTarget.ssh" onProjectAdded={onProjectAdded} />);
+    const ssh = await screen.findByRole('option', { name: /audit/ }) as HTMLOptionElement;
+    expect(ssh.disabled).toBe(true);
+    expect(ssh.textContent).toContain('hostClient.remoteTarget.ssh');
+    expect(screen.getAllByText('hostClient.remoteTarget.ssh').length).toBeGreaterThan(0);
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('device:desk-2'));
+  });
+
+  it('leaves SSH selectable when no reason is given', async () => {
+    stubReadySshHost();
+    render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={vi.fn()} />);
+    const ssh = await screen.findByRole('option', { name: /audit/ }) as HTMLOptionElement;
+    expect(ssh.disabled).toBe(false);
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('ssh:audit'));
+  });
 });
 
 describe('remote device existing projects load failures', () => {
@@ -680,5 +800,66 @@ describe('remote device existing projects load failures', () => {
     });
     expect(await screen.findByTitle('/srv/fresh-after-reopen')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+function ProvidedDeviceProjectsDialog({ deviceId, deviceName }: { deviceId: string; deviceName: string }) {
+  const { projects, status, loading, retry } = useDeviceLinkProjects(deviceId, deviceName, true);
+  return (
+    <AddRemoteProjectDialog
+      open
+      onOpenChange={vi.fn()}
+      onProjectAdded={vi.fn()}
+      initialDeviceId={deviceId}
+      fixedDeviceId={deviceId}
+      existingDeviceProjects={{
+        deviceId,
+        loading,
+        rows: projects.map(project => ({
+          path: project.path,
+          name: project.name,
+          exists: !project.missing,
+        })),
+        failed: status === 'error',
+        onRetry: retry,
+      }}
+    />
+  );
+}
+
+describe('remote device projects provided by useDeviceLinkProjects', () => {
+  it('shows loading instead of the cached empty state when retrying after a failed read', async () => {
+    mocks.devices = [{ deviceId: 'cached-empty', name: 'Studio Mac' }];
+    let resolveRetry!: (rows: Array<{ path: string; lastUsedAt: string }>) => void;
+    let calls = 0;
+    const invoke = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return Promise.resolve([]);
+      if (calls === 2) return Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+      return new Promise<Array<{ path: string; lastUsedAt: string }>>(resolve => { resolveRetry = resolve; });
+    });
+    vi.stubGlobal('electronAPI', {
+      remoteSsh: { list: async () => ({ hosts: [] }) },
+      deviceLink: { invoke },
+    });
+    const first = render(<ProvidedDeviceProjectsDialog deviceId="cached-empty" deviceName="Studio Mac" />);
+    expect(await screen.findByText('newChat.addRemoteProject.existingEmpty')).toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    render(<ProvidedDeviceProjectsDialog deviceId="cached-empty" deviceName="Studio Mac" />);
+    expect((await screen.findByRole('alert')).textContent)
+      .toContain('newChat.folderPicker.remoteProjectsLoadFailed:Studio Mac');
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.retryRemoteProjects' }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+    expect(screen.getByText('newChat.addRemoteProject.existingLoading')).toBeTruthy();
+    expect(screen.queryByText('newChat.addRemoteProject.existingEmpty')).toBeNull();
+
+    await act(async () => {
+      resolveRetry([{ path: '/projects/alpha', lastUsedAt: '2026-12-24T00:00:00Z' }]);
+    });
+    expect(await screen.findByTitle('/projects/alpha')).toBeTruthy();
   });
 });

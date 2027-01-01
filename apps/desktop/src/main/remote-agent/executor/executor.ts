@@ -1,3 +1,7 @@
+import {
+  COMMAND_NOT_STARTED_MESSAGE, COMMAND_PERMISSION_CHANGED_MESSAGE, type AdmitCommand, type CommandPermit,
+} from '../../maker-host/command-admission.js';
+import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 
 import {
@@ -53,8 +57,11 @@ export interface ExecutorTaskMedia {
 
 export type ExecutorTaskMediaReader = (url: string, signal?: AbortSignal) => Promise<ExecutorTaskMedia>;
 
+export const FORWARDED_COMMAND_QUEUE_MAX_MS = 120_000;
+
 export interface RemoteExecutorOptions {
   workspace: ExecutorWorkspace;
+  onLocalProcess?(child: ChildProcess): void;
   gate: ExecutorGate;
   rgPath: string;
   compactToolCatalog?: boolean;
@@ -62,6 +69,8 @@ export interface RemoteExecutorOptions {
   videoMaxBytes?: number;
   capture?: ExecutorCaptureHooks;
   tempDir?: string;
+  commandLimits?(localEnv: NodeJS.ProcessEnv): Record<string, string>;
+  admitCommand?: AdmitCommand;
   backgroundWorkTimeoutMs?: number;
   extractPdfText?: PdfTextExtractor;
   webFetch?: GuardedFetch;
@@ -132,7 +141,7 @@ export interface ExecutorToolDefinition {
 const WORKTREE_ACCESS_CC_TOOLS = new Set<ExecutorCcToolName>(['Bash', 'Read', 'Write', 'Edit', 'NotebookEdit']);
 const READONLY_DENIED_CC_TOOLS = new Set<string>(['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'NotebookEdit']);
 const READONLY_DENIED_REASON = 'This is a read-only project query on this computer: this tool is not available. '
-  + 'Use Read, Glob, Grep or ReadDir for project questions, or call cindy_request_worktree only if the task needs an isolated checkout for edits, builds or local tests.';
+  + 'Use Read, Glob, Grep or ReadDir for project questions, or call cindy_request_worktree if the task needs an isolated checkout for edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers.';
 
 export class RemoteExecutor {
   readonly workspace: ExecutorWorkspace;
@@ -145,14 +154,16 @@ export class RemoteExecutor {
   private permissionGeneration = 0;
   private confirmationAbort = new AbortController();
   private confirmationTail?: Promise<void>;
+  private admissionAbort = new AbortController();
   private readonly unwatchCredentialGrant?: () => void;
 
   constructor(private readonly opts: RemoteExecutorOptions) {
     this.unwatchCredentialGrant = opts.credentialGrant?.watch?.(() => this.revokeCredentialGrant());
     this.workspace = opts.workspace;
     this.gate = opts.gate;
-    this.rg = createRipgrepRunner(opts.rgPath);
+    this.rg = createRipgrepRunner(opts.rgPath, opts.onLocalProcess);
     this.shell = new ShellSession({
+      onLocalProcess: opts.onLocalProcess,
       env: () => this.forwardedBashEnv(),
       workingDir: opts.workspace.workingDir,
       isAllowedCwd: (cwd) => opts.workspace.contains(cwd),
@@ -194,11 +205,21 @@ export class RemoteExecutor {
     this.cancelPendingConfirmations();
   }
 
+  cancelQueuedCommands(): void {
+    const previous = this.admissionAbort;
+    this.admissionAbort = new AbortController();
+    previous.abort();
+  }
+
   cancelPendingConfirmations(): void {
     this.permissionGeneration += 1;
     const previous = this.confirmationAbort;
     this.confirmationAbort = new AbortController();
     previous.abort();
+  }
+
+  permissionVersion(): number {
+    return this.permissionGeneration;
   }
 
   recordApproval(action: ExecutorAction): void {
@@ -211,6 +232,10 @@ export class RemoteExecutor {
 
   syncBackgroundWork(): void {
     this.shell.syncBackgroundWork();
+  }
+
+  transferBackgroundJobsTo(target: RemoteExecutor): void {
+    this.shell.transferBackgroundJobsTo(target.shell);
   }
 
   listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {
@@ -353,6 +378,7 @@ export class RemoteExecutor {
     if (this.closed) return;
     this.closed = true;
     this.cancelPendingConfirmations();
+    this.cancelQueuedCommands();
     this.unwatchCredentialGrant?.();
     await this.shell.close();
   }
@@ -376,7 +402,7 @@ export class RemoteExecutor {
       const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties)
         .map(([key, { description: _help, ...constraints }]) => [key, constraints]));
       const description = tool.name === 'Bash' && this.opts.onBackgroundJobExit !== undefined
-        ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify on exit.`
+        ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify once no other background command is running.`
         : tool.name === 'Write' && mediaWrite
           ? ANTIGRAVITY_MEDIA_WRITE_HELP
           : (ANTIGRAVITY_HELP as Record<string, string>)[tool.name] ?? tool.description;
@@ -412,7 +438,7 @@ export class RemoteExecutor {
     signal?.throwIfAborted();
     await this.authorizeTool({ kind: 'write', path: target }, signal);
     signal?.throwIfAborted();
-    return this.mapToolResult(await ccWrite(target, media.bytes, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
+    return await this.mapToolResult(await ccWrite(target, media.bytes, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
   }
 
   private async authorize(action: ExecutorAction, signal?: AbortSignal): Promise<void> {
@@ -429,7 +455,7 @@ export class RemoteExecutor {
         case 'fs.read': {
           const target = this.resolvePath(str(body, 'path'));
           await this.authorize({ kind: 'read', path: target }, signal);
-          return { data: this.workspace.mapOutputForAgent(await rawReadFile(target)).toString('base64') };
+          return { data: (await this.mapOutput(await rawReadFile(target))).toString('base64') };
         }
         case 'fs.access': {
           const target = this.resolvePath(str(body, 'path'));
@@ -495,36 +521,47 @@ export class RemoteExecutor {
             : this.opts.confirm && !this.gate.needsCredentialConsent({ kind: 'read', path: root })
               ? (file: string) => this.gate.needsCredentialConsent({ kind: 'read', path: file })
               : undefined;
-          const result = await piGrep(this.opts.rgPath, root, params, signal, skipFile);
-          return { ...result, text: this.workspace.mapTextForAgent(result.text) };
+          const result = await piGrep(this.opts.rgPath, root, params, signal, skipFile, this.opts.onLocalProcess);
+          return { ...result, text: await this.mapText(result.text) };
         }
         case 'exec.run': {
           this.workspace.virtualizeDirs([this.shell.getTempDir()]);
           const command = this.workspace.mapCommand(str(body, 'command'), resolveExecutorShell().dialect);
           const cwd = this.resolvePath(optionalString(body, 'cwd') ?? this.workspace.workingDir);
-          await this.authorize({ kind: 'exec', command, cwd }, signal);
+          const action: ExecutorAction = { kind: 'exec', command, cwd };
+          const permissionVersion = this.permissionVersion();
+          await this.authorize(action, signal);
           const timeoutSeconds = optionalNumber(body, 'timeout');
           const timeoutMs = timeoutSeconds && timeoutSeconds > 0
             ? Math.min(timeoutSeconds, PI_BASH_MAX_TIMEOUT_SECONDS) * 1000
             : undefined;
+          const permit = await this.admitCommand(command, false, signal);
+          if (permit.status === 'refused') throw new ExecutorRequestError('BUSY', COMMAND_NOT_STARTED_MESSAGE);
+          if (permit.status === 'aborted') return { output: '', exitCode: null, aborted: true };
+          if (!this.stillAllowed(action, permissionVersion)) {
+            permit.release();
+            throw new ExecutorRequestError('EACCES', COMMAND_PERMISSION_CHANGED_MESSAGE);
+          }
+          let result: Awaited<ReturnType<ShellSession['runForeground']>>;
           try {
-            const result = await this.shell.runForeground(command, { cwd, timeoutMs, signal, env: this.guardedCommandEnv() });
-            return {
-              output: this.workspace.mapOutputForAgent(result.output).toString('base64'),
-              exitCode: result.exitCode,
-              ...(result.timedOut ? { timedOut: true } : {}),
-              ...(result.aborted ? { aborted: true } : {}),
-            };
+            result = await this.shell.runForeground(command, { cwd, timeoutMs, signal, env: this.guardedCommandEnv() });
           } finally {
+            permit.release();
             this.opts.capture?.noteOpaqueWrite();
           }
+          return {
+            output: (await this.mapOutput(result.output)).toString('base64'),
+            exitCode: result.exitCode,
+            ...(result.timedOut ? { timedOut: true } : {}),
+            ...(result.aborted ? { aborted: true } : {}),
+          };
         }
         default:
           throw new ExecutorRequestError('UNSUPPORTED', `unknown operation ${op}`);
       }
     } catch (error) {
       if (error instanceof ExecutorRequestError) throw error;
-      throw new ExecutorRequestError(errorCode(error), this.workspace.mapTextForAgent((error as Error)?.message ?? String(error)));
+      throw new ExecutorRequestError(errorCode(error), await this.mapText((error as Error)?.message ?? String(error)));
     }
   }
 
@@ -558,18 +595,18 @@ export class RemoteExecutor {
           const id = optionalString(args, 'bash_id') ?? optionalString(args, 'task_id') ?? optionalString(args, 'shell_id');
           if (!id) return textResult('bash_id is required.', true);
           const result = await this.shell.readBackground(id, optionalString(args, 'filter'));
-          return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
+          return textResult(await this.mapText(result.text), result.isError);
         }
         case 'KillShell': {
           const id = optionalString(args, 'shell_id') ?? optionalString(args, 'task_id') ?? optionalString(args, 'bash_id');
           if (!id) return textResult('shell_id is required.', true);
           const result = this.shell.killBackground(id);
-          return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
+          return textResult(await this.mapText(result.text), result.isError);
         }
         case 'Read': {
           const target = this.resolvePath(str(args, 'file_path'), this.shell.getCwd());
           await this.authorizeTool({ kind: 'read', path: target }, signal);
-          return this.mapToolResult(await ccRead(target, {
+          return await this.mapToolResult(await ccRead(target, {
             file_path: target,
             offset: optionalNumber(args, 'offset'),
             limit: optionalNumber(args, 'limit'),
@@ -588,7 +625,7 @@ export class RemoteExecutor {
           if (typeof content !== 'string') return textResult('content must be a string.', true);
           await this.authorizeTool({ kind: 'write', path: target }, signal);
           const local = this.workspace.mapContentFromAgent(content, await readExistingText(target));
-          return this.mapToolResult(await ccWrite(target, local, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
+          return await this.mapToolResult(await ccWrite(target, local, this.readState, this.writeHooks, this.workspace.toAgentPath(target)));
         }
         case 'Edit': {
           const target = this.resolvePath(str(args, 'file_path'), this.shell.getCwd());
@@ -596,7 +633,7 @@ export class RemoteExecutor {
             return textResult('old_string and new_string must be strings.', true);
           }
           await this.authorizeTool({ kind: 'write', path: target }, signal);
-          return this.mapToolResult(await ccEdit(target, {
+          return await this.mapToolResult(await ccEdit(target, {
             old_string: args.old_string,
             new_string: args.new_string,
             replace_all: args.replace_all === true,
@@ -610,25 +647,25 @@ export class RemoteExecutor {
           const editMode = args.edit_mode === 'insert' || args.edit_mode === 'delete' || args.edit_mode === 'replace'
             ? args.edit_mode : undefined;
           await this.authorizeTool({ kind: 'write', path: target }, signal);
-          return this.mapToolResult(await ccNotebookEdit(target, {
+          return await this.mapToolResult(await ccNotebookEdit(target, {
             cell_id: optionalString(args, 'cell_id'),
             new_source: args.new_source,
             cell_type: cellType,
             edit_mode: editMode,
-          }, this.readState, this.writeHooks, (source, original) => this.workspace.mapContentFromAgent(source, original)));
+          }, this.readState, this.writeHooks, (source, original) => this.workspace.mapContentFromAgent(source, original), this.workspace.toAgentPath(target)));
         }
         case 'WebFetch':
           if (!this.opts.webFetch) return textResult(`Unknown tool: ${name}`, true);
-          return this.mapToolResult(await this.webFetch(this.opts.webFetch, args, signal));
+          return await this.mapToolResult(await this.webFetch(this.opts.webFetch, args, signal));
         default:
           return textResult(`Unknown tool: ${name}`, true);
       }
     } catch (error) {
-      if (error instanceof ExecutorDenied) return textResult(this.workspace.mapTextForAgent(error.message), true);
-      if (error instanceof ExecutorRequestError) return textResult(this.workspace.mapTextForAgent(error.message), true);
+      if (error instanceof ExecutorDenied) return textResult(await this.mapText(error.message), true);
+      if (error instanceof ExecutorRequestError) return textResult(await this.mapText(error.message), true);
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === 'EACCES' || code === 'EPERM') return textResult(this.workspace.mapTextForAgent(`Permission denied: ${(error as Error).message}`), true);
-      return textResult(this.workspace.mapTextForAgent((error as Error)?.message ?? String(error)), true);
+      if (code === 'EACCES' || code === 'EPERM') return textResult(await this.mapText(`Permission denied: ${(error as Error).message}`), true);
+      return textResult(await this.mapText((error as Error)?.message ?? String(error)), true);
     }
   }
 
@@ -663,8 +700,8 @@ export class RemoteExecutor {
         literal: args.literal === true,
         ...(optionalNumber(args, 'context') !== undefined ? { context: optionalNumber(args, 'context') } : {}),
         ...(optionalNumber(args, 'limit') !== undefined ? { limit: optionalNumber(args, 'limit') } : {}),
-      }, signal, skipFile);
-      return textResult(this.workspace.mapTextForAgent(result.text));
+      }, signal, skipFile, this.opts.onLocalProcess);
+      return textResult(await this.mapText(result.text));
     }
     if (name === 'ReadDir') {
       const target = this.resolvePath(optionalString(args, 'path') ?? '.', this.shell.getCwd());
@@ -681,11 +718,20 @@ export class RemoteExecutor {
     if (!decision.ok) throw new ExecutorDenied(decision.reason ?? 'Not allowed.');
   }
 
-  private mapToolResult(result: ToolResult): ToolResult {
+  private async mapText(text: string): Promise<string> {
+    return (await this.workspace.prepareAgentProjection()).mapTextForAgent(text);
+  }
+
+  private async mapOutput(data: Buffer): Promise<Buffer> {
+    return (await this.workspace.prepareAgentProjection()).mapOutputForAgent(data);
+  }
+
+  private async mapToolResult(result: ToolResult): Promise<ToolResult> {
+    const projection = await this.workspace.prepareAgentProjection();
     return {
       ...result,
       content: result.content.map((item) => item.type === 'text'
-        ? { ...item, text: this.workspace.mapTextForAgent(item.text) }
+        ? { ...item, text: projection.mapTextForAgent(item.text) }
         : item),
     };
   }
@@ -709,7 +755,7 @@ export class RemoteExecutor {
   private guardedCommandEnv(): NodeJS.ProcessEnv {
     const env = { ...process.env };
     applyMacOsPkillGuardEnv(env, { mode: 'path-only' });
-    return env;
+    return { ...env, ...this.opts.commandLimits?.(env) };
   }
 
   private forwardedBashEnv(): NodeJS.ProcessEnv {
@@ -726,24 +772,52 @@ export class RemoteExecutor {
     return env;
   }
 
+  private stillAllowed(action: ExecutorAction, permissionVersion: number): boolean {
+    return permissionVersion === this.permissionVersion() || this.check(action).ok;
+  }
+
+  private async admitCommand(command: string, background: boolean, signal?: AbortSignal): Promise<CommandPermit> {
+    if (!this.opts.admitCommand) return { status: 'admitted', release: () => {} };
+    return this.opts.admitCommand({
+      command,
+      background,
+      giveUpAfterMs: FORWARDED_COMMAND_QUEUE_MAX_MS,
+      signal: signal ? AbortSignal.any([signal, this.admissionAbort.signal]) : this.admissionAbort.signal,
+    });
+  }
+
   private async bash(args: Record<string, unknown>, signal?: AbortSignal, startedEpoch?: number): Promise<ToolResult> {
     const rawCommand = args.command;
     if (typeof rawCommand !== 'string' || !rawCommand.trim()) return textResult('command is required.', true);
     const command = this.workspace.mapCommand(rawCommand, resolveExecutorShell().dialect);
     const cwd = await this.shell.resolveCwd();
-    await this.authorizeTool({ kind: 'exec', command, cwd }, signal);
+    const action: ExecutorAction = { kind: 'exec', command, cwd };
+    const permissionVersion = this.permissionVersion();
+    await this.authorizeTool(action, signal);
     const timeout = optionalNumber(args, 'timeout');
     const label = typeof args.description === 'string' && args.description.trim()
       ? args.description.trim()
       : undefined;
+    const background = args.run_in_background === true;
+    const permit = await this.admitCommand(command, background, signal);
+    if (permit.status === 'refused') return textResult(COMMAND_NOT_STARTED_MESSAGE, true);
+    if (permit.status === 'aborted') return textResult('[Command was interrupted]', true);
+    if (!this.stillAllowed(action, permissionVersion)) {
+      permit.release();
+      return textResult(COMMAND_PERMISSION_CHANGED_MESSAGE, true);
+    }
+    let result: Awaited<ReturnType<ShellSession['run']>>;
+    let keepsRunning = false;
     try {
-      const result = args.run_in_background === true
-        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout, label)
+      result = background
+        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout, label, permit.release)
         : await this.shell.run(command, cwd, timeout, signal);
-      return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
+      keepsRunning = background && !result.isError;
     } finally {
+      if (!keepsRunning) permit.release();
       this.opts.capture?.noteOpaqueWrite();
     }
+    return textResult(await this.mapText(result.text), result.isError);
   }
 }
 
@@ -815,7 +889,7 @@ export function executorReadOnlyToolDefinitions(withWorktreeRequest: boolean): E
     },
     ...(withWorktreeRequest ? [{
       name: 'cindy_request_worktree',
-      description: 'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
+      description: 'Request an isolated Git checkout when the user task requires code edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers in the current repository (never to bypass a user denial or retry an empty remote lookup), then end this turn immediately without writing a reply.',
       inputSchema: {
         type: 'object',
         properties: {},
@@ -866,7 +940,7 @@ export function executorCcToolDefinitions(
         'The working directory persists between calls; environment variables do not. Prefer absolute paths.',
         'Default foreground timeout is 120000 ms (max 600000). Finite background work commands default to 60 minutes (pass a higher timeout up to 7200000 ms to extend; long-running services do not time out). Output longer than 30000 characters is shortened in the middle.',
         options.backgroundExitNotification
-          ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers.'
+          ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers; while any other background command (such as a dev server) is still running, that notification waits, so run a command in the foreground if you need its result.'
           : 'Set run_in_background to true for long-running processes such as dev servers, then read their output with BashOutput and stop them with KillShell.',
         'Use the dedicated Read, Edit and Write tools for file contents instead of cat, sed or echo redirection.',
       ].join(' '),

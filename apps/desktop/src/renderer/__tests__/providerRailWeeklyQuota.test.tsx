@@ -585,10 +585,56 @@ describe('provider weekly quota identity and windows', () => {
     expect(button.querySelector('[data-weekly-remaining="100"]')).not.toBeNull();
     expect(view.container.textContent).toContain(providerId === 'anthropic' ? 'b@example.test · Ultra' : 'b@example.test · Pro');
     expect(view.container.textContent).not.toContain('a@example.test');
-    expect(command.mock.calls).toEqual([
+    expect(command.mock.calls).toEqual(providerId === 'openai' ? [
+      [{ action: 'read', providerId, configuredOnly: true }],
+    ] : [
       [{ action: 'preview', providerId }],
       [{ action: 'read', providerId }],
     ]);
+  });
+
+  it('refreshes local OpenAI pool membership without previewing the CLI login', async () => {
+    const providerId = 'openai';
+    let changed!: (event: { providerId: string }) => void;
+    const pool = (id: string, configured = true) => ({
+      providerId, configured, accounts: [{ id, identity: id, status: 'ready', paused: false, running: 0, limit: 1 }],
+    });
+    const command = vi.fn().mockResolvedValueOnce(pool('implicit', false))
+      .mockResolvedValueOnce(pool('first')).mockResolvedValueOnce(pool('second')).mockResolvedValueOnce(pool('implicit', false));
+    Object.assign(window, { electronAPI: { subscriptionAccounts: {
+      command, onChanged: (listener: typeof changed) => { changed = listener; return () => {}; },
+    } } });
+    const { result } = renderHook(() => useModelPickerAccount(providerId), {
+      wrapper: ({ children }) => <ModelPickerAccountProvider enabled deviceId={null} providerIds={[providerId]} taskId="existing">
+        {children}
+      </ModelPickerAccountProvider>,
+    });
+    await act(async () => {});
+    expect(result.current).toBeNull();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(result.current?.identity).toBe('first');
+    await act(async () => changed({ providerId }));
+    expect(result.current?.identity).toBe('second');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(result.current).toBeNull();
+    expect(command.mock.calls).toEqual(Array(4).fill([{ action: 'read', providerId, configuredOnly: true }]));
+  });
+
+  it.each([null, 'other-device'])('keeps the OpenAI preview contract for Host and remote reads on %s', async deviceId => {
+    const providerId = 'openai';
+    const pool = { providerId, configured: true, accounts: [] };
+    const command = vi.fn().mockResolvedValue(pool);
+    const invoke = vi.fn().mockResolvedValue(pool);
+    Object.assign(window, { electronAPI: {
+      hostClientMode: deviceId === null, subscriptionAccounts: { command }, deviceLink: { invoke },
+    } });
+    render(<ModelPickerAccountProvider enabled deviceId={deviceId} providerIds={[providerId]}>
+      <span />
+    </ModelPickerAccountProvider>);
+    await act(async () => {});
+    const calls = [[{ action: 'preview', providerId }], [{ action: 'read', providerId }]];
+    expect(command.mock.calls).toEqual(deviceId ? [] : calls);
+    expect(invoke.mock.calls).toEqual(deviceId ? calls.map(args => [deviceId, 'maker:subscription-accounts', args]) : []);
   });
 
   it('previews each local Codex source after the task account is split out', async () => {
@@ -1006,7 +1052,7 @@ describe('provider rail weekly remaining bars', () => {
     expect(second.querySelector('[data-weekly-remaining="0"] span')?.getAttribute('style')).toBe(
       'width: 0%;',
     );
-    expect(reads.codex).toHaveBeenCalledWith(true, 'second');
+    expect(reads.codex).toHaveBeenCalledWith(true, 'second', { live: true });
   });
   it('uses Claude account weekly quota and hides expired xAI quota', () => {
     reads.codex.mockReturnValue({ snapshot: null });
@@ -1666,7 +1712,7 @@ describe('synthetic source-route rail guard', () => {
         routeUsageMember={() => null}
       />,
     );
-    expect(reads.codex).not.toHaveBeenCalledWith(true, virtualCodex.id);
+    expect(reads.codex.mock.calls.some(([enabled, id]) => enabled && id === virtualCodex.id)).toBe(false);
     expect(reads.remoteCodex).not.toHaveBeenCalledWith(expect.anything(), virtualCodex.id, expect.anything());
   });
 });

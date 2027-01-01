@@ -385,7 +385,7 @@ test('a hold before the push refuses it while a hold after dispatch keeps the co
   assert.deepEqual(daemon.hosts, [g.host]);
 });
 
-test('a host key change after dispatch reports an unknown result and skips the restart', async t => {
+test('a host key change before stdin write refuses the push cleanly and skips the restart', async t => {
   const daemon = restarts();
   const f = await fixture(t, false, daemon.restart);
   const w = await f.window();
@@ -393,9 +393,73 @@ test('a host key change after dispatch reports an unknown result and skips the r
   f.state.input = () => { f.state.hostKey++; };
   const result = await w.call();
   assert.notEqual(result.status, 200);
+  assert.notEqual(result.error?.code, 'RESULT_UNKNOWN');
   assert.equal(result.result, undefined);
   assert.equal(f.state.calls, 1);
+  assert.equal(f.state.inputs, 0);
   assert.deepEqual(f.state.pushes, []);
+  assert.deepEqual(daemon.hosts, []);
+});
+
+test('a hold or hold-generation change while opening the push channel refuses before writing credentials', async t => {
+  for (const mutate of [
+    (f: Awaited<ReturnType<typeof fixture>>) => f.hold(),
+    (f: Awaited<ReturnType<typeof fixture>>) => { f.state.generation++; },
+  ]) {
+    const daemon = restarts();
+    const f = await fixture(t, false, daemon.restart);
+    const w = await f.window();
+    fs.writeFileSync(f.system, inert);
+    f.state.input = () => mutate(f);
+    const result = await w.call();
+    assert.notEqual(result.status, 200);
+    assert.notEqual(result.error?.code, 'RESULT_UNKNOWN');
+    assert.equal(result.result, undefined);
+    assert.equal(f.state.calls, 1);
+    assert.equal(f.state.inputs, 0);
+    assert.deepEqual(f.state.pushes, []);
+    assert.deepEqual(daemon.hosts, []);
+  }
+});
+
+test('a channel-open transport error before stdin reports SSH_EXEC_FAILED without leaking, while post-input failure reports RESULT_UNKNOWN', async t => {
+  const daemonOpen = restarts();
+  const fOpen = await fixture(t, false, daemonOpen.restart);
+  const wOpen = await fOpen.window();
+  fs.writeFileSync(fOpen.system, inert);
+  fOpen.state.input = () => { throw Object.assign(new Error(inert), { code: 'ECONNRESET' }); };
+  const openRes = await wOpen.call();
+  assert.notEqual(openRes.status, 200);
+  assert.equal(openRes.error?.code, 'SSH_EXEC_FAILED');
+  assert.ok(!JSON.stringify(openRes).includes(inert));
+  assert.equal(fOpen.state.calls, 1);
+  assert.equal(fOpen.state.inputs, 0);
+  assert.deepEqual(fOpen.state.pushes, []);
+  assert.deepEqual(daemonOpen.hosts, []);
+
+  const daemonAfter = restarts();
+  const fAfter = await fixture(t, false, daemonAfter.restart);
+  const wAfter = await fAfter.window();
+  fs.writeFileSync(fAfter.system, inert);
+  fAfter.state.after = () => { fAfter.state.fail = true; };
+  const afterRes = await wAfter.call();
+  assert.notEqual(afterRes.status, 200);
+  assert.equal(afterRes.error?.code, 'RESULT_UNKNOWN');
+  assert.ok(!JSON.stringify(afterRes).includes(inert));
+  assert.equal(fAfter.state.calls, 2);
+  assert.equal(fAfter.state.inputs, 2);
+  assert.deepEqual(daemonAfter.hosts, []);
+});
+
+test('a legacy admission without delivery guard still refuses a hold after stdin write', async t => {
+  const daemon = restarts();
+  const f = await fixture(t, true, daemon.restart);
+  const w = await f.window();
+  fs.writeFileSync(f.system, inert);
+  f.state.after = f.hold;
+  const result = await w.call();
+  assert.notEqual(result.status, 200);
+  assert.equal(f.state.inputs, 1);
   assert.deepEqual(daemon.hosts, []);
 });
 

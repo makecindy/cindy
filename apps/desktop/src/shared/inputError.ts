@@ -30,7 +30,7 @@ export function isImageInputUnsupportedError(value: unknown): boolean {
 }
 
 const INVALID_ENCRYPTED_CONTENT_RE =
-  /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content could not be (?:decrypted|verified|parsed)/i;
+  /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content(?: for item [^\r\n]{1,128})? could not be (?:decrypted|verified|parsed)/i;
 
 export function isInvalidEncryptedContentError(value: unknown): boolean {
   const message = value instanceof Error ? value.message : String(value ?? '');
@@ -45,6 +45,16 @@ export function createModelImageInputUnsupportedError(): Error & { code: typeof 
     ),
     { code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE as typeof MODEL_IMAGE_INPUT_UNSUPPORTED_CODE },
   );
+}
+
+export const ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE = 'The ACP engine cannot enforce a tool-free turn.';
+
+export function isAcpToolFreeTurnUnsupportedError(value: unknown): boolean {
+  const record = value && typeof value === 'object' ? value as { message?: unknown; sdkError?: unknown } : null;
+  const message = value instanceof Error ? value.message : String(value ?? '');
+  return message.includes(ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE)
+    || (typeof record?.message === 'string' && record.message.includes(ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE))
+    || (typeof record?.sdkError === 'string' && record.sdkError.includes(ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE));
 }
 
 export function isAcpInlineMediaLimit(message: unknown, reason?: unknown): boolean {

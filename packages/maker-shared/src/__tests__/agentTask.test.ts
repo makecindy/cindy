@@ -792,6 +792,44 @@ describe('buildAgentTaskCardModel', () => {
     expect(buildAgentTaskCardModel({ toolName: 'Task', toolInput: {} }).title).toBeNull();
   });
 
+  it('uses the ACP subagent name as the title before its description', () => {
+    expect(buildAgentTaskCardModel({
+      toolName: 'acp:subagent',
+      toolInput: { name: 'Counter', description: 'Count the rows' },
+      result: 'Verified 42 by the child',
+    })).toMatchObject({
+      provider: 'acp',
+      title: 'Counter',
+      description: 'Count the rows',
+      summary: 'Verified 42 by the child',
+    });
+  });
+
+  it('falls back to the ACP subagent description when the title is missing from input or update', () => {
+    expect(buildAgentTaskCardModel({
+      toolName: 'acp:subagent',
+      toolInput: { description: 'Count the rows' },
+    })).toMatchObject({
+      provider: 'acp',
+      title: 'Count the rows',
+      description: 'Count the rows',
+    });
+    expect(buildAgentTaskCardModel({
+      toolName: 'acp:subagent',
+      toolInput: { description: 'Count the rows' },
+      update: {
+        provider: 'acp',
+        taskId: 'acp-subagent-1',
+        status: 'completed',
+        description: 'Count the rows',
+      },
+    })).toMatchObject({
+      provider: 'acp',
+      title: 'Count the rows',
+      description: 'Count the rows',
+    });
+  });
+
   it('infers status (result → completed) and provider (collab → codex), and surfaces usage', () => {
     const model = buildAgentTaskCardModel({
       toolName: 'collab:run',

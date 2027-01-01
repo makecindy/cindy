@@ -1,4 +1,4 @@
-import { readModelRecoveryAction, type ModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
+import { OPEN_CODE_GO_REGION_GUIDANCE, readModelRecoveryAction, type ModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import { UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
 import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import {
@@ -14,6 +14,7 @@ import type { ChatMessage, ContinuationInFlightProjectionCapability } from './ma
 
 export interface AutoResumeCardInfo {
   recoveryAction?: ModelRecoveryAction;
+  providerGuidance?: string;
   usageLimitReset?: boolean;
   networkRecovery?: boolean;
   reconnectStalled?: boolean;
@@ -50,6 +51,7 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
   return {
     recoveryAction: readModelRecoveryAction(data?.recoveryAction),
+    ...(data?.providerGuidance === OPEN_CODE_GO_REGION_GUIDANCE ? { providerGuidance: OPEN_CODE_GO_REGION_GUIDANCE } : {}),
     ...(data?.reason === 'codex_reconnect_stalled' ? { reconnectStalled: true } : {}),
     ...(data?.geminiInputRetry === true ? { geminiInputRetry: true as const } : {}),
     ...(data?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ? { usageLimitReset: true } : {}),
@@ -229,6 +231,16 @@ const NO_RESPONSE_REASONS = new Set([
 
 const SERVER_ERROR_REASONS = new Set([UPSTREAM_SERVER_ERROR_REASON, 'provider_server_error']);
 
+const STREAM_ERROR_PREFIX_RE =
+  /^(?:API Error:|stream disconnected before completion:)?\s*(?:\[upstream_stream_error\]\s*)?/i;
+
+function isUntaggedStreamError(error: string): boolean {
+  const message = error.trim().replace(STREAM_ERROR_PREFIX_RE, '');
+  return /^OpenAI Responses stream ended before a terminal response event$/i.test(message)
+    || /^upstream SSE stream ended before a terminal marker$/i.test(message)
+    || /^upstream stream error:/i.test(message);
+}
+
 export function autoResumeInterruptionKind(info: AutoResumeCardInfo): AutoResumeInterruptionKind {
   const reason = info.interruptionReason;
   if (reason === 'pi-gateway-drop' || isStreamInterruptedErrorMessage(info.error ?? '', reason)) {
@@ -237,5 +249,6 @@ export function autoResumeInterruptionKind(info: AutoResumeCardInfo): AutoResume
   if (reason && NO_RESPONSE_REASONS.has(reason)) return 'no-response';
   if (reason && SERVER_ERROR_REASONS.has(reason)) return 'server';
   if (reason === 'empty-response') return 'empty';
+  if (!reason && isUntaggedStreamError(info.error ?? '')) return 'stream';
   return 'network';
 }

@@ -77,6 +77,7 @@ export interface ProviderGroupInboundSources {
   management: ProviderGroupInboundManagement;
   bindFastPolicy?(input: { group: string; deviceId?: string | null; sessionId: string; controllerDeviceId?: string }, link: ProviderGroupInboundLink): Promise<void>;
   readBoundReserve?: ProviderGroupRemoteHandlerDeps['readBoundReserve'];
+  readLocalReservePercent: ProviderGroupRemoteHandlerDeps['readLocalReservePercent'];
   prepareContinuity?: ProviderGroupContinuityPrepare;
   continuity?: { handle(controller: string, raw: unknown, gate: ProviderGroupContinuityGate): Promise<unknown> };
   warn?(code: 'PROVIDER_GROUP_INBOUND_REFUSED', detail: { action: string; reason: string }): void;
@@ -257,10 +258,18 @@ export function createProviderGroupInbound(sources: ProviderGroupInboundSources)
         readBoundReserve: async (controller: string, request: Parameters<NonNullable<ProviderGroupRemoteHandlerDeps['readBoundReserve']>>[1]) => {
           if (controller !== link.controller) denied('Bound reserve belongs to the requesting computer');
           link.assertCurrent();
-          const belowReserve = await sources.readBoundReserve!(controller, request);
+          const effectiveReserve = Math.max(
+            request.reservePercent,
+            sources.readLocalReservePercent(request.providerId),
+          );
+          const belowReserve = await sources.readBoundReserve!(controller, { ...request, reservePercent: effectiveReserve });
           return typeof belowReserve === 'boolean' ? belowReserve : undefined;
         },
       } : {}),
+      readLocalReservePercent: (providerId: string) => {
+        link.assertCurrent();
+        return sources.readLocalReservePercent(providerId);
+      },
       ...(action === 'pick' && sources.prepareContinuity ? {
         prepareContinuity: async (controller: string, request: Parameters<ProviderGroupContinuityPrepare>[1], member: Parameters<ProviderGroupContinuityPrepare>[2]) => {
           if (controller !== link.controller) return undefined;

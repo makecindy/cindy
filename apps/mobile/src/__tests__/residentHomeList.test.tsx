@@ -6,6 +6,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { homeRowPropsEqual } from '../session/homeRowPropsEqual';
 import { LocalHomeList, ResidentHomeList, ResidentHomeListProvider, useResidentHomeList, useSessionPaneLayout, useSessionSidebarWidthPreference } from '../session/ResidentHomeList';
+import { HomeDrawerPreview } from '../session/HomeDrawerPreview';
 import { SessionRightSpinner } from '../session/SessionRightSpinner';
 import { CompanionPresenceRing } from '../session/CompanionPresenceRing';
 import { AnimationVisibilityProvider } from '../hooks/useLoopingAnimation';
@@ -84,7 +85,7 @@ vi.mock('react-native', async () => {
     }),
   };
 });
-vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, default: { View: ({ children, pointerEvents, style }: any) =>
+vi.mock('react-native-reanimated', () => ({ runOnJS: (fn: unknown) => fn, useSharedValue: (value: unknown) => ({ value }), default: { View: ({ children, pointerEvents, style }: any) =>
   <div data-host data-pointer={pointerEvents} data-opacity={Object.assign({}, ...[style].flat()).opacity}>{children}</div> } }));
 const roots: ReturnType<typeof createRoot>[] = [];
 it('carries current task, search, companion and group selection into the resident host', async () => {
@@ -161,6 +162,26 @@ afterEach(() => {
   state.appState = 'active';
   expect(state.loops.size).toBe(0);
   expect(state.appListeners.size).toBe(0);
+});
+
+it('hosts the Android preview above the resident list and hides it when leaving home', () => {
+  state.width = state.anchorWidth = 390;
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const render = () => act(() => root.render(<ResidentHomeListProvider>
+    <div data-route>
+      <ResidentHomeList focused top={80} left={0} right={0}><span data-row /></ResidentHomeList>
+      <HomeDrawerPreview><div data-preview /></HomeDrawerPreview>
+    </div>
+  </ResidentHomeListProvider>));
+  render();
+  const list = host.querySelector('[data-host]');
+  expect(list?.querySelector('[data-row]')).not.toBeNull();
+  const preview = host.querySelector('[data-preview]');
+  expect(preview?.parentElement).toBe(list?.parentElement);
+  expect(list!.compareDocumentPosition(preview!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  state.segments = ['sessions', '[sessionId]'];
+  render();
+  expect(host.querySelector('[data-preview]')).toBeNull();
 });
 
 it.each(['ios', 'android'])('keeps the sidebar active through new task → created task on %s', platform => {
@@ -262,7 +283,7 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(layout!.sidebarWidth).toBe(360);
   expect(layout!.detail.x).toBe(360);
   expect(state.pan.config.hitSlop.left).toBe(-(start - 24));
-  act(() => handlers.onEnd({ translationX: 1000 }));
+  act(() => handlers.onEnd({ translationX: 1000 }, true));
   act(() => handlers.onFinalize({}, true));
   expect(state.pan.config.hitSlop.left).toBe(-(420 - 24));
   expect(layout!.sidebarWidth).toBe(420);
@@ -284,6 +305,36 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
 });
+function setAppState(value: string) {
+  act(() => {
+    state.appState = value;
+    state.appListeners.forEach(listener => listener(value));
+  });
+}
+
+it.each(['inactive', 'background'])('discards a late divider release after the app becomes %s', appState => {
+  state.platform = 'ios';
+  state.segments = ['sessions', '[sessionId]'];
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  act(() => root.render(<Scene detail />));
+  const start = state.divider.accessibilityValue.now;
+  const { handlers } = state.pan;
+  act(() => handlers.onStart());
+  act(() => handlers.onUpdate({ translationX: -60 }));
+  expect(state.divider.accessibilityValue.now).toBe(start - 60);
+  setAppState(appState);
+  expect(state.divider.accessibilityValue.now).toBe(start);
+  setAppState('active');
+  act(() => {
+    handlers.onEnd({ translationX: 100 }, true);
+    handlers.onFinalize({}, true);
+  });
+  expect(state.divider.accessibilityValue.now).toBe(start);
+  act(() => state.pan.handlers.onStart());
+  act(() => state.pan.handlers.onEnd({ translationX: -30 }, true));
+  expect(state.divider.accessibilityValue.now).toBe(start - 30);
+});
+
 it('shares one task-list width between the side column and the floating drawer', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   let layout: ReturnType<typeof useSessionPaneLayout>;
@@ -300,7 +351,7 @@ it('shares one task-list width between the side column and the floating drawer',
   expect(preference!.width).toBeNull();
   const start = layout!.sidebarWidth;
   act(() => state.pan.handlers.onStart());
-  act(() => state.pan.handlers.onEnd({ translationX: 380 - start }));
+  act(() => state.pan.handlers.onEnd({ translationX: 380 - start }, true));
   expect(preference!.width).toBe(380);
   state.width = 744; render();
   act(() => preference!.setWidth(520));
@@ -363,10 +414,6 @@ it('pauses native loops while hidden or backgrounded and resumes the same retain
   state.reduceMotion = false;
   const host = document.createElement('div'), root = createRoot(host); roots.push(root);
   const render = () => act(() => root.render(<Scene detail={false} homeSelect={() => {}} />));
-  const foreground = (value: string) => act(() => {
-    state.appState = value;
-    state.appListeners.forEach(listener => listener(value));
-  });
   render();
   expect(state.loops.size).toBe(2);
   const row = host.querySelector('[data-select]');
@@ -379,9 +426,9 @@ it('pauses native loops while hidden or backgrounded and resumes the same retain
   expect(state.loops.size).toBe(0);
   state.segments = ['devices']; render();
   expect(state.loops.size).toBe(2);
-  foreground('background');
+  setAppState('background');
   expect(state.loops.size).toBe(0);
-  foreground('active');
+  setAppState('active');
   expect(state.loops.size).toBe(2);
   expect(host.querySelector('[data-select]')).toBe(row);
   expect(row?.textContent).toBe('240');

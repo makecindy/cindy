@@ -607,7 +607,23 @@ export function refreshHomeSessionPr(
       if (pending.isCancelled?.()) {
         cancelled = true;
         if (previousEntry) {
-          entries.set(key, { ...previousEntry, inflight: false, cancelLoad: undefined });
+          entries.set(key, {
+            ...previousEntry,
+            inflight: false,
+            cancelLoad: undefined,
+            ...(next.value !== previousSnapshot
+              ? { value: next.value, persist: previousEntry.persist ?? next.persist }
+              : {}),
+          });
+        } else if (next.value !== previousSnapshot) {
+          entries.set(key, {
+            ...next,
+            fetchedAt: Number.NEGATIVE_INFINITY,
+            refreshKey: undefined,
+            statusAt: undefined,
+            inflight: false,
+            cancelLoad: undefined,
+          });
         } else {
           entries.delete(key);
         }
@@ -1000,6 +1016,19 @@ const hydrations = new Map<string, Promise<void>>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingPersist: { scope: string; userId: string } | null = null;
 let storageEpoch = 0;
+let clearEpoch = 0;
+let purgeBarrier: Promise<unknown> | null = null;
+const storageTails = new Map<string, Promise<unknown>>();
+
+function runInKeyOrder<T>(storageKey: string, run: () => Promise<T>): Promise<T> {
+  const waits = [purgeBarrier, storageTails.get(storageKey)].filter(Boolean);
+  const result = waits.length > 0 ? Promise.all(waits).then(run) : run();
+  const tail: Promise<unknown> = result.catch(() => undefined).then(() => {
+    if (storageTails.get(storageKey) === tail) storageTails.delete(storageKey);
+  });
+  storageTails.set(storageKey, tail);
+  return result;
+}
 
 function storageKeyForUser(userId: string): string {
   const relay = getActiveSelfHostedRelay();
@@ -1013,7 +1042,8 @@ export function hydrateHomeSessionPr(scope: string, userId: string): Promise<voi
   const existing = hydrations.get(hydrationKey);
   if (existing) return existing;
   const epoch = storageEpoch;
-  const task = AsyncStorage.getItem(storageKeyForUser(userId))
+  const storageKey = storageKeyForUser(userId);
+  const task = runInKeyOrder(storageKey, () => AsyncStorage.getItem(storageKey))
     .catch(() => null)
     .then((raw) => {
       if (!raw || epoch !== storageEpoch) return;
@@ -1071,12 +1101,16 @@ async function writeSnapshot(scope: string, userId: string): Promise<void> {
     rows.length = Math.floor(rows.length / 2);
     serialized = JSON.stringify({ version: 1, rows });
   }
-  if (rows.length === 0) {
-    await AsyncStorage.removeItem(storageKey).catch(() => undefined);
-    return;
-  }
-  await AsyncStorage.setItem(storageKey, serialized).catch(() => undefined);
-  if (epoch !== storageEpoch) await AsyncStorage.removeItem(storageKey).catch(() => undefined);
+  const cleared = clearEpoch;
+  await runInKeyOrder(storageKey, async () => {
+    if (cleared !== clearEpoch) return;
+    if (rows.length === 0) {
+      await AsyncStorage.removeItem(storageKey).catch(() => undefined);
+      return;
+    }
+    await AsyncStorage.setItem(storageKey, serialized).catch(() => undefined);
+    if (cleared !== clearEpoch) await AsyncStorage.removeItem(storageKey).catch(() => undefined);
+  });
 }
 
 function resetHomeSessionPrMemory(): void {
@@ -1107,7 +1141,17 @@ subscribeSelfHostedRelayRoute(() => {
 });
 
 export async function clearHomeSessionPrCache(): Promise<void> {
+  clearEpoch += 1;
   resetHomeSessionPrMemory();
+  const purge = removePersistedHomeSessionPr();
+  const barrier: Promise<unknown> = Promise.all([purgeBarrier, purge.catch(() => undefined)]).then(() => {
+    if (purgeBarrier === barrier) purgeBarrier = null;
+  });
+  purgeBarrier = barrier;
+  return purge;
+}
+
+async function removePersistedHomeSessionPr(): Promise<void> {
   const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
   const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
   if (targets.length > 0) await AsyncStorage.multiRemove(targets).catch(() => undefined);
@@ -1173,6 +1217,8 @@ export const __testing = {
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = null;
     pendingPersist = null;
+    purgeBarrier = null;
+    storageTails.clear();
     prReadSupport.forget();
   },
   storageKeyForUser,

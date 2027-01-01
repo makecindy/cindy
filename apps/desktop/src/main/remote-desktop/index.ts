@@ -92,7 +92,12 @@ import {
   xwaylandSessionEvidence,
 } from './waylandCapture';
 import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
-import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
+import {
+  desktopClipboardCanClear,
+  desktopClipboardEmptyIsCleared,
+  transferDesktopClipboard,
+  transferDesktopClipboardContent,
+} from './clipboard';
 import {
   NativeDesktopCapture,
   clearX11CaptureDisplayCache,
@@ -145,14 +150,17 @@ import {
   displayNeededForWork,
   hostAwayAfterMs,
   isAwayCoverUp,
+  notifyLinuxAwayFailure,
   privacyScreenAvailable,
   privacyScreenEnabled,
+  setLinuxAwayBackgroundFailure,
   setLinuxPrivacyAvailable,
   supportsRemoteExitPrivacy,
   WINDOWS_PRIVACY_SCREEN_ENABLED,
 } from './awayGuardService';
 import { ControlledOverlay } from './controlledOverlay';
 import {
+  hasLinuxScreenLocker,
   LinuxAwayCoverController,
   LinuxPrivacyScreen,
   prepareLinuxPrivacy,
@@ -163,6 +171,7 @@ import { LinuxWindowActions, supportsOmarchyMenu } from './linuxWindowActions';
 import { bindWindowsMuteHelper, systemAudioMuteGuard } from '../voice-input/SystemAudioMuteGuard.js';
 import {
   readWindowsDesktopSupport,
+  readWindowsDesktopRegistration,
   configureWindowsDesktopSupport,
   prepareWindowsGpuCapture,
   WindowsDesktopSetupError,
@@ -187,6 +196,7 @@ import {
 import { WINDOWS_DISPLAY_RECT_TOLERANCE } from './windowsDisplayModesCore';
 import { getDeepLinkMainWindow } from '../deepLink';
 import { getActiveRemoteDaemonBridge } from '../remote-daemon-bridge/index.desktop.js';
+import type { StandbyServiceView } from './hostStandbyCore.js';
 import { RemoteDesktopPermissionsService } from './permissions';
 import { STANDBY_APP_ICON, StandbyPermissionGuide, standbyAppName } from './standbyGuide.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
@@ -198,6 +208,12 @@ import {
 
 const log = createLogger('remote-desktop');
 const runMacOpen = promisify(execFile);
+
+let hostStandby: StandbyServiceView | null = null;
+export function setHostRemoteDesktopService(service: StandbyServiceView): void { hostStandby = service; }
+const standbyService = (): StandbyServiceView | null => getActiveRemoteDaemonBridge() ?? hostStandby;
+const standbyOwnsMacPermissions = (service: StandbyServiceView | null): service is StandbyServiceView =>
+  process.platform === 'darwin' && service !== null && (service === hostStandby || service.isDesktopStandby);
 
 const standbyGuide = new StandbyPermissionGuide();
 const permissionLanguages = () => app.getPreferredSystemLanguages?.() ?? [];
@@ -214,10 +230,10 @@ const permissions = new RemoteDesktopPermissionsService({
     return access.status;
   },
   request: async (permission, isCurrent, signal) => {
-    const service = getActiveRemoteDaemonBridge();
-    if (process.platform === 'darwin' && service?.isDesktopStandby) {
+    const service = standbyService();
+    if (standbyOwnsMacPermissions(service)) {
       const access = await service.desktopPermissions().catch(() => null);
-      if (!isCurrent() || signal.aborted || !access || service !== getActiveRemoteDaemonBridge()) return false;
+      if (!isCurrent() || signal.aborted || !access || service !== standbyService()) return false;
       return permission === 'screenRecording' ? access.capture : access.control;
     }
     if (permission === 'accessibility') return requestDesktopInputPermission(isCurrent, signal, 'postEvents');
@@ -243,11 +259,11 @@ const permissions = new RemoteDesktopPermissionsService({
   },
   closeAccessory: () => standbyGuide.dismiss(),
   settingsOpened: permission => {
-    const service = getActiveRemoteDaemonBridge();
+    const service = standbyService();
     if (process.platform !== 'darwin' || !service?.isDesktopStandby) return;
     void standbyGuide.open(permission, resolvePreferredSystemLocale(permissionLanguages()),
       () => readMacStandbyPermissions(service),
-      () => service === getActiveRemoteDaemonBridge() && service.isDesktopStandby && readDeviceLinkSettings().remoteDesktopEnabled,
+      () => service === standbyService() && service.isDesktopStandby && readDeviceLinkSettings().remoteDesktopEnabled,
       next => void permissions.open(next).catch(() => log.warn('remote desktop next permission unavailable')),
     ).catch(() => log.warn('remote desktop permission guide unavailable'));
   },
@@ -266,7 +282,7 @@ const permissions = new RemoteDesktopPermissionsService({
 });
 
 async function readMacStandbyPermissions(
-  service: NonNullable<ReturnType<typeof getActiveRemoteDaemonBridge>>,
+  service: StandbyServiceView,
   includeIcon = false,
 ) {
   const access = await service.desktopPermissions().catch(() => null);
@@ -307,10 +323,10 @@ async function withPermissionAppIcon<T extends { appBundlePath?: string; screenR
 }
 
 export async function showMacStandbyPermissions(): Promise<void> {
-  const service = getActiveRemoteDaemonBridge();
+  const service = standbyService();
   if (process.platform !== 'darwin' || !service?.isDesktopStandby) return;
   await permissions.showIfNeeded(
-    () => service === getActiveRemoteDaemonBridge() && service.isDesktopStandby && readDeviceLinkSettings().remoteDesktopEnabled,
+    () => service === standbyService() && service.isDesktopStandby && readDeviceLinkSettings().remoteDesktopEnabled,
     () => readMacStandbyPermissions(service),
   );
 }
@@ -559,7 +575,7 @@ function warnIfXWaylandCapture(): void {
 let privacyExcluded: number[] = [];
 let overlayExcluded: number[] = [];
 let awayExcluded: number[] = [];
-let preparingPrivacy = false;
+let preparingPrivacyCount = 0;
 const hasExcludedWindows = () =>
   privacyExcluded.length > 0 || overlayExcluded.length > 0 || awayExcluded.length > 0;
 const switchHostToNativeVideo = () => {
@@ -585,7 +601,8 @@ const switchHostToNativeVideo = () => {
 const applyExcludedWindows = (switchToNative = true) => {
   const excluded = [...privacyExcluded, ...overlayExcluded, ...awayExcluded];
   for (const slot of slots) slot.nativeCapture.setExcludedWindows(excluded);
-  if (switchToNative && !preparingPrivacy && excluded.length > 0) switchHostToNativeVideo();
+  if (switchToNative && preparingPrivacyCount === 0 && excluded.length > 0)
+    switchHostToNativeVideo();
 };
 export function setAwayCaptureExcludedWindows(ids: number[]): void {
   awayExcluded = ids;
@@ -601,7 +618,7 @@ const pauseInputForPrivacy = (): Promise<() => Promise<void>> =>
 const privacyScreen = new PrivacyScreen(
   (ids) => {
     privacyExcluded = ids;
-    applyExcludedWindows(!preparingPrivacy);
+    applyExcludedWindows(preparingPrivacyCount === 0);
   },
   () => {
     return remoteDesktop
@@ -694,7 +711,7 @@ let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
 const standbyPrivacyOwner = {};
 let privacyRequested = false;
 export function syncControlledOverlay(): void {
-  const bridge = getActiveRemoteDaemonBridge();
+  const bridge = standbyService();
   const standby = bridge?.isConnected && !remoteDesktop.state;
   const covered = standby && bridge.currentRemoteDesktop?.privacyActive === true;
   setLocalPrivacyScreenActive(standbyPrivacyOwner, Boolean(covered));
@@ -1462,6 +1479,16 @@ async function offer(
     if (process.platform === 'win32' && !nativeAvailable) {
       await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
     }
+    if (
+      process.platform === 'win32' &&
+      nativeAvailable &&
+      source &&
+      (settings || !cursorOverlay)
+    ) {
+      const lockState = await readWindowsLockStateSafely();
+      if (!offerCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (lockState === 'locked') source = null;
+    }
     const nativeAudio = settings?.audio === true && usesLinuxNativeAudio();
     slot.captureGrant = source || (gpuOnly && settings?.audio)
       ? {
@@ -1727,7 +1754,7 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
   return {
     liveScreens: {
       list: () => liveScreenSource().list(),
-      open: async (plugin, id, ended, identity) => {
+      open: async (plugin, id, ended, identity, options) => {
         const provider = liveScreenSource();
         const source = {
           open: (p: string, key: string) => provider.open(p, key, identity, { reconnect: true }),
@@ -1735,7 +1762,9 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
           control: (p: string, key: string, options: Parameters<typeof provider.control>[2]) => provider.control(p, key, options, identity),
           close: (p: string, key: string) => provider.close(p, key, identity),
         };
-        const listed = (await provider.list()).find(
+        const listed = (
+          await provider.list(options?.resume ? undefined : { bypassBackoffFor: plugin })
+        ).find(
           (item) => item.plugin === plugin && item.id === id && (identity === undefined || item.pluginIdentity === identity),
         );
         if (!listed) throw new Error('DESKTOP_SCREEN_NOT_FOUND');
@@ -1884,8 +1913,10 @@ const standbyRemoteDesktopRouter = createStandbyRemoteDesktopRouter({
       throw new Error('DESKTOP_HANDOFF_ENDED');
     }
   },
-  preflightScreen: async (target) => {
-    const listed = (await liveScreenSource().list()).find(
+  preflightScreen: async (target, options) => {
+    const listed = (
+      await liveScreenSource().list(options?.resume ? undefined : { bypassBackoffFor: target.plugin })
+    ).find(
       (item) =>
         item.plugin === target.plugin &&
         item.id === target.id &&
@@ -1960,7 +1991,7 @@ export async function requestRemoteDesktop(
 
 function handoffWindowDeps(): Pick<
   DesktopControllerDeps,
-  'handoffWindow' | 'handoffCurrent' | 'handoffEnded'
+  'handoffWindow' | 'handoffCurrent' | 'handoffFinished' | 'handoffEnded'
 > {
   return {
     handoffWindow: async (requestId) => {
@@ -1985,6 +2016,7 @@ function handoffWindowDeps(): Pick<
       };
     },
     handoffCurrent: (requestId) => getInputHandoffService()?.isCurrent(requestId) ?? false,
+    handoffFinished: (requestId) => getInputHandoffService()?.finishedNormally(requestId) ?? false,
     handoffEnded: (requestId) => getInputHandoffService()?.liveViewEnded(requestId),
   };
 }
@@ -2143,6 +2175,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       clipboardContent: desktopClipboard,
       clipboardSync: desktopClipboard,
       clipboardInline: desktopClipboard,
+      clipboardClear: desktopClipboard && desktopClipboardCanClear(),
+      clipboardEmptyIsCleared: desktopClipboard && desktopClipboardEmptyIsCleared(),
       privacyScreen:
         supportsNativePrivacyScreen() ||
         (enabled && nativeWayland() && (await supportsLinuxPrivacy())) ||
@@ -2342,7 +2376,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       enabled &&
       (process.platform === 'darwin' || (process.platform === 'linux' && isX11Desktop())) &&
       Array.from(slots).some((slot) => Boolean(slot.videoLease && slot.nativeDisplay));
-    if (prepareNative) preparingPrivacy = true;
+    if (prepareNative) preparingPrivacyCount++;
     let restoreOverlay = !enabled;
     try {
       if (enabled) {
@@ -2369,8 +2403,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       throw error;
     } finally {
       if (prepareNative) {
-        preparingPrivacy = false;
-        if (hasExcludedWindows()) switchHostToNativeVideo();
+        preparingPrivacyCount--;
+        if (preparingPrivacyCount === 0 && hasExcludedWindows()) switchHostToNativeVideo();
       }
       if (restoreOverlay && current()) {
         privacyRequested = false;
@@ -2378,6 +2412,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       }
     }
   },
+  recheckPrivacyScreen: process.platform === 'darwin' ? () => privacyScreen.recheckCoverage() : undefined,
   stopPrivacyScreen: () => {
     if (windowsPrivacyCurrent) {
       windowsPrivacyCurrent = null;
@@ -2666,18 +2701,31 @@ export function registerRemoteDesktopIpc(
         });
     }
   };
+  const recheckMacPrivacy = () => {
+    if (process.platform !== 'darwin' || !privacyScreen.active) return;
+    void privacyScreen.recheckCoverage().catch(() => {});
+  };
   screen.on('display-removed', (_event, display) => {
     if (invalidatePrivacyCoverage()) return;
     clearX11CaptureDisplayCache();
     linuxLayoutChanged();
     if (remoteDesktop.changingDisplay) return;
-    if (activeDisplayIds().includes(String(display.id)))
-      stopAffectedDisplay(String(display.id), 'display-changed');
+    const removed = String(display.id);
+    const displays = activeDisplayIds();
+    if (displays.includes(removed)) {
+      stopAffectedDisplay(removed, 'display-changed');
+      if (!displays.some((id) => id !== removed)) return;
+    }
+    recheckMacPrivacy();
   });
   screen.on('display-added', () => {
     if (invalidatePrivacyCoverage()) return;
     clearX11CaptureDisplayCache();
     linuxLayoutChanged();
+    if (process.platform === 'darwin') {
+      recheckMacPrivacy();
+      return;
+    }
     if (privacyScreen.active && !remoteDesktop.changingDisplay)
       void privacyScreen.extend().catch((error) => {
         console.warn('[remote-desktop] privacy masks could not cover a new display', error);
@@ -2694,6 +2742,7 @@ export function registerRemoteDesktopIpc(
       if (invalidatePrivacyCoverage()) return;
       clearX11CaptureDisplayCache();
       linuxLayoutChanged();
+      recheckMacPrivacy();
     }
     if (remoteDesktop.changingDisplay) return;
     if (
@@ -2726,6 +2775,7 @@ export function registerRemoteDesktopIpc(
   });
   const sessionChanged = (unlock = false) => {
     invalidatePrivacyCoverage();
+    if (unlock) recheckMacPrivacy();
     const transition = ++sessionTransition;
     clearX11CaptureDisplayCache();
     linuxAudioLock?.invalidate();
@@ -2853,7 +2903,7 @@ export function registerRemoteDesktopIpc(
       if (isRetiringCaptureSender(event)) return null;
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop capture lease');
     }
-    if (slot.videoPaused || preparingPrivacy) return null;
+    if (slot.videoPaused || preparingPrivacyCount > 0) return null;
     const generation = slot.offerGeneration;
     const current = () =>
       generation === slot.offerGeneration &&
@@ -2878,6 +2928,7 @@ export function registerRemoteDesktopIpc(
   });
   if (gpuCaptureEnabled()) prepareWindowsGpuCapture();
   ipcMain.handle(DESKTOP_LOCAL.GPU_CAPTURE, async (event, lease: unknown, operation?: unknown, offerId?: unknown) => {
+    if (isRetiringCaptureSender(event)) return operation === true ? null : false;
     const slot = findSlotForSender(event.sender);
     slot.captureWindow.assertSender(event);
     if (
@@ -3034,6 +3085,9 @@ export function registerRemoteDesktopIpc(
     } else if (parsed.event === 'state') {
       const { event: _event, ...fields } = parsed;
       log.info('remote-desktop host state', fields);
+    } else if (parsed.event === 'slow-heartbeat') {
+      const { event: _event, ...fields } = parsed;
+      log.info('remote-desktop host slow heartbeat', { path: 'channel', ...fields });
     } else {
       const { event: _event, ...fields } = parsed;
       log.info('remote-desktop host ice-error', fields);
@@ -3044,15 +3098,17 @@ export function registerRemoteDesktopIpc(
     if (checkWindowsSupport !== undefined && typeof checkWindowsSupport !== 'boolean')
       throwIpcError('INVALID_PARAMS', 'Invalid Windows support status request');
     const enabled = readDeviceLinkSettings().remoteDesktopEnabled;
-    const bridge = getActiveRemoteDaemonBridge();
+    const bridge = standbyService();
     const active = bridge?.isConnected ? bridge.currentRemoteDesktop : null;
     return {
       enabled,
       permissionGuide: permissions.guideOpen,
       ...(bridge?.isDesktopStandby ? { backgroundService: true } : {}),
       ...(active?.lease ? { daemonSession: active.controlling ? 'controlling' : 'viewing' } : {}),
-      ...(enabled && checkWindowsSupport === true
-        ? { windowsSupport: await readWindowsDesktopSupport() }
+      ...(process.platform === 'win32' && checkWindowsSupport === true
+        ? enabled
+          ? { windowsSupport: await readWindowsDesktopSupport(), windowsPersistentApproval: app.isPackaged }
+          : { windowsRegistration: await readWindowsDesktopRegistration() }
         : {}),
     };
   });
@@ -3061,7 +3117,11 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     if (process.platform !== 'win32' || typeof enabled !== 'boolean')
       throwIpcError('INVALID_PARAMS', 'Invalid Windows desktop support request');
-    if (event.sender !== getDeepLinkMainWindow()?.webContents || windowsSetupBusy)
+    if (
+      event.sender !== getDeepLinkMainWindow()?.webContents ||
+      windowsSetupBusy ||
+      (enabled && !readDeviceLinkSettings().remoteDesktopEnabled)
+    )
       throwIpcError('PERMISSION_DENIED', 'Windows desktop setup unavailable');
     windowsSetupBusy = true;
     remoteDesktop.stop(undefined, undefined, 'disabled');
@@ -3085,17 +3145,17 @@ export function registerRemoteDesktopIpc(
       remoteDesktop.stop(undefined, undefined, 'disabled');
       permissions.dismiss();
     } else {
-      if (process.platform === 'darwin' && getActiveRemoteDaemonBridge()?.isDesktopStandby) {
+      if (process.platform === 'darwin' && standbyService()?.isDesktopStandby) {
         await showMacStandbyPermissions();
-      } else {
+      } else if (!hostStandby) {
         await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
       }
     }
   });
   ipcMain.handle(DESKTOP_LOCAL.PERMISSIONS, async (event) => {
     assertTrustedAppRendererEvent(event);
-    const service = getActiveRemoteDaemonBridge();
-    if (process.platform === 'darwin' && service?.isDesktopStandby) {
+    const service = standbyService();
+    if (standbyOwnsMacPermissions(service)) {
       return readMacStandbyPermissions(service, true);
     }
     const status = await permissions.read();
@@ -3120,7 +3180,7 @@ export function registerRemoteDesktopIpc(
   ipcMain.handle(DESKTOP_LOCAL.STOP, async (event) => {
     assertTrustedAppRendererEvent(event);
     standbyRemoteDesktopRouter.cancel();
-    const bridge = getActiveRemoteDaemonBridge();
+    const bridge = standbyService();
     if (bridge?.isConnected && !remoteDesktop.state) {
       const active = bridge.currentRemoteDesktop;
       const leases = active?.leases?.length ? active.leases : active?.lease ? [active.lease] : [];
@@ -3341,6 +3401,7 @@ export function startLinuxAwayCover(): void {
     coverActive: () => linuxPrivacy.active,
     remoteSessionActive: () => Boolean(remoteDesktop.state),
     isUnlocked: isLinuxDesktopUnlocked,
+    hasLocker: hasLinuxScreenLocker,
     prepare: () => prepareLinuxPrivacy(() => true, true),
     readIdleMs: readLinuxPhysicalIdleMs,
     awayAfterMs: () => hostAwayAfterMs() ?? 10 * 60_000,
@@ -3348,9 +3409,20 @@ export function startLinuxAwayCover(): void {
     keepAwake: setLinuxAwayAwake,
     now: Date.now,
     onError: (error) => log.warn('Hyprland away cover unavailable', error),
+    notifyFailure: notifyLinuxAwayFailure,
+    clearFailure: () => setLinuxAwayBackgroundFailure(undefined),
   });
   void supportsLinuxPrivacy().then((available) => {
-    setLinuxPrivacyAvailable(available, available ? () => linuxPrivacy.lockOnExit() : null);
+    setLinuxPrivacyAvailable(
+      available,
+      available ? () => linuxPrivacy.lockOnExit() : null,
+      available
+        ? async () => {
+            awayCover.resetBackoff();
+            await awayCover.tick();
+          }
+        : null,
+    );
     if (!available) return;
     const timer = setInterval(() => void awayCover.tick(), 2000);
     timer.unref();

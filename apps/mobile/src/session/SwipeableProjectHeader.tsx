@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated, {
   interpolate,
@@ -22,7 +22,7 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { radius, spacing } from "@/theme/tokens";
-import { usePaneEdgeInset } from './SessionPaneDivider';
+import { useHomeSwipeHitSlop } from './homeDrawerEdge';
 import { useWallpaper } from '@/theme/wallpaper';
 
 const ACTION_SIZE = 56;
@@ -30,7 +30,6 @@ const GAP = spacing.md;
 const LEADING_WIDTH = ACTION_SIZE * 2 + GAP * 3;
 const TRAILING_WIDTH = ACTION_SIZE + GAP * 2;
 const TWO_ACTION_TRAILING_WIDTH = ACTION_SIZE * 2 + GAP * 3;
-const EDGE_HIT_SLOP = { left: -spacing.xl };
 
 interface Props {
   projectKey: string;
@@ -56,8 +55,7 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   const styles = useThemedStyles(makeStyles);
   const { fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
   const methods = useRef<SwipeableMethods | null>(null);
-  const edgeInset = usePaneEdgeInset();
-  const hitSlop = useMemo(() => ({ ...EDGE_HIT_SLOP, right: -edgeInset }), [edgeInset]);
+  const hitSlop = useHomeSwipeHitSlop(spacing.xl);
   const translation = useRef<SharedValue<number> | null>(null);
   const rowKey = `project:${projectKey}`;
   const { selected } = useWallpaper();

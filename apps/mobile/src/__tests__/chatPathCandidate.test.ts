@@ -210,6 +210,25 @@ describe('looksLikeFilePath / looksLikeBareFileReference', () => {
     expect(looksLikeFilePath('src/components/')).toBe(false);
   });
 
+  it('keeps the first path separator and allows colons only in a relative file query', () => {
+    const dir = 'docs/sub/'.repeat(2048);
+    expect(looksLikeFilePath(dir + 'notes')).toBe(false);
+    expect(looksLikeFilePath(dir + 'notes.md?at=12:30')).toBe(true);
+    expect(looksLikeFilePath('docs/a:b/c.ts')).toBe(false);
+    expect(looksLikeFilePath('docs/a.ts?q=two words')).toBe(false);
+    expect(looksLikeFilePath('docs/.env')).toBe(false);
+    expect(looksLikeFilePath('docs/sub/.env')).toBe(true);
+    expect(looksLikeFilePath('C:\\My Files\\a.ts')).toBe(true);
+  });
+
+  it('trims only the final directory separators in both link and inline code paths', () => {
+    const dir = 'docs' + '/\\'.repeat(2048) + 'drafts';
+    for (const classify of [classifyChatPathLinkTarget, classifyInlineCodePathCandidate]) {
+      expect(classify(dir + '\\/\\')).toEqual({ href: dir, directoryShape: true, ambiguousShape: false });
+      expect(classify('/\\/')).toBeNull();
+    }
+  });
+
   it('裸文件名走 bare reference', () => {
     expect(looksLikeBareFileReference('package.json')).toBe(true);
     expect(looksLikeBareFileReference('useState')).toBe(false);
@@ -422,6 +441,7 @@ describe('isAbsolutePathShape / pathDisplayName', () => {
   it('绝对形态:POSIX 与 Windows 盘符;相对路径不算', () => {
     expect(isAbsolutePathShape('/tmp/a.png')).toBe(true);
     expect(isAbsolutePathShape('C:\\tmp\\a.png')).toBe(true);
+    expect(isAbsolutePathShape('\\\\nas\\share\\a.png')).toBe(true);
     expect(isAbsolutePathShape('src/a.ts')).toBe(false);
     expect(isAbsolutePathShape('a.ts')).toBe(false);
   });

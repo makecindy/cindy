@@ -81,6 +81,8 @@ export function imLabel(im: string, t: TFunction): string {
       return t('settings.wecomBot.serviceName');
     case 'dingtalk':
       return t('settings.dingtalkBot.serviceName');
+    case 'taptap':
+      return t('settings.tina.prefs.providerTaptap');
     default:
       return im;
   }

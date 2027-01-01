@@ -1,4 +1,9 @@
-import type { LocalAgentConfirmation, LocalAgentConnection } from '../../shared/localAgent.js';
+import {
+  isLocalAgentConfirmationAnswer,
+  type LocalAgentConfirmation,
+  type LocalAgentConfirmationAnswer,
+  type LocalAgentConnection,
+} from '../../shared/localAgent.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { createLocalAgentServer } from './server.js';
 
@@ -166,9 +171,9 @@ export function createLocalAgentSettingsCore(ports: LocalAgentSettingsPorts) {
 }
 
 export function answerLocalAgentConfirmation(
-  requestId: unknown, confirmed: unknown, boundaryPending: () => boolean,
-  resolve: (id: string, answer: boolean) => boolean,
+  requestId: unknown, answer: unknown, boundaryPending: () => boolean,
+  resolve: (id: string, answer: LocalAgentConfirmationAnswer) => boolean,
 ): boolean {
-  if (typeof requestId !== 'string' || requestId.length > 128 || typeof confirmed !== 'boolean') return false;
-  return !boundaryPending() && resolve(requestId, confirmed);
+  if (typeof requestId !== 'string' || requestId.length > 128 || !isLocalAgentConfirmationAnswer(answer)) return false;
+  return !boundaryPending() && resolve(requestId, answer);
 }

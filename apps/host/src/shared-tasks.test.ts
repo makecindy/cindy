@@ -244,3 +244,77 @@ test('tasks.list omission retirement respects admissionEpoch across concurrent s
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });
+
+test('tasks.list keeps joined guest peers pending while one origin list request fails', async () => {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-sharing-rejected-')));
+  const key = randomBytes(32);
+  const store = await createCredentialStore({ userDataDir: profile, codec: {
+    encrypt(value: string) {
+      const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv);
+      const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64');
+    },
+    decrypt(value: string) {
+      const data = Buffer.from(value, 'base64'), decrypt = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
+      decrypt.setAuthTag(data.subarray(12, 28));
+      return Buffer.concat([decrypt.update(data.subarray(28)), decrypt.final()]).toString('utf8');
+    },
+  } });
+  const createOrigin = (resourceId: string, state: { fail: boolean }) => {
+    const root = generateIdentity('network-' + resourceId), host = generateIdentity('desktop-' + resourceId);
+    const networkId = 'private:' + resourceId, rootPublicKey = root.signingKey;
+    issueCertificate(root.signingPrivateKey, { networkId, identity: host, role: 'owner', subject: 'owner' });
+    const server = createServer(async (req, res) => {
+      try {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const pathname = req.url!;
+        assert.match(pathname, /^\/api\/agent-net\/private-sharing\//);
+        assert.match(req.headers.authorization!, /^AgentNetPrivate /);
+        if (pathname.endsWith('/join')) {
+          res.end(JSON.stringify({ status: 'joined', created: true, sharedTaskId: resourceId, memberId: 'member' }));
+        } else if (pathname.endsWith('/shared-tasks')) {
+          if (state.fail) { res.writeHead(500); res.end('{}'); }
+          else res.end(JSON.stringify({ sharedTasks: [] }));
+        } else { res.writeHead(404); res.end('{}'); }
+      } catch { res.writeHead(400); res.end('{}'); }
+    });
+    return { server, networkId, rootPublicKey, hostDeviceId: host.deviceId };
+  };
+  const failed = { fail: false }, healthy = { fail: false };
+  const first = createOrigin('failed-origin-task', failed), second = createOrigin('healthy-origin-task', healthy);
+  try {
+    await new Promise<void>(resolve => first.server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>(resolve => second.server.listen(0, '127.0.0.1', resolve));
+    const root = (server: ReturnType<typeof createOrigin>) => {
+      const address = server.server.address();
+      assert.ok(address && typeof address === 'object');
+      return 'http://127.0.0.1:' + address.port;
+    };
+    const net: HostSharingNetwork = {
+      service: () => null, allowLegacy: () => false, encryptedActive: () => false, member: () => null,
+      serverRoot: root(first), app: 'cindy', realm: 'global', displayName: () => 'Guest',
+      legacyRequest: async () => { throw Error('legacy'); }, fetch,
+      identityCard: async () => { throw Error('private network'); }, createWebSocket: () => { throw Error('not connected'); },
+    };
+    const api = createHostSharedTaskApi(profile, 'guest', 'guest-device', store, net, () => {});
+    const link = (origin: ReturnType<typeof createOrigin>, resourceId: string) => buildAgentNetSharingInvitation({
+      kind: 'shared-task', v: 3, hostDeviceId: origin.hostDeviceId, region: 'global', networkId: origin.networkId,
+      rootPublicKey: origin.rootPublicKey, resourceId, invitation: 'A'.repeat(43),
+    }, root(origin));
+    await api.tasks.join(link(first, 'failed-origin-task'), 'Guest');
+    await api.tasks.join(link(second, 'healthy-origin-task'), 'Guest');
+    failed.fail = true;
+    const pending = await api.tasks.list();
+    assert.equal(pending.authorityIncomplete, true);
+    assert.equal(pending.length, 0);
+    assert.deepEqual(pending.pendingGuestPeers, new Set([sharedTaskHostPeer('failed-origin-task', first.hostDeviceId)]));
+    assert.equal(api.routeFor('failed-origin-task')?.retired, false);
+  } finally {
+    for (const origin of [first, second]) {
+      origin.server.closeAllConnections();
+      await new Promise<void>(resolve => origin.server.close(() => resolve()));
+    }
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});

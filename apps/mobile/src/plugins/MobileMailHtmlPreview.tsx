@@ -1,15 +1,16 @@
 import type { ViewInstance } from 'react-native';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, View } from 'react-native';
-import { applyMailInlineEdits, mailInlineDocument, mailReadingDocument, mailReadingThemeScript, mailInlineBindingScript, mailInlineRefreshScript, type MailInlineImage } from '@cindy/maker-shared/mail-text-edit';
+import { Keyboard, StyleSheet, View } from 'react-native';
+import { evaluateMailInlineEdits, mailInlineDocument, mailReadingDocument, mailReadingThemeScript, mailInlineBindingScript, mailInlineRefreshScript, type MailBodyValidationError, type MailInlineImage } from '@cindy/maker-shared/mail-text-edit';
 import { useTranslation } from 'react-i18next';
 import { WebView } from 'react-native-webview';
+import { Text } from '@/components/AppText';
 import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import { interceptHtmlNavigation } from '@/session/htmlNavigationPolicy';
 import { useAndroidLargeHtmlSource } from '@/session/androidLargeHtmlSource';
 import { useBotGroupRemoteMedia } from '@/session/useBotGroupRemoteMedia';
 import { MessageListRevealContext } from '@/session/messageListReveal';
-import { useTheme } from '@/theme';
+import { lineHeight, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { PluginNotice } from './PluginNotice';
 
 const MAIL_FIT_SCRIPT = `(function(){
@@ -62,9 +63,10 @@ const MAIL_CARET_SCRIPT = `(function(){
   document.addEventListener('focusin',queue);
 })();true;`;
 
-export function MobileMailHtmlPreview({ html, images = [], deviceId, disabled, onChange }: {
+export function MobileMailHtmlPreview({ html, images = [], deviceId, disabled, onChange, onValidationErrorChange }: {
   html: string; images?: { cid: string; url: string }[]; deviceId: string;
   disabled?: boolean; onChange?: (html: string, text: string) => void;
+  onValidationErrorChange?: (error: MailBodyValidationError | null) => void;
 }) {
   const resolve = useBotGroupRemoteMedia(deviceId);
   const [resolved, setResolved] = useState<{ binding: string; urls: Record<string, string> }>();
@@ -99,10 +101,11 @@ export function MobileMailHtmlPreview({ html, images = [], deviceId, disabled, o
   }, [binding, resolve]);
   const urls = resolved?.binding === binding ? resolved.urls : {};
   const previewImages = Object.entries(urls).map(([cid, url]) => ({ cid, url }));
-  return <MobileMailFrame html={html} images={previewImages} disabled={disabled} onChange={onChange} />;
+  return <MobileMailFrame html={html} images={previewImages} disabled={disabled} onChange={onChange} onValidationErrorChange={onValidationErrorChange} />;
 }
-function MobileMailFrame({ html, images, disabled, onChange }: {
+function MobileMailFrame({ html, images, disabled, onChange, onValidationErrorChange }: {
   html: string; images: MailInlineImage[]; disabled?: boolean; onChange?: (html: string, text: string) => void;
+  onValidationErrorChange?: (error: MailBodyValidationError | null) => void;
 }) {
   const web = useRef<WebView>(null), frame = useRef<ViewInstance>(null);
   const [height, setHeight] = useState<number>();
@@ -110,17 +113,45 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
   const caret = useRef<{ top: number; bottom: number } | undefined>(undefined);
   const { t } = useTranslation();
   const { mode, colors } = useTheme();
-  const model = useRef({ source: html, emitted: html, received: html, edits: {} as Record<string, string>, revision: 0 });
+  const styles = useThemedStyles(makeStyles);
+  const model = useRef({
+    source: html,
+    emitted: html,
+    received: html,
+    edits: {} as Record<string, string>,
+    invalidRuns: {} as Record<string, MailBodyValidationError>,
+    revision: 0,
+  });
   if (model.current.received !== html) {
-    if (html !== model.current.emitted) model.current = { source: html, emitted: html, received: html, edits: {}, revision: model.current.revision + 1 };
-    else model.current.received = html;
+    if (html !== model.current.emitted) {
+      model.current = { source: html, emitted: html, received: html, edits: {}, invalidRuns: {}, revision: model.current.revision + 1 };
+    } else model.current.received = html;
   }
   const revision = model.current.revision;
+  const [validationError, setValidationError] = useState<MailBodyValidationError | null>(null);
+  const validationErrorRef = useRef<MailBodyValidationError | null>(null);
+  const onValidationErrorChangeRef = useRef(onValidationErrorChange);
+  onValidationErrorChangeRef.current = onValidationErrorChange;
+  const reportValidationError = (next: MailBodyValidationError | null) => {
+    if (validationErrorRef.current === next) return;
+    validationErrorRef.current = next;
+    setValidationError(next);
+    onValidationErrorChangeRef.current?.(next);
+  };
   const [recovery, setRecovery] = useState<{ revision: number; attempt: number; failed: boolean }>();
   const currentRecovery = recovery?.revision === revision ? recovery : undefined;
   const attempt = currentRecovery?.attempt ?? 0;
   const renderer = useWebViewLifetime(revision, attempt);
   const editable = Boolean(onChange);
+  useEffect(() => {
+    reportValidationError(null);
+  }, [revision, editable]);
+  useEffect(() => () => {
+    if (validationErrorRef.current !== null) {
+      validationErrorRef.current = null;
+      onValidationErrorChangeRef.current?.(null);
+    }
+  }, []);
   const revealCaret = () => {
     const rect = caret.current;
     if (!rect || !reveal || !renderer.isCurrent()) return;
@@ -145,20 +176,27 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     setHeight(undefined);
     model.current.source = model.current.emitted;
     model.current.edits = {};
+    model.current.invalidRuns = {};
+    reportValidationError(null);
     setRecovery(allowAutomaticRetry && attempt === 0 ? { revision, attempt: 1, failed: false } : { revision, attempt, failed: true });
   };
+  const rendererKey = `${revision}:${attempt}`;
   const largeHtml = useAndroidLargeHtmlSource(
     currentRecovery?.failed ? '' : documentHtml,
     {
       csp: MAIL_PREVIEW_CSP,
       baseUrl: 'about:blank',
-      reloadKey: `${revision}:${attempt}`,
+      reloadKey: rendererKey,
       isCurrent: renderer.isCurrent,
       onFailure: () => failMailRecovery(false),
     },
   );
-  const settled = useRef(false), lastSource = useRef(largeHtml.source);
-  if (lastSource.current !== largeHtml.source) { lastSource.current = largeHtml.source; settled.current = false; }
+  const settled = useRef(false), lastSource = useRef(largeHtml.source), lastRendererKey = useRef(rendererKey);
+  if (lastSource.current !== largeHtml.source || lastRendererKey.current !== rendererKey) {
+    lastSource.current = largeHtml.source;
+    lastRendererKey.current = rendererKey;
+    settled.current = false;
+  }
   const appearance = editable ? '' : mailReadingThemeScript(mode === 'dark', { surface: colors.surface, text: colors.textPrimary });
   const refresh = mailInlineRefreshScript(Boolean(onChange) && !disabled, images) + appearance + MAIL_FIT_SCRIPT + (editable ? MAIL_CARET_SCRIPT : '');
   useEffect(() => { web.current?.injectJavaScript(refresh); }, [refresh]);
@@ -171,13 +209,14 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
       onPress: () => setRecovery(current => current === currentRecovery ? { revision, attempt: attempt + 1, failed: false } : current),
     }]}
   />;
-  return <View ref={frame} collapsable={false} style={{ width: '100%' }}>{largeHtml.source ? <WebView key={`${revision}:${attempt}`} ref={web} source={largeHtml.source} javaScriptEnabled
+  return <View ref={frame} collapsable={false} style={{ width: '100%' }}>{largeHtml.source ? <WebView key={rendererKey} ref={web} source={largeHtml.source} javaScriptEnabled
     originWhitelist={['*']} onShouldStartLoadWithRequest={request => interceptHtmlNavigation(request, settled.current, largeHtml.bootstrapUrl)}
     setSupportMultipleWindows={false} allowFileAccess={false} mediaCapturePermissionGrantType="deny"
     keyboardDisplayRequiresUserAction scrollEnabled={false} bounces={false}
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
     onRenderProcessGone={() => failMailRecovery(true)}
+    onContentProcessDidTerminate={() => failMailRecovery(true)}
     onLoadEnd={event => {
       largeHtml.handleLoadEnd(event, () => {
         settled.current = true;
@@ -205,14 +244,57 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
           return;
         }
         if (disabled || !onChange) return;
-        if (data.type !== 'mail-text' || data.documentId !== model.current.revision || typeof data.id !== 'string' || typeof data.text !== 'string') return;
-        const edits = { ...model.current.edits, [data.id]: data.text };
-        const next = applyMailInlineEdits(model.current.source, edits);
-        if (!next) return;
-        model.current.edits = edits; model.current.emitted = next.html;
-        onChange(next.html, next.text);
+        if (data.documentId !== model.current.revision || typeof data.id !== 'string') return;
+        if (data.type === 'mail-text-error') {
+          if (data.error !== 'tooLong' && data.error !== 'invalidCharacter') return;
+          const invalidRuns = { ...model.current.invalidRuns, [data.id]: data.error as MailBodyValidationError };
+          const result = evaluateMailInlineEdits(model.current.source, model.current.edits, invalidRuns);
+          if (result.ok || result.error === 'invalidRun') return;
+          model.current.invalidRuns = invalidRuns;
+          reportValidationError(result.error);
+          return;
+        }
+        if (data.type !== 'mail-text' || typeof data.text !== 'string') return;
+        const nextEdits = { ...model.current.edits };
+        const nextInvalidRuns = { ...model.current.invalidRuns };
+        const runError: MailBodyValidationError | null =
+          data.text.length > 16000 ? 'tooLong' : data.text.includes('\0') ? 'invalidCharacter' : null;
+        if (runError) {
+          nextInvalidRuns[data.id] = runError;
+          delete nextEdits[data.id];
+        } else {
+          delete nextInvalidRuns[data.id];
+          nextEdits[data.id] = data.text;
+        }
+        const result = evaluateMailInlineEdits(model.current.source, nextEdits, nextInvalidRuns);
+        if (!result.ok) {
+          if (result.error === 'invalidRun') return;
+          model.current.edits = nextEdits;
+          model.current.invalidRuns = nextInvalidRuns;
+          reportValidationError(result.error);
+          return;
+        }
+        model.current.edits = nextEdits;
+        model.current.invalidRuns = nextInvalidRuns;
+        model.current.emitted = result.html;
+        reportValidationError(null);
+        onChange(result.html, result.text);
       } catch { }
-    }} containerStyle={{ flex: 0, width: '100%', height: height ?? MAIL_FIT_INITIAL_HEIGHT }} style={{ flex: 1 }} /> : <View style={{ width: '100%', height: height ?? MAIL_FIT_INITIAL_HEIGHT }} />}</View>;
+    }} containerStyle={{ flex: 0, width: '100%', height: height ?? MAIL_FIT_INITIAL_HEIGHT }} style={{ flex: 1 }} /> : <View style={{ width: '100%', height: height ?? MAIL_FIT_INITIAL_HEIGHT }} />}
+    {validationError ? (
+      <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.validationError}>
+        {t(validationError === 'tooLong' ? 'plugins.mailBodyTooLong' : 'plugins.mailBodyInvalidCharacter')}
+      </Text>
+    ) : null}
+  </View>;
 }
 const MAIL_FIT_INITIAL_HEIGHT = 160;
 const MAIL_PREVIEW_CSP = "default-src 'none'; script-src 'none'; img-src data: cindy-media:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
+const makeStyles = (c: ThemeColors) => StyleSheet.create({
+  validationError: {
+    color: c.errorText,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    marginTop: spacing.xs,
+  },
+});

@@ -265,6 +265,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             ...(executionSources.relocate ? { relocate: executionSources.relocate } : {}),
             ...(executionSources.sleep ? { sleep: executionSources.sleep } : {}),
             ...(executionSources.recoveryLease ? { recoveryLease: executionSources.recoveryLease } : {}),
+            ...(executionSources.shareHandoff ? { shareHandoff: executionSources.shareHandoff } : {}),
             ...(executionSources.readBoundSubscriptionBelowReserve
               ? { readBoundSubscriptionBelowReserve: executionSources.readBoundSubscriptionBelowReserve } : {}),
             isEligible: (sessionId, context) => inputs.session.isEligible(sessionId, context),
@@ -274,7 +275,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             holdGeneration: () => scope.profileHoldGeneration(),
             live,
             assertExclusiveWriter: () => scope.assertWritable(),
-            storage: { groups: storage.groups, bindings: storage.bindings },
+            storage: { groups: storage.groups, bindings: storage.bindings, withWriter: storage.withWriter },
             locator,
             runtime,
             scheduling,
@@ -322,6 +323,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         },
       });
       commandOwner = command;
+      command.startFastPolicyRefresh?.();
       let closing: Promise<void> | undefined;
       return {
         command, runtime, scheduling, policy, rebalance, execution,

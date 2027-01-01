@@ -51,6 +51,8 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   },
 }));
 import { BotSessionView } from '../BotSessionView';
+import { useBotPluginFocusedSession } from '../useBotPluginFocusedSession';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import { TabGroupHostProvider } from '@/features/right-sidebar/tabGroupHost';
 import { BotHistorySessionView } from '../BotHistorySessionView';
 
@@ -90,6 +92,37 @@ it('keeps a cached companion read-only while the layout waits for verification',
   await act(async () => { finish(profile); });
   expect(setCompanionVerificationPending).toHaveBeenLastCalledWith(false);
   expect(screen.getByText('companion:bot').getAttribute('data-read-only')).toBeNull();
+});
+
+it('keeps verification with the focused companion across local and remote pane switches', async () => {
+  let finish!: (value: unknown) => void;
+  h.get.mockReturnValue(new Promise(done => { finish = done; }));
+  const pending = vi.fn();
+  function RemotePane() {
+    useBotPluginFocusedSession(null, true);
+    return null;
+  }
+  const panes = (localFocused: boolean) => <TabGroupHostProvider value={{
+    sessionId: null, workdir: '', remoteHostId: null, isMac: true, sidebarCollapsed: false,
+    hasRailChromeActions: false, setCompanionVerificationPending: pending,
+  }}>
+    <SplitPaneFocusContext.Provider value={localFocused}><BotSessionView /></SplitPaneFocusContext.Provider>
+    <SplitPaneFocusContext.Provider value={!localFocused}><RemotePane /></SplitPaneFocusContext.Provider>
+  </TabGroupHostProvider>;
+  const view = render(panes(true));
+  expect(pending).toHaveBeenLastCalledWith(true);
+  view.rerender(panes(false));
+  expect(pending).toHaveBeenLastCalledWith(true);
+  view.rerender(panes(true));
+  expect(pending).toHaveBeenLastCalledWith(true);
+  view.rerender(panes(false));
+  await act(async () => finish({ id: 'bot', status: 'active', sessions: [
+    { id: 'chat', kind: 'chat', status: 'active', role: 'canonical' },
+  ] }));
+  expect(screen.getByText('companion:bot')).toBeTruthy();
+  expect(pending).toHaveBeenLastCalledWith(true);
+  view.rerender(panes(true));
+  expect(pending).toHaveBeenLastCalledWith(false);
 });
 
 it('arms focus only for the last shortcut after its canonical link is verified', async () => {

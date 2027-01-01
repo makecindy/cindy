@@ -8,6 +8,7 @@ import type { SharedWiringServices } from './services.js';
 export type AnalyticsServices = Pick<SharedWiringServices, 'profileDir' | 'taskWriteAdmission' | 'account' | 'serverApi'> & {
   readonly accountUser: { id: string } | null;
   readonly currentSessionToken: string | null;
+  readonly onAnalyticsPreferenceChanged?: (personalAnalyticsAllowed: boolean, explicitEnabled?: boolean) => void;
   captureWave4(caller: HostIpcHandlerContext): { scope: Wave4Scope } | null;
 };
 
@@ -20,6 +21,9 @@ export function wireAnalytics(ports: AnalyticsServices) {
             if (!ports.account.authenticated || ports.accountUser?.id !== caller.owner.dataOwnerId) return null;
             const realm = ports.account.realm ?? resolveHostRegion();
             return realm === 'cn' || realm === 'global' ? realm : null;
+          },
+          onCommitted({ enabled, consent, reset: isReset }) {
+            ports.onAnalyticsPreferenceChanged?.(enabled && consent, isReset ? undefined : enabled);
           },
           async dispatch(realm, body, signal, check) {
             const endpoint = () => readAuthEndpoints(realm).modelAccessApiBaseUrl;

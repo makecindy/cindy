@@ -18,7 +18,8 @@ import { CreateWorkerPopover, type CreateWorkerPopoverProps } from './CreateWork
 import { useOrcaTeamCanvasProgress } from './OrcaTeamEnableProgress';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from './orcaMemberCreation';
 import type { OrcaMemberCreationQueueInput } from './orcaMemberCreationQueue';
-import { isTeamEnableRunBlocking, isTeamEnableRunForSession, orcaTeamEnableRuns } from './orcaTeamEnableRun';
+import { createdTeamWorkerIds, isTeamEnableRunBlocking, isTeamEnableRunForSession, orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
+import { useLeadTeamEditor } from './orcaLeadTeamEditor';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { restoreRunningOrcaTeam, useOrcaTeamSettingsRestore } from './orcaTeamSettingsReturn';
 import { composerDocPlainText } from './provisionalDraftTask';
@@ -113,6 +114,25 @@ export function OrcaTeamEnableDialog({
   useLayoutEffect(() => {
     if (!viewVisible || !viewing) orcaTeamEnableRuns.background(viewId);
   }, [viewId, viewVisible, viewing]);
+  const settledRun = viewVisible && viewing && run && leadSessionId && run.queue.getSnapshot().leadSessionId === leadSessionId
+    && orcaTeamEnableRuns.isCleanlyFinished(run) ? run : undefined;
+  const editSettledTeam = useLeadTeamEditor(settledRun ? leadSessionId : undefined, settledRun ? settledRun.leadDeviceId ?? null : undefined);
+  const settledEditRun = useRef<TeamEnableRun | null>(null);
+  useEffect(() => {
+    if (!settledRun) {
+      settledEditRun.current = null;
+      return;
+    }
+    if (!editSettledTeam || settledEditRun.current === settledRun) return;
+    settledEditRun.current = settledRun;
+    const stillViewing = () => {
+      const current = orcaTeamEnableRuns.getSnapshot().viewing;
+      return current?.run === settledRun && current.viewId === viewId;
+    };
+    void editSettledTeam('team', stillViewing, settledRun.appendTeam?.id, createdTeamWorkerIds(settledRun)).then(opened => {
+      if (opened) orcaTeamEnableRuns.dismiss(settledRun, viewId);
+    }).catch(() => undefined);
+  }, [editSettledTeam, settledRun, viewId]);
   const [edit, setEdit] = useState<{ leadSessionId: string; deviceId: string | undefined; owner: DataOwnerGeneration; draft: WorkerTeamDraft } | null>(null);
   const editDraft = edit && edit.leadSessionId === leadSessionId && edit.deviceId === remoteTeamDeviceId && isDataOwnerGenerationCurrent(edit.owner) ? edit.draft : undefined;
   const favoriteHostCapabilities = useCachedLocalWorkerHostCapabilities(

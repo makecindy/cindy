@@ -9,28 +9,28 @@ import {
 } from '../workdir-probe-host/index.js';
 import { getGitAvailableEpoch } from './gitAvailabilityState.js';
 import { currentPathEnv, isPathEnvCwdIndependent } from './existingDirectory.js';
-import { gitExec, GitExecError, type GitExecOpts } from './gitExec.js';
+import { gitExec, GitExecError, isDubiousOwnershipError, type GitExecOpts } from './gitExec.js';
 import { MacGitProbeUncertainError } from './macGitProbe.js';
 import { readOnlyGitExec } from './readOnlyGit.js';
 import { gitPathOutput } from './gitPathOutput.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
-import type { DetectCwdResp } from './types.js';
+import type { DetectCwdResp, DetectCwdResult } from './types.js';
 
 export { isPathEnvCwdIndependent };
 
-const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+const scheduledDetectCwd = createCwdProbeScheduler<DetectCwdResult, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, signal }));
 type DetectCwdOptions = Pick<GitExecOpts, 'repairSafeDirectory' | 'signal' | 'timeoutMs' | 'deadlineAtMs'>;
-const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+const scheduledReadOnlyDetectCwd = createCwdProbeScheduler<DetectCwdResult, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }));
-const scheduledHostDetectCwd = createCwdProbeScheduler<DetectCwdResp, DetectCwdOptions>((cwd, signal, opts) =>
+const scheduledHostDetectCwd = createCwdProbeScheduler<DetectCwdResult, DetectCwdOptions>((cwd, signal, opts) =>
   detectCwdOnce(cwd, { ...opts, repairSafeDirectory: false, signal }, false));
 
-export function detectCwdForHostRead(cwd: string, opts: DetectCwdOptions): Promise<DetectCwdResp> {
+export function detectCwdForHostRead(cwd: string, opts: DetectCwdOptions): Promise<DetectCwdResult> {
   return scheduledHostDetectCwd(cwd, opts.signal, opts);
 }
 
-export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResp> {
+export function detectCwd(cwd: string, opts?: DetectCwdOptions): Promise<DetectCwdResult> {
   if (currentOperationBudget()) return operationWait(detectCwdOnce(cwd, opts));
   const scheduled = opts?.repairSafeDirectory === false ? scheduledReadOnlyDetectCwd : scheduledDetectCwd;
   return scheduled(cwd, opts?.signal, opts);
@@ -320,6 +320,24 @@ function headContentMatchesResp(headContent: string, resp: DetectCwdResp): boole
   return false;
 }
 
+async function readCanonicalBranchName(
+  branch: string,
+  cwd: string,
+  probeGit: (args: readonly string[], dir?: string) => Promise<{ stdout: string }>,
+): Promise<string | undefined> {
+  const short = branch.trim();
+  if (!short || short === 'HEAD') return undefined;
+  if (!short.startsWith('heads/')) return short;
+  try {
+    const { stdout } = await probeGit(['symbolic-ref', '--quiet', 'HEAD'], cwd);
+    const ref = gitPathOutput(stdout).trim();
+    if (ref.startsWith('refs/heads/')) return ref.slice('refs/heads/'.length) || short;
+  } catch (err) {
+    if (isUncertainGitProbe(err)) throw err;
+  }
+  return short;
+}
+
 async function captureRepoValidation(
   physicalCwd: string,
   repoRoot: string,
@@ -485,10 +503,6 @@ function isMustBeRunInWorkTreeStderr(stderr: string): boolean {
   return /must be run in a work tree/i.test(stderr);
 }
 
-function isDubiousOwnershipStderr(stderr: string): boolean {
-  return /dubious ownership/i.test(stderr);
-}
-
 function isUnbornHeadStderr(stderr: string): boolean {
   return /ambiguous argument ['`"]?HEAD['`"]?/i.test(stderr);
 }
@@ -515,7 +529,7 @@ async function confirmExistingDirectory(
   }
 }
 
-async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult = true): Promise<DetectCwdResp> {
+async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult = true): Promise<DetectCwdResult> {
   currentOperationBudget()?.check();
   const pathSnapshot = currentPathEnv();
   const gitEnvKey = currentGitDiscoveryEnvKey();
@@ -577,7 +591,14 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       recordGitAvailable();
       const lines = gitPathOutput(stdout).split(process.platform === 'win32' ? /\r?\n/ : /\n/);
       if (lines.length === 4 && lines.every((line) => line.trim().length > 0)) {
-        const [root, branch, gitDir, commonDir] = lines;
+        const [root, rawBranch, gitDir, commonDir] = lines;
+        const shortBranch = rawBranch.trim();
+        let currentBranch: string | undefined;
+        if (shortBranch !== 'HEAD') {
+          currentBranch = shortBranch.startsWith('heads/')
+            ? await readCanonicalBranchName(shortBranch, cwd, probeGit)
+            : shortBranch;
+        }
         const repoRoot = path.resolve(root);
         const resolvedGitDir = path.resolve(cwd, gitDir);
         const resp: DetectCwdResp = {
@@ -587,7 +608,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
           supportsRecoveryKeyDiscard: true,
           supportsCheckout: true,
           repoRoot,
-          ...(branch !== 'HEAD' ? { currentBranch: branch.trim() } : {}),
+          ...(currentBranch ? { currentBranch } : {}),
         };
         if (cacheResult && gitEnvKey === EMPTY_GIT_DISCOVERY_ENV_KEY) {
           const validation = await captureRepoValidation(cwd, repoRoot, resolvedGitDir, resp, deadline);
@@ -634,11 +655,8 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
           }
           return out;
         }
-        if (
-          err.exitCode === 128 &&
-          (isMustBeRunInWorkTreeStderr(err.stderr) ||
-            (!repairSafeDirectory && isDubiousOwnershipStderr(err.stderr)))
-        ) {
+        if (isDubiousOwnershipError(err)) return { ...out, dubiousOwnership: true };
+        if (err.exitCode === 128 && isMustBeRunInWorkTreeStderr(err.stderr)) {
           return out;
         }
         if (err.exitCode === 128 && isUnbornHeadStderr(err.stderr)) {
@@ -700,7 +718,12 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
   try {
     const { stdout } = await probeGit(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
     const branch = stdout.trim();
-    if (branch && branch !== 'HEAD') out.currentBranch = branch;
+    if (branch.startsWith('heads/')) {
+      const currentBranch = await readCanonicalBranchName(branch, cwd, probeGit);
+      if (currentBranch) out.currentBranch = currentBranch;
+    } else if (branch && branch !== 'HEAD') {
+      out.currentBranch = branch;
+    }
   } catch (err) {
     if (isUncertainGitProbe(err)) throw err;
   }

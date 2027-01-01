@@ -228,6 +228,24 @@ export async function getMediaInvocation(
   return row ? fromRow(row) : null;
 }
 
+export async function touchMediaInvocationBlobs(
+  hashes: readonly string[],
+  db: DbClient = getDbClient(),
+  preSend?: () => void,
+): Promise<boolean> {
+  if (hashes.length === 0) return false;
+  const now = Date.now();
+  for (const hash of hashes) {
+    const result = await db.exec(
+      `UPDATE media_blobs SET last_access_at = ? WHERE hash = ?`,
+      [now, hash],
+      preSend,
+    );
+    if (Number(result.changes) !== 1) return false;
+  }
+  return true;
+}
+
 export async function transitionMediaInvocation(
   input: {
     id: string;

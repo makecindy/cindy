@@ -3,10 +3,12 @@ import type { TFunction } from 'i18next';
 import { activateMessageUrl } from './messageLinkActions';
 import { findLinkifyMatches } from './userMessageLinkify';
 import { providerErrorExplanation } from '@/utils/streamInterruptError';
+import { isQuotaExhaustedErrorMessage, providerLimitFromMessage } from '@/utils/quotaError';
 
 export function renderProviderErrorExplanation(error: string, summary: string, t: TFunction) {
   const message = providerErrorExplanation(error);
   if (!message) return null;
+  if (isQuotaExhaustedErrorMessage(message) && providerLimitFromMessage(error) === 'RATE_LIMITED') return null;
   const text = redactSensitiveText(message).replace(/(https?:\/\/)[^/\s?#]+@/gi, '$1[REDACTED]@');
   if (text === summary) return null;
 

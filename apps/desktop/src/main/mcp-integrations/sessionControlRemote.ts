@@ -11,7 +11,7 @@ import type {
   PermissionMode,
 } from '@cindy/maker-core';
 import type {
-  SessionQueuedMessageEntry,
+  SessionQueueDeps,
   SessionRuntimeSnapshot,
 } from '@cindy/mcps';
 import type { CapturedAgentRequest } from '../maker-ipc/forwardedRequest.js';
@@ -194,15 +194,18 @@ function mapTransportFailure(
 
 function controlWireSender(
   sender: RemoteSessionHandoffRequest['sender'],
+  keepGroupReplyUnavailable = false,
 ): RemoteSessionHandoffRequest['sender'] {
   if ('pluginId' in sender) return sender;
-  const { sessionRole: _sessionRole, groupReplyUnavailable: _groupReplyUnavailable, ...rest } = sender;
-  return rest;
+  const { sessionRole, groupReplyUnavailable, ...rest } = sender;
+  return keepGroupReplyUnavailable && (sessionRole === 'group' || groupReplyUnavailable === true)
+    ? { ...rest, groupReplyUnavailable: true as const }
+    : rest;
 }
 
 export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
-  const resolveWireSender = async (callerSessionId?: string) =>
-    controlWireSender(await deps.resolveSender(callerSessionId));
+  const resolveWireSender = async (callerSessionId?: string, keepGroupReplyUnavailable = false) =>
+    controlWireSender(await deps.resolveSender(callerSessionId), keepGroupReplyUnavailable);
 
   async function probeCapability(
     deviceId: string,
@@ -570,14 +573,27 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     },
 
     listSessionQueue(deviceId: string, sessionId: string) {
-      return invokeRead<{ ok: true; messages: SessionQueuedMessageEntry[] }>(
+      type QueueResult = Extract<Awaited<ReturnType<SessionQueueDeps['listSessionQueue']>>, { ok: true }>;
+      return invokeRead<QueueResult>(
         deviceId,
         sessionId,
         { action: 'list-queue', sessionId },
-        (raw) =>
-          raw.ok === true && Array.isArray(raw.messages)
-            ? { ok: true, messages: raw.messages as SessionQueuedMessageEntry[] }
-            : null,
+        (raw) => {
+          if (raw.ok !== true || !Array.isArray(raw.messages)) return null;
+          const result: QueueResult = { ok: true, messages: raw.messages };
+          const stall = raw.queueStall;
+          if (stall && typeof stall === 'object' && 'queuedMessageId' in stall && 'reason' in stall
+            && typeof stall.queuedMessageId === 'string'
+            && (stall.reason === 'dispatch_blocked' || stall.reason === 'delivery_unknown' || stall.reason === 'retry_required')) {
+            const index = result.messages.findIndex(
+              (entry) => entry?.queuedMessageId === stall.queuedMessageId && entry?.held !== true,
+            );
+            if (index >= 0 && result.messages.slice(0, index).every((entry) => entry?.held === true || entry?.source === 'orca')) {
+              result.queueStall = { queuedMessageId: stall.queuedMessageId, reason: stall.reason };
+            }
+          }
+          return result;
+        },
       );
     },
 
@@ -748,7 +764,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     }) {
       let sender: RemoteSessionHandoffRequest['sender'];
       try {
-        sender = await resolveWireSender(params.callerSessionId);
+        sender = await resolveWireSender(params.callerSessionId, true);
       } catch {
         return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，插话未发出。' };
       }

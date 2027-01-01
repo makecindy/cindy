@@ -64,6 +64,7 @@ describe('main native connection startup and quarantine', () => {
     runtime.closeDb();
     vi.restoreAllMocks();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     fs.rmSync(fixture.root, { recursive: true, force: true });
   });
 
@@ -157,6 +158,47 @@ describe('main native connection startup and quarantine', () => {
     await expect(pending).resolves.toMatchObject({ ready: false, error: { code: 'DB_CORRUPT_NO_BACKUP' } });
     expect(tryRestoreWithFallback).toHaveBeenCalledOnce();
     expect(createBetterSqliteDatabase).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a different birth time before reopening a replacement with the same device and inode', async () => {
+    const dbPath = path.join(fixture.root, 'synthetic-owner.db');
+    new Database(dbPath).close();
+    const stat = fs.statSync;
+    const original = stat(dbPath, { bigint: true });
+    let replaced = false;
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }));
+    const open = fs.openSync;
+    vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => open(file, flags === 0x200000 ? 'r' : flags, mode));
+    vi.spyOn(fs, 'statSync').mockImplementation((file, options) => {
+      const result = stat(file, options);
+      if (file === dbPath && result && 'birthtimeNs' in result) {
+        result.ctimeNs = 300n;
+        result.dev = original.dev;
+        result.ino = original.ino;
+        if (replaced) result.birthtimeNs = original.birthtimeNs + 1n;
+      }
+      return result;
+    });
+    const started = failFirstOpen('SQLITE_IOERR_LOCK');
+    const pending = runtime.ensureReady('synthetic-owner');
+    await started;
+    fs.unlinkSync(dbPath);
+    const replacement = new Database(dbPath);
+    replacement.exec('CREATE TABLE replacement (id INTEGER)');
+    replacement.close();
+    replaced = true;
+    await vi.advanceTimersByTimeAsync(250);
+
+    await expect(pending).resolves.toMatchObject({ ready: false, error: { code: 'DB_INIT_FAILED' } });
+    expect(createBetterSqliteDatabase).toHaveBeenCalledOnce();
+    expect(runSchemaStartupPolicy).not.toHaveBeenCalled();
+    expect(fixture.log.error).toHaveBeenCalledWith(expect.stringContaining('localDb.open.targetChanged'));
+    const observer = new Database(dbPath, { readonly: true });
+    try {
+      expect(observer.pragma('journal_mode', { simple: true })).toBe('delete');
+    } finally {
+      observer.close();
+    }
   });
 
   it('does not reopen or restore a database quarantined during backoff', async () => {
@@ -458,6 +500,58 @@ describe('main native connection startup and quarantine', () => {
       (JSON.parse((db.prepare('SELECT content FROM messages WHERE id = ?').get(id) as { content: string }).content) as { status: string }).status;
     expect(statusOf('stale-before-open')).toBe('cancelled');
     expect(statusOf('live-after-release')).toBe('pending');
+  });
+
+  it('has already cancelled stale cards once the worker takes over and the main connection closes', async () => {
+    const owner = 'synthetic-owner';
+    const file = path.join(fixture.root, `${owner}.db`);
+    const seed = new Database(file);
+    try {
+      seed.exec(`
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
+          content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT,
+          created_at INTEGER NOT NULL, rewind_at INTEGER
+        );
+        CREATE INDEX idx_messages_session_visible ON messages(session_id, created_at)
+          WHERE role IN ('user', 'assistant') AND rewind_at IS NULL;
+        CREATE INDEX idx_messages_session_authority ON messages(session_id, created_at)
+          WHERE role IN ('user', 'ask_user', 'plan_review') AND rewind_at IS NULL;
+      `);
+      const insert = seed.prepare(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 's1', ?, ?, 1000)",
+      );
+      insert.run('question', 'question', 'user', '{}');
+      insert.run('stale', 'stale', 'ask_user', JSON.stringify({ requestId: 'async-question:1', status: 'pending', answers: null }));
+    } finally {
+      seed.close();
+    }
+
+    let worker: Database.Database | null = null;
+    const manager = createLifecycleDbClientManager({
+      getCurrentDbPath: runtime.getCurrentDbPath,
+      closeMainDb: vi.fn(), quarantineMainDb: vi.fn(),
+      createWorkerClient: async ({ dbPath }) => {
+        const connection = worker = new Database(dbPath!);
+        return {
+          query: async (sql: string, params: unknown[] = []) => connection.prepare(sql).all(...params),
+          dispose: async () => { connection.close(); },
+        } as unknown as DbClient;
+      },
+      createInprocClient: async () => { throw new Error('unexpected fallback'); },
+      setCurrentDbClient: vi.fn(), clearCurrentDbClient: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+    try {
+      await expect(runtime.ensureReady(owner)).resolves.toEqual({ ready: true });
+      const main = runtime.getRawDb();
+      await expect(manager.ensure(owner, {})).resolves.toEqual({ mode: 'worker', shouldReleaseMainDb: true });
+      runtime.closeDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
+      expect(main.open).toBe(false);
+      expect(worker!.prepare("SELECT json_extract(content, '$.status') FROM messages WHERE id = 'stale'").pluck().get()).toBe('cancelled');
+    } finally {
+      await manager.dispose('test-end');
+    }
   });
 
 });
