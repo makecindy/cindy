@@ -1057,7 +1057,7 @@ function ensureDmgbuild() {
 }
 
 /**
- * 生成带品牌安装界面的 UDZO DMG 并签名:Splash 风浅色背景(高清立绘 + CINDY
+ * 生成带品牌安装界面的 ULMO(LZMA,需 macOS 10.15+)DMG 并签名:Splash 风浅色背景(高清立绘 + CINDY
  * 字标 + 手写体 + 拖拽箭头,PDF 矢量高清)、app 居左 / Applications 软链居右、
  * 660×460 固定窗口。
  * 布局坐标与 resources/dmg/render-background.swift 内的品牌块/箭头位置联动,改动需两边同步。
@@ -1076,7 +1076,7 @@ export function createMacDMG(appPath, dmgPath, volumeName, identity) {
     `files = [${py(appPath)}]`,
     `symlinks = {'Applications': '/Applications'}`,
     `background = ${py(backgroundPath)}`,
-    `format = 'UDZO'`,
+    `format = 'ULMO'`,
     `window_rect = ((200, 140), (660, 460))`,
     `icon_size = 110`,
     `text_size = 13`,
