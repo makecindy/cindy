@@ -117,6 +117,22 @@ function marketItemMatchesTargetGhostId(
   return installedGhostStoragePart(ghost) === targetGhostId;
 }
 
+function marketItemOwnedByInstalledGhost(
+  item: MarketGhostIdentity,
+  ghost: InstalledGhostIdentity,
+  installedGhosts?: readonly InstalledGhostIdentity[],
+): boolean {
+  if (marketItemMatchesTargetGhostId(item.ghostId, item, ghost)) return true;
+  const counterpart = simulatorMigrationCounterpart(item);
+  if (counterpart === undefined || !marketItemMatchesTargetGhostId(counterpart, item, ghost)) {
+    return false;
+  }
+  return (
+    !installedGhosts ||
+    findInstalledGhostForTargetId(installedGhosts, item.ghostId, item) === undefined
+  );
+}
+
 export function findInstalledGhostForMarketItem<T extends InstalledGhostIdentity>(
   ghosts: readonly T[],
   item: MarketGhostIdentity,
@@ -130,10 +146,9 @@ export function findInstalledGhostForMarketItem<T extends InstalledGhostIdentity
 export function marketItemMatchesInstalledGhost(
   item: MarketGhostIdentity,
   ghost: InstalledGhostIdentity,
+  installedGhosts?: readonly InstalledGhostIdentity[],
 ): boolean {
-  if (marketItemMatchesTargetGhostId(item.ghostId, item, ghost)) return true;
-  const counterpart = simulatorMigrationCounterpart(item);
-  return counterpart !== undefined && marketItemMatchesTargetGhostId(counterpart, item, ghost);
+  return marketItemOwnedByInstalledGhost(item, ghost, installedGhosts);
 }
 
 export function simulatorMigrationCounterpart(item: MarketGhostIdentity): string | undefined {
@@ -146,13 +161,14 @@ export function simulatorMigrationCounterpart(item: MarketGhostIdentity): string
 export function marketItemForInstalledGhost(
   items: readonly PluginMarketItem[],
   ghost: InstalledGhostIdentity,
+  installedGhosts?: readonly InstalledGhostIdentity[],
 ): PluginMarketItem | null {
   const eligible = items.filter(
     (item) => item.installState === 'installed' || item.installState === 'update-available',
   );
   return (
     eligible.find((item) => marketItemMatchesTargetGhostId(item.ghostId, item, ghost)) ??
-    eligible.find((item) => marketItemMatchesInstalledGhost(item, ghost)) ??
+    eligible.find((item) => marketItemOwnedByInstalledGhost(item, ghost, installedGhosts)) ??
     null
   );
 }

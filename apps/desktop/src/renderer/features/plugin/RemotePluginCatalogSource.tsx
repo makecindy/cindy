@@ -687,7 +687,7 @@ export function RemotePluginCatalogSource({
   const update =
     ghost &&
     snapshot?.market.items.find(
-      (i) => marketItemMatchesInstalledGhost(i, ghost) && i.installState === 'update-available',
+      (i) => marketItemMatchesInstalledGhost(i, ghost, snapshot.ghosts) && i.installState === 'update-available',
     );
   const configuration = ghost ? (
     <>
@@ -799,7 +799,7 @@ export function RemotePluginCatalogSource({
   const publicationSupported = snapshot?.communityPublication === true;
   const publishableGhosts = (snapshot?.ghosts ?? []).filter(installed =>
     installed.publishingSource?.kind === 'local' && !localPublishingUnavailableKey(
-      installed, snapshot?.market.items.find(item => marketItemMatchesInstalledGhost(item, installed)),
+      installed, snapshot?.market.items.find(item => marketItemMatchesInstalledGhost(item, installed, snapshot.ghosts)),
     ),
   );
   const [publicationDialog, setPublicationDialog] = useState<{ instanceId?: string } | null>(null);
@@ -974,7 +974,7 @@ export function RemotePluginCatalogSource({
         remoteConfiguration: configuration,
         remoteAccountNotice: online ? remoteAccountReconnectText(t, installed, device.name) : undefined,
         ghost: installed,
-        marketItem: snapshot?.market.items.find(item => marketItemMatchesInstalledGhost(item, ghost)),
+        marketItem: snapshot?.market.items.find(item => marketItemMatchesInstalledGhost(item, ghost, snapshot.ghosts)),
         detail: toGhostPluginDetail(installed),
         panelStatus: null,
         onBack: () => { restoreCatalogScroll(); setSelected(null); },
@@ -1087,9 +1087,9 @@ export function RemotePluginCatalogSource({
             const id = installedGhostStoragePart(installed);
             const effective = effectiveGhost(installed);
             const item = { ...toGhostPluginListItem(effective), canUse: false, tabPanel: false };
-            const marketItem = snapshot?.market.items.find(entry => marketItemMatchesInstalledGhost(entry, installed));
+            const marketItem = snapshot?.market.items.find(entry => marketItemMatchesInstalledGhost(entry, installed, snapshot.ghosts));
             const update = snapshot?.market.items.find(entry =>
-              entry.installState === 'update-available' && marketItemMatchesInstalledGhost(entry, installed),
+              entry.installState === 'update-available' && marketItemMatchesInstalledGhost(entry, installed, snapshot.ghosts),
             );
             return <GhostPluginCard
               key={id}

@@ -350,6 +350,15 @@ describe('marketItemForInstalledGhost', () => {
 
     expect(marketItemForInstalledGhost([customTarget, orgTarget, publicTarget], rootLegacy)).toBe(publicTarget);
     expect(
+      marketItemForInstalledGhost([publicTarget], rootLegacy, [rootLegacy, migrated]),
+    ).toBeNull();
+    expect(
+      marketItemForInstalledGhost([publicTarget], migrated, [rootLegacy, migrated]),
+    ).toBe(publicTarget);
+    expect(
+      marketItemMatchesInstalledGhost(publicTarget, rootLegacy, [rootLegacy, migrated]),
+    ).toBe(false);
+    expect(
       orderPluginCatalogItems([publicTarget], [{ id: 'baguette-simulator' }], []),
     ).toEqual([{ kind: 'installed', item: { id: 'baguette-simulator' } }]);
   });

@@ -245,7 +245,7 @@ function findInstalledRetirementReplacement(
   const marketItem = marketItems.find((item) => item.pluginId === target.marketId);
   for (const ghostId of [target.ghostId, ...(target.previousGhostIds ?? [])]) {
     const installed = marketItem
-      ? ghosts.find((ghost) => marketItemMatchesInstalledGhost({ ...marketItem, ghostId }, ghost))
+      ? findInstalledGhostForMarketItem(ghosts, { ...marketItem, ghostId })
       : findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, ghostId));
     if (installed) return installed;
   }
@@ -892,7 +892,9 @@ function LocalPluginCatalogSource({
       if (item.installState === 'installed' || item.installState === 'update-available') {
         indexInstalledItem(item.ghostId, item);
         const counterpart = simulatorMigrationCounterpart(item);
-        if (counterpart) indexInstalledItem(counterpart, item);
+        if (counterpart && findInstalledGhostForMarketItem(ghosts, item)?.manifest.id === counterpart) {
+          indexInstalledItem(counterpart, item);
+        }
       }
     }
     return {
@@ -900,7 +902,7 @@ function LocalPluginCatalogSource({
       marketItemsByPluginId: byPluginId,
       installedMarketItemsByGhostId: installedByGhostId,
     };
-  }, [marketItems]);
+  }, [marketItems, ghosts]);
   const todayCandidates = useMemo(() => todayPool.filter(item => {
     const latest = marketItemsByPluginId.get(item.pluginId) ?? item;
     return !consumedToday.has(item.pluginId) && latest.installState !== 'installed' && latest.installState !== 'update-available';
@@ -933,6 +935,7 @@ function LocalPluginCatalogSource({
           const marketItem = marketItemForInstalledGhost(
             installedMarketItemsByGhostId.get(ghost.manifest.id) ?? [],
             ghost,
+            ghosts,
           );
           const presentation = marketPresentationForInstalledGhost(ghost, marketItem);
           const listItem = toGhostPluginListItem(ghost, presentation);
@@ -973,7 +976,7 @@ function LocalPluginCatalogSource({
       ghost.publishingSource?.kind === 'local' &&
       !localPublishingUnavailableKey(
         ghost,
-        marketItemForInstalledGhost(installedMarketItemsByGhostId.get(ghost.manifest.id) ?? [], ghost),
+        marketItemForInstalledGhost(installedMarketItemsByGhostId.get(ghost.manifest.id) ?? [], ghost, ghosts),
       ),
     ).map(installedGhostStoragePart));
     return allInstalledItems.filter((item) => eligible.has(item.id));
@@ -1074,14 +1077,14 @@ function LocalPluginCatalogSource({
   const selectedPresentation = selectedGhost
     ? marketPresentationForInstalledGhost(
         selectedGhost,
-        marketItemForInstalledGhost(marketItems, selectedGhost),
+        marketItemForInstalledGhost(marketItems, selectedGhost, ghosts),
       )
     : null;
   const selectedDetail = selectedGhost
     ? toGhostPluginDetail(selectedGhost, selectedPresentation)
     : null;
   const selectedMarketInstall = selectedGhost
-    ? marketItemForInstalledGhost(marketItems, selectedGhost)
+    ? marketItemForInstalledGhost(marketItems, selectedGhost, ghosts)
     : null;
   const selectedMarketUpdate = selectedDetail
     ? pluginUpdateForInstalledVersion(selectedMarketInstall)
@@ -1200,7 +1203,7 @@ function LocalPluginCatalogSource({
     async (instanceId: string) => {
       const installedGhost = findInstalledGhostByInstanceId(ghosts, instanceId) ?? null;
       const marketItem = installedGhost
-        ? marketItemForInstalledGhost(marketItems, installedGhost)
+        ? marketItemForInstalledGhost(marketItems, installedGhost, ghosts)
         : null;
       if (
         !marketItem ||
@@ -1288,7 +1291,7 @@ function LocalPluginCatalogSource({
       const installedGhost = findInstalledGhostByInstanceId(ghosts, instanceId) ?? null;
       if (installedGhost?.builtin) return;
       if (
-        ghostReapprovalRoute(installedGhost ? marketItemForInstalledGhost(marketItems, installedGhost) : null) ===
+        ghostReapprovalRoute(installedGhost ? marketItemForInstalledGhost(marketItems, installedGhost, ghosts) : null) ===
         'market'
       ) {
         await handleMarketUpdate(instanceId);
@@ -2047,7 +2050,7 @@ function LocalPluginCatalogSource({
   const preparePublication = (instanceId: string) => {
     const ghost = findInstalledGhostByInstanceId(ghosts, instanceId);
     if (!ghost || ghost.publishingSource?.kind !== 'local' ||
-      localPublishingUnavailableKey(ghost, marketItemForInstalledGhost(marketItems, ghost)))
+      localPublishingUnavailableKey(ghost, marketItemForInstalledGhost(marketItems, ghost, ghosts)))
       throw new Error('Current local publishing source is unavailable');
     return window.electronAPI.pluginContributions.prepare(instanceId, {
       directory: ghost.dir, approvalToken: ghostInstallApprovalToken(ghost.approval),
@@ -2082,7 +2085,7 @@ function LocalPluginCatalogSource({
     try {
       const clicked = findInstalledGhostByInstanceId(ghosts, instanceId);
       if (!clicked) throw new Error('Original installed plugin is unavailable');
-      if (clicked.publishingSource?.kind !== 'local' || localPublishingUnavailableKey(clicked, marketItemForInstalledGhost(marketItems, clicked)))
+      if (clicked.publishingSource?.kind !== 'local' || localPublishingUnavailableKey(clicked, marketItemForInstalledGhost(marketItems, clicked, ghosts)))
         throw new Error('Current publishing source or permission is unavailable');
       const prepared = options?.prepared ?? await preparePublication(instanceId);
       if (prepared.instanceId !== instanceId) throw new Error('Original installed plugin changed');
