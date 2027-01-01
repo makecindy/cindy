@@ -1261,9 +1261,9 @@ describe('remembering a local model', () => {
     async function sshTask(status: 'archived' | 'active', engine: 'pi' | 'claude-code' = 'pi') {
       const fixture = await selectPoolModel('hot', 'local', { cold: true });
       const { id } = fixture.row;
-      const models = ['before', 'first', 'second'].map(model => ({
-        id: model, name: model, contextWindow: 250_000, efforts: ['low', 'high'], defaultEffort: 'low',
-      }));
+      const models = [...['before', 'first', 'second'].map(model => ({
+        id: model, name: model, contextWindow: 250_000, efforts: ['low', 'high'], defaultEffort: 'low', supportsFastMode: true,
+      })), { id: 'plain', name: 'plain', contextWindow: 250_000, efforts: ['low'], defaultEffort: 'low' }];
       const sources = ['ssh-source', 'other-source'].map(source => ({
         ...fixture.catalog.providers.find(item => item.id === 'openai')!,
         id: source, connected: true, auth: { method: 'apiKey' }, models: { [engine]: models },
@@ -1289,10 +1289,10 @@ describe('remembering a local model', () => {
         readUsableAgentDeviceProviders: vi.fn(async () => []),
         shouldApplyExclusiveProviderRerouteLive: () => false,
         keepSessionTaskChoice: vi.fn(async () => {}),
-        readSessionRuntimeProfiles: async () => ({
-          effective: { agentKind: engine, agentDeviceId: null, model: fixture.row.model, providerId: fixture.row.providerId, effort: 'low', fastMode: false },
-          control: getSessionRuntimeControlSnapshot(id),
-        }),
+        readSessionRuntimeProfiles: createReadSessionRuntimeProfiles({
+          maker: { getSessionMeta: async () => ({ ...fixture.row, agentKind: engine }), getSession: fixture.getSession },
+          agentSwitchPending: fixture.pendingSwitches, log: fixture.log,
+        } as unknown as Parameters<typeof createReadSessionRuntimeProfiles>[0]),
         applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
       } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
       const pick = (patch: Parameters<typeof write>[0]['patch'], generation = getSessionRuntimeControlSnapshot(id).generation) =>
@@ -1340,6 +1340,18 @@ describe('remembering a local model', () => {
       });
       expect(task.row).toMatchObject({ status: 'active', model: 'second' });
       expect(task.pendingSwitches.get(task.id)).toBeUndefined();
+    });
+
+    it('reports the settings a restored SSH task really uses when the new model lacks the waiting effort and Fast', async () => {
+      const task = await sshTask('active');
+      await expect(task.pick({ model: 'first', effort: 'high', fastMode: true })).resolves.toMatchObject({
+        ok: true, status: 'deferred', pendingMutation: { profile: { model: 'first', effort: 'high', fastMode: true } },
+      });
+      task.restoreTask();
+      await expect(task.pick({ model: 'plain' })).resolves.toMatchObject({
+        ok: true, status: 'applied', effectiveProfile: { model: 'plain', providerId: 'ssh-source', effort: 'low', fastMode: false },
+      });
+      expect(task.row).toMatchObject({ model: 'plain', providerId: 'ssh-source', effort: 'low', fastMode: false });
     });
 
     it('keeps the waiting SSH pick when a revision is stale, unavailable or changes the harness', async () => {

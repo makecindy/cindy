@@ -243,7 +243,8 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
           if (response.deferred) {
             return { deferred: true, pendingMutation: response.pendingUntilSend ? null : getSessionRuntimeControlSnapshot(id).pending };
           }
-          return { applied: true, effectiveProfile: { ...profile, model: response.effectiveModelId ?? profile.model } };
+          const effectiveProfile = (await readSessionRuntimeProfiles(id))?.effective;
+          return effectiveProfile ? { applied: true, effectiveProfile } : { sameEngineSuperseded: true };
         }
         const switchResult = await performSessionAgentSwitch(agentSwitchDeps, {
           sessionId: id, targetAgentKind: profile.agentKind, model: profile.model,
