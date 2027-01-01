@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { and, asc, eq, gt, gte, isNull, like, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNull, like, lt, lte, or, sql } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { CONTINUE_AFTER_ERROR_PROMPT, isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../../shared/botGroupChat.js';
+import { isSerializedUserContentEnvelope } from '../../shared/messageContentShape.js';
 import type { createBlobStore } from '../cindy-media/blobStore.js';
 import { sessionCanRead } from '../cindy-media/ledger.js';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
@@ -16,6 +17,7 @@ import { messages, sessions } from '../localDb/schema.js';
 import { fileRefusedHere } from './chatServerErrors.js';
 import { CHAT_MEDIA_MAX_BYTES, type ChatUploadAttachment } from './chatServerMediaCore.js';
 import {
+  isNetworkOrDevicePath,
   mergeChatReplyAttachments,
   missingReplyFile,
   ReplyFileUnavailable,
@@ -33,6 +35,10 @@ const MANAGED_MEDIA_URL_RE = /^(?:cindy-media|xdt-image):\/\//i;
 const UNKNOWN_URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const SUPPORTED_LOCAL_SCHEME_RE = /^(?:file|xdt-file|sandbox):/i;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
+const USER_ATTACHMENT_SCAN_PAGE_SIZE = 50;
+const USER_ATTACHMENT_SCAN_MAX_PAGES = 40;
+const CASE_INSENSITIVE_PATHS = process.platform === 'darwin' || process.platform === 'win32';
+const UNSAFE_DISPLAY_NAME_RE = /[\\/\u0000-\u001f\u007f]/;
 const rowidColumn = sql<number>`rowid`;
 
 export class GroupAttachmentError extends Error {
@@ -97,12 +103,106 @@ function isExcludedToolResultRow(metaRaw: string | null): boolean {
   );
 }
 
+interface SessionUserAttachmentRecord {
+  recordedPath: string;
+  displayName: string;
+}
+
+interface ExpectedLocalFileIdentity {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+function sameLocalPath(left: string, right: string): boolean {
+  return CASE_INSENSITIVE_PATHS ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function isExcludedUserAttachmentRow(metaRaw: string | null): boolean {
+  if (!metaRaw) return false;
+  const meta = parseJsonRecord(metaRaw);
+  if (!meta) return true;
+  if (
+    meta.parentToolUseId
+    || meta.parent_tool_use_id
+    || meta.botPrivateReply
+    || meta.channelGuestInput === true
+    || meta.sharedTaskAuthor
+    || meta.sourcePlugin
+    || meta.botTaskCoordination
+    || meta.botTaskCoordinationInput
+    || (typeof meta.parentUuid === 'string' && isSubagentParentToolUseId(meta.parentUuid))
+  ) {
+    return true;
+  }
+  if (meta.origin !== undefined && meta.origin !== null) {
+    const origin = typeof meta.origin === 'object' && !Array.isArray(meta.origin)
+      ? meta.origin as Record<string, unknown>
+      : null;
+    if (!origin || (origin.kind !== 'desktop' && origin.kind !== 'user')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveUserAttachmentDisplayName(entry: Record<string, unknown>, fallbackPath: string): string {
+  for (const candidate of [entry.originalName, entry.name]) {
+    if (typeof candidate !== 'string') continue;
+    const trimmed = candidate.trim();
+    if (trimmed && trimmed !== '.' && trimmed !== '..' && !UNSAFE_DISPLAY_NAME_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return path.basename(fallbackPath);
+}
+
+function extractUserMessageFileRecords(contentRaw: string): SessionUserAttachmentRecord[] {
+  const parsed = parseJsonRecord(contentRaw);
+  if (!parsed || !isSerializedUserContentEnvelope(parsed) || !Array.isArray(parsed.files)) {
+    return [];
+  }
+  const records: SessionUserAttachmentRecord[] = [];
+  for (const entry of parsed.files) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const record = entry as Record<string, unknown>;
+    const rawPath = typeof record.path === 'string' ? record.path.trim() : '';
+    if (
+      !rawPath
+      || rawPath.length > 4096
+      || rawPath.includes('\0')
+      || isNetworkOrDevicePath(rawPath)
+      || !path.isAbsolute(rawPath)
+      || (process.platform === 'win32' && !WINDOWS_DRIVE_RE.test(rawPath))
+    ) {
+      continue;
+    }
+    const recordedPath = path.resolve(rawPath);
+    records.push({
+      recordedPath,
+      displayName: resolveUserAttachmentDisplayName(record, recordedPath),
+    });
+  }
+  return records;
+}
+
+function resolveAbsoluteLocalPathWithoutWorkDir(raw: string): string | null {
+  const probeA = process.platform === 'win32' ? 'C:\\__cindy_abs_probe_a__' : '/__cindy_abs_probe_a__';
+  const probeB = process.platform === 'win32' ? 'D:\\__cindy_abs_probe_b__' : '/__cindy_abs_probe_b__';
+  const first = resolveReplyLocalPath(raw, probeA);
+  const second = resolveReplyLocalPath(raw, probeB);
+  if (!first || first !== second) return null;
+  return first;
+}
+
 async function sniffLocalFileHeader(
   canonicalSource: string,
   realSource: string,
   expectedDev: bigint,
   expectedIno: bigint,
-): Promise<Buffer> {
+): Promise<{ head: Buffer; stat: ExpectedLocalFileIdentity }> {
   const handle = await fs.open(
     realSource,
     constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
@@ -128,7 +228,98 @@ async function sniffLocalFileHeader(
       if (!bytesRead) break;
       offset += bytesRead;
     }
-    return offset === toRead ? buffer : buffer.subarray(0, offset);
+    const after = await handle.stat({ bigint: true });
+    if (
+      after.nlink !== 1n
+      || after.size !== stat.size
+      || after.mtimeNs !== stat.mtimeNs
+      || after.ctimeNs !== stat.ctimeNs
+    ) {
+      throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '附件文件在读取时发生变化或不可访问。');
+    }
+    return {
+      head: offset === toRead ? buffer : buffer.subarray(0, offset),
+      stat: {
+        dev: stat.dev,
+        ino: stat.ino,
+        size: stat.size,
+        mtimeNs: stat.mtimeNs,
+        ctimeNs: stat.ctimeNs,
+      },
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readSessionUserAttachmentFile(
+  canonicalSource: string,
+  realSource: string,
+  expected: ExpectedLocalFileIdentity,
+  expectedHead: Buffer,
+  assertCurrent: () => void,
+): Promise<Buffer> {
+  assertCurrent();
+  const refuseRead = (error: unknown): never => {
+    assertCurrent();
+    if (fileRefusedHere(error)) throw new ReplyFileUnavailable();
+    throw error;
+  };
+  const linkStat = await fs.lstat(canonicalSource, { bigint: true }).catch(refuseRead);
+  assertCurrent();
+  if (linkStat.isSymbolicLink() || !linkStat.isFile() || linkStat.nlink !== 1n || linkStat.ino === 0n) {
+    throw new ReplyFileUnavailable();
+  }
+  const resolved = await fs.realpath(canonicalSource).catch(refuseRead);
+  assertCurrent();
+  if (resolved !== realSource) throw new ReplyFileUnavailable();
+  const handle = await fs.open(
+    realSource,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  ).catch(refuseRead);
+  try {
+    const before = await handle.stat({ bigint: true });
+    const checked = await fs.realpath(canonicalSource).catch(refuseRead);
+    if (
+      !before.isFile()
+      || before.nlink !== 1n
+      || before.size <= 0n
+      || before.size > BigInt(CHAT_MEDIA_MAX_BYTES)
+      || before.ino === 0n
+      || before.dev !== expected.dev
+      || before.ino !== expected.ino
+      || before.size !== expected.size
+      || before.mtimeNs !== expected.mtimeNs
+      || before.ctimeNs !== expected.ctimeNs
+      || checked !== realSource
+    ) {
+      throw new ReplyFileUnavailable();
+    }
+    assertCurrent();
+    const buffer = Buffer.alloc(Number(before.size));
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const after = await handle.stat({ bigint: true });
+    const checkedAfter = await fs.realpath(canonicalSource).catch(refuseRead);
+    if (
+      offset !== buffer.length
+      || after.nlink !== 1n
+      || after.size !== before.size
+      || after.mtimeNs !== before.mtimeNs
+      || after.ctimeNs !== before.ctimeNs
+      || checkedAfter !== realSource
+    ) {
+      throw new ReplyFileUnavailable();
+    }
+    if (expectedHead.length > 0 && !buffer.subarray(0, expectedHead.length).equals(expectedHead)) {
+      throw new ReplyFileUnavailable();
+    }
+    assertCurrent();
+    return buffer;
   } finally {
     await handle.close();
   }
@@ -218,6 +409,140 @@ export async function prepareExplicitGroupAttachments(
   const summaryFiles: Array<{ name: string; size: number }> = [];
   const seen = new Set<string>();
   let totalBytes = 0;
+  let cachedUserAttachments: SessionUserAttachmentRecord[] | null = null;
+  const parentRealCache = new Map<string, string | null>();
+
+  const getParentReal = async (dirPath: string): Promise<string | null> => {
+    if (parentRealCache.has(dirPath)) return parentRealCache.get(dirPath) ?? null;
+    const resolved = await fs.realpath(dirPath).catch(missingReplyFile);
+    await checkCurrent();
+    parentRealCache.set(dirPath, resolved);
+    return resolved;
+  };
+
+  const readSessionUserAttachments = async (
+    clearedAt: number | null,
+    matchRecordedPath?: string,
+  ): Promise<SessionUserAttachmentRecord[]> => {
+    const records: SessionUserAttachmentRecord[] = [];
+    const seenRecorded = new Set<string>();
+    const hasClearBoundary = typeof clearedAt === 'number' && Number.isFinite(clearedAt);
+    let cursorAt = 0;
+    let cursorRowid = 0;
+    let hasCursor = false;
+
+    for (let page = 0; page < USER_ATTACHMENT_SCAN_MAX_PAGES; page += 1) {
+      const conditions = [
+        eq(messages.sessionId, input.sessionId),
+        eq(messages.role, 'user'),
+        isNull(messages.rewindAt),
+        like(messages.content, '%"files"%'),
+      ];
+      if (hasClearBoundary) {
+        conditions.push(gt(messages.createdAt, clearedAt));
+      }
+      if (hasCursor) {
+        conditions.push(and(
+          lte(messages.createdAt, cursorAt),
+          or(
+            lt(messages.createdAt, cursorAt),
+            and(eq(messages.createdAt, cursorAt), lt(rowidColumn, cursorRowid)),
+          ),
+        )!);
+      }
+      const rows = await initialDb.drizzle
+        .select({
+          content: messages.content,
+          meta: messages.agentMeta,
+          at: messages.createdAt,
+          rowid: rowidColumn,
+        })
+        .from(messages)
+        .where(and(...conditions))
+        .orderBy(desc(messages.createdAt), desc(rowidColumn))
+        .limit(USER_ATTACHMENT_SCAN_PAGE_SIZE);
+      await checkCurrent();
+      for (const row of rows) {
+        if (isExcludedUserAttachmentRow(row.meta)) continue;
+        for (const item of extractUserMessageFileRecords(row.content)) {
+          if (matchRecordedPath !== undefined) {
+            if (item.recordedPath === matchRecordedPath) return [item];
+            continue;
+          }
+          if (!seenRecorded.has(item.recordedPath)) {
+            seenRecorded.add(item.recordedPath);
+            records.push(item);
+          }
+        }
+      }
+      if (rows.length < USER_ATTACHMENT_SCAN_PAGE_SIZE) break;
+      const tail = rows[rows.length - 1]!;
+      cursorAt = tail.at;
+      cursorRowid = tail.rowid;
+      hasCursor = true;
+    }
+
+    return records;
+  };
+
+  const matchSessionUserAttachment = async (
+    source: string,
+  ): Promise<{ record: SessionUserAttachmentRecord; recordedParentReal: string | null } | null> => {
+    if (cachedUserAttachments === null) {
+      cachedUserAttachments = await readSessionUserAttachments(scope.clearedAt);
+    }
+    if (!cachedUserAttachments.length) return null;
+    const normalizedSource = path.resolve(source);
+
+    for (const record of cachedUserAttachments) {
+      if (record.recordedPath === normalizedSource) {
+        const recordedParentReal = await getParentReal(path.dirname(record.recordedPath));
+        return { record, recordedParentReal };
+      }
+    }
+
+    const sourceBase = path.basename(normalizedSource);
+    const sourceDir = path.dirname(normalizedSource);
+    let sourceParentReal: string | null | undefined;
+    for (const record of cachedUserAttachments) {
+      const recordedBase = path.basename(record.recordedPath);
+      if (!sameLocalPath(recordedBase, sourceBase)) continue;
+      const recordedParentReal = await getParentReal(path.dirname(record.recordedPath));
+      if (!recordedParentReal) continue;
+      if (path.join(recordedParentReal, recordedBase) === normalizedSource) {
+        return { record, recordedParentReal };
+      }
+      if (sourceParentReal === undefined) {
+        sourceParentReal = await getParentReal(sourceDir);
+      }
+      if (!sourceParentReal || sourceParentReal !== recordedParentReal) continue;
+      if (recordedBase === sourceBase) {
+        return { record, recordedParentReal };
+      }
+      if (CASE_INSENSITIVE_PATHS) {
+        const sourceCandidate = path.join(recordedParentReal, sourceBase);
+        const recordedCandidate = path.join(recordedParentReal, recordedBase);
+        const sourceLinkStat = await fs.lstat(sourceCandidate, { bigint: true }).catch(missingReplyFile);
+        const recordedLinkStat = await fs.lstat(recordedCandidate, { bigint: true }).catch(missingReplyFile);
+        await checkCurrent();
+        if (
+          !sourceLinkStat
+          || !recordedLinkStat
+          || sourceLinkStat.isSymbolicLink()
+          || recordedLinkStat.isSymbolicLink()
+        ) {
+          continue;
+        }
+        const sourceReal = await fs.realpath(sourceCandidate).catch(missingReplyFile);
+        const recordedReal = await fs.realpath(recordedCandidate).catch(missingReplyFile);
+        await checkCurrent();
+        if (sourceReal && recordedReal && sourceReal === recordedReal) {
+          return { record, recordedParentReal };
+        }
+      }
+    }
+    return null;
+  };
 
   for (const rawEntry of input.attachments) {
     await checkCurrent();
@@ -290,85 +615,125 @@ export async function prepareExplicitGroupAttachments(
     ) {
       throw new GroupAttachmentError('INVALID_ATTACHMENT', '不支持的附件地址协议，请传本地工作目录路径或 cindy-media:// 地址。');
     }
-    if (!scope.workingDir || scope.remoteHostId || !root || !lexicalRoot) {
+    if (scope.remoteHostId) {
       throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '当前任务没有可用的本地工作目录，无法附加本地文件。');
     }
-    const source = resolveReplyLocalPath(raw, scope.workingDir);
+    const hasWorkspace = Boolean(scope.workingDir && root && lexicalRoot);
+    const source = hasWorkspace
+      ? resolveReplyLocalPath(raw, scope.workingDir!)
+      : resolveAbsoluteLocalPathWithoutWorkDir(raw);
     if (!source) {
+      if (!hasWorkspace) {
+        throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '当前任务没有可用的本地工作目录，无法附加本地文件。');
+      }
       throw new GroupAttachmentError('INVALID_ATTACHMENT', '附件路径无效。');
     }
 
-    let canonicalSource: string;
-    if (!isPathWithin(lexicalRoot, source) && !isPathWithin(root, source)) {
-      if (
-        !isPathWithin(lexicalRoot.toLowerCase(), source.toLowerCase())
-        && !isPathWithin(root.toLowerCase(), source.toLowerCase())
+    let workspaceCanonicalSource: string | null = null;
+    if (hasWorkspace && root && lexicalRoot) {
+      if (isPathWithin(lexicalRoot, source) || isPathWithin(root, source)) {
+        workspaceCanonicalSource = isPathWithin(root, source)
+          ? source
+          : path.resolve(root, path.relative(lexicalRoot, source));
+      } else if (
+        isPathWithin(lexicalRoot.toLowerCase(), source.toLowerCase())
+        || isPathWithin(root.toLowerCase(), source.toLowerCase())
       ) {
-        throw new GroupAttachmentError(
-          'PERMISSION_DENIED',
-          '只能发送当前任务工作目录内的文件或当前会话可读的媒体附件。',
-        );
+        const resolved = await fs.realpath(source).catch(missingReplyFile);
+        await checkCurrent();
+        if (resolved && isPathWithin(root, resolved)) {
+          workspaceCanonicalSource = resolved;
+        }
       }
-      const resolved = await fs.realpath(source).catch(missingReplyFile);
-      await checkCurrent();
-      if (!resolved || !isPathWithin(root, resolved)) {
-        throw new GroupAttachmentError(
-          'PERMISSION_DENIED',
-          '只能发送当前任务工作目录内的文件或当前会话可读的媒体附件。',
-        );
-      }
-      canonicalSource = resolved;
-    } else {
-      canonicalSource = isPathWithin(root, source)
-        ? source
-        : path.resolve(root, path.relative(lexicalRoot, source));
     }
 
+    let matchedSessionAttachment: { record: SessionUserAttachmentRecord; recordedParentReal: string | null } | null = null;
+    if (!workspaceCanonicalSource) {
+      matchedSessionAttachment = await matchSessionUserAttachment(source);
+      if (!matchedSessionAttachment) {
+        if (!hasWorkspace) {
+          throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '当前任务没有可用的本地工作目录，无法附加本地文件。');
+        }
+        throw new GroupAttachmentError(
+          'PERMISSION_DENIED',
+          '只能发送当前任务工作目录内的文件、当前会话用户发送的附件或当前会话可读的媒体附件。',
+        );
+      }
+    }
+
+    let canonicalSource: string;
     let realSource: string;
     let targetStat: Awaited<ReturnType<typeof fs.lstat>> & { dev: bigint; ino: bigint; nlink: bigint; size: bigint };
     try {
-      const stat = await fs.lstat(canonicalSource, { bigint: true });
-      await checkCurrent();
-      if (stat.isSymbolicLink()) {
-        const candidate = await fs.realpath(canonicalSource);
+      if (workspaceCanonicalSource) {
+        canonicalSource = workspaceCanonicalSource;
+        const stat = await fs.lstat(canonicalSource, { bigint: true });
         await checkCurrent();
-        if (!isPathWithin(root, candidate)) {
-          throw new GroupAttachmentError(
-            'PERMISSION_DENIED',
-            '只能发送当前任务工作目录内的文件或当前会话可读的媒体附件。',
-          );
+        if (stat.isSymbolicLink()) {
+          const candidate = await fs.realpath(canonicalSource);
+          await checkCurrent();
+          if (!isPathWithin(root!, candidate)) {
+            throw new GroupAttachmentError(
+              'PERMISSION_DENIED',
+              '只能发送当前任务工作目录内的文件或当前会话可读的媒体附件。',
+            );
+          }
+          targetStat = await fs.lstat(candidate, { bigint: true });
+          await checkCurrent();
+          realSource = candidate;
+        } else {
+          const candidate = await fs.realpath(canonicalSource);
+          await checkCurrent();
+          if (!isPathWithin(root!, candidate)) {
+            throw new GroupAttachmentError(
+              'PERMISSION_DENIED',
+              '只能发送当前任务工作目录内的文件或当前会话可读的媒体附件。',
+            );
+          }
+          targetStat = stat;
+          realSource = candidate;
         }
-        targetStat = await fs.lstat(candidate, { bigint: true });
-        await checkCurrent();
-        realSource = candidate;
       } else {
-        const candidate = await fs.realpath(canonicalSource);
-        await checkCurrent();
-        if (!isPathWithin(root, candidate)) {
-          throw new GroupAttachmentError(
-            'PERMISSION_DENIED',
-            '只能发送当前任务工作目录内的文件或当前会话可读的媒体附件。',
-          );
+        const { record, recordedParentReal } = matchedSessionAttachment!;
+        if (!recordedParentReal) {
+          throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `附件文件不存在或无法读取：${record.displayName}`);
         }
-        targetStat = stat;
+        const lexicalCandidate = path.join(recordedParentReal, path.basename(record.recordedPath));
+        const stat = await fs.lstat(lexicalCandidate, { bigint: true });
+        await checkCurrent();
+        if (stat.isSymbolicLink()) {
+          throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `附件不能是符号链接：${record.displayName}`);
+        }
+        const candidate = await fs.realpath(lexicalCandidate);
+        await checkCurrent();
+        if (
+          path.dirname(candidate) !== recordedParentReal
+          || !sameLocalPath(path.basename(candidate), path.basename(record.recordedPath))
+        ) {
+          throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `附件路径无效或已发生变化：${record.displayName}`);
+        }
+        canonicalSource = candidate;
         realSource = candidate;
+        targetStat = stat;
       }
     } catch (error) {
       if (error instanceof GroupAttachmentError) throw error;
       if (fileRefusedHere(error)) {
-        throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `附件文件不存在或无法读取：${path.basename(source)}`);
+        const displayName = matchedSessionAttachment?.record.displayName ?? path.basename(source);
+        throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `附件文件不存在或无法读取：${displayName}`);
       }
       throw error;
     }
 
+    const fileName = matchedSessionAttachment?.record.displayName ?? path.basename(source);
     if (!targetStat.isFile() || targetStat.nlink !== 1n || targetStat.ino === 0n) {
-      throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `附件必须是工作目录内的普通文件：${path.basename(source)}`);
+      throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `附件必须是普通文件：${fileName}`);
     }
     if (targetStat.size === 0n) {
-      throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `不能发送空文件：${path.basename(source)}`);
+      throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `不能发送空文件：${fileName}`);
     }
     if (targetStat.size > BigInt(CHAT_MEDIA_MAX_BYTES)) {
-      throw new GroupAttachmentError('ATTACHMENT_TOO_LARGE', `附件超过 100 MB 上限：${path.basename(source)}`);
+      throw new GroupAttachmentError('ATTACHMENT_TOO_LARGE', `附件超过 100 MB 上限：${fileName}`);
     }
 
     const identity = `file:${targetStat.dev}:${targetStat.ino}`;
@@ -376,21 +741,30 @@ export async function prepareExplicitGroupAttachments(
     seen.add(identity);
 
     let head: Buffer;
+    let sniffedStat: ExpectedLocalFileIdentity;
     try {
-      head = await sniffLocalFileHeader(canonicalSource, realSource, targetStat.dev, targetStat.ino);
+      const sniffed = await sniffLocalFileHeader(canonicalSource, realSource, targetStat.dev, targetStat.ino);
+      head = sniffed.head;
+      sniffedStat = sniffed.stat;
     } catch (error) {
       if (error instanceof GroupAttachmentError) throw error;
       if (fileRefusedHere(error)) {
-        throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `无法读取附件文件：${path.basename(source)}`);
+        throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', `无法读取附件文件：${fileName}`);
       }
       throw error;
     }
     await checkCurrent();
 
-    const fileName = path.basename(source);
-    const size = Number(targetStat.size);
-    const { mimeType, category } = resolveMimeAndCategory(fileName, head);
+    const size = Number(sniffedStat.size);
+    const mimeLookupName = path.extname(fileName) ? fileName : path.basename(realSource);
+    const { mimeType, category } = resolveMimeAndCategory(mimeLookupName, head);
     let digest: string | undefined;
+    const sessionAttachmentBinding = matchedSessionAttachment && matchedSessionAttachment.recordedParentReal
+      ? {
+          record: matchedSessionAttachment.record,
+          recordedParentReal: matchedSessionAttachment.recordedParentReal,
+        }
+      : null;
 
     attachments.push({
       id: canonicalSource,
@@ -405,19 +779,40 @@ export async function prepareExplicitGroupAttachments(
       readBytes: async () => {
         await checkCurrent();
         const current = await readSession();
-        const currentRoot = current?.workingDir && !current.remoteHostId
-          ? await fs.realpath(current.workingDir).catch(missingReplyFile)
-          : null;
-        await checkCurrent();
-        if (
-          !current
-          || current.workingDir !== scope.workingDir
-          || current.clearedAt !== scope.clearedAt
-          || currentRoot !== root
-        ) {
+        if (!current || current.remoteHostId || current.clearedAt !== scope.clearedAt) {
           throw new ReplyFileUnavailable();
         }
-        const bytes = await readReplyFile(canonicalSource, root, checkCurrentSync, false);
+        let bytes: Buffer;
+        if (sessionAttachmentBinding) {
+          const active = await readSessionUserAttachments(
+            current.clearedAt,
+            sessionAttachmentBinding.record.recordedPath,
+          );
+          if (!active.length) throw new ReplyFileUnavailable();
+          const currentParentReal = await fs
+            .realpath(path.dirname(sessionAttachmentBinding.record.recordedPath))
+            .catch(missingReplyFile);
+          await checkCurrent();
+          if (currentParentReal !== sessionAttachmentBinding.recordedParentReal) {
+            throw new ReplyFileUnavailable();
+          }
+          bytes = await readSessionUserAttachmentFile(
+            canonicalSource,
+            realSource,
+            sniffedStat,
+            head,
+            checkCurrentSync,
+          );
+        } else {
+          const currentRoot = current.workingDir
+            ? await fs.realpath(current.workingDir).catch(missingReplyFile)
+            : null;
+          await checkCurrent();
+          if (current.workingDir !== scope.workingDir || currentRoot !== root || !root) {
+            throw new ReplyFileUnavailable();
+          }
+          bytes = await readReplyFile(canonicalSource, root, checkCurrentSync, false);
+        }
         await checkCurrent();
         if (category === 'image' && sniffMediaMime(bytes) !== mimeType) {
           throw new ReplyFileUnavailable();
