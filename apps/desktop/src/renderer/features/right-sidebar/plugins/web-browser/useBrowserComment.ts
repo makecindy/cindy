@@ -36,6 +36,21 @@ import {
 const COMMAND_TIMEOUT_MS = 2_000;
 const pendingMarkers = new Map<string, Set<number>>();
 
+const sourcePages = new WeakMap<WebviewTag, Map<string, string>>();
+
+function sourcePageIdFor(view: WebviewTag, draftKey: string): string {
+  let pages = sourcePages.get(view);
+  if (!pages) {
+    pages = new Map();
+    sourcePages.set(view, pages);
+  }
+  const existing = pages.get(draftKey);
+  if (existing) return existing;
+  const id = crypto.randomUUID();
+  pages.set(draftKey, id);
+  return id;
+}
+
 function reserveMarker(key: string, proposed: number) {
   const pending = pendingMarkers.get(key) ?? new Set<number>();
   const next = computeNextMarkerNumber(getDraft(key)?.browserComments);
@@ -286,12 +301,14 @@ export function useBrowserComment(
       commentText: string,
       styleChanges?: BrowserCommentStyleChange[],
     ) => {
-      if (!composerDraftKey) return;
+      const view = webviewRef.current;
+      if (!composerDraftKey || !view) return;
       if (modeRef.current === 'submitting' || modeRef.current === 'off') return;
       setMode('submitting');
       const epoch = submitEpochRef.current;
       const isStale = () => submitEpochRef.current !== epoch;
 
+      const sourcePageId = sourcePageIdFor(view, composerDraftKey);
       const marker = reserveMarker(composerDraftKey, target.markerNumber);
       const n = marker.number;
       const pageUrl = getPageUrlRef.current();
@@ -334,6 +351,7 @@ export function useBrowserComment(
           const item: BrowserCommentDraftItem = {
             id: crypto.randomUUID(),
             markerNumber: n,
+            sourcePageId,
             pageUrl,
             target: { ...target, markerNumber: n },
             comment: commentText.trim(),
@@ -546,13 +564,15 @@ export function useBrowserComment(
         default:
       }
     };
+    const abortForNavigation = () => {
+      if (modeRef.current !== 'off') abortModePreservingDraftRef.current();
+    };
     const onNavigate = () => {
-      if (modeRef.current === 'off') return;
-      abortModePreservingDraftRef.current();
+      sourcePages.delete(webview);
+      abortForNavigation();
     };
     const onNavigateInPage = (event: Electron.DidNavigateInPageEvent) => {
-      if (!event.isMainFrame) return;
-      onNavigate();
+      if (event.isMainFrame) abortForNavigation();
     };
     webview.addEventListener('ipc-message', onIpcMessage);
     webview.addEventListener('did-navigate', onNavigate);

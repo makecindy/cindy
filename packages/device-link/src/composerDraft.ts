@@ -188,6 +188,7 @@ export interface ComposerDraftBrowserCommentScreenshot {
 
 export interface ComposerDraftBrowserComment {
   id: string;
+  sourcePageId?: string;
   markerNumber: number;
   pageUrl: string;
   target: ComposerDraftBrowserCommentTarget;
@@ -743,6 +744,7 @@ export function parseComposerDraftBrowserComment(value: unknown): ComposerDraftB
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   const id = readOptionalShortString(raw.id, 128);
+  const sourcePageId = readOptionalShortString(raw.sourcePageId, 128);
   const markerNumber = readFiniteNonNegativeInt(raw.markerNumber);
   const pageUrl =
     typeof raw.pageUrl === 'string' &&
@@ -767,6 +769,7 @@ export function parseComposerDraftBrowserComment(value: unknown): ComposerDraftB
   }
   return {
     id,
+    ...(sourcePageId ? { sourcePageId } : {}),
     markerNumber,
     pageUrl,
     target,

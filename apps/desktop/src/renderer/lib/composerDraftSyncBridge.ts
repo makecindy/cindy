@@ -605,6 +605,7 @@ function toHostBrowserComment(item: BrowserCommentDraftItem): ComposerDraftBrows
   return {
     id: item.id,
     markerNumber: item.markerNumber,
+    ...(item.sourcePageId ? { sourcePageId: item.sourcePageId } : {}),
     pageUrl:
       item.pageUrl.length > COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH
         ? item.pageUrl.slice(0, COMPOSER_DRAFT_BROWSER_COMMENT_MAX_PAGE_URL_LENGTH)
@@ -634,6 +635,7 @@ function fromHostBrowserComment(item: ComposerDraftBrowserComment): BrowserComme
   return {
     id: item.id,
     markerNumber: item.markerNumber,
+    ...(item.sourcePageId ? { sourcePageId: item.sourcePageId } : {}),
     pageUrl: item.pageUrl,
     target: structuredClone(item.target),
     comment: item.comment,

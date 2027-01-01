@@ -295,6 +295,54 @@ describe('formatBrowserCommentsForSend', () => {
 });
 
 describe('removeBrowserCommentAndRepairChains', () => {
+  function edit(
+    n: number,
+    sourcePageId: string | undefined,
+    pane: '' | '-top' | '-bottom',
+    previousValue: string,
+    value: string,
+  ) {
+    return item({
+      id: String(n),
+      markerNumber: n,
+      sourcePageId,
+      target: target({ targetSelector: '#add' }),
+      screenshot: screenshot(`browser-comment-${n}${pane}.png`),
+      styleChanges: [{ property: 'text content', previousValue, value }],
+    });
+  }
+
+  it('repairs only the original page after swapping identical URLs and selectors', () => {
+    const rest = removeBrowserCommentAndRepairChains([
+      edit(1, 'private-a', '-top', 'ALPHA', 'BETA'),
+      edit(3, 'private-b', '-top', 'BETA', 'END'),
+      edit(4, 'private-a', '-bottom', 'BETA', 'LAST'),
+    ], '1');
+    expect(rest.map((c) => c.styleChanges![0].previousValue)).toEqual(['BETA', 'ALPHA']);
+    const body = formatBrowserCommentsForSend(rest, '');
+    expect(body).not.toContain('private-');
+    expect(body).toContain('Browser pane at capture: top');
+    expect(body).toContain('Browser pane at capture: bottom');
+  });
+
+  it('keeps the chain through a merge but neither a reopened page nor an old draft inherits it', () => {
+    const rest = removeBrowserCommentAndRepairChains([
+      edit(1, 'original', '-bottom', 'A', 'B'),
+      edit(2, 'original', '', 'B', 'C'),
+      edit(3, 'reopened', '', 'B', 'D'),
+      edit(4, undefined, '', 'B', 'E'),
+    ], '1');
+    expect(rest.map((c) => c.styleChanges![0].previousValue)).toEqual(['A', 'B', 'B']);
+  });
+
+  it('does not guess the source of legacy split comments from their positions', () => {
+    const rest = removeBrowserCommentAndRepairChains([
+      edit(1, undefined, '-top', 'A', 'B'),
+      edit(2, undefined, '-top', 'B', 'C'),
+    ], '1');
+    expect(rest[0].styleChanges![0].previousValue).toBe('B');
+  });
+
   function chainItems(): BrowserCommentDraftItem[] {
     return [
       item({

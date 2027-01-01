@@ -203,6 +203,48 @@ describe('useBrowserComment', () => {
     vi.clearAllMocks();
   });
 
+  it('tracks a live page across placements and isolates other sessions, reloads and reopens', async () => {
+    async function capture(view: MockWebview, session: string, pane?: 'top' | 'bottom') {
+      let result: UseBrowserCommentResult;
+      function Probe() {
+        result = useBrowserComment('same-tab', session, view.value, () => 'https://example.test', true, pane);
+        return null;
+      }
+      const probe = render(createElement(Probe));
+      await enterSelecting(view, () => result);
+      act(() => view.dispatchIpc(BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL, TARGET));
+      act(() => result.submit('Edit'));
+      await acknowledgeLastCommand(view);
+      await acknowledgeLastCommand(view);
+      const draft = draftMocks.append.mock.calls.at(-1)![1];
+      expect(draft.sourcePageId).toEqual(expect.any(String));
+      expect(draft.screenshot.name).not.toContain(draft.sourcePageId);
+      return { id: draft.sourcePageId, unmount: probe.unmount };
+    }
+
+    const view = makeWebview();
+    const first = await capture(view, 'session-a', 'top');
+    first.unmount();
+    const moved = await capture(view, 'session-a', 'bottom');
+    expect(moved.id).toBe(first.id);
+    moved.unmount();
+    const merged = await capture(view, 'session-a');
+    expect(merged.id).toBe(first.id);
+    merged.unmount();
+    const other = await capture(view, 'session-b');
+    expect(other.id).not.toBe(first.id);
+    other.unmount();
+    const resumed = await capture(view, 'session-a');
+    expect(resumed.id).toBe(first.id);
+    act(() => view.dispatch('did-navigate'));
+    resumed.unmount();
+    const reloaded = await capture(view, 'session-a');
+    expect(reloaded.id).not.toBe(first.id);
+    reloaded.unmount();
+    const reopened = await capture(makeWebview(), 'session-a');
+    expect(reopened.id).not.toBe(reloaded.id);
+  });
+
   it('keeps simultaneous element and region captures distinct in one draft', async () => {
     const upper = makeWebview();
     const lower = makeWebview();

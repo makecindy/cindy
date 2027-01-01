@@ -8,6 +8,7 @@ export const BROWSER_COMMENTS_SECTION_HEADER = '# Browser comments:';
 
 export interface BrowserCommentDraftItem {
   id: string;
+  sourcePageId?: string;
   markerNumber: number;
   pageUrl: string;
   target: BrowserCommentTargetInfo;
@@ -189,7 +190,9 @@ export function styleValuesEquivalent(a: string, b: string): boolean {
 }
 
 function sameAnnotationTarget(a: BrowserCommentDraftItem, b: BrowserCommentDraftItem): boolean {
-  if (a.pageUrl !== b.pageUrl || browserCommentPane(a) !== browserCommentPane(b)) return false;
+  if (a.sourcePageId !== b.sourcePageId || a.pageUrl !== b.pageUrl) return false;
+  const ambiguousLegacySplit = !a.sourcePageId && (browserCommentPane(a) || browserCommentPane(b));
+  if (ambiguousLegacySplit) return false;
   const aSel = a.target.targetSelector;
   const bSel = b.target.targetSelector;
   if (aSel && bSel) return aSel === bSel;

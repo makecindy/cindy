@@ -354,6 +354,7 @@ describe('composer draft unsupported peer verdicts', () => {
     const blobUrl = `cindy-media://blobs/${'f'.repeat(64)}.png`;
     const sampleComment = {
       id: 'bc-1',
+      sourcePageId: 'page-instance',
       markerNumber: 1,
       pageUrl: 'https://example.com/app',
       target: {
@@ -407,6 +408,7 @@ describe('composer draft unsupported peer verdicts', () => {
     });
     if (parsedMutation?.op === 'setBrowserComments') {
       expect(parsedMutation.browserComments).toHaveLength(1);
+      expect(parsedMutation.browserComments[0]?.sourcePageId).toBe('page-instance');
       expect(parsedMutation.browserComments[0]?.screenshot.mediaUrl).toBe(blobUrl);
       expect('base64' in parsedMutation.browserComments[0]!.screenshot).toBe(false);
     }
@@ -438,6 +440,7 @@ describe('composer draft unsupported peer verdicts', () => {
       revision: 2,
       updatedAt: 3000,
     });
+    expect(recordWithNonBlobUrl?.browserComments?.[0]?.sourcePageId).toBe('page-instance');
     expect(recordWithNonBlobUrl?.browserComments?.[0]?.screenshot.mediaUrl).toBeUndefined();
 
     const legacyRecord = parseComposerDraftRecord({

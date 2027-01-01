@@ -43,6 +43,7 @@ function makeBrowserComment(overrides: Partial<BrowserCommentDraftItem> = {}): B
   const markerNumber = overrides.markerNumber ?? 1;
   return {
     id: overrides.id ?? `comment-${markerNumber}`,
+    ...(overrides.sourcePageId ? { sourcePageId: overrides.sourcePageId } : {}),
     markerNumber,
     pageUrl: overrides.pageUrl ?? 'https://example.com/dashboard',
     target: overrides.target ?? {
@@ -229,6 +230,7 @@ describe('composer draft browserComments persistence', () => {
     await waitForComposerDraftHydration();
 
     const comment = makeBrowserComment({
+      sourcePageId: 'page-before-restart',
       styleChanges: [{ property: 'color', previousValue: 'rgb(0, 0, 0)', value: '#2563eb' }],
       screenshot: {
         id: 'shot-1',
@@ -274,6 +276,7 @@ describe('composer draft browserComments persistence', () => {
     expect(restored?.browserComments).toHaveLength(1);
     const restoredComment = restored!.browserComments![0]!;
     expect(restoredComment.id).toBe('comment-1');
+    expect(restoredComment.sourcePageId).toBe('page-before-restart');
     expect(restoredComment.markerNumber).toBe(1);
     expect(restoredComment.pageUrl).toBe('https://example.com/dashboard');
     expect(restoredComment.comment).toBe('align button spacing');
