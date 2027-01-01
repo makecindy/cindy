@@ -432,7 +432,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     expect(finishSwitch).toHaveBeenCalledOnce();
   });
 
-  it('reports onSelectionApplied on same-engine plugin model switch only when setModel applies without deferral or superseding', async () => {
+  it('reports onSelectionApplied on same-engine plugin model switch unless setModel is superseded or fails', async () => {
     const setModel = vi.fn();
     const handlePluginEngineModelSelect = sessionCallback('handlePluginEngineModelSelect', {
       sessionId: 's1',
@@ -463,11 +463,15 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
 
     setModel.mockResolvedValueOnce({ deferred: true, superseded: false });
     expect(await handlePluginEngineModelSelect('grok-4', 'high', undefined, { onSelectionApplied })).toBe(true);
-    expect(onSelectionApplied).toHaveBeenCalledTimes(1);
+    expect(onSelectionApplied).toHaveBeenCalledTimes(2);
 
     setModel.mockResolvedValueOnce({ deferred: false, superseded: true });
     expect(await handlePluginEngineModelSelect('grok-4', 'high', undefined, { onSelectionApplied })).toBe(false);
-    expect(onSelectionApplied).toHaveBeenCalledTimes(1);
+    expect(onSelectionApplied).toHaveBeenCalledTimes(2);
+
+    setModel.mockRejectedValueOnce(new Error('model rejected'));
+    expect(await handlePluginEngineModelSelect('grok-4', 'high', undefined, { onSelectionApplied })).toBe(false);
+    expect(onSelectionApplied).toHaveBeenCalledTimes(2);
 
     const failedModelPickerRecoveryRef: { current: { nonce: number; sessionId: string; recoveryClientId: string } | null } = {
       current: { nonce: 6, sessionId: 's1', recoveryClientId: 'user-1' },

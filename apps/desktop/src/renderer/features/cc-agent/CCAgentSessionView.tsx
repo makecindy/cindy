@@ -4299,7 +4299,7 @@ function CCAgentSessionContent({
           },
         );
         if (result?.superseded) return false;
-        if (!result?.deferred) options?.onSelectionApplied?.();
+        options?.onSelectionApplied?.();
         noteSafetyRefusalModelSwitched(modelId);
         if (!pluginEngineDeviceId) void refreshServerSession();
         return true;
