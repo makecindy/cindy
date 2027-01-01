@@ -874,7 +874,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     if (result.ok && isDataOwnerGenerationCurrent(owner)) {
       setAlsoSend(false);
       if (shareOrder !== undefined) void postToMain(result.messageId, shareOrder, { ...pendingBotGroupMessage({
-        clientId: input.clientId, text: input.text, mentions: input.mentions,
+        clientId: input.clientId, text: input.text, pluginCard: input.pluginCard, mentions: input.mentions,
         attachments: (input.attachments ?? []).map(file => botGroupAttachmentPreview({ ...file, ext: file.ext ?? '', size: file.size ?? 0 })), quote: null,
         createdAt: Date.now(), afterSequence: lastRealSequenceRef.current }), id: result.messageId, threadRootId: rootId });
     }

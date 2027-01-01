@@ -198,6 +198,23 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
           _quotaWait?: SchedulerQuotaWaitHooks,
         ) => fallbackScheduler!.onFailed(sessionId, runId, error => listener(error)),
       };
+  const finalizeOrcaTerminal = (sessionId: string, payload: OrcaSuppressedTerminal, restoredRecovery = false) => {
+    const team = ports.getOrcaTeam?.();
+    if (!team) return;
+    const original = payload.capture as WorkerTerminalTurnCapture | undefined;
+    const capture = restoredRecovery ? rebaseRestoredWorkerTerminal(original, ports.getSession(sessionId)) : original;
+    team.noteWorkerProductTerminal(original);
+    void team.handleWorkerTerminalTurn({
+      sessionId,
+      status: payload.status,
+      finalText: payload.finalText,
+      diagnostic: payload.diagnostic,
+      capture,
+    }).catch(error => ports.log.warn('finalize suppressed orca terminal failed', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    }));
+  };
   const fallbackSettings = createSessionRuntimeFallbackSettingsFile(() => ports.userDataDir());
   const runtime = createAutoResumeRuntime(explicitPorts<AutoResumeRuntimePorts>({
     isSilentStopAutoResumeEnabled: () => readSilentStopAutoResumeSettingsFrom(ports.userDataDir()).enabled,
@@ -210,23 +227,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
         ports.onTakeoverReleased?.(sessionId, 'error-surfaced');
       },
       surfaceSuppressedError: (sessionId, detail) => { ports.productTurn?.()?.settleDeferred(sessionId); ports.onSuppressedErrorSurfaced?.(sessionId, detail); },
-      finalizeOrcaSuppressedTerminal: (sessionId, payload: OrcaSuppressedTerminal, restoredRecovery = false) => {
-        const team = ports.getOrcaTeam?.();
-        if (!team) return;
-        const original = payload.capture as WorkerTerminalTurnCapture | undefined;
-        const capture = restoredRecovery ? rebaseRestoredWorkerTerminal(original, ports.getSession(sessionId)) : original;
-        team.noteWorkerProductTerminal(original);
-        void team.handleWorkerTerminalTurn({
-          sessionId,
-          status: payload.status,
-          finalText: payload.finalText,
-          diagnostic: payload.diagnostic,
-          capture,
-        }).catch(error => ports.log.warn('finalize suppressed orca terminal failed', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        }));
-      },
+      finalizeOrcaSuppressedTerminal: finalizeOrcaTerminal,
       finalizeBotGroupSuppressedTerminal: undefined,
       markOutcome: (sessionId, clientId, outcome) => { void ports.history(sessionId).markAutoResumeOutcome(sessionId, clientId, outcome); },
       abandonTakeover: (sessionId, message, attemptToken, persistId, errorInstanceId) => {
@@ -354,6 +355,16 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     },
     usageLimitAutoResume: recovery.usage,
     createUserMessage,
+    heldRecovery: {
+      stashSuppressedError: (sessionId: string, detail: Parameters<typeof autoResumeBookkeeping.stashSuppressedError>[1], attemptToken: number) =>
+        autoResumeBookkeeping.stashSuppressedError(sessionId, detail, attemptToken),
+      stashOrcaSuppressedTerminal: (sessionId: string, terminal: OrcaSuppressedTerminal) =>
+        autoResumeBookkeeping.stashOrcaSuppressedTerminal(sessionId, terminal),
+      deliverOrcaTerminal: finalizeOrcaTerminal,
+      settleFailure: (sessionId: string) => { ports.productTurn?.()?.settleDeferred(sessionId); },
+      teardown: (sessionId: string) => autoResumeBookkeeping.teardown(sessionId),
+      budget: interruptedTurnAutoResumeGuard,
+    },
     resetForExplicitStop(sessionId: string) {
       silentStopAutoResumeGuard.noteSessionReset(sessionId);
       interruptedTurnAutoResumeGuard.noteSessionReset(sessionId);

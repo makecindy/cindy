@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteSession } from "@/session/types";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { SwipeableSessionRow } from "@/session/SwipeableSessionRow";
+import { HomeDrawerEdgeContext } from "@/session/homeDrawerEdge";
 import { createSwipeRowRegistry } from "@/session/swipeRowRegistry";
 import { radius } from "@/theme/tokens";
 
@@ -203,6 +204,16 @@ beforeEach(() => {
 });
 
 afterEach(() => act(() => root.unmount()));
+
+it("reserves the home drawer strip only inside its provider", () => {
+  const row = <SwipeableSessionRow {...controls} testID="swipe" session={{ id: "edge", status: "active" } as RemoteSession}>
+    row
+  </SwipeableSessionRow>;
+  act(() => root.render(<HomeDrawerEdgeContext.Provider value={48}>{row}</HomeDrawerEdgeContext.Provider>));
+  expect(runtime.props).toMatchObject({ hitSlop: { left: -48 } });
+  act(() => root.render(row));
+  expect(runtime.props).not.toHaveProperty("hitSlop.left");
+});
 
 describe("Android swipe row action press feedback", () => {
   it.each(["pinAction", "readAction", "optionsAction", "archiveAction"])(

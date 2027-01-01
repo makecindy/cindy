@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -14,8 +15,13 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { createGenericOAuthService } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 import { createGrokOAuthService } from '../../../desktop/src/main/maker-host/grok-oauth-login.js';
 import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import {
+  createXaiSubscriptionUsageReader,
+  readXaiUsageCredentials,
+} from '../../../desktop/src/main/usage/xaiSubscriptionUsageRefresh.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { providerOAuthStorageKey, providerSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
+import type { XaiSubscriptionUsageSnapshot } from '../../../desktop/src/shared/xaiSubscriptionUsage.js';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { hostOutbound } from '../outbound.mjs';
 import { createHeldLoginCache } from './heldLoginCacheCore.js';
@@ -750,6 +756,18 @@ for (const id of XAI_LOGINS) {
   });
 }
 
+test('a renewal not sent while the desktop app is open does not delay the next one', async t => {
+  const w = await world(t, 'cprov-fixture');
+  w.state.reply = async () => renewed('b');
+  w.desktopWrites(login('a', EXPIRING));
+  w.hold();
+  await settled(w.token());
+  assert.equal(w.sent.length, 0);
+  w.release();
+  assert.equal(await w.token(), 'at-b');
+  assert.equal(w.sent.length, 1);
+});
+
 test('a refused renewal leaves the default login alone once its authorization was withdrawn', async t => {
   const w = await world(t, 'xai');
   const pending = reply();
@@ -799,3 +817,53 @@ test('a login is still renewed while another one with the same renewal token can
   w.state.reply = async () => renewed('a2');
   assert.deepEqual([await settled(w.token()), w.stored(), w.sent], ['at-a2', 'at-a2', ['rt-a']]);
 });
+
+for (const id of XAI_LOGINS) {
+  test('an outage wait gives way to an explicit check and to a login replaced on disk: ' + id, async t => {
+    const w = await world(t, id);
+    w.desktopWrites(login('old', EXPIRING));
+    w.state.reply = async () => new Response('busy', { status: 503, headers: { 'retry-after': '3600' } });
+    assert.equal(await w.token(), 'at-old');
+    assert.equal(await w.token(), 'at-old');
+    assert.deepEqual(w.sent, ['rt-old']);
+    assert.equal(await w.config.grok.getGrokAccessToken(id, { trigger: 'user' }), 'at-old');
+    assert.deepEqual(w.sent, ['rt-old', 'rt-old']);
+    w.desktopSignsIn(login('new', HOUR));
+    assert.equal(await settled(w.token()), 'at-new');
+    assert.deepEqual([w.sent, w.stored()], [['rt-old', 'rt-old'], 'at-new']);
+  });
+}
+
+for (const id of XAI_LOGINS) {
+  test('the quota outlives a sign-in outage but not a login replaced on disk: ' + id, async t => {
+    const w = await world(t, id);
+    w.desktopWrites(login('old', EXPIRING));
+    w.state.reply = async () => new Response('busy', { status: 503 });
+    let now = Date.now();
+    let quota: XaiSubscriptionUsageSnapshot | null = { creditUsagePercent: 40 };
+    const refused = new Error('refused');
+    const asked: string[] = [];
+    const reader = createXaiSubscriptionUsageReader({
+      loginGeneration: () => w.config.grok.getGrokOAuthCredentialGeneration(id),
+      readCredentials: options => readXaiUsageCredentials(w.config.grok, id, options),
+      fetchSnapshot: async ({ accessToken }) => { asked.push(accessToken); throw refused; },
+      recordSnapshot: async value => { quota = value; },
+      clearSnapshot: async () => { quota = null; },
+      readCachedSnapshot: async () => quota,
+      now: () => now,
+      isUnauthorizedError: error => error === refused,
+      isRateLimitedError: () => false,
+      onRefreshError: error => { throw error; },
+    }, { throttleMs: 1 });
+    await reader.read();
+    await nextTurn();
+    assert.deepEqual([asked, quota], [['at-old'], { creditUsagePercent: 40 }]);
+    w.desktopSignsIn(login('other', EXPIRING));
+    w.hold();
+    w.release();
+    now += 1;
+    await reader.read();
+    await nextTurn();
+    assert.deepEqual([asked, quota], [['at-old', 'at-other'], null]);
+  });
+}

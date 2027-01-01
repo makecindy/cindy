@@ -18,11 +18,22 @@ import {
   SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
-import { readonlyCommandArgumentsAreSafe, scanCurlGetOptions } from './readonly-command-options.js';
+import {
+  argumentsBeforeInputs,
+  expansionMayAddOptions,
+  readonlyCommandArgumentsAreSafe,
+  scanCurlGetOptions,
+} from './readonly-command-options.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
 import { posixBackslashReadings } from './shell-backslash-readings.js';
+import { preprocessShellHeredocs } from './shell-heredoc.js';
 import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
-import { isDiscardedWrite, timeOptionConsumesNext, wrapperWrites } from './wrapper-write-options.js';
+import {
+  isDiscardedWrite,
+  timeOptionConsumesNext,
+  wrapperRunsArgumentsDirectly,
+  wrapperWrites,
+} from './wrapper-write-options.js';
 
 export { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
 
@@ -977,9 +988,12 @@ const ENV_VARS_REDIRECTING_TOOL_SETTINGS = 'GIT_CONFIG_PARAMETERS|GIT_(?:COMMON_
   + '|OPENSSL_(?:CONF(?:_INCLUDE)?|ENGINES|MODULES)'
   + '|MAGICK_(?:HOME|CONFIGURE_PATH|(?:CODER|FILTER)_MODULE_PATH)'
   + '|PYTHON(?:HOME|USERBASE|PYCACHEPREFIX|WARNINGS)'
-  + '|TCL_LIBRARY|TCLLIBPATH|TCL\\d+_\\d+_TM_PATH|DOTDIR';
+  + '|TCL_LIBRARY|TCLLIBPATH|TCL\\d+_\\d+_TM_PATH|DOTDIR'
+  + '|SSLKEYLOGFILE';
+const ENV_VARS_WRITING_GIT_TRACE = 'GIT_TRACE2?(?:_[A-Z0-9_]+)?';
+const NON_FILE_GIT_TRACE_VALUE = '(?:0|1|2|[tT][rR][uU][eE]|[fF][aA][lL][sS][eE])?(?:$|[\\s|&;)])';
 const ENV_EXECUTION_ASSIGNMENT = new RegExp(
-  `(?:^|[\\s|&;(])(?:${ENV_VARS_EXECUTING_THEIR_VALUE}|${ENV_VARS_REDIRECTING_TOOL_SETTINGS})=`,
+  `(?:^|[\\s|&;(])(?:(?:${ENV_VARS_EXECUTING_THEIR_VALUE}|${ENV_VARS_REDIRECTING_TOOL_SETTINGS})=|(?:${ENV_VARS_WRITING_GIT_TRACE})=(?!${NON_FILE_GIT_TRACE_VALUE}))`,
 );
 const ENV_EXECUTION_NAME = new RegExp(`^(?:${ENV_VARS_EXECUTING_THEIR_VALUE})$`);
 
@@ -1017,10 +1031,6 @@ const SAFE_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'whatchanged', 'grep', 'merge-base', 'rev-list', 'for-each-ref', 'show-ref',
   'name-rev', 'check-ignore', 'count-objects',
 ]);
-
-function splitTopLevelSegments(command: string): string[] {
-  return splitExecutableSegments(command).map((s) => s.text);
-}
 
 function segmentHasSideEffectRedirectOrSubstitution(segment: string): boolean {
   const redirectScan = segment
@@ -1097,11 +1107,16 @@ function hasUndecodedText(text: string): boolean {
   return text.includes(undecodedShellText());
 }
 
-function stripShellControlTokens(tokens: string[]): string[] {
+function stripLeadingShellControls(tokens: string[]): string[] {
   const out = [...tokens];
   while (out.length > 0 && /^(?:\{|\(|!|then|do|else|elif|if|while|until)$/.test(out[0])) out.shift();
   if (out[0]) out[0] = out[0].replace(/^[({]+/, '');
   while (out[0] === '') out.shift();
+  return out;
+}
+
+function stripShellControlTokens(tokens: string[]): string[] {
+  const out = stripLeadingShellControls(tokens);
   const last = out.length - 1;
   if (last >= 0 && !/[$<]\(/.test(out[last]) && !out[last].includes('{')) {
     out[last] = out[last].replace(/[)}]+$/, '');
@@ -1148,6 +1163,7 @@ function unwrapCommand(
   tokens: string[],
   initialCwd?: string,
   initialCwdUnknown = false,
+  maxDepth = MAX_WRAPPER_UNWRAP_DEPTH,
 ): UnwrappedCommand {
   let toks = stripShellControlTokens(tokens);
   let cwd = initialCwd;
@@ -1166,7 +1182,7 @@ function unwrapCommand(
     toks = toks.slice(count);
   };
   let depth = 0;
-  for (; depth < MAX_WRAPPER_UNWRAP_DEPTH && toks.length > 0; depth++) {
+  for (; depth < maxDepth && toks.length > 0; depth++) {
     let assignEnd = 0;
     while (assignEnd < toks.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[assignEnd])) assignEnd++;
     if (depth === 0) toks = toks.slice(assignEnd);
@@ -1441,8 +1457,37 @@ function isSystemProgram(token: string, systemPath = SYSTEM_BIN_PATH): boolean {
 
 type ShellSeparator = 'and' | 'or' | 'pipe' | 'sequence' | 'background' | 'end';
 type ExecutableSegment = { text: string; fromPipe: boolean; separatorAfter: ShellSeparator };
+type HeredocSplitMode = 'raw' | 'heredoc';
+type InternalShellReviewOptions = ShellReviewOptions & { heredocMode?: HeredocSplitMode };
+type InternalCredentialCommandOptions = CredentialCommandOptions & { heredocMode?: HeredocSplitMode };
+type InternalReadOnlyShellInspectionOptions = ReadOnlyShellInspectionOptions & { heredocMode?: HeredocSplitMode };
+type SplitExecutableResult = {
+  segments: ExecutableSegment[];
+  hasHeredoc: boolean;
+  unterminatedHeredoc: boolean;
+  preprocessed: string;
+  chunks: string[];
+};
 
-function splitExecutableSegments(
+const VERDICT_SEVERITY: Record<ReviewVerdict, number> = {
+  'auto-approve': 0,
+  prompt: 1,
+  'prompt-each-time': 2,
+};
+
+function stricterVerdict(a: ReviewVerdict, b: ReviewVerdict): ReviewVerdict {
+  return VERDICT_SEVERITY[a] >= VERDICT_SEVERITY[b] ? a : b;
+}
+
+function heredocModesFor(
+  command: string,
+  activeMode?: HeredocSplitMode,
+): readonly HeredocSplitMode[] {
+  if (activeMode) return [activeMode];
+  return command.includes('<<') ? ['raw', 'heredoc'] : ['raw'];
+}
+
+function splitNormalizedSegments(
   source: string,
   splitOpts?: ShellQuoteOptions,
 ): ExecutableSegment[] {
@@ -1505,6 +1550,42 @@ function splitExecutableSegments(
   const text = command.slice(start).trim();
   if (text) out.push({ text, fromPipe, separatorAfter: 'end' });
   return out;
+}
+
+function splitExecutableSegmentsWithMeta(
+  source: string,
+  splitOpts?: ShellQuoteOptions,
+  heredocMode: HeredocSplitMode = 'raw',
+): SplitExecutableResult {
+  if (heredocMode === 'raw' || !source.includes('<<')) {
+    return {
+      segments: splitNormalizedSegments(source, splitOpts),
+      hasHeredoc: false,
+      unterminatedHeredoc: false,
+      preprocessed: source,
+      chunks: [source],
+    };
+  }
+  const heredocs = preprocessShellHeredocs(source, splitOpts);
+  const segments: ExecutableSegment[] = [];
+  for (const chunk of heredocs.chunks) {
+    segments.push(...splitNormalizedSegments(chunk, splitOpts));
+  }
+  return {
+    segments,
+    hasHeredoc: heredocs.hasHeredoc,
+    unterminatedHeredoc: heredocs.unterminatedHeredoc,
+    preprocessed: heredocs.command,
+    chunks: heredocs.chunks,
+  };
+}
+
+function splitExecutableSegments(
+  source: string,
+  splitOpts?: ShellQuoteOptions,
+  heredocMode: HeredocSplitMode = 'raw',
+): ExecutableSegment[] {
+  return splitExecutableSegmentsWithMeta(source, splitOpts, heredocMode).segments;
 }
 
 const SHELL_EXECUTORS: ReadonlySet<string> = new Set([
@@ -1941,8 +2022,8 @@ function runsNestedShell(tokens: string[], depth = 0): boolean {
   return program !== 'printf' && !SAFE_READONLY_BINS.has(program) && mentionsShellCommand(command);
 }
 
-function onlyPrintsOrReads(command: string): boolean {
-  return !command.includes('#') && splitExecutableSegments(command).every(({ text, separatorAfter }) => {
+function onlyPrintsOrReads(command: string, heredocMode: HeredocSplitMode = 'raw'): boolean {
+  return !command.includes('#') && splitExecutableSegments(command, undefined, heredocMode).every(({ text, separatorAfter }) => {
     const program = tokenize(text)[0] ?? '';
     return (program === 'printf' || (SAFE_READONLY_BINS.has(program) && program !== 'find'))
       && separatorAfter !== 'pipe' && !segmentHasSideEffectRedirectOrSubstitution(text.replace(/\d+/g, '0'));
@@ -2054,7 +2135,7 @@ function rewriteFindNestedShellActions(
   return out + text.slice(cursor);
 }
 
-function readNestedShellText(command: string): string {
+function readNestedShellText(command: string, heredocMode: HeredocSplitMode = 'raw'): string {
   const source = normalizeDollarQuotes(command);
   const spans = /\\[\s\S]|\$\$|\$?'[^']*'?|"(?:[^"\\]|\\[\s\S])*"?/g;
   const rewrite = (text: string): string => text.replace(spans, (span) => (span.startsWith('"')
@@ -2062,8 +2143,9 @@ function readNestedShellText(command: string): string {
     : span));
   let out = '';
   let cursor = 0;
-  for (const { text } of splitExecutableSegments(source)) {
+  for (const { text } of splitExecutableSegments(source, undefined, heredocMode)) {
     const start = source.indexOf(text, cursor);
+    if (start < 0) continue;
     const tokens = tokenize(text);
     let rewritten = text;
     if (runsNestedShell(tokens)) {
@@ -2078,39 +2160,49 @@ function readNestedShellText(command: string): string {
   return out + source.slice(cursor);
 }
 
-function shellQuoteReadings(command: string, budget: ExpansionBudget, opts?: ShellQuoteOptions): string[] | null {
+function shellQuoteReadings(
+  command: string,
+  budget: ExpansionBudget,
+  opts?: ShellQuoteOptions,
+  heredocMode: HeredocSplitMode = 'raw',
+): string[] | null {
   if (/\\|\$['"]/.test(command)) budget.remaining -= command.length;
   if (budget.remaining < 0) return null;
   const readings = new Set(alternateDollarQuoteReadings(command, opts));
   const decoded = decodeShellQuotes(command);
-  if (decoded !== command && onlyPrintsOrReads(command)) {
+  if (decoded !== command && onlyPrintsOrReads(command, heredocMode)) {
     readings.delete(decoded);
     readings.add(decodeShellQuotes(command, SHELL_READING_NEWLINE));
   } else if (decoded.includes('\\')) {
     readings.delete(decoded);
-    readings.add(readNestedShellText(decoded));
+    readings.add(readNestedShellText(decoded, heredocMode));
   }
   readings.delete(command);
   for (const reading of readings) budget.remaining -= reading.length;
   return budget.remaining < 0 ? null : [...readings];
 }
 
-function commandRunsRemoteFetch(command: string, budget: ExpansionBudget, depth = 0): boolean {
+function commandRunsRemoteFetch(
+  command: string,
+  budget: ExpansionBudget,
+  depth = 0,
+  heredocMode: HeredocSplitMode = 'raw',
+): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
-  const readings = shellQuoteReadings(command, budget);
-  if (!readings || readings.some((reading) => commandRunsRemoteFetch(reading, budget, depth))) return true;
-  for (const { text } of splitExecutableSegments(command)) {
+  const readings = shellQuoteReadings(command, budget, undefined, heredocMode);
+  if (!readings || readings.some((reading) => commandRunsRemoteFetch(reading, budget, depth, heredocMode))) return true;
+  for (const { text } of splitExecutableSegments(command, undefined, heredocMode)) {
     const tokens = unwrapWrappers(tokenize(text));
     const bin = executableName(tokens[0] ?? '');
     if (bin === 'curl' || bin === 'wget') return true;
     const shellPayload = shellCommandPayload(tokens);
-    if (shellPayload && commandRunsRemoteFetch(shellPayload, budget, depth + 1)) return true;
+    if (shellPayload && commandRunsRemoteFetch(shellPayload, budget, depth + 1, heredocMode)) return true;
     if (bin === 'xargs') {
       const nested = xargsCommandTokens(tokens);
       if (nested === null) {
         if (tokens.slice(1).some((t) => { const e = executableName(t); return e === 'curl' || e === 'wget'; })) return true;
       } else if (nested.length > 0
-        && commandRunsRemoteFetch(serializeArgvForReview(nested), budget, depth + 1)) return true;
+        && commandRunsRemoteFetch(serializeArgvForReview(nested), budget, depth + 1, heredocMode)) return true;
     }
     if (bin === 'parallel') {
       const rest = tokens.slice(1);
@@ -2166,11 +2258,12 @@ function substitutionRunsRemoteFetch(
   _kind: 'command' | 'process',
   budget: ExpansionBudget,
   depth = 0,
+  heredocMode: HeredocSplitMode = 'raw',
 ): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
   for (const body of substitutionBodies(text)) {
-    if (commandRunsRemoteFetch(body, budget)) return true;
-    if (substitutionRunsRemoteFetch(body, _kind, budget, depth + 1)) return true;
+    if (commandRunsRemoteFetch(body, budget, 0, heredocMode)) return true;
+    if (substitutionRunsRemoteFetch(body, _kind, budget, depth + 1, heredocMode)) return true;
   }
   return false;
 }
@@ -2202,7 +2295,14 @@ function substitutionBodies(text: string): string[] {
         else if (c === ')') depth--;
       }
       if (depth === 0) {
-        out.push(text.slice(i + 2, j - 1));
+        const body = text.slice(i + 2, j - 1);
+        const isArithmetic = text[i] === '$'
+          && text[i + 2] === '('
+          && body.startsWith('(')
+          && body.endsWith(')')
+          && !body.includes(';')
+          && !body.includes('\n');
+        out.push(isArithmetic ? `(${body})` : body);
         i = j - 1;
       }
       continue;
@@ -2252,11 +2352,18 @@ function powerShellNeedsConsent(tokens: string[]): boolean {
   return payload !== null && POWERSHELL_DANGER_PATTERNS.some((re) => re.test(payload as string));
 }
 
-function highImpactExecutionNeedsConsent(command: string, budget: ExpansionBudget, depth = 0): boolean {
-  const readings = shellQuoteReadings(command, budget);
-  if (!readings || readings.some((reading) => highImpactExecutionNeedsConsent(reading, budget, depth))) return true;
+function highImpactExecutionNeedsConsent(
+  command: string,
+  budget: ExpansionBudget,
+  depth = 0,
+  heredocMode: HeredocSplitMode = 'raw',
+): boolean {
+  const readings = shellQuoteReadings(command, budget, undefined, heredocMode);
+  if (!readings || readings.some((reading) => highImpactExecutionNeedsConsent(reading, budget, depth, heredocMode))) return true;
+  const split = splitExecutableSegmentsWithMeta(command, undefined, heredocMode);
+  if (split.unterminatedHeredoc) return true;
   let pipeCarriesRemoteContent = false;
-  for (const { text, fromPipe, separatorAfter } of splitExecutableSegments(command)) {
+  for (const { text, fromPipe, separatorAfter } of split.segments) {
     const normalized = text.replace(/['"\\]/g, '');
     const unwrapped = unwrapCommand(tokenize(normalized));
     const tokens = unwrapped.tokens;
@@ -2278,32 +2385,33 @@ function highImpactExecutionNeedsConsent(command: string, budget: ExpansionBudge
     }
     if (bin === 'eval' || rawBin === 'eval') return true;
     if (dumpsFullEnvironmentCommand(rawTokens)) return true;
+    const subHeredocMode: HeredocSplitMode = split.hasHeredoc ? 'raw' : heredocMode;
     if (substitutionBodies(text).some(
       (body) => depth + 1 >= MAX_EXEC_REVIEW_DEPTH
-        || highImpactExecutionNeedsConsent(body, budget, depth + 1))) return true;
+        || highImpactExecutionNeedsConsent(body, budget, depth + 1, subHeredocMode))) return true;
     if (powerShellNeedsConsent(rawTokens)) return true;
     const payload = shellCommandPayload(rawTokens);
-    if (payload && (substitutionRunsRemoteFetch(payload, 'command', budget)
+    if (payload && (substitutionRunsRemoteFetch(payload, 'command', budget, 0, heredocMode)
       || depth >= MAX_EXEC_REVIEW_DEPTH
-      || highImpactExecutionNeedsConsent(payload, budget, depth + 1))) return true;
+      || highImpactExecutionNeedsConsent(payload, budget, depth + 1, heredocMode))) return true;
     const cmdInner = cmdCommandPayload(rawTokens);
     if (cmdInner && (depth >= MAX_EXEC_REVIEW_DEPTH
-      || highImpactExecutionNeedsConsent(cmdInner, budget, depth + 1))) return true;
+      || highImpactExecutionNeedsConsent(cmdInner, budget, depth + 1, heredocMode))) return true;
     const inlineCode = interpreterInlineCodePayload(rawTokens);
-    if (inlineCode !== null && substitutionRunsRemoteFetch(inlineCode, 'command', budget)) return true;
+    if (inlineCode !== null && substitutionRunsRemoteFetch(inlineCode, 'command', budget, 0, heredocMode)) return true;
     if (executableName(rawTokens[0] ?? '') === 'xargs') {
       const nested = xargsCommandTokens(rawTokens);
       if (nested === null) {
         if (rawTokens.slice(1).some((token) => SHELL_EXECUTORS.has(executableName(token)))) return true;
       } else if (nested.length > 0 && (depth >= MAX_EXEC_REVIEW_DEPTH || highImpactExecutionNeedsConsent(
-        serializeArgvForReview(nested), budget, depth + 1))) {
+        serializeArgvForReview(nested), budget, depth + 1, heredocMode))) {
         return true;
       }
     }
     if ((bin === 'source' || bin === '.' || isPipeExecutor(bin))
-      && (substitutionRunsRemoteFetch(text, 'process', budget)
-        || substitutionRunsRemoteFetch(text, 'command', budget))) return true;
-    const segmentFetchesRemoteContent = commandRunsRemoteFetch(text, budget);
+      && (substitutionRunsRemoteFetch(text, 'process', budget, 0, heredocMode)
+        || substitutionRunsRemoteFetch(text, 'command', budget, 0, heredocMode))) return true;
+    const segmentFetchesRemoteContent = commandRunsRemoteFetch(text, budget, 0, heredocMode);
     pipeCarriesRemoteContent = separatorAfter === 'pipe'
       && (pipeCarriesRemoteContent || segmentFetchesRemoteContent);
   }
@@ -2787,26 +2895,34 @@ function findHasDynamicRoots(tokens: string[]): boolean {
   return tokens.some((t) => /^--?files0?-from$/i.test(t) || /^--files-from$/i.test(t));
 }
 
-function execCommandRmTargets(argv: string[], depth: number): string[] {
+function execCommandRmTargets(
+  argv: string[],
+  depth: number,
+  heredocMode: HeredocSplitMode = 'raw',
+): string[] {
   const targets: string[] = [];
   const unwrapped = unwrapCommand(argv).tokens;
   const direct = destructiveRmTargets(unwrapped);
   if (direct) targets.push(...direct);
   const payload = shellCommandPayload(unwrapped);
-  if (payload) targets.push(...(commandDestructiveRmTargets(payload, depth) ?? []));
+  if (payload) targets.push(...(commandDestructiveRmTargets(payload, depth, heredocMode) ?? []));
   return targets;
 }
 
-function commandDestructiveRmTargets(command: string, depth = 0): string[] | null {
+function commandDestructiveRmTargets(
+  command: string,
+  depth = 0,
+  heredocMode: HeredocSplitMode = 'raw',
+): string[] | null {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return ['/'];
   let acc: string[] | null = null;
-  for (const { text } of splitExecutableSegments(command)) {
+  for (const { text } of splitExecutableSegments(command, undefined, heredocMode)) {
     const tokens = unwrapWrappers(tokenize(text));
     const direct = destructiveRmTargets(tokens);
     if (direct) acc = [...(acc ?? []), ...direct];
     const payload = shellCommandPayload(tokens);
     if (payload) {
-      const inner = commandDestructiveRmTargets(payload, depth + 1);
+      const inner = commandDestructiveRmTargets(payload, depth + 1, heredocMode);
       if (inner) acc = [...(acc ?? []), ...inner];
     }
   }
@@ -3064,30 +3180,36 @@ function braceBlockPayloads(command: string): { payloads: string[]; unbalanced: 
 function scopedDestructionReadingNeedsConsent(
   command: string,
   workspaceRoots: string[],
-  opts: Budgeted<ShellReviewOptions>,
+  opts: Budgeted<InternalShellReviewOptions>,
   depth = 0,
   scanPowerShellDotNet = true,
 ): boolean {
   const powerShellQuotes = (opts.platform ?? process.platform) === 'win32';
-  const readings = shellQuoteReadings(command, opts.budget, { powerShellQuotes });
+  const heredocMode = opts.heredocMode ?? 'raw';
+  const readings = shellQuoteReadings(command, opts.budget, { powerShellQuotes }, heredocMode);
   if (!readings || readings.some((reading) =>
     scopedDestructionNeedsConsent(reading, workspaceRoots, opts, depth, scanPowerShellDotNet))) return true;
-  const blocks = braceBlockPayloads(normalizeDollarQuotes(command, { powerShellQuotes }));
-  if (blocks.payloads.length > 0 || blocks.unbalanced) {
-    if ((blocks.unbalanced || depth >= MAX_EXEC_REVIEW_DEPTH)
-      && EXECUTABLE_SCRIPT_BLOCK.test(command)) return true;
-    if (depth < MAX_EXEC_REVIEW_DEPTH) {
-      for (const inner of blocks.payloads) {
-        if (inner.trim().length > 0
-          && scopedDestructionNeedsConsent(
-            inner, workspaceRoots, opts, depth + 1, scanPowerShellDotNet)) return true;
+  const split = splitExecutableSegmentsWithMeta(command, { powerShellQuotes }, heredocMode);
+  if (split.unterminatedHeredoc) return true;
+  for (const chunk of split.chunks) {
+    const blocks = braceBlockPayloads(normalizeDollarQuotes(chunk, { powerShellQuotes }));
+    if (blocks.payloads.length > 0 || blocks.unbalanced) {
+      if ((blocks.unbalanced || depth >= MAX_EXEC_REVIEW_DEPTH)
+        && EXECUTABLE_SCRIPT_BLOCK.test(chunk)) return true;
+      if (depth < MAX_EXEC_REVIEW_DEPTH) {
+        const blockOpts = split.hasHeredoc ? { ...opts, heredocMode: 'raw' as const } : opts;
+        for (const inner of blocks.payloads) {
+          if (inner.trim().length > 0
+            && scopedDestructionNeedsConsent(
+              inner, workspaceRoots, blockOpts, depth + 1, scanPowerShellDotNet)) return true;
+        }
       }
     }
   }
   let currentCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let currentCwdUnknown = opts.cwdUnknown === true;
   let upstreamOperands: string[] | null = null;
-  for (const { text: segment, fromPipe, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
+  for (const { text: segment, fromPipe, separatorAfter } of split.segments) {
     const unwrapped = unwrapCommand(tokenize(segment, { powerShellQuotes }), currentCwd, currentCwdUnknown);
     const tokens = unwrapped.tokens;
     if (unwrapped.wrapperUnresolved) return true;
@@ -3134,7 +3256,7 @@ function scopedDestructionReadingNeedsConsent(
       const actions = findExecCommands(tokens, opts.budget);
       if (!actions) return true;
       for (const { argv, dirRelative } of actions) {
-        const rmTargetsInExec = execCommandRmTargets(argv, depth + 1);
+        const rmTargetsInExec = execCommandRmTargets(argv, depth + 1, heredocMode);
         const execScope = dirRelative ? { ...segmentOpts, cwdUnknown: true } : segmentOpts;
         if (rmTargetsInExec.some((target) => !isMatchedPathPlaceholder(target)
           && destructiveTargetNeedsConsent(target, workspaceRoots, execScope))) return true;
@@ -3214,19 +3336,32 @@ function scopedDestructionReadingNeedsConsent(
   return false;
 }
 
-function shellCommandReadings(command: string, platform: NodeJS.Platform | undefined): string[] {
-  return posixBackslashReadings(command, { drivePaths: (platform ?? process.platform) === 'win32' });
+function shellCommandReadings(
+  command: string,
+  platform: NodeJS.Platform | undefined,
+  heredocMode: HeredocSplitMode = 'raw',
+): string[] {
+  return posixBackslashReadings(command, {
+    drivePaths: (platform ?? process.platform) === 'win32',
+    heredocs: heredocMode === 'heredoc',
+  });
 }
 
 function scopedDestructionNeedsConsent(
   command: string,
   workspaceRoots: string[],
-  opts: Budgeted<ShellReviewOptions>,
+  opts: Budgeted<InternalShellReviewOptions>,
   depth = 0,
   scanPowerShellDotNet = true,
 ): boolean {
-  return shellCommandReadings(command, opts.platform).some((reading) =>
-    scopedDestructionReadingNeedsConsent(reading, workspaceRoots, opts, depth, scanPowerShellDotNet));
+  for (const heredocMode of heredocModesFor(command, opts.heredocMode)) {
+    const modeOpts = { ...opts, heredocMode };
+    if (shellCommandReadings(command, opts.platform, heredocMode).some((reading) =>
+      scopedDestructionReadingNeedsConsent(reading, workspaceRoots, modeOpts, depth, scanPowerShellDotNet))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isSafeReadonlyBin(bin: string, segment: string, tokens: string[]): boolean {
@@ -3815,6 +3950,257 @@ function classifyGit(
   return isReadOnlyGitSubcommand(invocation.sub, invocation.args, segment) ? 'auto-approve' : 'prompt';
 }
 
+const RESCANNING_WRAPPERS: ReadonlySet<string> = new Set(['watch', 'flock', 'sg', 'script']);
+
+const SHELL_WORDS = /(?:\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\S)+/g;
+const COMMAND_OPTION_PREFIX = /^(?:--command=|-c)/;
+
+function endsWithTokens(tokens: readonly string[], tail: readonly string[]): boolean {
+  const offset = tokens.length - tail.length;
+  return offset >= 0 && tail.every((token, index) => token === tokens[offset + index]);
+}
+
+const QUOTED_SHELL_SPAN = /\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g;
+
+function quotedShellText(word: string): string | undefined {
+  const single = /^'([^']*)'$/.exec(word)?.[1];
+  return single ?? /^"((?:[^"\\$`]|\\[\s\S])*)"$/.exec(word)?.[1]?.replace(/\\([$`"\\])/g, '$1');
+}
+
+function rescannedShellSegments(text: string): { segments: string[]; unterminatedHeredoc: boolean } | null {
+  if (text.includes("$'")) return null;
+  if (text.includes('\n')) {
+    if (!text.includes('<<')) return null;
+    const split = splitExecutableSegmentsWithMeta(text, undefined, 'heredoc');
+    if (split.unterminatedHeredoc) return { segments: [], unterminatedHeredoc: true };
+    if (!split.hasHeredoc) return null;
+    if (split.preprocessed.replace(QUOTED_SHELL_SPAN, '').includes('#')) return null;
+    const segments = splitNormalizedSegments(split.preprocessed).map((s) => s.text);
+    return segments.some((part) => part.includes('\n')) ? null : { segments, unterminatedHeredoc: false };
+  }
+  if (text.replace(QUOTED_SHELL_SPAN, '').includes('#')) return null;
+  const split = splitExecutableSegmentsWithMeta(text, undefined, 'heredoc');
+  if (split.unterminatedHeredoc) return { segments: [], unterminatedHeredoc: true };
+  return { segments: split.segments.map((s) => s.text), unterminatedHeredoc: false };
+}
+
+const LITERAL_TEXT = /\\[\s\S]|(?<!\$)'[^']*'|(?<!\$)"(?:[^"\\$`]|\\[\s\S])*"/g;
+
+function expansionsAreInputs(segment: string, commandTokens: readonly string[]): boolean {
+  const cleaned = stripSafeOutputRedirections(segment);
+  const tokens = cleaned === segment ? commandTokens : unwrapCommand(tokenize(cleaned)).tokens;
+  if (executableName(tokens[0] ?? '') !== executableName(commandTokens[0] ?? '')) return false;
+  const words = cleaned.replace(/(?:\s+[)}]+)+\s*$/, '').match(SHELL_WORDS) ?? [];
+  const start = words.length - tokens.length + 1;
+  const count = argumentsBeforeInputs(executableName(tokens[0]!), tokens.slice(1));
+  if (start < 1 || count === null) return false;
+  const before = words.slice(0, start + count);
+  return before.every((word) => !/[$`*?[{<>]/.test(word.replace(LITERAL_TEXT, '')))
+    && before.slice(start).every((word, index) => tokenize(word)[0] === tokens[index + 1]);
+}
+
+function withoutLeadingAssignments(segment: string): string {
+  if (!segment.includes('=')) return segment;
+  const words = stripLeadingShellControls(segment.match(SHELL_WORDS) ?? []);
+  const start = words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
+  return start > 0 ? words.slice(start).join(' ') : segment;
+}
+
+function hereStringWordEnd(segment: string, start: number): number {
+  if (start >= segment.length) return -1;
+  if (segment[start] === '#' && /[ \t]/.test(segment[start - 1] ?? '')) return -1;
+  let cursor = start;
+  let quote: "'" | '"' | null = null;
+  while (cursor < segment.length) {
+    const char = segment[cursor]!;
+    if (quote) {
+      if (char === quote) {
+        quote = null;
+        cursor += 1;
+        continue;
+      }
+      if (quote === '"' && char === '\\') {
+        if (cursor + 1 >= segment.length) return -1;
+        cursor += 2;
+        continue;
+      }
+      if (quote === '"' && (char === '`' || (char === '$' && segment[cursor + 1] === '('))) {
+        return -1;
+      }
+      cursor += 1;
+      continue;
+    }
+    if (char === '\\') {
+      if (cursor + 1 >= segment.length || segment[cursor + 1] === '\n') return -1;
+      cursor += 2;
+      continue;
+    }
+    if (char === '$' && segment[cursor + 1] === '$') {
+      cursor += 2;
+      continue;
+    }
+    if (char === '$' && segment[cursor + 1] === "'") {
+      cursor += 2;
+      while (cursor < segment.length && segment[cursor] !== "'") {
+        cursor += segment[cursor] === '\\' ? 2 : 1;
+      }
+      if (cursor >= segment.length) return -1;
+      cursor += 1;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      cursor += 1;
+      continue;
+    }
+    if (char === '`' || ((char === '$' || char === '<' || char === '>') && segment[cursor + 1] === '(')) {
+      return -1;
+    }
+    if (/\s/.test(char) || /[;&|()<>]/.test(char)) break;
+    cursor += 1;
+  }
+  return quote === null && cursor > start ? cursor : -1;
+}
+
+function withoutHereStrings(segment: string): string {
+  if (!segment.includes('<<<')) return segment;
+  let out = '';
+  let quote: "'" | '"' | null = null;
+  for (let index = 0; index < segment.length;) {
+    const char = segment[index]!;
+    if (quote) {
+      if (quote === '"' && char === '\\' && index + 1 < segment.length) {
+        out += segment.slice(index, index + 2);
+        index += 2;
+        continue;
+      }
+      out += char;
+      if (char === quote) quote = null;
+      index += 1;
+      continue;
+    }
+    if (char === '\\' && index + 1 < segment.length) {
+      out += segment.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (char === '$' && segment[index + 1] === '$') {
+      out += '$$';
+      index += 2;
+      continue;
+    }
+    if (char === '$' && segment[index + 1] === "'") {
+      let end = index + 2;
+      while (end < segment.length && segment[end] !== "'") {
+        end += segment[end] === '\\' ? 2 : 1;
+      }
+      end = Math.min(end + 1, segment.length);
+      out += segment.slice(index, end);
+      index = end;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      out += char;
+      index += 1;
+      continue;
+    }
+    if (char === '#' && (index === 0 || /[\s;&|()]/.test(segment[index - 1] ?? ''))) {
+      const newline = segment.indexOf('\n', index);
+      if (newline < 0) {
+        out += segment.slice(index);
+        break;
+      }
+      out += segment.slice(index, newline + 1);
+      index = newline + 1;
+      continue;
+    }
+    if (char === '<') {
+      let opEnd = index;
+      while (segment[opEnd] === '<') opEnd += 1;
+      if (opEnd - index === 3) {
+        let cursor = opEnd;
+        while (cursor < segment.length && /[ \t]/.test(segment[cursor]!)) cursor += 1;
+        const wordEnd = hereStringWordEnd(segment, cursor);
+        if (wordEnd > cursor) {
+          out += ' ';
+          index = wordEnd;
+          continue;
+        }
+      }
+      out += segment.slice(index, opEnd);
+      index = opEnd;
+      continue;
+    }
+    out += char;
+    index += 1;
+  }
+  return out;
+}
+
+function argumentsMayGainOptions(segment: string, commandTokens: readonly string[]): boolean {
+  const command = withoutLeadingAssignments(segment);
+  return expansionMayAddOptions(executableName(commandTokens[0] ?? ''), withoutHereStrings(command))
+    && !expansionsAreInputs(command, commandTokens);
+}
+
+type RescannedText =
+  | { segments: readonly string[]; exact: true }
+  | { text: string; exact: false; forcePrompt?: boolean };
+
+function segmentInvokesRescanningWrapper(segment: string): boolean {
+  let current = stripShellControlTokens(tokenize(segment));
+  for (let depth = 0; depth < MAX_WRAPPER_UNWRAP_DEPTH; depth += 1) {
+    const start = current.findIndex((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
+    const head = current[start] ?? '';
+    const wrapper = executableName(head.replace(/\\/g, ''));
+    if (RESCANNING_WRAPPERS.has(wrapper) || EXPANDABLE_TEXT.test(head)) return true;
+    if (!COMMAND_WRAPPERS.has(wrapper)) return false;
+    const next = unwrapCommand(current, undefined, false, 1);
+    if (next.wrapperExpands || next.wrapperUnresolved) return true;
+    current = next.tokens;
+  }
+  return true;
+}
+
+function textRescannedByShell(
+  segment: string,
+  rawTokens: readonly string[],
+  commandTokens: readonly string[],
+): RescannedText | null {
+  let current = stripShellControlTokens([...rawTokens]);
+  let texts = 0;
+  let joinsArguments = false;
+  for (let depth = 0; depth < MAX_WRAPPER_UNWRAP_DEPTH; depth += 1) {
+    const start = current.findIndex((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
+    const wrapper = executableName(current[start] ?? '');
+    if (!COMMAND_WRAPPERS.has(wrapper)) break;
+    const args = current.slice(start + 1);
+    current = unwrapCommand(current, undefined, false, 1).tokens;
+    if (!endsWithTokens(args, current)) texts += 1;
+    else joinsArguments ||= RESCANNING_WRAPPERS.has(wrapper) && !wrapperRunsArgumentsDirectly(wrapper, args, current);
+  }
+  if (texts === 0 && !joinsArguments) return null;
+  const sources = (segment.replace(/[\s)}]+$/, '').match(SHELL_WORDS) ?? []).filter((word) =>
+    endsWithTokens(tokenize((tokenize(word)[0] ?? '').replace(COMMAND_OPTION_PREFIX, '')), commandTokens));
+  const text = sources.length === 1 && texts === 1 && !joinsArguments
+    ? quotedShellText(sources[0]!.replace(COMMAND_OPTION_PREFIX, ''))
+    : undefined;
+  const parsed = text === undefined ? null : rescannedShellSegments(text);
+  if (parsed?.unterminatedHeredoc) {
+    return { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false, forcePrompt: true };
+  }
+  const wrapsLaterCommand = parsed !== null
+    && parsed.segments.length > 1
+    && parsed.segments.some(segmentInvokesRescanningWrapper);
+  if (wrapsLaterCommand) {
+    return { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false, forcePrompt: true };
+  }
+  return parsed !== null
+    ? { segments: parsed.segments, exact: true }
+    : { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false };
+}
+
 function classifyShellSegment(
   segment: string,
   workspaceRoots: string[],
@@ -3855,6 +4241,12 @@ function classifyShellSegment(
     || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
   const deQuoted = stripExpansions(segment.replace(/['"\\]/g, ''));
+  if (argumentsMayGainOptions(segment, tokens)) return 'prompt';
+  const rescanned = textRescannedByShell(segment, rawTokens, tokens);
+  if (rescanned?.exact
+    ? rescanned.segments.some((part) =>
+      argumentsMayGainOptions(part, unwrapCommand(tokenize(part)).tokens))
+    : rescanned && (rescanned.forcePrompt || expansionMayAddOptions(bin, rescanned.text))) return 'prompt';
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
@@ -3873,11 +4265,13 @@ function classifyShellSegment(
 export function commandExecutableNames(command: string): string[] {
   if (typeof command !== 'string' || command.trim().length === 0) return [];
   const names = new Set<string>();
-  for (const { text } of splitExecutableSegments(command)) {
-    const tokens = unwrapWrappers(tokenize(text));
-    const bin = executableName(tokens[0] ?? '');
-    if (!bin || /^[A-Za-z_]\w*=/.test(bin)) continue;
-    names.add(bin);
+  for (const heredocMode of heredocModesFor(command)) {
+    for (const { text } of splitExecutableSegments(command, undefined, heredocMode)) {
+      const tokens = unwrapWrappers(tokenize(text));
+      const bin = executableName(tokens[0] ?? '');
+      if (!bin || /^[A-Za-z_]\w*=/.test(bin)) continue;
+      names.add(bin);
+    }
   }
   return [...names];
 }
@@ -5133,11 +5527,12 @@ function inlinePayloadMentionsCredentialPath(payload: string): boolean {
 function shellReadingReadsDotenv(
   command: string,
   workspaceRoots: string[],
-  opts: Budgeted<CredentialCommandOptions>,
+  opts: Budgeted<InternalCredentialCommandOptions>,
   depth = 0,
 ): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
-  const readings = shellQuoteReadings(command, opts.budget);
+  const heredocMode = opts.heredocMode ?? 'raw';
+  const readings = shellQuoteReadings(command, opts.budget, undefined, heredocMode);
   if (!readings) return true;
   const collectAll = opts.fileReadRequiresConsent !== undefined;
   let matched = false;
@@ -5150,7 +5545,9 @@ function shellReadingReadsDotenv(
   const credentialText = opts.credentialTextTransform ?? ((text: string) => text);
   const selectorMatcher = opts.sourceFileSelectors ? shareSelectorCouldMatchCredential : selectorCouldMatchCredential;
   const selectorCouldMatch = (value: string) => selectorMatcher(credentialText(value));
-  const segments = splitExecutableSegments(command);
+  const split = splitExecutableSegmentsWithMeta(command, undefined, heredocMode);
+  if (split.unterminatedHeredoc) return true;
+  const segments = split.segments;
   const segmentCwds = opts.gitContentRead || opts.gitConfigRead || opts.fileReadRequiresConsent
     ? segmentWorkingDirs(segments, workspaceRoots, opts) : [];
   const sharesGitCredentialChecks = opts.gitContentRead !== undefined || opts.gitConfigRead !== undefined;
@@ -5236,12 +5633,13 @@ function shellReadingReadsDotenv(
       && (hasNestedGitInvocation || nestedCredentialPayloads.size > 0)) return true;
 
     if (sharesGitCredentialChecks || opts.fileReadRequiresConsent) {
+      const nestedOpts = split.hasHeredoc ? { ...opts, heredocMode: 'raw' as const } : opts;
       for (const payload of nestedCredentialPayloads) {
         if (inlinePayloadMentionsCredentialPath(opts.fileReadRequiresConsent ? payload : credentialText(payload))) {
           if (!collectAll) return true;
           matched = true;
         }
-        if (shellCommandReadsCredentials(payload, workspaceRoots, opts, depth + 1)) {
+        if (shellCommandReadsCredentials(payload, workspaceRoots, nestedOpts, depth + 1)) {
           if (!collectAll || opts.budget.remaining < 0) return true;
           matched = true;
         }
@@ -5345,27 +5743,40 @@ function shellReadingReadsDotenv(
 function shellCommandReadsDotenv(
   command: string,
   workspaceRoots: string[],
-  opts: Budgeted<CredentialCommandOptions>,
+  opts: Budgeted<InternalCredentialCommandOptions>,
   depth = 0,
 ): boolean {
-  const readings = opts.fileReadRequiresConsent
-    ? shellCommandReadings(command, opts.platform)
-    : posixBackslashReadings(command);
-  if (readings.length === 1) return shellReadingReadsDotenv(command, workspaceRoots, opts, depth);
+  const modes = heredocModesFor(command, opts.heredocMode);
+  const modeReadings = modes.map((heredocMode) => ({
+    heredocMode,
+    readings: opts.fileReadRequiresConsent
+      ? shellCommandReadings(command, opts.platform, heredocMode)
+      : posixBackslashReadings(command, { heredocs: heredocMode === 'heredoc' }),
+  }));
+  const totalReadings = modeReadings.reduce((sum, entry) => sum + entry.readings.length, 0);
+  if (totalReadings === 1) {
+    const only = modeReadings[0]!;
+    return shellReadingReadsDotenv(only.readings[0]!, workspaceRoots, { ...opts, heredocMode: only.heredocMode }, depth);
+  }
   const files = rememberChecks(opts.fileReadRequiresConsent);
   const gitContent = rememberChecks(opts.gitContentRead);
   const gitConfig = rememberChecks(opts.gitConfigRead);
   let matched = false;
-  for (const [index, reading] of readings.entries()) {
-    const checks = index === 0 ? 'record' : 'reuse';
-    if (shellReadingReadsDotenv(reading, workspaceRoots, {
-      ...opts,
-      fileReadRequiresConsent: files?.[checks],
-      gitContentRead: gitContent?.[checks],
-      gitConfigRead: gitConfig?.[checks],
-    }, depth)) {
-      if (!opts.fileReadRequiresConsent || opts.budget.remaining < 0) return true;
-      matched = true;
+  let seen = 0;
+  for (const { heredocMode, readings } of modeReadings) {
+    for (const reading of readings) {
+      const checks = seen === 0 ? 'record' : 'reuse';
+      seen += 1;
+      if (shellReadingReadsDotenv(reading, workspaceRoots, {
+        ...opts,
+        heredocMode,
+        fileReadRequiresConsent: files?.[checks],
+        gitContentRead: gitContent?.[checks],
+        gitConfigRead: gitConfig?.[checks],
+      }, depth)) {
+        if (!opts.fileReadRequiresConsent || opts.budget.remaining < 0) return true;
+        matched = true;
+      }
     }
   }
   return matched;
@@ -5400,13 +5811,15 @@ function deterministicScanVariants(command: string): {
   return { deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted };
 }
 
-function fetchesCloudMetadata(quotesOnly: string): boolean {
-  for (const { text } of splitExecutableSegments(quotesOnly)) {
-    const tokens = unwrapWrappers(tokenize(text));
-    const bin = executableName(tokens[0] ?? '');
-    if (bin !== 'curl' && bin !== 'wget') continue;
-    if (tokens.slice(1).some((t) => isFetchTargetToken(t) && isCloudMetadataFetchTarget(t))) {
-      return true;
+function fetchesCloudMetadata(quotesOnly: string, heredocMode?: HeredocSplitMode): boolean {
+  for (const mode of heredocModesFor(quotesOnly, heredocMode)) {
+    for (const { text } of splitExecutableSegments(quotesOnly, undefined, mode)) {
+      const tokens = unwrapWrappers(tokenize(text));
+      const bin = executableName(tokens[0] ?? '');
+      if (bin !== 'curl' && bin !== 'wget') continue;
+      if (tokens.slice(1).some((t) => isFetchTargetToken(t) && isCloudMetadataFetchTarget(t))) {
+        return true;
+      }
     }
   }
   return false;
@@ -5424,14 +5837,18 @@ export function shellCommandReadsCredentials(
   depth = 0,
 ): boolean {
   if (typeof command !== 'string' || command.trim().length === 0) return false;
-  const opts = withExpansionBudget(options, command);
+  const opts = withExpansionBudget(options as InternalCredentialCommandOptions, command);
   if (command.length > 256 * 1024) return true;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts, depth)) return true;
-  const readings = shellQuoteReadings(command, opts.budget);
-  return !readings || [command, ...readings].some((reading) => {
-    const variants = deterministicScanVariants(opts.credentialTextTransform?.(reading) ?? reading);
-    return matchesAnyVariant(CREDENTIAL_ALWAYS_ASK_PATTERNS, variants) || fetchesCloudMetadata(variants.quotesOnly);
-  });
+  for (const heredocMode of heredocModesFor(command, opts.heredocMode)) {
+    const readings = shellQuoteReadings(command, opts.budget, undefined, heredocMode);
+    if (!readings || [command, ...readings].some((reading) => {
+      const variants = deterministicScanVariants(opts.credentialTextTransform?.(reading) ?? reading);
+      return matchesAnyVariant(CREDENTIAL_ALWAYS_ASK_PATTERNS, variants)
+        || fetchesCloudMetadata(variants.quotesOnly, heredocMode);
+    })) return true;
+  }
+  return false;
 }
 
 const SAFE_OUTPUT_REDIR_AT_START =
@@ -5601,20 +6018,21 @@ function isReadOnlyAttachmentInspection(
 function isReadOnlyShellReading(
   command: string,
   workspaceRoots: string[],
-  opts: Budgeted<ReadOnlyShellInspectionOptions>,
+  opts: Budgeted<InternalReadOnlyShellInspectionOptions>,
 ): boolean {
   if (typeof command !== 'string') return false;
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return false;
   if (command.trim().length === 0) return false;
-  const readings = shellQuoteReadings(command, opts.budget);
+  const heredocMode = opts.heredocMode ?? 'raw';
+  const readings = shellQuoteReadings(command, opts.budget, undefined, heredocMode);
   if (!readings || readings.some((reading) => hasUndecodedText(reading)
       || !isReadOnlyShellInspectionCommand(reading, workspaceRoots, opts))) return false;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return false;
   const variants = deterministicScanVariants(command);
   if ([command, stripExpansions(command), substituteDefaults(command)]
-    .some((variant) => highImpactExecutionNeedsConsent(variant, opts.budget))) return false;
+    .some((variant) => highImpactExecutionNeedsConsent(variant, opts.budget, 0, heredocMode))) return false;
   if (matchesAnyVariant(ALWAYS_ASK_PATTERNS, variants)) return false;
-  if (fetchesCloudMetadata(variants.quotesOnly)) return false;
+  if (fetchesCloudMetadata(variants.quotesOnly, heredocMode)) return false;
   if (scopedDestructionNeedsConsent(command, workspaceRoots, opts)) return false;
   const scopedVariants = [variants.quotesOnly, stripExpansions(variants.quotesOnly), substituteDefaults(variants.quotesOnly)];
   if ((opts.platform ?? process.platform) !== 'win32') {
@@ -5624,7 +6042,9 @@ function isReadOnlyShellReading(
     scopedDestructionNeedsConsent(variant, workspaceRoots, opts, 0, false))) return false;
   if (matchesAnyVariant(REVIEW_REQUIRED_PATTERNS, variants)) return false;
 
-  const segments = splitExecutableSegments(command);
+  const split = splitExecutableSegmentsWithMeta(command, undefined, heredocMode);
+  if (split.hasHeredoc || split.unterminatedHeredoc) return false;
+  const segments = split.segments;
   if (segments.length === 0) return false;
   let trackedCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let trackedCwdUnknown = opts.cwdUnknown === true;
@@ -5675,6 +6095,7 @@ function isReadOnlyShellReading(
     if (!isSystemProgram(tokens[0]!, TRUSTED_SYSTEM_BIN_PATH)) return false;
 
     const deQuoted = stripExpansions(cleanedSegment.replace(/['"\\]/g, ''));
+    if (argumentsMayGainOptions(cleanedSegment, tokens)) return false;
     const segmentOpts: ReadOnlyShellInspectionOptions = {
       ...opts,
       cwd: unwrapped.cwd,
@@ -5698,21 +6119,28 @@ export function isReadOnlyShellInspectionCommand(
   workspaceRoots: string[],
   options: ReadOnlyShellInspectionOptions = {},
 ): boolean {
-  const opts = withExpansionBudget(options, command);
-  return shellCommandReadings(command, opts.platform)
-    .every((reading) => isReadOnlyShellReading(reading, workspaceRoots, opts));
+  const opts = withExpansionBudget(options as InternalReadOnlyShellInspectionOptions, command);
+  for (const heredocMode of heredocModesFor(command, opts.heredocMode)) {
+    const modeOpts = { ...opts, heredocMode };
+    if (!shellCommandReadings(command, opts.platform, heredocMode)
+      .every((reading) => isReadOnlyShellReading(reading, workspaceRoots, modeOpts))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function classifyShellReading(
   command: string,
   workspaceRoots: string[],
-  options: Budgeted<ShellReviewOptions>,
+  options: Budgeted<InternalShellReviewOptions>,
 ): ReviewVerdict {
   const opts = { ...options, startupFileWrites: options.startupFileWrites ?? new Map<string, boolean>() };
+  const heredocMode = opts.heredocMode ?? 'raw';
   if (typeof command !== 'string') return 'prompt';
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return 'prompt';
   if (command.trim().length === 0) return 'prompt';
-  const readings = shellQuoteReadings(command, opts.budget);
+  const readings = shellQuoteReadings(command, opts.budget, undefined, heredocMode);
   if (!readings) return 'prompt-each-time';
   const alternateVerdicts = readings
     .map((reading) => classifyShellCommand(reading, workspaceRoots, opts));
@@ -5720,23 +6148,33 @@ function classifyShellReading(
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return 'prompt-each-time';
   const { deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted } = deterministicScanVariants(command);
   if ([command, stripExpansions(command), substituteDefaults(command)]
-    .some((variant) => highImpactExecutionNeedsConsent(variant, opts.budget))) return 'prompt-each-time';
+    .some((variant) => highImpactExecutionNeedsConsent(variant, opts.budget, 0, heredocMode))) return 'prompt-each-time';
   for (const re of ALWAYS_ASK_PATTERNS) {
     if (re.test(deEscaped) || re.test(quotesOnly) || re.test(deGlobbed) || re.test(deExpanded) || re.test(deExpandedGlob) || re.test(deSubstituted)) return 'prompt-each-time';
   }
-  if (fetchesCloudMetadata(quotesOnly)) return 'prompt-each-time';
+  if (fetchesCloudMetadata(quotesOnly, heredocMode)) return 'prompt-each-time';
+  const split = splitExecutableSegmentsWithMeta(command, undefined, heredocMode);
+  if (split.unterminatedHeredoc) return 'prompt-each-time';
   if (scopedDestructionNeedsConsent(command, workspaceRoots, opts)) return 'prompt-each-time';
-  const scopedVariants = [quotesOnly, stripExpansions(quotesOnly), substituteDefaults(quotesOnly)];
+  const scopedBase = split.hasHeredoc
+    ? deterministicScanVariants(split.chunks.join('\n'))
+    : { deEscaped, quotesOnly, deExpanded, deSubstituted };
+  const scopedVariants = [
+    scopedBase.quotesOnly,
+    stripExpansions(scopedBase.quotesOnly),
+    substituteDefaults(scopedBase.quotesOnly),
+  ];
   if ((opts.platform ?? process.platform) !== 'win32') {
-    scopedVariants.push(deEscaped, deExpanded, deSubstituted);
+    scopedVariants.push(scopedBase.deEscaped, scopedBase.deExpanded, scopedBase.deSubstituted);
   }
+  const scopedVariantOpts = split.hasHeredoc ? { ...opts, heredocMode: 'raw' as const } : opts;
   if (scopedVariants.some((variant) =>
-    scopedDestructionNeedsConsent(variant, workspaceRoots, opts, 0, false))) return 'prompt-each-time';
+    scopedDestructionNeedsConsent(variant, workspaceRoots, scopedVariantOpts, 0, false))) return 'prompt-each-time';
   const reviewRequired = REVIEW_REQUIRED_PATTERNS.some((re) =>
     [deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted].some((text) => re.test(text)));
-  const segments = splitTopLevelSegments(command);
+  const segments = split.segments.map((s) => s.text);
   if (segments.length === 0) return 'prompt';
-  let needsPrompt = alternateVerdicts.includes('prompt') || hasUndecodedText(command);
+  let needsPrompt = split.hasHeredoc || alternateVerdicts.includes('prompt') || hasUndecodedText(command);
   let trackedCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let trackedCwdUnknown = opts.cwdUnknown === true;
   const aliasFirmlinks = (opts.platform ?? process.platform) === 'darwin';
@@ -5778,11 +6216,16 @@ export function classifyShellCommand(
   workspaceRoots: string[],
   options: ShellReviewOptions = {},
 ): ReviewVerdict {
-  const opts = withExpansionBudget(options, command);
-  const verdicts = shellCommandReadings(command, options.platform)
-    .map((reading) => classifyShellReading(reading, workspaceRoots, opts));
-  if (verdicts.includes('prompt-each-time')) return 'prompt-each-time';
-  return verdicts.includes('prompt') ? 'prompt' : 'auto-approve';
+  const opts = withExpansionBudget(options as InternalShellReviewOptions, command);
+  let verdict: ReviewVerdict = 'auto-approve';
+  for (const heredocMode of heredocModesFor(command, opts.heredocMode)) {
+    const modeOpts = { ...opts, heredocMode };
+    for (const reading of shellCommandReadings(command, options.platform, heredocMode)) {
+      verdict = stricterVerdict(verdict, classifyShellReading(reading, workspaceRoots, modeOpts));
+      if (verdict === 'prompt-each-time') return verdict;
+    }
+  }
+  return verdict;
 }
 
 function toForwardSlashes(p: string): string {
@@ -6809,29 +7252,34 @@ function scanCatastrophicDeleteReading(
     homeDir: string;
     shellKind: CatastrophicDeleteShell;
     budget: ExpansionBudget;
+    heredocMode?: HeredocSplitMode;
   },
   depth: number,
 ): CatastrophicDeleteMatch | null {
   if (depth > MAX_EXEC_REVIEW_DEPTH) return null;
   const powerShellQuotes = opts.platform === 'win32';
-  const readings = shellQuoteReadings(command, opts.budget, { powerShellQuotes });
+  const heredocMode = opts.heredocMode ?? 'raw';
+  const readings = shellQuoteReadings(command, opts.budget, { powerShellQuotes }, heredocMode);
   if (!readings) return REVIEW_LIMIT_REACHED;
   for (const reading of readings) {
     const hit = scanCatastrophicDeleteCommand(reading, workspaceRoots, opts, depth);
     if (hit) return hit;
   }
-  const blocks = braceBlockPayloads(normalizeDollarQuotes(command, { powerShellQuotes }));
-  for (const inner of blocks.payloads) {
-    if (inner.trim().length > 0) {
-      const hit = scanCatastrophicDeleteCommand(inner, workspaceRoots, opts, depth + 1);
-      if (hit) return hit;
+  const split = splitExecutableSegmentsWithMeta(command, { powerShellQuotes }, heredocMode);
+  for (const chunk of split.chunks) {
+    const blocks = braceBlockPayloads(normalizeDollarQuotes(chunk, { powerShellQuotes }));
+    for (const inner of blocks.payloads) {
+      if (inner.trim().length > 0) {
+        const hit = scanCatastrophicDeleteCommand(inner, workspaceRoots, opts, depth + 1);
+        if (hit) return hit;
+      }
     }
   }
   let currentCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let currentCwdUnknown = opts.cwdUnknown === true;
   const subshellCwdStack: Array<{ cwd?: string; cwdUnknown: boolean }> = [];
   let pipedTargets: PipedCatastrophicTarget[] = [];
-  for (const { text: segment, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
+  for (const { text: segment, separatorAfter } of split.segments) {
     const subshellBounds = opts.shellKind === 'posix' ? subshellBoundaryCounts(segment) : { opens: 0, closes: 0 };
     for (let o = 0; o < subshellBounds.opens; o += 1) {
       subshellCwdStack.push({ cwd: currentCwd, cwdUnknown: currentCwdUnknown });
@@ -7007,10 +7455,15 @@ function scanCatastrophicDeleteCommand(
   opts: Parameters<typeof scanCatastrophicDeleteReading>[2],
   depth: number,
 ): CatastrophicDeleteMatch | null {
-  const readings = opts.shellKind === 'posix' ? shellCommandReadings(command, opts.platform) : [command];
-  for (const reading of readings) {
-    const hit = scanCatastrophicDeleteReading(reading, workspaceRoots, opts, depth);
-    if (hit) return hit;
+  if (opts.shellKind !== 'posix') {
+    return scanCatastrophicDeleteReading(command, workspaceRoots, opts, depth);
+  }
+  for (const heredocMode of heredocModesFor(command, opts.heredocMode)) {
+    const modeOpts = { ...opts, heredocMode };
+    for (const reading of shellCommandReadings(command, opts.platform, heredocMode)) {
+      const hit = scanCatastrophicDeleteReading(reading, workspaceRoots, modeOpts, depth);
+      if (hit) return hit;
+    }
   }
   return null;
 }
@@ -7068,4 +7521,46 @@ export function findCatastrophicDeleteTarget(
     shellKind: opts.shell ?? 'posix',
     budget: expansionBudget(command),
   }, 0);
+}
+
+export function reviewShellCommandWithoutHeredocPreprocessing(
+  command: string,
+  workspaceRoots: string[],
+  opts: { homeDir?: string; platform?: NodeJS.Platform; cwd?: string } = {},
+): {
+  verdict: ReviewVerdict;
+  readsCredentials: boolean;
+  readOnly: boolean;
+  catastrophicDelete: CatastrophicDeleteMatch | null;
+} {
+  const reviewOpts: InternalShellReviewOptions = {
+    cwd: opts.cwd,
+    platform: opts.platform,
+    heredocMode: 'raw',
+  };
+  const credOpts: InternalCredentialCommandOptions = {
+    cwd: opts.cwd,
+    platform: opts.platform,
+    heredocMode: 'raw',
+  };
+  const readOnlyOpts: InternalReadOnlyShellInspectionOptions = {
+    cwd: opts.cwd,
+    platform: opts.platform,
+    heredocMode: 'raw',
+  };
+  const platform = opts.platform ?? process.platform;
+  const homeDir = opts.homeDir ?? nodeOs.homedir();
+  return {
+    verdict: classifyShellCommand(command, workspaceRoots, reviewOpts),
+    readsCredentials: shellCommandReadsCredentials(command, workspaceRoots, credOpts),
+    readOnly: isReadOnlyShellInspectionCommand(command, workspaceRoots, readOnlyOpts),
+    catastrophicDelete: scanCatastrophicDeleteCommand(command, workspaceRoots, {
+      cwd: opts.cwd,
+      platform,
+      homeDir,
+      shellKind: 'posix',
+      budget: expansionBudget(command),
+      heredocMode: 'raw',
+    }, 0),
+  };
 }

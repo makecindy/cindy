@@ -159,6 +159,7 @@ interface MediaOffer {
   lease: string;
   attemptId?: string;
   retireSent?: boolean;
+  userStopped?: boolean;
   resumeSnapshotsAt?: number;
 }
 
@@ -221,11 +222,13 @@ export class RemoteDesktopService {
           },
           onStopped: (lease, reason) => {
             const offer = this.mediaOffers.get(lease);
+            const userStopped = reason === 'capture-user-stopped';
             if (offer) {
+              if (userStopped) offer.userStopped = true;
               this.stoppedOffers.set(lease, offer);
-              this.retireMedia(offer, false);
+              this.retireMedia(offer, userStopped);
             }
-            if (reason === 'capture-user-stopped') {
+            if (userStopped) {
               this.stopLeaseByUser(lease);
             }
           },
@@ -523,6 +526,9 @@ export class RemoteDesktopService {
           return answer;
         } catch (error) {
           this.retireMedia(offer);
+          if (offer.userStopped && !this.mediaOffers.has(offer.lease)) {
+            void this.media.stop(offer.lease).catch(() => {});
+          }
           if (replacedNativeLease && replacedNativeLease !== offer.lease && !this.mediaOffers.has(replacedNativeLease)) {
             void this.media.stop(replacedNativeLease).catch(() => {});
           }

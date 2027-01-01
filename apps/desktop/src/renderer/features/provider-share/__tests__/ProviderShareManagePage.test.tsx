@@ -12,6 +12,7 @@ import { __testing as localGroupsTesting } from '../../provider-group/useLocalPr
 import { ProviderShareVisibilitySection } from '../ProviderShareVisibilitySection';
 import { ProviderShareManagePage } from '../ProviderShareManagePage';
 import { SubscriptionFastSetting } from '../SubscriptionFastSetting';
+import { ShareAccountStrategySection } from '../ShareAccountStrategySection';
 import {
   getProviderSharePendingRequests,
   getProviderSharePendingReshares,
@@ -27,6 +28,7 @@ vi.mock('react-i18next', () => ({
     i18n: { language: 'en' },
   }),
 }));
+vi.mock('../ShareAccountStrategySection', () => ({ ShareAccountStrategySection: vi.fn(() => null) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [
@@ -301,6 +303,26 @@ function renderPage(
 }
 
 describe('ProviderShareManagePage', () => {
+  it.each([
+    ['an existing account pool', { subscriptionAccountPool: 'openai' }, 'openai'],
+    ['a newly created account pool', { subscriptionPool: 'anthropic' }, 'anthropic'],
+    ['a connection merged into another pool', { subscriptionPool: 'openai', subscriptionPoolAlias: true }, undefined],
+    ['a connection without accounts', {}, undefined],
+  ])('offers the account choice for %s', async (_name, pool, poolKind) => {
+    const section = vi.mocked(ShareAccountStrategySection);
+    section.mockClear();
+    const previous = localCatalog.providers;
+    localCatalog.providers = [{ id: 'xd', source: 'builtin', auth: { method: 'oauth' }, ...pool }];
+    try {
+      renderPage();
+      await findMemberRow();
+      if (poolKind) expect(section.mock.lastCall?.[0]).toMatchObject({ providerId: 'xd', poolKind });
+      else expect(section).not.toHaveBeenCalled();
+    } finally {
+      localCatalog.providers = previous;
+    }
+  });
+
   it('requests a local roster save and reports a native save failure', async () => {
     const save = vi.mocked(window.electronAPI.providerShare.exportRoster);
     save.mockRejectedValueOnce(new Error('fixture write failure'));
@@ -547,12 +569,17 @@ describe('ProviderShareManagePage', () => {
     expect(getProviderSharePendingRequests().map((item) => [item.request.requestId, item.hostDeviceId])).toEqual([['req-1', 'studio']]);
   });
 
-  it('puts link creation in the title row and pending requests above the usage list', async () => {
+  it('keeps back, title and link creation outside the scroll area, with pending requests above the usage list', async () => {
     renderPage();
     const usageRow = (await screen.findAllByTestId('provider-usage-row'))[0]!;
-    const heading = screen.getByRole('heading', { name: 'providerGroup.page.title:{"provider":"Cindy AI"}' });
-    const create = screen.getByRole('button', { name: 'providerShare.manage.createLink' });
-    expect(create.parentElement).toBe(heading.parentElement);
+    const page = screen.getByRole('region', { name: 'providerGroup.page.title:{"provider":"Cindy AI"}' });
+    const scroll = within(page).getByTestId('provider-share-scroll');
+    for (const fixed of [
+      within(page).getByRole('heading', { level: 2, name: 'Cindy AI' }),
+      within(page).getByRole('button', { name: 'settings.imBot.nav.backTo:{"page":"Cindy AI"}' }),
+      within(page).getByRole('button', { name: 'providerShare.manage.createLink' }),
+    ]) expect(scroll.contains(fixed)).toBe(false);
+    expect(scroll.contains(usageRow)).toBe(true);
     const pending = screen.getAllByTestId('provider-share-pending-row')[0]!;
     expect(pending.compareDocumentPosition(usageRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText(/providerShare\.manage\.description/)).toBeNull();
@@ -916,6 +943,17 @@ describe('ProviderShareManagePage', () => {
     );
     expect(screen.getAllByText('$31.20').length).toBeGreaterThan(0);
     expect(screen.getByText('providerShare.manage.members.estimateNote')).toBeTruthy();
+  });
+
+  it.each(['on', 'remote-off'] as const)('says that the background service cannot share out yet instead of asking to wait (gate: %s)', async gate => {
+    const respond = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd: { action: string }) =>
+      cmd.action === 'owned' ? { ready: false, unsupported: true, shares: [] } : respond(cmd));
+    renderPage(gate);
+    expect((await screen.findByText('hostClient.shareOut')).getAttribute('role')).toBe('status');
+    expect(screen.queryByText('providerShare.manage.notReady')).toBeNull();
+    expect(screen.queryByText('providerShare.manage.gateRemoteControl')).toBeNull();
+    expect((screen.getByRole('button', { name: 'providerShare.manage.createLink' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('does not show zero when usage could not be read', async () => {

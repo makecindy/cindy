@@ -24,7 +24,7 @@ import {
 } from '@/session/expandedBlockMemory';
 import type { MobileMessageItem, MobileMessageRenderItem } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
-import { spacing } from '@/theme/tokens';
+import { lineHeight, spacing } from '@/theme/tokens';
 
 function makeMessageItem(
   key: string,
@@ -664,7 +664,7 @@ const callbackNames = [
   'handleScrollBeginDrag', 'handleScrollEndDrag',
   'handleHistoryTouchStart', 'handleHistoryTouchEnd', 'handleHistoryTouchCancel',
   'handleMomentumScrollBegin', 'handleMomentumScrollEnd',
-  'handleContentSize', 'handleListLayout', 'handleItemSizeChanged', 'reconcileReopeningAnchor', 'keepInlineKeyboard', 'handleLoadEarlierPress',
+  'handleContentSize', 'handleListLayout', 'handleMessageListLayout', 'handleItemSizeChanged', 'reconcileReopeningAnchor', 'keepInlineKeyboard', 'handleLoadEarlierPress',
 ] as const;
 type CallbackName = typeof callbackNames[number];
 const declarations = renderer!.body!.statements.filter((node) => (
@@ -729,7 +729,7 @@ function productionHarness(options: {
   sizes?: Map<string, number>;
   contentLength?: () => number;
   resolveAnchorOffset?: (anchor: any) => number | null;
-  scrollToIndexImpl?: (params: any) => unknown;
+  scrollToIndexImpl?: (params: any) => Promise<void> | undefined;
 } = {}) {
   const ref = <T>(current: T) => ({ current });
   const viewportHeight = options.viewportHeight ?? 800;
@@ -846,10 +846,16 @@ function productionHarness(options: {
     for (const run of scheduledFrames.splice(0)) run();
   };
 
+  const coveredHeight = ref(0);
+  const questionStopTime = { value: 0 };
+
   const environment: Record<string, any> = {
     ...scrollModel,
     Platform: { OS: 'android' },
+    chatKeyboard: { coveredHeight, questionStopTime },
+    keyboardCoverRef: ref(0),
     spacing,
+    lineHeight,
     requestAnimationFrame: scheduleFrame,
     cancelAnimationFrame: vi.fn(),
     listData: listDataRef.current,
@@ -1020,6 +1026,8 @@ function productionHarness(options: {
 
   return {
     callbacks,
+    coveredHeight,
+    questionStopTime,
     bottomOverlayHeightRef,
     listBottomPaddingRef,
     listDataRef,
@@ -1091,11 +1099,89 @@ function productionHarness(options: {
       expect(h.mockTailFollower.contentChanged).not.toHaveBeenCalled();
     });
 
+    it('keeps following through a keyboard open and close, then stops at the question once the same reply fills the screen', () => {
+      const sizes = new Map([['u1', 60], ['a1', 420]]);
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      const layout = (covered: number) => {
+        h.coveredHeight.current = covered;
+        h.callbacks.handleMessageListLayout({ nativeEvent: { layout: { height: 800 - covered } } });
+      };
+      h.callbacks.handleContentSize(400, 1200);
+      layout(300);
+      h.callbacks.handleContentSize(400, 1220);
+      expect([h.nearBottomRef.current, h.anchoredTurnTopKeyRef.current]).toEqual([true, null]);
+      layout(0);
+      h.callbacks.handleContentSize(400, 1240);
+      expect([h.nearBottomRef.current, h.anchoredTurnTopKeyRef.current]).toEqual([true, null]);
+      expect(h.mockListRef.current.scrollToIndex).not.toHaveBeenCalled();
+      sizes.set('a1', 900);
+      h.callbacks.handleContentSize(400, 1700);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 0, viewPosition: 0 }));
+    });
+
+    it('tells the keyboard about a stop at the question before the list scrolls there', () => {
+      const sizes = new Map([['u1', 48], ['a1', 200]]);
+      const stops: number[] = [];
+      const h = productionHarness({
+        viewportHeight: 800, sizes, scrollToIndexImpl: async () => { stops.push(h.questionStopTime.value); },
+      });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      h.callbacks.handleContentSize(400, 1200);
+      expect([h.questionStopTime.value, stops]).toEqual([0, []]);
+      sizes.set('a1', 900);
+      h.callbacks.handleContentSize(400, 1700);
+      expect(stops).toEqual([h.questionStopTime.value]);
+      expect(stops[0]).toBeGreaterThan(0);
+    });
+
+    it('stops at the reply when the open keyboard leaves no room below the question', () => {
+      const sizes = new Map([['u1', 320], ['a1', 100]]);
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      h.callbacks.handleContentSize(400, 1200);
+      h.coveredHeight.current = 300;
+      h.callbacks.handleMessageListLayout({ nativeEvent: { layout: { height: 500 } } });
+      expect(h.mockListRef.current.scrollToIndex).not.toHaveBeenCalled();
+      sizes.set('a1', 300);
+      h.callbacks.handleContentSize(400, 1400);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 1, viewPosition: 0 }));
+    });
+
+    it('moves from the question to the reply when the keyboard would hide all of it', () => {
+      const sizes = new Map([['u1', 320], ['a1', 300]]);
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      h.callbacks.handleContentSize(400, 1400);
+      expect(h.anchoredTurnTopTargetIndexRef.current).toBe(0);
+      h.coveredHeight.current = 300;
+      h.callbacks.handleMessageListLayout({ nativeEvent: { layout: { height: 500 } } });
+      expect([h.anchoredTurnTopKeyRef.current, h.anchoredTurnTopTargetIndexRef.current]).toEqual(['a1', 1]);
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 1, viewPosition: 0 }));
+    });
+
+    it('stays at the question when the keyboard opens and the reply still shows below it', () => {
+      const sizes = new Map([['u1', 210], ['a1', 400]]);
+      const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes });
+      h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', 'Answer')];
+      h.callbacks.handleContentSize(400, 1400);
+      h.coveredHeight.current = 300;
+      h.callbacks.handleMessageListLayout({ nativeEvent: { layout: { height: 500 } } });
+      sizes.set('a1', 440);
+      h.callbacks.handleContentSize(400, 1440);
+      expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 0, viewPosition: 0 }));
+    });
+
     describe('when the native list starts moving long after the task opened', () => {
       afterEach(() => vi.useRealTimers());
-      const openTask = () => {
+      const openTask = (positioned?: Promise<void>) => {
         vi.useFakeTimers();
-        const h = productionHarness({ topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800 });
+        const h = productionHarness({
+          topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, scrollToIndexImpl: () => positioned,
+        });
         const longBody = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} with detailed explanation`).join('\n');
         h.listDataRef.current = [makeMessageItem('u1', 'user', 'Question'), makeMessageItem('a1', 'assistant', longBody)];
         const nativeScrollTo = vi.fn();
@@ -1121,6 +1207,28 @@ function productionHarness(options: {
         frames(4);
         h.callbacks.handleScroll(h.scrollEvent(960, 2600));
       };
+
+      it.each(['missed', 'arrived', 'touched', 'older', 'hidden', 'expired', 'late-touch', 'late-older'] as const)(
+        'verifies native position after the index promise settles without a scroll event (%s)', async state => {
+          let settle!: () => void;
+          const task = openTask(new Promise<void>(done => { settle = done; }));
+          task.frames(4);
+          expect(task.nativeScrollTo).not.toHaveBeenCalled();
+          if (state === 'touched') task.h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 400 } });
+          if (state === 'arrived') task.h.scrollMetricsRef.current.offsetY = 600;
+          if (state === 'older') task.h.readingOlderRef.current = true;
+          if (state === 'hidden') task.h.historyPositioningRef.current = false;
+          if (state === 'expired') vi.advanceTimersByTime(scrollModel.MOBILE_TURN_TOP_ANCHOR_MAX_MS);
+          settle();
+          await Promise.resolve();
+          task.frames(2);
+          expect(task.nativeScrollTo).not.toHaveBeenCalled();
+          if (state === 'late-touch') task.h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 400 } });
+          if (state === 'late-older') task.h.readingOlderRef.current = true;
+          task.frames(10);
+          if (state === 'missed') expect(task.nativeScrollTo).toHaveBeenCalledExactlyOnceWith({ y: 600, animated: false });
+          else expect(task.nativeScrollTo).not.toHaveBeenCalled();
+        });
 
       it('still moves on to the reply top when it stops partway', () => {
         const task = openTask();

@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentEvent } from '@cindy/maker-core';
+import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright-core';
 
 import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPushStamp, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.js';
@@ -25,10 +26,12 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { mountHostPluginEvents } from '../assembly/plugin-events.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { createInteractionBroker } from '../agent/interactions.mjs';
+import { createHostSessionUpdate } from '../agent/session-update.js';
 import { createHostTaskRuntimePlugins } from '../agent/task-runtime-plugins.js';
 import { createEventHub, MESSAGE_METADATA_REFRESH } from '../events.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostService } from '../service.mjs';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
@@ -254,6 +257,48 @@ test('unfinished drafts and titles that repeat the typed text stay out of plugin
   f.hub.publish({ type: 'session_changed', sessionId: 'task', patch: { title: 'my private question' }, titleRepeatsInput: true });
   await f.settle();
   assert.deepEqual(f.names(f.listener), []);
+});
+
+test('a title another computer wrote reaches plugins only when the user chose it', async t => {
+  const f = await fixture(t);
+  const unused = () => { throw new Error('unused'); };
+  const invoke = createHostService({ updateSession: createHostSessionUpdate({
+    publish: event => { f.hub.publish(event); }, isBusyForArchive: () => false, onPinned() {},
+    persistSessionFields: unused, restoreTaskToActive: unused, setModel: unused,
+    move: { lookupSessionWorktreeBinding: unused, closeIdleSessionForMove: unused, broadcastRecentWorkdirsChanged: unused },
+  }) } as never);
+  const windowTitles: unknown[] = [];
+  t.after(f.hub.subscribe((event: { type?: string; patch?: { title?: string } }) => {
+    if (event.type === 'session_changed') windowTitles.push(event.patch?.title);
+  }));
+  const opening = 'Celadon lighthouse at dusk, please draft the release notes for it';
+  const placeholder = opening.slice(0, 40).trimEnd();
+  const rename = async (sessionId: string, title: string, remoteTitle?: { repeatsInput?: boolean }) => {
+    const reply = await invoke('/api/sessions/update', { sessionId, patch: { title }, ...(remoteTitle && { remoteTitle }) });
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+    const [row] = await f.client.drizzle.select({ title: sessions.title }).from(sessions).where(eq(sessions.id, sessionId));
+    assert.equal(row!.title, title);
+  };
+  await f.addTask('marked');
+  await rename('marked', placeholder, { repeatsInput: true });
+  await rename('marked', 'Reply: Celadon lighthouse', { repeatsInput: true });
+
+  await f.addTask('legacy', { title: '' });
+  for (const sessionId of ['legacy', 'task']) {
+    await f.client.drizzle.insert(messages).values({ id: 'opening-' + sessionId, clientId: 'opening-' + sessionId, sessionId,
+      role: 'user', content: opening, createdAt: 1000 }).run();
+  }
+  await rename('legacy', placeholder, {});
+  await rename('legacy', 'Reply: Celadon lighthouse', {});
+  await f.settle();
+  assert.deepEqual(windowTitles, [placeholder, 'Reply: Celadon lighthouse', placeholder, 'Reply: Celadon lighthouse']);
+  assert.deepEqual(f.names(f.listener), []);
+
+  await rename('legacy', 'Release notes', {});
+  await rename('task', 'Celadon lighthouse', { repeatsInput: false });
+  await rename('task', placeholder);
+  await t.waitFor(() => assert.deepEqual(f.events('session').map(item => item.data!.changes),
+    ['Release notes', 'Celadon lighthouse', placeholder].map(title => ({ title }))));
 });
 
 test('a real queued turn announces its start and end exactly once until its runtime closes', async t => {

@@ -7,7 +7,7 @@ import {
   type McpAppRetentionOrder,
 } from './mcpApps';
 
-const DESKTOP_PLUGIN_RETENTION_LIMIT = 2;
+const DESKTOP_PLUGIN_RETENTION_LIMIT = 4;
 
 export interface McpAppRetentionEntry<Owner = string> extends McpAppRetentionOrder {
   readonly viewId: string;

@@ -2634,7 +2634,7 @@ function ExpandedView({
         if (targetDeviceId) {
           clearSystemSessionAttention(id, 'passive', targetDeviceId);
         } else {
-          clearSystemSessionAttention(id);
+          clearSystemSessionAttention(id, 'passive', undefined, { dismissReadCompletions: true });
         }
       }
       if (target?.orcaRole === 'lead') {
@@ -3131,7 +3131,6 @@ function ExpandedView({
           localTask: session,
           choice,
           name,
-          t,
           move,
           onFailed: reportFailure,
         });
@@ -3884,6 +3883,7 @@ function ExpandedView({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={sidebarScrollRef}
+          data-sidebar-scroll-area
           data-sidebar-locating={locating ? '' : undefined}
           className={cn('flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1', locating && '[--motion-base:0ms]')}
           onContextMenu={handleSidebarBlankContextMenu}

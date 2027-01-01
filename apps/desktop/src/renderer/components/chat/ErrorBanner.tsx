@@ -47,6 +47,7 @@ import {
 import {
   CONTEXT_OVERFLOW_REASON,
   PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+  CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON,
   codexCompactProxyLimit,
   isRequestBodyTooLargeAfterRecovery,
   isRequestBodyTooLargeErrorMessage,
@@ -101,7 +102,7 @@ import { providerLimitFromMessage, providerRateLimitText } from '@/utils/quotaEr
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
-import { errorReasonI18nKey as resolveErrorReasonI18nKey, isInputLimitGuidance, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
+import { errorReasonI18nKey as resolveErrorReasonI18nKey, isInputLimitGuidance, localizeCodexLocalRequestBodyLimit, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
 import { isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason';
 import { getToolLoopFailureDetails, getToolLoopI18nKey } from './toolLoopI18n';
 import {
@@ -135,6 +136,7 @@ interface ErrorBannerProps {
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
+  onResendAfterReroute?: () => void;
   error: string;
   failureId?: string;
   pendingModelSwitch?: PendingModelSwitch | null;
@@ -226,6 +228,7 @@ export function ErrorBanner({
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal = false,
   onChooseComputer,
+  onResendAfterReroute,
   error,
   failureId,
   pendingModelSwitch,
@@ -361,6 +364,7 @@ export function ErrorBanner({
     agentKind === 'codex' && errorReason === 'codex_history_oversized';
   const compactLimit = agentKind === 'codex' && !errorReason && isLocalAuthSession && sessionSource === 'desktop'
     ? codexCompactProxyLimit(error) : undefined;
+  const localRequestBodyLimit = localizeCodexLocalRequestBodyLimit(t, errorReason, error);
   const isLocalCompanionPi =
     sessionSource === 'bot' && agentKind === 'pi' && !isAnyRemoteSession && !agentDeviceId;
   const isCompanionRequestTooLarge =
@@ -496,6 +500,7 @@ export function ErrorBanner({
     mediaLimit
     || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryContextUnavailable'
+    || errorReasonI18nKey === 'chat.errorBanner.piRetryContextCompactionNoop'
     || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || errorReasonI18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? errorReasonI18nKey
@@ -597,15 +602,17 @@ export function ErrorBanner({
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
   const blockMediaRetry = mediaLimit && (!agentKind || agentKind === 'acp') && !continueWithText;
   const hideRetryBase = blockMediaRetry || isAttachmentSourceUnavailable || modelChangeRequired || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
-    remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
+    (remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' && !(isRemoteResumeRejected && onResendAfterReroute)) ||
+    remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
     isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
-    isRemoteResumeRejected ||
+    (isRemoteResumeRejected && !onResendAfterReroute) ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
     isCodexThreadStale ||
     hideRetryForEncryptedRecovery ||
     isOversizedHistoryError ||
+    errorReason === CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON ||
     isCompanionRequestTooLarge ||
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
     openAiReconnectRequired ||
@@ -620,10 +627,11 @@ export function ErrorBanner({
     && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
   const continueFallbackAllowed =
     !isRecoverable && !isInputLimitGuidance(errorReasonI18nKey) && !requiresAgentErrorConfigurationChange(error);
-  const retryAction = safeRetryText
+  const resendAfterReroute = isRemoteResumeRejected && !hideRetry ? onResendAfterReroute : undefined;
+  const retryAction = resendAfterReroute ?? (safeRetryText
     ? () => onRetry(safeRetryText)
     : !hideRetry && continueFallbackAllowed
-      ? onContinueAfterError : undefined;
+      ? onContinueAfterError : undefined);
   const switchRetryAction = switchRetryText
     ? () => onRetry(switchRetryText)
     : !hideRetryBase && continueFallbackAllowed
@@ -778,6 +786,9 @@ export function ErrorBanner({
     displayError = piCloudContextRecovery;
   } else if (compactLimit) {
     displayError = t('chat.errorBanner.codexCompactProxyLimit', { ...compactLimit, interpolation: { escapeValue: false } });
+    hasSpecialGuidance = false;
+  } else if (localRequestBodyLimit) {
+    displayError = localRequestBodyLimit;
     hasSpecialGuidance = false;
   } else if (isCompanionRequestStillTooLarge) {
     displayError = t('chat.errorBanner.requestStillTooLarge');

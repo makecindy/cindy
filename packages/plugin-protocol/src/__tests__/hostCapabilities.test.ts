@@ -8,6 +8,19 @@ import {
 } from '../hostCapabilities.js';
 
 describe('hostCapabilities protocol contracts', () => {
+  it('describes shared paths as remote read-only data and never exposes the local staging directory', () => {
+    const placeholder = '/profile/device-share-workspaces/5dae147a-fd24-468d-b9ab-e38ad5169064';
+    const snapshot = { workingDir: placeholder, remoteHostId: null, workdirIsReadOnly: false };
+    expect(deriveGhostSessionContext('s', null, snapshot)).toEqual({
+      session_id: 's', workdir: null, workdir_is_local: false, workdir_is_read_only: true,
+    });
+    expect(deriveGhostSessionContext('s', null, { ...snapshot,
+      sharedWorkspace: { projectRoot: '/repo', workingDir: '/repo/task', platform: 'linux' } })).toEqual({
+      session_id: 's', workdir: '/repo/task', workdir_is_local: false, workdir_is_read_only: true,
+      shared_workspace: { project_root: '/repo', platform: 'linux' },
+    });
+  });
+
   it('classifies task kinds from session source, orca role, and companion link', () => {
     expect(deriveGhostSessionTaskKind({ source: 'desktop' })).toBe('chat');
     expect(deriveGhostSessionTaskKind({ source: 'feishu' })).toBe('im');
@@ -178,6 +191,7 @@ describe('hostCapabilities protocol contracts', () => {
         'scheduler.modelGroup': true,
         'scheduler.prTrigger': true,
         'models.byokPluginRelay': false,
+        'card.taskPr': false,
         'models.publicPrices': false,
         'models.remoteRoutes': false,
         'tasks.hiddenTasks': false,
@@ -192,5 +206,11 @@ describe('hostCapabilities protocol contracts', () => {
       ],
     });
     expect(result.hostTools.some((entry) => entry.group === 'ssh')).toBe(false);
+    const features = { ...result.features, 'card.taskPr': true };
+    expect(buildGhostHostCapabilities({ ...result, features }).features['card.taskPr']).toBe(false);
+    expect(buildGhostHostCapabilities({ ...result, hostKind: 'desktop', features }).features['card.taskPr']).toBe(true);
+    expect(buildGhostHostCapabilities({
+      ...result, hostKind: 'desktop', features, surfaces: { ...result.surfaces, card: false },
+    }).features['card.taskPr']).toBe(false);
   });
 });

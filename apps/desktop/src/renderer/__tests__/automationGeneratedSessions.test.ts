@@ -99,6 +99,7 @@ describe('automation-generated sessions', () => {
       'wecom',
       'wecom-hook',
       'dingtalk-hook',
+      'taptap-hook',
       'imessage',
       'scheduler',
       'learn',
@@ -125,6 +126,7 @@ describe('automation-generated sessions', () => {
     expect(normalizeSessionSource('discord')).toBe('discord');
     expect(normalizeSessionSource('dingtalk')).toBe('dingtalk');
     expect(normalizeSessionSource('wecom')).toBe('wecom');
+    expect(normalizeSessionSource('taptap-hook')).toBe('taptap-hook');
     expect(normalizeSessionSource('plugin')).toBe('plugin');
     expect(normalizeSessionSource(null)).toBe('desktop');
     expect(normalizeSessionSource('unknown')).toBe('desktop');

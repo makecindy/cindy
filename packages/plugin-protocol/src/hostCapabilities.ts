@@ -26,6 +26,7 @@ const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
   'wecom',
   'wecom-hook',
   'dingtalk-hook',
+  'taptap-hook',
   'imessage',
 ]);
 
@@ -48,6 +49,7 @@ export interface GhostSessionContextInjected {
   session_id: string | null;
   device_id?: string;
   workdir: string | null;
+  shared_workspace?: { project_root: string; platform: 'win32' | 'linux' | 'darwin' };
   workdir_is_local: boolean;
   workdir_is_read_only: boolean;
   goal_active?: boolean;
@@ -65,6 +67,7 @@ export interface GhostSessionContextSnapshotInput {
   workingDir: string | null;
   remoteHostId: string | null;
   deviceId?: string | null;
+  sharedWorkspace?: { workingDir: string; projectRoot: string; platform: 'win32' | 'linux' | 'darwin' };
   workdirIsReadOnly: boolean;
   goalActive?: boolean;
   workspaceKind?: 'project' | 'dialogue' | null;
@@ -149,6 +152,14 @@ export function deriveGhostSessionContext(
   const deviceId = typeof remoteDeviceId === 'string' && remoteDeviceId.trim()
     ? remoteDeviceId
     : typeof snapshot?.deviceId === 'string' && snapshot.deviceId.trim() ? snapshot.deviceId : undefined;
+  if (sessionId && snapshot?.sharedWorkspace && !deviceId) {
+    const { workingDir, projectRoot, platform } = snapshot.sharedWorkspace;
+    return { session_id: sessionId, workdir: workingDir, workdir_is_local: false, workdir_is_read_only: true,
+      shared_workspace: { project_root: projectRoot, platform } };
+  }
+  if (/[\\/]device-share-workspaces[\\/][0-9a-f-]{36}$/i.test(snapshot?.workingDir ?? fallbackWorkdir ?? '')) {
+    return { session_id: sessionId, workdir: null, workdir_is_local: false, workdir_is_read_only: true };
+  }
   if (deviceId) {
     return {
       session_id: sessionId,
@@ -220,6 +231,7 @@ export interface GhostHostFeatureFlags {
   'card.liveSlots': boolean;
   'card.taskArchive': boolean;
   'card.copyLink': boolean;
+  'card.taskPr'?: boolean;
 }
 
 export interface GhostHostCatalogServiceEntry {
@@ -299,6 +311,7 @@ export function buildGhostHostCapabilities(
       'card.liveSlots': input.features['card.liveSlots'] === true,
       'card.taskArchive': input.features['card.taskArchive'] === true,
       'card.copyLink': input.features['card.copyLink'] === true,
+      'card.taskPr': input.hostKind === 'desktop' && input.surfaces.card === true && input.features['card.taskPr'] === true,
     },
     hostTools,
   };

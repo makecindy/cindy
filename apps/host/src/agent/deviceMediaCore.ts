@@ -21,8 +21,8 @@ import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { resolveApprovedUserDataRoot } from '../../../desktop/src/main/utils/approvedUserDataRoot.js';
 import { isSerializedUserContentEnvelope } from '../../../desktop/src/shared/messageContentShape.js';
 import { hostBlobStore } from '../media-store.js';
-import { sensitivePaths } from './deviceFileBrowserCore.js';
-import { isInsideProfilePath as inside, isProfileWorkspaceDir, OWN_SHARE, placeInProfile, relativePartsBelowProfile, resolveKnownProfileDirs,
+import { isSensitiveFile } from './deviceFileBrowserCore.js';
+import { isInsideProfilePath as inside, isProfileWorkspaceDir, placeInProfile, relativePartsBelowProfile, resolveKnownProfileDirs,
   storedAncestors } from './deviceProfileBoundary.js';
 
 export const DEVICE_MEDIA_NOTES = {
@@ -165,7 +165,7 @@ async function assertSentDraftFile(file: string, requested: string) {
 }
 
 async function assertLocalMediaPath(file: string, requested: string) {
-  if (OWN_SHARE?.test(file) || (await sensitivePaths()).some(entry => inside(entry, file))) refuse();
+  if (await isSensitiveFile(file)) refuse();
   const owner = getActiveAppSession().dataOwnerId;
   if (owner && path.dirname(requested) === ownerScopedPath(getUserDataDir(), owner, 'chat-attachments', 'drafts'))
     return assertSentDraftFile(file, requested);
