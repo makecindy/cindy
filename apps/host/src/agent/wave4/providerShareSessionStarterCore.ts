@@ -27,6 +27,7 @@ export interface ShareSessionTransport {
   readonly memberKey?: string;
   readonly wirePeer: string;
   readonly executorDeviceId: string;
+  readonly runsOnOwner: boolean;
   readonly generation: number;
   readonly signal: AbortSignal;
   readonly invoke: RemoteAgentInvoke;
