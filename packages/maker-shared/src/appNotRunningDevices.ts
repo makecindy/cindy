@@ -7,14 +7,12 @@ export interface AppNotRunningDevices {
   clearAll(): void;
   clearUnconfirmed(): void;
   isUnconfirmed(deviceId: string): boolean;
-  failureMark(deviceId: string): number;
   getSnapshot(): ReadonlySet<string>;
   subscribe(listener: () => void): () => void;
 }
 
 export function createAppNotRunningDevices(now: () => number = () => Date.now()): AppNotRunningDevices {
   const failing = new Map<string, { since: number; last: number }>();
-  const failureMarks = new Map<string, number>();
   const listeners = new Set<() => void>();
   let confirmed: ReadonlySet<string> = new Set();
 
@@ -26,7 +24,6 @@ export function createAppNotRunningDevices(now: () => number = () => Date.now())
   return {
     noteNotRunning(deviceId) {
       if (!deviceId) return;
-      failureMarks.set(deviceId, (failureMarks.get(deviceId) ?? 0) + 1);
       if (confirmed.has(deviceId)) return;
       const at = now();
       const run = failing.get(deviceId);
@@ -49,7 +46,6 @@ export function createAppNotRunningDevices(now: () => number = () => Date.now())
     },
     clearUnconfirmed: () => failing.clear(),
     isUnconfirmed: (deviceId) => failing.has(deviceId),
-    failureMark: (deviceId) => failureMarks.get(deviceId) ?? 0,
     getSnapshot: () => confirmed,
     subscribe(listener) {
       listeners.add(listener);

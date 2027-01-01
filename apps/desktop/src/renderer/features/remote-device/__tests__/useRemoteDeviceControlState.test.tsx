@@ -13,6 +13,9 @@ const devices = [{
   deviceId: 'mac', name: 'Mac', platform: 'darwin', appVersion: '1', online: true, isSelf: false,
   remoteControlEnabled: true, controlEnabled: true, remoteDesktopEnabled: true,
 }] as unknown as DeviceLinkDeviceView[];
+const status = (runningTasks: number) => ({
+  capturedAt: '2027-01-01T00:00:00Z', cpu: { logicalCores: 8 }, memory: { totalBytes: 16 }, runningTasks,
+});
 let failure: string | null;
 let sessionsReply: () => Promise<unknown>;
 let statusReply: (() => Promise<unknown>) | null;
@@ -20,7 +23,7 @@ const invoke = vi.fn(async (_id: string, channel: string) => {
   if (channel !== MACHINE_STATUS_CHANNEL) return sessionsReply();
   if (statusReply) return statusReply();
   if (failure) throw new Error(failure);
-  return { runningTasks: 2 };
+  return status(2);
 });
 const marked = () => [...appNotRunningDevicesStore.getSnapshot()];
 const statusReads = () => invoke.mock.calls.filter(([, channel]) => channel === MACHINE_STATUS_CHANNEL).length;
@@ -91,9 +94,12 @@ it('asks nothing more when the app answered before the second check', async () =
   expect(marked()).toEqual([]);
 });
 
-it('keeps the mark when an answer from before the failures arrives late', async () => {
-  let answer: (value: unknown) => void = () => {};
-  statusReply = () => new Promise((resolve) => { answer = resolve; });
+it.each([
+  ['answer', () => status(1)],
+  ['upgrade notice', () => { throw new Error('[IPC_ERROR] CINDY_APP_UPGRADING'); }],
+])('keeps the mark when an %s from before the failures arrives late', async (_name, reply) => {
+  let release: () => void = () => {};
+  statusReply = () => new Promise<void>((resolve) => { release = resolve; }).then(reply);
   const earlier = renderHook(() => useRemoteDeviceControlState(devices));
   await advance(0);
   earlier.unmount();
@@ -102,8 +108,36 @@ it('keeps the mark when an answer from before the failures arrives late', async 
   renderHook(() => useRemoteDeviceControlState(devices));
   await advance(APP_NOT_RUNNING_CONFIRM_MS);
   expect(marked()).toEqual(['mac']);
-  await act(async () => { answer({ runningTasks: 1 }); });
+  await act(async () => { release(); });
   expect(marked()).toEqual(['mac']);
+});
+
+it('believes the later question when an earlier one fails just before it is answered', async () => {
+  failure = CLOSED;
+  const view = renderHook(() => useRemoteDeviceControlState(devices));
+  await advance(APP_NOT_RUNNING_CONFIRM_MS - 100);
+  statusReply = () => new Promise((_resolve, reject) => setTimeout(() => reject(new Error(CLOSED)), 220));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  statusReply = () => new Promise((resolve) => setTimeout(() => resolve(status(2)), 220));
+  await advance(100);
+  expect(statusReads()).toBe(3);
+  await advance(120);
+  expect(marked()).toEqual(['mac']);
+  await advance(100);
+  expect(marked()).toEqual([]);
+  expect(view.result.current.activityById.mac?.runningTasks).toBe(2);
+});
+
+it('keeps the running tasks found by the second check while the remote desktop answer is slow', async () => {
+  failure = CLOSED;
+  sessionsReply = () => new Promise((resolve) => setTimeout(() => resolve({ sessions: [] }), 6_000));
+  const view = renderHook(() => useRemoteDeviceControlState(devices));
+  await advance(APP_NOT_RUNNING_CONFIRM_MS - 1);
+  failure = null;
+  await advance(1);
+  expect(statusReads()).toBe(2);
+  await advance(2_000);
+  expect(view.result.current.activityById.mac?.runningTasks).toBe(2);
 });
 
 it('stops checking once the device page closes', async () => {

@@ -2859,6 +2859,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       noteAppLifecycleState(next);
       setMobileAppForegroundForPluginEngines(next === 'active');
       if (next === 'active') {
+        if (!wasActiveBeforeBackground) appNotRunningDevicesStore.clearUnconfirmed();
         wasActiveBeforeBackground = true;
         if (cellularConnected) protectCellularRecovery();
         else if (isRecoveringTaskScreen()) lowPriorityReadGateFor(client).beginTaskRecovery();

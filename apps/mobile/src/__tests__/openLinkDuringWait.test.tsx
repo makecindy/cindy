@@ -1213,11 +1213,20 @@ describe('a sessions subscription on a computer whose Cindy is closed', () => {
     }
   });
 
-  it('forgets an unconfirmed failure when the app moves to the background', async () => {
+  it('starts over after the background, even when leaving a task failed on the way out', async () => {
+    const unsubscribes = () => wire.sent.filter(env => channelOf(env) === DL_UNSUBSCRIBE_CHANNEL).length;
+    await subscribe('task', 'session:task');
     failure = 'CINDY_UPSTREAM_DISCONNECTED';
     await subscribe('home', 'sessions');
     expect(appNotRunningDevicesStore.isUnconfirmed('host')).toBe(true);
+    const before = unsubscribes();
     await act(async () => { background(); await vi.advanceTimersByTimeAsync(0); });
+    await finishDial('relay');
+    expect(unsubscribes()).toBeGreaterThan(before);
+    expect(appNotRunningDevicesStore.isUnconfirmed('host')).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect([...appNotRunningDevicesStore.getSnapshot()]).toEqual([]);
+    await act(async () => { foreground(); });
     expect(appNotRunningDevicesStore.isUnconfirmed('host')).toBe(false);
   });
 
