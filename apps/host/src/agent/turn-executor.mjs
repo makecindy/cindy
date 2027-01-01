@@ -667,11 +667,15 @@ export function createTurnExecutor(deps) {
     return true;
   }
 
+  function isManualCompactStatus(event) {
+    return (event.source === 'codex' || event.source === 'pi') && event.data?.manualCompact === true;
+  }
+
   function noteAutoResumeEventBeforeTerminal(session, event) {
     const steps = autoResumeStepDeps();
     if (!steps) return;
     if (typeof event.turnAttemptToken === 'number') steps.interruptedTurnAutoResumeGuard.noteAttemptEvent(session.id, event.turnAttemptToken);
-    if (event.type === 'status' && event.data && isForegroundRunningStatus(event.data, event)) {
+    if (event.type === 'status' && event.data && !isManualCompactStatus(event) && isForegroundRunningStatus(event.data, event)) {
       noteForegroundTurnStarted(steps, session, event, { noteTurnStarted: () => {}, noteSubagentObservationTurnStarted: () => {} });
     }
     if (event.type === 'done') settleAutoResumeAttemptOnDone(steps, session, event, isTurnContinuationBoundaryEvent(event));
@@ -753,7 +757,7 @@ export function createTurnExecutor(deps) {
     const usage = deps.usage;
     if (!usage || event.turnScope === 'background') return;
     const boundary = isTurnContinuationBoundaryEvent(event);
-    if (event.type === 'status' && event.data && isForegroundRunningStatus(event.data, event)) usage.noteRunningStatus(session, event);
+    if (event.type === 'status' && event.data && !isManualCompactStatus(event) && isForegroundRunningStatus(event.data, event)) usage.noteRunningStatus(session, event);
     else if (event.type === 'status' && event.data?.isRunning === false && !boundary) usage.noteTurnEnded(session.id);
     if (isTerminalTurnErrorEvent(event)) {
       usage.noteTerminalError(event, session.id);
@@ -878,7 +882,7 @@ export function createTurnExecutor(deps) {
         if (!turn.terminal && silentStop?.schedule(session, event) === 'duplicate') return;
         noteBackgroundActivity(session, event);
         noteUsageTurnState(session, event);
-        if (deps.productTurn && event.type === 'status' && event.data && isForegroundRunningStatus(event.data, event)) {
+        if (deps.productTurn && event.type === 'status' && event.data && !isManualCompactStatus(event) && isForegroundRunningStatus(event.data, event)) {
           const isNewForegroundTurn = !listActivityInTurn.has(sessionId);
           if (isNewForegroundTurn || event.sessionTurnGeneration !== undefined) {
             deps.productTurn.listActivity.start(sessionId, activityIdentity(session, event));
@@ -888,8 +892,7 @@ export function createTurnExecutor(deps) {
           }
           listActivityInTurn.add(sessionId);
         }
-        if (event.type === 'status' && event.data?.isRunning === true
-          && !((event.source === 'codex' || event.source === 'pi') && event.data?.manualCompact === true)) {
+        if (event.type === 'status' && event.data?.isRunning === true && !isManualCompactStatus(event)) {
           deps.memoryReceipts?.observeTurn(session, event.sessionTurnGeneration, history);
           deps.turnNotificationRegistry?.bindProjectKey?.(
             sessionId,
