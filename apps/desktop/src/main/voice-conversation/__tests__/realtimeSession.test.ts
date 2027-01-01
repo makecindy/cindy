@@ -13,6 +13,7 @@ import {
   configureOpeningGreetingAudioCacheDir,
   isPromptEchoTranscript,
   readRealtimeHandshakeRefusal,
+  realtimeFailureText,
   type ReconnectAudioBuffer,
   type RealtimeDisconnectInfo,
   type RealtimeHandshakeRefusal,
@@ -516,7 +517,7 @@ describe('muted gateway realtime keepalive', () => {
       expect(emit).not.toHaveBeenCalled();
       receive({ type: 'error', error: { type: 'invalid_request_error', event_id: 'other_request' } });
       expect(emit).toHaveBeenCalledWith(route.gatewayNative
-        ? { type: 'realtime-request-rejected' } : { type: 'error', text: '' });
+        ? { type: 'realtime-request-rejected' } : { type: 'error', text: 'provider_error' });
     } finally {
       vi.useRealTimers();
     }
@@ -722,7 +723,10 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       const pending = f.session.read('answer');
       f.send({ type: 'error', error: { code: 'server_error', message: 'private diagnostics' } });
       expect(await pending).toEqual({ pcm: new ArrayBuffer(0), done: true });
-      expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+      expect(f.events.at(-1)).toEqual({
+        type: 'error',
+        text: protocol === 'qwen-audio-realtime' ? 'native_server_error' : 'provider_error',
+      });
     });
 
     it('keeps an active call running without a user bubble when input transcription fails, while still rejecting unverified handoff', async () => {
@@ -874,7 +878,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       f.changeOwner();
       f.send({ type: 'response.created', response: { id: 'late' } });
       await vi.waitFor(() => {
-        expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+        expect(f.events.at(-1)).toEqual({ type: 'error', text: 'message_error' });
       });
       expect(f.handoff).not.toHaveBeenCalled();
     });
@@ -974,7 +978,7 @@ it.each(['cancelled', 'ambiguous', 'superseded'])('does not dispatch a %s untagg
   f.send({ type: 'response.done', response: { id: 'reply', status: scenario === 'cancelled' ? 'cancelled' : 'completed' } });
   f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'one', transcript: 'original' });
   if (scenario === 'ambiguous') {
-    await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'error', text: '' }));
+    await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'error', text: 'message_error' }));
   } else {
     await f.drainEvents();
   }
@@ -1501,7 +1505,7 @@ it('logs structured privacy-safe disconnect diagnostics and lets onDisconnect ta
       },
     }),
   );
-  await vi.waitFor(() => expect(s2.events).toContainEqual({ type: 'error', text: '' }));
+  await vi.waitFor(() => expect(s2.events).toContainEqual({ type: 'error', text: 'provider_error' }));
   expect(onDisconnect2).not.toHaveBeenCalled();
   expect(s2.warn).toHaveBeenCalledWith(
     'realtime session disconnected',
@@ -3695,6 +3699,44 @@ describe('DashScope native realtime session', () => {
     await expect(badSession.start()).rejects.toThrow('realtime_unavailable');
   });
 
+  it('names an idle timeout that arrives before the session is ready', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('listener');
+    server.on('connection', (socket) => {
+      socket.on('message', () => socket.close(1000, 'response_idle_timeout'));
+    });
+    cleanups.push(async () => {
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'qwen-audio-realtime',
+        providerId: 'xd',
+        modelId: 'qwen-audio-3.1-realtime-flash',
+        voice: 'voice',
+      },
+      connection: () => ({
+        protocol: 'qwen-audio-realtime',
+        gatewayNative: true,
+        url: `ws://127.0.0.1:${address.port}`,
+        headers: {},
+      }),
+      assertCurrent: () => undefined,
+      reference: 'Buddy',
+      emit: () => undefined,
+      beginTurn: () => undefined,
+      turn: () => true,
+      handoff: async () => true,
+      interrupted: () => undefined,
+    });
+    await expect(session.start()).rejects.toThrow();
+    expect(realtimeFailureText(session.getLastDisconnect())).toBe('native_idle_timeout');
+  });
+
   it('hands native 1011 to reconnect, treats response_idle_timeout close reason as native_idle_timeout, and treats server_error as non-recoverable', async () => {
     const onDisconnect1011 = vi.fn(() => true);
     const f1011 = await fixture('qwen-audio-realtime', undefined, { onDisconnect: onDisconnect1011 }, true);
@@ -3723,7 +3765,7 @@ describe('DashScope native realtime session', () => {
     const onDisconnectServer = vi.fn(() => true);
     const fServer = await fixture('qwen-audio-realtime', undefined, { onDisconnect: onDisconnectServer }, true);
     fServer.send({ type: 'error', error: { type: 'server_error', code: 'internal_error' } });
-    await vi.waitFor(() => expect(fServer.events).toContainEqual({ type: 'error', text: '' }));
+    await vi.waitFor(() => expect(fServer.events).toContainEqual({ type: 'error', text: 'native_server_error' }));
     expect(fServer.session.getLastDisconnect()).toMatchObject({
       reason: 'native_server_error',
       recoverable: false,
@@ -3838,7 +3880,7 @@ describe('DashScope native realtime session', () => {
     expect(f.received.filter((e) => e.type === 'input_audio_buffer.append').length).toBe(
       appendsBeforeStop,
     );
-    expect(f.events).not.toContainEqual({ type: 'error', text: '' });
+    expect(f.events).not.toContainEqual(expect.objectContaining({ type: 'error' }));
   });
 
   it('resumes queued narration after a native request rejection that cannot be attributed', async () => {
