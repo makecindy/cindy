@@ -149,6 +149,7 @@ test('turn-executor excludes pi and codex manualCompact status from productTurn 
       originalListActivityStart(id, identity);
     };
 
+    let terminal = Promise.withResolvers<void>();
     const executor = createTurnExecutor({
       getMaker: () => maker,
       hub: { publish() {} },
@@ -158,7 +159,7 @@ test('turn-executor excludes pi and codex manualCompact status from productTurn 
       readSession: async () => ({ id: sessionId, agentKind: source, model: 'test-model', workingDir: dir }),
       persistMessage: async () => {},
       onPersistenceError() {},
-      onTerminal() {},
+      onTerminal() { terminal.resolve(); },
       sent() {},
       statDirectory: async () => ({ isDirectory: () => true }),
       readAuthorizationHistory: async () => [],
@@ -191,10 +192,7 @@ test('turn-executor excludes pi and codex manualCompact status from productTurn 
 
     const session = await maker.createSession({ id: sessionId, agentKind: source, model: 'test-model', workingDir: dir });
     boundSession = session as unknown as Session;
-    const firstTurn = executor.send(sessionId, 'hello', { agentKind: source, model: 'test-model', workingDir: dir }, { clientId: `c1-${source}` });
-    for (let i = 0; i < 40 && session.sent.length === 0; i += 1) {
-      await new Promise(resolve => setImmediate(resolve));
-    }
+    await executor.send(sessionId, 'hello', { agentKind: source, model: 'test-model', workingDir: dir }, { clientId: `c1-${source}` });
     assert.equal(session.sent.length, 1);
 
     session.emit({
@@ -211,8 +209,7 @@ test('turn-executor excludes pi and codex manualCompact status from productTurn 
       sessionInstanceId: session.instanceId,
       sessionTurnGeneration: session.generation,
     });
-    await firstTurn;
-    for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+    await terminal.promise;
 
     assert.equal(startedWorkers.length, 1);
     assert.equal(settledWorkers.length, 1);
@@ -235,7 +232,7 @@ test('turn-executor excludes pi and codex manualCompact status from productTurn 
       sessionInstanceId: session.instanceId,
       sessionTurnGeneration: session.generation,
     });
-    for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
 
     assert.equal(startedWorkers.length, 1);
     assert.equal(listActivityStarts.length, 1);
@@ -243,10 +240,9 @@ test('turn-executor excludes pi and codex manualCompact status from productTurn 
     assert.equal(boundProjects.length, 1);
     assert.equal(usageRunningStatuses.length, 1);
 
-    const secondTurn = executor.send(sessionId, 'follow up', { agentKind: source, model: 'test-model', workingDir: dir }, { clientId: `c2-${source}` });
-    for (let i = 0; i < 40 && session.sent.length < 2; i += 1) {
-      await new Promise(resolve => setImmediate(resolve));
-    }
+    terminal = Promise.withResolvers<void>();
+    await executor.send(sessionId, 'follow up', { agentKind: source, model: 'test-model', workingDir: dir }, { clientId: `c2-${source}` });
+    assert.equal(session.sent.length, 2);
     session.emit({
       type: 'status',
       source,
@@ -261,8 +257,7 @@ test('turn-executor excludes pi and codex manualCompact status from productTurn 
       sessionInstanceId: session.instanceId,
       sessionTurnGeneration: session.generation,
     });
-    await secondTurn;
-    for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+    await terminal.promise;
 
     assert.equal(startedWorkers.length, 2);
     assert.equal(settledWorkers.length, 2);
