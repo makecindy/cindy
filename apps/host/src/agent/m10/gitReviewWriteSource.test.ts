@@ -49,6 +49,11 @@ function ensureGitSeedTemplate() {
   git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedBare);
   git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedOther);
   git(seedRepo, 'init', '-q', '-b', 'main');
+  for (const repository of [seedRepo, seedBare, seedOther]) {
+    git(repository, 'config', 'gc.auto', '0');
+    git(repository, 'config', 'maintenance.auto', 'false');
+    git(repository, 'config', 'receive.autogc', 'false');
+  }
   git(seedRepo, 'config', 'core.autocrlf', 'false');
   fs.writeFileSync(path.join(seedRepo, 'guide.md'), '# Guide\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n');
   git(seedRepo, 'add', '-A');

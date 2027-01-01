@@ -22,15 +22,15 @@ export function createGhostExecutionPipe(ports: GhostExecutionPipePorts) {
       const ack = payload as {callId?:unknown; executionId?:unknown};
       const dispatcher = ports.dispatcher();
       if (typeof ack.callId !== 'string' || !dispatcher.acceptEvidence(id,ack.callId,ack.executionId)) return Promise.resolve({ok:false});
-      return dispatcher.flushReceipt(ack.callId).then(() => ({ok:true}));
+      return dispatcher.pendingReceipt(ack.callId)?.then(() => ({ ok: true })) ?? Promise.resolve({ ok: true });
     }
     if (type === 'tool-result' || type === 'tool-progress') {
       const dispatcher = ports.dispatcher();
       const outcome = type === 'tool-result' ? dispatcher.handleToolResult(id, payload) : dispatcher.handleToolProgress(id, payload);
       if (!outcome.accepted) ports.warn(`ghost ${type} rejected`, { id, reason: outcome.reason });
       const callId = (payload as {callId?:unknown}).callId;
-      if (outcome.accepted && typeof callId === 'string' && dispatcher.flushReceipt)
-        return dispatcher.flushReceipt(callId).then(() => ({ok:true}));
+      const receipt = outcome.accepted && typeof callId === 'string' && dispatcher.pendingReceipt?.(callId);
+      if (receipt) return receipt.then(() => ({ ok: true }));
       return Promise.resolve({ ok: true });
     }
     if (type === 'fetch-request') return ports.fetch(id, payload);

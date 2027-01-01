@@ -484,6 +484,19 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     cache.clear();
   });
 
+  it('expires preview cache entries on TTL when the wall clock moves backward', async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = createImagePreviewCache({ ttlMs: 5_000 });
+      expect(cache.set('a', Buffer.alloc(4, 1))).toBe(true);
+      vi.setSystemTime(Date.now() - 30 * 86_400_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(cache.size()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('serves videoCompat mp4 chunks and ranges over filePeer even when transcoded MP4 is larger than original WebM maxBytes', async () => {
     const webmPath = path.join(dir, 'drizzle-cross.webm');
     const rawWebm = Buffer.from('tiny-webm-source');

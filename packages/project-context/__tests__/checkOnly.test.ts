@@ -134,6 +134,28 @@ test('diff keeps binary paths and counts edits without quoting Unicode paths', a
   assert.equal(diff.deletions, 0);
 });
 
+function assertLockHint(output: string, cwd: string, lockPath: string) {
+  assert.match(output, /lock held/);
+  assert.match(output, /delete the lock file manually: /);
+  assert.ok(output.includes(path.relative(path.dirname(cwd), lockPath)), output);
+}
+
+for (const command of commands) {
+  test(`${command} skips a held lock, leaves it alone and says how to remove it`, (t) => {
+    const { cwd, paths, run } = setupKnowledgeRepo(t);
+    writeFileSync(paths.lockPath, 'held by writer');
+    const before = knowledgeFiles(paths.contextDir);
+
+    const result = run(command);
+
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assertLockHint(result.stdout, cwd, paths.lockPath);
+    assert.equal(readFileSync(paths.lockPath, 'utf8'), 'held by writer');
+    assert.deepEqual(knowledgeFiles(paths.contextDir), before);
+  });
+}
+
 function mtime(file: string): bigint {
   return statSync(file, { bigint: true }).mtimeNs;
 }
@@ -174,7 +196,7 @@ for (const legacy of [false, true]) {
 
       writeFileSync(lockPath, 'held by writer');
       const heldMtime = mtime(context);
-      assert.match(preview(), /lock held/);
+      assertLockHint(preview(), cwd, lockPath);
       assert.equal(readFileSync(lockPath, 'utf8'), 'held by writer');
       assert.equal(mtime(context), heldMtime);
 

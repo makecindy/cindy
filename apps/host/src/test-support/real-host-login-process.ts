@@ -28,6 +28,7 @@ export async function launchRealHost(
   cloudOwnerId: string,
   deviceId: string,
   signInService?: string,
+  unattended = false,
 ): Promise<SpawnedRealHost> {
   const homeDir = path.join(profileDir, 'home');
   const appDataDir = path.dirname(path.dirname(profileDir));
@@ -69,6 +70,7 @@ export async function launchRealHost(
     CINDY_TEST_CLOUD_EMAIL: `${cloudOwnerId}@example.test`,
     XDT_DEVICE_ID_OVERRIDE: deviceId,
     CINDY_TEST_SIGN_IN_SERVICE: signInService,
+    CINDY_TEST_UNATTENDED: unattended ? '1' : undefined,
     XDT_DISABLE_MODELS_FETCH: '1',
     GIT_NO_LAZY_FETCH: '1',
   };

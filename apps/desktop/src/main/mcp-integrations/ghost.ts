@@ -3683,8 +3683,10 @@ function getCindyGhostsMcpDeps(
       }
       const cardService = getGhostCardService();
       const callSessionContext = settingsCall?.context ?? resolveSessionContext();
-      const tracked = taskGhostCall && !startupToolName && !pageCall && !settingsCall;
-      if (tracked && (!sessionIdForConfirm || callSessionContext?.sessionId !== sessionIdForConfirm ||
+      const taskCall = taskGhostCall && !startupToolName && !pageCall && !settingsCall;
+      const tracked = taskCall && sessionContext?.remoteHostId == null;
+      if (taskCall && (!sessionIdForConfirm || callSessionContext?.sessionId !== sessionIdForConfirm ||
+          (callSessionContext.remoteHostId ?? null) !== (sessionContext?.remoteHostId ?? null) ||
           (callSessionContext.sessionInstanceId ?? null) !== sessionInstanceIdForGrant)) {
         try {
           for (const file of handoffFiles) await getGhostHandoffStore().delete(instanceId,file.ref,handoffRoot);
@@ -3730,7 +3732,7 @@ function getCindyGhostsMcpDeps(
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
-          ...(tracked || startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
+          ...(taskCall || startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
         });

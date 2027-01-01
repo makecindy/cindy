@@ -521,6 +521,7 @@ import {
   isFastRestorable,
   isSelectedSourceDisconnected,
   resolveRowSelection,
+  unavailableSelectionMessageKey,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
@@ -1782,7 +1783,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       loading: deviceProviders.loading,
       error: deviceProviders.error,
     })) {
-      return t('models.unified.draftSourceUnavailable');
+      return t(unavailableSelectionMessageKey({
+        providers: deviceProviders.providers,
+        providerId: draft.providerId,
+        modelId: draft.model,
+        agentKind: draft.agentKind,
+        visibility: deviceProviders.modelVisibilityOverrides,
+      }));
     }
     if (modelNeedsReselection(
       deviceProviders.modelVisibilityOverrides,
@@ -8168,12 +8175,11 @@ function NewSessionComposerPalette({
     }
     pendingGoalSkillRef.current = null;
     const isPluginSlash = activePluginEngine !== null;
-    const pluginSlashRemote = isPluginSlash && !!(activePluginEngine.engine as { deviceId?: string }).deviceId;
     const agentKind = isPluginSlash ? ('acp' as const) : draftAgentKind;
     const trimmedWorkingDir = workspaceKind === 'project' ? workingDir.trim() : '';
     const paletteCacheKey = buildComposerPaletteCacheKey(
       selectedDeviceId,
-      pluginSlashRemote ? 'acp:remote' : agentKind,
+      agentKind,
       trimmedWorkingDir,
     );
     return startSlashPaletteLoad({
@@ -8182,7 +8188,7 @@ function NewSessionComposerPalette({
       connect: () => openLink(selectedDeviceId),
       sources: {
         commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(agentKind),
-        skills: pluginSlashRemote ? undefined : () => maker.listAgentSkills(agentKind, {
+        skills: () => maker.listAgentSkills(agentKind, {
           ...(trimmedWorkingDir ? { workingDir: trimmedWorkingDir } : {}),
           forceReload: false,
         }),
@@ -8451,6 +8457,7 @@ function NewSessionComposerInput({
       voiceStartPending,
       sending: creating,
     }),
+    focused: isShareTargetFocused,
     tapEnabled: !creating && !creationPending && !voiceIsBusy && !voiceStartPending,
     inputFocused: firstMessageInputFocused,
     onHoldStart: () => {

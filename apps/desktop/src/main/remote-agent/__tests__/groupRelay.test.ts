@@ -52,6 +52,7 @@ let root: string;
 
 interface Started {
   input: HostedStartInput;
+  handle?: AgentSessionHandle;
   sends: unknown[];
   modelChanges: unknown[][];
   modelProbes: unknown[][];
@@ -155,6 +156,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
           getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
           setInteractionResolver() {},
         };
+        record.handle = handle;
         return handle;
       });
     },
@@ -3083,6 +3085,87 @@ describe('provider group "switch to another computer" for shared users', () => {
         for (const host of [env.owner, ...Object.values(env.members)]) await host.dispose();
       }
     });
+
+  describe('a message added to a running turn that fails', () => {
+    type Placement = 'local' | 'member';
+    const budgetPaused = () => { throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] guest budget'); };
+
+    async function runningTurn(placement: Placement) {
+      const gate = { paused: false, current: true, allowed: (): boolean => true, check: async (): Promise<'ok'> => 'ok' };
+      const lostSteers: Array<() => Promise<unknown>> = [];
+      const onSteer = vi.fn<() => void>();
+      const executor = { onSteer, checkHostedReserve: () => gate.check(), modelAccess: { isAllowed: () => gate.allowed() } };
+      const env = setup({
+        plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI }],
+        isMemberAllowed: () => !gate.paused,
+        owner: { isOwnerCurrent: () => gate.current, ...(placement === 'local' ? executor : {}) },
+        mini: placement === 'member' ? executor : {},
+        intercept: async (_device, request, forward) => {
+          const value = await forward();
+          if (request.op === 'call' && request.method === 'steer') await lostSteers.shift()?.();
+          return value;
+        },
+      });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION));
+      const engine = (placement === 'local' ? env.ownerStarted : env.memberStarted.mini)[0];
+      return { gate, lostSteers, onSteer, engine,
+        steer: () => guest.client.call('steer', [{ content: 'one more thing', attachments: [] }, {}])
+          .then(() => { throw new Error('was sent'); }, (error: unknown) => error as RemoteAgentRemoteError),
+        async close() {
+          await guest.client.close('close', 'navigation');
+          for (const host of [env.owner, ...Object.values(env.members)]) await host.dispose();
+        } };
+    }
+    type Turn = Awaited<ReturnType<typeof runningTurn>>;
+
+    const refusals: Array<[string, Placement[], (turn: Turn) => void, RegExp]> = [
+      ['the member is paused', ['local', 'member'], turn => { turn.gate.paused = true; }, /member is paused or no longer available/],
+      ['the provider is no longer allowed', ['local'], turn => { turn.gate.allowed = () => false; }, /not allowed for remote use/],
+      ['the provider is no longer allowed', ['member'], turn => { turn.gate.allowed = () => false; }, /^\[REMOTE_AGENT_UNAVAILABLE\] (?!.*not allowed)/],
+      ['the budget is used up', ['local', 'member'], turn => { turn.gate.allowed = budgetPaused; }, /guest budget/],
+      ['the agent cannot take it', ['local', 'member'], turn => { Reflect.deleteProperty(turn.engine.handle!, 'steer'); }, /steer is not supported/],
+      ['the task has ended', ['local'], turn => { turn.gate.check = async () => {
+        turn.gate.current = false;
+        setImmediate(() => { turn.gate.current = true; });
+        return 'ok';
+      }; }, /task has ended/],
+    ];
+    it.each(refusals.flatMap(([reason, placements, refuse, message]) =>
+      placements.map(placement => ({ reason, placement, refuse, message }))))(
+      'was not sent if $reason ($placement)', async ({ placement, refuse, message }) => {
+        const turn = await runningTurn(placement);
+        try {
+          refuse(turn);
+
+          const failure = await turn.steer();
+
+          expect(failure.message).toMatch(message);
+          expect(classifySteerFailure(failure)).toBe('not-inserted-queue-allowed');
+          expect(turn.onSteer).not.toHaveBeenCalled();
+        } finally { await turn.close(); }
+      });
+
+    it.each(['local', 'member'] as const)('may have been sent if the agent fails after taking it (%s)', async placement => {
+      const turn = await runningTurn(placement);
+      try {
+        turn.onSteer.mockImplementation(() => { throw new Error('connection to the engine was lost'); });
+
+        expect(classifySteerFailure(await turn.steer())).toBe('uncertain');
+        expect(turn.onSteer).toHaveBeenCalledTimes(1);
+      } finally { await turn.close(); }
+    });
+
+    it('may have been sent if the connection to the member drops after forwarding it', async () => {
+      const turn = await runningTurn('member');
+      try {
+        turn.lostSteers.push(async () => { throw new Error('[REMOTE_AGENT_UNAVAILABLE] connection lost'); });
+        turn.onSteer.mockImplementation(() => { throw new Error('[REMOTE_AGENT_UNAVAILABLE] connection lost'); });
+
+        expect(classifySteerFailure(await turn.steer())).toBe('uncertain');
+        expect(turn.onSteer).toHaveBeenCalledTimes(1);
+      } finally { await turn.close(); }
+    });
+  });
 
   it.each((['local', 'member'] as const).flatMap(placement =>
     (['permission-policy', 'plain-preflight'] as const).flatMap(mode =>

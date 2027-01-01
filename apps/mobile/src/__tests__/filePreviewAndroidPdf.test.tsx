@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
+import { clearPeerMedia, recordPeerMedia, releasePeerMedia } from '@/device-link/peerFileRegistry';
 import { i18n } from '@/i18n';
 
 const state = vi.hoisted(() => ({
@@ -165,11 +166,13 @@ vi.mock('@/session/MarkdownFileReader', () => ({}));
 vi.mock('@/session/mediaPlayerWebView', () => ({}));
 vi.mock('@/session/NativeVideoPlayer', () => ({}));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
-vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ onClose, onSaveFile, images, initialUrl }: {
+vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ embedded, onClose, onSaveFile, images, initialUrl }: {
+  embedded?: { onDragAway(): void };
   onClose(): void; onSaveFile?: (...args: unknown[]) => unknown; images?: Array<{ payload?: { media?: Record<string, unknown> } }>; initialUrl?: string;
 }) => (
   <div>
     <button data-testid="lightbox.close" onClick={onClose} />
+    <button data-testid="lightbox.dragAway" onClick={embedded?.onDragAway} />
     {onSaveFile ? <button data-testid="lightbox.save" onClick={() => {
       const media = images?.[0]?.payload?.media ?? { kind: 'image', url: initialUrl, title: 'image', previewable: false };
       Promise.resolve(onSaveFile(media, initialUrl, media.mimeType, state.lightboxSignal)).then(
@@ -265,6 +268,24 @@ describe('Android file preview navigation', () => {
     expect(state.back).not.toHaveBeenCalled();
     act(() => lightbox()!.click());
     expect(state.back).toHaveBeenCalledOnce();
+  });
+
+  it.each([['dragAway', false], ['close', true]])('leaves with the image still on the page after %s: %s', async (action, stays) => {
+    state.params.relPath = 'docs/sample.png';
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      { name: 'sample.png', relPath: state.params.relPath, type: 'file', size: 500, mtimeMs: 1 },
+    ]);
+    state.exportFile.mockResolvedValue('file:///sample.png');
+    await renderFocused(true);
+    const image = () => host.querySelector('[data-testid="filePreview.imagePage"]') !== null;
+    expect(image()).toBe(true);
+    act(() => host.querySelector<HTMLButtonElement>(`[data-testid="lightbox.${action}"]`)!.click());
+    expect(state.back).toHaveBeenCalledOnce();
+    expect(image()).toBe(stays);
+    await renderFocused(false);
+    expect(image()).toBe(stays);
+    await renderFocused(true);
+    expect(image()).toBe(true);
   });
 
   it('keeps Markdown image dismissal local and discards the overlay on blur', async () => {
@@ -509,6 +530,52 @@ describe('Android PDF preview', () => {
     await act(async () => { button!.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
     expect(state.lightboxSaveResult).toBe('FILE_SAVE_FAILED');
     expect(host.querySelector('[data-testid="filePreview.notice"]')).toBeNull();
+  });
+});
+
+describe('PDF preview of a file fetched into temporary storage', () => {
+  const files = new Set<string>();
+  function staged(name: string) {
+    const uri = `file:///cache/peer/${name}`;
+    files.add(uri);
+    recordPeerMedia({ ossKey: '', size: 1, mimeType: 'application/pdf' }, uri, () => { files.delete(uri); });
+    return uri;
+  }
+  function readOnce(uri: string) {
+    const readable = files.has(uri);
+    releasePeerMedia(uri);
+    return readable;
+  }
+  const readerUri = () => host.querySelector('[data-testid="pdf.reader"]')?.getAttribute('data-uri');
+
+  beforeEach(() => { vi.useFakeTimers(); files.clear(); });
+  afterEach(() => { clearPeerMedia(); vi.useRealTimers(); });
+
+  it.each([0, 6 * 60_000])('stays readable for a retry %i ms after the first read and is deleted on leaving', async (wait) => {
+    const uri = staged('report.pdf');
+    state.exportFile.mockResolvedValue(uri);
+    await renderFocused(true);
+    expect(readerUri()).toBe(uri);
+    expect(readOnce(uri)).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(wait); });
+    expect(readOnce(uri)).toBe(true);
+    await act(async () => { root.render(null); });
+    expect(files.has(uri)).toBe(false);
+  });
+
+  it('keeps the current file and lets one from a cancelled request expire', async () => {
+    const fresh = staged('fresh.pdf');
+    let finish!: (url: string) => void;
+    state.exportFile.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; })).mockResolvedValue(fresh);
+    await renderFocused(true);
+    await renderFocused(false);
+    await renderFocused(true);
+    const stale = staged('stale.pdf');
+    await act(async () => { finish(stale); });
+    expect(readerUri()).toBe(fresh);
+    await act(async () => { await vi.advanceTimersByTimeAsync(6 * 60_000); });
+    expect(files.has(stale)).toBe(false);
+    expect(files.has(fresh)).toBe(true);
   });
 });
 

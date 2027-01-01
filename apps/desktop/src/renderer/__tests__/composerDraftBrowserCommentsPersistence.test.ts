@@ -103,8 +103,37 @@ describe('composer draft browserComments persistence', () => {
   let remotePushCb: {
     current: ((push: { deviceId: string; channel: string; payload: unknown }) => void) | null;
   };
+  let pendingStoreOps: Set<Promise<void>>;
+  let releaseTestGates: Array<() => void>;
+
+  function trackStoreOp<T>(op: Promise<T>): Promise<T> {
+    const tracked = op.then(
+      () => undefined,
+      () => undefined,
+    );
+    pendingStoreOps.add(tracked);
+    void tracked.finally(() => {
+      pendingStoreOps.delete(tracked);
+    });
+    return op;
+  }
+
+  function createTrackedDraftStore(options: Parameters<typeof createComposerDraftStore>[0]) {
+    const raw = createComposerDraftStore(options);
+    return {
+      ...raw,
+      get: (...args: Parameters<typeof raw.get>) => trackStoreOp(raw.get(...args)),
+      list: () => trackStoreOp(raw.list()),
+      listSnapshot: () => trackStoreOp(raw.listSnapshot()),
+      mutate: (...args: Parameters<typeof raw.mutate>) => trackStoreOp(raw.mutate(...args)),
+      clearForLifecycle: (...args: Parameters<typeof raw.clearForLifecycle>) =>
+        trackStoreOp(raw.clearForLifecycle(...args)),
+    };
+  }
 
   beforeEach(() => {
+    pendingStoreOps = new Set();
+    releaseTestGates = [];
     localStorage.clear();
     resetComposerDraftSyncForTest();
     setComposerDraftRemoteSessionResolver(undefined);
@@ -136,12 +165,16 @@ describe('composer draft browserComments persistence', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     setComposerDraftRemoteSessionResolver(undefined);
     resetComposerDraftSyncForTest();
+    for (const release of releaseTestGates.splice(0)) release();
+    while (pendingStoreOps.size > 0) {
+      await Promise.all([...pendingStoreOps]);
+    }
     vi.unstubAllGlobals();
     localStorage.clear();
-    fs.rmSync(tmpProfile, { recursive: true, force: true });
+    await fs.promises.rm(tmpProfile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   function attachHostDraftStore(options: { ownerScope?: () => string } = {}) {
@@ -149,7 +182,7 @@ describe('composer draft browserComments persistence', () => {
       current: null,
     };
     const ownerScope = options.ownerScope ?? (() => 'owner-a');
-    const store = createComposerDraftStore({
+    const store = createTrackedDraftStore({
       resolveOwnerScope: ownerScope,
       resolveProfileRoot: () => tmpProfile,
       resolveFilePath: () => path.join(tmpProfile, ownerScope(), 'composer-drafts.json'),
@@ -530,10 +563,11 @@ describe('composer draft browserComments persistence', () => {
     const firstGate = new Promise<void>((resolve) => {
       releaseFirstWrite = resolve;
     });
+    releaseTestGates.push(releaseFirstWrite);
     const onChangedListener: { current: ((event: ComposerDraftChangedEvent) => void) | null } = {
       current: null,
     };
-    const store = createComposerDraftStore({
+    const store = createTrackedDraftStore({
       resolveOwnerScope: () => 'owner-a',
       resolveProfileRoot: () => tmpProfile,
       resolveFilePath: () => path.join(tmpProfile, 'owner-a', 'composer-drafts.json'),
@@ -548,14 +582,18 @@ describe('composer draft browserComments persistence', () => {
       composerDraft: {
         list: () => store.list(),
         get: (sessionKey: string) => store.get(sessionKey),
-        mutate: vi.fn(async (mutation: ComposerDraftMutation) => {
-          if (mutation.op === 'setBrowserComments' && !heldOnce) {
-            heldOnce = true;
-            firstWriteStarted();
-            await firstGate;
-          }
-          return store.mutate(mutation, { caller: 'local' });
-        }),
+        mutate: vi.fn((mutation: ComposerDraftMutation) =>
+          trackStoreOp(
+            (async () => {
+              if (mutation.op === 'setBrowserComments' && !heldOnce) {
+                heldOnce = true;
+                firstWriteStarted();
+                await firstGate;
+              }
+              return store.mutate(mutation, { caller: 'local' });
+            })(),
+          ),
+        ),
         onChanged: (cb: (event: ComposerDraftChangedEvent) => void) => {
           onChangedListener.current = cb;
           return () => {
@@ -820,7 +858,7 @@ describe('composer draft browserComments persistence', () => {
       current: null,
     };
     const draftFile = path.join(tmpProfile, 'owner-a', 'composer-drafts.json');
-    const store = createComposerDraftStore({
+    const store = createTrackedDraftStore({
       resolveOwnerScope: () => 'owner-a',
       resolveProfileRoot: () => tmpProfile,
       resolveFilePath: () => draftFile,
@@ -840,6 +878,7 @@ describe('composer draft browserComments persistence', () => {
       const gate = new Promise<void>((resolve) => {
         release = resolve;
       });
+      releaseTestGates.push(release);
       const entry = { started, startedPromise, release, gate };
       addGates.set(id, entry);
       return entry;
@@ -849,16 +888,20 @@ describe('composer draft browserComments persistence', () => {
       composerDraft: {
         list: () => store.list(),
         get: (sessionKey: string) => store.get(sessionKey),
-        mutate: vi.fn(async (mutation: ComposerDraftMutation) => {
-          if (mutation.op === 'addAttachment') {
-            const gate = addGates.get(mutation.attachment.id);
-            if (gate) {
-              gate.started();
-              await gate.gate;
-            }
-          }
-          return store.mutate(mutation, { caller: 'local' });
-        }),
+        mutate: vi.fn((mutation: ComposerDraftMutation) =>
+          trackStoreOp(
+            (async () => {
+              if (mutation.op === 'addAttachment') {
+                const gate = addGates.get(mutation.attachment.id);
+                if (gate) {
+                  gate.started();
+                  await gate.gate;
+                }
+              }
+              return store.mutate(mutation, { caller: 'local' });
+            })(),
+          ),
+        ),
         onChanged: (cb: (event: ComposerDraftChangedEvent) => void) => {
           onChangedListener.current = cb;
           return () => {

@@ -1,4 +1,4 @@
-import type { TurnPermissionOrigin, TurnPermissionPolicy } from '@cindy/maker-core';
+import type { PermissionMode, TurnPermissionOrigin, TurnPermissionPolicy } from '@cindy/maker-core';
 import {
   adaptImBotToExecutionSubject,
   adaptPeerInboxToExecutionSubject,
@@ -7,7 +7,9 @@ import {
   deriveExecutionActor,
   evaluateTurnExecutionPolicy,
   isExternalAutoReviewRequester,
+  requiresUnattachedExternalMemoryGuard,
   resolveHostExecutionSubject,
+  resolveImTurnEffectivePermissionMode,
   type ExecutionActor,
   type ExecutionSubject,
   type ForceConfirmProfile,
@@ -98,6 +100,42 @@ export function evaluateImBotTurn(
     taskPermissionMode: input.taskPermissionMode,
     guestCapped: input.guestCapped,
   });
+}
+
+function toPermissionMode(mode: string | null | undefined): PermissionMode | null {
+  if (
+    mode === 'ask'
+    || mode === 'acceptEdits'
+    || mode === 'auto'
+    || mode === 'bypassPermissions'
+    || mode === 'plan'
+    || mode === 'default'
+  ) {
+    return mode;
+  }
+  return null;
+}
+
+export function resolveImBotTurnEffectivePermissionMode(
+  input: ImBotAdapterInput & { readonly basePermissionMode?: string | null },
+): PermissionMode | null {
+  const resolved = resolveImTurnEffectivePermissionMode(adaptImBotToExecutionSubject(input), {
+    basePermissionMode: input.basePermissionMode,
+    configuredPermissionMode: input.configuredPermissionMode,
+    guestCapped: input.guestCapped,
+  });
+  return toPermissionMode(resolved) ?? toPermissionMode(input.basePermissionMode);
+}
+
+export function shouldBlockImBotGuestMemoryWithoutTurnPolicy(
+  input: ImBotAdapterInput & { readonly taskPermissionMode?: string | null },
+): boolean {
+  const subject = adaptImBotToExecutionSubject(input);
+  const evaluation = evaluateTurnExecutionPolicy(subject, {
+    taskPermissionMode: input.taskPermissionMode,
+    guestCapped: input.guestCapped,
+  });
+  return requiresUnattachedExternalMemoryGuard(subject, evaluation);
 }
 
 export function resolveImBotExecutionActor(

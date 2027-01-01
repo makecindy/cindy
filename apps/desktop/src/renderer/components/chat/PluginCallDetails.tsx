@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { parsePluginStoragePart } from '../../../shared/pluginIdentity';
+import { parsePluginStoragePart, resolvePluginLibraryStorageKey } from '../../../shared/pluginIdentity';
 import type { PluginCallRow } from '../../../shared/pluginCall';
 import type { localCallInput } from '../../../shared/pluginCallMessage';
 
@@ -13,11 +13,13 @@ type Props = {
 };
 
 export function candidates(rows: PluginCallRow[], { toolUseId, input }: Props) {
+  const id = input.ghost_id;
+  const storageId = id?.includes('/') ? resolvePluginLibraryStorageKey(id) : id;
   const compatible = rows.filter((row) => {
     const key = parsePluginStoragePart(row.logicalGhostId);
     return (
       (!input.tool || input.tool === row.toolName) &&
-      (!input.ghost_id || input.ghost_id === key?.ghostId || input.ghost_id === row.ghostId) &&
+      (!id || id === key?.ghostId || storageId === row.ghostId || storageId === row.logicalGhostId) &&
       (input.namespace === undefined || key?.namespace === input.namespace)
     );
   });

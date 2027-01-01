@@ -5514,6 +5514,21 @@ describe('local plugin settings task authorization', () => {
     for (const id of seen) expect(cards.inFlightCallInfoOf(id)).toBeNull();
   });
 
+  it.each([
+    [{ ok: true, result: { ok: false, errorCode: 'MODEL_NOT_OFFERED', message: ' Choose another model. ' } },
+      { ok: false, errorCode: 'SETTING_UPDATE_REJECTED', reason: 'MODEL_NOT_OFFERED', message: 'Choose another model.' }],
+    [{ ok: true, result: { ok: false, errorCode: 'not a code', message: 7 } }, { ok: false, errorCode: 'SETTING_UPDATE_REJECTED' }],
+    [{ ok: true, result: { ok: false, errorCode: 'SETTING_REVISION_CHANGED' } }, { ok: false, errorCode: 'SETTING_REVISION_CHANGED' }],
+    [{ ok: true, result: { value: 'after', revision: 'r2' } }, { ok: false, errorCode: 'SETTING_UPDATE_UNCONFIRMED' }],
+    [{ ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: 'x'.repeat(900) }, { ok: false, errorCode: 'PLUGIN_TOOL_ERROR', message: 'x'.repeat(500) }],
+  ] as const)('reports why a settings update was not saved: %j', async (reply, expected) => {
+    const { settings } = fixture();
+    dispatchMock.mockImplementationOnce(async () => ({ ok: true, result: { value: 'before', revision: 'r1' } }))
+      .mockImplementationOnce(async () => reply);
+    await expect(settings(target, { action: 'update', key: 'digest', value: 'after', revision: 'r1' })).resolves
+      .toEqual({ ...expected, request_device_id: 'test-device', execution_device_id: 'test-device' });
+  });
+
   it('ends task authority on cancellation while the settings tool is still pending', async () => {
     const { cards, settings } = fixture();
     const stop = new AbortController();
@@ -5964,6 +5979,19 @@ describe('SSH task plugin file handoff', async () => {
     dirDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'dir-ticket' } }));
     saveDepositMock.mockReset();
     saveDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
+  });
+
+  it.each(['ssh-1', null])('only requests a local receipt for a local task (remoteHostId=%s)', async remoteHostId => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId, isCurrent: () => true });
+    expect(await call(remoteHostId, { taskGhostCall: true, agentToolUseId: 'event', attachments: [image] })).toMatchObject({ ok: true });
+    expect(dispatchMock).toHaveBeenCalledOnce();
+    const dispatched = dispatchMock.mock.calls[0]![0];
+    if (remoteHostId) {
+      expect(confirmRequestMock).toHaveBeenCalledOnce();
+      expect(dispatched).not.toHaveProperty('record');
+    } else {
+      expect(dispatched.record).toMatchObject({ toolUseId: 'event' });
+    }
   });
 
   it.each(handoffs)('does not hand over %s when the user denies the controller path', async (_lane, input) => {

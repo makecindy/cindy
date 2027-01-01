@@ -550,6 +550,7 @@ export interface SessionImportShareSessionRow {
   effort: string;
   permissionMode: string;
   providerId: string | null;
+  agentDeviceId?: string;
   status: string;
   shareOriginId?: string;
   sdkSessionId: string | null;

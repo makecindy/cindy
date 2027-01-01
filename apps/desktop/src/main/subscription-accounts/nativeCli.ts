@@ -7,10 +7,8 @@ import path from 'node:path';
 import { readCodexLocalAuthPreview } from '../maker-host/codex-local-auth-state.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import type { AccountRateLimitsResponse, AuthState } from '@cindy/maker-core';
-import { CINDY_CLI_PROXY_BRIDGE_ENV_KEY, hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
-import { ensureCliProxyBridge } from '../maker-host/cli-proxy-bridge.js';
-import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
+import { codexCliProxyEnv, codexLoginProxyEnv } from '../maker-host/codex-cli-proxy-env.js';
 import {
   refreshClaudeCliLoginStatus,
   readClaudeCliPlanUsage,
@@ -23,7 +21,7 @@ import type { ClaudeLongLivedTokenSource } from '@cindy/maker-core/claude-cli-lo
 import { parseClaudeOAuthUsageResponse } from '../../shared/claudeSubscriptionUsage.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { AccountServiceUnreachableError, CodexAccountReadClosedError, isAccountServiceUnreachable } from './accountServiceError.js';
+import { AccountServiceUnreachableError, CodexAccountReadRefusedError, CodexAccountReadClosedError, isAccountServiceUnreachable } from './accountServiceError.js';
 import { codexResetCreditExpiries } from './codexResetCredits.js';
 import { classifyCodexDiagnostic, codexProfileEnv, collectCodexDiagnostic, replaceCodexProfileLogin, runCodexProfileLogin } from './codexProfileLogin.js';
 import { readCodexTokenFile, readCodexTokens } from './codexTokenFile.js';
@@ -79,32 +77,27 @@ function codexFailure(reason: string, connectionClosed = false): Error {
   return connectionClosed ? new CodexAccountConnectionClosedError(reason) : new Error(reason);
 }
 
+function codexErrorMessage(error: unknown): string {
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === 'string' ? message : '';
+}
+
+function codexRefused(): Error {
+  logCodexFailure('codex_rpc_error');
+  return new CodexAccountReadRefusedError('codex_rpc_error');
+}
+
 function codexRequestError(error: unknown): Error {
-  const message = typeof (error as { message?: unknown })?.message === 'string'
-    ? (error as { message: string }).message : '';
-  return codexFailure(classifyCodexDiagnostic(message) ?? 'codex_rpc_error');
+  return codexFailure(classifyCodexDiagnostic(codexErrorMessage(error)) ?? 'codex_rpc_error');
 }
 
 async function codexAccountReadEnv(directory: string): Promise<Record<string, string>> {
   const env = codexProfileEnv(directory);
-  if (hasProxyEnvConfig()) return env;
-  const exclusions = [process.env.NO_PROXY, process.env.no_proxy, 'localhost', '127.0.0.1', '::1']
-    .flatMap(value => value?.split(',') ?? []).map(entry => entry.trim()).filter(Boolean);
-  const noProxy = [...new Set(exclusions)].join(',');
-  let bridge: string;
   try {
-    bridge = await ensureCliProxyBridge(resolveDesktopOutboundProxy);
+    return { ...env, ...await codexCliProxyEnv() };
   } catch {
     throw codexFailure('codex_unreachable');
   }
-  return {
-    ...env,
-    HTTPS_PROXY: bridge,
-    https_proxy: bridge,
-    [CINDY_CLI_PROXY_BRIDGE_ENV_KEY]: bridge,
-    NO_PROXY: noProxy,
-    no_proxy: noProxy,
-  };
 }
 
 export type NativeAccountState = AuthState & {
@@ -307,6 +300,9 @@ export function codexAccountRpc(
 }
 
 const CODEX_RPC_RETRY_DELAY_MS = 150;
+const UNEXPLAINED_CODEX_ROUTING_FAILURE = 'workspace routing discovery failed';
+const CODEX_ROUTING_EXPLANATION_TIMEOUT_MS = 3_000;
+const CODEX_USAGE_REQUEST_NOT_SENT = /^failed to fetch codex rate limits: error sending request\b/;
 const CODEX_ACCOUNT_EXIT_GRACE_MS = 1_500;
 const CODEX_ACCOUNT_KILL_CONFIRM_MS = 500;
 const CODEX_ACCOUNT_TASKKILL_TIMEOUT_MS = 5_000;
@@ -449,10 +445,12 @@ async function runCodexAccountRpcOnce(
     let buffer = '';
     const results: unknown[] = [];
     let expectedId: number | undefined = 1;
+    let explanationTimer: NodeJS.Timeout | undefined;
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(explanationTimer);
       if (!error && readOnly && process.platform === 'win32') closeWindowsAccountProbe(child);
       else terminateCodexRpcProcess(child);
       if (error) reject(error);
@@ -460,14 +458,14 @@ async function runCodexAccountRpcOnce(
     };
     const startTimeout = () => setTimeout(
       () => {
+        if (explanationTimer) return finish(codexRefused());
         logCodexFailure('codex_unreachable');
         finish(new AccountServiceUnreachableError('Codex account read timed out'));
       }, 15_000);
     let timer = startTimeout();
     const send = (message: unknown) => child.stdin.write(JSON.stringify(message) + '\n');
-    const dispatch = async () => {
+    const dispatch = async (request: typeof requests[number], id: number) => {
       try {
-        const request = requests[results.length];
         request.checkPrevious?.(results.at(-1));
         if (canDispatch) {
           const allowed = canDispatch();
@@ -476,14 +474,19 @@ async function runCodexAccountRpcOnce(
         }
         if (!settled) {
           checkCredential?.();
-          expectedId = results.length + 2;
-          send({ id: expectedId, method: request.method, params: request.params });
+          expectedId = id;
+          send({ id, method: request.method, params: request.params });
         }
       } catch {
         finish(new Error('Codex account changed before dispatch'));
       }
     };
+    const dispatchNext = () => dispatch(requests[results.length], results.length + 2);
+    const needsExplanation = (error: unknown) => expectedId !== 1
+      && requests[results.length].method === 'account/read'
+      && codexErrorMessage(error) === UNEXPLAINED_CODEX_ROUTING_FAILURE;
     const finishClosed = () => {
+      if (explanationTimer) return finish(codexRefused());
       const reason = diagnostic() ?? 'codex_cli_exited';
       if (willRetryOnClose) {
         logCodexFailure(reason);
@@ -533,17 +536,26 @@ async function runCodexAccountRpcOnce(
           continue;
         }
         if (expectedId === undefined || message.id !== expectedId) continue;
+        if (explanationTimer)
+          return finish(CODEX_USAGE_REQUEST_NOT_SENT.test(codexErrorMessage(message.error))
+            ? codexFailure('codex_unreachable') : codexRefused());
+        if (message.error && needsExplanation(message.error)) {
+          explanationTimer = setTimeout(() => finish(codexRefused()), CODEX_ROUTING_EXPLANATION_TIMEOUT_MS);
+          expectedId = undefined;
+          void dispatch({ method: 'account/rateLimits/read', params: {} }, requests.length + 2);
+          continue;
+        }
         if (message.error) return finish(codexRequestError(message.error));
         expectedId = undefined;
         if (message.id === 1) {
           send({ method: 'initialized', params: {} });
-          void dispatch();
+          void dispatchNext();
         } else {
           results.push(message.result);
           if (results.length === requests.length) return finish();
           clearTimeout(timer);
           timer = startTimeout();
-          void dispatch();
+          void dispatchNext();
         }
       }
     });
@@ -623,8 +635,8 @@ export async function loginNativeAccount(
     await replaceCodexProfileLogin(binary, directory, signal, codexFailure, async staging => {
       if ((await readCodexLocalAuthPreview(staging)).authSource !== 'oauth') throw new Error('not_a_subscription');
       if (signal.aborted) throw new Error('login_cancelled');
-    });
-  } else await runCodexProfileLogin(binary, directory, signal, codexFailure);
+    }, codexLoginProxyEnv);
+  } else await runCodexProfileLogin(binary, directory, signal, codexFailure, codexLoginProxyEnv);
   let state: Awaited<ReturnType<typeof readNativeAccount>>;
   try {
     state = await readNativeAccount(provider, directory);

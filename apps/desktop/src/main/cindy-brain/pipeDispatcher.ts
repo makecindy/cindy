@@ -115,8 +115,8 @@ export function toolNotFoundMessage(
 export class GhostPipeDispatcher {
   private readonly receipts = new Map<string,Promise<unknown>>();
 
-  async flushReceipt(callId:string) {
-    await this.receipts.get(callId);
+  pendingReceipt(callId: string) {
+    return this.receipts.get(callId);
   }
 
   private recordReceipt(id:string, write:Promise<unknown>) {

@@ -187,6 +187,9 @@ export interface ShareImportDraftPrefs {
   planMode?: boolean;
   fastMode?: boolean | 'ultrafast';
   providerId?: string | null;
+  agentDeviceId?: string;
+  handoffOnly?: true;
+  agentKind?: Exclude<XdtshareAgentKind, 'acp'>;
 }
 
 export interface CommitShareImportOptions {
@@ -552,7 +555,7 @@ function buildSessionRow(params: {
   newId: string;
   agentKind: XdtshareAgentKind;
   manifestProviderId?: string | null;
-  normalizeMigratedAcpProvider?: boolean;
+  migrated?: boolean;
   title: string;
   workspaceKind: string;
   orcaRole: 'lead' | 'worker' | null;
@@ -570,7 +573,6 @@ function buildSessionRow(params: {
 }): SessionImportShareSessionRow {
   const {
     newId,
-    agentKind,
     title,
     workspaceKind,
     orcaRole,
@@ -581,6 +583,8 @@ function buildSessionRow(params: {
     now,
   } = params;
   const draftPrefs = params.applyDraftPrefs ? params.draftPrefs : null;
+  const agentKind =
+    (params.migrated && draftPrefs?.handoffOnly ? draftPrefs.agentKind : undefined) ?? params.agentKind;
   const str = (v: unknown, fallback: string): string => (typeof v === 'string' && v ? v : fallback);
   const num = (v: unknown, fallback: number): number =>
     typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -593,7 +597,7 @@ function buildSessionRow(params: {
         ? params.manifestProviderId
         : null;
   const snapshotProviderId =
-    isAcp && params.normalizeMigratedAcpProvider
+    isAcp && params.migrated
       ? (canonicalAcpProviderId(rawSnapshotProviderId) ?? rawSnapshotProviderId)
       : rawSnapshotProviderId;
   const effort = isAcp
@@ -632,6 +636,7 @@ function buildSessionRow(params: {
     effort: EFFORTS.has(effort) ? effort : 'high',
     permissionMode: PERMISSION_MODES.has(permissionMode) ? permissionMode : isAcp ? 'ask' : 'auto',
     providerId,
+    ...(params.migrated && draftPrefs?.agentDeviceId ? { agentDeviceId: draftPrefs.agentDeviceId } : {}),
     status: params.status ?? 'active',
     sdkSessionId: isAcp ? null : activeSdkSessionId,
     shareOriginId: params.shareOriginId,
@@ -1012,9 +1017,12 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       }
     }
 
+    const leadHandoffOnly = !!runtimeScope.migration && opts.draftPrefs?.handoffOnly === true;
+    const workerHandoffOnly = (plan: WorkerImportPlan) =>
+      runtimeScope.migration?.memberPrefs?.get(plan.newId)?.handoffOnly === true;
     if (runtimeScope.migration) {
       const availableAcpProviders = runtimeScope.migration.availableAcpProviders;
-      if (manifest.agentKind === 'acp') {
+      if (manifest.agentKind === 'acp' && !leadHandoffOnly) {
         const requiredProvider = resolveCanonicalAcpProviderId(sessionSnapshot, manifest.providerId);
         if (!requiredProvider || !availableAcpProviders?.has(requiredProvider)) {
           throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
@@ -1025,14 +1033,6 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TEAM_CHANGED');
       const matched = new Set<string>();
       for (const plan of workerPlans) {
-        if (!runtimeScope.migration.agentPrefs?.[plan.manifest.agentKind])
-          throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
-        if (plan.manifest.agentKind === 'acp') {
-          const requiredProvider = resolveCanonicalAcpProviderId(plan.snapshot, plan.manifest.providerId);
-          if (!requiredProvider || !availableAcpProviders?.has(requiredProvider)) {
-            throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
-          }
-        }
         const member = workers.find(
           (worker) => worker.sourceSessionId === plan.snapshot.migrationSourceId,
         );
@@ -1041,6 +1041,16 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         matched.add(member.sessionId);
         plan.newId = member.sessionId;
         plan.workingDir = member.workingDir;
+        if (!workerHandoffOnly(plan)) {
+          if (!runtimeScope.migration.memberPrefs?.has(plan.newId) &&
+              !runtimeScope.migration.agentPrefs?.[plan.manifest.agentKind])
+            throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
+          if (plan.manifest.agentKind === 'acp') {
+            const requiredProvider = resolveCanonicalAcpProviderId(plan.snapshot, plan.manifest.providerId);
+            if (!requiredProvider || !availableAcpProviders?.has(requiredProvider))
+              throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
+          }
+        }
         if (!(await guarded(() => fsp.stat(member.workingDir, { bigint: true }))).isDirectory())
           throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_WORKSPACE_CHANGED');
       }
@@ -1063,7 +1073,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       assertStillValid();
     }
 
-    const portableActiveSdkSessionId = manifest.activeSdkSessionId;
+    const portableActiveSdkSessionId = leadHandoffOnly ? null : manifest.activeSdkSessionId;
     if (portableActiveSdkSessionId && !isSafePathSegment(portableActiveSdkSessionId)) {
       throw new XdtshareError(
         'SHARE_FILE_INVALID',
@@ -1117,7 +1127,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       rebuildNativeContext();
       return nextId;
     };
-    const bundledTranscripts = originalBundledTranscripts;
+    const bundledTranscripts = leadHandoffOnly ? [] : originalBundledTranscripts;
     for (const plan of workerPlans) {
       if (plan.manifest.activeSdkSessionId && !isSafePathSegment(plan.manifest.activeSdkSessionId)) {
         throw new XdtshareError(
@@ -1133,10 +1143,11 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
     const externalTranscripts: ReadonlyMap<string, string> =
       runtimeScope.migration?.externalTranscripts ?? new Map();
     const referencedTranscriptPaths = new Set(
-      [bundledTranscripts, ...workerPlans.map((plan) => plan.bundledTranscripts ?? [])]
+      [originalBundledTranscripts, ...workerPlans.map((plan) => plan.bundledTranscripts ?? [])]
         .flat()
         .map((transcript) => transcript.path),
     );
+    for (const plan of workerPlans) if (workerHandoffOnly(plan)) plan.bundledTranscripts = [];
     for (const transcriptPath of externalTranscripts.keys()) {
       if (!referencedTranscriptPaths.has(transcriptPath))
         throw new XdtshareError('SHARE_FILE_INVALID', 'MIGRATION_INVALID_MANIFEST');
@@ -1400,7 +1411,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           prefix: plan.prefix,
           title: plan.manifest.title,
           bundled: plan.bundledTranscripts ?? [],
-          portableActiveSdkSessionId: plan.manifest.activeSdkSessionId,
+          portableActiveSdkSessionId: workerHandoffOnly(plan) ? null : plan.manifest.activeSdkSessionId,
           workingDir: plan.workingDir ?? workingDir,
         })),
       ];
@@ -1676,7 +1687,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         newId,
         agentKind: manifest.agentKind,
         manifestProviderId: manifest.providerId ?? null,
-        normalizeMigratedAcpProvider: !!runtimeScope.migration,
+        migrated: !!runtimeScope.migration,
         title: manifest.title || 'Shared session',
         workspaceKind: manifest.workspaceKind,
         orcaRole: manifest.orca ? ('lead' as const) : null,
@@ -1690,7 +1701,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         now,
       });
       const dbMessages =
-        manifest.agentKind === 'acp' || (manifest.activeSdkSessionId && !leadSessionRow.sdkSessionId)
+        manifest.agentKind === 'acp' || leadHandoffOnly || (manifest.activeSdkSessionId && !leadSessionRow.sdkSessionId)
           ? appendSharedHandoffMarker(rawLeadDbMessages, {
               agentKind: manifest.agentKind,
               sessionId: newId,
@@ -1719,7 +1730,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                 newId: plan.newId,
                 agentKind: plan.manifest.agentKind,
                 manifestProviderId: plan.manifest.providerId ?? null,
-                normalizeMigratedAcpProvider: !!runtimeScope.migration,
+                migrated: !!runtimeScope.migration,
                 title:
                   (typeof plan.snapshot.title === 'string' && plan.snapshot.title) ||
                   plan.manifest.title ||
@@ -1750,13 +1761,17 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                 ...restoredIdentity(
                   plan.manifest,
                   plan.prefix,
-                  resolveActiveSdkSessionId(plan.manifest.agentKind, plan.manifest.activeSdkSessionId),
+                  resolveActiveSdkSessionId(
+                    plan.manifest.agentKind,
+                    workerHandoffOnly(plan) ? null : plan.manifest.activeSdkSessionId,
+                  ),
                 ),
                 now,
               });
               const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind);
               const workerMessages =
-                plan.manifest.agentKind === 'acp' || (plan.manifest.activeSdkSessionId && !workerSessionRow.sdkSessionId)
+                plan.manifest.agentKind === 'acp' || workerHandoffOnly(plan) ||
+                (plan.manifest.activeSdkSessionId && !workerSessionRow.sdkSessionId)
                   ? appendSharedHandoffMarker(rawWorkerMessages, {
                       agentKind: plan.manifest.agentKind,
                       sessionId: plan.newId,
@@ -1784,11 +1799,15 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
             }),
           }
         : undefined;
-      const hasAcpMember = members.some((member) => member.agentKind === 'acp');
-      const hasBuiltinMember = members.some((member) => member.agentKind !== 'acp');
-      const expectedMigrationFidelity: XdtshareFidelity = !hasAcpMember
+      const withoutTranscript = [
+        { member: manifest, handoffOnly: leadHandoffOnly },
+        ...workerPlans.map((plan) => ({ member: plan.manifest, handoffOnly: workerHandoffOnly(plan) })),
+      ].filter(({ member, handoffOnly }) =>
+        member.agentKind === 'acp' ||
+        (handoffOnly && !member.transcripts.length && !member.activeSdkSessionId));
+      const expectedMigrationFidelity: XdtshareFidelity = !withoutTranscript.length
         ? 'full'
-        : hasBuiltinMember
+        : withoutTranscript.length < members.length
           ? 'partial'
           : 'db-only';
       const hasMissingBuiltinTranscript = members.some(

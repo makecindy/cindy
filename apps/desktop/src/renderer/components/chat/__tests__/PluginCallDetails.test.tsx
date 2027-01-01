@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { PluginCallDetails, PluginCardCallDetails } from '../PluginCallDetails';
+import { candidates, PluginCallDetails, PluginCardCallDetails } from '../PluginCallDetails';
 import { localCallInput } from '../../../../shared/pluginCallMessage';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -84,4 +84,16 @@ it('keeps the original call accessible in an expanded plugin card', async () => 
   expect(screen.getByText(/card-id/)).toBeTruthy();
   fireEvent.click(summary);
   await waitFor(() => expect(screen.queryByRole('button', { name: 'pluginCalls.stop' })).toBeNull());
+});
+
+it.each(['event', null])('matches a physical id only to its own namespace (event=%s)', toolUseId => {
+  const makeRow = (ns: string) => ({
+    ...row, toolUseId, callId: ns, ghostId: `_ns__${ns}__helper`, logicalGhostId: `_ns__${ns}__helper`,
+    errorCode: null, executionId: null, updatedAt: 0, cancelledAt: null, settledAt: null,
+  });
+  const match = makeRow('acme');
+  const input = localCallInput('mcp__cindy__ghost_call', { ghost_id: '_ns/acme/helper', tool: 'draw' })!;
+  const props = { sessionId: 'task', toolUseId, input };
+  expect(candidates([makeRow('other'), match], props)).toEqual([match]);
+  expect(candidates([match], { ...props, input: { ...input, namespace: 'other' } })).toEqual([]);
 });
