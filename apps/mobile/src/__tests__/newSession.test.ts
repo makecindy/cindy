@@ -594,6 +594,8 @@ describe('isNewSessionRuntimePending', () => {
     expect(newSessionSources).toContain('routeAvailable: recoveredPluginEngineRouteAvailable,');
     expect(newSessionSources).toContain('if (!pluginEnginePick && recoveredPluginEngineRoute) return recoveredPluginEngineRoute;');
     expect(newSessionSources).toContain('requiresRouted: true as const');
+    expect(newSessionSources).toContain('const displayPermissionMode = activePluginEngine ? activePluginEngine.permissionMode : recoveredPluginPermissionMode ?? builtinDisplayPermissionMode;');
+    expect(newSessionSources).toContain('if (activePluginEngine || recoveredPluginEngineRoute) {');
     expect(newSessionSources).not.toContain('routeAvailable: !!activeDraftSourceRouteId,');
   });
 

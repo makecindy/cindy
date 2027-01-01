@@ -2108,7 +2108,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ? prePlanPermissionModeRef.current
       : (runtimeOptions.permissionOptions.find((option) => option.id !== 'plan')?.id ?? 'ask')
     : draft.permissionMode;
-  const displayPermissionMode = activePluginEngine ? activePluginEngine.permissionMode : builtinDisplayPermissionMode;
+  const displayPermissionMode = activePluginEngine ? activePluginEngine.permissionMode : recoveredPluginPermissionMode ?? builtinDisplayPermissionMode;
   const composerPermissionOptions = pluginEnginePermissionOptions ?? runtimeOptions.permissionOptions;
   const displayPermissionLabel = composerPermissionOptions
     .find((option) => option.id === displayPermissionMode)?.label ?? runtimeSummary.permissionLabel;
@@ -3679,7 +3679,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, []);
 
   const selectPermissionMode = useCallback((mode: string) => {
-    if (activePluginEngine) {
+    if (activePluginEngine || recoveredPluginEngineRoute) {
       permissionPreferenceOverrideRef.current = mode;
       setPluginEngineChoice((current) => (current ? { ...current, permissionMode: mode } : current));
       const builtinPermission = resolvePermissionModeForNewSessionAgent(draft.agentKind, mode);
@@ -3717,7 +3717,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         permissionModeForAgent: { agentKind: draft.agentKind, mode },
       });
     })();
-  }, [activePluginEngine, draft.agentKind, patchDraft]);
+  }, [activePluginEngine, recoveredPluginEngineRoute, draft.agentKind, patchDraft]);
 
   useEffect(() => {
     const cwd = draft.workspaceKind === 'project' ? draft.workingDir.trim() : '';
