@@ -75,9 +75,9 @@ export function clearBotGroupSlowmodeCooldown(
   scope?: BotGroupSlowmodeScope,
 ): void {
   if (!groupId) {
+    detachedIntervals.clear();
     if (buckets.size === 0) return;
     buckets.clear();
-    detachedIntervals.clear();
     notify();
     return;
   }
@@ -115,8 +115,8 @@ export function useBotGroupSlowmodeCooldown(input: {
       ? previous.current.interval
       : detachedIntervals.get(key);
     previous.current = { key, interval };
+    detachedIntervals.delete(key);
     if (current) {
-      detachedIntervals.delete(key);
       if (previousInterval !== undefined && interval < previousInterval) {
         const next = reconcileBotGroupSlowmodeInterval(current, interval);
         if (next !== current) {
@@ -128,7 +128,7 @@ export function useBotGroupSlowmodeCooldown(input: {
     if (!interval) return;
     enabledComposers.set(key, (enabledComposers.get(key) ?? 0) + 1);
     return () => {
-      if (buckets.get(key)?.serverRetryAt !== undefined) detachedIntervals.set(key, interval);
+      detachedIntervals.set(key, interval);
       const count = enabledComposers.get(key) ?? 0;
       if (count > 1) {
         enabledComposers.set(key, count - 1);

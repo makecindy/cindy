@@ -77,20 +77,22 @@ it('keeps a fresh deadline with an inactive composer and a stale foreground inte
 });
 
 it.each([
-  { interval: 0, background: false, lateLimit: false },
-  { interval: 10, background: false, lateLimit: false },
-  { interval: 10, background: true, lateLimit: false },
-  { interval: 0, background: false, lateLimit: true },
-])('reconciles a cached deadline on remount %o', ({ interval, background, lateLimit }) => {
+  { interval: 0, background: false, limit: 'before' },
+  { interval: 10, background: false, limit: 'before' },
+  { interval: 10, background: true, limit: 'before' },
+  { interval: 0, background: false, limit: 'both' },
+  { interval: 0, background: false, limit: 'after' },
+  { interval: 10, background: false, limit: 'after' },
+])('reconciles a cached deadline on remount %o', ({ interval, background, limit }) => {
   const useCooldown = (intervalSeconds: number) => useBotGroupSlowmodeCooldown({
     groupId: 'g', scope: 'message', intervalSeconds,
   });
   if (background) renderHook(useCooldown, { initialProps: 3600 });
   const page = renderHook(useCooldown, { initialProps: 3600 });
   const retryAt = Date.now() + 3_600_000;
-  act(() => recordBotGroupSlowmodeLimit('g', 'message', retryAt));
+  if (limit !== 'after') act(() => recordBotGroupSlowmodeLimit('g', 'message', retryAt));
   page.unmount();
-  if (lateLimit) act(() => recordBotGroupSlowmodeLimit('g', 'message', retryAt));
+  if (limit !== 'before') act(() => recordBotGroupSlowmodeLimit('g', 'message', retryAt));
   act(() => { vi.advanceTimersByTime(4_000); });
   const restored = renderHook(useCooldown, { initialProps: interval });
   restored.rerender(10);
