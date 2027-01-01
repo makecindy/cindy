@@ -1,4 +1,4 @@
-import type { Logger, Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import type { Logger, Notifier, Schedule, ScheduleNotificationGuard, ScheduleRun } from '@cindy/maker-scheduler';
 import { imText } from '../im/shared/imText.js';
 
 export function buildForcedFailureRun(input: {
@@ -37,7 +37,10 @@ export async function deliverScheduleRunNotification(input: {
   logger?: Logger;
   logTag?: string;
   swallowNotifyError?: boolean;
+  guard?: ScheduleNotificationGuard;
 }): Promise<ScheduleRun> {
+  const { guard } = input;
+  if (guard && (!await guard.confirmCurrent() || !guard.isCurrent())) return input.run;
   const targetSessionId = input.run.sessionId || input.schedule.targetSessionId;
   if (targetSessionId && input.touchUserSendInDb) {
     const activityAt = Math.max(input.run.firedAt, input.run.finishedAt ?? input.now ?? 0);
@@ -48,15 +51,20 @@ export async function deliverScheduleRunNotification(input: {
         scheduleId: input.schedule.id,
         runId: input.run.id,
         sessionId: targetSessionId,
-        error: err instanceof Error ? err.message : String(err),
+        ...(!guard ? { error: err instanceof Error ? err.message : String(err) } : {}),
       });
     }
   }
   if (input.swallowNotifyError) {
     try {
-      await input.notifier.notify(input.schedule, input.run);
+      if (guard) {
+        if (guard.isCurrent()) await input.notifier.notify(input.schedule, input.run, guard);
+      } else {
+        await input.notifier.notify(input.schedule, input.run);
+      }
     } catch (err) {
-      input.logger?.warn?.('notifier.notify threw (should not happen)', err);
+      if (guard) input.logger?.warn?.('guarded schedule notification failed');
+      else input.logger?.warn?.('notifier.notify threw (should not happen)', err);
     }
   } else {
     await input.notifier.notify(input.schedule, input.run);

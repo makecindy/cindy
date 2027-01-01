@@ -20,8 +20,10 @@ import {
 } from '../device-link/broadcast-tap.js';
 import {
   assertScheduledHarnessSupported,
+  captureQueuedPiWindowRejection,
   formatScheduledModelSelectionFailure,
   PiModelWindowConfirmationError,
+  queuedPiWindowRejectionGuard,
   ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelection,
@@ -91,6 +93,7 @@ import {
 import type {
   Schedule,
   ScheduleMutationGuard,
+  ScheduleNotificationGuard,
   ScheduleRun,
   ScheduleRunner,
   Notifier,
@@ -5019,6 +5022,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
         await this.notifyFailureSilent(schedule, ctx, errMsg);
         throw new Error(errMsg);
       }
+      const routeIsCurrent = queuedPiWindowRejectionGuard(err);
+      if (!dispatchCancelled && routeIsCurrent && schedule.targetSessionId === sessionId && err instanceof Error) {
+        void this.notifyQueuedPiWindowRejection(schedule, ctx, holder, err, sessionId, routeIsCurrent).catch(() => {
+          this.deps.logger.warn?.('[runner] queued Pi window failure notification failed');
+        });
+      }
       throw err instanceof Error ? err : new Error(String(err));
     }
     clearInterval(trackPoll);
@@ -5171,11 +5180,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (!this.deps.applyPiModelSelectionUnderLock) {
       throw new QueuedPiRouteSyncError('Scheduled Pi model selection is not available');
     }
+    const { generation } = getSessionRuntimeControlSnapshot(sessionId);
     const applied = await this.deps.applyPiModelSelectionUnderLock(
       sessionId, model, providerId,
       { model: live?.model ?? baseline.model ?? model, providerId: currentProviderId },
       { ...scheduledPiModelSelectionOptions(schedule), scheduledQueuePreparation: true },
     ).catch((error: unknown) => {
+      captureQueuedPiWindowRejection(error, () => this.deps.maker.getSession(sessionId) === live &&
+        getSessionRuntimeControlSnapshot(sessionId).generation === generation);
       if (error instanceof ScheduledModelSelectionApplyError || isQueuedRouteControlError(error, signal)) throw error;
       throw new ScheduledModelSelectionApplyError(
         { model, providerId },
@@ -6113,11 +6125,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     holder: EphemeralSessionHolder,
     error: unknown,
     sessionId?: string | (() => Promise<string | undefined>),
+    guard?: ScheduleNotificationGuard,
   ): Promise<void> {
     if (
       !(error instanceof ScheduledFireDeferredError) &&
       !ctx.signal.aborted &&
       !isAbortError(error) &&
+      (!guard || guard.isCurrent()) &&
       this.isFireOwnerStillCurrent(ctx, holder)
     ) {
       const resolvedSessionId = typeof sessionId === 'function' ? await sessionId() : sessionId;
@@ -6132,6 +6146,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         errMsg,
         holder.preRunHookResult,
         resolvedSessionId,
+        guard,
       );
     }
   }
@@ -6142,6 +6157,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     errMsg: string,
     preRunHookResult?: ScheduleRun['preRunHookResult'],
     sessionId?: string,
+    guard?: ScheduleNotificationGuard,
   ): Promise<void> {
     if (this.scheduler?.isRunAbandoned?.(ctx.runId)) {
       this.deps.logger.info?.(
@@ -6169,6 +6185,33 @@ export class MakerScheduleRunner implements ScheduleRunner {
       logger: this.deps.logger,
       logTag: '[runner] touchUserSend on pre-dispatch failure failed',
       swallowNotifyError: true,
+      guard,
+    });
+  }
+
+  private async notifyQueuedPiWindowRejection(
+    schedule: Schedule, ctx: FireContext, holder: EphemeralSessionHolder, error: Error, sessionId: string,
+    routeIsCurrent: () => boolean,
+  ): Promise<void> {
+    const scheduler = this.scheduler;
+    if (!scheduler || schedule.source === 'bot') return;
+    const live = this.deps.maker.getSession(sessionId);
+    if (live && (live.agentKind !== 'pi' || live.agentDeviceId)) return;
+    const isCurrent = () => !ctx.signal.aborted && this.isFireOwnerStillCurrent(ctx, holder) &&
+      !scheduler.isRunAbandoned(ctx.runId) && ctx.canDispatch?.() !== false &&
+      routeIsCurrent();
+    await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId, {
+      isCurrent,
+      confirmCurrent: async () => {
+        if (!isCurrent()) return false;
+        const row = await this.runtime.getSessionRowSnapshot(sessionId);
+        if (row?.status !== 'active' || row.agentKind !== 'pi' || row.remoteHostId || row.agentDeviceId ||
+          !isCurrent()) return false;
+        const current = await scheduler.get(schedule.id);
+        return current?.status === 'active' && current.targetSessionId === sessionId &&
+          current.createdAt === schedule.createdAt && current.updatedAt === schedule.updatedAt &&
+          !this.readTaskMoveBlock(schedule) && isCurrent();
+      },
     });
   }
 }

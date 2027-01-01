@@ -16,7 +16,9 @@ import { recordUserSessionRuntimeAxisMutation } from '../sessionRuntimeControl';
 import { ACP_SPEED_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { openAcpSession, PiByomModelAbsentError, PiByomRouteAbsentError, type AcpLineTransport, type AgentEvent, type Maker, type Session } from '@cindy/maker-core';
-import type { Schedule } from '@cindy/maker-scheduler';
+import { Scheduler, type Notifier, type Schedule, type ScheduleRun, type ScheduleStorage } from '@cindy/maker-scheduler';
+import { ScheduleNotifier } from '../../scheduler-host/notifier';
+import { runSchedulerQueuedPreparation } from '../schedulerQueuedPreparation';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { customProviders } from '../../localDb/schema.js';
@@ -389,6 +391,7 @@ describe('Pi model changes under the session lock', () => {
     f: Awaited<ReturnType<typeof scheduledPiSession>>,
     entry: 'direct' | 'queued' = 'direct',
     cold = false,
+    dispatch?: { queue?: MakerScheduleRunnerDeps['schedulerQueue']; notify: Notifier['notify'] },
   ) {
     const { id } = f.row;
     const listeners = new Set<(event: AgentEvent) => void>();
@@ -407,7 +410,7 @@ describe('Pi model changes under the session lock', () => {
         return () => listeners.delete(listener);
       },
     });
-    const notify = vi.fn();
+    const notify = vi.fn(dispatch?.notify);
     const onRunnerNotified = vi.fn();
     const runner = new MakerScheduleRunner({
       maker: {
@@ -419,7 +422,7 @@ describe('Pi model changes under the session lock', () => {
       getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
       notifier: { notify }, logger: { ...f.log, error: vi.fn() },
       applyPiModelSelectionUnderLock: createDesktopPiSelection(f.select),
-      schedulerQueue: entry === 'queued' ? {
+      schedulerQueue: dispatch ? dispatch.queue : entry === 'queued' ? {
         isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: vi.fn(),
         enqueuePrompt: async request => {
           if (cold) f.releaseRuntime();
@@ -446,7 +449,7 @@ describe('Pi model changes under the session lock', () => {
         runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal, onRunnerNotified,
       });
     };
-    return { fire, send, notify, onRunnerNotified };
+    return { fire, send, notify, onRunnerNotified, runner, schedule };
   }
 
   it.each([
@@ -493,6 +496,220 @@ describe('Pi model changes under the session lock', () => {
     f.live.getUsageSnapshot = () => ({ contextTokens: f.row.contextTokens, contextWindow });
     return { ...f, provider };
   }
+
+  it.each([
+    'direct-hot', 'queued-hot', 'direct-shrink', 'queued-shrink',
+    'queued-high', 'queued-unknown', 'queued-cancel', 'direct-muted', 'queued-muted',
+    'queued-late-pause', 'queued-owner-change', 'queued-delivery-error', 'queued-stale-route',
+  ] as const)('settles Pi timed dispatch after enqueue returns (%s)', async scenario => {
+    const queued = scenario.startsWith('queued');
+    const muted = scenario.endsWith('muted');
+    const hot = scenario.endsWith('hot');
+    const unknown = scenario.endsWith('unknown');
+    const high = scenario.endsWith('high');
+    const cancel = scenario.endsWith('cancel');
+    const latePause = scenario === 'queued-late-pause';
+    const ownerChange = scenario === 'queued-owner-change';
+    const deliveryError = scenario === 'queued-delivery-error';
+    const staleRoute = scenario === 'queued-stale-route';
+    const delayedMobile = latePause || ownerChange || deliveryError;
+    const shrink = !hot && !unknown && !high && !cancel;
+    const f = await scheduledPiCustomModel(shrink ? 800_000 : undefined);
+    if (unknown) { delete f.provider.models.pi![0]!.contextWindow; f.provider.models.pi![0]!.contextWindowVerified = false; }
+    const window = shrink ? 800_000 : f.row.contextWindow;
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: hot ? "hot" : unknown ? "unavailable" : shrink ? "rebuild" : "refresh",
+      targetContextWindow: unknown ? undefined : window, windowVerified: hot, reason: unknown ? "Fixture cannot verify native settings" : "",
+    });
+    let request: Parameters<NonNullable<MakerScheduleRunnerDeps['schedulerQueue']>['enqueuePrompt']>[0] | undefined;
+    let enqueueCount = 0;
+    let resolveEnqueue!: () => void;
+    let finishMobileLookup!: () => void;
+    const mobileLookup = new Promise<void>(resolve => { finishMobileLookup = resolve; });
+    const resolveMobileTeammate = vi.fn(async () => {
+      if (delayedMobile) await mobileLookup;
+      return undefined;
+    });
+    const desktop: Array<{ sessionId: string; body?: string }> = [];
+    const mobile: Array<{ sessionId: string; detail?: string; eventId: string }> = [];
+    const notifications = new ScheduleNotifier({
+      feishuIm: {} as never, logger: f.log, shouldNotifyDesktop: () => true, isRunAlertShownElsewhere: () => false,
+    }, {
+      getMobileNotifyGeneration: () => 1, isSessionNotificationsMutedSync: () => muted,
+      formatFailureNotificationBody: run => run.errorMsg,
+      showSessionNotification: payload => { desktop.push(payload); },
+      resolveMobileTeammate,
+      sendMobileSessionNotify: payload => {
+        if (deliveryError) throw new Error('fixture mobile delivery failed');
+        if (!muted) mobile.push(payload);
+      },
+    });
+    const fixture = createScheduledPiDispatch(f, queued ? 'queued' : 'direct', false, {
+      queue: queued ? {
+        isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => !!request,
+        removeQueuedPrompt: () => { request = undefined; },
+        releasePrompt: () => { request = undefined; },
+        enqueuePrompt: async item => {
+          enqueueCount++;
+          request = item;
+          setImmediate(resolveEnqueue);
+          return { clientId: item.origin.runId };
+        },
+      } : undefined,
+      notify: (schedule, run, guard) => notifications.notify(schedule, run, guard),
+    });
+    if (hot) {
+      const selectedModel = f.row.model;
+      const originalModel = "fixture-previous-pi";
+      f.provider.models.pi!.push({ ...f.provider.models.pi![0]!, id: originalModel, contextWindow: 1_200_000 });
+      f.row.model = originalModel;
+      f.live.model = originalModel;
+      f.row.contextWindow = 1_200_000;
+      f.row.contextTokens = 12_000;
+      f.live.getUsageSnapshot = () => ({ contextTokens: f.row.contextTokens, contextWindow: f.row.contextWindow });
+      const confirmation = { effort: null, fastMode: false, confirmedContextWindow: window } as const;
+      await f.select(f.row.id, selectedModel, f.row.providerId, undefined, confirmation, { source: "user" });
+      const intent = f.pendingSwitches.get(f.row.id)!;
+      expect(intent.model).toBe(selectedModel);
+      const landSelection = createSelectSameAgentModel({ applySessionRuntimeSelection: (_id, model, providerId, axes, options) => f.select(_id, model, providerId, undefined, axes, options) });
+      const landed = await landSelection(f.row.id, intent, true);
+      expect(landed.superseded).not.toBe(true);
+      if (f.pendingSwitches.get(f.row.id) === intent) await f.pendingSwitches.clear(f.row.id);
+      if (!f.getSession()) await f.rehydrate();
+      expect(landed.deferred).toBe(false);
+      expect(f.live.model).toBe(selectedModel);
+      f.row.contextWindow = window;
+      await fixture.send("interactive fixture");
+      expect(fixture.send.mock.calls.length).toBe(1);
+      fixture.send.mockClear();
+      f.row.contextTokens = 944_821;
+    }
+    const base = Date.UTC(2026, 0, 1);
+    let now = base;
+    let schedule: Schedule = { ...fixture.schedule, silentWhenIdle: muted, nextFireAt: base + 60_000 };
+    const rows = new Map<string, ScheduleRun>();
+    const storage = {
+      listActive: async () => schedule.status === 'active' ? [schedule] : [],
+      get: async (id: string) => id === schedule.id ? schedule : null,
+      update: async (_id: string, patch: Partial<Schedule>) => { schedule = { ...schedule, ...patch }; return schedule; },
+      claimDueFire: async (_id: string, expected: number) => {
+        if (schedule.status !== 'active' || schedule.nextFireAt !== expected) return null;
+        schedule = { ...schedule, nextFireAt: undefined, lastFiredAt: now };
+        return schedule;
+      },
+      insertRun: async (run: ScheduleRun) => { rows.set(run.id, run); return run; },
+      updateRun: async (id: string, patch: Partial<ScheduleRun>) => {
+        const run = rows.get(id);
+        if (!run) return null;
+        const updated = { ...run, ...patch };
+        rows.set(id, updated);
+        return updated;
+      },
+      getRun: async (id: string) => rows.get(id) ?? null,
+      listRuns: async () => [...rows.values()].reverse(),
+      hasFreshRunningRuns: async () => false,
+      hasRunningRuns: async () => false,
+      markRunningAsInterrupted: async () => [],
+      touchRunHeartbeats: async () => {},
+    } satisfies Partial<ScheduleStorage>;
+    let forced = 0;
+    let failed = 0;
+    let ownerCurrent = true;
+    const scheduler = new Scheduler({
+      storage: storage as ScheduleStorage, runner: fixture.runner, clock: { now: () => now },
+      captureFireContext: () => () => { if (!ownerCurrent) throw new Error('fixture owner changed'); },
+      generateId: () => `fixture-${rows.size + 1}`, maxConcurrentRuns: 1, maxConcurrentPrechecks: 1,
+      createBackgroundInterval: () => 0 as unknown as ReturnType<typeof setInterval>,
+      notifyForcedFailure: async ({ runId }) => {
+        forced++;
+        const run = rows.get(runId);
+        if (run) await notifications.notify(schedule, run);
+      },
+    });
+    scheduler.on('failed', () => { failed++; });
+    fixture.runner.attachScheduler(scheduler);
+    await scheduler.start();
+    try {
+      const turns = hot ? 3 : 1;
+      for (let index = 0; index < turns; index++) {
+        now = schedule.nextFireAt!;
+        expect(Number.isFinite(now)).toBe(true);
+        const signal = new Promise<void>(resolve => { resolveEnqueue = resolve; });
+        const tick = scheduler.tick();
+        if (queued) {
+          await Promise.race([signal, tick]);
+          expect(enqueueCount).toBe(index + 1);
+          expect(fixture.send.mock.calls.length).toBe(index);
+          const item = request!;
+          expect(item.origin.runId).toBe(`fixture-${index + 1}`);
+          if (cancel) {
+            await scheduler.pause(schedule.id);
+          } else {
+            item.onQueuedPermissions?.({ permissionMode: 'ask', planMode: false });
+            const preparations = new Map([[item.origin.runId, {
+              onPreparing: item.onPreparing!,
+              onPreparationFailed: error => {
+                if (staleRoute) recordUserSessionRuntimeMutation(f.row.id);
+                item.onPreparationFailed?.(error);
+                item.onPreparationFailed?.(error);
+              },
+            }]]);
+            const prepared = await runSchedulerQueuedPreparation(item.origin.runId, preparations, () => { request = undefined; })
+              .then(() => true, () => false);
+            if (!unknown) expect(prepared).toBe(hot);
+            if (prepared) {
+              const accepted = await Promise.resolve(item.onAccepted({ permissionMode: "ask", planMode: false })).then(() => true, error => { if (unknown && error?.name === "AcceptedCallbackDispatchCancelled") return false; throw error; });
+              if (accepted) await fixture.send(item.text, { origin: item.origin });
+            }
+          }
+        }
+        await tick;
+      }
+      const last = [...rows.values()].at(-1)!;
+      const history = last?.errorMsg ?? '';
+      expect(rows.size).toBe(turns);
+      expect(forced).toBe(0);
+      expect(failed).toBe(hot ? 0 : 1);
+      expect(last.status).toBe(hot ? 'success' : cancel ? 'aborted' : 'failed');
+      expect(last.sessionId).toBe(f.row.id);
+      expect(fixture.send.mock.calls.length).toBe(hot ? 3 : 0);
+      expect(f.row.sdkSessionId).toBe('native-history');
+      if (!hot && !cancel) {
+        expect(history.length).toBeGreaterThan(0);
+        expect(history.includes(f.row.providerId)).toBe(false);
+        expect(history.includes(f.row.model)).toBe(false);
+      }
+      if (cancel) expect(request).toBeUndefined();
+      if (scenario === 'queued-shrink') expect(history).toMatch(/requires confirmation/);
+      if (high) expect(history).toMatch(/compact the session/);
+      if (delayedMobile) {
+        await vi.waitFor(() => expect(resolveMobileTeammate).toHaveBeenCalledTimes(1));
+        expect(desktop).toHaveLength(1);
+        if (latePause) await scheduler.pause(schedule.id);
+        if (ownerChange) ownerCurrent = false;
+        finishMobileLookup();
+      }
+      const notices = hot ? turns : cancel || unknown || muted || staleRoute ? 0 : 1;
+      const notifierCalls = muted ? 1 : notices;
+      if (notifierCalls) await vi.waitFor(() => expect(fixture.notify).toHaveBeenCalledTimes(notifierCalls));
+      await Promise.all(fixture.notify.mock.results.map(result => result.value));
+      expect(fixture.notify).toHaveBeenCalledTimes(notifierCalls);
+      expect(desktop).toHaveLength(notices);
+      expect(mobile).toHaveLength(delayedMobile ? 0 : notices);
+      if (notices === 1) {
+        expect(desktop[0]?.sessionId).toBe(f.row.id);
+        expect(desktop[0]?.body).toBe(history);
+        if (!delayedMobile) {
+          expect(mobile[0]?.sessionId).toBe(f.row.id);
+          expect(mobile[0]?.eventId).toBe(`schedule-run:${last.id}`);
+          expect(mobile[0]?.detail).toBe(history);
+        }
+      }
+    } finally {
+      finishMobileLookup();
+      await scheduler.stop();
+    }
+  }, 4_000);
 
   it('distinguishes high usage from a smaller window on a settings refresh', async () => {
     const f = await scheduledPiCustomModel();

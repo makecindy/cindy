@@ -52,6 +52,18 @@ export function formatScheduledModelSelectionFailure(
 
 export class PiModelWindowConfirmationError extends Error {}
 
+const queuedPiWindowRejections = new WeakMap<Error, (() => boolean) | undefined>();
+
+export function captureQueuedPiWindowRejection(error: unknown, isCurrent: () => boolean): void {
+  if (error instanceof ScheduledModelSelectionApplyError && queuedPiWindowRejections.has(error)) {
+    queuedPiWindowRejections.set(error, isCurrent);
+  }
+}
+
+export function queuedPiWindowRejectionGuard(error: unknown): (() => boolean) | undefined {
+  return error instanceof ScheduledModelSelectionApplyError ? queuedPiWindowRejections.get(error) : undefined;
+}
+
 export class ScheduledModelSelectionApplyError extends Error {
   constructor(
     selection: Pick<ScheduledModelSelection, 'model' | 'providerId'>,
@@ -63,6 +75,9 @@ export class ScheduledModelSelectionApplyError extends Error {
       catalogConfirmed || catalogConfirmedSelections.has(selection),
       runtimeConfirmedSources.has(selection),
     ));
+    if (reason === 'context-window-confirmation' || reason === 'context-window-high-usage') {
+      queuedPiWindowRejections.set(this, undefined);
+    }
   }
 }
 

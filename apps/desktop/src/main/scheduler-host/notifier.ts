@@ -3,7 +3,7 @@ import { classifyScheduleFailure, isScheduleModelAccessDenied } from '@cindy/mak
 import type { Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im';
 
-import { omitScheduleRemoteSource, type Logger } from '@cindy/maker-scheduler';
+import { omitScheduleRemoteSource, type Logger, type ScheduleNotificationGuard } from '@cindy/maker-scheduler';
 
 import { imText } from '../im/shared/imText';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
@@ -50,7 +50,7 @@ function notificationError(run: ScheduleRun): string | undefined {
 export class ScheduleNotifier implements Notifier {
   constructor(private readonly deps: ScheduleNotifierDeps, private readonly runtime: ScheduleNotifierRuntime) {}
 
-  async notify(schedule: Schedule, run: ScheduleRun): Promise<void> {
+  async notify(schedule: Schedule, run: ScheduleRun, guard?: ScheduleNotificationGuard): Promise<void> {
     const generation = this.runtime.getMobileNotifyGeneration();
     if (schedule.silentWhenIdle && run.status === 'failed') {
       try {
@@ -63,6 +63,7 @@ export class ScheduleNotifier implements Notifier {
       run.status === 'success' &&
       run.completionNotificationRequested !== true &&
       (await this.runtime.isRunProjectMuted?.({ sessionId: run.sessionId, workingDir: schedule.workingDir })) === true;
+    if (guard && (!await guard.confirmCurrent() || !guard.isCurrent())) return;
     if (this.runtime.getMobileNotifyGeneration() !== generation) return;
     const mutedBySession = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
     const muted = mutedBySession || mutedByProject;
@@ -80,12 +81,13 @@ export class ScheduleNotifier implements Notifier {
     }
     if (schedule.notify.feishu && !muted) {
       try {
-        await this.notifyFeishu(schedule, run);
+        await this.notifyFeishu(schedule, run, guard);
       } catch (err) {
         this.deps.logger.warn?.('feishu notify failed', err);
       }
     }
     if (schedule.notify.wecomGroup && this.deps.wecomGroupPublisher) {
+      if (guard && (!await guard.confirmCurrent() || !guard.isCurrent())) return;
       try {
         await this.deps.wecomGroupPublisher.publishMarkdown(renderExternalMessage(schedule, run));
       } catch (err) {
@@ -100,6 +102,7 @@ export class ScheduleNotifier implements Notifier {
           workingDir: schedule.workingDir,
           botId: schedule.groupDelivery?.botId,
         }).catch(() => undefined);
+        if (guard && (!await guard.confirmCurrent() || !guard.isCurrent())) return;
         if (this.runtime.getMobileNotifyGeneration() !== generation) return;
         const detail = run.status === 'success'
           ? [run.groupNeedsConfirmation && imText('scheduler.groupRunPending'), run.resultText].filter(Boolean).join('\n\n')
@@ -136,9 +139,10 @@ export class ScheduleNotifier implements Notifier {
     });
   }
 
-  private async notifyFeishu(schedule: Schedule, run: ScheduleRun): Promise<void> {
+  private async notifyFeishu(schedule: Schedule, run: ScheduleRun, guard?: ScheduleNotificationGuard): Promise<void> {
     if (this.deps.shouldSendFeishuOwnerNotification &&
         !await this.deps.shouldSendFeishuOwnerNotification(schedule)) return;
+    if (guard && (!await guard.confirmCurrent() || !guard.isCurrent())) return;
     const ownerOpenId = this.deps.feishuIm.getOwnerOpenId();
     if (!ownerOpenId) {
       this.deps.logger.warn?.(
