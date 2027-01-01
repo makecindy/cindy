@@ -83,6 +83,8 @@
     "HANDOVER_PENDING": "La transferencia del perfil está pendiente. Inicia la misma versión del servicio en segundo plano de Cindy o una posterior para continuar. No vuelvas a una versión anterior ni borres archivos manualmente.",
     "ROUTINES_WAITING": "Algunos Amigos aún tienen rutinas antiguas sin convertir en automatizaciones, así que Cindy no ha cambiado a su servicio en segundo plano. Tus rutinas y datos siguen intactos. Abre Cindy de nuevo para volver a intentarlo. Si el mensaje reaparece, envía a soporte los nombres de los Amigos que aparecen abajo.",
     "SWITCH_POSTPONED": "Esta vez no se pudo cambiar al servicio en segundo plano. Puedes seguir usando Cindy con normalidad. Se volverá a intentar la próxima vez que lo abras.",
+    "SWITCH_POSTPONED_UNSENT": "Hay contenido sin enviar, así que esta vez no se cambió al servicio en segundo plano. Vuelve a abrir Cindy cuando termines para intentarlo de nuevo.",
+    "SWITCH_POSTPONED_BUSY": "Hay tareas en curso, así que esta vez no se cambió al servicio en segundo plano. Vuelve a abrir Cindy cuando terminen para intentarlo de nuevo.",
     "ENTRY_REFUSED": "Cindy no reconoce este archivo de su carpeta de datos. Para proteger tus datos, esta vez no se ha abierto:",
     "ENTRY_REFUSED_HELP": "Cierra los programas que puedan estar usándolo, mueve el archivo a otro lugar sin eliminarlo y vuelve a abrir Cindy. Si sigue sin abrirse, reinicia el ordenador e inténtalo de nuevo.",
     "ENTRY_LINKED": "Este archivo de la carpeta de datos de Cindy está enlazado con un archivo de otro lugar. Para proteger tus datos, esta vez no se ha abierto:",
@@ -20128,6 +20130,7 @@
       "attachmentMissingNamed": "No se encuentra el archivo adjunto «{{name}}». Es posible que se haya movido o eliminado. Devuélvelo a su sitio y vuelve a intentarlo.",
       "attachmentMissingList": "No se encuentran estos archivos adjuntos: {{names}}. Es posible que se hayan movido o eliminado. Devuélvelos a su sitio y vuelve a intentarlo.",
       "attachmentMissingUnnamed": "No se encuentra un archivo adjunto. Es posible que se haya movido o eliminado. Devuélvelo a su sitio y vuelve a intentarlo.",
+      "attachmentMissingMayHaveArrived": "Es posible que la computadora ya haya recibido este mensaje. Al reintentar, primero se comprueba.",
       "invalidInput": "El ordenador ha rechazado el mensaje porque contiene datos no válidos.",
       "maintenanceRetry": "El equipo se está preparando para el mantenimiento. Se ha conservado tu borrador. Vuelve a intentarlo más tarde.",
       "profileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
@@ -24474,6 +24477,12 @@
           "truncatedNotice": "Mostrando las primeras {{shownRows}} filas y {{shownCols}} columnas de {{totalRows}} filas y {{totalCols}} columnas",
           "truncatedRowsNotice": "Mostrando las primeras {{shownRows}} de {{totalRows}} filas",
           "truncatedColsNotice": "Mostrando las primeras {{shownCols}} de {{totalCols}} columnas"
+        },
+        "docx": {
+          "loading": "Cargando vista previa del documento…",
+          "empty": "Este documento está vacío",
+          "truncatedNotice": "El documento es grande; se muestra una vista previa truncada — ábrelo en una aplicación del sistema para ver el contenido completo",
+          "numberingIncompleteNotice": "No se pudieron restaurar con precisión algunos números de lista y no se renumeraron automáticamente"
         },
         "outline": {
           "title": "Esquema",

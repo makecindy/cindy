@@ -80,6 +80,7 @@ import { resolveTeammateScheduleModel } from './teammateScheduleModel.js';
 import { withQuietRunArchive } from './quietRunArchive.js';
 import {
   archiveQuietScheduledTarget,
+  archiveQuietSilentTask,
   deleteUnusedScheduledTask,
   setInflightScheduledRunProbe,
 } from './quietRunArchive.desktop.js';
@@ -263,8 +264,9 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     {
       isRunSilenced: (runId): boolean => getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false,
       isRunQuietFailure: (runId): boolean => getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false,
-      archiveIfUntouched: archiveQuietScheduledTarget,
-      deleteUnusedIfUntouched: deleteUnusedScheduledTask,
+      archiveIfUntouched: (...args) => archiveQuietScheduledTarget(...args),
+      archivePerRoundIfUntouched: (...args) => archiveQuietSilentTask(...args),
+      deleteUnusedIfUntouched: (...args) => deleteUnusedScheduledTask(...args),
       warn: (message, meta) => quietRunLog.warn(message, meta),
     },
   ),

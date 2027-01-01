@@ -24,7 +24,7 @@ import {
   XaiSubscriptionUsageUnauthorizedError,
   fetchXaiSubscriptionUsageSnapshot,
 } from '../usage/xaiSubscriptionUsage.js';
-import { createXaiSubscriptionUsageReader } from '../usage/xaiSubscriptionUsageRefresh.js';
+import { createXaiSubscriptionUsageReader, readXaiUsageCredentials } from '../usage/xaiSubscriptionUsageRefresh.js';
 import { createCodexAccountUsageSnapshotReader } from '../usage/codexAccountUsageRefresh.js';
 import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getDisplayReferenceModelPricing } from '../usage/referenceModelPricing.js';
@@ -80,7 +80,7 @@ import {
   pooledCodexResetTarget,
   refreshCodexSubscriptionAccountAfterReset,
 } from '../subscription-accounts/runtime.js';
-import { getGrokAccessToken, hasGrokOAuthLogin } from '../maker-host/grok-oauth-login.desktop.js';
+import { getGrokAccessToken, getGrokOAuthCredentialGeneration, hasGrokOAuthLogin, isGrokRenewalPending } from '../maker-host/grok-oauth-login.desktop.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import {
   CodexResetAutoUse,
@@ -163,11 +163,12 @@ export function syncClaudeSubscriptionUsageForAuthChange(providerId?: string): v
   });
 }
 
-async function readXaiCredentialsInfo(): Promise<{ accessToken: string } | null> {
+async function readXaiCredentialsInfo(options: { trigger: 'user' | 'background' }) {
   if (!hasGrokOAuthLogin()) return null;
   try {
-    const accessToken = await getGrokAccessToken();
-    return accessToken ? { accessToken } : null;
+    return await readXaiUsageCredentials(
+      { getGrokAccessToken, getGrokOAuthCredentialGeneration, isGrokRenewalPending }, 'xai', options,
+    );
   } catch {
     return null;
   }
@@ -176,6 +177,7 @@ async function readXaiCredentialsInfo(): Promise<{ accessToken: string } | null>
 const xaiSubscriptionUsageReader = createXaiSubscriptionUsageReader({
   captureBillingRecovery: () => captureScheduledBillingRecovery('xai'),
   hasCredentials: () => hasGrokOAuthLogin(),
+  loginGeneration: () => getGrokOAuthCredentialGeneration('xai'),
   readCredentials: readXaiCredentialsInfo,
   fetchSnapshot: (credentials) =>
     fetchXaiSubscriptionUsageSnapshot({

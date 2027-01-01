@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { watch } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -22,7 +23,8 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { resetClaudeCliLoginStatusForTest } from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
-import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.ts';
+import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { accountDirectory, deleteAccountBindings, readAccountBinding, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
@@ -42,7 +44,22 @@ const fs = require('node:fs');
 const path = require('node:path');
 const configDir = process.env.CLAUDE_CONFIG_DIR ?? '';
 const args = process.argv.slice(2);
-const account = JSON.parse(fs.readFileSync(path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'), 'utf8'));
+if (args.includes('login')) {
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind: 'login', configDir, email: args.includes('--email') ? args[args.indexOf('--email') + 1] : null }) + '\\n');
+  const signIn = () => {
+    if (!fs.existsSync(path.join(process.env.HOME, 'next-claude.json'))) process.exit(1);
+    fs.copyFileSync(path.join(process.env.HOME, 'next-claude.json'), path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'));
+    process.exit(0);
+  };
+  const waiting = path.join(process.env.HOME, 'wait-for-login');
+  if (!fs.existsSync(waiting)) signIn();
+  fs.watch(process.env.HOME, () => { if (!fs.existsSync(waiting)) signIn(); });
+  fs.writeFileSync(path.join(process.env.HOME, 'login-started'), String(process.pid));
+  setInterval(() => {}, 60_000);
+} else {
+const saved = path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json');
+const read = () => fs.existsSync(saved) ? JSON.parse(fs.readFileSync(saved, 'utf8')) : { signedIn: false };
+const account = read();
 const record = kind => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, configDir, resume: args.find(arg => arg.startsWith('--resume='))?.slice('--resume='.length) ?? null }) + '\\n');
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 if (args.includes('status')) {
@@ -57,16 +74,23 @@ if (args.includes('status')) {
     const message = JSON.parse(line);
     if (message.type === 'control_request') {
       const { subtype } = message.request;
+      if (subtype === 'interrupt') send({ type: 'result', subtype: 'error_during_execution', session_id: sessionId, uuid: '11111111-2222-4333-8444-555555555555', is_error: true, duration_ms: 1, duration_api_ms: 1, num_turns: 1, stop_reason: null, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [], errors: [] });
       if (subtype === 'initialize' && message.request_id !== 'cindy-init') record('launch');
       send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: subtype === 'get_usage'
         ? { subscription_type: 'max', rate_limits: account.rateLimits } : { commands: [], models: [], agents: [], output_style: 'default', available_output_styles: [] } } });
     } else if (message.type === 'user') {
+      record('turn');
       const base = { session_id: sessionId, uuid: '11111111-2222-4333-8444-555555555555' };
       send({ type: 'system', subtype: 'init', ...base, cwd: process.cwd(), tools: [], mcp_servers: [], model: '${MODEL}', permissionMode: 'default', slash_commands: [], apiKeySource: 'none', output_style: 'default', skills: [], plugins: [], claude_code_version: '2.0.0' });
       send({ type: 'assistant', ...base, parent_tool_use_id: null, message: { id: 'msg', type: 'message', role: 'assistant', model: '${MODEL}', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
-      send({ type: 'result', subtype: 'success', ...base, is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: 'ok', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
+      if (line.includes('hold the reply')) return;
+      if (line.includes('start a helper')) send({ type: 'system', subtype: 'task_started', ...base, task_id: 'helper', tool_use_id: 'helper-call', description: 'helper', task_type: 'local_agent' });
+      const { signedIn } = read();
+      if (signedIn) record('reply');
+      send({ type: 'result', subtype: 'success', ...base, is_error: !signedIn, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: signedIn ? 'ok' : 'Failed to authenticate. API Error: 401 Invalid authentication credentials', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
     }
   }).on('close', () => process.exit(0));
+}
 }
 `;
 
@@ -114,10 +138,11 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString(),
   } });
   let held = false;
+  let holds = 0;
   const config = createHostProviderConfig({
     profileDir: profile, ownerId: OWNER, credentials,
     openExternal: async () => { throw new Error('this fixture never opens a browser'); },
-    isProfileHeld: () => held, getClaudeBinary: () => binaryPath, publish: () => {},
+    isProfileHeld: () => held, profileHoldGeneration: () => holds, getClaudeBinary: () => binaryPath, publish: () => {},
   });
   t.after(async () => { await config.close().catch(() => undefined); });
   const harnessRoot = path.join(profile, 'harnesses');
@@ -148,10 +173,24 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
         message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } },
     ].map(row => JSON.stringify({ ...row, sessionId, isSidechain: false, cwd: project, timestamp: '2026-01-01T00:00:00.000Z' })).join('\n') + '\n');
   };
+  const nextLogin = (email: string) => fs.writeFileSync(path.join(home, 'next-claude.json'), JSON.stringify({ signedIn: true, email,
+    rateLimits: { five_hour: { utilization: 10, resets_at: new Date(Date.now() + 3_600_000).toISOString() } } }));
+  const waitingLogin = async (signIn: () => Promise<unknown>, stop: (pid: number) => unknown) => {
+    const [waiting, started] = ['wait-for-login', 'login-started'].map(name => path.join(home, name)) as [string, string];
+    fs.rmSync(started, { force: true });
+    fs.writeFileSync(waiting, '');
+    const result = signIn().then(() => 'signed in', (error: Error) => error.message);
+    const pid = () => fs.existsSync(started) ? Number(fs.readFileSync(started, 'utf8')) : 0;
+    for await (const _ of watch(home, { signal: t.signal })) if (pid()) break;
+    await stop(pid());
+    fs.rmSync(waiting);
+    return result;
+  };
   const fork = () => graph.agent!.forkSdkSession({ sourceSdkSessionId: HISTORY, upToMessageId: undefined, model: MODEL, providerId: 'anthropic', workingDir: project });
-  const tasks = subscriptionAccountTasks({ client, graph, config, project, agentKind: 'claude-code', model: MODEL, held: () => held,
+  const tasks = subscriptionAccountTasks({ client, graph, config, project, agentKind: 'claude-code', model: MODEL, held: () => held, after: t.after,
     started: (id, sdkSessionId) => writeHistory(readAccountBinding(`task:${id}`, 'anthropic')!.accountId, sdkSessionId) });
-  return { config, graph, historyOf, writeHistory, fork, setAccount, launchedAs, calls, editStore, ...tasks, hold: (value: boolean) => { held = value; } };
+  return { config, graph, profile, historyOf, writeHistory, fork, setAccount, nextLogin, directoryOf, launchedAs, calls, editStore, ...tasks, hold: (value: boolean) => { held = value; if (value) holds++; },
+    waitingLogin, switchTo: (ownerId: string) => configureHostOwner({ userDataDir: profile, ownerId }) };
 }
 
 test('a task on a separately added Claude account starts Claude in that account\'s folder and stays bound to it', unix, async t => {
@@ -555,4 +594,221 @@ test('a companion task on an extra Claude account waits for servicePath, resolve
   assert.deepEqual(f.launchedAs(), [SECOND]);
   assert.deepEqual(resolvedSessions, ['companion-extra-account']);
   assert.ok(assertCurrentCalls > 0);
+});
+
+test('an account added on Host signs in to its own folder and the next task starts with it', unix, async t => {
+  const f = await fixture(t);
+  f.nextLogin('work@example.com');
+
+  const connection = await f.config.subscriptionAccounts.change({ action: 'create', providerId: 'anthropic', loginKey: 'one' });
+
+  assert.ok(getActiveCatalog().providers.some(provider => provider.id === connection), 'models can be picked on it right away');
+  const view = await readDefaultSubscriptionPoolView(connection, { localView: true });
+  assert.deepEqual(view.accounts.map(account => [account.identity, account.status]), [['work@example.com', 'ready']]);
+  const folder = f.directoryOf(view.accounts[0]!.id);
+  assert.deepEqual(f.calls('login').map(call => call.configDir), [folder]);
+  assert.equal((await f.config.publicViews()).find((row: { id: string }) => row.id === connection)?.name, 'Claude · work@example.com');
+  await f.runTask('new-task', connection);
+  assert.deepEqual(f.launchedAs(), [folder]);
+});
+
+test('adding another Claude account keeps the main account\'s model list', unix, async t => {
+  const f = await fixture(t);
+  fs.rmSync(ownerScopedUserDataPath('subscription-accounts.json'));
+  readOpenAiLegacyAccountsIfReadable();
+  const { nativeModelDiscovery, subscriptionAccounts } = f.config;
+  await f.config.publicViews();
+  nativeModelDiscovery.authChanged('anthropic', true, { email: 'default@example.com' });
+  nativeModelDiscovery.noteClaudeModels('anthropic', [{ value: 'claude-opus-9-1', displayName: 'Opus 9.1' }]);
+  await nativeModelDiscovery.waitForIdleForTest();
+  const offered = async () => ((await f.config.publicViews()).find((row: { id: string }) => row.id === 'anthropic')?.models['claude-code'] ?? [])
+    .some((model: { id: string }) => model.id === 'claude-opus-9-1');
+  assert.equal(await offered(), true);
+
+  f.nextLogin('work@example.com');
+  await subscriptionAccounts.change({ action: 'add', providerId: 'anthropic', loginKey: 'one' });
+  await nativeModelDiscovery.waitForIdleForTest();
+
+  assert.equal(await offered(), true);
+});
+
+test('the main Claude login already on this computer is connected without signing in again', unix, async t => {
+  const f = await fixture(t);
+  await updatePool('anthropic', pool => ({ ...pool, disconnected: true, accounts: pool.accounts.filter(account => account.id !== 'default') }));
+  unbindNativeProviderAuth('anthropic');
+
+  await f.config.subscriptionAccounts.change({ action: 'connect', providerId: 'anthropic', target: 'default', loginKey: 'one' });
+  await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === 'default') }));
+  await f.runTask('main-task', 'anthropic');
+
+  assert.deepEqual([f.calls('login'), f.launchedAs()], [[], [MAIN]]);
+  assert.equal(isNativeProviderAuthBound('anthropic'), true);
+});
+
+for (const account of ['main', 'extra']) test(`the ${account} account cannot be signed in again or removed while a finished reply still waits for a helper`, unix, async t => {
+  const f = await fixture(t);
+  const accountId = account === 'main' ? 'default' : SECOND;
+  if (account === 'main') {
+    fs.rmSync(ownerScopedUserDataPath('subscription-accounts.json'));
+    readOpenAiLegacyAccountsIfReadable();
+  } else await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(({ id }) => id === SECOND) }));
+  const task = await f.runTask('task', 'anthropic');
+  f.nextLogin('work@example.com');
+  await f.config.subscriptionAccounts.change({ action: 'add', providerId: 'anthropic', loginKey: 'one' });
+  await readDefaultSubscriptionPoolView('anthropic', { localView: true });
+  const change = (action: 'login' | 'remove') => f.config.subscriptionAccounts.change({ action, providerId: 'anthropic', accountId, loginKey: 'one' });
+
+  const replied = new Promise<void>(resolve => { task.onEvent((event: { type: string }) => { if (event.type === 'done') resolve(); }); });
+  await task.send('start a helper');
+  await replied;
+  assert.equal(task.isAwaitingBackgroundTasks(), true);
+
+  f.nextLogin('someone-else@example.com');
+  await assert.rejects(change('login'), { message: 'Account is in use' });
+  await assert.rejects(change('remove'), { message: 'Account is in use' });
+  await task.close();
+  await assert.rejects(change('login'), { message: 'account_mismatch' });
+  await change('remove');
+});
+
+test('an account signed in again as someone else keeps its task stopped until the right person signs in', unix, async t => {
+  const f = await fixture(t, { [SECOND]: { signedIn: false } });
+  await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === SECOND
+    ? { ...account, lastConfirmedIdentity: `${SECOND}@example.com` } : account) }));
+  await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
+  const signInAgain = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId: SECOND, loginKey: 'one' });
+
+  f.nextLogin('someone-else@example.com');
+  await assert.rejects(signInAgain(), { message: 'account_mismatch' });
+  await assert.rejects(f.runTask('old-task', 'anthropic'));
+  assert.deepEqual(f.launchedAs(), []);
+
+  f.nextLogin(`${SECOND}@example.com`);
+  await signInAgain();
+  await f.runTask('old-task', 'anthropic');
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+  assert.deepEqual(f.calls('login').map(call => call.email), [`${SECOND}@example.com`, `${SECOND}@example.com`]);
+});
+
+test('an open task stops when its account is signed in as someone else, and goes on when the sign-in was only given up', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
+  const open = await f.runTask('old-task', 'anthropic');
+  const signInAgain = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId: SECOND, loginKey: 'one' });
+
+  await assert.rejects(signInAgain(), { message: 'login_failed' });
+  const finished = new Promise<void>(resolve => { open.onEvent((event: { type: string }) => { if (event.type === 'done') resolve(); }); });
+  await open.send('next');
+  await finished;
+
+  f.nextLogin('someone-else@example.com');
+  await assert.rejects(signInAgain(), { message: 'account_mismatch' });
+  await assert.rejects(open.send('again'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+});
+
+test('a main-account task that was open before other accounts were added stops when the main account is signed in as someone else', unix, async t => {
+  const f = await fixture(t);
+  fs.rmSync(ownerScopedUserDataPath('subscription-accounts.json'));
+  readOpenAiLegacyAccountsIfReadable();
+  const [open, quiet, busy] = [await f.runTask('main-task', 'anthropic'), await f.runTask('quiet-task', 'anthropic'), await f.runTask('busy-task', 'anthropic')];
+  const signInAgain = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId: 'default', loginKey: 'one' });
+  const replied = async (task: typeof open, text: string) => {
+    const finished = new Promise<void>(resolve => { task.onEvent((event: { type: string }) => { if (event.type === 'done') resolve(); }); });
+    await task.send(text);
+    await finished;
+  };
+  f.nextLogin('work@example.com');
+  await f.config.subscriptionAccounts.change({ action: 'add', providerId: 'anthropic', loginKey: 'one' });
+  await readDefaultSubscriptionPoolView('anthropic', { localView: true });
+  await replied(open, 'still me');
+  const replying = new Promise<void>(resolve => { busy.onEvent((event: { type: string }) => { if (event.type === 'text') resolve(); }); });
+  await busy.send('hold the reply');
+  await replying;
+  await assert.rejects(signInAgain(), { message: 'Account is in use' });
+  await busy.close();
+
+  f.nextLogin('someone-else@example.com');
+  await assert.rejects(signInAgain(), { message: 'account_mismatch' });
+  await assert.rejects(open.send('as someone else'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+
+  f.nextLogin('default@example.com');
+  await signInAgain();
+  await replied(quiet, 'me again');
+  assert.deepEqual(f.calls('turn').map(call => call.configDir), ['', '', '', '', '', ''], 'every message went out from the main account');
+});
+
+for (const open of [false, true]) {
+  test(`a task that stopped ${open ? 'during a reply' : 'before it could start'} because its Claude login ended goes on with the same account once that signs in again, and answers once`, unix, async t => {
+    const f = await fixture(t);
+    await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === SECOND
+      ? { ...account, lastConfirmedIdentity: `${SECOND}@example.com` } : account) }));
+    await writeAccountBindings(['task:task'], 'anthropic', SECOND);
+    const chat = await f.chat('task', 'anthropic');
+    if (open) assert.equal(await chat.say('first'), null);
+    f.setAccount(SECOND, { signedIn: false });
+    const answers = () => f.calls('reply').slice(open ? 1 : 0).map(call => call.configDir);
+    assert.match(await chat.say('question') ?? '', open ? /401/ : /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    f.nextLogin(`${SECOND}@example.com`);
+
+    await f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId: SECOND, loginKey: 'one' });
+    assert.deepEqual(answers(), [], 'signing in alone sends nothing');
+    assert.equal(await chat.retry(), null);
+
+    assert.deepEqual(answers(), [f.directoryOf(SECOND)]);
+    assert.ok(f.launchedAs().every(account => account === SECOND), JSON.stringify(f.launchedAs()));
+    assert.equal(readAccountBinding('task:task', 'anthropic')?.accountId, SECOND);
+    if (!open) assert.deepEqual(await chat.said(), ['question']);
+  });
+}
+
+for (const [name, accountId] of [['an extra', SECOND], ['the main', 'default']] as const) {
+  test(`signing in ${name} Claude account again keeps the old login, still usable, when it is cancelled, fails, is given up on, or the desktop app takes over`, unix, async t => {
+    const f = await fixture(t);
+    await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, lastConfirmedIdentity: `${account.id}@example.com` })) }));
+    await writeAccountBindings(['task:task'], 'anthropic', accountId);
+    const login = () => fs.readFileSync(path.join(f.directoryOf(accountId), 'fake-account.json'), 'utf8');
+    const before = login();
+    const signIn = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId, loginKey: 'one' });
+    for (const [stop, reason] of [
+      [() => {}, 'login_failed'],
+      [(pid: number) => { process.kill(pid); }, 'login_failed'],
+      [() => f.config.subscriptionAccounts.change({ action: 'cancel', providerId: 'anthropic', loginKey: 'one' }), 'login_cancelled'],
+      [() => { f.hold(true); f.hold(false); }, 'login_cancelled'],
+    ] as const) {
+      assert.equal(await f.waitingLogin(signIn, stop), reason, String(stop));
+      assert.equal(login(), before);
+    }
+
+    await f.runTask('task', 'anthropic');
+    assert.deepEqual(f.launchedAs(), [accountId === 'default' ? MAIN : SECOND]);
+  });
+}
+
+test('a Claude account added while Cindy switches accounts is saved for neither person', unix, async t => {
+  const f = await fixture(t);
+  const files = () => fs.readdirSync(f.profile, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.json')).sort()
+    .map(name => `${name}\n${fs.readFileSync(path.join(f.profile, name), 'utf8')}`);
+  const before = files();
+  f.nextLogin('work@example.com');
+
+  const result = await f.waitingLogin(() => f.config.subscriptionAccounts.change({ action: 'create', providerId: 'anthropic', loginKey: 'one' }), () => { f.switchTo('someone-else'); });
+
+  assert.notEqual(result, 'signed in');
+  assert.deepEqual(files(), before);
+});
+
+test('an account a task is answering with cannot be removed, and once it is gone the task says so instead of using another', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:task'], 'anthropic', SECOND);
+  const chat = await f.chat('task', 'anthropic');
+  const remove = () => f.config.subscriptionAccounts.change({ action: 'remove', providerId: 'anthropic', accountId: SECOND });
+  await chat.answering('hold the reply');
+
+  await assert.rejects(remove(), { message: 'Account is in use' });
+  assert.equal(chat.queue.isTurnRunning('task'), true);
+  await chat.queue.stop('task', { keepQueue: false });
+  await remove();
+
+  assert.match(await chat.say('question') ?? '', /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+  assert.deepEqual([f.launchedAs(), f.calls('turn').length], [[SECOND], 1]);
 });

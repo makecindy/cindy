@@ -118,6 +118,7 @@ import { createClaudeAutoPermissionFallbackCoordinator, setClaudeAutoClassifierU
 import { registerAgentProcess, registerCodexProcessRole } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
 import { resolveSessionCcDebugFile, trackSessionCcDebugFile } from '../../../desktop/src/main/logger.js';
 import { readCodexCompactionState } from '../../../desktop/src/main/maker-host/compaction-settings-store.js';
+import { derivePersistedSessionRetentionTokenSecretHex } from '../../../desktop/src/main/maker-ipc/retentionTokenSecretCore.js';
 import { explicitPorts } from './explicit-ports.js';
 import {
   PORTS_ONLY_CLAUDE_AND_CODEX_READ, PORTS_ONLY_CLAUDE_AND_PI_READ, PORTS_ONLY_CLAUDE_READS, PORTS_ONLY_CODEX_READS,
@@ -409,6 +410,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
     afterLogout?: () => Promise<void>;
     systemLogin?: ReturnType<typeof createHostCodexSystemLogin>;
     isProfileHeld?: () => boolean;
+    profileHoldGeneration?: () => number;
     assertNativeLoginUsable?: () => void;
   }) {
   const invalidate = native?.invalidate;
@@ -514,16 +516,18 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       }
       return gatewayState;
     },
-    async triggerLogin(options?: AuthLoginOptions) {
+    async triggerLogin(options?: AuthLoginOptions & { signal?: AbortSignal }) {
       if (!accounts) throw new Error('Codex account service is unavailable');
       if (logoutOperation) await logoutOperation.catch(() => undefined);
       const logoutsAtStart = logoutsStarted;
+      const holdGeneration = native?.profileHoldGeneration?.();
+      const writable = () => current() && !isProfileHeld() && holdGeneration === native?.profileHoldGeneration?.();
       loginOperationsInFlight += 1;
       try {
-        const result = await accounts.loginCodexAccount('openai', current, undefined, {
-          mode: options?.mode === 'device-code' ? 'device-code' : 'browser', onProgress: options?.onProgress,
+        const result = await accounts.loginCodexAccount('openai', writable, undefined, {
+          mode: options?.mode === 'device-code' ? 'device-code' : 'browser', onProgress: options?.onProgress, signal: options?.signal,
         });
-        if (!result.ok || !current()) return { authenticated: false, errorReason: result.reason ?? 'owner_changed' };
+        if (!result.ok || !writable()) return { authenticated: false, errorReason: result.reason ?? 'owner_changed' };
         if (logoutsStarted !== logoutsAtStart) return { authenticated: false, errorReason: 'login_cancelled' };
         const invalidated = readHostCodexInvalidation(codexHome, systemAuthPath);
         if (invalidated) {
@@ -708,7 +712,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         await options.codexRuntime!.authBoundary.afterLogout();
       },
       systemLogin: options.codexRuntime!.systemLogin,
-      isProfileHeld: options.isProfileHeld,
+      isProfileHeld: options.isProfileHeld, profileHoldGeneration: options.profileHoldGeneration,
       assertNativeLoginUsable: () => options.codexRuntime!.assertNativeLoginUsable(),
     } : { isProfileHeld: options.isProfileHeld });
   options.codexRuntime?.setLocalHostRetirement(async (reason, preserveSubscriptionAccounts) => {
@@ -844,6 +848,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),
     reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
     toolLoopReviewer: autoReview.toolLoopReviewer,
+    trackClaudeRequestSession: claudeProxy?.trackRequestSession,
     registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
     getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
     resolveClaudeSubagentModelAccess: createHostClaudeSubagentModelAccess({
@@ -1074,6 +1079,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           },
         }),
         derivePiProxySessionToken: undefined,
+        derivePiModelRequestRetentionSecret: (sessionId) => derivePersistedSessionRetentionTokenSecretHex(sessionId),
         getRemoteAgentFileOps: undefined,
         getRemotePiAgentProxyEnv: undefined,
         getRemotePiFileOps: undefined,
@@ -1087,7 +1093,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       }))
     : null;
   const { subscriptionAccounts } = config;
-  subscriptionAccounts?.attachCodex(codex);
+  subscriptionAccounts?.attachCodex(codex, codexAuth);
   const onAccounts = <T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T => subscriptionAccounts?.wrap(agent, {
     readProviderGroupBinding: options.readProviderGroupBinding, routedAccount: readModelGroupRoutedAccount, ...routing,
   }) ?? agent;

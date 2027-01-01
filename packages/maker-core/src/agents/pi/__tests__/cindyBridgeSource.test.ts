@@ -5340,6 +5340,48 @@ it('persists direct ghost-call disablement when mcp-sync omits the flag', async 
   expect(registered).not.toContain('mcp__cindy__ghost_call');
 });
 
+it('aborts the native request when model request control returns blocked and continues when degraded', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('async function runtimeModelControl(ctx: any, input: any): Promise<any> {');
+  const end = source.indexOf('function currentPermissionState():', start);
+  const compiled = ts.transpileModule(
+    source.slice(start, end) + '\n(globalThis as any).runtimeModelControl = runtimeModelControl;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const sandbox: Record<string, unknown> = {
+    process: { env: {} },
+    compactModelRequestPayload: () => ({ request: {}, retained: [], keptTexts: new Map() }),
+    pruneBridgeModelOriginals: () => {},
+    retainBridgeOriginal: () => undefined,
+    rehydrateModelRequest: (request: unknown) => request,
+    modelRequestRetentionSecret: 'secret',
+    createHmac,
+  };
+  runInNewContext(compiled, sandbox);
+  const runControl = sandbox.runtimeModelControl as (ctx: unknown, input: unknown) => Promise<unknown>;
+
+  const degradedAbort = vi.fn();
+  await expect(runControl(
+    { abort: degradedAbort, ui: { input: async () => JSON.stringify({ degraded: true }) } },
+    { phase: 'payload', provider: 'cindy', model: 'm' },
+  )).resolves.toEqual({});
+  expect(degradedAbort).not.toHaveBeenCalled();
+
+  const blockedAbort = vi.fn();
+  await expect(runControl(
+    { abort: blockedAbort, ui: { input: async () => JSON.stringify({ blocked: true, error: 'Model request blocked by task plugin' }) } },
+    { phase: 'payload', provider: 'cindy', model: 'm' },
+  )).rejects.toThrow('Model request blocked by task plugin');
+  expect(blockedAbort).toHaveBeenCalledOnce();
+
+  const defaultBlockedAbort = vi.fn();
+  await expect(runControl(
+    { abort: defaultBlockedAbort, ui: { input: async () => JSON.stringify({ blocked: true }) } },
+    { phase: 'payload', provider: 'cindy', model: 'm' },
+  )).rejects.toThrow('Model request blocked by task plugin');
+  expect(defaultBlockedAbort).toHaveBeenCalledOnce();
+});
+
 it('restores the active model and thinking level when cindy-branch-switch navigates to an earlier branch', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf("pi.registerCommand('cindy-branch-switch'");
@@ -5393,4 +5435,118 @@ it('restores the active model and thinking level when cindy-branch-switch naviga
   await handler!(encodeURIComponent(JSON.stringify({ entryId: 'entry-2' })), ctx);
   expect(setModel).not.toHaveBeenCalled();
   expect(setThinkingLevel).not.toHaveBeenCalled();
+});
+
+it('loads and scrubs the session retention secret in bridge source for stable tokens across restarts', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const secretStart = source.indexOf('const SECRET_ENV_NAMES = new Set<string>([');
+  const secretEnd = source.indexOf('function isolatedBashEnvironment(', secretStart);
+  expect(secretStart).toBeGreaterThan(-1);
+  expect(secretEnd).toBeGreaterThan(secretStart);
+  const secretCompiled = ts.transpileModule(
+    'const PI_PACKAGE_MANAGEMENT_ENV = "CINDY_PI_PACKAGE_MANAGEMENT";\n'
+      + 'const PI_BASH_PACKAGE_HOME_ENV = "CINDY_PI_BASH_PACKAGE_HOME";\n'
+      + 'const MANAGED_RG_PATH_ENV = "CINDY_PI_MANAGED_RG_PATH";\n'
+      + 'const SUBAGENT_RUN_DIR_ENV = "CINDY_PI_SUBAGENT_RUN_DIR";\n'
+      + source.slice(secretStart, secretEnd)
+      + '\n(globalThis as any).withoutPiSecrets = withoutPiSecrets;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const scrubSandbox: Record<string, any> = { process: { env: {} } };
+  runInNewContext(secretCompiled, scrubSandbox);
+  const cleaned = scrubSandbox.withoutPiSecrets({
+    PATH: '/usr/bin',
+    CINDY_PI_MODEL_REQUEST_RETENTION_SECRET: 'a'.repeat(64),
+  });
+  expect(cleaned.PATH).toBe('/usr/bin');
+  expect(cleaned.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET).toBeUndefined();
+
+  const retainStart = source.indexOf('const bridgeRetainedDir = process.env.PI_CODING_AGENT_DIR');
+  const retainEnd = source.indexOf('function currentPermissionState()', retainStart);
+  expect(retainStart).toBeGreaterThan(-1);
+  expect(retainEnd).toBeGreaterThan(retainStart);
+  const retainCompiled = ts.transpileModule(
+    '(() => {\n'
+      + source.slice(retainStart, retainEnd)
+      + '\n(globalThis as any).runtimeModelControl = runtimeModelControl;\n})();',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+
+  const { createHmac, randomBytes } = await import('node:crypto');
+  const makeSandbox = (secretEnv?: string) => {
+    const env: Record<string, string | undefined> = {
+      CINDY_PI_SESSION_ID: 'session-pi-1',
+      ...(secretEnv !== undefined ? { CINDY_PI_MODEL_REQUEST_RETENTION_SECRET: secretEnv } : {}),
+    };
+    const sandbox: Record<string, any> = {
+      process: { env },
+      path,
+      Buffer,
+      createHmac,
+      randomBytes,
+      existsSync: () => false,
+      mkdirSync: () => {},
+      readdirSync: () => [],
+      statSync: () => ({ mtimeMs: Date.now() }),
+      rmSync: () => {},
+      writeFileSync: () => {},
+    };
+    return { env, sandbox };
+  };
+  const invokeBridge = async (sandbox: Record<string, any>, env: Record<string, string | undefined>) => {
+    runInNewContext(retainCompiled, sandbox);
+    expect(env.CINDY_PI_MODEL_REQUEST_RETENTION_SECRET).toBeUndefined();
+    let captured: any;
+    await sandbox.runtimeModelControl(
+      {
+        abort: () => {},
+        ui: {
+          input: async (_title: string, serialized: string) => {
+            captured = JSON.parse(serialized);
+            return JSON.stringify({ request: captured.request });
+          },
+        },
+      },
+      {
+        phase: 'payload',
+        provider: 'p',
+        model: 'm',
+        request: {
+          model: 'm',
+          messages: [
+            { role: 'user', content: 'A'.repeat(600_000) },
+            { role: 'user', content: 'B'.repeat(600_000) },
+          ],
+        },
+      },
+    );
+    return (captured.retained as Array<{ token: string }>).map((item) => item.token);
+  };
+  const runBridge = async (secretEnv?: string) => {
+    const { env, sandbox } = makeSandbox(secretEnv);
+    return invokeBridge(sandbox, env);
+  };
+
+  const sessionSecretHex = '0123456789abcdef'.repeat(4);
+  const { env: reloadEnv, sandbox: reloadSandbox } = makeSandbox(sessionSecretHex);
+  const first = await invokeBridge(reloadSandbox, reloadEnv);
+  const reloadedInSameProcess = await invokeBridge(reloadSandbox, reloadEnv);
+  const second = await runBridge(sessionSecretHex);
+  expect(first).toHaveLength(2);
+  expect(reloadedInSameProcess).toEqual(first);
+  expect(second).toEqual(first);
+  const expectedFirst = createHmac('sha256', Buffer.from(sessionSecretHex, 'hex'))
+    .update('session-pi-1')
+    .update('\u0000')
+    .update('A'.repeat(600_000))
+    .digest('hex')
+    .slice(0, 16);
+  expect(first[0]).toBe(expectedFirst);
+
+  const fallbackFirst = await runBridge('not-a-valid-hex-secret');
+  const fallbackSecond = await runBridge(undefined);
+  expect(fallbackFirst[0]).toMatch(/^[0-9a-f]{16}$/);
+  expect(fallbackSecond[0]).toMatch(/^[0-9a-f]{16}$/);
+  expect(fallbackFirst[0]).not.toBe(first[0]);
+  expect(fallbackSecond[0]).not.toBe(fallbackFirst[0]);
 });
