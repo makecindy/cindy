@@ -1868,7 +1868,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         });
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
-      if (composerDraftHydrated) syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
+      if (queueEditingRef.current || messageEditingRef.current || isCompanionSubpage) return;
+      const draft = syncedComposerDraftRef.current;
+      if (remoteHistoryAvailable && draft?.localHydrated) draft.syncUploadedAttachment(attachment);
       else uploadsBeforeHydration.current.add(attachment.id);
     },
     onError: setAttachmentError,
@@ -2000,6 +2002,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
     }
     releaseUploadedSources([...attachmentsById.keys()]);
+    uploadsBeforeHydration.current.clear();
     attachmentsRef.current = [];
     setAttachments([]);
     setAttachmentPreviews({});
@@ -6484,12 +6487,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       attachmentsRef.current = nextAttachments;
       setAttachments(nextAttachments);
     },
-    onRemoteCleared: () => {
+    onRemoteCleared: (source) => {
       replaceComposerDraft('', { persist: true });
-      attachmentsRef.current = [];
-      setAttachments([]);
-      setAttachmentPreviews({});
-      setMediaAssetAttachments({});
+      if (source === 'live') uploadsBeforeHydration.current.clear();
+      const restored = attachmentsRef.current.filter(item => uploadsBeforeHydration.current.has(item.id));
+      const keep = new Set(restored.map(item => item.id));
+      attachmentsRef.current = restored;
+      setAttachments(restored);
+      setAttachmentPreviews(current => Object.fromEntries(Object.entries(current).filter(([id]) => keep.has(id))));
+      setMediaAssetAttachments(current => Object.fromEntries(Object.entries(current).filter(([, id]) => keep.has(id))));
     },
     onAttachmentMaterialized: (attachmentId, materialized) => {
       attachmentsRef.current = attachmentsRef.current.map((item) =>
@@ -6518,12 +6524,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
 
   useEffect(() => {
-    if (!composerDraftHydrated || !uploadsBeforeHydration.current.size) return;
+    if (!remoteHistoryAvailable || !syncedComposerDraft.localHydrated || !uploadsBeforeHydration.current.size) return;
     for (const attachment of attachmentsRef.current) {
       if (uploadsBeforeHydration.current.has(attachment.id)) syncedComposerDraft.syncUploadedAttachment(attachment);
     }
     uploadsBeforeHydration.current.clear();
-  }, [composerDraftHydrated, syncedComposerDraft.syncUploadedAttachment]);
+  }, [remoteHistoryAvailable, syncedComposerDraft.localHydrated, syncedComposerDraft.syncUploadedAttachment]);
 
   const shareLightboxImage = useCallback(async (
     media: MobileMessageGalleryImage['payload']['media'],
@@ -7484,6 +7490,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const editing = queueEditingRef.current;
     if (removed && editing?.messageFileIds.has(id)) editing.removedMessageFiles.push(removed);
     else if (removed) discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
+    uploadsBeforeHydration.current.delete(id);
     attachmentsRef.current = attachmentsRef.current.filter((item) => item.id !== id);
     setAttachments((current) => current.filter((item) => item.id !== id));
     setAttachmentPreviews((current) => {

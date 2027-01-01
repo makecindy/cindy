@@ -978,7 +978,8 @@ describe('unsent uploads across conversation navigation', () => {
       runtime.uploads[0].resolve();
       await first.latest().waitForPendingUploads();
     });
-    await pick(first, { ...source, name: 'second.pdf', uri: 'file:///cache/second.pdf' });
+    const abandoned = vi.fn();
+    await pick(first, { ...source, name: 'second.pdf', uri: 'file:///cache/second.pdf', onAbandoned: abandoned });
     leave();
     runtime.uploads[1].resolve();
     await flush();
@@ -990,6 +991,7 @@ describe('unsent uploads across conversation navigation', () => {
     );
     leave();
     expect(open().options.onUploaded).not.toHaveBeenCalled();
+    expect(abandoned).not.toHaveBeenCalled();
   });
 
   it('delivers to the current composer when navigation overlaps the local file copy', async () => {
@@ -1048,6 +1050,41 @@ describe('unsent uploads across conversation navigation', () => {
     expect(runtime.discarded).toEqual([expect.objectContaining({ name: source.name })]);
     expect(runtime.deleteFile).toHaveBeenCalledWith('file:///stage/att-plan.pdf', { idempotent: true });
     expect(open().options.onUploaded).not.toHaveBeenCalled();
+  });
+
+  it.each(['expiry', 'logout'])('abandons each completed but undelivered annotation once on %s', async mode => {
+    const first = open();
+    const failedCleanup = vi.fn(() => { throw new Error('cleanup failed'); });
+    const abandoned = vi.fn();
+    await pick(first, imageCandidate('first.png', failedCleanup));
+    await pick(first, imageCandidate('second.png', abandoned));
+    vi.useFakeTimers();
+    leave();
+    for (const upload of runtime.uploads) upload.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.options.onUploaded).not.toHaveBeenCalled();
+    expect(abandoned).not.toHaveBeenCalled();
+    if (mode === 'logout') setMobileAuthOwner(null);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(failedCleanup).toHaveBeenCalledOnce();
+    expect(abandoned).toHaveBeenCalledOnce();
+    expect(runtime.discarded).toHaveLength(mode === 'logout' ? 0 : 2);
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///stage/att-second.png', { idempotent: true });
+  });
+
+  it('abandons a detached upload once if logout interrupts controller delivery', async () => {
+    const first = open();
+    const abandoned = vi.fn();
+    await pick(first, {
+      ...source,
+      cleanupLocalUris: async () => setMobileAuthOwner(null),
+      onAbandoned: abandoned,
+    });
+    leave();
+    runtime.uploads[0].resolve();
+    await flush();
+    expect(first.options.onUploaded).not.toHaveBeenCalled();
+    expect(abandoned).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])('only drops the stay-in-conversation warning when uploads persist (%s)', async keep => {

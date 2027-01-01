@@ -231,8 +231,10 @@ function createUploadBatch(upload: UseMobileLocalAttachmentsOptions['upload']) {
     if (disposed) return;
     disposed = true;
     listener = undefined;
-    if (discardOrphans && detachedTokenProvider) {
-      for (const [attachment] of waiting) {
+    for (const [attachment, candidate, localId] of waiting) {
+      if (pending.some(upload => upload.localId === localId)) continue;
+      try { candidate.onAbandoned?.(); } catch { }
+      if (discardOrphans && detachedTokenProvider) {
         discardMobileUploadedAttachment(attachment, { getToken: detachedTokenProvider });
       }
     }
