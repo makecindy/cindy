@@ -51,7 +51,6 @@ let mainLogAdmitReserveBytes = 0;
 let mainLogBudgetNoticeDateKey = '';
 let mainLogReserveFileName = '';
 let mainLogReservePublished = '';
-let mainForeignReserve: Record<string, number> = {};
 const warnFolds = new Map<string, { nextAt: number; suppressed: number }>();
 
 export const __testing = {
@@ -393,7 +392,6 @@ export function initLogger(opts?: InitOptions): void {
     agentSlot.dir = logDir;
     mainLogReserveFileName = `${MAIN_LOG_RESERVE_PREFIX}${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
     mainLogReservePublished = '';
-    mainForeignReserve = {};
     const bootNow = new Date();
     ensureDailySlot(mainSlot, bootNow);
     ensureDailySlot(agentSlot, bootNow);
@@ -927,7 +925,6 @@ export function flushMainLogSync(options?: FlushMainLogSyncOptions): void {
     mainLogBudgetDiskBytes = disk;
     mainLogBudgetBytes = disk + mainLogDayReservedBytes(mainLogBudgetDateKey);
   }
-  mainForeignReserve = {};
   publishMainLogReservation({});
 }
 
@@ -1183,13 +1180,6 @@ function publishMainLogReservation(source?: Record<string, number>): boolean {
     const value = key === mainLogBudgetDateKey ? roundMainLogReserveBytes(bytes) : Math.ceil(bytes);
     if (value > 0) ordered[key] = value;
   }
-  if (!source) {
-    const foreign: Record<string, number> = {};
-    for (const key of Object.keys(ordered)) {
-      if (key !== mainLogBudgetDateKey) foreign[key] = ordered[key];
-    }
-    mainForeignReserve = foreign;
-  }
   const payload = Object.keys(ordered).length === 0 ? '' : JSON.stringify(ordered);
   if (payload === mainLogReservePublished) return true;
   const filePath = path.join(mainSlot.dir, mainLogReserveFileName);
@@ -1213,7 +1203,10 @@ function publishMainLogReservation(source?: Record<string, number>): boolean {
 function publishActiveMainLogReservation(): boolean {
   if (!mainSlot.dir || !mainLogReserveFileName || !mainLogBudgetDateKey) return true;
   const pending = Math.max(0, mainLogBudgetBytes - mainLogBudgetDiskBytes) + mainLogAdmitReserveBytes;
-  const map: Record<string, number> = { ...mainForeignReserve };
+  const map: Record<string, number> = {};
+  for (const [key, bytes] of Object.entries(mainLogReservedMapByDate())) {
+    if (key !== mainLogBudgetDateKey) map[key] = bytes;
+  }
   if (pending > 0) map[mainLogBudgetDateKey] = pending;
   else delete map[mainLogBudgetDateKey];
   return publishMainLogReservation(map);
@@ -1235,10 +1228,10 @@ function processLooksAlive(pid: number): boolean {
   }
 }
 
-function readPeerMainLogReservedBytes(dateKey: string): number {
+function readPeerMainLogReservedBytes(dateKey: string): number | null {
   if (!mainSlot.dir) return 0;
   let names: string[];
-  try { names = fs.readdirSync(mainSlot.dir); } catch { return 0; }
+  try { names = fs.readdirSync(mainSlot.dir); } catch { return null; }
   let total = 0;
   for (const name of names) {
     if (!name.startsWith(MAIN_LOG_RESERVE_PREFIX) || name === mainLogReserveFileName || name.endsWith('.tmp')) continue;
@@ -1280,7 +1273,10 @@ function syncMainLogDayBudget(dateKey: string): void {
 }
 
 function recomputeMainLogDayBudget(dateKey: string, stream?: fs.WriteStream | null): void {
-  if (dateKey !== mainLogBudgetDateKey) return;
+  if (dateKey !== mainLogBudgetDateKey) {
+    publishActiveMainLogReservation();
+    return;
+  }
   const disk = mainLogDayDiskBytes(dateKey, stream);
   mainLogBudgetDiskBytes = disk;
   mainLogBudgetBytes = disk + mainLogDayReservedBytes(dateKey);
@@ -1323,7 +1319,7 @@ function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
   const peerReserved = readPeerMainLogReservedBytes(dateKey);
   const diskNow = mainLogDayDiskBytes(dateKey, mainSlot.dateKey === dateKey ? mainSlot.stream : null);
   const freshUsed = mainLogBudgetBytes + Math.max(0, diskNow - mainLogBudgetDiskBytes);
-  if (freshUsed + peerReserved + bytes > mainLogDayByteLimit) {
+  if (peerReserved === null || freshUsed + peerReserved + bytes > mainLogDayByteLimit) {
     mainLogBudgetDiskBytes = diskNow;
     mainLogBudgetBytes = freshUsed;
     mainLogAdmitReserveBytes = 0;
