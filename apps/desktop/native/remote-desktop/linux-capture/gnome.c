@@ -14,11 +14,6 @@
  *   --check            interfaces present, PipeWire and JPEG usable; no session
  *   --monitors         JSON list of logical monitors (connector, geometry)
  *   video|cursor-overlay <scale> <quality> gnome:<connector>
- *
- * KDE Plasma reuses the stream reader. Its portal session belongs to
- * cindy-linux-desktop-input, which reports each monitor's PipeWire node:
- *   --check-portal     PipeWire and JPEG usable
- *   video|cursor-overlay <scale> <quality> portal:<node>:<serial>
  */
 #define _GNU_SOURCE
 #include "cursor_shape.h"
@@ -48,7 +43,6 @@
 static GDBusConnection *bus;
 static struct {
   char *session;
-  /* A node id is reused after its stream ends; the serial never is. */
   const char *serial;
   guint node;
   int closed, failed, overlay, quality, bgrx;
@@ -565,8 +559,6 @@ static int connect_stream(void) {
                         "Capture", PW_KEY_MEDIA_ROLE, "Screen", NULL);
   int by_serial = g.serial && strcmp(g.serial, "0");
   if (g.serial) {
-    /* A monitor that went away must end the capture, never become another
-     * video source such as a camera. */
     pw_properties_set(properties, PW_KEY_NODE_DONT_RECONNECT, "true");
     pw_properties_set(properties, "node.dont-fallback", "true");
     if (by_serial)

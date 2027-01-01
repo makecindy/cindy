@@ -15,7 +15,6 @@ function run(command, args) {
 const protocols = {
   'virtual-keyboard-unstable-v1': source,
   'wlr-virtual-pointer-unstable-v1': source,
-  'kde-output-order-v1': source,
   'ext-data-control-v1': path.join(source, '..', 'linux-clipboard'),
 };
 for (const [name, directory] of Object.entries(protocols)) {

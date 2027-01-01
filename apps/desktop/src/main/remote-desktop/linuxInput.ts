@@ -28,7 +28,6 @@ export function resolveLinuxInputBinary(): Promise<string> {
       'x11-text.h',
       'gnome.h',
       'portal.h',
-      'kde-output-order-v1.xml',
       '../linux-clipboard/ext-data-control-v1.xml',
       'build.mjs',
       'virtual-keyboard-unstable-v1.xml',

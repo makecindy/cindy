@@ -33,7 +33,7 @@ export function RemoteDesktopPermissionsPanel({
     window.electronAPI.platform,
     status?.macSystemVersion ?? window.electronAPI.osRelease,
   );
-  const kde = window.electronAPI.platform === 'linux';
+  const kde = status?.kdeRemoteControl === true;
   const bundle = status?.appBundlePath;
   const service = status?.permissionAppName;
   const app = service ?? window.electronAPI.macPermissionAppName ?? 'Cindy';

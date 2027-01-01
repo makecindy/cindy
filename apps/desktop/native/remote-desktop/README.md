@@ -173,14 +173,24 @@ token must not be spent twice at once. It delivers input for every monitor and
 reports the PipeWire streams that `cindy-linux-gnome-capture … portal:<node>:<serial>`
 reads. Main sends a heartbeat every 2 seconds and the helper exits after 6
 seconds without one. Exit codes: 2 unavailable, 4 refused, 5 not approved or
-revoked, 6 ended by the user from the system tray.
+revoked, 6 ended by the user from the system tray. Only a definite answer from the
+permission store counts as revoked; if the store cannot be read the token is kept.
+A pending restore is always awaited, because the portal spends the token first and
+returns it with its answer. One refused input batch ends control, not the session,
+which also carries the picture.
+
+Capture follows the PipeWire serial, since a node id is reused once its stream
+ends, and never reconnects to another source when a monitor goes away. Monitors are
+matched to streams by position; mirrored ones also need a matching shape.
 
 Text is pasted with Shift+Insert, since input methods swallow injected keysyms.
 The selection carries `x-kde-passwordManagerHint=secret` so clipboard history
-skips it, and the previous clipboard and primary selection (up to 32 MiB, any
-type) return after 800 ms, on failure, or on exit. Content the user copies in the
-meantime is kept. On exit a detached process keeps offering the restored content
-until both selections are replaced.
+skips it, and the previous clipboard and primary selection (up to 8 MiB and 16
+types each) return after 800 ms. Content the user copies in the meantime is
+kept, and one entry always finishes inside the heartbeat. Text nobody pasted is
+reported as failed. The helper offers the restored content only while the
+session lives; once it exits, Plasma's own clipboard puts back the newest entry
+of its history.
 
 This needs `ext_data_control_manager_v1` (Plasma 6.4 or later) and the portal
 host registry. Without them KDE stays view-only through the generic portal path.

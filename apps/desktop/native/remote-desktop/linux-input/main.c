@@ -65,7 +65,6 @@ static void portal_close(void) {}
 static volatile int portal_closed;
 enum { PORTAL_USER_STOPPED = 6 };
 #endif
-/* Desktops that take input through a D-Bus session instead of a device. */
 struct session_input {
   bool (*move)(double x, double y);
   bool (*button)(uint32_t code, bool down);
@@ -520,7 +519,6 @@ int main(int argc, char **argv) {
   use_x11 = argc >= 2 && !strcmp(argv[1], "--x11");
   // GNOME (Mutter) is explicit too: --gnome --check | --gnome <connector>.
   use_gnome = argc == 3 && !strcmp(argv[1], "--gnome");
-  // KDE: --portal-monitors | --portal-check <app id> | --portal <app id>.
   bool portal_check = argc == 3 && !strcmp(argv[1], "--portal-check");
   use_portal = portal_check || (argc == 3 && !strcmp(argv[1], "--portal"));
   bool monitors = argc == 2 && !strcmp(argv[1], "--portal-monitors");
@@ -585,7 +583,6 @@ int main(int argc, char **argv) {
     if (wl_display_roundtrip(display) < 0)
       return 2;
   }
-  // The portal backend has reported its streams instead.
   if (!use_portal) puts("ready");
   fflush(stdout);
   char buffer[32769];
@@ -622,8 +619,6 @@ int main(int argc, char **argv) {
     while ((newline = memchr(buffer, '\n', used))) {
       size_t length = (size_t)(newline - buffer);
       bool applied = batch(buffer, length, !validate);
-      // The portal session also carries the picture: one refused batch ends
-      // control, not the whole session.
       if (!applied && (!use_portal || stopping)) {
         ok = false;
         stopping = 1;

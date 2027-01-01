@@ -19,6 +19,8 @@ const HEARTBEAT_MS = 2_000;
 const IDLE_CLOSE_MS = 3_000;
 const START_TIMEOUT_MS = 15_000;
 const CLOSE_TIMEOUT_MS = 8_000;
+const USER_STOP_GRACE_MS = 2_000;
+const POSITION_ROUNDING = 2;
 const EXIT_DENIED = 4;
 const EXIT_UNAUTHORIZED = 5;
 const EXIT_USER_STOPPED = 6;
@@ -30,7 +32,6 @@ export interface KdeMonitor {
   y: number;
   width: number;
   height: number;
-  order: number;
 }
 
 export function isKdeWaylandSession(env: Record<string, string | undefined> = process.env) {
@@ -88,10 +89,10 @@ export function parseKdeMonitors(text: string): KdeMonitor[] {
         KDE_DISPLAY.test(`kde:${m.id}`) &&
         typeof m.name === 'string' &&
         m.name.length <= 256 &&
-        integers(m.x, m.y, m.order) &&
+        integers(m.x, m.y) &&
         sized(m),
     )
-    .sort((a, b) => (a.order || Infinity) - (b.order || Infinity) || 0);
+    .sort((a, b) => a.x - b.x || a.y - b.y);
 }
 
 export async function kdeMonitors(): Promise<KdeMonitor[]> {
@@ -168,7 +169,7 @@ function parsePortalReport(line: string): { token: string; streams: PortalStream
 
 class PortalSession {
   readonly users = new Set<SessionUser>();
-  readonly userStopListeners = new Set<() => void>();
+  private readonly userStopListeners = new Map<SessionUser, () => void>();
   readonly exited: Promise<void>;
   streams: PortalStream[] = [];
   private closed = false;
@@ -202,7 +203,8 @@ class PortalSession {
         if (current === this) current = null;
         for (const user of [...this.users]) user.ended?.();
         if (code === EXIT_USER_STOPPED && !this.closed)
-          for (const notify of this.userStopListeners) notify();
+          for (const notify of new Set(this.userStopListeners.values())) notify();
+        this.userStopListeners.clear();
         this.users.clear();
         resolve();
       };
@@ -237,6 +239,13 @@ class PortalSession {
 
   remove(user: SessionUser): void {
     if (this.users.delete(user) && !this.users.size) this.scheduleIdleClose();
+  }
+
+  onUserStop(user: SessionUser, notify: () => void): () => void {
+    this.userStopListeners.set(user, notify);
+    return () => {
+      setTimeout(() => this.userStopListeners.delete(user), USER_STOP_GRACE_MS).unref();
+    };
   }
 
   close(): void {
@@ -333,14 +342,38 @@ export async function authorizeKdeDesktop(signal?: AbortSignal): Promise<boolean
   return kdeDesktopAuthorized();
 }
 
+export function matchKdeStream<T extends Omit<PortalStream, 'node' | 'serial'>>(
+  monitor: KdeMonitor,
+  monitors: KdeMonitor[],
+  streams: T[],
+): T | undefined {
+  const here = (at: { x: number; y: number }) =>
+    Math.abs(at.x - monitor.x) <= POSITION_ROUNDING &&
+    Math.abs(at.y - monitor.y) <= POSITION_ROUNDING;
+  const sameShape = (s: T) =>
+    Math.abs(monitor.width * s.height - monitor.height * s.width) <=
+    monitor.width + monitor.height;
+  const views = streams
+    .filter(here)
+    .filter(
+      (s, index, all) =>
+        all.findIndex((o) => o.width === s.width && o.height === s.height) === index,
+    );
+  const mirrored = views.length > 1 || monitors.filter(here).length > 1;
+  const matches = mirrored ? views.filter(sameShape) : views;
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 async function joinStream(
   displayId: string,
   user: SessionUser,
 ): Promise<{ session: PortalSession; stream: PortalStream; monitor: KdeMonitor }> {
   for (let attempt = 0; ; attempt++) {
-    const monitor = await kdeMonitor(displayId);
+    const monitors = await kdeMonitors();
+    const monitor = monitors.find((m) => kdeDisplay(m).id === displayId);
+    if (!monitor) throw new Error('DESKTOP_DISPLAY_MISSING');
     const session = await join(user);
-    const stream = session.streams.find((s) => s.x === monitor.x && s.y === monitor.y);
+    const stream = matchKdeStream(monitor, monitors, session.streams);
     if (stream) return { session, stream, monitor };
     session.remove(user);
     if (attempt) throw new Error('DESKTOP_DISPLAY_MISSING');
@@ -359,11 +392,14 @@ export async function openKdeStream(
 ): Promise<KdeStream> {
   const user: SessionUser = {};
   const { session, stream, monitor } = await joinStream(displayId, user);
-  if (onUserStopped) session.userStopListeners.add(onUserStopped);
+  const forget = onUserStopped && session.onUserStop(user, onUserStopped);
   return {
     source: `portal:${stream.node}:${stream.serial}`,
     scale: Math.min(8, Math.max(0.25, monitor.width / stream.width)),
-    release: () => session.remove(user),
+    release: () => {
+      session.remove(user);
+      forget?.();
+    },
   };
 }
 

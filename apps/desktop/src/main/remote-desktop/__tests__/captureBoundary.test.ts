@@ -490,8 +490,8 @@ vi.mock('../kdeDesktop', () => ({
   resetKdeSession: h.resetKde,
   openKdeStream: h.openKdeStream,
   kdeMonitors: async () => [
-    { id: 'DP-1', name: 'Main', x: 0, y: 0, width: 2560, height: 1440, order: 1 },
-    { id: 'HDMI-A-1', name: 'Side', x: 2560, y: 0, width: 1920, height: 1080, order: 2 },
+    { id: 'DP-1', name: 'Main', x: 0, y: 0, width: 2560, height: 1440 },
+    { id: 'HDMI-A-1', name: 'Side', x: 2560, y: 0, width: 1920, height: 1080 },
   ],
   kdeDisplay: (m: { id: string; name: string; width: number; height: number }) => ({
     id: `kde:${m.id}`,
@@ -2683,6 +2683,13 @@ describe('KDE Plasma Wayland', () => {
     const refused = expect(pending).rejects.toThrow('DESKTOP_SCREEN_PERMISSION_REQUIRED');
     h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
     await refused;
+  });
+
+  it('marks the single KDE approval only where the portal session serves this desktop', async () => {
+    const read = () => h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
+    expect(await read()).toMatchObject({ kdeRemoteControl: true });
+    h.kdeReady = false;
+    expect(await read()).not.toHaveProperty('kdeRemoteControl');
   });
 
   it('reopens the session for the new layout when monitors change', () => {

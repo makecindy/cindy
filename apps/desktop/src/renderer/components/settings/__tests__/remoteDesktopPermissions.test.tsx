@@ -37,7 +37,11 @@ it('shows independent permission rows, opens only the selected permission, and r
 });
 it('asks KDE for one approval that covers both viewing and control', async () => {
   const openPermission = vi.fn(async () => {});
-  const permissions = vi.fn(async () => ({ screenRecording: 'missing', accessibility: 'missing' }));
+  const permissions = vi.fn(async () => ({
+    screenRecording: 'missing',
+    accessibility: 'missing',
+    kdeRemoteControl: true,
+  }));
   Object.assign(window, {
     electronAPI: { platform: 'linux', remoteDesktop: { permissions, openPermission } },
   });
@@ -52,6 +56,14 @@ it('asks KDE for one approval that covers both viewing and control', async () =>
   fireEvent.click(buttons[0]);
   await act(async () => {});
   expect(openPermission).toHaveBeenCalledExactlyOnceWith('screenRecording');
+});
+it('keeps KDE wording away from other Linux desktops', async () => {
+  const permissions = vi.fn(async () => ({ screenRecording: 'missing', accessibility: 'missing' }));
+  Object.assign(window, { electronAPI: { platform: 'linux', remoteDesktop: { permissions } } });
+  render(<RemoteDesktopPermissions />);
+  await screen.findAllByRole('button', { name: /remoteDesktop.openPermissionSettings/ });
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.permissionsIntro');
+  expect(screen.queryByText('remoteDesktop.kdePermissionHelp')).toBeNull();
 });
 it('offers a separate system window only for the pane the host could not finish', async () => {
   const openPermission = vi.fn();

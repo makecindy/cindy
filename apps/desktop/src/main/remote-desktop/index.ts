@@ -3197,6 +3197,7 @@ export function registerRemoteDesktopIpc(
       ...status,
       ...(bundle ? { appBundlePath: bundle } : {}),
       ...(status.accessibility === 'missing' && inputChosenAppsOnly ? { accessibilityChosenAppsOnly: true } : {}),
+      ...(kdeWayland() ? { kdeRemoteControl: true as const } : {}),
       separateWindowRetries: permissions.separateWindowRetries,
     });
   });

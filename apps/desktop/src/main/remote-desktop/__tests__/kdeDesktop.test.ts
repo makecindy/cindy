@@ -25,8 +25,8 @@ vi.mock('../gnomeDesktop', () => ({ resolveGnomeCaptureBinary: async () => '/cap
 vi.mock('../linuxInput', () => ({ resolveLinuxInputBinary: async () => '/input' }));
 
 const monitors = [
-  { id: 'HDMI-A-1', name: 'Side', x: 2560, y: 0, width: 1920, height: 1080, order: 2 },
-  { id: 'DP-1', name: 'Main', x: 0, y: 0, width: 3840, height: 2160, order: 1 },
+  { id: 'HDMI-A-1', name: 'Side', x: 2560, y: 0, width: 1920, height: 1080 },
+  { id: 'DP-1', name: 'Main', x: 0, y: 0, width: 3840, height: 2160 },
 ];
 const streams = [
   { node: 40, serial: '51', x: 0, y: 0, width: 2560, height: 1440 },
@@ -114,7 +114,7 @@ describe('KDE session detection', () => {
     );
   });
 
-  it('lists the primary monitor first and refuses unknown displays', async () => {
+  it('lists monitors by position and refuses unknown displays', async () => {
     const kde = await startCindy();
     expect((await kde.kdeMonitors()).map(kde.kdeDisplay)).toEqual([
       { id: 'kde:DP-1', name: 'Main', width: 3840, height: 2160 },
@@ -263,6 +263,31 @@ describe('KDE portal session', () => {
     expect(stopped).toHaveBeenCalledOnce();
   });
 
+  it('forgets a released picture once its session has had time to report the user stop', async () => {
+    const kde = await startCindy();
+    const child = approving();
+    h.spawn.mockReturnValue(child);
+    const [left, shown] = [vi.fn(), vi.fn()];
+    const first = await kde.openKdeStream('kde:DP-1', left);
+    await kde.openKdeStream('kde:HDMI-A-1', shown);
+    vi.useFakeTimers();
+    first.release();
+    await vi.advanceTimersByTimeAsync(2000);
+    child.exit(6);
+    expect(left).not.toHaveBeenCalled();
+    expect(shown).toHaveBeenCalledOnce();
+  });
+
+  it('still reports the user stop when the last picture was released just before', async () => {
+    const kde = await startCindy();
+    const child = approving();
+    h.spawn.mockReturnValue(child);
+    const stopped = vi.fn();
+    (await kde.openKdeStream('kde:DP-1', stopped)).release();
+    child.exit(6);
+    expect(stopped).toHaveBeenCalledOnce();
+  });
+
   it('aims input at the chosen monitor and passes replies through in order', async () => {
     const kde = await startCindy();
     const child = helper((line) =>
@@ -307,5 +332,34 @@ describe('KDE portal session', () => {
     const refused = kde.openKdeInput('kde:DP-1');
     const line = await new Promise((resolve) => refused.stdout.once('data', resolve));
     expect(String(line)).toBe('permission\n');
+  });
+});
+
+describe('matching a monitor to its portal stream', () => {
+  const uhd = { id: 'DP-1', name: 'Main', x: 0, y: 0, width: 3840, height: 2160 };
+  const wide = { id: 'HDMI-A-1', name: 'Side', x: 0, y: 0, width: 1920, height: 1200 };
+  const view = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
+
+  it.each([
+    ['a position rounded by fractional scaling', { ...uhd, x: 2194 }, [view(2195, 0, 2194, 1234)], 0],
+    ['another monitor only', { ...uhd, x: 2560 }, [view(0, 0, 2560, 1440)], undefined],
+  ])('handles %s', async (_case, monitor, streams, index) => {
+    const { matchKdeStream } = await startCindy();
+    expect(matchKdeStream(monitor, [monitor], streams)).toBe(
+      index === undefined ? undefined : streams[index],
+    );
+  });
+
+  it('tells mirrored monitors apart by shape and refuses to guess', async () => {
+    const { matchKdeStream } = await startCindy();
+    const mirrored = [view(0, 0, 2560, 1440), view(0, 0, 1920, 1200)];
+    expect(matchKdeStream(uhd, [uhd, wide], mirrored)).toBe(mirrored[0]);
+    expect(matchKdeStream(wide, [uhd, wide], mirrored)).toBe(mirrored[1]);
+    expect(matchKdeStream(wide, [uhd, wide], [mirrored[0]])).toBeUndefined();
+    const alike = { ...uhd, id: 'DP-2', width: 1920, height: 1080 };
+    const ambiguous = [view(0, 0, 2560, 1440), view(0, 0, 1920, 1080)];
+    expect(matchKdeStream(uhd, [uhd, alike], ambiguous)).toBeUndefined();
+    const same = [view(0, 0, 1920, 1080), view(0, 0, 1920, 1080)];
+    expect(matchKdeStream(uhd, [uhd, alike], same)).toBe(same[0]);
   });
 });

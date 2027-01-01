@@ -111,6 +111,7 @@ export type LocalDesktopPermissions = RemoteDesktopPermissions & {
   permissionAppIcon?: string;
   separateWindowRetries?: DesktopPermission[];
   accessibilityChosenAppsOnly?: true;
+  kdeRemoteControl?: true;
 };
 export interface RemoteDesktopApi {
   state(checkWindowsSupport?: boolean): Promise<DesktopLocalState>;

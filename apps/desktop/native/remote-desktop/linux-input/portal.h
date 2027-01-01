@@ -1,11 +1,4 @@
-/* KDE Plasma Wayland through the desktop portal's RemoteDesktop session. The
- * user approves it once on this computer; the restore token reopens it without
- * a dialog until that approval is revoked. One process owns the session: it
- * delivers pointer and keys, and its monitor streams feed the capture helper.
- * Text is pasted, because injected keysyms are swallowed by input methods.
- * No uinput, root service or input logging. */
 #include "ext-data-control-v1.h"
-#include "kde-output-order-v1.h"
 #include <fcntl.h>
 #include <gio/gio.h>
 
@@ -17,6 +10,7 @@
 #define PORTAL_STREAMS 16
 #define PORTAL_RESTORE_MS 5000
 #define PORTAL_DIALOG_MS 180000
+enum portal_approval { PORTAL_APPROVED, PORTAL_REVOKED, PORTAL_UNKNOWN };
 enum { PORTAL_DENIED = 4, PORTAL_UNAUTHORIZED = 5, PORTAL_USER_STOPPED = 6 };
 
 static GDBusConnection *portal_bus;
@@ -53,7 +47,6 @@ static guint32 portal_property(const char *iface, const char *property) {
   return number;
 }
 
-/* --- Session handshake --------------------------------------------------- */
 struct portal_response {
   bool done;
   guint32 code;
@@ -83,9 +76,6 @@ static bool portal_parent_gone(void) {
   struct pollfd parent = {STDIN_FILENO, 0, 0};
   return stopping || (poll(&parent, 1, 0) > 0 && (parent.revents & (POLLHUP | POLLERR)));
 }
-/* `options` gains the request's handle token. A pending restore is always
- * awaited: the portal spends the token first and returns it with the answer,
- * so leaving early would lose the user's approval. */
 static GVariant *portal_request(const char *iface, const char *method,
                                 const char *session, const char *parent,
                                 GVariantBuilder *options, int timeout_ms,
@@ -119,7 +109,6 @@ static GVariant *portal_request(const char *iface, const char *method,
       g_usleep(5000);
     }
     if (!response.done) {
-      /* Takes an unanswered dialog off the user's screen. */
       reply = portal_call(PORTAL_NAME, path, "org.freedesktop.portal.Request",
                           "Close", NULL, NULL);
       if (reply)
@@ -137,15 +126,19 @@ static GVariant *portal_request(const char *iface, const char *method,
   }
   return response.results;
 }
-/* Read-only lookup: a revoked approval must not surprise the user with a
- * dialog while they are away from this computer. */
-static bool portal_token_valid(const char *token, const char *app) {
-  GVariant *reply =
-      portal_call(PORTAL_STORE, "/org/freedesktop/impl/portal/PermissionStore",
-                  PORTAL_STORE, "Lookup",
-                  g_variant_new("(ss)", "remote-desktop", token), "(a{sas}v)");
-  if (!reply)
-    return false;
+static enum portal_approval portal_lookup_approval(const char *token, const char *app) {
+  GError *error = NULL;
+  GVariant *reply = g_dbus_connection_call_sync(
+      portal_bus, PORTAL_STORE, "/org/freedesktop/impl/portal/PermissionStore",
+      PORTAL_STORE, "Lookup", g_variant_new("(ss)", "remote-desktop", token),
+      G_VARIANT_TYPE("(a{sas}v)"), G_DBUS_CALL_FLAGS_NONE, 3000, NULL, &error);
+  if (!reply) {
+    char *name = error ? g_dbus_error_get_remote_error(error) : NULL;
+    bool missing = name && !strcmp(name, "org.freedesktop.portal.Error.NotFound");
+    g_free(name);
+    g_clear_error(&error);
+    return missing ? PORTAL_REVOKED : PORTAL_UNKNOWN;
+  }
   GVariant *permissions = g_variant_get_child_value(reply, 0);
   char **values = NULL;
   bool valid = g_variant_lookup(permissions, app, "^as", &values) && values[0] &&
@@ -153,7 +146,7 @@ static bool portal_token_valid(const char *token, const char *app) {
   g_strfreev(values);
   g_variant_unref(permissions);
   g_variant_unref(reply);
-  return valid;
+  return valid ? PORTAL_APPROVED : PORTAL_REVOKED;
 }
 static void portal_read_streams(GVariant *results) {
   GVariant *streams = g_variant_lookup_value(results, "streams", G_VARIANT_TYPE("a(ua{sv})"));
@@ -213,9 +206,11 @@ static json_object *portal_read_config(void) {
 static int portal_start(const char *app, const char *token, bool interactive) {
   guint32 code;
   GVariantBuilder options;
-  bool restorable = token && *token && portal_token_valid(token, app);
+  enum portal_approval approval =
+      token && *token ? portal_lookup_approval(token, app) : PORTAL_REVOKED;
+  bool restorable = approval == PORTAL_APPROVED;
   if (!restorable && !interactive)
-    return PORTAL_UNAUTHORIZED;
+    return approval == PORTAL_UNKNOWN ? 2 : PORTAL_UNAUTHORIZED;
   g_variant_builder_init(&options, G_VARIANT_TYPE("a{sv}"));
   g_variant_builder_add(&options, "{sv}", "session_handle_token",
                         g_variant_new_string("cindy_remote_desktop"));
@@ -254,9 +249,10 @@ static int portal_start(const char *app, const char *token, bool interactive) {
                            interactive ? PORTAL_DIALOG_MS : PORTAL_RESTORE_MS,
                            interactive, &code);
   if (!results)
-    return restorable && !portal_token_valid(token, app) ? PORTAL_UNAUTHORIZED
-           : code == 1                                   ? PORTAL_DENIED
-                                                         : 2;
+    return restorable && portal_lookup_approval(token, app) == PORTAL_REVOKED
+               ? PORTAL_UNAUTHORIZED
+           : code == 1 ? PORTAL_DENIED
+                       : 2;
   guint32 devices = 0;
   const char *restored = "";
   g_variant_lookup(results, "devices", "u", &devices);
@@ -269,37 +265,39 @@ static int portal_start(const char *app, const char *token, bool interactive) {
   return complete ? 0 : PORTAL_DENIED;
 }
 
-/* --- Clipboard ------------------------------------------------------------ */
-#define PORTAL_TYPES 32
-#define PORTAL_SAVED_BYTES (32 << 20)
-#define PORTAL_SAVE_MS 2000
+#define PORTAL_OFFERED_TYPES 32
+#define PORTAL_SAVED_TYPES 16
+#define PORTAL_SAVED_BYTES (8 << 20)
+#define PORTAL_SAVE_MS 1000
+#define PORTAL_SEND_MS 1000
+#define PORTAL_REREAD_MS 500
+#define PORTAL_TEXT_MS 4500
 #define PORTAL_IDLE_RESTORE_MS 800
 #define PORTAL_SECRET_TYPE "x-kde-passwordManagerHint"
 static const char *const portal_text_types[] = {
     "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"};
 struct portal_offer {
   struct ext_data_control_offer_v1 *proxy;
-  char *types[PORTAL_TYPES];
+  char *types[PORTAL_OFFERED_TYPES];
   int count;
 };
-/* The regular clipboard, and the primary selection terminals paste from. */
 static struct portal_selection {
   struct portal_offer *offer;
-  struct ext_data_control_source_v1 *source; /* ours while it is the owner */
+  struct ext_data_control_source_v1 *source;
   bool holds_text;
   struct {
     char *type;
     unsigned char *data;
     size_t size;
-  } saved[PORTAL_TYPES];
+  } saved[PORTAL_SAVED_TYPES];
   int saved_count;
 } portal_selections[2];
 static struct ext_data_control_manager_v1 *portal_data_manager;
 static struct ext_data_control_device_v1 *portal_data_device;
 static struct portal_offer *portal_new_offer;
 static char *portal_text_data;
-static unsigned portal_text_reads;
-static gint64 portal_restore_at;
+static unsigned portal_text_reads, portal_selection_changes;
+static gint64 portal_restore_at, portal_text_until;
 
 static void portal_free_offer(struct portal_offer *offer) {
   if (!offer)
@@ -313,8 +311,9 @@ static void portal_on_offer_type(void *data, struct ext_data_control_offer_v1 *p
                                  const char *type) {
   (void)proxy;
   struct portal_offer *offer = data;
-  if (offer->count < PORTAL_TYPES)
-    offer->types[offer->count++] = strdup(type);
+  char *copy = offer->count < PORTAL_OFFERED_TYPES ? strdup(type) : NULL;
+  if (copy)
+    offer->types[offer->count++] = copy;
 }
 static const struct ext_data_control_offer_v1_listener portal_offer_listener = {
     portal_on_offer_type};
@@ -330,6 +329,7 @@ static void portal_on_offer(void *data, struct ext_data_control_device_v1 *devic
 }
 static void portal_take_offer(struct portal_selection *selection,
                               struct ext_data_control_offer_v1 *proxy) {
+  portal_selection_changes++;
   portal_free_offer(selection->offer);
   selection->offer = NULL;
   if (proxy && portal_new_offer && portal_new_offer->proxy == proxy) {
@@ -383,9 +383,10 @@ static void portal_on_send(void *data, struct ext_data_control_source_v1 *source
         bytes = selection->saved[i].data;
         size = selection->saved[i].size;
       }
-  /* A reader that stalls must not freeze input with it. */
   fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-  gint64 until = portal_ms() + 2000;
+  gint64 until = portal_ms() + PORTAL_SEND_MS;
+  if (portal_text_until && portal_text_until < until)
+    until = portal_text_until;
   size_t sent = 0;
   while (sent < size) {
     ssize_t n = write(fd, bytes + sent, size - sent);
@@ -401,7 +402,6 @@ static void portal_on_send(void *data, struct ext_data_control_source_v1 *source
 }
 static void portal_on_cancelled(void *data, struct ext_data_control_source_v1 *source) {
   struct portal_selection *selection = data;
-  /* Someone else owns the selection now, so there is nothing to put back. */
   if (source == selection->source) {
     selection->source = NULL;
     selection->holds_text = false;
@@ -468,8 +468,6 @@ static bool portal_receive(struct portal_offer *offer, const char *type, size_t 
   *size = used;
   return true;
 }
-/* Content first: applications offer one image in a dozen encodings, and the
- * lossless one is enough to put the picture back. */
 static int portal_type_rank(const char *type, bool has_png) {
   if (!strcmp(type, PORTAL_SECRET_TYPE))
     return 0;
@@ -498,11 +496,18 @@ static void portal_save(struct portal_selection *selection, gint64 until) {
     for (int i = 0; i < offer->count; i++) {
       unsigned char *data;
       size_t size;
+      if (selection->saved_count == PORTAL_SAVED_TYPES)
+        return;
       if (portal_type_rank(offer->types[i], has_png) != rank ||
           !portal_receive(offer, offer->types[i], PORTAL_SAVED_BYTES - total, until,
                           &data, &size))
         continue;
-      selection->saved[selection->saved_count].type = strdup(offer->types[i]);
+      char *type = strdup(offer->types[i]);
+      if (!type) {
+        free(data);
+        return;
+      }
+      selection->saved[selection->saved_count].type = type;
       selection->saved[selection->saved_count].data = data;
       selection->saved[selection->saved_count++].size = size;
       total += size;
@@ -543,30 +548,7 @@ static void portal_restore_clipboard(void) {
   }
   wl_display_roundtrip(display);
 }
-/* A Wayland selection dies with its owner. If the user's own content is back
- * in place, a detached process keeps offering it until they copy again. */
-static void portal_leave_clipboard(void) {
-  portal_restore_clipboard();
-  if ((!portal_selections[0].source && !portal_selections[1].source) || fork())
-    return;
-  signal(SIGTERM, SIG_DFL);
-  signal(SIGINT, SIG_DFL);
-  alarm(0);
-  stopping = 0;
-  setsid();
-  int null = open("/dev/null", O_RDWR), wayland = wl_display_get_fd(display);
-  for (int fd = 0; fd < 3; fd++)
-    dup2(null, fd);
-  for (int fd = 3; fd < 1024; fd++)
-    if (fd != wayland)
-      close(fd);
-  while ((portal_selections[0].source || portal_selections[1].source) && !stopping &&
-         wl_display_dispatch(display) >= 0)
-    ;
-  _exit(0);
-}
 
-/* --- Input ---------------------------------------------------------------- */
 static bool portal_notify(const char *method, GVariant *args) {
   GVariant *reply = portal_closed ? NULL
                                   : portal_call(PORTAL_NAME, PORTAL_PATH, PORTAL_RD,
@@ -603,7 +585,6 @@ static bool portal_key(uint32_t code, bool down) {
                        g_variant_new("(oa{sv}iu)", portal_session, NULL,
                                      (gint32)code, (guint32)down));
 }
-/* KDE's portal reverses the vertical axis and takes plain pixels. */
 static bool portal_scroll(double dx, double dy) {
   return portal_notify("NotifyPointerAxis",
                        g_variant_new("(oa{sv}dd)", portal_session, NULL, dx, -dy));
@@ -611,20 +592,27 @@ static bool portal_scroll(double dx, double dy) {
 static bool portal_tap(uint32_t code) {
   return portal_key(code, true) && portal_key(code, false);
 }
-static bool portal_text(const char *text) {
-  if (!strcmp(text, "\n") || !strcmp(text, "\r"))
-    return portal_tap(KEY_ENTER);
-  if (!strcmp(text, "\t"))
-    return portal_tap(KEY_TAB);
-  alarm(6);
+static bool portal_save_selections(void) {
   if (wl_display_roundtrip(display) < 0)
     return false;
-  gint64 until = portal_ms() + PORTAL_SAVE_MS;
-  for (int i = 0; i < 2; i++)
-    if (!portal_selections[i].source)
-      portal_save(&portal_selections[i], until);
+  for (int attempt = 0; attempt < 2 && !stopping; attempt++) {
+    gint64 until = portal_ms() + PORTAL_SAVE_MS;
+    unsigned before = portal_selection_changes;
+    for (int i = 0; i < 2; i++)
+      if (!portal_selections[i].source)
+        portal_save(&portal_selections[i], until);
+    if (wl_display_roundtrip(display) < 0)
+      return false;
+    if (portal_selection_changes == before)
+      return !stopping;
+  }
+  return false;
+}
+static bool portal_paste(const char *text) {
+  if (!portal_save_selections())
+    return false;
   char *copy = strdup(text);
-  if (!copy || stopping || wl_display_roundtrip(display) < 0)
+  if (!copy)
     return false;
   if (portal_text_data) {
     explicit_bzero(portal_text_data, strlen(portal_text_data));
@@ -636,7 +624,6 @@ static bool portal_text(const char *text) {
   portal_restore_at = portal_ms() + PORTAL_IDLE_RESTORE_MS;
   if (wl_display_roundtrip(display) < 0)
     return false;
-  /* Let clipboard watchers look first, so their reads are not our paste. */
   for (unsigned seen = portal_text_reads - 1, waited = 0; seen != portal_text_reads && waited < 5; waited++) {
     seen = portal_text_reads;
     if (!portal_pump(20))
@@ -650,14 +637,27 @@ static bool portal_text(const char *text) {
                                             portal_ms() < waiting && !stopping;)
     if (!portal_pump(5))
       return false;
-  /* Some applications read more than once before they insert. */
-  for (unsigned seen = before; seen != portal_text_reads && !stopping;) {
+  if (portal_text_reads == before)
+    return false;
+  gint64 rereads = portal_ms() + PORTAL_REREAD_MS;
+  for (unsigned seen = before; seen != portal_text_reads && portal_ms() < rereads && !stopping;) {
     seen = portal_text_reads;
     if (!portal_pump(30))
       return false;
   }
   portal_restore_at = portal_ms() + PORTAL_IDLE_RESTORE_MS;
   return true;
+}
+static bool portal_text(const char *text) {
+  if (!strcmp(text, "\n") || !strcmp(text, "\r"))
+    return portal_tap(KEY_ENTER);
+  if (!strcmp(text, "\t"))
+    return portal_tap(KEY_TAB);
+  alarm(6);
+  portal_text_until = portal_ms() + PORTAL_TEXT_MS;
+  bool pasted = portal_paste(text);
+  portal_text_until = 0;
+  return pasted;
 }
 static void portal_tick(void) {
   while (g_main_context_iteration(NULL, FALSE))
@@ -666,13 +666,12 @@ static void portal_tick(void) {
     portal_restore_clipboard();
 }
 
-/* --- Monitors and lifecycle ----------------------------------------------- */
 static struct portal_output {
   struct wl_output *proxy;
   char *name, *label;
-  int x, y, width, height, transform, order;
+  int x, y, width, height, transform;
 } portal_outputs[PORTAL_STREAMS];
-static int portal_output_count, portal_order_count;
+static int portal_output_count;
 static void portal_on_geometry(void *data, struct wl_output *proxy, int32_t x, int32_t y,
                                int32_t physical_width, int32_t physical_height,
                                int32_t subpixel, const char *make, const char *model,
@@ -712,19 +711,6 @@ static void portal_on_description(void *data, struct wl_output *proxy, const cha
 static const struct wl_output_listener portal_output_listener = {
     portal_on_geometry, portal_on_mode, portal_on_output_done,
     portal_on_scale,    portal_on_name, portal_on_description};
-static void portal_on_order(void *data, struct kde_output_order_v1 *order, const char *name) {
-  (void)data, (void)order;
-  portal_order_count++;
-  for (int i = 0; i < portal_output_count; i++)
-    if (portal_outputs[i].name && !strcmp(portal_outputs[i].name, name))
-      portal_outputs[i].order = portal_order_count;
-}
-static void portal_on_order_done(void *data, struct kde_output_order_v1 *order) {
-  (void)data, (void)order;
-}
-static const struct kde_output_order_v1_listener portal_order_listener = {
-    portal_on_order, portal_on_order_done};
-static uint32_t portal_order_name;
 static void portal_global(void *data, struct wl_registry *registry, uint32_t name,
                           const char *interface, uint32_t version) {
   bool monitors = *(bool *)data;
@@ -734,8 +720,6 @@ static void portal_global(void *data, struct wl_registry *registry, uint32_t nam
     output->proxy = wl_registry_bind(registry, name, &wl_output_interface, 4);
     wl_output_add_listener(output->proxy, &portal_output_listener, output);
   }
-  if (monitors && !strcmp(interface, "kde_output_order_v1"))
-    portal_order_name = name;
   if (!monitors && !seat && !strcmp(interface, "wl_seat"))
     seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
   if (!monitors && !strcmp(interface, "ext_data_control_manager_v1"))
@@ -743,26 +727,18 @@ static void portal_global(void *data, struct wl_registry *registry, uint32_t nam
         wl_registry_bind(registry, name, &ext_data_control_manager_v1_interface, 1);
 }
 static const struct wl_registry_listener portal_registry_listener = {portal_global, removed};
-static struct wl_registry *portal_connect(bool *monitors) {
+static bool portal_connect(bool *monitors) {
   display = wl_display_connect(NULL);
   if (!display)
-    return NULL;
+    return false;
   struct wl_registry *registry = wl_display_get_registry(display);
   wl_registry_add_listener(registry, &portal_registry_listener, monitors);
-  return wl_display_roundtrip(display) < 0 ? NULL : registry;
+  return wl_display_roundtrip(display) >= 0;
 }
 static int portal_monitors(void) {
   bool monitors = true;
-  struct wl_registry *registry = portal_connect(&monitors);
-  if (!registry || wl_display_roundtrip(display) < 0)
+  if (!portal_connect(&monitors) || wl_display_roundtrip(display) < 0)
     return 2;
-  if (portal_order_name) {
-    struct kde_output_order_v1 *order =
-        wl_registry_bind(registry, portal_order_name, &kde_output_order_v1_interface, 1);
-    kde_output_order_v1_add_listener(order, &portal_order_listener, NULL);
-    if (wl_display_roundtrip(display) < 0)
-      return 2;
-  }
   json_object *list = json_object_new_array();
   for (int i = 0; i < portal_output_count; i++) {
     struct portal_output *output = &portal_outputs[i];
@@ -776,7 +752,6 @@ static int portal_monitors(void) {
     json_object_object_add(item, "y", json_object_new_int(output->y));
     json_object_object_add(item, "width", json_object_new_int(sideways ? output->height : output->width));
     json_object_object_add(item, "height", json_object_new_int(sideways ? output->width : output->height));
-    json_object_object_add(item, "order", json_object_new_int(output->order));
     json_object_array_add(list, item);
   }
   puts(json_object_to_json_string_ext(list, JSON_C_TO_STRING_PLAIN));
@@ -788,8 +763,6 @@ static bool portal_open(const char *app) {
   if (!portal_bus || !portal_connect(&monitors) || !seat || !portal_data_manager)
     return false;
   g_dbus_connection_set_exit_on_close(portal_bus, FALSE);
-  /* First portal call on this connection: the approval belongs to this app,
-   * however Cindy was launched. */
   GVariant *reply = portal_call(PORTAL_NAME, PORTAL_PATH,
                                 "org.freedesktop.host.portal.Registry", "Register",
                                 g_variant_new("(sa{sv})", app, NULL), NULL);
@@ -801,7 +774,6 @@ static bool portal_open(const char *app) {
          (portal_property(PORTAL_SC, "AvailableCursorModes") & 4);
 }
 static int portal_begin(const char *app) {
-  /* Every wait below has its own deadline; the dialog's is minutes long. */
   alarm(0);
   json_object *config = portal_read_config();
   bool interactive = false;
@@ -824,5 +796,5 @@ static void portal_close(void) {
     if (reply)
       g_variant_unref(reply);
   }
-  portal_leave_clipboard();
+  portal_restore_clipboard();
 }
