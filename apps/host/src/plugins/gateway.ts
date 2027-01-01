@@ -297,7 +297,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     composerSnapshots: options.composerSnapshots,
     settings: (input, assertCurrent) => createAppSettingsService(createPluginSettingsSections(
       pluginSettingsEntries(registry.listPluginHostUi(), readHostUi), {
-        read: instance => runtime.kv.read(instance),
+        readStrict: instance => runtime.kv.readStrict(instance),
         write(instance, value) {
           assertWritable();
           runtime.kv.write(instance, value);

@@ -50,14 +50,15 @@ export function selectChatAttentionMessage<M extends ChatNotificationMessage>(sn
   return selected;
 }
 
-export function createChatMessageNotifications<M extends ChatNotificationMessage>(deps: {
+export function createChatMessageNotifications<M extends ChatNotificationMessage, S extends ChatAttentionSnapshot<M> = ChatAttentionSnapshot<M>>(deps: {
   current: () => boolean;
   selfId: () => string;
   message?: (groupId: string, messageId: string) => Promise<M>;
-  snapshot: (groupId: string) => Promise<ChatAttentionSnapshot<M>>;
-  present: (groupId: string, message: M) => Promise<Omit<ChatMessageNotification, 'groupId' | 'groupName' | 'messageId' | 'threadRootId'>>;
+  cachedSnapshot?: (groupId: string) => S | undefined;
+  snapshot: (groupId: string) => Promise<S>;
+  present: (groupId: string, message: M, snapshot: S) => Promise<Omit<ChatMessageNotification, 'groupId' | 'groupName' | 'messageId' | 'threadRootId'>>;
   notify: (notification: ChatMessageNotification, current: () => boolean) => void;
-  shouldAlert?: (message: M, snapshot: ChatAttentionSnapshot<M>, groupId: string) => boolean;
+  shouldAlert?: (message: M, snapshot: S, groupId: string) => boolean;
   revision?: (groupId: string) => unknown;
 }) {
   const pending = new Map<string, Set<string>>();
@@ -71,6 +72,8 @@ export function createChatMessageNotifications<M extends ChatNotificationMessage
     retries.delete(id);
     if (handled.size > 1000) handled.delete(handled.values().next().value!);
   };
+  const alerts = (snapshot: S, message: M, groupId: string) => isChatMessageAttention(snapshot, message, deps.selfId())
+    && deps.shouldAlert?.(message, snapshot, groupId) !== false;
   async function flush(groupId: string) {
     timers.delete(groupId);
     const ids = pending.get(groupId);
@@ -79,6 +82,15 @@ export function createChatMessageNotifications<M extends ChatNotificationMessage
     try {
       const revision = deps.revision?.(groupId);
       const stillCurrent = () => current() && deps.revision?.(groupId) === revision;
+      const cached = deps.cachedSnapshot?.(groupId);
+      if (cached?.reads) {
+        const waiting = [...ids].filter(id => !handled.has(id));
+        const quiet = waiting.every(id => {
+          const message = cached.messages.find(item => item.id === id);
+          return message !== undefined && !alerts(cached, message, groupId);
+        });
+        if (quiet) { waiting.forEach(remember); return; }
+      }
       const snapshot = await deps.snapshot(groupId);
       if (!stillCurrent()) throw new Error('CHAT_NOTIFICATION_CHANGED');
       if (!current() || !snapshot.reads || snapshot.room.archived || snapshot.room.dissolved_at) return;
@@ -88,8 +100,8 @@ export function createChatMessageNotifications<M extends ChatNotificationMessage
         const message = snapshot.messages.find(message => message.id === id) ?? await deps.message?.(groupId, id);
         if (!current()) return;
         if (!message) continue;
-        if (!isChatMessageAttention(snapshot, message, deps.selfId()) || deps.shouldAlert?.(message, snapshot, groupId) === false) { remember(id); continue; }
-        const presentation = await deps.present(groupId, message);
+        if (!alerts(snapshot, message, groupId)) { remember(id); continue; }
+        const presentation = await deps.present(groupId, message, snapshot);
         if (!current()) return;
         if (!stillCurrent()) throw new Error('CHAT_NOTIFICATION_CHANGED');
         if (handled.has(id)) continue;

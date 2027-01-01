@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -9,7 +13,12 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import { createChatGroupQuote } from '../chatGroupQuote.js';
 import { ChatResponseError } from '../chatServerErrors.js';
 import { createChatGroupProjection, type ChatRequest, type Member, type Message, type Room, type Snapshot } from '../chatServerGroupCore.js';
-import { createChatServerAgentTools, type GroupPluginMarket } from '../chatServerAgentTools.js';
+import {
+  createChatServerAgentTools,
+  type ChatServerAgentToolsPorts,
+  type GroupPluginMarket,
+} from '../chatServerAgentTools.js';
+import { createChatReplyImagePreparer } from '../chatServerReplyImagesCore.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
 import { buildWireMessageSourceNote } from '../messageSourceNote.js';
@@ -134,7 +143,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
   beforeAll(async () => {
     db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
     for (const stmt of [
-      `CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, cleared_at INTEGER, remote_host_id TEXT)`,
+      `CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, cleared_at INTEGER, remote_host_id TEXT, working_dir TEXT)`,
       `INSERT INTO sessions (id, source, status, cleared_at) VALUES ('bot-private', 'bot', 'active', NULL), ('lane-owner', 'bot', 'active', NULL)`,
       `CREATE TABLE bot_profiles (
         id TEXT PRIMARY KEY,
@@ -158,6 +167,27 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         id TEXT PRIMARY KEY,
         team_id TEXT NOT NULL,
         session_id TEXT NOT NULL
+      )`,
+      `CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tool_use_id TEXT,
+        agent_meta TEXT,
+        created_at INTEGER NOT NULL,
+        rewind_at INTEGER
+      )`,
+      `CREATE TABLE media_refs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        hash TEXT NOT NULL,
+        ref_kind TEXT NOT NULL,
+        ref_id TEXT NOT NULL,
+        origin_kind TEXT,
+        origin_id TEXT,
+        origin_session_id TEXT,
+        created_at INTEGER NOT NULL
       )`,
       `INSERT INTO bot_profiles (id, status) VALUES
         ('bot-nova', 'active'),
@@ -209,6 +239,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         roomId: string,
       ) => Array<{ replyCount: number; lastReplySeq: string; lastReplyAt: string; root: Message; latestReply: Message }> | undefined;
       onPostMessage?: (roomId: string, payload: Record<string, unknown>) => { id: string; seq: string } | void;
+      uploadMedia?: ChatServerAgentToolsPorts['uploadMedia'];
+      attachments?: ChatServerAgentToolsPorts['attachments'];
     } = {},
   ) {
     let supportsMessageSearch = opts.supportsMessageSearch ?? true;
@@ -453,6 +485,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       taskCards: () => ({
         card1: { roomId: ROOM_BETA, taskId: 'card-opened-task', deviceId: null },
       }),
+      ...(opts.uploadMedia ? { uploadMedia: opts.uploadMedia } : {}),
+      ...(opts.attachments ? { attachments: opts.attachments } : {}),
     });
 
     const callbacks = createGroupChatToolCallbacks({
@@ -1728,5 +1762,261 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       independentReplies: true,
       content: [{ type: 'text', text: '内容'.repeat(8_000) }],
     });
+  });
+
+  it('uploads explicit images and files for send_group_message and reply_group_thread across human and teammate identities with idempotent reuse', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-agent-group-att-'));
+    const workDir = path.join(tmpDir, 'work');
+    const blobDir = path.join(tmpDir, 'blobs');
+    await fs.mkdir(workDir, { recursive: true });
+    await fs.mkdir(blobDir, { recursive: true });
+    try {
+      const pngBytes = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+      ]);
+      const pdfPath = path.join(workDir, 'spec.pdf');
+      const imgPath = path.join(workDir, 'preview.png');
+      await fs.writeFile(pdfPath, Buffer.from('%PDF-1.7\nspec'));
+      await fs.writeFile(imgPath, pngBytes);
+      const blobHash = createHash('sha256').update(pngBytes).digest('hex');
+      const blobUrl = `cindy-media://blobs/${blobHash}.png`;
+      await fs.writeFile(path.join(blobDir, `${blobHash}.png`), pngBytes);
+
+      const now = Date.now();
+      const sqlQuote = (v: string) => `'${v.replaceAll("'", "''")}'`;
+      await db.exec(
+        `UPDATE sessions SET working_dir = ${sqlQuote(workDir)}, status = 'active', remote_host_id = NULL, cleared_at = NULL WHERE id = 'bot-private'`,
+      );
+      await db.exec(
+        `INSERT INTO media_refs (hash, ref_kind, ref_id, origin_kind, origin_id, origin_session_id, created_at) VALUES (${sqlQuote(blobHash)}, 'session-attachment', 'bot-private', 'tool', 'gen', 'bot-private', ${now})`,
+      );
+
+      const blobStore = {
+        parseBlobUrl(url: string) {
+          const match = /^(?:cindy-media|xdt-image):\/\/blobs\/([0-9a-f]{64})(\.[a-z0-9]+)$/i.exec(url);
+          return match ? { hash: match[1]!.toLowerCase(), ext: match[2]!.toLowerCase() } : null;
+        },
+        resolveSafe(url: string) {
+          const parsed = this.parseBlobUrl(url)!;
+          return { absPath: path.join(blobDir, `${parsed.hash}${parsed.ext}`), mimeType: 'image/png', hash: parsed.hash };
+        },
+        async readFile(url: string) {
+          const resolved = this.resolveSafe(url);
+          return { buffer: await fs.readFile(resolved.absPath), mimeType: resolved.mimeType };
+        },
+      };
+      const prepareReplyImages = createChatReplyImagePreparer({
+        blobStore,
+        db: () => db,
+        materializeTaskImageTextResult: async (_sid, text) => ({ text, replacements: new Map(), failures: [] }),
+      });
+
+      let uploadSeq = 0;
+      const uploadMedia = vi.fn<NonNullable<ChatServerAgentToolsPorts['uploadMedia']>>(
+        async (_roomId, _source, attachments, _actorId) =>
+          attachments.map(item => ({
+            type: 'media' as const,
+            mediaId: `media-${++uploadSeq}`,
+            caption: item.name,
+          })),
+      );
+      let failOnce = false;
+      const h = createHarness({
+        uploadMedia,
+        attachments: { blobStore, prepareReplyImages },
+        onPostMessage: () => {
+          if (failOnce) {
+            failOnce = false;
+            throw new ChatResponseError('SERVICE_UNAVAILABLE', 503);
+          }
+        },
+      });
+
+      const teammateSend = await h.callbacks.sendMessage({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        text: '',
+        attachments: ['preview.png', 'spec.pdf', blobUrl],
+        asTeammate: true,
+      });
+      expect(teammateSend).toMatchObject({
+        ok: true,
+        author_actor_id: BOT_ACTOR_ID,
+        attachments: [
+          { media_id: 'media-1', name: 'preview.png' },
+          { media_id: 'media-2', name: 'spec.pdf' },
+          { media_id: 'media-3', name: `${blobHash}.png` },
+        ],
+      });
+      expect(uploadMedia).toHaveBeenCalledWith(
+        ROOM_ALPHA,
+        expect.stringMatching(/^agent-tool:/),
+        expect.arrayContaining([
+          expect.objectContaining({ name: 'preview.png', category: 'image', mimeType: 'image/png' }),
+          expect.objectContaining({ name: 'spec.pdf', category: 'file', mimeType: 'application/pdf' }),
+          expect.objectContaining({ url: blobUrl, category: 'image', mimeType: 'image/png' }),
+        ]),
+        BOT_ACTOR_ID,
+        expect.any(Function),
+      );
+      const sentBody = h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1);
+      expect(sentBody?.actorId).toBe(BOT_ACTOR_ID);
+      expect(sentBody?.body).toMatchObject({
+        content: [
+          { type: 'media', mediaId: 'media-1', caption: 'preview.png' },
+          { type: 'media', mediaId: 'media-2', caption: 'spec.pdf' },
+          { type: 'media', mediaId: 'media-3', caption: `${blobHash}.png` },
+        ],
+      });
+
+      failOnce = true;
+      const firstAttempt = await h.callbacks.replyThread({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        targetMessageId: MSG_MAIN_USER,
+        text: '补充图纸',
+        attachments: ['preview.png'],
+        idempotencyKey: 'idem-thread-att-1',
+      });
+      expect(firstAttempt.ok).toBe(false);
+      expect(uploadMedia).toHaveBeenCalledTimes(2);
+
+      const retried = await h.callbacks.replyThread({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        targetMessageId: MSG_MAIN_USER,
+        text: '补充图纸',
+        attachments: ['preview.png'],
+        idempotencyKey: 'idem-thread-att-1',
+      });
+      expect(retried).toMatchObject({
+        ok: true,
+        author_actor_id: SELF_ID,
+        thread_root_id: MSG_MAIN_USER,
+        attachments: [{ media_id: 'media-4', name: 'preview.png' }],
+      });
+      expect(uploadMedia).toHaveBeenCalledTimes(2);
+
+      const conflicted = await h.callbacks.replyThread({
+        callerSessionId: 'bot-private',
+        groupId: ROOM_ALPHA,
+        targetMessageId: MSG_MAIN_USER,
+        text: '补充图纸',
+        attachments: ['spec.pdf'],
+        idempotencyKey: 'idem-thread-att-1',
+      });
+      expect(conflicted).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uploads scheduled group delivery attachments and degrades gracefully on single-attachment permanent failure', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sched-group-att-'));
+    const workDir = path.join(tmpDir, 'work');
+    const blobDir = path.join(tmpDir, 'blobs');
+    await fs.mkdir(workDir, { recursive: true });
+    await fs.mkdir(blobDir, { recursive: true });
+    try {
+      const pngBytes = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+      ]);
+      const pdfPath = path.join(workDir, 'summary.pdf');
+      await fs.writeFile(pdfPath, Buffer.from('%PDF-1.7\nsummary'));
+      const blobHash = createHash('sha256').update(pngBytes).digest('hex');
+      const blobUrl = `cindy-media://blobs/${blobHash}.png`;
+      await fs.writeFile(path.join(blobDir, `${blobHash}.png`), pngBytes);
+
+      const now = Date.now();
+      const sqlQuote = (v: string) => `'${v.replaceAll("'", "''")}'`;
+      await db.exec(
+        `INSERT OR REPLACE INTO sessions (id, source, status, cleared_at, remote_host_id, working_dir) VALUES ('sched-sess', 'scheduler', 'active', NULL, NULL, ${sqlQuote(workDir)})`,
+      );
+      await db.exec(
+        `INSERT INTO media_refs (hash, ref_kind, ref_id, origin_kind, origin_id, origin_session_id, created_at) VALUES (${sqlQuote(blobHash)}, 'session-attachment', 'sched-sess', 'tool', 'gen', 'sched-sess', ${now})`,
+      );
+
+      const blobStore = {
+        parseBlobUrl(url: string) {
+          const match = /^(?:cindy-media|xdt-image):\/\/blobs\/([0-9a-f]{64})(\.[a-z0-9]+)$/i.exec(url);
+          return match ? { hash: match[1]!.toLowerCase(), ext: match[2]!.toLowerCase() } : null;
+        },
+        resolveSafe(url: string) {
+          const parsed = this.parseBlobUrl(url)!;
+          return { absPath: path.join(blobDir, `${parsed.hash}${parsed.ext}`), mimeType: 'image/png', hash: parsed.hash };
+        },
+        async readFile(url: string) {
+          const resolved = this.resolveSafe(url);
+          return { buffer: await fs.readFile(resolved.absPath), mimeType: resolved.mimeType };
+        },
+      };
+      const prepareReplyImages = createChatReplyImagePreparer({
+        blobStore,
+        db: () => db,
+        materializeTaskImageTextResult: async (_sid, text) => ({ text, replacements: new Map(), failures: [] }),
+      });
+
+      let omitPdf = false;
+      const uploadMedia = vi.fn<NonNullable<ChatServerAgentToolsPorts['uploadMedia']>>(
+        async (_roomId, _source, attachments, _actorId, _assertCurrent, onFileOmitted, onUploaded) => {
+        const blocks: Array<{ type: 'media'; mediaId: string; caption: string }> = [];
+        for (const item of attachments) {
+          if (omitPdf && item.name === 'summary.pdf') {
+            onFileOmitted?.();
+            continue;
+          }
+          const block = { type: 'media' as const, mediaId: `sched-media-${item.name}`, caption: item.name };
+          onUploaded?.(item, block);
+          blocks.push(block);
+        }
+        return blocks;
+      });
+      const h = createHarness({
+        uploadMedia,
+        attachments: {
+          blobStore,
+          prepareReplyImages,
+          translate: key => (key.endsWith('filesUnavailable') ? '部分附件未能上传' : key),
+        },
+      });
+
+      await h.service.postScheduledGroupMessage({
+        groupId: ROOM_ALPHA,
+        actorId: ASSISTANT_ID,
+        text: `![](${blobUrl})`,
+        operationId: 'sched-img-only',
+        turn: { sessionId: 'sched-sess', workingDir: workDir, turnStartedAt: now - 10 },
+      });
+      const imgOnlyPost = h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1);
+      expect(imgOnlyPost?.body).toMatchObject({
+        content: [{ type: 'media', mediaId: `sched-media-${blobHash}.png`, caption: `${blobHash}.png` }],
+      });
+
+      omitPdf = true;
+      await h.service.postScheduledGroupMessage({
+        groupId: ROOM_ALPHA,
+        actorId: BOT_ACTOR_ID,
+        botId: 'bot-nova',
+        text: `今日汇总 ![图](${blobUrl}) 查看 [报告](summary.pdf)`,
+        operationId: 'sched-partial-degrade',
+        turn: { sessionId: 'sched-sess', workingDir: workDir, turnStartedAt: now - 10 },
+      });
+      const degradedPost = h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1);
+      expect(degradedPost?.actorId).toBe(BOT_ACTOR_ID);
+      expect(degradedPost?.body).toMatchObject({
+        content: [
+          { type: 'text', text: expect.stringContaining('部分附件未能上传') },
+          { type: 'media', mediaId: `sched-media-${blobHash}.png`, caption: `${blobHash}.png` },
+        ],
+      });
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

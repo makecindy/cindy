@@ -1402,18 +1402,23 @@ describe('pre-send failover for a Claude task bound to an account whose five-hou
   );
 });
 
-describe('Claude reserve before a local message', () => {
+describe.each([
+  ['Claude', 'anthropic', 'cc', MODEL], ['ChatGPT', 'openai', 'codex', 'gpt-6'],
+] as const)('%s reserve before a local message', (_family, providerId, agentKind, model) => {
   const row: AccountFailoverSession = {
-    status: 'active', agentKind: 'cc', providerId: 'anthropic', model: MODEL, sdkSessionId: 'sdk-reserve',
+    status: 'active', agentKind, providerId, model, sdkSessionId: 'sdk-reserve',
   };
   const usageOf = (levels: Record<string, number | null>) => h.usage.mockImplementation(async (_provider: string, dir: string) => {
     const utilization = levels[dir.endsWith('second') ? 'second' : 'default']!;
     if (utilization === null) throw new Error('usage endpoint unavailable');
-    return { claudeUsage: { updatedAt: Date.now(), fiveHour: null,
-      sevenDay: { utilization, resetsAt: Date.now() / 1000 + 86_400 }, scoped: [] } };
+    const resetsAt = Date.now() / 1000 + 86_400;
+    if (providerId === 'openai') return { codexUsage: { webSnapshot: null, appServerBuckets: { codex: {
+      limitId: 'codex', updatedAt: Date.now(), primary: { usedPercent: utilization, windowMinutes: 10_080, resetsAt }, secondary: null,
+    } } } };
+    return { claudeUsage: { updatedAt: Date.now(), fiveHour: null, sevenDay: { utilization, resetsAt }, scoped: [] } };
   });
   const prepare = async () => {
-    h.bindings.set('task:reserve-task', { providerId: 'anthropic', accountId: 'default' });
+    h.bindings.set('task:reserve-task', { providerId, accountId: 'default' });
     const rebuild = vi.fn(async () => {});
     const moved = await prepareSubscriptionAccountFailover('reserve-task', {
       readSession: async () => ({ ...row }), isRunning: () => false, rebuild,
