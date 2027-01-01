@@ -22,7 +22,6 @@ final class NotificationService: UNNotificationServiceExtension {
     completionLock.unlock()
 
     var content = request.content
-    var verifiedAvatarKey: String?
     if let link = content.userInfo["deepLink"] as? String, link.hasPrefix("cindy://agent-net-notification") {
       guard let payload = AgentNetNotifications.open(link), let next = content.mutableCopy() as? UNMutableNotificationContent else {
         Self.logger.error("Agent-Net encrypted notification open failed")
@@ -32,7 +31,6 @@ final class NotificationService: UNNotificationServiceExtension {
       next.body = payload["body"] as? String ?? ""
       next.threadIdentifier = payload["collapseId"] as? String ?? ""
       next.userInfo = payload
-      verifiedAvatarKey = (payload["sender"] as? [String: Any])?["avatarKey"] as? String
       content = next
       completionLock.lock(); original = next; completionLock.unlock()
     }
@@ -54,7 +52,7 @@ final class NotificationService: UNNotificationServiceExtension {
       personHandle: INPersonHandle(value: id, type: .unknown),
       nameComponents: nil,
       displayName: senderName,
-      image: Self.avatar(senderData["avatar"], name: senderName, cacheKey: isChat ? nil : verifiedAvatarKey),
+      image: Self.avatar(senderData["avatar"], name: senderName),
       contactIdentifier: nil,
       customIdentifier: id
     )
@@ -107,12 +105,8 @@ final class NotificationService: UNNotificationServiceExtension {
     callback?(NotificationRetirement.isRetired(content.userInfo) ? UNMutableNotificationContent() : content)
   }
 
-  static func avatar(_ input: Any?, name: String, cacheKey: String? = nil) -> INImage? {
+  static func avatar(_ input: Any?, name: String) -> INImage? {
     let avatar = input as? [String: String]
-    if let cacheKey, input == nil || avatar?["kind"] == "jpeg",
-       let cached = NotificationAvatarCache.shared?.imageData(for: cacheKey) {
-      return INImage(imageData: cached)
-    }
     let value = avatar?["value"] ?? ""
     if avatar?["kind"] == "jpeg", value.utf8.count <= 2048,
        let data = Data(base64Encoded: value),

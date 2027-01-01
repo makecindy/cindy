@@ -249,6 +249,7 @@ import { getHostComposerDraft, configureHostComposerDraftWrites, drainHostCompos
 import { createHostRemoteAttachmentAssembly } from './assembly/remote-attachments.js';
 import { assembleHostRemoteDesktop } from './assembly/remote-desktop.js';
 import { remoteDesktopCloseLimitMsForStop } from './device-link/remoteDesktopCore.js';
+import { createHostExitWrites } from './assembly/host-exit-writes.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -322,6 +323,7 @@ import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/lo
 import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
 import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { captureCutoverStartup, startHostProfileCutover } from './agent/production-cutover.js';
+import { observeProfileLoss } from './agent/profile-loss.js';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readMacLoginSessionId } from '../../desktop/src/main/macLoginSessionCore.js';
@@ -1603,6 +1605,7 @@ let offMakerSessionClosed: (() => void) | null = null;
 let offOrcaLedgerSessionClosed: (() => void) | null = null;
 let gitSnapshot: HostGitSnapshot | null = null;
 const hostLog = createLogger('host');
+const reportProfileLoss = observeProfileLoss(cutoverSignal, loss => hostLog.warn('profile ownership lost', loss));
 const companionLog = createLogger('host-companion');
 const providerSyncLog = createLogger('host-provider-sync');
 let hostProviderUse: HostProviderUse | null = null;
@@ -5004,6 +5007,10 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   getWorktreeLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
 };
 const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources(hostWiringServices));
+const hostExitWrites = createHostExitWrites({
+  closeLocalAgent: () => hostAssemblyContext.localAgent.closeForExit(),
+  warn: (unfinished, reason) => hostLog.warn('profile writers left open at exit', { unfinished, reason }),
+});
 const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
   { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     relaySettings: () => deviceLink?.readRelaySettings() ?? null });
@@ -5756,7 +5763,7 @@ const serverDeps = {
     await inputQueue.disposeSession(sessionId);
     runtimeSelection.clearIntent(sessionId);
     await sessionStorage.delete(sessionId);
-    void removeImSessionAttachmentDirs(sessionId, attachmentRoot).catch(() => {
+    void hostExitWrites.hold(removeImSessionAttachmentDirs(sessionId, attachmentRoot)).catch(() => {
       hostLog.warn('IM attachment cleanup failed', { sessionId });
     });
     void recoverGeneratedImagesForHistory(sessionId).catch(() => undefined);
@@ -7221,7 +7228,7 @@ function startDeviceLink(): void {
   }
   setSessionActivityTurnRunningLookup(inputQueue.isTurnRunning);
   if (!inputQueue.profileHoldReason()) {
-    void worktree.reconcilePendingSafeDirectoryCleanups().catch(error =>
+    void hostExitWrites.hold(worktree.reconcilePendingSafeDirectoryCleanups()).catch(error =>
       hostLog.warn('deferred Worktree safe.directory cleanup failed', { error }));
     startMultiboxAutoUpdate({
       getStateDir: () => profileDir,
@@ -7873,7 +7880,10 @@ server.listen(PORT, '127.0.0.1', async () => {
   const baseUrl = `http://127.0.0.1:${address.port}`;
   try {
     if (profileOccupancy.admission || unattended) {
-      closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, stop);
+      closeCutoverSocket = await profileOccupancy.listen({ instanceId, baseUrl, pid: process.pid }, apiToken, reason => {
+        reportProfileLoss(reason);
+        stop();
+      });
       if (shuttingDown) { closeCutoverSocket(); return; }
     }
     removeEndpoint = publishHostEndpoint(profileDir, baseUrl, instanceId, process.pid, undefined, await resolveHostMacLoginSession());
@@ -8059,8 +8069,9 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
       }
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
+      const exitWritesFinished = hostExitWrites.close(remoteDesktopCloseLimitMsForStop(owner));
       const errors: unknown[] = [];
-      for (const close of [disposeOwnerRuntime, providerGroupCutover.close]) {
+      for (const close of [disposeOwnerRuntime, providerGroupCutover.close, exitWritesFinished]) {
         try { await close(); } catch (error) { errors.push(error); }
       }
       if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Host runtime cleanup failed');
@@ -8099,7 +8110,10 @@ const hostStop = wireHostWindowsShutdown({
   removeEndpoint: () => { removeEndpoint?.(); },
   releaseService,
   runDrain,
-  onAfterClose: () => { void linuxInstallWatch?.cleanupAutostartIfUninstalled(); },
+  onAfterClose: async () => {
+    await linuxInstallWatch?.cleanupAutostartIfUninstalled();
+    hostExitWrites.endProcessIfLeftOpen();
+  },
 });
 const stop = hostStop.stop;
 if (!shuttingDown) {

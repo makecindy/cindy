@@ -179,6 +179,7 @@ function parseNativeWindowKey(value) {
 
 function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
   const approved = new WeakMap();
+  const windowKey = challenge && key ? key.export({ type: 'spki', format: 'der' }).toString('base64url') : undefined;
   let generation;
   return {
     windowSignal, windowKey: key,
@@ -200,6 +201,7 @@ function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
         return refuse('WINDOW_BINDING_GENERATION_MISMATCH');
       if (typeof proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(proof)) return refuse('WINDOW_BINDING_PROOF_MALFORMED');
       if (kind === 'capture-traffic') {
+        if (!windowKey) return refuse('CAPTURE_WINDOW_KEY_UNAVAILABLE');
         if (!isCaptureTrafficWindowRole(windowRole)) return refuse('CAPTURE_WINDOW_ROLE_INVALID');
         const streams = validateCaptureTrafficStreams(windowRole, windowBinding.streams);
         if (!streams) return refuse('CAPTURE_WINDOW_STREAMS_INVALID');
@@ -217,7 +219,7 @@ function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
         const signature = Buffer.from(proof, 'base64url');
         if (signature.toString('base64url') !== proof || !verify(null, Buffer.from(message), key, signature))
           return refuse('CAPTURE_WINDOW_SIGNATURE_INVALID');
-        approved.set(owner, Object.freeze({ kind: 'capture-traffic', windowRole, connectionGeneration, streams }));
+        approved.set(owner, Object.freeze({ kind: 'capture-traffic', windowRole, connectionGeneration, streams, windowKey }));
         return true;
       }
       if (kind !== undefined) return refuse('WINDOW_BINDING_KIND_INVALID');
@@ -426,6 +428,22 @@ export function createHostServer(input) {
   const log = deps.serverLog ?? createLogger('host-server');
   const logPreAdmissionRefusal = (stage, reason) => {
     log.warn('request rejected before admission', { stage, reason });
+  };
+  let replyFinalizerWarnAt = 0;
+  let replyFinalizerSuppressed = 0;
+  const warnReplyFinalizerFailure = (stage, delivered, error) => {
+    const now = Date.now();
+    if (now - replyFinalizerWarnAt < 30_000) {
+      replyFinalizerSuppressed += 1;
+      return;
+    }
+    const suppressed = replyFinalizerSuppressed;
+    replyFinalizerWarnAt = now;
+    replyFinalizerSuppressed = 0;
+    const code = typeof error?.code === 'string' && /^[A-Z0-9_.-]{1,64}$/i.test(error.code)
+      ? error.code
+      : (error instanceof Error ? error.name : typeof error);
+    log.warn('ipc reply finalizer failed', { stage, delivered, code, ...(suppressed > 0 ? { suppressed } : {}) });
   };
   const ownerRuntimeReason = (unavailable, fallback) => {
     if (ownerPaused) return 'OWNER_PAUSED';
@@ -1026,22 +1044,91 @@ export function createHostServer(input) {
             return;
           }
           const controller = new AbortController();
-          const onAborted = () => controller.abort();
-          const onClose = () => { if (!response.writableEnded) controller.abort(); };
-          request.once('aborted', onAborted);
-          response.once('close', onClose);
-          if (request.aborted || response.destroyed || response.closed) controller.abort();
           const replyCleanup = [];
           const replyOutcome = { delivered: false };
           const confirming = deps.ipcRoute.deletionReplies && nativeDocument() && documentStream &&
             channel === 'auth:account-deletion:confirm';
           const excludeSelf = () => { finishOwnerRequest?.(); finishOwnerRequest = undefined; };
           const cleanup = () => {
-            for (const release of replyCleanup.splice(0)) release(replyOutcome);
+            for (const release of replyCleanup.splice(0)) {
+              try {
+                release(replyOutcome);
+              } catch (error) {
+                warnReplyFinalizerFailure('reply-cleanup', replyOutcome.delivered, error);
+              }
+            }
           };
+          let replySettled = false;
+          let replySent = false;
+          let expectDelivered = false;
+          let threw = false;
+          let flushTimeout;
+          let resolveReply;
+          const replySocket = response.socket;
+          const replyFlushTimeoutMs =
+            Number.isFinite(deps.replyFlushTimeoutMs) && deps.replyFlushTimeoutMs > 0
+              ? deps.replyFlushTimeoutMs
+              : 10_000;
+          const replyFinished = new Promise(resolve => { resolveReply = resolve; });
+          const settleReply = (delivered) => {
+            if (replySettled) return;
+            replySettled = true;
+            replyOutcome.delivered = delivered;
+            clearTimeout(flushTimeout);
+            if (confirming) {
+              clearTimeout(timeout);
+              documentStream.signal.removeEventListener('abort', onAborted);
+            }
+            request.off('aborted', onAborted);
+            response.off('close', onClose);
+            response.off('finish', onFinish);
+            response.off('error', onError);
+            replySocket?.off('error', onError);
+            replySocket?.off('close', onClose);
+            try {
+              cleanup();
+            } finally {
+              resolveReply();
+            }
+          };
+          const onFinish = () => {
+            settleReply(
+              expectDelivered &&
+              !controller.signal.aborted &&
+              !request.aborted &&
+              !response.destroyed &&
+              !response.errored &&
+              !replySocket?.destroyed &&
+              !replySocket?.errored &&
+              response.writableFinished === true,
+            );
+          };
+          const onError = () => {
+            controller.abort();
+            settleReply(false);
+          };
+          const onAborted = () => {
+            controller.abort();
+            if (replySent) settleReply(false);
+          };
+          const onClose = () => {
+            if (!response.writableFinished || replySocket?.errored || response.errored) {
+              controller.abort();
+              if (replySent) settleReply(false);
+            }
+          };
+          request.once('aborted', onAborted);
+          response.once('close', onClose);
+          response.once('error', onError);
+          replySocket?.once('error', onError);
+          replySocket?.once('close', onClose);
+          if (request.aborted || response.destroyed || response.closed) controller.abort();
           const timeout = confirming && setTimeout(() => { controller.abort(); response.destroy(); }, 120_000);
           if (confirming) {
-            controller.signal.addEventListener('abort', () => { excludeSelf(); cleanup(); }, { once: true });
+            controller.signal.addEventListener('abort', () => {
+              excludeSelf();
+              settleReply(false);
+            }, { once: true });
             documentStream.signal.addEventListener('abort', onAborted, { once: true });
           }
           try {
@@ -1076,37 +1163,69 @@ export function createHostServer(input) {
               }),
               ...(trustedNativeClient && { platformClient: deps.platformClient?.() }),
               onReplyFinished: release => {
-                if (confirming && controller.signal.aborted) release();
-                else replyCleanup.push(release);
+                if (replySettled || (confirming && controller.signal.aborted)) {
+                  try {
+                    release(replyOutcome);
+                  } catch (error) {
+                    warnReplyFinalizerFailure('reply-register', replyOutcome.delivered, error);
+                  }
+                } else replyCleanup.push(release);
               },
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
               }),
             });
             const finalizeReply = routed.prepareReply && !response.destroyed && await routed.prepareReply();
-            if (!response.writableEnded && !response.destroyed) {
+            if (!response.writableEnded && !response.destroyed && response.socket?.destroyed !== true) {
               const result = finalizeReply ? finalizeReply() : routed;
               if (routed.consumeReply && result.body.ok) {
                 const bytes = JSON.stringify(result.body);
-                if (!routed.consumeReply()) send(response, 409, { error: 'owner_runtime_unavailable' });
-                else {
+                if (!routed.consumeReply()) {
+                  expectDelivered = false;
+                  send(response, 409, { error: 'owner_runtime_unavailable' });
+                  replySent = true;
+                } else {
+                  expectDelivered = true;
+                  if (replyCleanup.length > 0) response.once('finish', onFinish);
                   response.writeHead(result.status, JSON_HEADERS);
                   response.end(bytes);
-                  replyOutcome.delivered = true;
+                  replySent = true;
                 }
               } else {
+                expectDelivered = result.status >= 200 && result.status < 300 && result.body?.ok === true;
+                if (expectDelivered && replyCleanup.length > 0) response.once('finish', onFinish);
                 send(response, result.status, result.body);
-                replyOutcome.delivered = result.status >= 200 && result.status < 300 && result.body?.ok === true;
+                replySent = true;
               }
             }
+          } catch (error) {
+            threw = true;
+            throw error;
           } finally {
-            if (confirming) {
-              clearTimeout(timeout);
-              documentStream.signal.removeEventListener('abort', onAborted);
+            if (!threw && replySent && expectDelivered && replyCleanup.length > 0 && !replySettled) {
+              if (
+                replySocket?.errored ||
+                replySocket?.destroyed ||
+                response.errored ||
+                response.destroyed ||
+                response.closed ||
+                request.aborted ||
+                controller.signal.aborted
+              ) {
+                settleReply(false);
+              } else if (response.writableFinished) {
+                onFinish();
+              } else {
+                flushTimeout = setTimeout(() => {
+                  controller.abort();
+                  settleReply(false);
+                  response.destroy();
+                }, replyFlushTimeoutMs);
+                flushTimeout.unref?.();
+                await replyFinished;
+              }
             }
-            request.off('aborted', onAborted);
-            response.off('close', onClose);
-            cleanup();
+            if (!replySettled) settleReply(false);
           }
           return;
         }
@@ -1381,13 +1500,18 @@ export function createHostServer(input) {
                 if (isCaptureTraffic) {
                   deliver.bindCaptureTrafficWindow = (registration, active) => {
                     life.assertCurrent();
-                    if (registration.document !== document || !stream.current(registration.owner)) {
+                    if (
+                      registration.document !== document
+                      || !stream.current(registration.owner)
+                      || !life.windowBinding.windowKey
+                    ) {
                       throw new Error('Window changed');
                     }
                     return Object.freeze({
                       windowRole: life.windowBinding.windowRole,
                       connectionGeneration: life.windowBinding.connectionGeneration,
                       streams: life.windowBinding.streams,
+                      windowKey: life.windowBinding.windowKey,
                       isRetiring: () => active() && life.isCaptureRetiring?.() === true,
                       wasStreamDisconnectOnly: () => life.wasStreamDisconnectOnly?.() === true,
                       assertActive() {

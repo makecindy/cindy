@@ -209,7 +209,7 @@ describe('UserMessage unsent edits', () => {
     fireEvent.click(button('chat.userMessage.editSend'));
 
     expect(stop).toHaveBeenCalledTimes(1);
-    expect(stop).toHaveBeenCalledWith('task-a', { keepQueue: true, pauseQueue: true });
+    expect(stop).toHaveBeenCalledWith('task-a', { keepQueue: true, pauseQueue: true, stopTrigger: 'edit-message' });
     expect(commitEditAndResendWithRunningRetry).not.toHaveBeenCalled();
     expect(button('chat.userMessage.editSend').hasAttribute('disabled')).toBe(true);
 

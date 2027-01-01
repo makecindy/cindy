@@ -106,6 +106,7 @@ export interface CcMeta {
   };
 
   turnCompleted?: boolean;
+  turnEnd?: import('@cindy/maker-shared/turn-end').TurnEndRecord;
   botTaskResults?: import('../../shared/botCollaboration').BotCollaborationMeta[];
   numTurns?: number;
   durationMs?: number;
