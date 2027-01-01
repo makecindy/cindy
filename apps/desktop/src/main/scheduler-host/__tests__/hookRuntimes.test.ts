@@ -11,6 +11,35 @@ const pendingHungResolvers: Array<() => void> = [];
 const pendingDeferredResolvers: Array<() => void> = [];
 let hungStatCallCount = 0;
 
+vi.mock('../posix-scoped-process.js', async () => {
+  const { spawn } = await import('node:child_process');
+  return {
+    spawnPosixScopedProcess: (options: { file: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv }) => {
+      const child = spawn(options.file, options.args, {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let exited = false;
+      child.once('exit', () => {
+        exited = true;
+      });
+      return {
+        child,
+        scopeEmpty: () => exited,
+        terminate: (settled: (confirmed: boolean) => void) => {
+          if (exited) {
+            settled(true);
+            return;
+          }
+          child.once('exit', () => settled(true));
+          child.kill('SIGKILL');
+        },
+      };
+    },
+  };
+});
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return {
