@@ -153,7 +153,8 @@ test('About reads the selected Host engine over HTTP during hold and drops repli
   });
   const read = (...args) => proxy.invoke(entry, args);
   assert.equal((await read('codex')).error, 'binary_not_ready');
-  assert.equal((await binaries.resolve()).codex, selected);
+  assert.equal((await binaries.resolve()).codex, true);
+  assert.equal(binaries.launchPath('codex'), selected);
   ready = true;
   putBinary('codex', '9.0.0');
   const fingerprint = () => fs.readdirSync(profile, { recursive: true, withFileTypes: true })

@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { gte, sql } from 'drizzle-orm';
 
 import {
   addCompatibleRegionalMoney,
@@ -128,7 +128,7 @@ export function getTodaySpend(): Promise<RegionalMoney> {
   return getSpendForDay(localDayKey());
 }
 
-export async function getAllSpendDays(): Promise<
+export async function getAllSpendDays(sinceDay?: string): Promise<
   Array<{ day: string; monies: RegionalMoney[] }>
 > {
   const rows = await getDbClient()
@@ -140,6 +140,7 @@ export async function getAllSpendDays(): Promise<
       costIsApproximate: dailySpend.costIsApproximate,
     })
     .from(dailySpend)
+    .where(sinceDay === undefined ? undefined : gte(dailySpend.day, sinceDay))
     .orderBy(dailySpend.day)
     .all();
   const byDay = new Map<string, SpendRow[]>();

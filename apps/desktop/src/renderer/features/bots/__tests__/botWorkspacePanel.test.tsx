@@ -12,7 +12,7 @@ import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveSchedul
 import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
-import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
+import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap, useBotWorkspaceData } from '../useBotWorkspaceData';
 import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
@@ -315,6 +315,13 @@ afterEach(() => {
 });
 
 describe('classifyBotWorkspaceTasks', () => {
+  it('lists the automations and group work of a companion but not its private topics', () => {
+    const lane = (id: string, role: string) => makeSession({ id, title: id, source: 'bot', deviceLinkDeviceId: 'mac-2', companion: { id: 'bot-1', role } });
+    h.remoteSessions = [lane('topic', 'thread'), lane('automation', 'routine'), lane('group-work', 'group'),
+      makeSession({ id: 'task', title: 'task', deviceLinkDeviceId: 'mac-2' })];
+    const view = renderHook(() => useBotWorkspaceData({ id: 'bot-1', sessionId: 'root-s1' }));
+    expect(view.result.current.allTasks.map(({ session }) => session.id).sort()).toEqual(['automation', 'group-work', 'task']);
+  });
   it('waits for delegated ownership before publishing the initial partner snapshot', async () => {
     let resolveScopes!: (scopes: Array<{ botId: string; delegatedSessionIds: string[] }>) => void;
     const followScopes = vi.fn(() => new Promise<Array<{ botId: string; delegatedSessionIds: string[] }>>(resolve => { resolveScopes = resolve; }));
@@ -1326,48 +1333,164 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
   });
 
   it('clears passive done attention when viewing a completed task in Level-2, but preserves awaiting/error and blocks Esc during awaiting prompts', () => {
-    h.sessions = [
-      makeSession({ id: 't-done', title: 'Completed task', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z', lastTurnEndedAt: 1765012000000 }),
-      makeSession({ id: 't-wait', title: 'Needs answer', agentKind: 'cc', userSendAt: '2026-12-06T09:50:00Z' }),
-      makeSession({ id: 't-err', title: 'Failed task', agentKind: 'cc', userSendAt: '2026-12-06T09:55:00Z' }),
-    ];
-    h.attention.set('t-done', 'done');
-    h.attention.set('t-wait', 'awaiting');
-    h.attention.set('t-err', 'error');
+    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      h.sessions = [
+        makeSession({ id: 't-done', title: 'Completed task', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z', lastTurnEndedAt: 1765012000000 }),
+        makeSession({ id: 't-wait', title: 'Needs answer', agentKind: 'cc', userSendAt: '2026-12-06T09:50:00Z' }),
+        makeSession({ id: 't-err', title: 'Failed task', agentKind: 'cc', userSendAt: '2026-12-06T09:55:00Z' }),
+      ];
+      h.attention.set('t-done', 'done');
+      h.attention.set('t-wait', 'awaiting');
+      h.attention.set('t-err', 'error');
 
-    const { rerender } = render(
-      <BotGlanceTabBody
-        state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-done' }}
-        ctx={ctx}
-        active
-        shellVisible
-      />,
-    );
-    expect(h.clearSessionAttention).toHaveBeenCalledWith('t-done', { intent: 'passive' });
+      const { rerender } = render(
+        <BotGlanceTabBody
+          state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-done' }}
+          ctx={ctx}
+          active
+          shellVisible
+        />,
+      );
+      expect(h.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('t-done', {
+        intent: 'passive',
+        dismissReadCompletions: true,
+      });
 
-    h.clearSessionAttention.mockClear();
-    h.patchState.mockClear();
-    rerender(
-      <BotGlanceTabBody
-        state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-wait' }}
-        ctx={ctx}
-        active
-        shellVisible
-      />,
-    );
-    expect(h.clearSessionAttention).not.toHaveBeenCalled();
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(h.patchState).not.toHaveBeenCalled();
+      h.clearSessionAttention.mockClear();
+      h.patchState.mockClear();
+      rerender(
+        <BotGlanceTabBody
+          state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-wait' }}
+          ctx={ctx}
+          active
+          shellVisible
+        />,
+      );
+      expect(h.clearSessionAttention).not.toHaveBeenCalled();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(h.patchState).not.toHaveBeenCalled();
 
-    rerender(
-      <BotGlanceTabBody
-        state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-err' }}
-        ctx={ctx}
-        active
-        shellVisible
-      />,
-    );
-    expect(h.clearSessionAttention).not.toHaveBeenCalled();
+      rerender(
+        <BotGlanceTabBody
+          state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-err' }}
+          ctx={ctx}
+          active
+          shellVisible
+        />,
+      );
+      expect(h.clearSessionAttention).not.toHaveBeenCalled();
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
+
+  it('waits for window focus before dismissing a local bot task completion and leaves other tasks untouched', () => {
+    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    try {
+      h.sessions = [
+        makeSession({ id: 't-done', title: 'Completed task', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z', lastTurnEndedAt: 1765012000000 }),
+        makeSession({ id: 't-other', title: 'Other completed task', agentKind: 'codex', userSendAt: '2026-12-06T09:41:00Z', lastTurnEndedAt: 1765012001000 }),
+      ];
+      h.attention.set('t-done', 'done');
+      h.attention.set('t-other', 'done');
+
+      render(
+        <BotGlanceTabBody
+          state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-done' }}
+          ctx={ctx}
+          active
+          shellVisible
+        />,
+      );
+      expect(h.clearSessionAttention).not.toHaveBeenCalled();
+
+      focusSpy.mockReturnValue(true);
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(h.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('t-done', {
+        intent: 'passive',
+        dismissReadCompletions: true,
+      });
+      expect(h.clearSessionAttention).not.toHaveBeenCalledWith('t-other', expect.anything());
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
+
+  it('retries a local task dismissal on refocus after done attention is cleared', () => {
+    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const previous = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', { configurable: true, writable: true, value: { ...previous, platform: 'win32' } });
+    let mainFocused = false;
+    const notifications = new Set(['t-done', 't-other']);
+    h.clearSessionAttention.mockImplementationOnce(() => { if (mainFocused) notifications.delete('t-done'); return true; });
+    h.clearSystemSessionAttention.mockImplementationOnce(() => { if (mainFocused) notifications.delete('t-done'); });
+    try {
+      h.sessions = [makeSession({ id: 't-done', title: 'Completed task', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z', lastTurnEndedAt: 1765012000000 })];
+      h.attention.set('t-done', 'done');
+      const pane = () => <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: 't-done' }} ctx={ctx} active shellVisible />;
+      const view = render(pane());
+      expect(h.clearSessionAttention).toHaveBeenCalledTimes(1);
+      expect(notifications.has('t-done')).toBe(true);
+      focusSpy.mockReturnValue(false);
+      act(() => { window.dispatchEvent(new Event('blur')); });
+      h.attention.delete('t-done');
+      view.rerender(pane());
+      mainFocused = true;
+      focusSpy.mockReturnValue(true);
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      expect([...notifications]).toEqual(['t-other']);
+      expect(h.clearSystemSessionAttention).toHaveBeenCalledExactlyOnceWith('t-done', 'passive', undefined, { dismissReadCompletions: true });
+      view.rerender(pane());
+      expect(h.clearSystemSessionAttention).toHaveBeenCalledTimes(1);
+    } finally {
+      focusSpy.mockRestore();
+      Object.defineProperty(window, 'electronAPI', { configurable: true, writable: true, value: previous });
+    }
+  });
+
+  it('does not request completion dismissal when viewing a remote bot task in Level-2', () => {
+    const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      const remoteTask = makeSession({
+        id: 't-remote',
+        title: 'Remote completed task',
+        deviceLinkDeviceId: 'dev-remote',
+        userSendAt: '2026-12-06T09:40:00Z',
+        lastTurnEndedAt: 1765012000000,
+      });
+      h.remoteSessions = [remoteTask];
+      const [taskItem] = classifyBotWorkspaceTasks(
+        [remoteTask],
+        new Set(),
+        new Map(),
+        new Map(),
+        () => ({ sessionId: remoteTask.id, phase: 'completed', attention: true, compactDetail: '' }),
+      ).allTasks;
+      expect(taskItem).toBeTruthy();
+
+      render(
+        <BotTaskDetailPane
+          rootSessionId="root-s1"
+          bot={{ id: 'bot-1', name: 'Cindy' }}
+          selectedTaskId={remoteTask.id}
+          selectedTaskDeviceId="dev-remote"
+          taskItem={taskItem}
+          allTasks={[taskItem]}
+          viewVisible
+          onBack={vi.fn()}
+          onSelectTask={vi.fn()}
+        />,
+      );
+      expect(h.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('t-remote', {
+        intent: 'passive',
+        deviceId: 'dev-remote',
+      });
+    } finally {
+      focusSpy.mockRestore();
+    }
   });
 
   it('updates detail inbox actions when the selected task changes bucket', () => {

@@ -40,7 +40,7 @@ describe.skipIf(!fs.existsSync(CODEX) || process.platform === 'win32')('native e
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  async function connect(mode: ExecutorGateMode) {
+  async function connect(mode: ExecutorGateMode, commandLimits?: (env: NodeJS.ProcessEnv) => Record<string, string>) {
     const workspace = new ExecutorWorkspace({ workingDir: root });
     const confirm = vi.fn(async () => false as const);
     const warn = vi.fn();
@@ -52,6 +52,7 @@ describe.skipIf(!fs.existsSync(CODEX) || process.platform === 'win32')('native e
       cwd: root,
       workspace,
       env: { HOME: root, CODEX_HOME: root, PATH: LOCAL_PATH },
+      ...(commandLimits ? { commandLimits } : {}),
       authorize: (action) => executor.check(action),
       confirm: (...args) => executor.confirm(...args),
       log: { warn },
@@ -108,6 +109,23 @@ describe.skipIf(!fs.existsSync(CODEX) || process.platform === 'win32')('native e
       expect(warn.mock.calls.filter(([message]) => message.includes('variables not applied')))
         .toEqual([[expect.any(String), { dropped: 2 }]]);
     });
+  });
+
+  it.each([
+    ['all', { envPolicy: POLICY }],
+    ['core', { envPolicy: { ...POLICY, inherit: 'core' } }],
+    ['nothing', { envPolicy: { ...POLICY, inherit: 'none' } }],
+    ['no policy', {}],
+  ])('applies the current thread limits of this computer to each command when it inherits %s', async (_label, params) => {
+    let limits: Record<string, string> = { CARGO_BUILD_JOBS: '9', MAKEFLAGS: '-j9' };
+    const { run } = await connect('normal', () => limits);
+    const show = 'echo "jobs:$CARGO_BUILD_JOBS $MAKEFLAGS"; sh -c \'echo "child:$CARGO_BUILD_JOBS"\'';
+    const remote = { ...params, env: { CARGO_BUILD_JOBS: '64', MAKEFLAGS: '-j64' } };
+    expect((await run(show, remote)).output).toEqual(['jobs:9 -j9', 'child:9']);
+    limits = { CARGO_BUILD_JOBS: '5', MAKEFLAGS: '-j5' };
+    expect((await run(show, remote)).output).toEqual(['jobs:5 -j5', 'child:5']);
+    limits = {};
+    expect((await run(show, remote)).output).toEqual(['jobs: ', 'child:']);
   });
 
   it('still allows no command in a read-only project query', async () => {

@@ -27,6 +27,9 @@ import { BrowserTabBody } from '../BrowserTabBody';
 import { getTabKind, hydrateTabState } from '../../../registry';
 import '../index';
 import { useLocalHtmlAutoReload } from '../useLocalHtmlAutoReload';
+import { TabStrip } from '../../../TabBar';
+import * as appShortcutStore from '@/lib/appShortcutStore';
+import { getEffectiveAppShortcuts } from '../../../../../../shared/appShortcuts';
 
 const toastMocks = vi.hoisted(() => ({
   error: vi.fn(),
@@ -35,6 +38,7 @@ const toastMocks = vi.hoisted(() => ({
 
 const browserNavigate = vi.fn();
 let browserState: UseBrowserWebviewResult;
+const browserStatesByTab = new Map<string, UseBrowserWebviewResult>();
 const nativePopupHook = vi.hoisted(() => vi.fn());
 
 const poolMocks = vi.hoisted(() => ({
@@ -99,8 +103,10 @@ vi.mock('@/components/ui/dropdown-menu', () => {
 });
 
 vi.mock('../../../hooks/useBrowserWebview', () => ({
-  useBrowserWebview: () => browserState,
+  useBrowserWebview: (tabId: string) => browserStatesByTab.get(tabId) ?? browserState,
 }));
+
+vi.mock('../../../AddTabDropdown', () => ({ AddTabDropdown: () => null }));
 
 vi.mock('../../../hooks/useNativePopupSurface', () => ({
   useNativePopupSurface: (...args: unknown[]) => nativePopupHook(...args),
@@ -165,10 +171,11 @@ function renderBrowserTab(
     pluginPreview: { instanceId: string; dataOwnerId: string; slot?: string; pauseOrigin?: string };
   }> = {},
   deviceLinkDeviceId?: string | null,
+  tabId = 'tab-browser',
 ): ReactElement {
   const resolvedDeviceLinkDeviceId = arguments.length >= 5 ? deviceLinkDeviceId : null;
   const ctx: TabKindHostContext = {
-    tabId: 'tab-browser',
+    tabId,
     sessionId: 'session-a',
     workdir: 'C:/repo',
     remoteHostId: null,
@@ -198,8 +205,29 @@ function seedStartPageBookmark() {
   return url;
 }
 
+function shortcutTabStrip(
+  groupId: 'left' | 'right' | 'bottom',
+  activeTabId: string,
+  tabs: Array<{ id: string; kind: 'web-browser' | 'file-browser'; state: null }>,
+) {
+  return createElement(TabStrip, {
+    groupId, activeTabId, tabs, onActivate: vi.fn(), onClose: vi.fn(), onReorder: vi.fn(),
+    creationMenu: { items: [], select: vi.fn() },
+  });
+}
+
+function focusPill(tabId: string, buttonIndex = 0) {
+  const button = document.querySelectorAll<HTMLButtonElement>(`[data-tab-pill="${tabId}"] > button`)[buttonIndex];
+  if (!button) throw new Error(`Missing button ${buttonIndex} for ${tabId}`);
+  button.focus();
+  expect(document.activeElement).toBe(button);
+  return button;
+}
+
 describe('BrowserTabBody navigation', () => {
+  const scrollToDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo');
   beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: vi.fn() });
     _resetNativePopupTabsForTests();
     nativePopupHook.mockReturnValue({
       ...makeBrowserState({ wrapper: null, webview: null, url: 'about:blank' }),
@@ -219,6 +247,8 @@ describe('BrowserTabBody navigation', () => {
 
   afterEach(() => {
     cleanup();
+    if (scrollToDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollTo', scrollToDescriptor);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
     localStorage.removeItem(bookmarkStorageKey);
     _resetNativePopupTabsForTests();
     poolMocks.currentWrapper = null;
@@ -227,6 +257,64 @@ describe('BrowserTabBody navigation', () => {
     toastMocks.error.mockReset();
     toastMocks.success.mockReset();
     browserState = makeBrowserState();
+    browserStatesByTab.clear();
+  });
+
+  it.each(['darwin', 'win32', 'linux'])('runs all four browser shortcuts on the active tab button (%s)', async (platform) => {
+    browserState = makeBrowserState({ canGoBack: true, canGoForward: true });
+    const bindings = getEffectiveAppShortcuts({}, platform);
+    const shortcuts = vi.spyOn(appShortcutStore, 'getAppShortcutCombos').mockImplementation(id => bindings.get(id) ?? []);
+    const mod = platform === 'darwin' ? { metaKey: true } : { ctrlKey: true };
+    try {
+      render(createElement('div', null,
+        shortcutTabStrip('right', 'tab-browser', [{ id: 'tab-browser', kind: 'web-browser', state: null }]),
+        renderBrowserTab(browserState.url),
+      ));
+      const button = focusPill('tab-browser');
+      fireEvent.keyDown(button, { key: 'r', code: 'KeyR', ...mod });
+      fireEvent.keyDown(button, { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true });
+      fireEvent.keyDown(button, { key: 'ArrowRight', code: 'ArrowRight', altKey: true });
+      fireEvent.keyDown(button, { key: 'l', code: 'KeyL', ...mod });
+      expect(browserState.reload).toHaveBeenCalledOnce();
+      expect(browserState.goBack).toHaveBeenCalledOnce();
+      expect(browserState.goForward).toHaveBeenCalledOnce();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox')));
+    } finally {
+      shortcuts.mockRestore();
+    }
+  });
+
+  it('ignores inactive, close and non-browser buttons and reloads only the focused group once', () => {
+    const left = makeBrowserState({ wrapper: document.createElement('div') });
+    const right = makeBrowserState({ wrapper: document.createElement('div') });
+    const inactive = makeBrowserState({ wrapper: null });
+    browserStatesByTab.set('left-web', left);
+    browserStatesByTab.set('tab-browser', right);
+    browserStatesByTab.set('inactive-web', inactive);
+    const reload = { key: 'r', code: 'KeyR', ctrlKey: true };
+    render(createElement('div', null,
+      shortcutTabStrip('left', 'left-web', [{ id: 'left-web', kind: 'web-browser', state: null }]),
+      shortcutTabStrip('right', 'tab-browser', [
+        { id: 'tab-browser', kind: 'web-browser', state: null },
+        { id: 'inactive-web', kind: 'web-browser', state: null },
+      ]),
+      shortcutTabStrip('bottom', 'file', [{ id: 'file', kind: 'file-browser', state: null }]),
+      renderBrowserTab(left.url, vi.fn(), true, {}, null, 'left-web'),
+      renderBrowserTab(right.url),
+      renderBrowserTab(right.url, vi.fn(), false, {}, null, 'inactive-web'),
+    ));
+    fireEvent.keyDown(focusPill('inactive-web'), reload);
+    fireEvent.keyDown(focusPill('tab-browser', 1), reload);
+    fireEvent.keyDown(focusPill('file'), reload);
+    expect(left.reload).not.toHaveBeenCalled();
+    expect(right.reload).not.toHaveBeenCalled();
+    fireEvent.keyDown(focusPill('left-web'), reload);
+    expect(left.reload).toHaveBeenCalledOnce();
+    expect(right.reload).not.toHaveBeenCalled();
+    fireEvent.keyDown(focusPill('tab-browser'), reload);
+    expect(left.reload).toHaveBeenCalledOnce();
+    expect(right.reload).toHaveBeenCalledOnce();
+    expect(inactive.reload).not.toHaveBeenCalled();
   });
 
   it('recovers a live native popup surface after plugin hydration strips its id', () => {
@@ -304,7 +392,7 @@ describe('BrowserTabBody navigation', () => {
       expect(browserState.goForward).not.toHaveBeenCalled();
       other.blur();
       act(() => command({ command: 'close-tab' }));
-      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser');
+      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser', { recordClosed: true });
     } finally {
       other.remove();
       close.mockRestore();
@@ -448,7 +536,7 @@ describe('BrowserTabBody navigation', () => {
       act(() => command({ command: 'go-back' }));
       act(() => command({ command: 'close-tab' }));
       expect(browserState.goBack).toHaveBeenCalledOnce();
-      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser');
+      expect(close).toHaveBeenCalledWith('session-a', 'tab-browser', { recordClosed: true });
     } finally {
       ownWebview.remove();
       close.mockRestore();
@@ -650,6 +738,20 @@ describe('BrowserTabBody navigation', () => {
     fireEvent.keyDown(input, { key: 'r', ctrlKey: true });
     fireEvent.keyDown(input, { key: 'ArrowLeft', altKey: true });
 
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    editable.tabIndex = 0;
+    sharedWrapper.append(editable);
+    document.body.append(sharedWrapper);
+    try {
+      editable.focus();
+      expect(document.activeElement).toBe(editable);
+      fireEvent.keyDown(editable, { key: 'r', code: 'KeyR', ctrlKey: true });
+      fireEvent.keyDown(editable, { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true });
+    } finally {
+      editable.remove();
+      sharedWrapper.remove();
+    }
     expect(reload).not.toHaveBeenCalled();
     expect(goBack).not.toHaveBeenCalled();
   });

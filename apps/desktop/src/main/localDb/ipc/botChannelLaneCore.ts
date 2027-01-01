@@ -3,6 +3,10 @@ import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
 import { ensureBotChatOnlyWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
+import {
+  readCompanionImChatModelOverride,
+  readCompanionImChatProjectDir,
+} from '../../im/shared/chatOverrides.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { getDbClient } from '../client/current.js';
 import type { BotGroupsCreateLaneResult } from '../client/tx/types.js';
@@ -89,16 +93,27 @@ export function createBotChannelLanes(ports: {
       .limit(1);
     if (!profileVersion) return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴资料版本不存在' };
     const config = parseJson(profileVersion.capabilitiesJson);
-    const primaryRoute = await ports.primaryRoute(config);
+    const primaryRoute =
+      readCompanionImChatModelOverride(input.botId, role, input.routeKey)
+      ?? await ports.primaryRoute(config);
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
     assertCurrent();
+    const projectOverride = input.isolatedGuestWorkspace
+      ? null
+      : await readCompanionImChatProjectDir(input.botId, input.routeKey);
     const workspace = input.isolatedGuestWorkspace
       ? {
         workingDir: await ensureBotChatOnlyWorkspaceDir(owner.userDataDir, input.botId, input.routeKey),
         projectDir: null,
         workspaceKind: 'dialogue' as const,
       }
-      : await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
+      : projectOverride
+        ? {
+          workingDir: projectOverride,
+          projectDir: projectOverride,
+          workspaceKind: 'project' as const,
+        }
+        : await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
     assertCurrent();
     const route = botSessionRouteFields(config, primaryRoute);
     const now = Date.now();

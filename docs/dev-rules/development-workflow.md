@@ -1,7 +1,19 @@
 # 开发工作流与文档治理
 
-> **读取时机**：调查代码现状或提改动建议、新建 worktree（含对照检出）、worktree 会话开发、准备提交/直推或修改规则文档之前
-> **适用路径**：`AGENTS.md`、`{apps,packages}/**/AGENTS.md`、`REVIEW.md`、`docs/dev-rules/**`、`scripts/rule-index.mjs`
+> **读取时机**：评估改动必要性与范围、调查代码现状或提改动建议、新建 worktree（含对照检出）、worktree 会话开发、准备提交 PR 或修改规则文档之前
+> **适用路径**：`AGENTS.md`、`{apps,packages}/**/AGENTS.md`、`CONTRIBUTING.md`、`CONTRIBUTING.en.md`、`REVIEW.md`、`docs/dev-rules/**`、`scripts/rule-index.mjs`
+
+## 代码改动与 PR 取舍原则
+
+我们希望把代码审查和讨论精力留在真正帮到用户的改动上，也尽量避免贡献者在不太可能合入的方向上反复投入。动手改代码与提 PR 之前，请先对照以下取舍原则：
+
+- **从真实问题出发，先想必要性与复用**：动手前先问三个问题——不做是不是也能实现？最小化怎么做、怎样最大化复用现有能力？如果确实必要，是否照顾到全体用户的共同体验？Cindy 是面向大众的开源产品，不宜把低频或小众需求变成强加给所有人的复杂度，也不宜引入过重的结构定制。合入与否看用户价值与长期维护代价是否平衡，而不以改动量、测试数或迭代轮次衡量。
+- **保持核心轻薄，把个性与扩展留给生态**：改动文件数、代码体量，以及新增 IPC 通道、配置项、依赖或常驻资源开销，应与真实用户收益相称。更适合做成插件、主题或 Skill 的能力（如垂直场景、个性外观与趣味点缀），放在生态里比塞进 Core 更自由，也更利于主干长期演进（能力分工见 [核心产品原则](../product-rules/core-product-principles.md) §4）。
+- **尊重彼此的时间，早对齐、少折腾**：如果某个方向整体维护成本偏高，或者为了把边缘功能补「完整」反而要不断追加通道、多端适配或复杂状态机（让大改动里只包含一小部分核心价值），维护者会坦诚说明取舍并尽早收口——必要时会直接关闭 PR，避免作者在不适合的方向上继续消耗精力与 token。若其中确有清晰、独立的高价值小问题，欢迎拆成聚焦的小 PR 单独提交。
+- **尊重历史上下文与共同的设计约定**：调整既有交互或行为前，先查看相关文件的 git 历史与近期同类 PR——许多看似「没动过」的细节背后往往已经历过多轮权衡。主界面保持简洁克制，聚焦帮用户完成工作与降低噪声；涉及界面改动时，请附改前/改后的浅色与深色真实截图，便于直观评审。[核心产品原则](../product-rules/core-product-principles.md)与 [`DESIGN.md`](../design-rules/DESIGN.md) 是全仓共同约定，需要调整时先独立讨论达成共识，不在功能或修复 PR 中顺带改写规范。
+- **首次外部贡献的审阅与 CI 节奏**：为把公共 CI 资源留给已经对齐方向的改动，首次外部贡献者的 PR 会在维护者确认方向与实现合适后安排运行完整 CI。推送修改并完成本地验证后即可直接请求复审，无需等待 `action_required`。
+
+## Git、Worktree 与文档治理
 
 - 手动新建 worktree（含验收用的 baseline/candidate）只放 `<主检出>/.cindy-worktrees/<任务短名>`，禁止使用平行目录、`~/Library`、系统临时目录或嵌套在其他 linked worktree 内。复用已有任务 worktree，用完用 `git worktree remove` 清理，保留活跃会话目录和带 `.worktree-keep` 的目录。启用自动清理后，Cindy 可回收闲置达阈值、干净且无保护的 worktree，前提是已合入或无未推送提交。需长期保留的放 `.worktree-keep`。
 - 调查代码现状、提改动建议或动手修改前，先用 `git fetch origin refs/heads/main:refs/remotes/origin/main` 更新 `origin/main`，再用 `git rev-list --count HEAD..origin/main` 看当前检出落后多少。落后时以最新代码为准：用 `git show origin/main:<路径>` 读取，或基于 `origin/main` 新建 worktree，不在旧检出上下结论，也不为更新检出覆盖用户改动。再查近期已合入的提交和 PR 有没有同类改动。拉取失败或有意基于旧提交、其他分支时，在结论或 PR 中说明。

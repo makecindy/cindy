@@ -71,11 +71,18 @@ import type {
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 
 import { gitReviewApiFor, isReviewRemoteOversizeError } from '@/lib/gitReviewTransport';
-import { clearComposerVoiceDictation, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearComposerVoiceDictation, flushDraft, getDraft, plainTextToTiptapDoc, saveDraft, tiptapDocHasContent } from '@/lib/composerDraftStore';
 import {
   buildBranchConflictResolvePrompt,
   formatConflictFilesSummary,
 } from '@/lib/branchConflictPrompt';
+import { condenseCommitFailureOutput, prefillCommitFailureDraft } from '@/lib/commitFailurePrompt';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { extractIpcError } from '@/utils/ipcError';
@@ -545,9 +552,24 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   );
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
+  const [commitFailure, setCommitFailure] = useState<ReviewCommitFailureState | null>(null);
   const [operationSummary, setOperationSummary] = useState<ReviewStageOperationSummary | null>(
     null,
   );
+  const dataOwner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const activeSessionIdRef = useRef(sessionId);
+  activeSessionIdRef.current = sessionId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [jumpRequest, setJumpRequest] = useState<ReviewFileJumpRequest | null>(null);
   const [selectedCappedFileId, setSelectedCappedFileId] = useState<string | null>(null);
   const [reviewWriteVersion, setReviewWriteVersion] = useState(0);
@@ -873,10 +895,22 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   const clearOperationNotice = useCallback(() => {
     setOperationError(null);
+    setCommitFailure(null);
     setOperationSummary(null);
   }, []);
 
   useClearReviewOperationNoticeOnSourceChange(source, clearOperationNotice);
+
+  const previousTargetScopeRef = useRef<string>(
+    JSON.stringify([dataOwner.dataOwnerId, dataOwner.generation, sessionId]),
+  );
+  useEffect(() => {
+    const nextScope = JSON.stringify([dataOwner.dataOwnerId, dataOwner.generation, sessionId]);
+    if (previousTargetScopeRef.current === nextScope) return;
+    previousTargetScopeRef.current = nextScope;
+    setPendingKey(null);
+    clearOperationNotice();
+  }, [clearOperationNotice, dataOwner.dataOwnerId, dataOwner.generation, sessionId]);
 
   const refreshAll = useCallback(() => {
     clearOperationNotice();
@@ -904,22 +938,37 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       key: string,
       exec: () => Promise<void>,
       decorateError?: (message: string, err: unknown) => string,
+      shouldToastBackgroundError?: () => boolean,
     ): Promise<boolean> => {
+      const startedSessionId = sessionId;
+      const startedOwner = getDataOwnerGeneration();
+      const isTargetCurrent = () =>
+        mountedRef.current &&
+        activeSessionIdRef.current === startedSessionId &&
+        isDataOwnerGenerationCurrent(startedOwner);
       setPendingKey(key);
       clearOperationNotice();
       try {
         await exec();
-        return true;
+        return isTargetCurrent();
       } catch (err) {
+        if (!isDataOwnerGenerationCurrent(startedOwner)) return false;
+        const targetCurrent = isTargetCurrent();
+        if (!targetCurrent && shouldToastBackgroundError?.() === false) return false;
         const message = messageFromOperationError(err);
-        setOperationError(decorateError ? decorateError(message, err) : message);
+        const decorated = decorateError ? decorateError(message, err) : message;
+        if (!targetCurrent) {
+          toast.error(decorated);
+          return false;
+        }
+        setOperationError(decorated);
         refresh();
         return false;
       } finally {
-        setPendingKey(null);
+        if (isTargetCurrent()) setPendingKey(null);
       }
     },
-    [clearOperationNotice, messageFromOperationError, refresh],
+    [clearOperationNotice, messageFromOperationError, refresh, sessionId],
   );
   const updateReviewDataFromWrite = useCallback(
     (nextData: typeof data) => {
@@ -1147,141 +1196,163 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   );
 
   const applyPushResult = useCallback(
-    (result: ReviewPushResult) => {
-      updateReviewDataFromWrite(result.data);
+    (result: ReviewPushResult, shouldUpdateView: boolean) => {
+      if (shouldUpdateView) updateReviewDataFromWrite(result.data);
       return result;
     },
     [updateReviewDataFromWrite],
   );
 
-  const runPushFlow = useCallback(async () => {
-    if (!sessionId) return;
-    const result = applyPushResult(await window.electronAPI.gitReview.push({ sessionId }));
-    if (result.kind !== 'needs-force') {
-      toast.success(t('rightSidebar.review.push.successToast'));
-      return;
-    }
+  const runPushFlow = useCallback(
+    async (targetSessionId: string, targetOwner: DataOwnerGeneration) => {
+      const isOwnerCurrent = () => isDataOwnerGenerationCurrent(targetOwner);
+      const isViewCurrent = () =>
+        mountedRef.current &&
+        isCommitFailureTargetCurrent(
+          { sessionId: targetSessionId, owner: targetOwner },
+          activeSessionIdRef.current,
+          getDataOwnerGeneration(),
+        );
+      if (!isOwnerCurrent()) return;
+      const initialPush = await window.electronAPI.gitReview.push({ sessionId: targetSessionId });
+      if (!isOwnerCurrent()) return;
+      const result = applyPushResult(initialPush, isViewCurrent());
+      if (result.kind !== 'needs-force') {
+        toast.success(t('rightSidebar.review.push.successToast'));
+        return;
+      }
 
-    const runForcePush = async (
-      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
-    ) => {
-      const forceResult = applyPushResult(
-        await window.electronAPI.gitReview.push({
-          sessionId,
+      const runForcePush = async (
+        needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+      ) => {
+        if (!isOwnerCurrent()) return;
+        const rawForceResult = await window.electronAPI.gitReview.push({
+          sessionId: targetSessionId,
           confirmForce: {
             remoteRef: needsForce.remoteRef,
             expectedOid: needsForce.remoteOid,
           },
-        }),
-      );
-      if (forceResult.kind === 'needs-force') {
-        throw new Error(t('rightSidebar.review.push.forceStillRejected'));
-      }
-      toast.success(t('rightSidebar.review.push.successToast'));
-    };
-
-    const askAgentToResolve = (
-      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
-    ) => {
-      const draftKey = composerDraftKeyForRightSidebarSession(sessionId);
-      const branchName =
-        needsForce.branch ??
-        needsForce.data.scope.branch ??
-        needsForce.remoteRef.replace(/^refs\/heads\//, '');
-      const remoteDisplay =
-        needsForce.upstream ??
-        `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
-      const prompt = buildBranchConflictResolvePrompt(t, {
-        branch: branchName,
-        remoteRef: remoteDisplay,
-        ahead: needsForce.ahead,
-        behind: needsForce.behind,
-        dirtyFiles: needsForce.dirty ? needsForce.data.summary.totalFiles : 0,
-        conflictFiles: needsForce.conflictFiles,
-        pushAfterSync: true,
-      });
-      const existing = getDraft(draftKey);
-      clearComposerVoiceDictation(draftKey);
-      saveDraft(draftKey, {
-        ...existing,
-        text: plainTextToTiptapDoc(prompt),
-        attachments: existing?.attachments ?? [],
-      });
-      toast.info(t('rightSidebar.review.push.agentPromptFilled'));
-    };
-
-    const promptConflictOptions = async (
-      needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
-    ) => {
-      const remoteDisplay =
-        needsForce.upstream ??
-        `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
-      const description =
-        needsForce.conflictFiles && needsForce.conflictFiles.length > 0
-          ? t('rightSidebar.review.push.divergedConflictDesc', {
-              count: needsForce.behind,
-              remoteRef: remoteDisplay,
-              files: formatConflictFilesSummary(needsForce.conflictFiles),
-            })
-          : needsForce.dirty
-            ? t('rightSidebar.review.push.divergedDirtyDesc', {
-                count: needsForce.behind,
-                remoteRef: remoteDisplay,
-              })
-            : t('rightSidebar.review.push.divergedGeneralDesc', {
-                count: needsForce.behind,
-                remoteRef: remoteDisplay,
-              });
-      const choice = await confirmThree({
-        title: t('rightSidebar.review.push.divergedTitle'),
-        description,
-        confirmText: t('rightSidebar.review.push.askAgentSyncConfirm'),
-        tertiaryText: t('rightSidebar.review.push.forceConfirm'),
-        cancelText: t('rightSidebar.review.push.forceCancel'),
-        maxWidth: 440,
-        autoFocusConfirm: true,
-      });
-      if (choice === 'confirm') {
-        askAgentToResolve(needsForce);
-      } else if (choice === 'tertiary') {
-        await runForcePush(needsForce);
-      }
-    };
-
-    if (result.canSyncCleanly) {
-      const remoteDisplay =
-        result.upstream ?? `${result.remote}/${result.remoteRef.replace(/^refs\/heads\//, '')}`;
-      const choice = await confirmThree({
-        title: t('rightSidebar.review.push.divergedTitle'),
-        description: t('rightSidebar.review.push.syncCleanDesc', {
-          count: result.behind,
-          remoteRef: remoteDisplay,
-        }),
-        confirmText: t('rightSidebar.review.push.syncAndPushConfirm'),
-        tertiaryText: t('rightSidebar.review.push.forceConfirm'),
-        cancelText: t('rightSidebar.review.push.forceCancel'),
-        autoFocusConfirm: true,
-      });
-      if (choice === 'confirm') {
-        const syncedResult = applyPushResult(
-          await window.electronAPI.gitReview.push({
-            sessionId,
-            syncBeforePush: true,
-          }),
-        );
-        if (syncedResult.kind === 'needs-force') {
-          await promptConflictOptions(syncedResult);
-          return;
+        });
+        if (!isOwnerCurrent()) return;
+        const forceResult = applyPushResult(rawForceResult, isViewCurrent());
+        if (forceResult.kind === 'needs-force') {
+          throw new Error(t('rightSidebar.review.push.forceStillRejected'));
         }
-        toast.success(t('rightSidebar.review.push.syncedAndPushedToast'));
-      } else if (choice === 'tertiary') {
-        await runForcePush(result);
-      }
-      return;
-    }
+        toast.success(t('rightSidebar.review.push.successToast'));
+      };
 
-    await promptConflictOptions(result);
-  }, [applyPushResult, confirmThree, sessionId, t]);
+      const askAgentToResolve = (
+        needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+      ) => {
+        if (!isOwnerCurrent()) return;
+        const draftKey = composerDraftKeyForRightSidebarSession(targetSessionId);
+        const branchName =
+          needsForce.branch ??
+          needsForce.data.scope.branch ??
+          needsForce.remoteRef.replace(/^refs\/heads\//, '');
+        const remoteDisplay =
+          needsForce.upstream ??
+          `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
+        const prompt = buildBranchConflictResolvePrompt(t, {
+          branch: branchName,
+          remoteRef: remoteDisplay,
+          ahead: needsForce.ahead,
+          behind: needsForce.behind,
+          dirtyFiles: needsForce.dirty ? needsForce.data.summary.totalFiles : 0,
+          conflictFiles: needsForce.conflictFiles,
+          pushAfterSync: true,
+        });
+        flushDraft(draftKey);
+        const existing = getDraft(draftKey);
+        const promptDocument = plainTextToTiptapDoc(prompt);
+        const promptBlocks = promptDocument.content ?? [];
+        const existingBlocks = tiptapDocHasContent(existing?.text) ? existing?.text?.content ?? [] : [];
+        if (existingBlocks.length === 0) clearComposerVoiceDictation(draftKey);
+        if (JSON.stringify(existingBlocks.slice(0, promptBlocks.length)) === JSON.stringify(promptBlocks)) return;
+        saveDraft(draftKey, {
+          ...existing,
+          text: { ...promptDocument, content: [...promptBlocks, ...existingBlocks] },
+          attachments: existing?.attachments ?? [],
+        });
+        toast.info(t('rightSidebar.review.push.agentPromptFilled'));
+      };
+
+      const promptConflictOptions = async (
+        needsForce: Extract<ReviewPushResult, { kind: 'needs-force' }>,
+      ) => {
+        const remoteDisplay =
+          needsForce.upstream ??
+          `${needsForce.remote}/${needsForce.remoteRef.replace(/^refs\/heads\//, '')}`;
+        const description =
+          needsForce.conflictFiles && needsForce.conflictFiles.length > 0
+            ? t('rightSidebar.review.push.divergedConflictDesc', {
+                count: needsForce.behind,
+                remoteRef: remoteDisplay,
+                files: formatConflictFilesSummary(needsForce.conflictFiles),
+              })
+            : needsForce.dirty
+              ? t('rightSidebar.review.push.divergedDirtyDesc', {
+                  count: needsForce.behind,
+                  remoteRef: remoteDisplay,
+                })
+              : t('rightSidebar.review.push.divergedGeneralDesc', {
+                  count: needsForce.behind,
+                  remoteRef: remoteDisplay,
+                });
+        const choice = await confirmThree({
+          title: t('rightSidebar.review.push.divergedTitle'),
+          description,
+          confirmText: t('rightSidebar.review.push.askAgentSyncConfirm'),
+          tertiaryText: t('rightSidebar.review.push.forceConfirm'),
+          cancelText: t('rightSidebar.review.push.forceCancel'),
+          maxWidth: 440,
+          autoFocusConfirm: true,
+        });
+        if (!isOwnerCurrent()) return;
+        if (choice === 'confirm') {
+          askAgentToResolve(needsForce);
+        } else if (choice === 'tertiary') {
+          await runForcePush(needsForce);
+        }
+      };
+
+      if (result.canSyncCleanly) {
+        const remoteDisplay =
+          result.upstream ?? `${result.remote}/${result.remoteRef.replace(/^refs\/heads\//, '')}`;
+        const choice = await confirmThree({
+          title: t('rightSidebar.review.push.divergedTitle'),
+          description: t('rightSidebar.review.push.syncCleanDesc', {
+            count: result.behind,
+            remoteRef: remoteDisplay,
+          }),
+          confirmText: t('rightSidebar.review.push.syncAndPushConfirm'),
+          tertiaryText: t('rightSidebar.review.push.forceConfirm'),
+          cancelText: t('rightSidebar.review.push.forceCancel'),
+          autoFocusConfirm: true,
+        });
+        if (!isOwnerCurrent()) return;
+        if (choice === 'confirm') {
+          const rawSyncedResult = await window.electronAPI.gitReview.push({
+            sessionId: targetSessionId,
+            syncBeforePush: true,
+          });
+          if (!isOwnerCurrent()) return;
+          const syncedResult = applyPushResult(rawSyncedResult, isViewCurrent());
+          if (syncedResult.kind === 'needs-force') {
+            await promptConflictOptions(syncedResult);
+            return;
+          }
+          toast.success(t('rightSidebar.review.push.syncedAndPushedToast'));
+        } else if (choice === 'tertiary') {
+          await runForcePush(result);
+        }
+        return;
+      }
+
+      await promptConflictOptions(result);
+    },
+    [applyPushResult, confirmThree, t],
+  );
 
   const decoratePushError = useCallback(
     (message: string, err: unknown) => {
@@ -1300,26 +1371,49 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       pushAfterCommit: boolean,
     ): Promise<ReviewCommitRunResult> => {
       if (!sessionId) return Promise.resolve({ committed: false, completed: false });
+      const targetSessionId = sessionId;
+      const targetOwner = getDataOwnerGeneration();
+      const isTargetCurrent = () =>
+        mountedRef.current &&
+        isCommitFailureTargetCurrent(
+          { sessionId: targetSessionId, owner: targetOwner },
+          activeSessionIdRef.current,
+          getDataOwnerGeneration(),
+        );
       let committed = false;
       return runWrite(
         pushAfterCommit ? 'commit-push' : 'commit',
         async () => {
           const result = await window.electronAPI.gitReview.commit({
-            sessionId,
+            sessionId: targetSessionId,
             message,
             includeUnstaged,
           });
           committed = true;
-          updateReviewDataFromWrite(result.data);
-          if (source === 'commit') setDescriptor({ kind: 'commit', commitOid: result.commitOid });
-          commitsState.refresh();
-          if (source === 'branch') sourceState.refresh();
-          if (pushAfterCommit) await runPushFlow();
+          if (isTargetCurrent()) {
+            updateReviewDataFromWrite(result.data);
+            if (source === 'commit') setDescriptor({ kind: 'commit', commitOid: result.commitOid });
+            commitsState.refresh();
+            if (source === 'branch') sourceState.refresh();
+          }
+          if (pushAfterCommit && isDataOwnerGenerationCurrent(targetOwner)) {
+            await runPushFlow(targetSessionId, targetOwner);
+          }
         },
         (messageText, err) => {
-          if (!committed) return messageText;
-          return decoratePushError(messageText, err);
+          if (committed) return decoratePushError(messageText, err);
+          if (extractIpcError(err)?.code !== 'COMMIT_FAILED') return messageText;
+          if (isTargetCurrent()) {
+            setCommitFailure({
+              output: messageText,
+              handedOff: false,
+              sessionId: targetSessionId,
+              owner: targetOwner,
+            });
+          }
+          return `${t('rightSidebar.review.commit.failedTitle')}\n${messageText}`;
         },
+        () => committed,
       ).then((completed) => ({ committed, completed }));
     },
     [
@@ -1331,13 +1425,42 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       setDescriptor,
       source,
       sourceState,
+      t,
       updateReviewDataFromWrite,
     ],
   );
 
+  const activeCommitFailure =
+    commitFailure && isCommitFailureTargetCurrent(commitFailure, sessionId, dataOwner)
+      ? commitFailure
+      : null;
+
+  const askAgentToFixCommit = useCallback(() => {
+    if (
+      !commitFailure ||
+      commitFailure.handedOff ||
+      !isCommitFailureTargetCurrent(
+        commitFailure,
+        activeSessionIdRef.current,
+        getDataOwnerGeneration(),
+      )
+    ) {
+      return;
+    }
+    prefillCommitFailureDraft(
+      t,
+      composerDraftKeyForRightSidebarSession(commitFailure.sessionId),
+      commitFailure.output,
+    );
+    setCommitFailure({ ...commitFailure, handedOff: true });
+    toast.info(t('rightSidebar.review.commit.agentPromptFilled'));
+  }, [commitFailure, t]);
+
   const pushCurrentBranch = useCallback(() => {
     if (!sessionId) return;
-    void runWrite('push', runPushFlow, decoratePushError);
+    const targetSessionId = sessionId;
+    const targetOwner = getDataOwnerGeneration();
+    void runWrite('push', () => runPushFlow(targetSessionId, targetOwner), decoratePushError);
   }, [decoratePushError, runPushFlow, runWrite, sessionId]);
 
   useEffect(() => {
@@ -1738,7 +1861,12 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           </div>
         )}
         {(Boolean(operationError) || (operationSummary?.failed.length ?? 0) > 0) && (
-          <OperationNotice error={operationError} summary={operationSummary} />
+          <OperationNotice
+            error={operationError}
+            summary={operationSummary}
+            commitFailed={activeCommitFailure !== null}
+            onAskAgent={activeCommitFailure?.handedOff === false ? askAgentToFixCommit : undefined}
+          />
         )}
       </header>
 
@@ -3190,18 +3318,51 @@ export function lastTurnDiscardableDiffs(diffs: readonly FileDiff[]): FileDiff[]
   return [];
 }
 
-function OperationNotice({
+export interface ReviewCommitFailureState {
+  readonly output: string;
+  readonly handedOff: boolean;
+  readonly sessionId: string;
+  readonly owner: DataOwnerGeneration;
+}
+
+export function isCommitFailureTargetCurrent(
+  target: Pick<ReviewCommitFailureState, 'sessionId' | 'owner'>,
+  currentSessionId: string | null,
+  currentOwner: DataOwnerGeneration,
+): boolean {
+  return (
+    currentSessionId !== null &&
+    target.sessionId === currentSessionId &&
+    target.owner.dataOwnerId === currentOwner.dataOwnerId &&
+    target.owner.generation === currentOwner.generation
+  );
+}
+
+const INLINE_ERROR_DETAIL_MAX_LINES = 3;
+
+export function OperationNotice({
   error,
   summary,
+  commitFailed = false,
+  onAskAgent,
 }: {
   error: string | null;
   summary: ReviewStageOperationSummary | null;
+  commitFailed?: boolean;
+  onAskAgent?: () => void;
 }) {
   const { t } = useTranslation();
   const failed = summary?.failed ?? [];
   const errorLines = error ? error.split(/\r?\n/) : [];
   const errorTitle = errorLines[0] ?? null;
-  const errorDetails = errorLines.slice(1).join('\n').trim();
+  const rawDetails = errorLines.slice(1).join('\n').trim();
+  const inlineDetails = useMemo(() => {
+    const condensed = commitFailed ? condenseCommitFailureOutput(rawDetails) : '';
+    return condensed.split('\n').length <= INLINE_ERROR_DETAIL_MAX_LINES ? condensed : '';
+  }, [commitFailed, rawDetails]);
+  const shownInFull =
+    inlineDetails !== '' && rawDetails.split('\n').length <= INLINE_ERROR_DETAIL_MAX_LINES;
+  const errorDetails = shownInFull ? '' : rawDetails;
   if (!error && failed.length === 0) return null;
   const allFailedStale =
     !errorTitle &&
@@ -3230,6 +3391,14 @@ function OperationNotice({
               succeeded: summary?.succeeded.length ?? 0,
               failed: failed.length,
             }))
+      }
+      description={inlineDetails || undefined}
+      actions={
+        onAskAgent && (
+          <Button size="sm" compact type="button" onClick={onAskAgent}>
+            {t('rightSidebar.review.commit.askAgentFix')}
+          </Button>
+        )
       }
       details={[errorDetails, failedDetailText].filter(Boolean).join('\n') || undefined}
     />
