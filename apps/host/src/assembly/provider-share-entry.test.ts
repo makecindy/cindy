@@ -285,13 +285,12 @@ for (const [label, retire] of [
   });
 }
 
-test('the share entry and its family are loaded only by each other, the activation, the cutover and the Host wiring, and both channels are registered', () => {
+test('the share entry and its prepared family are loaded only by each other and the activation, and neither channel is registered', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
     && !file.startsWith('test-support') && /provider-share-entry|providerShareEntryCore|providerShareIpcCore|provider-share-host-contract|\/provider-share\.[jt]s/.test(fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(users.sort(), [path.join('agent', 'wave4', 'providerShareIpcCore.ts'),
-    ...['domains/index.ts', 'domains/provider-share.ts', 'provider-share-activation.ts', 'provider-share-cutover-production.ts', 'provider-share-cutover.ts',
-      'provider-share-entry.ts', 'provider-share.ts', 'wiring/index.ts', 'wiring/provider-share.ts'].map(file => path.join('assembly', path.normalize(file)))]);
-  assert.equal(HOST_FAMILY_ASSEMBLY.filter(entry => entry.family === 'provider-share').length, 1);
-  for (const channel of [COMMAND, ROSTER]) assert.ok(findHostIpcEntry(channel));
+    ...['provider-share-activation.ts', 'provider-share-entry.ts', 'provider-share.ts'].map(file => path.join('assembly', file))]);
+  assert.equal(HOST_FAMILY_ASSEMBLY.some(entry => entry.family === 'provider-share'), false);
+  for (const channel of [COMMAND, ROSTER]) assert.equal(findHostIpcEntry(channel), undefined);
 });

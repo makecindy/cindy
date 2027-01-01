@@ -176,11 +176,11 @@ test('with a contract from before the switch the link is built at once from the 
   await retired;
 });
 
-test('only the cutover loads the startup, and only they load its core', () => {
+test('nothing loads the startup yet, and it alone loads its core', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = (pattern: RegExp) => fs.readdirSync(root, { recursive: true }).map(String)
     .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') && pattern.test(fs.readFileSync(path.join(root, file), 'utf8'))).sort();
   const own = path.join('assembly', 'provider-share-startup.ts');
-  assert.deepEqual(users(/provider-share-startup|createHostProviderShareStartup/), [path.join('assembly', 'provider-share-cutover.ts'), own]);
-  assert.deepEqual(users(/providerShareReopenCore|createShareReopen\b/), [path.join('agent', 'wave4', 'providerShareReopenCore.ts'), path.join('assembly', 'provider-share-cutover.ts'), own]);
+  assert.deepEqual(users(/provider-share-startup|createHostProviderShareStartup/), [own]);
+  assert.deepEqual(users(/providerShareReopenCore|createShareReopen\b/), [path.join('agent', 'wave4', 'providerShareReopenCore.ts'), own]);
 });

@@ -51,7 +51,7 @@ test('provider-group:command 的读写由生产 Host 一起承接，只有命名
     }
     return groupWiring.test(source) || (file !== guestCatalog && guestWiring.test(source));
   });
-  assert.deepEqual(users.sort(), [path.join('assembly', 'domains', 'index.ts'), path.join('assembly', 'domains', 'provider-group.ts'), path.join('assembly', 'provider-group.ts'), path.join('assembly', 'provider-share-cutover-execution.ts'), path.join('assembly', 'wiring', 'index.ts'), path.join('assembly', 'wiring', 'provider-group.ts')], '分组只由通道装配接入；已发分享快照只有分享切换装配可以引用，仅来宾目录内部可引用轮询器');
+  assert.deepEqual(users.sort(), [path.join('assembly', 'domains', 'index.ts'), path.join('assembly', 'domains', 'provider-group.ts'), path.join('assembly', 'provider-group.ts'), path.join('assembly', 'provider-share-cutover-execution.ts'), path.join('assembly', 'wiring', 'index.ts'), path.join('assembly', 'wiring', 'provider-group.ts')], '分组只由通道装配接入；已发分享快照只有来宾任务的执行装配可以引用，仅来宾目录内部可引用轮询器');
   const jointCore = path.join('agent', 'wave4', 'providerShareGuestJointCore.ts');
   const liveImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && file !== liveAssembly && file !== jointAssembly && file !== jointCore)
@@ -59,8 +59,7 @@ test('provider-group:command 的读写由生产 Host 一起承接，只有命名
   const entryImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && file !== shareEntry)
     .filter(file => /provider-share-entry|createHostProviderShareEntry|attachProviderShareEntry|wireProviderShare\b/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
-  assert.deepEqual(entryImporters.sort(), ['provider-share-activation.ts', 'provider-share-cutover-production.ts', 'provider-share-cutover.ts', path.join('wiring', 'index.ts'), path.join('wiring', 'provider-share.ts')].map(file => path.join('assembly', file)),
-    '分享入口只能被统一启动入口、分享切换装配和 Host 接线引用');
+  assert.deepEqual(entryImporters, [path.join('assembly', 'provider-share-activation.ts')], '分享入口只能被统一启动入口引用');
   assert.deepEqual(liveImporters, [shareSources], '跨区来宾长连与整链休眠装配在切换包前只能被同样休眠的分享来源引用');
   const dormantOwner = new Set([
     path.join('agent', 'wave4', 'providerGroup', 'executionGateCore.ts'),

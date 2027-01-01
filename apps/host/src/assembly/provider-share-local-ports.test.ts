@@ -898,14 +898,14 @@ test('a Fast policy saved through the owner view reaches the current group once 
   assert.deepEqual([f.seen.groups.length, f.seen.groups[0] === first, f.seen.groups[1] === second], [2, true, true]);
 });
 
-test('only the local domain and the cutover load the local ports, and only the activation loads the local domain', () => {
+test('only the local domain loads the local ports, only the activation loads the local domain, and no channel is registered', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = (name: string, factory: string) => fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
     && [`/${name}.js'`, `/${name}.ts'`, factory].some(text => fs.readFileSync(path.join(root, file), 'utf8').includes(text))).sort();
   const files = (...names: string[]) => names.map(name => path.join('assembly', name));
-  assert.deepEqual(users('provider-share-local-ports', 'createHostProviderShareLocalPorts'), files('provider-share-cutover.ts', 'provider-share-local-domain.ts', 'provider-share-local-ports.ts'));
+  assert.deepEqual(users('provider-share-local-ports', 'createHostProviderShareLocalPorts'), files('provider-share-local-domain.ts', 'provider-share-local-ports.ts'));
   assert.deepEqual(users('provider-share-local-domain', 'createHostProviderShareLocalDomain'),
     [...files('provider-share-activation.ts', 'provider-share-local-domain.ts'),
       ...['provider-share-activation-fixture.ts', 'provider-share-entry-fixture.ts', 'provider-share-world.ts'].map(file => path.join('test-support', file))]);
-  assert.ok(findHostIpcEntry('provider-share:command'));
+  assert.equal(findHostIpcEntry('provider-share:command'), undefined);
 });

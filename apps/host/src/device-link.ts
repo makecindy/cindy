@@ -565,6 +565,9 @@ export interface HostDeviceLinkPorts {
       | 'readHostedSessionProvider'
       | 'purgeHostedTranscripts'
       | 'settleContextWindowBudget'
+      | 'getTextGenerator'
+      | 'textAdmission'
+      | 'textReservePercent'
     >;
     createRemoteAgentHandler(host: RemoteAgentHost): RemoteAgentHandler;
     attachRunHost(host: RemoteAgentHost | null): void;
@@ -3094,6 +3097,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       try {
         remoteAgentHost = createRemoteAgentHost({
           ...shareGuestInbound.remoteAgentHostDeps,
+          runtimeSelectionDeviceId: () => (current() && deps.canRegister() ? client.getSelfDeviceId() ?? null : null),
           checkHostedReserve: input => pluginHost.checkHostedReserve(input),
           captureOwner: () => broadcastTap.captureDataOwnerBroadcastScope(),
           isOwnerCurrent: (scope) =>
@@ -3125,6 +3129,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       remoteAgentHost = createRemoteAgentHost({
         ...(builtin ? {
           ...builtin,
+          runtimeSelectionDeviceId: () => (current() && deps.canRegister() ? client.getSelfDeviceId() ?? null : null),
           startHosted: async (input) => {
             refuseWhileHeld();
             assertCurrent();
@@ -3165,7 +3170,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         isOwnerCurrent: (scope) =>
           current() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope as ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>),
         runsRoot: path.join(deps.profileDir, 'remote-agent'),
-        readLimits: () => readRemoteAgentLimitsState().value,
         log,
       });
       const host = remoteAgentHost;
@@ -3175,7 +3179,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           const request = raw && typeof raw === 'object' ? raw as { op?: unknown; action?: unknown } : undefined;
           const op = request?.op;
           const textDelivery = op === 'text' && (request?.action === 'read' || request?.action === 'release');
-          if (op !== 'close' && op !== 'reply' && !textDelivery) deps.maintenance?.assertAccepting();
+          if (op !== 'poll' && op !== 'push' && op !== 'close' && op !== 'reply' && !textDelivery) deps.maintenance?.assertAccepting();
           if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') refuseWhileHeld();
           return host.handle(controller, raw);
         },
@@ -3668,8 +3672,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         }
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);
-        if (pluginManagement && event.channel === 'ghosts:changed')
+        if (pluginManagement && (event.channel === 'ghosts:changed' || event.channel === 'ghosts:badge')) {
+          if (event.channel === 'ghosts:changed') pluginManagement.invalidate();
           emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: PLUGIN_COLLECTION });
+        }
         break;
       case 'interaction_request':
         emit(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: id, request: event.request });

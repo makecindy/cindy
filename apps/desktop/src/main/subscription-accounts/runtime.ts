@@ -133,7 +133,7 @@ import {
 import { claudeQuotaWindowResets, compareClaudeQuotaWindows, type ClaudeQuotaWindowResets } from './claudeTokenAccountCheck.js';
 import {
   CodexAccountReadDeferred, AccountServiceUnreachableError, CodexAccountReadClosedError, isAccountServiceUnreachable,
-  codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryIdentity,
+  currentCodexAccountReadRetryIdentity, codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryIdentity,
 } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { mapCodexAppServerModelsToCatalog, mapCodexModelsToCatalog } from '../maker-host/codexModelMapping.js';
@@ -168,7 +168,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolQuotaCurrent, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolBoundReserveHold, poolQuotaCurrent, poolReserveHold, poolReserveHoldError, type PoolReserveHold, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -2802,10 +2802,7 @@ export async function readBoundSubscriptionReserveHold(
     sessionId, nativeSessionId, providerId,
   }, { boundOnly: true, nearReservePercent: reservePercent });
   if (!usage) return undefined;
-  const now = Date.now();
-  if (poolReserveHold(ref.kind, usage, model, reservePercent, now) === 'quotaUnreadable') return 'quotaUnreadable';
-  const below = poolBoundBelowReserve(ref.kind, usage, model, reservePercent, now);
-  return below === true ? 'belowReserve' : below;
+  return poolBoundReserveHold(ref.kind, usage, model, reservePercent, Date.now());
 }
 
 function usesCodexApiKeyLogin(info: AccountSnapshot): boolean {
@@ -3983,7 +3980,7 @@ export async function acquireSubscriptionAccount(
       options = { ...options, accountId: own };
   }
   const pinnedTarget = options.accountId ?? binding?.accountId;
-  const retryIdentity = !control && !options.dryRun ? codexAccountReadRetryAttempt.getStore()?.identity : undefined;
+  const retryIdentity = !control && !options.dryRun ? currentCodexAccountReadRetryIdentity() : undefined;
   if (retryIdentity && (provider !== 'openai' || agent !== 'codex' || options.remote || !options.resuming
     || retryIdentity.owner !== state.owner || retryIdentity.providerId !== ref.providerId
     || retryIdentity.accountId !== pinnedTarget || !keys.includes(retryIdentity.nativeKey))) {

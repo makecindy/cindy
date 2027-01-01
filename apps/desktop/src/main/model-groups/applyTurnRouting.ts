@@ -16,6 +16,7 @@ import {
   type ModelGroupRouteNote,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
+import { modelGroupWhyText } from '../../shared/modelGroupRouteNoteText.js';
 import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { ScheduledModelSelectionBusyError } from '../maker-ipc/modelSelectionBusyError.js';
 import { createLogger } from '../logger.js';
@@ -167,6 +168,13 @@ export function describeModelGroupTurnSwitchCause(
       .replace(/\{\{(from|to)\}\}/g, (_, which) => which === 'from' ? source : destination);
   }
   if (cause === 'alignment') return DEFAULT_CAUSE_LABELS.alignment;
+  if (cause === 'preflight-unavailable' && detail?.cooldown) {
+    return modelGroupWhyText(
+      { ...detail.cooldown, why: 'cooldown', quota: null },
+      (key, values) => translate(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
+      'en',
+    );
+  }
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
   if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
@@ -176,7 +184,7 @@ export function describeModelGroupTurnSwitchCause(
   return translate(key).replaceAll('{{source}}', detail?.source ?? '');
 }
 
-type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits' | 'disabledModel'> & {
+type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits' | 'disabledModel' | 'cooldown'> & {
   target: Pick<ModelGroupTurnDecisionSwitch['target'], 'effort'>;
 };
 
@@ -189,6 +197,10 @@ function describeSwitchReason(
       source: decision.fromSource ?? decision.fromLabel,
       destination: decision.toSource ?? decision.toLabel,
     });
+  }
+  if (decision.cooldown && ports.describeCause) {
+    const { modelName } = decision.cooldown;
+    return `${modelName} → ${ports.describeCause(decision.cause, { source: modelName, cooldown: decision.cooldown })}`;
   }
   if (decision.cause === 'source-disabled' && ports.describeCause) {
     return ports.describeCause(decision.cause, {

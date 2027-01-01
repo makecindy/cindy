@@ -122,14 +122,14 @@ function world() {
   return { host, worker, stranger, strangerCert, create, route, shared, writes, owner, exec, ownerClient, workerClient };
 }
 
-test('linked inbound is loaded only by the cutover, without a channel or timer of its own', () => {
+test('nothing loads linked inbound yet, and it has no channel or timer of its own', () => {
   const root = path.join(import.meta.dirname, '..');
   const sources = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-linked-inbound|providerShareLinkedInboundCore|createProviderShareLinkedInbound|createHostProviderShareLinkedInbound/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   const own = ['agent/wave4/providerShareLinkedInboundCore.ts', 'assembly/provider-share-linked-inbound.ts'].map(file => path.normalize(file));
-  assert.deepEqual(sources.sort(), [own[0], path.normalize('assembly/provider-share-cutover.ts'), own[1]]);
+  assert.deepEqual(sources.sort(), own);
   for (const file of own) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|setTimeout|registerHost|hostIpcEntries|hostIpcDomains|ipcMain|provider-share-linked-executor/);
   const eager = () => { throw new Error('eager'); };

@@ -457,6 +457,7 @@
     "shareNoLocalImage": "로컬 이미지 파일을 가져올 수 없습니다",
     "shareFailedTitle": "공유 실패",
     "shareImageFailed": "공유 이미지를 만들거나 열 수 없습니다. 다시 시도해 주세요.",
+    "shareMarkdownFailed": "공유할 Markdown 파일을 만들거나 열 수 없습니다. 다시 시도해 주세요.",
     "shareUnsupported": "현재 앱 버전은 아직 공유를 지원하지 않습니다. 최신 버전으로 업데이트한 후 다시 시도하세요.",
     "downloadFailed": "다운로드 실패",
     "voiceNoRemoteDevice": "원격 기기가 없어 음성 입력을 시작할 수 없습니다.",
@@ -541,6 +542,7 @@
     "clearAll": "선택 해제",
     "cancel": "공유 취소",
     "share": "이미지 공유",
+    "shareMarkdown": "텍스트 공유",
     "generating": "준비 중…",
     "checkboxLabel": "공유할 메시지 선택",
     "shareMessage": "이 메시지 공유"

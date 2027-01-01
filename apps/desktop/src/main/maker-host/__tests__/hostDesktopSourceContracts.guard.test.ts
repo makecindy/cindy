@@ -247,6 +247,14 @@ describe('remote text production wiring', () => {
   });
 });
 
+describe('remote reserve production wiring', () => {
+  it('lets Desktop and Host load the model catalog before giving up on a saved reserve', () => {
+    expect(call(read(desktopIndex), 'installRemoteAgentHost(')).toMatch(/refreshModelCatalog:\(\)=>refreshAutoModelGroupRoutes\(\)[,}]/);
+    expect(call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting('))
+      .toContain('requireInheritedReserve:id=>requireInheritedAutoReservePercent(id,()=>hostModelGroups.refresh())');
+  });
+});
+
 describe('Host main.ts wiring', () => {
   it('resumes interrupted invitations only after credentials and chat connections are attached', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -403,7 +411,7 @@ describe('Host main.ts wiring', () => {
     assert.deepEqual(checks, checks.filter(at => at > 0).sort((a, b) => a - b));
     assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    if (unattended) await assertUnattendedDesktopIdle(unattended);\n    await runLoginCommand(process.argv.slice(3));"));
     assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
-    assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await new Promise<void>\(resolve => setImmediate\(resolve\)\);\n    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
+    assert.match(main, /const openSavedAccount = async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await new Promise<void>\(resolve => setImmediate\(resolve\)\);\n    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
     assert.ok(rules.includes("const SCUTIL_PATH = '/usr/sbin/scutil';\n"));
     assert.equal(rules.split('execFile(').length - 1, 1);
@@ -564,7 +572,7 @@ describe('Host engine assembly (runtime.ts) against the desktop construction sit
     const desktop = read(desktopIndex);
     const host = read(path.join(hostAgent, 'runtime.ts'));
     const asHost = (text: string) => text.replaceAll('desktopMakerLogger', 'LOGGER').replaceAll('getPluginRegistry()', 'createPluginRegistry()');
-    for (const start of ['createCommandConcurrencyGate({', 'mergeClaudeHooks(']) {
+    for (const start of ['sharedCommandGate(', 'sharedCodexCommandGate(', 'mergeClaudeHooks(']) {
       assert.equal(call(host, start), asHost(call(desktop, start)), start);
     }
   });

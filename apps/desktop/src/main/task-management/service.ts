@@ -291,3 +291,7 @@ export function configureTaskArchiveRuntime(next: typeof runtime): void {
   taskArchiveEngine.invalidate();
   refreshTaskArchiveReadiness();
 }
+
+export function isTaskArchiveRuntimeSessionBusy(sessionId: string): boolean | null {
+  return runtime ? runtime.busy(sessionId) : null;
+}

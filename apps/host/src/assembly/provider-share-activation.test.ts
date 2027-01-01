@@ -71,14 +71,13 @@ async function nothingLeft(f: ShareActivationFixture, idle: ReturnType<typeof ef
   assert.deepEqual(effects(f), before);
 }
 
-test('the contract that ships declares both share channels, and sharing is refused instead of half opened until the provider group owner is up', async t => {
+test('the contract that ships declares no share channel, so sharing stays off and opening it starts nothing', async t => {
   const f = await shareActivationFixture(t, { evidence: null });
-  f.control.group = null;
-  assert.deepEqual(PROVIDER_SHARE_IPC.filter(entry => !HOST_IPC_ENTRIES.some(item => item.channel === entry.channel)), []);
+  assert.deepEqual(PROVIDER_SHARE_IPC.filter(entry => HOST_IPC_ENTRIES.some(item => item.channel === entry.channel)), []);
   const before = effects(f);
-  assert.deepEqual(f.activation.decide(), { state: 'refused', reason: 'group-not-switched' });
-  await assert.rejects(f.activation.open(untouchable<HostProviderShareActivationOwner>('owner')), { ...refused, message: /group-not-switched/ });
-  assert.equal(f.activation.entry(), null);
+  assert.deepEqual(f.activation.decide(), { state: 'off' });
+  assert.equal(await f.activation.open(untouchable<HostProviderShareActivationOwner>('owner')), null);
+  assert.deepEqual([f.activation.directory(), f.activation.entry()], [null, null]);
   assert.deepEqual(effects(f), before);
 });
 
@@ -414,12 +413,12 @@ test('closing is final and safe to repeat, even while the first read is still ru
   assert.deepEqual(f.files(), {});
 });
 
-test('the share activation is loaded only by the cutover and its sources, and it alone loads the parts it starts', () => {
+test('the share activation is loaded only by its sources, startup and the guest execution, and it alone loads the parts it starts', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = (pattern: RegExp) => fs.readdirSync(root, { recursive: true }).map(String)
     .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') && file !== 'desktop-module-setters.ts' && pattern.test(fs.readFileSync(path.join(root, file), 'utf8'))).sort();
   const own = [path.join('agent', 'wave4', 'providerShareActivationCore.ts'), path.join('assembly', 'provider-share-activation.ts')];
-  const beside = ['provider-share-cutover-execution.ts', 'provider-share-cutover.ts', 'provider-share-host-sources.ts', 'provider-share-startup.ts'].map(file => path.join('assembly', file));
+  const beside = ['provider-share-cutover-execution.ts', 'provider-share-host-sources.ts', 'provider-share-startup.ts'].map(file => path.join('assembly', file));
   assert.deepEqual(users(/provider-share-activation|providerShareActivationCore|createHostProviderShareActivation/), [...own.slice(1), ...beside]);
   assert.deepEqual(users(/createShareActivation\b/), own);
   for (const factory of ['wireHostShares', 'createHostProviderShareLocalDomain', 'createHostProviderShareEntry', 'createHostProviderShareDirectory']) {

@@ -906,7 +906,7 @@ async function createOwnerHarness(context: TestContext) {
   };
 }
 
-test('owner inbound assembly is loaded only by the owner activation and leaves the device-link rejection intact', () => {
+test('owner inbound assembly is loaded only by the owner activation and leaves production device-link rejection intact', () => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')

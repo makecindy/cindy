@@ -8,6 +8,7 @@ import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { PROVIDER_SHARE_HOST_COMMAND as COMMAND } from '@cindy/maker-shared/provider-share-host-contract';
 import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { crossRegionParityShare } from '../../../desktop/src/main/device-link/__tests__/providerShareCrossRegionParity.ts';
+import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
 import { providerShareIdOfAgentDeviceId } from '../../../desktop/src/shared/providerShare.ts';
 import type { ProviderShareAvailabilityTimers } from '../agent/wave4/providerShareAvailabilitySyncCore.ts';
@@ -400,16 +401,16 @@ function availabilityFixture(f: ShareActivationFixture, change: Partial<HostShar
   const calls: Array<{ action: string; share: string; body: unknown }> = [], jobs = new Set<() => void>();
   const registry = ownerScopedUserDataPath('provider-share-availability.json');
   const state = {
-    group: true, revision: 0, proof: 'legacy' as 'legacy' | 'unknown', replying: async (_action: string) => {}, earlier: {},
+    group: true, revision: 0, proof: 'legacy' as 'legacy' | 'unknown', replying: async (_action: string, _ended?: AbortSignal) => {}, earlier: {},
   };
   const { domain } = f.ownerSources();
-  const serverApi = (async (route: string, options: { body: unknown; beforeDispatch(): void }) => {
+  const serverApi = (async (route: string, options: { body: unknown; signal?: AbortSignal; beforeDispatch(): void }) => {
     const match = /^\/api\/device-link\/provider-shares\/availability\/([^/]+)\/([^/]+)$/.exec(route);
     if (!match) return f.serverApi(route, options as never);
     options.beforeDispatch();
     const [, share, action] = match;
     calls.push({ share: share!, action: action!, body: options.body });
-    await state.replying(action!);
+    await state.replying(action!, options.signal);
     if (action === 'publish') state.revision++;
     return { revision: state.revision, executors: [], ...state.earlier };
   }) as HostShareAvailabilityDeps['domain']['serverApi'];
@@ -523,11 +524,59 @@ test('a hold, also one already over, or an account change while a reply is on it
   }
 });
 
-test('only the cutover loads the share sources', () => {
+test('stopping while a reply is on its way cancels that request, waits for the round to end, and registers nothing', async t => {
+  const f = await shareActivationFixture(t), a = availabilityFixture(f);
+  const reply = latch();
+  t.after(() => reply.release());
+  let request: AbortSignal | undefined;
+  a.state.replying = async (_action, ended) => {
+    request = ended;
+    await reply.pass();
+  };
+  const opened = await a.start(), { availability } = opened.shares.current()!.command;
+  await opened.shares.current()!.refresh();
+  await reply.reached;
+  assert.equal(request!.aborted, false);
+  let stopped = false;
+  const stopping = f.activation.retire().then(() => { stopped = true; });
+  await until(() => request!.aborted, 'the request was cancelled');
+  await turn();
+  assert.deepEqual([stopped, availability!.running()], [false, false]);
+  reply.release();
+  await stopping;
+  const files = f.files([f.profile]);
+  await turn();
+  assert.deepEqual([a.calls.map(call => call.action), a.registered(), f.files([f.profile])], [['policy'], {}, files]);
+});
+
+test('stopping while the registration waits for another process never writes it, also when that process lets go in the meantime', async t => {
+  const f = await shareActivationFixture(t), a = availabilityFixture(f);
+  const lock = latch();
+  const registry = ownerScopedUserDataPath('provider-share-availability.json');
+  fs.mkdirSync(path.dirname(registry), { recursive: true });
+  const other = withCrossProcessLock(`${registry}.lock`, { label: 'another process', waitMs: 1_000 }, async status => {
+    assert.equal(status.held, true);
+    await lock.pass();
+  });
+  t.after(() => { lock.release(); return other; });
+  await lock.reached;
+  const opened = await a.start(), { availability } = opened.shares.current()!.command;
+  await opened.shares.current()!.refresh();
+  await until(() => a.calls.length > 0, 'the policy was asked for');
+  await turn();
+  assert.equal(availability!.running(), true);
+  const stopping = f.activation.retire();
+  await until(() => !availability!.running(), 'the publication was told to stop');
+  lock.release();
+  await Promise.all([stopping, other]);
+  assert.deepEqual([a.calls.map(call => call.action), a.registered()], [['policy'], {}]);
+});
+
+test('nothing loads the share sources yet', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = (pattern: RegExp) => fs.readdirSync(root, { recursive: true }).map(String)
     .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') && pattern.test(fs.readFileSync(path.join(root, file), 'utf8'))).sort();
   const own = path.join('assembly', 'provider-share-host-sources.ts');
-  assert.deepEqual(users(/provider-share-host-sources|createHostShare(?:Admission|VaultSources|CrossRegion|Availability)\b/), [path.join('assembly', 'provider-share-cutover.ts'), own]);
+  assert.deepEqual(users(/provider-share-host-sources|createHostShare(?:Admission|VaultSources|CrossRegion|Availability)\b/), [own]);
   assert.deepEqual(users(/providerShareHostNetworkCore|createShareHostNetwork\b/), [path.join('agent', 'wave4', 'providerShareHostNetworkCore.ts'), own]);
 });

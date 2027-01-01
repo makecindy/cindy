@@ -50,7 +50,11 @@ export type DeviceLinkShareRemoteAgentHostDeps = Pick<
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
+  | 'fastPolicy'
   | 'settleContextWindowBudget'
+  | 'getTextGenerator'
+  | 'textAdmission'
+  | 'textReservePercent'
 >;
 
 export interface DeviceLinkShareInboundPluginEngines {
@@ -213,7 +217,8 @@ export function createProviderShareDeviceLinkInboundCore(
     } catch { }
   }
 
-  const builtinProxy: HostBuiltinRemoteHosting = {
+  const textAdmission = () => liveHost()?.builtin?.textAdmission ?? notBound();
+  const builtinProxy: Required<HostBuiltinRemoteHosting> = {
     isAgentAvailable: kind => liveHost()?.builtin?.isAgentAvailable(kind) ?? false,
     startHosted: async input => {
       const token = liveToken();
@@ -284,12 +289,27 @@ export function createProviderShareDeviceLinkInboundCore(
         return host.builtin.providerAccess.restricted(...args);
       },
     },
+    fastPolicy: async (controller, command) => {
+      const token = liveToken();
+      if (!token) notBound();
+      const receive = token.host.builtin?.fastPolicy ?? builtinUnavailable();
+      const result = await receive(controller, command);
+      if (!isTokenCurrent(token)) notBound();
+      return result;
+    },
     settleContextWindowBudget: (...args) => {
       const host = liveHost();
       if (!host) notBound();
       if (!host.builtin?.settleContextWindowBudget) return null;
       return host.builtin.settleContextWindowBudget(...args);
     },
+    getTextGenerator: () => liveHost()?.builtin?.getTextGenerator?.(),
+    textAdmission: {
+      holdGeneration: () => textAdmission().holdGeneration(),
+      assertAccepting: () => textAdmission().assertAccepting(),
+      assertWritable: () => textAdmission().assertWritable(),
+    },
+    textReservePercent: providerId => liveHost()?.builtin?.textReservePercent?.(providerId),
   };
 
   const inboundDeps = {
@@ -508,11 +528,24 @@ export function createProviderShareDeviceLinkInboundCore(
             if (!isTokenActive()) notBound();
           },
         } : {}),
+        ...(host.builtin?.fastPolicy && baseHostDeps.fastPolicy ? {
+          fastPolicy: async (controller, command) => {
+            if (!isTokenActive()) notBound();
+            const result = await baseHostDeps.fastPolicy!(controller, command);
+            if (!isTokenActive()) notBound();
+            return result;
+          },
+        } : {}),
         ...(hasSettleBudget && baseHostDeps.settleContextWindowBudget ? {
           settleContextWindowBudget: (...args) => {
             if (!isTokenActive()) notBound();
             return baseHostDeps.settleContextWindowBudget!(...args);
           },
+        } : {}),
+        ...(hasBuiltin ? {
+          getTextGenerator: () => (isTokenActive() ? baseHostDeps.getTextGenerator?.() : undefined),
+          textAdmission: baseHostDeps.textAdmission,
+          textReservePercent: providerId => (isTokenActive() ? baseHostDeps.textReservePercent?.(providerId) : undefined),
         } : {}),
         pluginEngines: baseHostDeps.pluginEngines ? {
           ...baseHostDeps.pluginEngines,

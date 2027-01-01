@@ -58,7 +58,7 @@ export async function shareGroupFixture(context: TestContext) {
   const told: string[] = [];
   const codex = (name: string) => ({
     fastPolicies: { async notifySubscriptionFastPolicyChanged() { told.push(name); } }, codexHistory: {},
-  }) as unknown as NonNullable<ReturnType<HostProviderGroupHostDeps['codexRuntime']>>;
+  }) as unknown as NonNullable<ReturnType<HostProviderGroupHostDeps['codexRuntime']>> & { fastPolicies: ReturnType<HostProviderGroupHostDeps['fastPolicies']> };
   const profileHolds = createProfileHoldNotifier();
   const state = { codex: codex('codex-1'), warnings: [] as string[] };
   const services = {
@@ -77,7 +77,7 @@ export async function shareGroupFixture(context: TestContext) {
   const sources = createHostProviderShareGroupSources({ group: () => group.host?.owner ?? null, deviceLink: () => f.link.current });
   function wireGroup() {
     group.host = createHostProviderGroupHost().wire(services, {
-      deviceLink: () => f.link.current as never, codexRuntime: () => state.codex, remoteProviderAccess: () => null, remoteModelAccess: () => null,
+      deviceLink: () => f.link.current as never, codexRuntime: () => state.codex, fastPolicies: () => state.codex.fastPolicies, remoteProviderAccess: () => null, remoteModelAccess: () => null,
       hostUsageService: () => null, runtimeSelection: () => null, withAvailabilityPolicyMutation: async (_providerId, work) => await work(),
       shareApprovals: sources.approvals,
     });

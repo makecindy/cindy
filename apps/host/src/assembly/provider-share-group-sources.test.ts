@@ -343,12 +343,12 @@ test('sharing gets only named ports, and its one way out reads nothing but the s
   assert.deepEqual([f.desk.asked, checked > 0], [[READ], true]);
 });
 
-test('only the cutover loads the group sources, and only the group assembly loads their core', () => {
+test('nothing loads the group sources yet, only the group assembly and the guest execution load their core, and no approvals are handed to it', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = (pattern: RegExp) => fs.readdirSync(root, { recursive: true }).map(String)
     .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') && pattern.test(fs.readFileSync(path.join(root, file), 'utf8'))).sort();
   const own = path.join('assembly', 'provider-share-group-sources.ts');
-  assert.deepEqual(users(/from '[^']*provider-share-group-sources\.js'/), [path.join('assembly', 'provider-share-cutover.ts')]);
+  assert.deepEqual(users(/from '[^']*provider-share-group-sources\.js'/), []);
   assert.deepEqual(users(/from '[^']*providerShareGroupSourcesCore\.js'/), [path.join('assembly', 'provider-group-owner.ts'), path.join('assembly', 'provider-share-cutover-execution.ts'), own]);
-  assert.deepEqual(users(/\bshareApprovals: /).filter(file => file !== path.join('assembly', 'provider-group', 'provider-group-host.ts')), ['main.ts']);
+  assert.deepEqual(users(/\bshareApprovals: /).filter(file => file !== path.join('assembly', 'provider-group', 'provider-group-host.ts')), []);
 });

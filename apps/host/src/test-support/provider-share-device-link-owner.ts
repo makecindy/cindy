@@ -224,10 +224,10 @@ interface ActiveRunStub {
 }
 
 export function createFakeMaker() {
-  const runs: ActiveRunStub[] = [];
+  const runs: ActiveRunStub[] = [], texts: string[] = [];
   let pauseNextSend = false;
   return {
-    runs,
+    runs, texts,
     pauseNextSend() { pauseNextSend = true; },
     maker: {
       listAvailableAgents: () => ['claude-code', 'codex'] as const,
@@ -471,6 +471,8 @@ export async function createRealDeviceLinkHarness(
 
   const builtinHosting = createHostBuiltinRemoteHosting({
     getMaker: () => fakeMaker.maker as never,
+    textAdmission: { holdGeneration: () => 0, assertAccepting() {}, assertWritable() {} },
+    getOneShot: () => ({ requestExplicitUtilityText: async prompt => { fakeMaker.texts.push(prompt); return { ok: true, text: 'written here' }; } }),
     readProviders: async () => [makeProviderView(PROVIDER, [MODEL_ALLOWED, MODEL_DENIED])],
     isRemoteProviderInvocationAllowed: id => id === PROVIDER,
     modelAccess: () => models,

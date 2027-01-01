@@ -658,14 +658,14 @@ async function createThreeWayHarness(
   };
 }
 
-test('adapter is loaded only by the cutover, validates owner.deviceLink + attachRunHost, and createHostDeviceLink without injection rejects share guests while sparing normal peers', async t => {
+test('nothing loads the adapter yet; it validates owner.deviceLink + attachRunHost, and createHostDeviceLink without injection rejects share guests while sparing normal peers', async t => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
     && /provider-share-owner-device-link|createHostProviderShareOwnerDeviceLinkAdapter/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(readers.sort(), ['assembly/provider-share-cutover.ts', 'assembly/provider-share-owner-device-link.ts'].map(file => path.normalize(file)));
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
+  assert.deepEqual(readers.sort(), ['assembly/provider-share-owner-device-link.ts'].map(file => path.normalize(file)));
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
   for (const name of DELEGATION_DISPATCH_PORT_NAMES) {
     assert.equal(HOST_DISPATCH_PORTS_WHILE_HELD[name], 'unbound');
   }

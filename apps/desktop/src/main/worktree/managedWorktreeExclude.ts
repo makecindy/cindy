@@ -13,6 +13,7 @@ export async function ensureManagedWorktreeExcluded(
   baseRepo: string,
   worktreePath: string,
   assertWriteAllowed?: () => void,
+  gitPrefix = '',
 ): Promise<void> {
   const parent = path.dirname(path.resolve(worktreePath));
   const directoryName = path.basename(parent);
@@ -35,7 +36,8 @@ export async function ensureManagedWorktreeExcluded(
       });
       if (stat && (!stat.isFile() || stat.size > 1024 * 1024)) return;
       const content = stat ? await fs.readFile(exclude, 'utf8') : '';
-      const rule = `/${directoryName}/`;
+      const prefix = gitPrefix.replace(/[\\*?[]/g, '\\$&');
+      const rule = '/' + prefix + directoryName + '/';
       if (content.split(/\r?\n/).includes(rule)) return;
       const newline = content.includes('\r\n') ? '\r\n' : '\n';
       const separator = content && !content.endsWith('\n') ? newline : '';

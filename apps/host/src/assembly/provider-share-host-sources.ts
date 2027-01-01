@@ -201,21 +201,21 @@ export function createHostShareAvailability(deps: HostShareAvailabilityDeps) {
   let service: Pick<HostShareService, 'current' | 'usage'> | null = null;
   const key = (shareId: string) => JSON.stringify([activeOwnerScopeKey(), lists.shareOwnerKey(), lists.endpoint(), shareId]);
   const changed = (): never => { throw new ProviderShareScopeChangedError(); };
-  function capture(): () => void {
+  function capture(ended: AbortSignal): () => void {
     const sameOwner = captureProviderManagementScope();
     const pinned = key(''), permit = deps.captureWrite();
     const check = () => {
       sameOwner();
-      if (key('') !== pinned || !admitted(permit)) changed();
+      if (ended.aborted || key('') !== pinned || !admitted(permit)) changed();
     };
     check();
     return check;
   }
   const routes = () => service?.current()?.vault.routeView ?? changed();
-  const request: ShareAvailabilityPublisherPorts['request'] = async <T>(shareId: string, action: string, body: unknown, options?: { expectedErrors?: readonly { status: number }[] }) => {
-    const check = capture();
+  const requests = (ended: AbortSignal): ShareAvailabilityPublisherPorts['request'] => async <T>(shareId: string, action: string, body: unknown, options?: { expectedErrors?: readonly { status: number }[] }) => {
+    const check = capture(ended);
     const result = await domain.serverApi<unknown>(`${SHARES}/availability/${encodeURIComponent(shareId)}/${action}`, {
-      baseUrl: lists.endpoint(), method: 'POST', body, beforeDispatch: check, authAdmission: () => !lists.isProfileHeld(), timeoutMs: 15_000,
+      baseUrl: lists.endpoint(), method: 'POST', body, signal: ended, beforeDispatch: check, authAdmission: () => !lists.isProfileHeld(), timeoutMs: 15_000,
       ...(action === 'policy' ? { transientGatewayRetries: 1 as const } : {}),
       ...(options?.expectedErrors ? { expectedErrors: options.expectedErrors } : {}),
       allowedRedactedErrorCodes: ['NOT_FOUND'], cache: 'no-store', logLabel: `${SHARES}/availability`, redactErrorDetails: true,
@@ -223,8 +223,8 @@ export function createHostShareAvailability(deps: HostShareAvailabilityDeps) {
     check();
     return result as T;
   };
-  const publish = createShareAvailabilityPublisher({
-    captureManagement: capture, publishKey: key, request,
+  const publisher = (ended: AbortSignal, request = requests(ended)) => createShareAvailabilityPublisher({
+    captureManagement: () => capture(ended), publishKey: key, request,
     disable: async shareId => { await request<unknown>(shareId, 'disable' as never, {}); },
     legacyAllowed: () => routes().allowsLegacy(),
     agentNetShare: shareId => routes().route(shareId) !== null,
@@ -237,11 +237,12 @@ export function createHostShareAvailability(deps: HostShareAvailabilityDeps) {
     memberGenerationReady: (share, memberId, joinedAt) => service?.usage.read(store => store.memberGenerationReady({
       ownerScope: lists.shareOwnerKey(), ownerDeviceId: share.hostDeviceId, shareId: share.shareId, memberId,
     }, joinedAt)) === true,
-    rememberShare: policy.rememberAvailabilityShare, withLock: policy.withAvailabilityPolicyLock,
+    rememberShare: (shareId, providerId) => policy.rememberAvailabilityShare(shareId, providerId, undefined, capture(ended)),
+    withLock: work => policy.withAvailabilityPolicyLock(work, capture(ended)),
     log: { warn: (message, details) => log.warn(message, details), debug: (message, details) => log.debug(message, details) },
   });
   const slot = {
-    deviceId: () => owned.selfDeviceId() ?? null, publish,
+    deviceId: () => owned.selfDeviceId() ?? null, publish: (shares, ended) => publisher(ended)(shares),
     ...(deps.usage ? { usage: deps.usage } : {}), ...(deps.timers ? { timers: deps.timers } : {}),
     resetPublishBackoff: resetStandbyPublishBackoff, resetUsageBackoff: resetStandbyUsageBackoff,
     warn: (message, details) => { log.warn(message, details); },

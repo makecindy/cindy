@@ -268,7 +268,7 @@ test('bridge fails closed before bind, after dispose, and after close, and enfor
   assert.equal(seam(createFakeHostPorts().host), null);
 });
 
-test('bridge validates options and delegation hold classes and is loaded only by its assembly and the cutover', () => {
+test('bridge validates options and delegation hold classes and is loaded only by its assembly', () => {
   assert.throws(() => createHostProviderShareDeviceLinkInboundBridge({} as never), /requires valid pluginRemoteUse ports/);
   const bridge = createHostProviderShareDeviceLinkInboundBridge({
     pluginRemoteUse: { isOfferedToGuests: () => true, isModelTurnedOff: () => false },
@@ -294,7 +294,6 @@ test('bridge validates options and delegation hold classes and is loaded only by
     readers.sort(),
     [
       'agent/wave4/providerShareDeviceLinkInboundCore.ts',
-      'assembly/provider-share-cutover.ts',
       'assembly/provider-share-device-link-inbound.ts',
     ].map(f => path.normalize(f)),
   );
@@ -304,7 +303,7 @@ test('bridge validates options and delegation hold classes and is loaded only by
       /setInterval|registerHost|hostIpcEntries|hostIpcDomains|setProviderShareAccess|installProviderShareUsageStore|setProviderShareReshareEvents/,
     );
   }
-  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), true);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
   for (const key of DELEGATION_DISPATCH_PORT_NAMES) {
     assert.equal(HOST_DISPATCH_PORTS_WHILE_HELD[key], 'unbound');
   }

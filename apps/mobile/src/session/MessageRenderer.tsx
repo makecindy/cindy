@@ -1973,7 +1973,9 @@ export function MessageRenderer(incomingProps: {
           return;
         }
         pending.nativeMissedFrames = undefined;
-        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        if (!historyActiveRef.current || readingOlderRef.current || isUserControllingScroll()
+          || inlineEditorCountRef.current > 0 || processViewport.inspecting.current
+          || Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
           releaseYieldingHome();
           return;
         }
@@ -2044,7 +2046,7 @@ export function MessageRenderer(incomingProps: {
       }
     };
     reopeningFrameRef.current = requestAnimationFrame(step);
-  }, [getCurrentHistoryTopOffsetAdjustment, markProgrammaticScroll, requestLoadNewer]);
+  }, [getCurrentHistoryTopOffsetAdjustment, isUserControllingScroll, markProgrammaticScroll, processViewport.inspecting, requestLoadNewer]);
 
   useLayoutEffect(() => {
     committedReadingRowsRef.current = readingRows;
@@ -3285,13 +3287,16 @@ export function MessageRenderer(incomingProps: {
             source: 'turn-top',
           };
         }
-        scrollToIndexProgrammatically(
-          decision.targetIndex,
-          0,
-          desiredViewportOffset,
-        );
-        if (typeof reconcileReopeningAnchor === 'function') {
-          reconcileReopeningAnchor();
+        const pending = reopeningAnchorRef.current;
+        const positioned = scrollToIndexProgrammatically(decision.targetIndex, 0, desiredViewportOffset);
+        reconcileReopeningAnchor();
+        if (pending?.source === 'turn-top' && positioned) {
+          void positioned.then(() => {
+            if (reopeningAnchorRef.current !== pending || pending.corrections !== 0
+              || pending.nativeMissedFrames !== undefined || !historyPositioningRef.current || Date.now() > pending.expires) return;
+            pending.nativeMissedFrames = 0;
+            reconcileReopeningAnchor();
+          }, () => {});
         }
       }
       return 'anchor-reply-top';
@@ -5067,6 +5072,7 @@ export function MessageRenderer(incomingProps: {
         contentContainerStyle={[
           styles.messages,
           bottomAligned ? styles.messagesNativelyAtEnd : styles.messagesWithRoot,
+          conversationHeader ? styles.messagesBelowOriginal : undefined,
           { paddingBottom: bottomPadding, paddingTop: topPadding },
           viewportLayout.wideViewport && styles.messagesWide,
           viewportLayout.wideViewport && { maxWidth: viewportLayout.contentMaxWidth },
@@ -12213,6 +12219,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   messageListScroller: Platform.OS === 'android' ? { flex: 1, overflow: 'visible' } : { flex: 1 },
   jumpAnchor: { bottom: 0, position: 'absolute', top: 0, width: '100%' },
   messagesWithRoot: { justifyContent: 'flex-start' },
+  messagesBelowOriginal: Platform.OS === 'android' ? { position: 'absolute', width: '100%', minHeight: '100%' } : {},
   messagesAtEnd: { marginTop: Platform.OS === 'android' ? 'auto' : undefined },
   messagesNativelyAtEnd: { minHeight: Platform.OS === 'android' ? 0 : undefined },
   messages: {

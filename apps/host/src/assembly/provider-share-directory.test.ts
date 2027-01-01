@@ -530,11 +530,14 @@ async function setupDirectoryHostFixture(tc: TestContext) {
   const docConnection = confirmations.connect('local', () => true);
   t.after(docConnection);
 
+  let nextDocSeq = 0;
+
   async function readDirectoryIpc(args: readonly unknown[] = [{ includeCatalog: true }]) {
     const owner = getActiveDataOwnerPushStamp();
+    const docSeq = ++nextDocSeq;
     const docStreamAbort = new AbortController();
     const docStream = {
-      id: `stream-${owner.dataOwnerId}-${owner.ownerGeneration}`,
+      id: `stream-${owner.dataOwnerId}-${owner.ownerGeneration}-${docSeq}`,
       signal: docStreamAbort.signal,
       windowSignal: docStreamAbort.signal,
       current: (stamp: HostIpcOwnerStamp) => stamp.dataOwnerId === getActiveDataOwnerPushStamp().dataOwnerId
@@ -543,7 +546,7 @@ async function setupDirectoryHostFixture(tc: TestContext) {
     };
     const docBorn = Date.now();
     const docTs = docBorn.toString(16).padStart(12, '0');
-    const suffix = String(owner.ownerGeneration).padStart(12, '0');
+    const suffix = docSeq.toString(16).padStart(12, '0');
     const docId = `${docTs.slice(0, 8)}-${docTs.slice(8)}-7000-8000-${suffix}`;
     const docScope = { stream: docStream, document: docId, instance: 'fixture', owner };
     const docTicket = docRegistry.control(docScope, 'open', docBorn, undefined, undefined);

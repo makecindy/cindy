@@ -167,28 +167,42 @@ test('a guest asking to share further tells the owner once and refreshes the lis
   assert.ok(count(PROVIDER_SHARE_IPC.OWNED_CHANGED) > before);
 });
 
-for (const shared of [true, false]) {
-  test(`task limits saved by the owner apply at once to ${shared ? 'share guests and the owner' : 'the owner while sharing is not wired'}`, async t => {
-    const h = await createRealDeviceLinkHarness(t, { injectGuestInbound: shared });
-    await h.activateAndBind(shared ? {} : { ownerCompose: false });
+test('task limits saved by the owner apply at once to share guests and to the owner’s own computers', async t => {
+  const h = await createRealDeviceLinkHarness(t);
+  await h.activateAndBind();
+  await saveRemoteAgentLimits({ perDevice: 1, ownerPerDevice: 1 });
+  for (const [index, peer] of [await h.connectNormal(), await h.connectGuest()].entries()) {
+    const open = (id: string) => peer.invoke({ channel: REMOTE_AGENT_CHANNEL, args: [h.openPayload(`${id}-${index}`, index ? {} : { virtualWorkspace: false })] });
+    const before = h.fakeMaker.runs.length;
+    assert.equal((await open('first')).ok, true);
+    await until(() => h.fakeMaker.runs.length === before + 1, 'first task started');
+    const refused = await open('second');
+    assert.equal(refused.ok, false);
+    assert.match(JSON.stringify(refused), /DEVICE_LIMIT/);
+    await saveRemoteAgentLimits({ perDevice: 2, ownerPerDevice: 2 });
+    const allowed = await open('third');
+    assert.equal(allowed.ok, true, JSON.stringify(allowed));
+    await until(() => h.fakeMaker.runs.length === before + 2, 'third task started');
     await saveRemoteAgentLimits({ perDevice: 1, ownerPerDevice: 1 });
-    const peers = [await h.connectNormal(), ...(shared ? [await h.connectGuest()] : [])];
-    for (const [index, peer] of peers.entries()) {
-      const open = (id: string) => peer.invoke({ channel: REMOTE_AGENT_CHANNEL, args: [h.openPayload(`${id}-${index}`, index ? {} : { virtualWorkspace: false })] });
-      const before = h.fakeMaker.runs.length;
-      assert.equal((await open('first')).ok, true);
-      await until(() => h.fakeMaker.runs.length === before + 1, 'first task started');
-      const refused = await open('second');
-      assert.equal(refused.ok, false);
-      assert.match(JSON.stringify(refused), /DEVICE_LIMIT/);
-      await saveRemoteAgentLimits({ perDevice: 2, ownerPerDevice: 2 });
-      const allowed = await open('third');
-      assert.equal(allowed.ok, true, JSON.stringify(allowed));
-      await until(() => h.fakeMaker.runs.length === before + 2, 'third task started');
-      await saveRemoteAgentLimits({ perDevice: 1, ownerPerDevice: 1 });
-    }
-  });
-}
+  }
+});
+
+test('with share guests connected, the owner’s other computers still get text written here, and guests do not', async t => {
+  const h = await createRealDeviceLinkHarness(t);
+  await h.activateAndBind();
+  const [mine, guest] = [await h.connectNormal(), await h.connectGuest()];
+  const ask = async (peer: typeof mine, request: Record<string, unknown>) => peer.invoke({ channel: REMOTE_AGENT_CHANNEL, args: [request] });
+  const answer = (reply: Awaited<ReturnType<typeof ask>>) => (reply as { result?: Record<string, unknown> }).result;
+  assert.equal(answer(await ask(mine, { op: 'caps' }))?.text, true);
+  assert.equal(answer(await ask(guest, { op: 'caps' }))?.text, undefined);
+  const requestId = randomUUID();
+  const start = { op: 'text', action: 'start', requestId, providerId: PROVIDER, model: MODEL_ALLOWED, agentKind: 'claude-code', prompt: 'hello', systemPrompt: 'brief', maxTokens: 256, disableReasoning: true };
+  assert.equal((await ask(guest, { ...start, requestId: randomUUID() })).ok, false);
+  const started = await ask(mine, start);
+  assert.equal(started.ok, true, JSON.stringify(started));
+  await until(() => h.fakeMaker.texts.length === 1, 'the text was asked for');
+  assert.deepEqual([answer(await ask(mine, { op: 'text', action: 'read', requestId, offset: 0 })), h.fakeMaker.texts], [{ text: 'written here', done: true }, ['hello']]);
+});
 
 test('real createHostDeviceLink enforces plugin engine per-member model access, guest offer, B6 token budget, and onAccessChanged revalidation', async t => {
   const h = await createRealDeviceLinkHarness(t);

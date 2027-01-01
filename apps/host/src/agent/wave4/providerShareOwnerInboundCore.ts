@@ -855,6 +855,10 @@ export function createProviderShareOwnerInboundCore(
       ownerModelAllowed: normal.builtin.ownerModelAllowed,
       readHostedSessionProvider: normal.builtin.readHostedSessionProvider,
       purgeHostedTranscripts: normal.builtin.purgeHostedTranscripts,
+      getTextGenerator: normal.builtin.getTextGenerator,
+      textAdmission: normal.builtin.textAdmission,
+      textReservePercent: normal.builtin.textReservePercent,
+      ...(normal.builtin.fastPolicy ? { fastPolicy: normal.builtin.fastPolicy } : {}),
       ...(normal.builtin.settleContextWindowBudget
         ? { settleContextWindowBudget: normal.builtin.settleContextWindowBudget }
         : {}),
@@ -896,7 +900,11 @@ export function createProviderShareOwnerInboundCore(
     | 'ownerModelAllowed'
     | 'readHostedSessionProvider'
     | 'purgeHostedTranscripts'
+    | 'fastPolicy'
     | 'settleContextWindowBudget'
+    | 'getTextGenerator'
+    | 'textAdmission'
+    | 'textReservePercent'
   >;
 
   function createRemoteAgentHandler(host: RemoteAgentHost): RemoteAgentHandler {
@@ -906,7 +914,7 @@ export function createProviderShareOwnerInboundCore(
         const request = raw && typeof raw === 'object' ? raw as { op?: unknown; action?: unknown } : undefined;
         const op = request?.op;
         const textDelivery = op === 'text' && (request?.action === 'read' || request?.action === 'release');
-        if (op !== 'close' && op !== 'reply' && !textDelivery) normal.assertAccepting?.();
+        if (op !== 'poll' && op !== 'push' && op !== 'close' && op !== 'reply' && !textDelivery) normal.assertAccepting?.();
         if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') normal.refuseWhileHeld();
         return host.handle(controller, raw);
       },
