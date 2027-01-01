@@ -410,12 +410,17 @@ export function matchKdeStream<T extends Omit<PortalStream, 'node' | 'serial'>>(
 async function joinStream(
   displayId: string,
   user: SessionUser,
+  expired = () => false,
 ): Promise<{ session: PortalSession; stream: PortalStream; monitor: KdeMonitor }> {
   for (let attempt = 0; ; attempt++) {
     const monitors = await kdeMonitors();
     const monitor = monitors.find((m) => kdeDisplay(m).id === displayId);
     if (!monitor) throw new Error('DESKTOP_DISPLAY_MISSING');
     const session = await join(user);
+    if (expired()) {
+      session.remove(user);
+      throw new Error('DESKTOP_LEASE_EXPIRED');
+    }
     const stream = matchKdeStream(monitor, monitors, session.streams);
     if (stream) return { session, stream, monitor };
     session.remove(user);
@@ -446,6 +451,7 @@ export async function openKdeStream(
   };
 }
 
+let newestInput: EventEmitter | null = null;
 export function openKdeInput(displayId: string): ChildProcessWithoutNullStreams {
   const stdout = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
@@ -454,6 +460,9 @@ export function openKdeInput(displayId: string): ChildProcessWithoutNullStreams 
     exitCode: null as number | null,
     signalCode: null,
   });
+  newestInput = child;
+  const expired = () =>
+    newestInput !== child || child.exitCode !== null || stdin.writableEnded;
   let session: PortalSession | null = null;
   const exit = () => {
     if (child.exitCode !== null) return;
@@ -464,9 +473,9 @@ export function openKdeInput(displayId: string): ChildProcessWithoutNullStreams 
   };
   const user: SessionUser = { ended: exit };
   const joined = (async () => {
-    const target = await joinStream(displayId, user);
+    const target = await joinStream(displayId, user, expired);
     session = target.session;
-    if (child.exitCode !== null) {
+    if (expired()) {
       session.remove(user);
       throw new Error('DESKTOP_LEASE_EXPIRED');
     }
@@ -483,7 +492,10 @@ export function openKdeInput(displayId: string): ChildProcessWithoutNullStreams 
   const stdin = new Writable({
     write: (chunk: Buffer, _encoding, done) => {
       joined
-        .then((active) => active.send(chunk.toString()))
+        .then((active) => {
+          if (newestInput !== child) throw new Error('DESKTOP_LEASE_EXPIRED');
+          return active.send(chunk.toString());
+        })
         .then((reply) => stdout.write(reply + '\n'), exit)
         .finally(() => done());
     },

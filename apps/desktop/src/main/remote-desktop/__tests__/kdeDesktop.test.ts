@@ -360,6 +360,50 @@ describe('KDE portal session', () => {
     expect(child.exitCode).toBeNull();
   });
 
+  it('lets only the newest input choose the monitor when an older start finishes late', async () => {
+    const kde = await startCindy();
+    approve();
+    const child = approving();
+    h.spawn.mockReturnValue(child);
+    const keepOpen = await kde.openKdeStream('kde:DP-1');
+    let finishListing!: (listed: { stdout: string }) => void;
+    h.exec.mockReturnValueOnce(new Promise((resolve) => (finishListing = resolve)));
+    const late = kde.openKdeInput('kde:DP-9');
+    const lateExit = vi.fn();
+    late.once('exit', lateExit);
+    late.stdin.end('[{"kind":"release"}]\n');
+    const input = kde.openKdeInput('kde:HDMI-A-1');
+    await vi.waitFor(() => expect(child.lines.join()).toContain('"node":41'));
+    finishListing({
+      stdout: JSON.stringify([{ ...monitors[1], id: 'DP-9', x: 9000 }, ...monitors]),
+    });
+    await vi.waitFor(() => expect(lateExit).toHaveBeenCalledOnce());
+    expect(child.lines.filter((line) => line.includes('"stream"'))).toHaveLength(1);
+    expect([child.exitCode, input.exitCode]).toEqual([null, null]);
+    input.kill();
+    keepOpen.release();
+  });
+
+  it('drops what an older input still had queued once a newer one took over', async () => {
+    const kde = await startCindy();
+    approve();
+    const child = helper((line) => {
+      if (line.startsWith('{')) return JSON.stringify({ token: 'token-1', streams });
+      return line.includes('"text"') ? null : 'ok';
+    });
+    h.spawn.mockReturnValue(child);
+    const old = kde.openKdeInput('kde:DP-1');
+    old.stdin.write('[{"kind":"text","text":"slow"}]\n');
+    old.stdin.write('[{"kind":"move","x":0.1,"y":0.1}]\n');
+    await vi.waitFor(() => expect(child.lines.join()).toContain('slow'));
+    const input = kde.openKdeInput('kde:HDMI-A-1');
+    await vi.waitFor(() => expect(child.lines.join()).toContain('"node":41'));
+    child.stdout.write('ok\n');
+    await vi.waitFor(() => expect(old.exitCode).toBe(0));
+    expect(child.lines.join()).not.toContain('"move"');
+    input.kill();
+  });
+
   it('tells the input host about a missing approval and a lost session', async () => {
     const kde = await startCindy();
     const child = approving();
