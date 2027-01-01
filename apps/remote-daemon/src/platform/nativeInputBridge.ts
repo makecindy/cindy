@@ -17,6 +17,40 @@ const INPUT_RELEASE_TIMEOUT_MS = 1_500;
 const INPUT_TERMINATION_GRACE_MS = 750;
 const INPUT_KILL_CLOSE_TIMEOUT_MS = 750;
 
+interface PendingPointerWrite {
+  display: NativeInputDisplayBounds;
+  events: DesktopInput[];
+  line: string | null;
+  bytes: number;
+  done: Promise<boolean>;
+}
+
+function appendPointerInput(events: DesktopInput[], next: DesktopInput): boolean {
+  const last = events.at(-1);
+  if (last?.kind === 'move') {
+    if (next.kind === 'move') {
+      events[events.length - 1] = next;
+      return true;
+    }
+    if (next.kind === 'button' && !next.down) {
+      events.push(next);
+      return true;
+    }
+  }
+  if (last?.kind !== 'scroll' || next.kind !== 'scroll') return false;
+  const dx = last.dx + next.dx;
+  const dy = last.dy + next.dy;
+  if (Math.sign(last.dx) === Math.sign(next.dx) && Math.sign(last.dy) === Math.sign(next.dy) &&
+      Number.isInteger(last.dx) && Number.isInteger(last.dy) && Number.isInteger(dx) && Number.isInteger(dy) &&
+      Math.abs(dx) <= 2000 && Math.abs(dy) <= 2000) {
+    events[events.length - 1] = { kind: 'scroll', dx, dy };
+  } else {
+    if (events.length >= 64) return false;
+    events.push(next);
+  }
+  return true;
+}
+
 function helperErrorCode(line: string): string | undefined {
   const match = /^error ([a-z_]{1,32}) (\d{1,10})$/.exec(line.trim());
   return match ? `${match[1]}/${match[2]}` : undefined;
@@ -107,6 +141,7 @@ export class NativeInputBridge {
   private childStarted = false;
   private generation = 0;
   private queuedBytes = 0;
+  private pendingPointer: PendingPointerWrite | null = null;
   private writing: Promise<void> = Promise.resolve();
   private stopping: Promise<void> = Promise.resolve();
   private acknowledge: ((err?: Error, clickEligible?: boolean) => void) | null = null;
@@ -556,8 +591,18 @@ export class NativeInputBridge {
       this.failActive?.();
       return Promise.resolve(false);
     }
+    const pending = this.pendingPointer;
+    if (pending?.display === display && mapped.length === 1 && appendPointerInput(pending.events, mapped[0])) {
+      pending.bytes += bytes;
+      pending.line = null;
+      this.queuedBytes += bytes;
+      return pending.done;
+    }
+    const pointer = this.queuedBytes > 0 && mapped.length === 1 &&
+      (mapped[0].kind === 'move' || mapped[0].kind === 'scroll');
     this.queuedBytes += bytes;
     const generation = this.generation;
+    const batch = { events: mapped, bytes, display, line };
 
     const run = async (): Promise<boolean> => {
       if (generation !== this.generation || this.child !== child) return false;
@@ -568,6 +613,7 @@ export class NativeInputBridge {
       });
       await prev;
       try {
+        if (this.pendingPointer?.events === mapped) this.pendingPointer = null;
         if (generation !== this.generation || this.child !== child || child.stdin.destroyed) {
           return false;
         }
@@ -585,7 +631,7 @@ export class NativeInputBridge {
             else resolve();
           };
           this.acknowledge = finish;
-          child.stdin.write(line, (err) => {
+          child.stdin.write(batch.line ?? `${JSON.stringify(mapped)}\n`, (err) => {
             if (err) finish(err);
           });
         });
@@ -595,16 +641,18 @@ export class NativeInputBridge {
       }
     };
 
-    return run()
+    const done = run()
       .catch(() => {
         if (generation === this.generation && this.child === child) this.failActive?.();
         return false;
       })
       .finally(() => {
         if (generation === this.generation) {
-          this.queuedBytes = Math.max(0, this.queuedBytes - bytes);
+          this.queuedBytes = Math.max(0, this.queuedBytes - batch.bytes);
         }
       });
+    this.pendingPointer = pointer ? Object.assign(batch, { done }) : null;
+    return done;
   }
 
   async release(): Promise<void> {
@@ -673,6 +721,7 @@ export class NativeInputBridge {
     this.childReady = null;
     this.childStarted = false;
     this.queuedBytes = 0;
+    this.pendingPointer = null;
     this.writing = Promise.resolve();
     this.failActive = null;
     if (this.heartbeatTimer) {

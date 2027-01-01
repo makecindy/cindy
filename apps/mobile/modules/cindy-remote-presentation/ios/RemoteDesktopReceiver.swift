@@ -368,7 +368,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   func sendInput(_ message: [String: Any]) -> Bool {
     guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
           peer?.connectionState == .connected, let channel, channel.readyState == .open,
-          channel.bufferedAmount < 16384, let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
+          let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
           let events = message["events"] as? [[String: Any]], events.count <= 64 else { return false }
     if isUnorderedMoveBatch(events), let moveChannel, moveChannel !== channel,
        moveChannel.readyState == .open, moveChannel.bufferedAmount < 16384 {
@@ -377,7 +377,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       ), data.count <= 32_768 else { return false }
       return moveChannel.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
-    guard let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
+    guard channel.bufferedAmount < 16384,
+          let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
           data.count <= 32_768 else { return false }
     let sent = channel.sendData(RTCDataBuffer(data: data, isBinary: false))
     if sent, sequence > lastReliableSequence { lastReliableSequence = sequence }
@@ -545,6 +546,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.updateFirstFrameDeadline(active: false)
         self.resetStats()
         guard self.disconnectTimer == nil else { return }
+        self.frameReady = false
+        self.sink?.discardPending()
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
       } else if newState == .connected {
@@ -572,7 +575,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       }
       let sink = RemoteDesktopFrameSink()
       sink.onFrame = { [weak self] frame in
-        guard let self, !self.stopped else { return true }
+        guard let self, !self.stopped, self.disconnectTimer == nil else { return true }
         guard self.onFrame(frame) else { return false }
         if !self.frameReady {
           self.frameReady = true
@@ -654,6 +657,12 @@ private final class RemoteDesktopFrameSink: NSObject, RTCVideoRenderer {
   private var latest: RTCVideoFrame?
   private var revision = 0
   private var queued = false
+  func discardPending() {
+    lock.lock()
+    latest = nil
+    revision &+= 1
+    lock.unlock()
+  }
   func setSize(_ size: CGSize) {}
   func renderFrame(_ frame: RTCVideoFrame?) {
     guard let frame else { return }

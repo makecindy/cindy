@@ -54,6 +54,7 @@ static const uint8_t kFlagKeyframe = 0x01;
 static const uint8_t kFlagCursorJson = 0x02;
 static const uint8_t kFlagHardwareUHD = 0x04;
 static const uint8_t kFlagAudioPcm = 0x08;
+static const uint8_t kFlagPreview = 0x10;
 static const uintptr_t kForcedKeyframe = 1;
 static const unsigned kMaxFrameRetries = 3;
 
@@ -70,6 +71,8 @@ typedef void (^H264PacketCallback)(NSData *annexB, uint8_t flags, uint32_t durat
 
 static NSData *encodeSnapshot(CVPixelBufferRef pixels) {
   CIImage *image = [CIImage imageWithCVPixelBuffer:pixels];
+  CGFloat edge = MAX(image.extent.size.width, image.extent.size.height);
+  if (edge > 960) image = [image imageByApplyingTransform:CGAffineTransformMakeScale(960 / edge, 960 / edge)];
   CIContext *context = [CIContext contextWithOptions:nil];
   CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   NSData *jpeg = nil;
@@ -741,7 +744,9 @@ API_AVAILABLE(macos(12.3))
 @property(atomic) BOOL retired;
 @property(nonatomic, assign) BOOL held;
 @property(nonatomic, assign) atomic_uint *writeBacklog;
+- (void)submitFrame:(CVPixelBufferRef)pixels pts:(CMTime)pts;
 - (void)encodePendingFrame;
+- (void)sendPreview:(H264PacketCallback)emit;
 @property(nonatomic, assign) BOOL emittedFirstFrame;
 @property(nonatomic, assign) atomic_bool *pausedFlag;
 - (void)reencodeCachedKeyframe;
@@ -787,6 +792,7 @@ static BOOL isUserStoppedStreamError(NSError *error) {
 
 @implementation H264ScreenOutput {
   CVPixelBufferRef _lastPixelBuffer;
+  BOOL _previewBusy;
   CMTime _capturePTS;
   BOOL _pending;
   uintptr_t _submitted;
@@ -822,6 +828,18 @@ static BOOL isUserStoppedStreamError(NSError *error) {
   });
 }
 
+- (void)submitFrame:(CVPixelBufferRef)pixels pts:(CMTime)pts {
+  if (_lastPixelBuffer != pixels) {
+    if (_lastPixelBuffer) CVPixelBufferRelease(_lastPixelBuffer);
+    _lastPixelBuffer = CVPixelBufferRetain(pixels);
+  }
+  _retries = 0;
+  _retrySubmission = 0;
+  _capturePTS = pts;
+  _pending = YES;
+  [self encodePendingFrame];
+}
+
 - (void)encodePendingFrame {
   if (!_lastPixelBuffer || !self.encoder || self.held || !_pending || self.retired) return;
   if (self.pausedFlag && atomic_load(self.pausedFlag)) return;
@@ -850,6 +868,23 @@ static BOOL isUserStoppedStreamError(NSError *error) {
     self.emittedFirstFrame = YES;
   }
   _submitted = self.encoder.submission;
+}
+
+- (void)sendPreview:(H264PacketCallback)emit {
+  if (_previewBusy || !_lastPixelBuffer || !self.emittedFirstFrame || self.retired ||
+      (self.pausedFlag && atomic_load(self.pausedFlag))) return;
+  _previewBusy = YES;
+  CVPixelBufferRef pixels = CVPixelBufferRetain(_lastPixelBuffer);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    NSData *jpeg = encodeSnapshot(pixels);
+    CVPixelBufferRelease(pixels);
+    dispatch_async(self.encodeQueue, ^{
+      self->_previewBusy = NO;
+      if (jpeg.length && !self.retired && !(self.pausedFlag && atomic_load(self.pausedFlag))) {
+        emit(jpeg, kFlagPreview, 1);
+      }
+    });
+  });
 }
 
 - (void)refreshIdleFrame {
@@ -1067,15 +1102,7 @@ static NSData *extractAudioPcm48kStereo(CMSampleBufferRef sampleBuffer) {
       if (snapshot) snapshot(pb);
       return;
     }
-    if (_lastPixelBuffer != pb) {
-      if (_lastPixelBuffer) CVPixelBufferRelease(_lastPixelBuffer);
-      _lastPixelBuffer = CVPixelBufferRetain(pb);
-    }
-    _retries = 0;
-    _retrySubmission = 0;
-    _capturePTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
-    _pending = YES;
-    [self encodePendingFrame];
+    [self submitFrame:pb pts:CMSampleBufferGetPresentationTimeStamp(sampleBuffer)];
   }
 }
 
@@ -1349,7 +1376,47 @@ static BOOL testCaptureRecoveryStartInFlight(void) {
   return YES;
 }
 
+static BOOL testStartupPreview(void) {
+  H264ScreenOutput *output = [H264ScreenOutput new];
+  output.encodeQueue = dispatch_queue_create("cindy.preview.test", DISPATCH_QUEUE_SERIAL);
+  output.encoder = [[CindyVTH264Encoder alloc] initWithWidth:1920 height:1080 fps:30
+      bitrateBps:4000000 profile:CindyH264ProfileBaseline callback:^(NSData *data, uint8_t flags, uint32_t ms) {}];
+  if (!output.encoder) return NO;
+  CVPixelBufferRef pb = NULL;
+  NSDictionary *attrs = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+  if (CVPixelBufferCreate(kCFAllocatorDefault, 1920, 1080, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                          (__bridge CFDictionaryRef)attrs, &pb) != kCVReturnSuccess) return NO;
+  if (CVPixelBufferLockBaseAddress(pb, 0) != kCVReturnSuccess) {
+    CVPixelBufferRelease(pb);
+    return NO;
+  }
+  for (size_t plane = 0; plane < 2; plane++) {
+    memset(CVPixelBufferGetBaseAddressOfPlane(pb, plane), 128,
+           CVPixelBufferGetHeightOfPlane(pb, plane) * CVPixelBufferGetBytesPerRowOfPlane(pb, plane));
+  }
+  CVPixelBufferUnlockBaseAddress(pb, 0);
+  dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+  __block BOOL valid = NO;
+  dispatch_sync(output.encodeQueue, ^{
+    [output submitFrame:pb pts:kCMTimeZero];
+    [output sendPreview:^(NSData *data, uint8_t flags, uint32_t ms) {
+      CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+      CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+      valid = flags == kFlagPreview && data.length <= 180000 && image &&
+          CGImageGetWidth(image) == 960 && CGImageGetHeight(image) == 540;
+      if (image) CGImageRelease(image);
+      if (source) CFRelease(source);
+      dispatch_semaphore_signal(ready);
+    }];
+  });
+  CVPixelBufferRelease(pb);
+  BOOL received = dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0;
+  [output.encoder flushAndInvalidate];
+  return received && valid;
+}
+
 static int runSelfTest(void) {
+  if (!testStartupPreview()) return 34;
   if (!testCaptureRecovery()) return 15;
   if (!testCaptureRecoveryStartInFlight()) return 33;
   if (!testUserStoppedStreamDetection()) return 32;
@@ -1957,7 +2024,7 @@ int main(int argc, const char *argv[]) {
     void (^emitPacket)(NSData *, uint8_t, uint32_t) = ^(NSData *data, uint8_t flags, uint32_t durMs) {
       BOOL isCursor = (flags & kFlagCursorJson) != 0;
       BOOL isAudio = (flags & kFlagAudioPcm) != 0;
-      BOOL video = !isCursor && !isAudio;
+      BOOL video = !isCursor && !isAudio && !(flags & kFlagPreview);
       if (isAudio) {
         if (atomic_load(&audioBacklog) >= 8) return;
         atomic_fetch_add(&audioBacklog, 1);
@@ -2245,6 +2312,12 @@ int main(int argc, const char *argv[]) {
               out.held = held != 0;
               [out encodePendingFrame];
             });
+          });
+        } else if (cmd == 'j') {
+          dispatch_async(controlQueue, ^{
+            if (atomic_load(&stopping)) return;
+            H264ScreenOutput *out = activeOutput;
+            if (out) dispatch_async(encodeQueue, ^{ [out sendPreview:emitPacket]; });
           });
         } else if (cmd == 'f') {
           dispatch_async(controlQueue, ^{

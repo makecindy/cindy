@@ -146,6 +146,7 @@ async fn main() {
             "synthetic",
             "pliKeyframe",
             "systemAudio",
+            "startupPreview",
         ],
     });
 
@@ -186,6 +187,13 @@ async fn main() {
         };
 
         match cmd {
+            HostCommand::StartupPreview {
+                id,
+                lease,
+                attempt_id,
+            } => {
+                host.startup_preview(id, &lease, &attempt_id);
+            }
             HostCommand::VideoStats { id, lease } => {
                 let _ = events_tx.send(HostEvent::Reply {
                     id,

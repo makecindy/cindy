@@ -994,6 +994,7 @@ struct ActiveSession {
     settings: Arc<Mutex<VideoSettings>>,
     latest_cursor: Arc<Mutex<Option<Value>>>,
     h264_stdin: Arc<Mutex<Option<ChildStdin>>>,
+    previews: tokio::sync::broadcast::Sender<Vec<u8>>,
     h264_stop: Arc<tokio::sync::Notify>,
     h264_capture_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     data_channel: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
@@ -1283,6 +1284,52 @@ impl MediaHost {
         }
     }
 
+    pub fn startup_preview(&self, id: String, lease: &str, attempt_id: &str) {
+        let tx = self.events_tx.clone();
+        let Some(session) = self.sessions.get(lease).filter(|s| {
+            s.attempt_id.as_deref() == Some(attempt_id)
+                && !s.stopped.load(Ordering::SeqCst)
+                && !s.viewer_hidden.load(Ordering::Relaxed)
+                && !s.background.load(Ordering::Relaxed)
+        }) else {
+            let _ = tx.send(HostEvent::Reply {
+                id,
+                ok: true,
+                value: Some(Value::Null),
+                error: None,
+            });
+            return;
+        };
+        let mut preview = session.previews.subscribe();
+        let input = session.h264_stdin.clone();
+        let stopped = session.stopped.clone();
+        let hidden = session.viewer_hidden.clone();
+        let background = session.background.clone();
+        tokio::spawn(async move {
+            let result = tokio::time::timeout(Duration::from_millis(160), async {
+                send_h264_child_cmd(&input, b"j").await;
+                preview.recv().await
+            })
+            .await;
+            let value = match result {
+                Ok(Ok(jpeg))
+                    if !stopped.load(Ordering::SeqCst)
+                        && !hidden.load(Ordering::Relaxed)
+                        && !background.load(Ordering::Relaxed) =>
+                {
+                    Value::String(base64::engine::general_purpose::STANDARD.encode(jpeg))
+                }
+                _ => Value::Null,
+            };
+            let _ = tx.send(HostEvent::Reply {
+                id,
+                ok: true,
+                value: Some(value),
+                error: None,
+            });
+        });
+    }
+
     pub async fn video_stats(&self, lease: &str) -> Value {
         let Some(session) = self.sessions.get(lease) else {
             return Value::Null;
@@ -1552,8 +1599,16 @@ impl MediaHost {
             transport.enable_pacing(target.clone());
         }
         let shared_settings = Arc::new(Mutex::new(settings.clone()));
-        let input_order = Arc::new(Mutex::new(crate::input_order::InputOrder::default()));
+        let mut order = crate::input_order::InputOrder::default();
+        if let Some(rate) = target_bitrate
+            .as_ref()
+            .filter(|_| settings.quality == "auto")
+        {
+            order.track_auto_rate(rate.clone(), settings.target_bitrate_bps(false));
+        }
+        let input_order = Arc::new(Mutex::new(order));
         let disconnect_task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+        let path_changed = Arc::new(AtomicBool::new(false));
         let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
 
         {
@@ -1561,6 +1616,7 @@ impl MediaHost {
             let confirmed = flight.clone();
             let feedback_bg = Arc::clone(&bg_flag);
             let feedback_hidden = Arc::clone(&viewer_hidden);
+            let path_changed = path_changed.clone();
             let encoder_ref = Arc::clone(&encoder);
             let h264_stdin_ref = Arc::clone(&h264_stdin);
             let keyframe_ref = Arc::clone(&keyframe_needed);
@@ -1588,6 +1644,16 @@ impl MediaHost {
                             match res {
                                 Ok((packets, _)) => {
                                     read_fut.set(rtp_sender.read_rtcp());
+                                    if path_changed.swap(false, Ordering::AcqRel) {
+                                        transport.reset_path();
+                                        if let Some(control) = &mut feedback {
+                                            control.reset_path(std::time::Instant::now());
+                                        }
+                                        if let Some(policy) = &mut playout_policy {
+                                            policy.last_report = None;
+                                            policy.clean_streak = 0;
+                                        }
+                                    }
                                     let mut needs_idr = false;
                                     for pkt in packets {
                                         let now = std::time::Instant::now();
@@ -1741,6 +1807,7 @@ impl MediaHost {
                 let keyframe_ref = Arc::clone(&keyframe_ref);
                 let h264_stdin_ref = Arc::clone(&h264_stdin_ref);
                 let disconnect_task = Arc::clone(&disconnect_task);
+                let path_changed = path_changed.clone();
                 Box::pin(async move {
                     if stopped_ref.load(Ordering::SeqCst) {
                         return;
@@ -1760,6 +1827,7 @@ impl MediaHost {
 
                     if state == RTCPeerConnectionState::Connected {
                         if let Some(handle) = disconnect_task.lock().await.take() {
+                            path_changed.store(true, Ordering::Release);
                             handle.abort();
                         }
                         request_video_keyframe(&encoder_ref, &keyframe_ref).await;
@@ -2194,6 +2262,7 @@ impl MediaHost {
         };
 
         let writes = Arc::new(VideoWrites::default());
+        let (previews, _) = tokio::sync::broadcast::channel(1);
         if let Some(source) = video_source {
             let written = Arc::clone(&writes);
             let pacing = transport.clone();
@@ -2392,6 +2461,7 @@ impl MediaHost {
                     }
                     let stopped_ref = Arc::clone(&stopped);
                     let h264_stop_ref = Arc::clone(&h264_stop);
+                    let preview_tx = previews.clone();
                     let hidden_ref = Arc::clone(&viewer_hidden);
                     let cursor_ref = Arc::clone(&latest_cursor);
                     let stdin_slot = Arc::clone(&h264_stdin);
@@ -2555,6 +2625,14 @@ impl MediaHost {
                                             break;
                                         };
                                         for pkt in packets {
+                                            if pkt.is_preview {
+                                                if pkt.payload.len() <= 180_000
+                                                    && pkt.payload.starts_with(&[0xff, 0xd8])
+                                                {
+                                                    let _ = preview_tx.send(pkt.payload);
+                                                }
+                                                continue;
+                                            }
                                             if pkt.is_audio {
                                                 if let Some(tx) = &audio_pcm_tx {
                                                     let _ = tx.try_send(pkt.payload);
@@ -2918,6 +2996,7 @@ impl MediaHost {
             settings: shared_settings,
             latest_cursor,
             h264_stdin,
+            previews,
             h264_stop,
             h264_capture_task,
             data_channel,
@@ -5327,6 +5406,67 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         let sdp = pc.local_description().await.unwrap().sdp;
         let _ = pc.close().await;
         sdp
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn startup_preview_uses_current_capture_and_never_crosses_attempts() {
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (failure_tx, _failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+        let offer = build_loopback_video_offer().await;
+        host.handle_offer(
+            "preview".to_owned(),
+            Some("current".to_owned()),
+            offer,
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "sh".into(),
+                args: vec![
+                    "-c".into(),
+                    r#"while c=$(dd bs=1 count=1 2>/dev/null) && [ -n "$c" ]; do
+                        if [ "$c" = j ]; then printf '\000\000\000\005\020\000\000\000\001\377\330\377\377\331'; fi
+                    done"#.into(),
+                ],
+            }),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while host.sessions["preview"].h264_stdin.lock().await.is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        for (attempt, hidden, valid) in [
+            ("old", false, false),
+            ("current", true, false),
+            ("current", false, true),
+        ] {
+            host.set_viewer_hidden("preview", hidden).await;
+            host.startup_preview("get".into(), "preview", attempt);
+            let jpeg = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let HostEvent::Reply { id, value, .. } = events.recv().await.unwrap() {
+                        assert_eq!(id, "get");
+                        break value.unwrap();
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            if valid {
+                assert_eq!(jpeg, json!("/9j//9k="));
+            } else {
+                assert_eq!(jpeg, Value::Null);
+            }
+        }
+        host.stop(None, "test-done").await;
     }
 
     #[cfg(unix)]
