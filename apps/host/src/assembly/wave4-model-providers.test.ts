@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcArgs, checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { parseModelsListResponse } from '@cindy/model-providers';
 import type { HostAssemblyContext } from './context.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
@@ -34,4 +34,16 @@ test('only clients that distinguish inferred Copilot protocols receive the fallb
     assert.equal(inferred.discoveredMetadata?.nativeApi, channel.endsWith(':v3') ? 'openai-completions' : undefined);
     assert.equal(declared.discoveredMetadata?.nativeApi, 'openai-completions');
   }
+});
+
+test('a manual account usage refresh reaches the Host as a user action', async () => {
+  const entry = findHostIpcEntry('maker:provider:account-usage')!;
+  const args = [{ providerId: 'kimi', agent: 'pi', forceRefresh: true, userInitiated: true }, { sender: 1 }];
+  assert.equal(checkHostIpcArgs(entry, args), null);
+  let received: unknown;
+  const handlers = wave4ModelProvidersFamily.bind({
+    providerDocument: () => ({ quota: async (_caller: unknown, _command: unknown, input: unknown) => { received = input; } }),
+  } as unknown as HostAssemblyContext);
+  await handlers['maker:provider:account-usage'](args, {} as HostIpcHandlerContext);
+  assert.deepEqual(received, args);
 });

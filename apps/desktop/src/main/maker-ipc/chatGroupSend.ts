@@ -8,6 +8,7 @@ import { buildBotGroupQuoteCard, canPostNewBotGroupTopic, normalizeBotGroupTopic
 import { draftPlanSteps, type PlanStepDraft } from './botGroupDivision.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from './botGroupChatService.js';
 import { quoteAttachments, type ServerPlan } from './chatExecutionCore.js';
+import { markUserMessageCounted, noteUserMessageTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { chatSendJournal, type CommitChatSendReceipt } from './chatSendJournal.js';
 import { ChatResponseError, chatErrorDiagnostic, chatGroupFailure, isSlowmodeLimitedError } from './chatServerErrors.js';
 import { bodyText, chatId as id, type ChatRequest, type Member, type Snapshot } from './chatServerGroupCore.js';
@@ -245,6 +246,7 @@ export function createChatGroupSend(ports: {
     const outboxReceipt = ports.outboxReceipt?.();
     const journal = sendJournal.read(journalKey, signature);
     if (journal?.receipt) return { ok: true as const, messageId: journal.receipt };
+    noteUserMessageTokenRequest(`group-send:${i.groupId}:${i.clientId}`);
     const recovered = journal?.intent;
     i.groupId = recovered?.snapshot.room.id ?? await resolveGroup(i.groupId);
     const direct = i.conversationKind === 'direct';
@@ -331,6 +333,7 @@ export function createChatGroupSend(ports: {
     if (confirmOutbox) outboxReceipt?.(result.id, confirmOutbox);
     if (prepared?.ok) prepared.commit();
     if (!confirmOutbox) sendJournal.confirm(journalKey, signature, result.id);
+    markUserMessageCounted(`group-message:${result.id}:1`);
     deps.log?.info?.('Chat group send confirmed', { groupId: i.groupId, messageId: result.id,
       trace: createHash('sha256').update(i.clientId).digest('hex').slice(0, 16), durationMs: Date.now() - started });
     postedQuotes.delete(quoteKey);

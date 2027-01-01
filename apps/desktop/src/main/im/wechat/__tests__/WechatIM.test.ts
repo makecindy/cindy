@@ -1,4 +1,5 @@
 import { AsyncResource } from 'node:async_hooks';
+import { HELD_LOGINS, holdLogin } from '../../../maker-host/__tests__/heldLoginFixture';
 import { getEventListeners } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -41,6 +42,30 @@ beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
 describe('WechatIM host boundary', () => {
+  it.each(HELD_LOGINS)('renews a sign-in once per message, before the turn starts, while %s', async (_state, respond) => {
+    const { im, db, transport } = restoredConnection(() => 0);
+    const login = await holdLogin(respond);
+    let leases = 0;
+    vi.mocked(db.tx).mockImplementation((async (name: string) => name === 'wechatLeaseNextTask' && ++leases <= 2 ? {
+      id: `held-${respond.name}`, bindingEpoch: 'epoch', peerId: 'peer', sessionId: 'task', conversationEpoch: 1,
+      payloadJson: JSON.stringify({ text: 'hello', attachments: [], unsupportedMedia: [] }),
+      context: encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', `held-${respond.name}`),
+      attempts: 0, receivedAt: 1, expiresAt: Date.now() + 60_000,
+    } : null) as DbClient['tx']);
+    transport.getTypingTicket = vi.fn(async () => 'ticket');
+    transport.setTyping = vi.fn();
+    const renewals: number[] = [];
+    const dispatchAgentTurn = vi.fn(async () => {
+      renewals.push(await login.renewalsSince());
+      return renewals.length === 1 ? { kind: 'busy' } : { kind: 'accepted', terminal: Promise.resolve({ kind: 'done' }) };
+    });
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'bot', dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
+    await im.init();
+    try {
+      await vi.waitFor(() => expect(renewals).toEqual([1, 1]), 5_000);
+    } finally { await im.dispose(); }
+  });
+
   it('blocks attachment delivery when the caller changes during upload', async () => {
     const { im, db, transport } = restoredConnection(() => 0);
     const query = vi.mocked(db.queryOne);

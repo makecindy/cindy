@@ -26,7 +26,7 @@ export const CODEX_LOGIN_RENEWAL_NOTES = {
   queue: 'Renewals of one login file run one after another for the whole process, whoever asks. '
     + 'Each reads the file again first, so a login that was already renewed or replaced is used instead of spending its refresh token twice.',
   rejected: 'The upstream can refuse a token before it expires. Then only the exact token that was refused is renewed.',
-  failed: 'A failed renewal makes later callers wait, and callers already queued share its result. A sign-in the service has ended is not sent again. '
+  failed: 'A failed renewal makes later callers wait, and callers already queued share its result. A sign-in the service reports as ended is sent again at most every ten minutes, in case the report was wrong. '
     + 'A new user action, or another refresh token in the file, is sent at once.',
 };
 

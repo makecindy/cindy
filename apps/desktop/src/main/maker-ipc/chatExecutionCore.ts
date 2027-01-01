@@ -48,6 +48,7 @@ import { downloadTaskAttachments as readTaskAttachments, settleBounded, settledV
 import { createGroupAssistantTasks, formatGroupRequest, GroupAssistantTaskStartError } from './groupAssistantTask.js';
 import { GROUP_TEAMMATE_HANDOFF_GUIDANCE } from './groupCollaborationSkillContent.js';
 import { requestRepositories, type GroupProjectFolders } from './groupProjectFolder.js';
+import { noteUserMessageTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { createGroupTaskCards, type GroupTaskCardsDeps } from './groupTaskCards.js';
 import { formatGroupTaskName } from './groupTaskNaming.js';
 import { createChatExecutionPlans } from './chatExecutionPlans.js';
@@ -1003,6 +1004,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     return botIds.length === 1 && botIds[0] === sender.botId ? mention : undefined;
   }
 
+  function noteUserSource(execution: Execution, source: Message | undefined) {
+    if (source && !source.deleted && source.origin === 'user' && source.author?.kind === 'human' && !source.maskAttribution
+      && !execution.plan_id && !execution.mask_owner_id && !execution.mask_kind) {
+      noteUserMessageTokenRequest(`group-message:${source.id}:${source.revision ?? 1}`);
+    }
+    return source;
+  }
   async function runAssistantExecution(execution: Execution, lane?: string) {
     if (running.has(execution.id)) return;
     const run: Running = { execution, sessionId: '', clientId: botGroupAssistantClientId(execution.id, execution.epoch), accepted: false,
@@ -1015,7 +1023,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (execution.requester_id !== ports.selfId) throw new Error('MEMBER_UNAVAILABLE');
       if (!ordinaryExecution(execution) || execution.plan_id || execution.mask_owner_id || execution.mask_kind) throw new Error('INVALID_EXECUTION_TRIGGER');
       const roomId = execution.conversation_id;
-      const sourceRead = readMessage(roomId, execution.source_message_id);
+      const sourceRead = readMessage(roomId, execution.source_message_id).then(source => noteUserSource(execution, source));
       sourceRead.catch(() => undefined);
       const s = await readSnapshot(roomId);
       if (!isGroupRoom(s.room)) throw new Error('INVALID_EXECUTION_TRIGGER');
@@ -1171,7 +1179,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const historyRead = digest ? Promise.resolve(execution.digestMessages ?? []) : api<Message[]>(`/conversations/${roomId}/messages?all=true&limit=100&before=${contextBefore}`);
       const planRead = execution.plan_id ? api<ServerPlan[]>(`/conversations/${roomId}/plans?ids=${execution.plan_id}`) : undefined;
       const sourceRead = historyRead.then(history => history.find(message => message.id === execution.source_message_id)
-        ?? readMessage(roomId, execution.source_message_id));
+        ?? readMessage(roomId, execution.source_message_id)).then(source => noteUserSource(execution, source));
       for (const read of [historyRead, planRead, sourceRead]) read?.catch(() => undefined);
       const s = await snapshotRead;
       const joined = new Set(s.members.filter(m => m.state === 'joined').map(m => m.id));

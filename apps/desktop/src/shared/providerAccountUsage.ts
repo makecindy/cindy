@@ -34,6 +34,7 @@ export function isZhipuCodingPlanRoute(route: Provider['routing'][AgentKind]): b
 export interface ProviderAccountUsageRequest {
   providerId: string;
   forceRefresh?: boolean;
+  userInitiated?: boolean;
   agent?: AgentKind;
 }
 

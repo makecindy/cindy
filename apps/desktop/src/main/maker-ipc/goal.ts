@@ -1,4 +1,5 @@
 import { createSessionGoalControls, readSetGoalInput, throwGoalControllerIpcError } from './sessionGoalControlCore.js';
+import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { ipcMain, BrowserWindow } from 'electron';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -62,6 +63,7 @@ export function registerGoalHandlers(): void {
     assertTaskAcceptsInput(goal.sessionId);
     const controller = await requireGoalController();
     try {
+      noteUserTokenRequest();
       await controller.setGoal(goal);
     } catch (err) {
       throwGoalControllerIpcError(err);

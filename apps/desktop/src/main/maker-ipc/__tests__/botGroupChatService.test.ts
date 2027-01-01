@@ -50,6 +50,7 @@ import type {
 } from '../../../shared/botGroupChat.js';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import { installDesktopInteractionHandler, installInteractionLifecycleObserver, requestHostInteraction } from '../interactionRouter.js';
+import { HELD_LOGINS, holdLogin, unavailable } from '../../maker-host/__tests__/heldLoginFixture.js';
 import { GhostSetupInteractionBridge, type GhostSetupInteractionSnapshot } from '../../cindy-brain/ghostSetupInteractionBridge.js';
 
 function createDatabase(): Database.Database {
@@ -795,6 +796,32 @@ describe('botGroupChatService', () => {
     expect(harness.dispatches.map((call) => call.botId)).toEqual(['mimi', 'xiaoman', 'abu']);
   });
 
+  it.each(HELD_LOGINS)('renews once when the user speaks or continues, but not for replies between companions, while %s', async (_state, respond) => {
+    const renewals: number[] = [];
+    let login = await holdLogin(respond);
+    const replies: Record<string, string[]> = { mimi: ['好', 'NO_REPLY', '再补一句'], abu: ['我也看看'] };
+    const harness = createHarness(botId => replies[botId]?.shift() ?? 'NO_REPLY', {
+      ensureLane: async input => {
+        renewals.push(await login.renewalsSince());
+        return { ok: true, sessionId: `lane-${input.botId}` };
+      },
+    });
+    const groupId = await createGroup(harness);
+    const send = { groupId, text: '@咪咪 @阿布 讨论下', mentions: { all: false, botIds: [] }, clientId: `user-${respond.name}` };
+    await harness.service.sendMessage(send);
+    await waitForIdle(harness, groupId);
+    expect(renewals.length).toBeGreaterThan(2);
+    expect(new Set(renewals)).toEqual(new Set([1]));
+    await harness.service.sendMessage(send);
+    expect(await login.renewalsSince()).toBe(1);
+
+    login = await holdLogin(respond);
+    renewals.length = 0;
+    expect(await harness.service.continueRound(groupId)).toEqual({ ok: true });
+    await waitForIdle(harness, groupId);
+    expect(new Set(renewals)).toEqual(new Set([1]));
+  });
+
   it('continues with the previous responders only after a natural round end', async () => {
     const replies: Record<string, string[]> = { mimi: ['好', 'NO_REPLY', '再补一句'], abu: [] };
     const harness = createHarness((botId) => replies[botId]?.shift() ?? 'NO_REPLY');
@@ -1447,15 +1474,21 @@ describe('botGroupChatService 分工', () => {
     });
     const groupId = await createGroup(harness);
     const plan = await proposePlan(harness, groupId);
+    let login = await holdLogin(unavailable);
     await harness.service.startPlan({ groupId, planId: plan.id });
+    expect(await login.renewalsSince()).toBe(1);
     await waitForIdle(harness, groupId);
+    login = await holdLogin(unavailable);
     await harness.service.continuePlan({ groupId, planId: plan.id });
+    expect(await login.renewalsSince()).toBe(1);
     await vi.waitFor(() => expect(harness.dispatches.at(-1)!.botId).toBe('xiaoman'));
     const call = harness.dispatches.at(-1)!;
     await harness.service.settleLaneTurn({ sessionId: call.sessionId, activeInputClientId: call.clientId, outcome: 'error', resultText: '' });
     await waitForIdle(harness, groupId);
     fail = false;
+    login = await holdLogin(unavailable);
     await harness.service.retryPlan({ groupId, planId: plan.id });
+    expect(await login.renewalsSince()).toBe(1);
     await waitForIdle(harness, groupId);
     expect(onStepSettled.mock.calls.map(([event]) => [event.botId, event.botName, event.task, event.outcome, event.planDone])).toEqual([
       ['mimi', '咪咪', '策划', 'done', false],

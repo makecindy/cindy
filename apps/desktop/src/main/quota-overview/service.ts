@@ -678,7 +678,7 @@ export class QuotaOverviewService {
         if (background) return readSubscriptionPoolInBackground(providerId, resetDue);
         return resetDue ? refreshSubscriptionPool(providerId, 'reset') : readSubscriptionPool(providerId);
       },
-      readKimi: (providerId, agent) => readKimiCodingAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
+      readKimi: (providerId, agent) => readKimiCodingAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId), userInitiated: force }),
       readQianfanPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readBailianPersonal: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readBailianCoding: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),

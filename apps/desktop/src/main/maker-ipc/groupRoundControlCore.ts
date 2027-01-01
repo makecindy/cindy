@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { botGroupStopRunEpoch, canStopBotGroupPlan } from '@cindy/maker-shared/botGroupChat';
 import { readBotGroupThreadShareCard } from '../../shared/botGroupChat.js';
 import type { ChatExecutionCorePorts, RoomExecution, ServerPlan } from './chatExecutionCore.js';
+import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { ordinaryExecution } from './chatExecutionRequests.js';
 import { ChatResponseError } from './chatServerErrors.js';
 import { chatId as id, type Member, type Message } from './chatServerGroupCore.js';
@@ -91,6 +92,7 @@ export function createGroupRoundControls(ports: RoundPorts,
     const executions = await api<RoomExecution[]>(`/conversations/${room}/executions`);
     const sourceId = executions.find(e => !e.plan_id && ordinaryExecution(e))?.source_message_id ?? history.find(discussionSource)?.id;
     if (!sourceId) throw new Error('MESSAGE_NOT_FOUND');
+    noteUserTokenRequest();
     await api(`/conversations/${room}/messages/${sourceId}/continue`, 'POST', { operationId: randomUUID() });
     changed(room); return { ok: true as const };
   }

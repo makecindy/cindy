@@ -3,7 +3,9 @@ const LOCAL_BACKOFF_MAX_MS = 5 * 60_000;
 const REQUEST_LOCAL_WAIT_MAX_MS = 30_000;
 const SERVER_WAIT_MAX_MS = 60 * 60_000;
 const REQUEST_SERVER_WAIT_MAX_MS = 60_000;
+const REJECTED_WAIT_MS = 10 * 60_000;
 const JITTER_MIN_RATIO = 0.8;
+const COUNTED_MESSAGES_MAX = 500;
 
 export type TokenRefreshTrigger = 'background' | 'request' | 'recovery' | 'user';
 
@@ -27,6 +29,19 @@ export function noteUserTokenRequest(): void {
   userRequests += 1;
 }
 
+const countedMessages = new Set<string>();
+
+export function markUserMessageCounted(messageKey: string): boolean {
+  if (countedMessages.has(messageKey)) return false;
+  countedMessages.add(messageKey);
+  if (countedMessages.size > COUNTED_MESSAGES_MAX) countedMessages.delete(countedMessages.values().next().value!);
+  return true;
+}
+
+export function noteUserMessageTokenRequest(messageKey: string): void {
+  if (markUserMessageCounted(messageKey)) noteUserTokenRequest();
+}
+
 export function userTokenRequests(): number {
   return userRequests;
 }
@@ -43,9 +58,9 @@ export function createTokenRefreshBackoff(clock: () => number = () => Date.now()
       if (deferred.attempt && deferred.attempt.userRequests !== userRequests) return false;
       if (seenRevision !== revision) return true;
       if (trigger === 'user') return false;
-      if (deferred.attempt?.rejected) return true;
       const now = clock();
       if (now < deferred.failedAt) return false;
+      if (deferred.attempt?.rejected) return now < deferred.failedAt + REJECTED_WAIT_MS;
       if (trigger === 'background') return now < Math.max(deferred.localUntil, deferred.serverUntil);
       const serverUntil = Math.min(deferred.serverUntil, deferred.failedAt + REQUEST_SERVER_WAIT_MAX_MS);
       if (trigger === 'recovery') return now < serverUntil;

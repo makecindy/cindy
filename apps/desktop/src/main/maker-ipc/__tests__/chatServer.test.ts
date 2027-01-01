@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createSessionControlInputBuilder } from './sessionControlInputHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import { noteUserMessageTokenRequest, userTokenRequests } from '../../maker-host/tokenRefreshBackoff.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 const avatarUpload = vi.hoisted(() => vi.fn());
 const videoPut = vi.hoisted(() => vi.fn());
@@ -1560,7 +1561,8 @@ describe('Chat Server result delivery and refresh', () => {
       if (route.endsWith('/messages') && method === 'POST') return { body: { id: 'saved-message' } };
       return response(route);
     });
-    const input = { groupId: roomId, text: 'photo', clientId: 'phone-send-1', mentions: { all: false, botIds: [] }, attachments: [{ id: 'annotated-photo', name: 'annotated-100.png', originalName: 'annotated-100.png' }] };
+    const input = { groupId: roomId, text: 'photo', clientId: 'phone-send-counted', mentions: { all: false, botIds: [] }, attachments: [{ id: 'annotated-photo', name: 'annotated-100.png', originalName: 'annotated-100.png' }] };
+    const before = userTokenRequests();
     const first = service.sendMessage(input, { controllerDeviceId: 'phone' });
     await vi.advanceTimersByTimeAsync(16_000);
     expect(release).toBeTypeOf('function');
@@ -1573,6 +1575,8 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deps.prepareAttachments).toHaveBeenCalledTimes(1);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(fixture.handle.mock.calls.filter(([route, method]) => route.endsWith('/messages') && method === 'POST')).toHaveLength(1);
+    noteUserMessageTokenRequest('group-message:saved-message:1');
+    expect(userTokenRequests()).toBe(before + 1);
   });
 
   it('uploads image-only thread replies and settles media references on failure and retry', async () => {

@@ -1,6 +1,7 @@
 import type { Maker } from '@cindy/maker-core';
 import { isMemoryTidyCadence, type GlobalMemoryTidyCoordinator } from './globalMemoryTidy.js';
 import { isValidTidyRunId } from './memoryTidyChangesCore.js';
+import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export function createMemoryTaskCore(deps: {
@@ -34,6 +35,7 @@ export function createMemoryTaskCore(deps: {
     async run() {
       const coordinator = await deps.getCoordinator();
       deps.assertCurrent?.();
+      noteUserTokenRequest();
       return coordinator.run({ manual: true });
     },
     async runDetail(runId: unknown) {

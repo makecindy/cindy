@@ -17,6 +17,7 @@ import { makeSourceRoot, prepareCindySource } from '../cindy-make/sourcePreparat
 import type { MakeDoctorReport } from '../../shared/cindyMakeDoctor.js';
 import type { GoalController } from '../goal-host/controller.js';
 import type { LearnController } from '../learn-host/controller.js';
+import { noteUserTokenRequest } from '../maker-host/tokenRefreshBackoff.js';
 import type { DesktopCommandContext, DesktopCommandRegistry } from './registry.js';
 import { helpCommand, jumpSessionCommand, reviewCommand } from './windowBuiltins.js';
 
@@ -383,7 +384,10 @@ export function registerBuiltinDesktopCommands(
       }
       try {
         if (remoteGoal) await remoteGoal.setGoal({ sessionId, objective: arg });
-        else await controller!.setGoal({ sessionId, objective: arg });
+        else {
+          noteUserTokenRequest();
+          await controller!.setGoal({ sessionId, objective: arg });
+        }
         broadcastDesktopCommand({ ...buildPayload('goal', ctx), goalAction: 'set' });
       } catch (err) {
         log.warn('/goal setGoal failed', err);
@@ -428,6 +432,7 @@ export function registerBuiltinDesktopCommands(
             ...(ctx.sessionId ? { originSessionId: ctx.sessionId } : {}),
           };
       try {
+        if (!ctx.deviceId) noteUserTokenRequest();
         const { runId } = ctx.deviceId
           ? ((await deps.remoteInvoke(ctx.deviceId, 'learn:start', [req])) as { runId: string })
           : await controller!.startLearn(req);

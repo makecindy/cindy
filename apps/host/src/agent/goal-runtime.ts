@@ -1,3 +1,4 @@
+import { noteUserTokenRequest } from '../../../desktop/src/main/maker-host/tokenRefreshBackoff.js';
 import { createSessionGoalControls } from '../../../desktop/src/main/maker-ipc/sessionGoalControlCore.js';
 import { captureSessionControlLease, type SessionControlAdmission } from './session-control-admission.js';
 import { OFF_SLEEP_WORK_GATE } from '../../../desktop/src/main/sleepAware.js';
@@ -292,6 +293,7 @@ export function createHostGoalRuntime(deps: {
       }
       scope.assertWrite();
       try {
+        noteUserTokenRequest();
         await asCaller(check, () => scope.controller.startGoal({ ...inputGoal, agentKind }, signal));
       } catch (error) {
         if (!signal.aborted) scope.assertWrite();

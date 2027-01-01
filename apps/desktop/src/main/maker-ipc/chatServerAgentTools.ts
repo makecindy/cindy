@@ -38,6 +38,7 @@ import {
   trimGroupReplyText,
 } from './chatServerReplyAttachments.js';
 import type { prepareChatReplyFiles } from './chatServerReplyFiles.js';
+import { markUserMessageCounted } from '../maker-host/tokenRefreshBackoff.js';
 import type { prepareChatReplyImages } from './chatServerReplyImages.js';
 import {
   bodyText,
@@ -1579,6 +1580,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           }
           throw error;
         }
+        markUserMessageCounted(`group-message:${posted.id}:1`);
         ports.changed(roomId);
         const sentAttachments = attachmentReceipts(postBody.content);
         return {
@@ -1718,6 +1720,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           }
           throw error;
         }
+        markUserMessageCounted(`group-message:${posted.id}:1`);
         ports.changed(roomId);
         const sentAttachments = attachmentReceipts(body.content);
 

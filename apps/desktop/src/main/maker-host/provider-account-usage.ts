@@ -931,7 +931,7 @@ export async function readProviderAccountUsage(
     && JSON.stringify(providerReader(request.providerId)) === config;
   if (hasKimiRoute && provider?.auth.method === 'oauth') {
     if (!allowLocalOnly) return { status: 'unsupported' };
-    if (request.forceRefresh) noteUserTokenRequest();
+    if (request.userInitiated) noteUserTokenRequest();
     try { await prepareOAuth(request.providerId); }
     catch {
       kimiIdentities.delete(scope);

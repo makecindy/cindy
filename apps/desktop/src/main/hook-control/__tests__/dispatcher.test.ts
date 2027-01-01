@@ -67,6 +67,8 @@ import { isPathWithin } from '../paths';
 import { createHookRequestLedger, type HookRequestLedger, type HookTerminalRecord } from '../requestLedger';
 import type { HookConnectionConfig } from '../store';
 
+import { HELD_LOGINS, holdLogin, unavailable } from '../../maker-host/__tests__/heldLoginFixture';
+
 const noopLog = { info: () => {}, warn: () => {} };
 
 const WS_DIR = path.resolve('/repos/xdmaker');
@@ -283,6 +285,34 @@ function makeDispatcher(overrides?: {
 
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => { setMainLocale('en'); setSessionRouteLockImplementation(null); });
+
+describe('messages from the shared chat bots', () => {
+  it.each(['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'].flatMap(im => HELD_LOGINS.map(([state, respond]) => [im, state, respond] as const)))(
+    'a %s message renews once while %s', async (im, _state, respond) => {
+      const login = await holdLogin(respond);
+      const { d, fr } = makeDispatcher();
+      const c = collector();
+      d.onConnected('conn-1', c.send);
+      const payload = dispatch({ requestId: `${im}-${respond.name}`, source: { im } });
+      d.handleDispatch('conn-1', payload, c.send);
+      expect(await login.renewalsSince()).toBe(1);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      d.handleDispatch('conn-1', payload, c.send);
+      expect(await login.renewalsSince()).toBe(1);
+      d.dispose();
+    });
+
+  it('an automatic webhook does not renew early', async () => {
+    const login = await holdLogin(unavailable);
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    d.onConnected('conn-1', c.send);
+    d.handleDispatch('conn-1', dispatch(), c.send);
+    await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+    expect(await login.renewalsSince()).toBe(0);
+    d.dispose();
+  });
+});
 
 describe('任务失败原因进主日志(issue #5912)', () => {
   it('runner 抛出路由不可用: 主日志记 requestId / 渠道 / 原因, turn.end 带同一 errorMessage', async () => {

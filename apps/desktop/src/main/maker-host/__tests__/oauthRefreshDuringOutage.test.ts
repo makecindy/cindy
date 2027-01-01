@@ -2,26 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { OAuthProviderDescriptor } from '@cindy/model-providers';
 import {
   createAnthropicResponsesBridgeHost,
   type AnthropicResponsesBridgeHostPorts,
 } from '../anthropicResponsesBridgeHostCore.js';
 import { createCodexLoginRenewal } from '../codexLoginRenewalCore.js';
-import { createGenericOAuthService } from '../generic-oauth.js';
 import { noteUserTokenRequest } from '../tokenRefreshBackoff.js';
+import { genericLogin, revoked, unavailable } from './heldLoginFixture.js';
 
 const OUTAGE_MS = 10 * 60_000;
 const START = Date.UTC(2027, 0, 1);
-const OAUTH: OAuthProviderDescriptor = {
-  authorizeUrl: 'https://auth.acme.example/oauth2/authorize',
-  tokenUrl: 'https://auth.acme.example/oauth2/token',
-  clientId: 'client-1',
-  scopes: 'openid offline_access',
-};
-
-const unavailable = () => new Response('{}', { status: 503 });
-const revoked = () => Response.json({ error: 'invalid_grant' }, { status: 400 });
 const pending = () => {
   let settle!: (response: Response) => void;
   const response = new Promise<Response>(resolve => { settle = resolve; });
@@ -39,26 +29,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
-
-function genericLogin(respond: () => Response | Promise<Response>) {
-  const stored = new Map<string, string>();
-  const send = vi.fn(async () => respond());
-  const service = createGenericOAuthService({ fetchImpl: send as unknown as typeof fetch });
-  service.configureGenericOAuth({
-    storage: {
-      read: id => stored.get(id) ?? null,
-      readStrict: id => stored.get(id) ?? null,
-      write: (id, value) => { stored.set(id, value); return true; },
-      remove: id => stored.delete(id) || true,
-    },
-  });
-  const signIn = (refreshToken: string) => {
-    stored.set('acme', JSON.stringify({ access_token: 'expired', refresh_token: refreshToken, expires_at: Date.now() - 1 }));
-    service.resetGenericOAuthMemoryCache('acme');
-  };
-  signIn('rt-1');
-  return { send, service, signIn, read: () => service.readGenericOAuthAccessToken('acme', OAUTH).catch(() => null) };
-}
 
 const jwt = (expiresAt: number) => `h.${Buffer.from(JSON.stringify({ exp: Math.floor(expiresAt / 1000) })).toString('base64url')}.s`;
 
@@ -117,10 +87,32 @@ describe.each([
     expect(f.send.mock.calls.length).toBeLessThanOrEqual(20);
   });
 
-  it('stops renewing a sign-in the service has revoked', async () => {
+  it('renews a sign-in the service has revoked once every ten minutes', async () => {
     const f = create(revoked);
     await duringOutage(f.read, 10_000);
+    vi.setSystemTime(START + OUTAGE_MS - 1);
+    await f.read();
     expect(f.send).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(START + OUTAGE_MS);
+    await Promise.all([f.read(), f.read(), f.read()]);
+    await f.read();
+    expect(f.send).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(START + 2 * OUTAGE_MS - 1);
+    await f.read();
+    expect(f.send).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(START + 2 * OUTAGE_MS);
+    await f.read();
+    expect(f.send).toHaveBeenCalledTimes(3);
+  });
+
+  it('recovers without the user after the service wrongly reported the sign-in as revoked', async () => {
+    const f = create(vi.fn<() => Response>().mockImplementationOnce(revoked).mockImplementation(() => Response.json({
+      access_token: jwt(START + 7200_000), refresh_token: 'rt-2', expires_in: 7200,
+    })));
+    await f.read();
+    vi.setSystemTime(START + OUTAGE_MS);
+    expect(await f.read()).toBe(jwt(START + 7200_000));
+    expect(f.send).toHaveBeenCalledTimes(2);
   });
 
   it.each([
