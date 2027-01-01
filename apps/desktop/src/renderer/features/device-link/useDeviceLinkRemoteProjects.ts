@@ -761,7 +761,7 @@ export function useDeviceLinkRemoteProjects(
         try {
           await window.electronAPI.deviceLink.subscribe(deviceId, ['sessions']);
           if (canBootstrap(deviceId, lifecycleEpoch)) {
-            clearPeerUpstreamDisconnected(deviceId);
+            clearPeerUpstreamDisconnected(deviceId, upstreamFence);
           }
           if (sessionsSubscribeRetry.delete(deviceId) && mode === 'resubscribe') {
             log.debug(`subscribe(sessions) recovered for ${deviceId.slice(0, 8)}`);

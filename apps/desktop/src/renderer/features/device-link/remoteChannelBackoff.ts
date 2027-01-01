@@ -55,6 +55,7 @@ let peerUpstreamGenerationSeq = 0;
 let peerUpstreamFloor = 0;
 const latestAppReplySentOrders = new Map<string, number>();
 let appRequestSentSeq = 0;
+let appReplyFloor = 0;
 
 function errorCodeAndMessage(error: unknown): string {
   if (typeof error === 'string') return error;
@@ -110,8 +111,9 @@ function isPeerUpstreamAttemptCurrent(deviceId: string, fence: PeerUpstreamAttem
 }
 
 function acceptAppReply(deviceId: string, attempt: PeerUpstreamAttemptFence): boolean {
-  if (!isPeerUpstreamAttemptCurrent(deviceId, attempt)) return false;
-  if (attempt.sentOrder < (latestAppReplySentOrders.get(deviceId) ?? 0)) return false;
+  if (!isDataOwnerGenerationCurrent(attempt.owner)) return false;
+  if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== attempt.lifecycleEpoch) return false;
+  if (attempt.sentOrder < (latestAppReplySentOrders.get(deviceId) ?? appReplyFloor)) return false;
   latestAppReplySentOrders.set(deviceId, attempt.sentOrder);
   return true;
 }
@@ -174,8 +176,12 @@ export function subscribePeerUpstreamCleared(listener: (deviceId: string) => voi
   return () => { upstreamClearedListeners.delete(listener); };
 }
 
-export function clearPeerUpstreamDisconnected(deviceId: string): void {
-  appNotRunningDevicesStore.clear(deviceId);
+export function clearPeerUpstreamDisconnected(deviceId: string, answered?: PeerUpstreamAttemptFence): void {
+  if (answered) noteAppReplySuccess(deviceId, answered);
+  else {
+    latestAppReplySentOrders.set(deviceId, ++appRequestSentSeq);
+    appNotRunningDevicesStore.clear(deviceId);
+  }
   const wasDisconnected = peerUpstreamDisconnectedByDevice.delete(deviceId);
   peerUpstreamGenerations.set(deviceId, ++peerUpstreamGenerationSeq);
   if (wasDisconnected) {
@@ -184,6 +190,8 @@ export function clearPeerUpstreamDisconnected(deviceId: string): void {
 }
 
 export function clearAllPeerUpstreamDisconnected(): void {
+  latestAppReplySentOrders.clear();
+  appReplyFloor = ++appRequestSentSeq;
   appNotRunningDevicesStore.clearAll();
   peerUpstreamDisconnectedByDevice.clear();
   peerUpstreamGenerations.clear();

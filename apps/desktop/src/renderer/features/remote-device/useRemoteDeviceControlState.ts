@@ -46,7 +46,7 @@ export function useRemoteDeviceControlState(
   const unsupportedSessionPeerRef = useRef<Map<string, string>>(new Map());
   const probeEpochRef = useRef<Map<string, number>>(new Map());
   const inflightEpochRef = useRef<Map<string, number>>(new Map());
-  const runningTasksRef = useRef<Map<string, number | null>>(new Map());
+  const runningTasksRef = useRef<Map<string, { sentOrder: number; count: number | null }>>(new Map());
   const confirmTimersRef = useRef<Map<string, number>>(new Map());
   const lastFocusRefreshRef = useRef(0);
   const prevLocalViewerIdsRef = useRef<Set<string>>(new Set());
@@ -126,22 +126,37 @@ export function useRemoteDeviceControlState(
 
   const confirmAppNotRunningRef = useRef<(deviceId: string) => void>(() => {});
 
+  const setRunningTasks = useCallback((deviceId: string, sentOrder: number, count: number | null) => {
+    if (sentOrder < (runningTasksRef.current.get(deviceId)?.sentOrder ?? 0)) return;
+    runningTasksRef.current.set(deviceId, { sentOrder, count });
+    setActivityById((prev) => {
+      const known = prev[deviceId];
+      return known && known.runningTasks !== count ? { ...prev, [deviceId]: { ...known, runningTasks: count } } : prev;
+    });
+  }, []);
+
+  useEffect(() => appNotRunningDevicesStore.subscribe(() => {
+    for (const deviceId of appNotRunningDevicesStore.getSnapshot()) {
+      const known = runningTasksRef.current.get(deviceId);
+      if (known && known.count !== null) setRunningTasks(deviceId, known.sentOrder, null);
+    }
+  }), [setRunningTasks]);
+
   const readMachineStatus = useCallback(
-    async (deviceId: string): Promise<{ ok: true; runningTasks: number | null } | { ok: false }> => {
+    async (deviceId: string): Promise<void> => {
       const attempt = capturePeerUpstreamAttempt(deviceId);
       const epoch = probeEpochRef.current.get(deviceId) ?? 0;
       try {
         const raw = await window.electronAPI.deviceLink.invoke(deviceId, MACHINE_STATUS_CHANNEL, [], { background: true });
         noteAppReplySuccess(deviceId, attempt);
-        const runningTasks = parseMachineStatus(raw)?.runningTasks ?? null;
-        if ((probeEpochRef.current.get(deviceId) ?? 0) === epoch) runningTasksRef.current.set(deviceId, runningTasks);
-        return { ok: true, runningTasks };
+        if (!mountedRef.current || (probeEpochRef.current.get(deviceId) ?? 0) !== epoch) return;
+        if (appNotRunningDevicesStore.getSnapshot().has(deviceId)) return;
+        setRunningTasks(deviceId, attempt.sentOrder, parseMachineStatus(raw)?.runningTasks ?? null);
       } catch (error) {
         if (noteAppReplyFailure(deviceId, error, attempt)) confirmAppNotRunningRef.current(deviceId);
-        return { ok: false };
       }
     },
-    [],
+    [setRunningTasks],
   );
 
   const probeDevice = useCallback(
@@ -189,16 +204,14 @@ export function useRemoteDeviceControlState(
                     return unsupported ? { kind: 'unsupported' as const } : { kind: 'error' as const };
                   });
 
-        const [sessionsResult, statusResult] = await Promise.all([
+        const [sessionsResult] = await Promise.all([
           sessionsPromise,
           readMachineStatus(deviceId),
         ]);
         if (!mountedRef.current) return;
         if ((probeEpochRef.current.get(deviceId) ?? 0) !== epoch) return;
         if (!probeTargetsRef.current.some((item) => item.deviceId === deviceId)) return;
-        const runningTasks = statusResult.ok
-          ? statusResult.runningTasks
-          : (runningTasksRef.current.get(deviceId) ?? null);
+        const runningTasks = runningTasksRef.current.get(deviceId)?.count ?? null;
         setActivityById((prev) => {
           const existing = prev[deviceId];
           if (sessionsResult.kind === 'ready') {
@@ -260,13 +273,7 @@ export function useRemoteDeviceControlState(
       timers.delete(deviceId);
       if (!appNotRunningDevicesStore.isUnconfirmed(deviceId)) return;
       if (!probeTargetsRef.current.some((item) => item.deviceId === deviceId)) return;
-      const epoch = probeEpochRef.current.get(deviceId) ?? 0;
-      void readMachineStatus(deviceId).then((status) => {
-        if (!status.ok || !mountedRef.current || (probeEpochRef.current.get(deviceId) ?? 0) !== epoch) return;
-        setActivityById((prev) => prev[deviceId]
-          ? { ...prev, [deviceId]: { ...prev[deviceId], runningTasks: status.runningTasks } }
-          : prev);
-      });
+      void readMachineStatus(deviceId);
     }, APP_NOT_RUNNING_CONFIRM_MS));
   };
 

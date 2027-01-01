@@ -5,6 +5,7 @@ import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
+import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import type { DeviceLinkDeviceView } from '../../../../shared/deviceLinkIpc';
 import { useRemoteDeviceControlState } from '../useRemoteDeviceControlState';
 
@@ -138,6 +139,50 @@ it('keeps the running tasks found by the second check while the remote desktop a
   expect(statusReads()).toBe(2);
   await advance(2_000);
   expect(view.result.current.activityById.mac?.runningTasks).toBe(2);
+});
+
+it('still checks again when a task list asked for before the failure arrives after it', async () => {
+  invoke.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve([]), 900)));
+  const listed = refreshRemoteDeviceSessions('mac', 'Mac', { maxAttempts: 1 });
+  failure = CLOSED;
+  renderHook(() => useRemoteDeviceControlState(devices));
+  await advance(900);
+  await expect(listed).resolves.toBe('ok');
+  await advance(APP_NOT_RUNNING_CONFIRM_MS - 900);
+  expect(statusReads()).toBe(2);
+  expect(marked()).toEqual(['mac']);
+});
+
+it.each([
+  ['before', 200],
+  ['after', 500],
+])('keeps the newer task count when the earlier count arrives %s it', async (_name, delay) => {
+  failure = CLOSED;
+  const view = renderHook(() => useRemoteDeviceControlState(devices));
+  await advance(APP_NOT_RUNNING_CONFIRM_MS - 100);
+  sessionsReply = () => new Promise((resolve) => setTimeout(() => resolve({ sessions: [] }), 2_000));
+  statusReply = () => new Promise((resolve) => setTimeout(() => resolve(status(0)), delay));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  statusReply = () => new Promise((resolve) => setTimeout(() => resolve(status(2)), 200));
+  await advance(100);
+  expect(statusReads()).toBe(3);
+  await advance(3_000);
+  expect(view.result.current.activityById.mac?.runningTasks).toBe(2);
+});
+
+it('drops the last task count once the app is known to be closed, but keeps remote desktop sessions', async () => {
+  const session = { peerDeviceId: 'phone', kind: 'desktop', controlling: true, displayIds: [1], startedAt: 1 };
+  sessionsReply = async () => ({ sessions: [session] });
+  const view = renderHook(() => useRemoteDeviceControlState(devices));
+  await advance(0);
+  const sessions = view.result.current.activityById.mac?.sessions;
+  expect(sessions).toHaveLength(1);
+  failure = CLOSED;
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(view.result.current.activityById.mac?.runningTasks).toBe(2);
+  await advance(APP_NOT_RUNNING_CONFIRM_MS);
+  expect(marked()).toEqual(['mac']);
+  expect(view.result.current.activityById.mac).toMatchObject({ runningTasks: null, sessions });
 });
 
 it('stops checking once the device page closes', async () => {
