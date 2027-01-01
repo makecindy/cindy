@@ -21,6 +21,7 @@ export type MobileMarkdownInlineMark = 'strong' | 'emphasis' | 'strikethrough';
 
 export type MobileMarkdownInline = (
   | { type: 'text'; text: string }
+  | { type: 'break'; text: '\n' }
   | { type: 'link'; text: string; url: string; bare?: true; managedMediaKind?: 'video' }
   | { type: 'strong'; text: string }
   | { type: 'emphasis'; text: string }
@@ -448,7 +449,7 @@ export function parseMobileMarkdownDocument(
       const parseCellsWithCommentState = (cells: readonly string[], rowState: boolean) => {
         let cellState = rowState;
         return cells.map((cell) => {
-          const parsed = parseMobileMarkdownInlines(cell, cellState, allowLocalHtmlImages);
+          const parsed = parseInlines(cell, cellState, false, allowLocalHtmlImages, true);
           cellState = advanceHtmlCommentState(cell, cellState);
           return parsed;
         });
@@ -953,7 +954,7 @@ function splitOversizedTextRunBlock(
   };
 
   for (const inline of block.inlines) {
-    if (inline.type === 'image') {
+    if (inline.type === 'image' || inline.type === 'break') {
       const inlineLength = mobileMarkdownInlineTextLength(inline);
       if (
         current.length > 0
@@ -1242,9 +1243,10 @@ function parseInlines(
   startsInsideHtmlComment: boolean,
   imagesAsText: boolean,
   allowLocalHtmlImages = false,
+  tableCellBreaks = false,
 ): MobileMarkdownInline[] {
   const out: MobileMarkdownInline[] = [];
-  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages);
+  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages, tableCellBreaks);
   let cursor = 0;
   while (cursor < input.length) {
     const token = findNextInlineToken(input, cursor, context);
@@ -1283,10 +1285,12 @@ function parseMarkedInlines(
 ): MobileMarkdownInline[] {
   const innerStartsInsideHtmlComment = context.needsCommentCheck
     && isInsideHtmlComment(context.commentProbe(), index, context.startsInsideHtmlComment);
-  return parseInlines(text, innerStartsInsideHtmlComment, true).map((inline) => (
-    inline.type === 'text'
-      ? { type: mark, text: inline.text }
-      : { ...inline, marks: [mark, ...(inline.marks ?? [])] }
+  return parseInlines(text, innerStartsInsideHtmlComment, true, false, context.tableCellBreaks).map((inline) => (
+    inline.type === 'break'
+      ? inline
+      : inline.type === 'text'
+        ? { type: mark, text: inline.text }
+        : { ...inline, marks: [mark, ...(inline.marks ?? [])] }
   ));
 }
 
@@ -1295,7 +1299,12 @@ function mobileMarkdownWrapMarker(prefix: string): string | null {
   return marker === '~' ? null : marker;
 }
 
-function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false) {
+function createInlineParseContext(
+  input: string,
+  startsInsideHtmlComment: boolean,
+  allowLocalHtmlImages = false,
+  tableCellBreaks = false,
+) {
   let probe: string | undefined;
   let imagesAllowed: boolean | undefined;
   let bareUrl: ReturnType<typeof matchBareUrl> | undefined;
@@ -1308,10 +1317,12 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
   return {
     startsInsideHtmlComment,
     allowLocalHtmlImages,
+    tableCellBreaks,
     search: createMarkdownRegexSearch<{ index: number; end: number; inline: MobileMarkdownInline } | null>(input),
     needsCommentCheck: startsInsideHtmlComment || input.includes('<!--'),
     hasMarkdownImage: input.includes('!['),
     hasHtmlImage: HTML_IMG_HINT_RE.test(input),
+    hasTableLineBreak: tableCellBreaks && TABLE_LINE_BREAK_HINT_RE.test(input),
     commentProbe,
     nextLink: (from: number) => {
       if (markdownLink === undefined || (markdownLink !== null && markdownLink.index < from)) {
@@ -1351,6 +1362,7 @@ function findNextInlineToken(
   const candidates = [
     context.search.next('MarkdownImage', from, () => matchMarkdownImage(input, from, context)),
     context.search.next('HtmlImage', from, () => matchHtmlImage(input, from, context)),
+    context.search.next('TableLineBreak', from, () => matchTableLineBreak(input, from, context)),
     context.nextLink(from),
     context.nextLocalPathLink(from),
     context.search.next('BareFilePathLink', from, () => matchBareFilePathLink(input, from, context)),
@@ -1626,6 +1638,8 @@ const HTML_IMG_ATTR_RE = /([A-Za-z_:][A-Za-z0-9:._-]*)\s*=\s*(?:"([^"]*)"|'([^']
 const SAFE_IMAGE_DIMENSION_RE = /^\d{1,4}$/;
 const NON_IMG_HTML_TAG_RE = /<\/?(?!img[\s/>])[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s[^<>]*)?\/?>/i;
 const HTML_IMG_HINT_RE = /<img/i;
+const TABLE_LINE_BREAK_HINT_RE = /<br/i;
+const TABLE_LINE_BREAK_TAG_RE = /<br\s*\/?>/gi;
 
 function advanceHtmlCommentState(line: string, inComment: boolean): boolean {
   const scan = blankCodeSpans(line);
@@ -1695,6 +1709,24 @@ function blankHtmlComments(input: string, startsInsideHtmlComment = false): stri
 }
 
 const NON_COMMENT_MARKUP_RE = /<!(?!--)|<\?/;
+
+function matchTableLineBreak(
+  input: string,
+  from: number,
+  context: InlineParseContext,
+): { index: number; end: number; inline: MobileMarkdownInline } | null {
+  if (!context.hasTableLineBreak) return null;
+  const codeBlanked = context.needsCommentCheck ? context.commentProbe() : null;
+  const { startsInsideHtmlComment } = context;
+  TABLE_LINE_BREAK_TAG_RE.lastIndex = from;
+  let match: RegExpExecArray | null;
+  while ((match = context.search.exec(TABLE_LINE_BREAK_TAG_RE)) !== null) {
+    if (codeBlanked && isInsideHtmlComment(codeBlanked, match.index, startsInsideHtmlComment)) continue;
+    if (isBackslashEscaped(input, match.index)) continue;
+    return { index: match.index, end: match.index + match[0].length, inline: { type: 'break', text: '\n' } };
+  }
+  return null;
+}
 
 function matchHtmlImage(
   input: string,

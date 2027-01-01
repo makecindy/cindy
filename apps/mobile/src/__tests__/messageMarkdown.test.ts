@@ -2901,4 +2901,47 @@ describe('streaming past a table', () => {
     expect(next.reusedBlockCount).toBe(0);
     expect(next.blocks).toEqual(parseMobileMarkdownDocument(next.source).blocks);
   });
+
+  it.each(['<br>', '<br/>', '<br />', '<BR>', '<Br />'])('parses %s as a line break only inside table cells', (tag) => {
+    const blocks = parseMobileMarkdown(`| 头${tag}换 | 代码 |\n| --- | --- |\n| 第一行${tag}第二行 | \`<br>\` |\n\n正文${tag}不变`);
+    const tableBlock = blocks.find((block) => block.type === 'table');
+    expect(tableBlock?.type).toBe('table');
+    if (tableBlock?.type !== 'table') throw new Error('missing table');
+    expect(tableBlock.header[0]).toEqual([
+      { type: 'text', text: '头' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '换' },
+    ]);
+    expect(tableBlock.rows[0].cells[0]).toEqual([
+      { type: 'text', text: '第一行' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '第二行' },
+    ]);
+    expect(tableBlock.rows[0].cells[1]).toEqual([{ type: 'code', text: '<br>' }]);
+    expect(mobileMarkdownTableToTsv(tableBlock)).toBe('头 换\t代码\n第一行 第二行\t<br>');
+    const paragraph = blocks.find((block) => block.type === 'paragraph');
+    expect(paragraph?.type === 'paragraph' && paragraph.inlines).toEqual([{ type: 'text', text: `正文${tag}不变` }]);
+  });
+
+  it('parses <br> inside formatted table cell spans while keeping escaped, attributed, and other HTML literal', () => {
+    const blocks = parseMobileMarkdown(
+      '| **粗<br>体** | \\<br> |\n| --- | --- |\n| <br onclick="alert(1)"> | </br> |\n| <script>alert(1)</script><br>ok | <!-- <br> --> |',
+    );
+    const tableBlock = blocks[0];
+    if (tableBlock?.type !== 'table') throw new Error('missing table');
+    expect(tableBlock.header[0]).toEqual([
+      { type: 'strong', text: '粗' },
+      { type: 'break', text: '\n' },
+      { type: 'strong', text: '体' },
+    ]);
+    expect(tableBlock.header[1].some((inline) => inline.type === 'break')).toBe(false);
+    expect(tableBlock.rows[0].cells[0].some((inline) => inline.type === 'break')).toBe(false);
+    expect(tableBlock.rows[0].cells[1].some((inline) => inline.type === 'break')).toBe(false);
+    expect(tableBlock.rows[1].cells[0]).toEqual([
+      { type: 'text', text: '<script>alert(1)</script>' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: 'ok' },
+    ]);
+    expect(tableBlock.rows[1].cells[1].some((inline) => inline.type === 'break')).toBe(false);
+  });
 });
