@@ -71,6 +71,8 @@ export interface TaskMoveDividerMeta {
   from: string;
   to: string;
   model?: { from: string; to: string };
+  modelHost?: string;
+  needsModel?: true;
 }
 
 export interface CcMeta {

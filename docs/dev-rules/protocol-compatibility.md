@@ -588,6 +588,10 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 
 - 沿用 `maker:task-copy`，只在 `preflight`、工作区清单 `move` 与 `receipt` 追加可选字段。旧对端在上传前以 `MIGRATION_UNSUPPORTED` 拒绝。约定见[任务移动交接计划与 Goal](protocol-compatibility/task-copy-bindings.md)。
 
+## 任务移动不受目标电脑的模型限制
+
+- 沿用 `maker:task-copy`，`caps` 与 `move-info` 追加 `anyModel`，清单成员追加 `agentDeviceId`。旧目标端保持原来的模型检查。约定见[任务移动不受目标电脑的模型限制](protocol-compatibility/task-move-any-model.md)。
+
 ## 远程桌面远端输入法、扩展键位与输入源切换
 
 - `RemoteDesktopCapabilities` 追加可选 append-only 字段 `extendedKeys?: boolean` 与 `switchInputSource?: boolean`；`DESKTOP_KEY_CODES` 追加 `DESKTOP_EXTENDED_KEY_CODES`（`CapsLock`、`ShiftRight`、`ControlRight`、`AltRight`、`MetaRight`）；`RemoteDesktopRequest` 与 `REMOTE_DESKTOP_CHANNEL_OPS` 追加 `{ op: "switchInputSource", lease }`（归入既有 `device-link:remote-desktop:v1` 通道与数据通道，不进入原始 `DesktopInput` 事件联合类型，不新增 relay 帧）。`handoffWindowCapabilities` 透传两项能力，`liveScreenCapabilities` 不声明这两项。

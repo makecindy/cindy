@@ -386,12 +386,12 @@
   "taskMove": {
     "sourceProjects": "Proyek di komputer tempat tugas berada",
     "offline": "Offline",
+    "wakes": "Akan dibangunkan",
     "loading": "Memuat…",
     "retry": "Gagal memuat. Coba lagi",
     "moved": "Tugas sudah dipindahkan",
     "failed": "Tugas tidak bisa dipindahkan. Hentikan tugasnya, periksa direktori tujuan, lalu coba lagi.",
     "otherComputers": "Lanjutkan di komputer lain",
-    "remoteAgentUnavailable": "Agent berjalan di komputer lain, jadi tugas lengkap belum bisa dipindahkan.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Pindahkan setelah giliran ini selesai",
@@ -406,13 +406,19 @@
         "remoteControl": "Kontrol jarak jauh nonaktif",
         "upgrade": "Perlu memperbarui Cindy",
         "model": "Tidak ada model untuk tugas ini",
+        "sourceUpgrade": "Komputer tempat tugas ini berada perlu memperbarui Cindy",
         "unreachable": "Tidak bisa dihubungi"
       },
+      "offlineCount_one": "{{count}} komputer offline",
+      "offlineCount_other": "{{count}} komputer offline",
+      "borrowsModel": "{{name}} tidak punya model untuk tugas ini, jadi tugas tetap memakai model dari {{source}}. Pastikan {{source}} tetap menyala dan online.",
       "sourceUpgrade": "Perbarui Cindy di komputer tempat tugas ini berada untuk memindahkannya.",
       "autoContinue": "Lanjutkan otomatis saat tiba",
       "autoContinueOn": "Tugas langsung melanjutkan dari titik terakhir begitu tiba.",
       "autoContinueOff": "Tugas menunggu pesan berikutnya darimu di komputer itu.",
       "running": "Tugas sedang berjalan",
+      "queued": "Masih ada pesan dalam antrean. Tugas akan dipindahkan otomatis setelah semuanya selesai.",
+      "waking": "Membangunkan {{name}}…",
       "whenRunning": {
         "wait": "Pindahkan setelah giliran ini selesai (pesan baru membuatnya tetap di sini)",
         "stop": "Hentikan sekarang dan pindahkan"
@@ -420,7 +426,8 @@
       "bindings": "Ini tetap di komputer ini dan dijeda setelah tugas dipindahkan. Atur ulang di sana jika perlu:",
       "bindingsMove": "Ini ikut pindah bersama tugas dan tetap berjalan di sana:",
       "leavesBehind": "Tidak ikut dipindahkan: apa pun di luar folder proyek, proses dan server yang sedang berjalan, serta info masuk dan pengaturan komputer ini.",
-      "start": "Pindahkan ke {{name}}"
+      "start": "Pindahkan ke {{name}}",
+      "choose": "Pilih komputer"
     },
     "bindings": {
       "schedule": "Otomasi",
@@ -439,12 +446,14 @@
     },
     "banner": {
       "waiting": "Tugas ini akan dipindahkan ke {{name}} setelah giliran ini selesai.",
+      "waitingQueue": "Tugas ini akan dipindahkan ke {{name}} setelah pesan dalam antrean selesai.",
+      "waitingDirectory": "Tugas lain sedang memakai folder yang sama. Setelah selesai, tugas ini otomatis dipindahkan ke {{name}}.",
       "keepHere": "Tetap di sini",
       "moving": "Memindahkan ke {{name}}…",
       "movingProgress": "Memindahkan ke {{name}}… {{percent}}%",
       "movingLocked": "Tugas tidak menerima pesan baru sampai pemindahan selesai.",
       "cancel": "Batalkan pemindahan",
-      "confirming": "Tidak bisa memastikan apakah {{name}} sudah menerima tugas ini. Tugas tetap terkunci di sini sampai jelas.",
+      "confirming": "Memeriksa apakah {{name}} sudah menerima tugas ini. Setelah jelas, tugas berlanjut otomatis. Sampai saat itu, tugas tetap terkunci di sini.",
       "interrupted": "Pemindahan ke {{name}} terputus.",
       "retry": "Coba lagi",
       "moved": "Tugas ini sekarang berlanjut di {{name}}. Salinan ini hanya baca.",
@@ -462,6 +471,8 @@
     "divider": {
       "moved": "Dipindahkan dari {{from}} ke {{to}}",
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
+      "modelHost": "Model tetap disediakan oleh {{host}}. Pastikan komputer itu tetap menyala dan online.",
+      "needsModel": "Tidak ada model untuk tugas ini di sini. Pilih model untuk melanjutkan.",
       "anotherComputer": "komputer lain"
     },
     "headerChip": {
@@ -525,7 +536,6 @@
       "MIGRATION_PATH_COLLISION": "Hanya beda huruf besar-kecil dengan berkas lain",
       "MIGRATION_UNSUPPORTED_ENTRY": "File khusus (seperti socket atau pipe) yang tidak bisa dipindahkan"
     },
-    "selectedComputer": "Komputer terpilih",
     "estimating": "Menghitung jumlah dan ukuran berkas…",
     "fileSummary": "Berkas proyek: {{count}}, total {{size}}",
     "changesSummary": "Hanya perubahan kode yang dikirim: {{count}} berkas, total {{size}}. Dependensi, hasil build, dan berkas lain yang diabaikan Git tetap di sini, kecuali yang tercantum di .worktreeinclude.",
