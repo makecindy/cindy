@@ -336,7 +336,10 @@ export function rebindPreRunHookScript(
     if (!directExecutable && (!extension || (!shape.prefix && !scriptPath.includes('/') && !scriptPath.includes('\\')))) continue;
     const supported = directExecutable || shape.extensions.has(extension) ||
       (process.platform !== 'win32' && !shape.prefix && extension === '.mjs');
-    const canRewrite = supported && (!posixDirect || POSIX_LITERAL_COMMAND.test(token[0])) &&
+    const literalPosixOperand = token[3] !== undefined
+      ? !/^(?:[#~]|[A-Za-z_][A-Za-z_0-9]*=)|[*?[{\\]/.test(token[3])
+      : !token[1]?.includes('\\');
+    const canRewrite = supported && (!posixDirect || literalPosixOperand) &&
       tokenizeSimpleHookCommand(command)?.[index] === scriptPath;
     const binding = rebind(scriptPath, canRewrite, posixDirect);
     if (binding === scriptPath) return command;

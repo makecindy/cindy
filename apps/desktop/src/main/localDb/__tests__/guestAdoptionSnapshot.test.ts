@@ -324,6 +324,7 @@ describe('guest adoption snapshot', () => {
     ['copied', ''], ['nested', ''], ['parent', ''], ['external', ''], ['collision', ''], ['symlink', ''],
     ['copied', '.sh'], ['nested', '.fixture'], ['absolute', '.sh'], ['external', '.sh'],
     ['directory', '.sh'], ['collision', '.sh'], ['symlink', '.sh'], ['non-executable', '.sh'], ['interpreter', '.cjs'],
+    ['comma', ''], ['comma', '.sh'], ['unicode', ''],
   ])(
     'validates direct and interpreted script bindings before publishing (%s%s)', async (scenario, extension) => {
       const userData = path.join(dir, 'script-binding-' + scenario + extension);
@@ -332,7 +333,7 @@ describe('guest adoption snapshot', () => {
       const external = path.join(userData, 'external', 'job' + extension);
       const operand = scenario === 'nested' ? 'bin/job fixture' + extension : scenario === 'parent' ? '../job' :
         scenario === 'external' ? path.relative(guest, external) : scenario === 'absolute' ? path.join(guest, 'job' + extension) :
-          './job' + extension;
+          scenario === 'comma' ? './job,local' + extension : scenario === 'unicode' ? './任务-📁' : './job' + extension;
       const script = path.resolve(guest, operand);
       const adoptedScript = path.join(owner, path.relative(guest, script));
       const mode = scenario === 'non-executable' || scenario === 'interpreter' ? 0o600 : 0o700;
@@ -352,7 +353,8 @@ describe('guest adoption snapshot', () => {
       }
       if (scenario === 'directory') mkdirSync(adoptedScript, { recursive: true });
       const suffix = ' "literal arg"';
-      const command = (scenario === 'interpreter' ? 'node ' : '') + shellQuotePath(operand) + suffix;
+      const command = (scenario === 'interpreter' ? 'node ' : '') +
+        (scenario === 'comma' || scenario === 'unicode' ? operand : shellQuotePath(operand)) + suffix;
       const target = freshDb();
       const db = createBetterSqliteDatabase(target);
       try {

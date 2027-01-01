@@ -71,6 +71,24 @@ describe('schedule script binding', () => {
     expect(rebind).toHaveBeenLastCalledWith('./job', false, true);
     expect(rebind).toHaveBeenCalledTimes(6);
   });
+
+  it.runIf(process.platform !== 'win32').each([
+    ['./job,local "space arg"', './job,local', true],
+    ['./任务-📁.sh "space arg"', './任务-📁.sh', true],
+    ["'./job*.sh' argument", './job*.sh', true],
+    ['./job*.sh argument', './job*.sh', false],
+    ['./job?.sh argument', './job?.sh', false],
+    ['./job[1].sh argument', './job[1].sh', false],
+    ['./job{1,2}.sh argument', './job{1,2}.sh', false],
+    ['~/job.sh argument', '~/job.sh', false],
+    ['#./job.sh argument', '#./job.sh', false],
+    ['JOB=./job.sh argument', 'JOB=./job.sh', false],
+    ['./job,local "$HOME"', './job,local', false],
+  ] as const)('preserves only literal direct executable operands in %s', (command, operand, literal) => {
+    const rebind = vi.fn((file: string) => file);
+    expect(rebindPreRunHookScript(command, rebind, true)).toBe(command);
+    expect(rebind).toHaveBeenCalledExactlyOnceWith(operand, literal, true);
+  });
 });
 
 describe('extractScriptFromResponse', () => {
