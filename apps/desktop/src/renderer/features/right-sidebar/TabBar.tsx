@@ -53,6 +53,7 @@ interface TabBarProps {
   onMergeBackTab?: (tabId: string) => void;
   groupId?: TabGroupId;
   onMoveTab?: (tabId: string, groupId: TabGroupId) => void;
+  onSplitBelow?: (tabId: string) => void;
   onGlobalTabSelected?: (tabId: string, existed: boolean) => void;
   chromeWindowDrag?: boolean;
 }
@@ -73,6 +74,8 @@ interface TabStripProps {
   onMergeBackTab?: (tabId: string) => void;
   groupId?: TabGroupId;
   onMoveTab?: (tabId: string, groupId: TabGroupId) => void;
+  onSplitBelow?: (tabId: string) => void;
+  lowerPane?: boolean;
   onGlobalTabSelected?: (tabId: string, existed: boolean) => void;
   className?: string;
   pillVariant?: 'flush' | 'chip';
@@ -183,6 +186,7 @@ export function TabBar({
   onMergeBackTab,
   groupId,
   onMoveTab,
+  onSplitBelow,
   onGlobalTabSelected,
   chromeWindowDrag = true,
 }: TabBarProps) {
@@ -211,6 +215,7 @@ export function TabBar({
         onMergeBackTab={onMergeBackTab}
         groupId={groupId}
         onMoveTab={onMoveTab}
+        onSplitBelow={onSplitBelow}
         onGlobalTabSelected={onGlobalTabSelected}
         addButtonWrapperClassName="h-[36px]"
         addButtonClassName="mt-[3px]"
@@ -279,6 +284,8 @@ export function TabStrip({
   onMergeBackTab,
   groupId = 'right',
   onMoveTab,
+  onSplitBelow,
+  lowerPane = false,
   onGlobalTabSelected,
   className,
   pillVariant = 'flush',
@@ -450,7 +457,7 @@ export function TabStrip({
           )}
         />
       </div>
-      <div
+      {!lowerPane && <div
         ref={addButtonWrapperRef}
         className={cn('relative flex shrink-0 items-center', addButtonWrapperClassName)}
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
@@ -483,7 +490,7 @@ export function TabStrip({
             existingKinds={existingKinds}
           />
         </DropdownMenu>
-      </div>
+      </div>}
 
       <DropdownMenu
         open={contextMenu !== null}
@@ -522,7 +529,7 @@ export function TabStrip({
                   <DropdownMenuShortcut aria-hidden>{closeTabShortcut}</DropdownMenuShortcut>
                 ) : null}
               </DropdownMenuItem>
-              {!contextMenu.pinned && (
+              {!contextMenu.pinned && !lowerPane && (
                 <DropdownMenuItem
                   disabled={tabs.length <= 1}
                   onClick={() => {
@@ -535,7 +542,7 @@ export function TabStrip({
                   {t('rightSidebar.tabs.contextMenu.closeOthers')}
                 </DropdownMenuItem>
               )}
-              {!contextMenu.pinned && (
+              {!contextMenu.pinned && !lowerPane && (
                 <DropdownMenuItem
                   onClick={() => {
                     closeContextMenu();
@@ -543,6 +550,17 @@ export function TabStrip({
                   }}
                 >
                   {t('rightSidebar.tabs.contextMenu.closeAll')}
+                </DropdownMenuItem>
+              )}
+              {onSplitBelow && !contextMenu.pinned && contextTab?.kind === 'web-browser' && (
+                <DropdownMenuItem
+                  data-testid="right-sidebar-browser-split-below"
+                  onClick={() => {
+                    closeContextMenu();
+                    onSplitBelow(contextTab.id);
+                  }}
+                >
+                  {t('rightSidebar.browserSplit.below')}
                 </DropdownMenuItem>
               )}
               {onMoveTab &&

@@ -14577,6 +14577,14 @@
       },
       "placeholderHint": "{{kind}} — 콘텐츠는 이후 단계에서 추가됩니다"
     },
+    "browserSplit": {
+      "below": "사이드바 아래쪽에 열기",
+      "swap": "위아래 바꾸기",
+      "merge": "탭 합치기",
+      "resize": "페이지 높이 조절",
+      "top": "위쪽 페이지",
+      "bottom": "아래쪽 페이지"
+    },
     "tabGroups": {
       "left": "왼쪽",
       "right": "오른쪽 사이드바",

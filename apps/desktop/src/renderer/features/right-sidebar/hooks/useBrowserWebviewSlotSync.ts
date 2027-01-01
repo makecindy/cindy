@@ -83,6 +83,7 @@ export function useBrowserWebviewSlotSync(
   wrapper: HTMLDivElement | null,
   slotRef: RefObject<HTMLDivElement | null>,
   visible: boolean,
+  panePosition?: 'top' | 'bottom',
 ): void {
   useLayoutEffect(() => {
     const slot = slotRef.current;
@@ -211,5 +212,5 @@ export function useBrowserWebviewSlotSync(
       document.removeEventListener('transitioncancel', stopTransitionTracking, true);
       browserWebviewPool.park(tabId, slot);
     };
-  }, [slotRef, tabId, visible, wrapper]);
+  }, [panePosition, slotRef, tabId, visible, wrapper]);
 }

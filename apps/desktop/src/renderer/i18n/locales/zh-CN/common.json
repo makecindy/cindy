@@ -14577,6 +14577,14 @@
       },
       "placeholderHint": "{{kind}} — 内容将在后续阶段加入"
     },
+    "browserSplit": {
+      "below": "在侧栏下方打开",
+      "swap": "交换上下页",
+      "merge": "合并标签",
+      "resize": "调整上下网页高度",
+      "top": "上方网页",
+      "bottom": "下方网页"
+    },
     "tabGroups": {
       "left": "左侧",
       "right": "右侧栏",

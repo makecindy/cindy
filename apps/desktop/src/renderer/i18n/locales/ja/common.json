@@ -14577,6 +14577,14 @@
       },
       "placeholderHint": "{{kind}} — コンテンツは後続フェーズで追加されます"
     },
+    "browserSplit": {
+      "below": "サイドバーの下段で開く",
+      "swap": "上下を入れ替え",
+      "merge": "タブをまとめる",
+      "resize": "上下のページの高さを調整",
+      "top": "上のページ",
+      "bottom": "下のページ"
+    },
     "tabGroups": {
       "left": "左側",
       "right": "右サイドバー",

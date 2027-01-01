@@ -14624,6 +14624,14 @@
       },
       "placeholderHint": "{{kind}} — konten akan ditambahkan pada tahap berikutnya"
     },
+    "browserSplit": {
+      "below": "Buka di bawah dalam bilah sisi",
+      "swap": "Tukar posisi",
+      "merge": "Gabungkan tab",
+      "resize": "Atur tinggi halaman",
+      "top": "Halaman atas",
+      "bottom": "Halaman bawah"
+    },
     "tabGroups": {
       "left": "Sisi kiri",
       "right": "Sidebar kanan",

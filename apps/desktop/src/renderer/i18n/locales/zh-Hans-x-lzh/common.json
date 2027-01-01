@@ -14577,6 +14577,14 @@
       },
       "placeholderHint": "{{kind}} — 内容容后补之"
     },
+    "browserSplit": {
+      "below": "于侧栏下方启之",
+      "swap": "易上下",
+      "merge": "合为一栏",
+      "resize": "调上下页之高",
+      "top": "上页",
+      "bottom": "下页"
+    },
     "tabGroups": {
       "left": "左",
       "right": "右栏",

@@ -37,6 +37,7 @@ export interface BrowserCommentCommitPendingPayload {
 }
 
 export interface BrowserCommentPrepareScreenshotPayload {
+  markerNumber?: number;
   validMarkerNumbers: number[];
 }
 

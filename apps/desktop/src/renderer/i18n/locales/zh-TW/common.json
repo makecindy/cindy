@@ -14577,6 +14577,14 @@
       },
       "placeholderHint": "{{kind}} — 內容將在後續階段加入"
     },
+    "browserSplit": {
+      "below": "在側欄下方開啟",
+      "swap": "交換上下頁",
+      "merge": "合併分頁",
+      "resize": "調整上下網頁高度",
+      "top": "上方網頁",
+      "bottom": "下方網頁"
+    },
     "tabGroups": {
       "left": "左側",
       "right": "右側欄",

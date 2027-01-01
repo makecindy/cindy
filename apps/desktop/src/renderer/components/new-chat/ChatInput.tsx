@@ -130,6 +130,8 @@ import type {
 } from '@/lib/fileTypes';
 import {
   commentPreviewTag,
+  browserCommentPageLabel,
+  browserCommentPane,
   formatBrowserCommentsForSend,
   hasBrowserCommentScreenshot,
   removeBrowserCommentAndRepairChains,
@@ -9771,6 +9773,14 @@ export function ChatInput({
                               }}
                             >
                               {commentPreviewTag(item)}
+                            </span>
+                            {browserCommentPane(item) && (
+                              <span className="shrink-0 text-10 text-[var(--text-secondary)]">
+                                {t(browserCommentPane(item) === 'top' ? 'rightSidebar.browserSplit.top' : 'rightSidebar.browserSplit.bottom')}
+                              </span>
+                            )}
+                            <span className="truncate text-10 text-[var(--text-tertiary)]" dir="auto">
+                              {browserCommentPageLabel(item.pageUrl)}
                             </span>
                           </span>
                           <span

@@ -14815,6 +14815,14 @@
       },
       "placeholderHint": "{{kind}} — conteúdo disponível em uma etapa futura"
     },
+    "browserSplit": {
+      "below": "Abrir abaixo na barra lateral",
+      "swap": "Inverter",
+      "merge": "Unir abas",
+      "resize": "Ajustar a altura das páginas",
+      "top": "Página de cima",
+      "bottom": "Página de baixo"
+    },
     "tabGroups": {
       "left": "o lado esquerdo",
       "right": "a barra lateral direita",

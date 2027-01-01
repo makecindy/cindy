@@ -26,6 +26,7 @@ import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeomet
 import { TabBar, TabStrip, TabTitleLabel, type PopoutWindowOption } from './TabBar';
 import { TabGroupHostProvider, useTabGroupHost } from './tabGroupHost';
 import { EmptyState } from './EmptyState';
+import { BrowserPaneContext, BrowserSplitDivider, useBrowserSplit, type BrowserPane } from './BrowserSplit';
 import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import {
   addOrFocusSingletonTab,
@@ -544,6 +545,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       : isPrimaryGroup ? undefined : { groupId },
   });
 
+  const split = useBrowserSplit(isPrimaryGroup ? sessionId : null, sessionTabs, activeTabId, bucket.hydrated);
+  const pair = split.pair;
   const handleClose = useCallback(
     (tabId: string) => {
       if (isGlobalTabId(tabId)) {
@@ -551,11 +554,12 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         return;
       }
       if (!sessionId) return;
-      void closeTab(sessionId, tabId, { recordClosed: !soloMode }).catch((err) => {
+      const activateAfterClose = tabId === pair?.top ? pair.bottom : tabId === pair?.bottom ? pair.top : undefined;
+      void closeTab(sessionId, tabId, { recordClosed: !soloMode, activateAfterClose }).catch((err) => {
         log.error('handleClose failed', { sessionId, tabId, err });
       });
     },
-    [sessionId, soloMode],
+    [pair, sessionId, soloMode],
   );
 
   const handleActivate = useCallback(
@@ -590,6 +594,12 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     },
     [activeGlobalTabId, activeTabId, deviceLinkDeviceId, groupId, installedGhosts, pinnedTabs, remoteHostId, sessionId, soloMode, tabs],
   );
+
+  const splitBelow = split.splitBelow;
+  const handleSplitBelow = splitBelow && ((id: string) => {
+    splitBelow(id);
+    handleActivate(id);
+  });
 
   const revealContextRef = useRef({ activeGlobalTabId, pinnedTabs, hostedTabIds });
   revealContextRef.current = { activeGlobalTabId, pinnedTabs, hostedTabIds };
@@ -641,6 +651,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     (orderedIds: string[]) => {
       if (!sessionId) return;
       const hidden = new Set(tabAvailability.hiddenTabIds ?? []);
+      if (pair) hidden.add(pair.bottom);
       for (const tab of bucket.tabs) if (!inGroup(tab.id)) hidden.add(tab.id);
       const fullOrder = mergeAvailableTabOrder(bucket.tabs, orderedIds, {
         ...tabAvailability,
@@ -650,7 +661,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         log.error('handleReorder failed', { sessionId, orderedIds, err });
       });
     },
-    [bucket.tabs, inGroup, sessionId, tabAvailability],
+    [bucket.tabs, inGroup, pair, sessionId, tabAvailability],
   );
 
   const handleCycleTab = useCallback(
@@ -785,7 +796,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     tabs
       .filter((tab) => tab.kind !== 'plugin-task')
       .filter((tab) => contentReady || pinnedTabIds.has(tab.id))
-      .filter((tab) => tab.kind === 'group-thread' || tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
+      .filter((tab) => tab.kind === 'group-thread' || tab.id === activeTabId ||
+        tab.id === pair?.top || tab.id === pair?.bottom || deferredMountedTabIds.has(tab.id))
       .map((tab) => ({ tab, sessionId, workdir, remoteHostId, deviceLinkDeviceId })),
     inGroup,
   );
@@ -852,9 +864,10 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             />
           )}
           <TabStrip
-            tabs={sessionTabs}
+            tabs={split.upperTabs}
             pinnedTabs={pinnedTabs}
-            activeTabId={activeTabId}
+            activeTabId={pair?.top ?? activeTabId}
+            onSplitBelow={handleSplitBelow}
             sessionId={sessionId}
             onActivate={handleActivate}
             onClose={handleClose}
@@ -907,9 +920,10 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         </div>
       ) : (
         <TabBar
-          tabs={sessionTabs}
+          tabs={split.upperTabs}
           pinnedTabs={pinnedTabs}
-          activeTabId={activeTabId}
+          activeTabId={pair?.top ?? activeTabId}
+          onSplitBelow={handleSplitBelow}
           sessionId={sessionId}
           onActivate={handleActivate}
           onClose={handleClose}
@@ -948,13 +962,53 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             groupId, onGlobalTabSelected: soloMode ? handleGlobalTabSelected : undefined,
           }} />
         ) : null}
+        {pair && split.bottom && (
+          <>
+            <BrowserSplitDivider ratio={pair.ratio} resize={split.resize} />
+            <div
+              className="flex h-9 shrink-0 items-center gap-2 border-b border-[var(--border-default)] px-2"
+              style={{ order: 2 }}
+            >
+              <TabStrip
+                lowerPane
+                tabs={[split.bottom]}
+                activeTabId={pair.bottom}
+                sessionId={sessionId}
+                onActivate={handleActivate}
+                onClose={handleClose}
+                onReorder={handleReorder}
+                onMoveTab={handleMoveTab}
+                onDetachTab={onDetachTab}
+                popoutWindows={popoutWindows}
+                creationMenu={creationMenu}
+                pillVariant="chip"
+              />
+              <button type="button" className="shrink-0 text-12 text-[var(--text-secondary)] hover:text-[var(--text-primary)]" onClick={split.swap}>
+                {t('rightSidebar.browserSplit.swap')}
+              </button>
+              <button type="button" className="shrink-0 text-12 text-[var(--text-secondary)] hover:text-[var(--text-primary)]" onClick={split.merge}>
+                {t('rightSidebar.browserSplit.merge')}
+              </button>
+            </div>
+          </>
+        )}
         {bodyHosts.map((host) => {
-          const active = host.sessionId === sessionId && host.tab.id === activeTabId;
+          const id = host.tab.id;
+          const position = host.sessionId !== sessionId ? null
+            : id === pair?.top ? 'top' : id === pair?.bottom ? 'bottom' : null;
+          const active = host.sessionId === sessionId && (id === activeTabId || position !== null);
           const body = (
             <PluginBodyHost
               key={'hostKey' in host ? String(host.hostKey) : host.tab.id}
               {...host}
               active={active}
+              pane={position && pair ? {
+                position,
+                companionId: position === 'top' ? pair.bottom : pair.top,
+                focused: id === activeTabId,
+                activate: () => handleActivate(id),
+              } : null}
+              ratio={position ? pair?.ratio : undefined}
               shellVisible={shellVisible}
               t={t}
             />
@@ -972,6 +1026,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
 });
 
 interface PluginBodyHostProps {
+  pane: BrowserPane | null;
+  ratio?: number;
   tab: TabState;
   active: boolean;
   sessionId: string | null;
@@ -983,6 +1039,8 @@ interface PluginBodyHostProps {
 }
 
 const PluginBodyHost = memo(function PluginBodyHost({
+  pane,
+  ratio,
   tab,
   active,
   sessionId,
@@ -1035,19 +1093,28 @@ const PluginBodyHost = memo(function PluginBodyHost({
   return (
     <div
       className={active ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+      data-browser-pane={pane?.position}
+      style={pane && ratio !== undefined ? {
+        order: pane.position === 'top' ? 0 : 3,
+        flexGrow: pane.position === 'top' ? ratio : 100 - ratio,
+      } : undefined}
+      onPointerDownCapture={pane && !pane.focused ? pane.activate : undefined}
+      onFocusCapture={pane && !pane.focused ? pane.activate : undefined}
       inert={(tab.kind === 'plugin-task' || tab.kind === 'plugin-view') && (!active || !shellVisible)}
       aria-hidden={!active || undefined}
     >
       {plugin ? (
         <TabBodyErrorBoundary tabId={tab.id} tabKind={tab.kind} t={t}>
-          <Suspense fallback={null}>
-            <plugin.TabBody
-              state={hydratedState}
-              ctx={ctx}
-              active={active}
-              shellVisible={shellVisible}
-            />
-          </Suspense>
+          <BrowserPaneContext.Provider value={pane}>
+            <Suspense fallback={null}>
+              <plugin.TabBody
+                state={hydratedState}
+                ctx={ctx}
+                active={active}
+                shellVisible={shellVisible}
+              />
+            </Suspense>
+          </BrowserPaneContext.Provider>
         </TabBodyErrorBoundary>
       ) : (
         <PlaceholderBody tab={tab} t={t} />

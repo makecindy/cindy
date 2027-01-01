@@ -14815,6 +14815,14 @@
       },
       "placeholderHint": "{{kind}} : contenu prévu dans une phase ultérieure"
     },
+    "browserSplit": {
+      "below": "Ouvrir en bas du panneau latéral",
+      "swap": "Inverser",
+      "merge": "Réunir les onglets",
+      "resize": "Ajuster la hauteur des pages",
+      "top": "Page du haut",
+      "bottom": "Page du bas"
+    },
     "tabGroups": {
       "left": "côté gauche",
       "right": "barre latérale droite",

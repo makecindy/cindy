@@ -915,6 +915,11 @@ function commitPending(payload: BrowserCommentCommitPendingPayload): void {
 
 async function prepareScreenshot(payload?: BrowserCommentPrepareScreenshotPayload): Promise<void> {
   if (!state?.pending) throw new Error('missing pending comment');
+  const number = payload?.markerNumber;
+  if (number !== undefined && Number.isSafeInteger(number) && number > 0) {
+    state.pending.number = number;
+    state.pending.marker.textContent = String(number);
+  }
   if (Array.isArray(payload?.validMarkerNumbers)) {
     const valid = new Set(payload.validMarkerNumbers);
     state.committedMarkers = state.committedMarkers.filter((entry) => {

@@ -203,6 +203,42 @@ describe('useBrowserComment', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps simultaneous element and region captures distinct in one draft', async () => {
+    const upper = makeWebview();
+    const lower = makeWebview();
+    let a: UseBrowserCommentResult;
+    let b: UseBrowserCommentResult;
+    function Pair() {
+      a = useBrowserComment('first', 'session-a', upper.value, () => 'https://example.test/a', true, 'top');
+      b = useBrowserComment('second', 'session-a', lower.value, () => 'https://example.test/b', true, 'bottom');
+      return null;
+    }
+    render(createElement(Pair));
+    await enterSelecting(upper, () => a);
+    await enterSelecting(lower, () => b);
+    act(() => {
+      upper.dispatchIpc(BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL, TARGET);
+      lower.dispatchIpc(BROWSER_COMMENT_ELEMENT_SELECTED_CHANNEL, {
+        ...TARGET, kind: 'region', region: { x: 4, y: 5, width: 40, height: 50 },
+      });
+    });
+    act(() => {
+      a.submit('Keep');
+      b.submit('Change');
+    });
+    expect(lastCommand(lower).envelope.payload).toMatchObject({ markerNumber: 2 });
+    await acknowledgeLastCommand(lower);
+    await acknowledgeLastCommand(upper);
+    expect(draftMocks.append.mock.calls).toMatchObject([
+      ['session-a', { markerNumber: 2, pageUrl: 'https://example.test/b', target: { kind: 'region', markerNumber: 2 }, screenshot: { name: 'browser-comment-2-bottom.png' } }],
+      ['session-a', { markerNumber: 1, pageUrl: 'https://example.test/a', target: { kind: 'element', markerNumber: 1 }, screenshot: { name: 'browser-comment-1-top.png' } }],
+    ]);
+    expect(window.electronAPI.rsbBrowserBridge.captureScreenshotData).toHaveBeenNthCalledWith(1, { tabId: 'second' });
+    expect(window.electronAPI.rsbBrowserBridge.captureScreenshotData).toHaveBeenNthCalledWith(2, { tabId: 'first' });
+    await acknowledgeLastCommand(lower);
+    await acknowledgeLastCommand(upper);
+  });
+
   it('binds events to each WebView generation and accepts selections after replacement', async () => {
     const first = makeWebview();
     const second = makeWebview();

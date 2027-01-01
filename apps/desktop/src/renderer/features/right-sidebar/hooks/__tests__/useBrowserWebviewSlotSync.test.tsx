@@ -25,6 +25,7 @@ function SlotHarness({
   tabId,
   wrapper,
   visible,
+  panePosition,
   clipParentStyle,
   slotRect,
   clipParentRect,
@@ -32,12 +33,13 @@ function SlotHarness({
   tabId: string;
   wrapper: HTMLDivElement | null;
   visible: boolean;
+  panePosition?: 'top' | 'bottom';
   clipParentStyle?: React.CSSProperties;
   slotRect: DOMRect;
   clipParentRect?: DOMRect;
 }) {
   const slotRef = useRef<HTMLDivElement>(null);
-  useBrowserWebviewSlotSync(tabId, wrapper, slotRef, visible);
+  useBrowserWebviewSlotSync(tabId, wrapper, slotRef, visible, panePosition);
   return (
     <div
       data-testid="clip-parent"
@@ -85,6 +87,20 @@ describe('useBrowserWebviewSlotSync', () => {
     await Promise.resolve();
     expect(measure).not.toHaveBeenCalled();
     expect(entry.wrapper.dataset.poolPresentation).toBe('parked');
+  });
+
+  it('moves the existing webview when equal-height panes swap without a resize', () => {
+    const entry = browserWebviewPool.acquire('swap');
+    const props = { tabId: 'swap', wrapper: entry.wrapper, visible: true };
+    const view = render(
+      <SlotHarness {...props} panePosition="top" slotRect={makeRect(400, 80, 500, 300)} />,
+    );
+    expect(entry.wrapper.style.top).toBe('80px');
+    view.rerender(
+      <SlotHarness {...props} panePosition="bottom" slotRect={makeRect(400, 460, 500, 300)} />,
+    );
+    expect(entry.wrapper.style.top).toBe('460px');
+    expect(browserWebviewPool.peek('swap')?.wrapper).toBe(entry.wrapper);
   });
 
   it('projects to slot bounds when visible and parks at last visible size when hidden or zero-sized', () => {

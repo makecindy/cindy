@@ -14673,6 +14673,14 @@
       },
       "placeholderHint": "{{kind}} — Inhalte folgen in einer späteren Phase"
     },
+    "browserSplit": {
+      "below": "Unten in der Seitenleiste öffnen",
+      "swap": "Tauschen",
+      "merge": "Tabs vereinen",
+      "resize": "Höhe der Seiten anpassen",
+      "top": "Obere Seite",
+      "bottom": "Untere Seite"
+    },
     "tabGroups": {
       "left": "linke Seite",
       "right": "rechte Seitenleiste",

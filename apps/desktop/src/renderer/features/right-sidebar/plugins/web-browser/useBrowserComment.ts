@@ -34,6 +34,23 @@ import {
 } from './browserCommentEditorDraft';
 
 const COMMAND_TIMEOUT_MS = 2_000;
+const pendingMarkers = new Map<string, Set<number>>();
+
+function reserveMarker(key: string, proposed: number) {
+  const pending = pendingMarkers.get(key) ?? new Set<number>();
+  const next = computeNextMarkerNumber(getDraft(key)?.browserComments);
+  let number = Math.max(next, proposed);
+  while (pending.has(number)) number++;
+  pending.add(number);
+  pendingMarkers.set(key, pending);
+  return {
+    number,
+    release() {
+      pending.delete(number);
+      if (pending.size === 0) pendingMarkers.delete(key);
+    },
+  };
+}
 
 function computeNextMarkerNumber(items: readonly { markerNumber: number }[] | undefined): number {
   if (!items || items.length === 0) return 1;
@@ -87,6 +104,7 @@ export function useBrowserComment(
   webview: WebviewTag | null,
   getPageUrl: () => string,
   visible = true,
+  pane?: 'top' | 'bottom',
 ): UseBrowserCommentResult {
   const { t } = useTranslation();
   const composerDraftKey =
@@ -274,10 +292,14 @@ export function useBrowserComment(
       const epoch = submitEpochRef.current;
       const isStale = () => submitEpochRef.current !== epoch;
 
+      const marker = reserveMarker(composerDraftKey, target.markerNumber);
+      const n = marker.number;
+      const pageUrl = getPageUrlRef.current();
       void (async () => {
         let draftCommitted = false;
         try {
           await sendCommand(BROWSER_COMMENT_PREPARE_SCREENSHOT_CHANNEL, {
+            ...(n !== target.markerNumber ? { markerNumber: n } : {}),
             validMarkerNumbers: (getDraft(composerDraftKey)?.browserComments ?? []).map(
               (c) => c.markerNumber,
             ),
@@ -289,8 +311,7 @@ export function useBrowserComment(
           });
           if (isStale()) return;
 
-          const n = target.markerNumber;
-          const suggestedName = `browser-comment-${n}.png`;
+          const suggestedName = `browser-comment-${n}${pane ? '-' + pane : ''}.png`;
           const cached = await window.electronAPI.cacheImageFromBuffer({
             sessionId: composerDraftKey,
             buffer: data,
@@ -313,8 +334,8 @@ export function useBrowserComment(
           const item: BrowserCommentDraftItem = {
             id: crypto.randomUUID(),
             markerNumber: n,
-            pageUrl: getPageUrlRef.current(),
-            target,
+            pageUrl,
+            target: { ...target, markerNumber: n },
             comment: commentText.trim(),
             screenshot: attached,
             ...(styleChanges && styleChanges.length > 0 ? { styleChanges } : {}),
@@ -353,11 +374,14 @@ export function useBrowserComment(
           }
           setMode('pending');
           toast.error(t('rightSidebar.browser.commentFailed'));
+        } finally {
+          marker.release();
         }
       })();
     },
     [
       composerDraftKey,
+      pane,
       abortModePreservingDraft,
       exitMode,
       sendBestEffortCommand,

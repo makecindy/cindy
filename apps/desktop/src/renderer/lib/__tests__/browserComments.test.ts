@@ -4,6 +4,7 @@ import type { BrowserCommentTargetInfo } from '../../../shared/browserComment';
 import type { AttachedFile } from '../fileTypes';
 import {
   BROWSER_COMMENTS_SECTION_HEADER,
+  browserCommentPageLabel,
   buildBrowserCommentBlock,
   commentPreviewTag,
   formatBrowserCommentsForSend,
@@ -58,6 +59,23 @@ function item(overrides: Partial<BrowserCommentDraftItem> = {}): BrowserCommentD
     ...overrides,
   };
 }
+
+describe('browser comment sources', () => {
+  it('distinguishes both panes even on the same page and leaves single-page output unchanged', () => {
+    const upper = item({ screenshot: screenshot('browser-comment-1-top.png') });
+    const lower = item({ markerNumber: 2, screenshot: screenshot('browser-comment-2-bottom.png') });
+    const body = formatBrowserCommentsForSend([upper, lower], '');
+    expect(body).toContain('Browser pane at capture: top');
+    expect(body).toContain('Browser pane at capture: bottom');
+    expect(formatBrowserCommentsForSend([item()], '')).not.toContain('Browser pane at capture');
+  });
+
+  it('hides credentials, search parameters and parent directories in the preview', () => {
+    expect(browserCommentPageLabel('https://user@example.test/page?draft=1#section')).toBe('example.test/page');
+    expect(browserCommentPageLabel('file:///preview/test%20page.html')).toBe('test page.html');
+    expect(browserCommentPageLabel('about:blank')).toBe('');
+  });
+});
 
 describe('buildBrowserCommentBlock', () => {
   it('emits the full element field set in Codex-aligned order with untrusted marking', () => {

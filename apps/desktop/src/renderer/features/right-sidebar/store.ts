@@ -862,7 +862,7 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
 export async function closeTab(
   sessionId: string,
   tabId: string,
-  opts: { skipBeforeClose?: boolean; recordClosed?: boolean } = {},
+  opts: { skipBeforeClose?: boolean; recordClosed?: boolean; activateAfterClose?: string } = {},
 ): Promise<void> {
   const tab = getBucket(sessionId).tabs.find((t) => t.id === tabId);
   if (!tab) return;
@@ -911,7 +911,8 @@ export async function closeTab(
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
     if (tabId === prev.activeTabId) {
-      nextActiveId = nextTabs[idx]?.id ?? nextTabs[idx - 1]?.id ?? null;
+      nextActiveId = nextTabs.find((t) => t.id === opts.activateAfterClose)?.id
+        ?? nextTabs[idx]?.id ?? nextTabs[idx - 1]?.id ?? null;
     }
 
     setBucket(sessionId, { tabs: nextTabs, activeTabId: nextActiveId });

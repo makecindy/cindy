@@ -14672,6 +14672,14 @@
       },
       "placeholderHint": "{{kind}} — content coming in a later phase"
     },
+    "browserSplit": {
+      "below": "Open below in sidebar",
+      "swap": "Swap pages",
+      "merge": "Merge tabs",
+      "resize": "Resize stacked pages",
+      "top": "Top page",
+      "bottom": "Bottom page"
+    },
     "tabGroups": {
       "left": "left side",
       "right": "right sidebar",

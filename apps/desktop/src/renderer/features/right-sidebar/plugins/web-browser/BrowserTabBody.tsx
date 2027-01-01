@@ -29,6 +29,7 @@ import { useBrowserTabAutomationFeedback } from '../../lib/browserAutomationFeed
 import { forceKillBrowserTab, setForegroundBrowserTab } from '../../lib/rsbBrowserBridge';
 import { isLocalHtmlFileUrl } from '../../lib/openInSidebarBrowser';
 import { closeTab } from '../../store';
+import { useBrowserPane } from '../../BrowserSplit';
 import { useBrowserWebview, type UseBrowserWebviewResult } from '../../hooks/useBrowserWebview';
 import { useBrowserWebviewSlotSync } from '../../hooks/useBrowserWebviewSlotSync';
 import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
@@ -75,6 +76,9 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   const { url: savedUrl, title: savedTitle, favicon: savedFavicon, isAudible: savedAudible } = state;
   const deviceLinkDeviceId = ctx.deviceLinkDeviceId;
   const tabVisible = active === true && shellVisible !== false;
+  const pane = useBrowserPane();
+  const foreground = tabVisible && (pane?.focused ?? true);
+  const companionId = pane?.companionId;
   const [chromeOverlayOpen, setChromeOverlayOpen] = useState(false);
   const [nativeFocusRequest, setNativeFocusRequest] = useState(0);
   const restoreNativePageFocus = useCallback(() => setNativeFocusRequest((value) => value + 1), []);
@@ -107,6 +111,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     isNativePopup ? null : browser.wrapper,
     slotRef,
     tabVisible && !isNativePopup && !showBookmarks,
+    pane?.position,
   );
   const wrapperRef = useRef(browser.wrapper);
   wrapperRef.current = browser.wrapper;
@@ -288,18 +293,25 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   );
 
   useEffect(() => {
-    setForegroundBrowserTab(tabId, tabVisible);
+    setForegroundBrowserTab(tabId, foreground);
     return () => {
       setForegroundBrowserTab(tabId, false);
     };
-  }, [tabVisible, tabId]);
+  }, [foreground, tabId]);
 
   useEffect(() => {
-    if (!active) return;
+    const view = browser.webview;
+    if (!pane || pane.focused || !view) return;
+    view.addEventListener('focus', pane.activate);
+    return () => view.removeEventListener('focus', pane.activate);
+  }, [browser.webview, pane]);
+
+  useEffect(() => {
+    if (!tabVisible) return;
     const ownsFocus = () => {
       const focused = document.activeElement;
       return (
-        focused?.tagName !== 'WEBVIEW' ||
+        (focused?.tagName !== 'WEBVIEW' && foreground) ||
         rootRef.current?.contains(focused) ||
         wrapperRef.current?.contains(focused) === true
       );
@@ -314,7 +326,10 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       } else if (command === 'go-forward') {
         if (canGoForwardRef.current) goForwardRef.current();
       } else if (command === 'close-tab') {
-        void closeTab(sessionId, tabId, { recordClosed: !isSidebarTabWindow() }).catch((err) => {
+        void closeTab(sessionId, tabId, {
+          recordClosed: !isSidebarTabWindow(),
+          activateAfterClose: companionId,
+        }).catch((err) => {
           log.warn('close tab via guest shortcut failed', err);
         });
       } else if (command === 'reload') {
@@ -322,7 +337,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       }
     });
     return () => { offFocus(); offCommand(); };
-  }, [active, sessionId, tabId]);
+  }, [companionId, foreground, sessionId, tabId, tabVisible]);
 
   const handleCaptureScreenshot = useCallback(async () => {
     try {
@@ -336,7 +351,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   const pageUrlRef = useRef(browser.url || state.url || 'about:blank');
   pageUrlRef.current = browser.url || state.url || 'about:blank';
   const getPageUrl = useCallback(() => pageUrlRef.current, []);
-  const comment = useBrowserComment(tabId, sessionId, browser.webview, getPageUrl, tabVisible);
+  const comment = useBrowserComment(tabId, sessionId, browser.webview, getPageUrl, tabVisible, pane?.position);
   const commentExitRef = useRef(comment.exit);
   commentExitRef.current = comment.exit;
   const chromeOverlayOpenRef = useRef(chromeOverlayOpen);
