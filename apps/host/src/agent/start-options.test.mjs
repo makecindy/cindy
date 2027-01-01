@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,7 +29,11 @@ import {
   resolveRemoteContextWindow,
   resolveRouteContextWindowBounds,
 } from '../../../desktop/src/shared/sessionContextWindow.ts';
-import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.ts';
+import { prepareDeviceShareBinding } from '../../../desktop/src/main/device-link/deviceShareBindingCore.ts';
+import { closeDeviceShareSession, prepareDeviceShareSession } from '../../../desktop/src/main/device-link/deviceShareSessionCore.ts';
+import { LOCAL_AGENT_CLIENT } from '@cindy/maker-core';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -81,6 +86,55 @@ test('only a local Codex start runs the pending Codex runtime restart, once per 
   assert.equal(restarts.length, 2, 'remote Codex, Claude and Pi starts do not');
   failure = new Error('restart failed');
   await assert.rejects(start.onBeforeStart({ agentKind: 'codex' }), /restart failed/);
+});
+
+test('shared starts preserve remote context without projecting placeholder Skills or reloading them', async t => {
+  const { modelContext } = setup(t, 'shared-start');
+  const profile = ownerScopedPath();
+  configureAppDataDir(temporaryProfile(t));
+  const restarts = [];
+  const reloads = [];
+  const start = createHostStartOptions({ modelContext, logger: { warn() {} },
+    beforeLocalCodexSessionStart: async () => restarts.push('restart'),
+    reloadCodexSkills: async dir => reloads.push(dir) });
+  const seed = dir => {
+    const source = path.join(dir, '.agents', 'skills', 'fixture');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, 'SKILL.md'), 'local');
+  };
+  for (const agentKind of ['cc', 'pi', 'codex']) {
+    const id = randomUUID();
+    const remote = { workingDir: '/repo/src', projectRoot: '/repo' };
+    const { localDir: workingDir } = prepareDeviceShareBinding(profile,
+      { ...remote, op: 'prepare', clientId: id, shareId: 'share', useWorktree: false, permissionMode: 'ask' },
+      { ...remote, workspaceId: 'a'.repeat(64), platform: 'linux' });
+    seed(workingDir);
+    const opts = storedSessionOptions({ agentKind, workingDir, model: 'fixture', sdkSessionId: 'resume' });
+    await start.prepareStartOptions(id, opts);
+    assert.equal(fs.existsSync(path.join(workingDir, '.claude')), false);
+    const documents = [{ source: 'AGENTS.md', text: 'remote' }];
+    await prepareDeviceShareSession(id, opts, { profile, getSession: () => undefined,
+      invoke: async () => ({ documents, canRequestWrite: false, isGitRepo: true }) });
+    try {
+      await start.onBeforeStart({ agentKind: opts.agentKind, workingDir });
+      assert.equal(fs.existsSync(path.join(workingDir, '.claude')), false);
+      const hosted = opts.deviceHosted ?? opts[LOCAL_AGENT_CLIENT].sharedWorkspace;
+      assert.equal(hosted.workingDir, remote.workingDir);
+      assert.deepEqual(JSON.parse(hosted.projectContext), { projectRoot: remote.projectRoot, documents });
+      if (agentKind === 'codex') assert.equal(opts[LOCAL_AGENT_CLIENT].storageDirectory, path.join(workingDir, '.cindy-device-share'));
+    } finally {
+      closeDeviceShareSession(opts);
+    }
+  }
+  assert.deepEqual(reloads, []);
+  assert.deepEqual(restarts, ['restart']);
+  const local = path.join(profile, 'repo', 'device-share-workspaces', 'src');
+  seed(local);
+  await start.onBeforeStart({ agentKind: 'codex', workingDir: local, remoteHostId: 'ssh' });
+  assert.equal(fs.existsSync(path.join(local, '.claude')), false);
+  await start.onBeforeStart({ agentKind: 'codex', workingDir: local });
+  assert.equal(fs.readFileSync(path.join(local, '.claude', 'skills', 'fixture', 'SKILL.md'), 'utf8'), 'local');
+  assert.deepEqual(reloads, [local]);
 });
 
 test('a Codex start freezes its provider, gets the Fast policy and a price-tier reader', { timeout: TEST_TIMEOUT_MS }, async t => {

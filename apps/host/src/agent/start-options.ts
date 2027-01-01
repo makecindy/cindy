@@ -20,6 +20,7 @@ import { hostPrecreatedCancellation, hostWorktreeRuntimeLeases } from './worktre
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { ACCOUNT_PROVIDER_NOT_READY_CODE } from '../../../desktop/src/shared/accountProviderReadiness.js';
 import { prepareSharedProjectSkillLinks } from '../../../desktop/src/main/maker-host/shared-global-skills.js';
+import { isDeviceShareStartDirectory } from '../../../desktop/src/main/device-link/deviceShareBindingCore.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../../../desktop/src/main/mcp-integrations/codexBuiltinToolPolicy.js';
 import type { createHostCompanionStart } from './companion-start.js';
@@ -123,7 +124,8 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
       ports.assertWritable?.();
       if (hold !== ports.profileHoldGeneration?.()) throw new Error('Host profile changed');
     }, ports.onWorktreeChanged);
-    if (!opts.imProjectQuery?.snapshot && !opts.remoteHostId && opts.workingDir) {
+    if (!opts.imProjectQuery?.snapshot && !opts.remoteHostId && opts.workingDir &&
+      !isDeviceShareStartDirectory(ownerScopedPath(), opts.workingDir, sessionId)) {
       const result = await prepareSharedProjectSkillLinks({ workingDir: opts.workingDir });
       for (const warning of result.warningsToReport) {
         ports.logger.warn('shared project skill link warning', { workingDir: opts.workingDir, warning });
@@ -147,7 +149,7 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
 
   async function onBeforeStart(context: { agentKind: string; workingDir?: string; remoteHostId?: string }): Promise<void> {
     if (context.agentKind === 'codex' && !context.remoteHostId) await ports.beforeLocalCodexSessionStart?.();
-    if (context.remoteHostId || !context.workingDir) return;
+    if (context.remoteHostId || !context.workingDir || isDeviceShareStartDirectory(ownerScopedPath(), context.workingDir)) return;
     const result = await prepareSharedProjectSkillLinks({ workingDir: context.workingDir });
     for (const warning of result.warningsToReport) {
       ports.logger.warn('shared project skill link warning', { workingDir: context.workingDir, warning });

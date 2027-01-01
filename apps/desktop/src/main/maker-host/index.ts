@@ -126,6 +126,7 @@ import { ghostNativeRecoveryObserver, ghostToolLifecycleControl, listAvailableGh
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 import { getActiveInteractionRoute, requestHostInteraction } from '../maker-ipc/interactionRouter.js';
 import { createDeviceShareSessionPorts, prepareDeviceShareSession, closeDeviceShareSession } from '../device-link/deviceShareSessionCore.js';
+import { isDeviceShareStartDirectory } from '../device-link/deviceShareBindingCore.js';
 import { deviceShareProfile, invokeDeviceShare } from '../device-link/deviceShareRuntime.js';
 import { setAgentAppUpdateSessionHost } from '../agent-app-update/index.js';
 import { isAppUpdateOwnerTurn } from '../agent-app-update/callerAuthority.js';
@@ -2481,7 +2482,9 @@ export function getMaker(): Maker {
             if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
           }, broadcastWorktreeChanged);
           let preparedSkillLinksDir: string | null = null;
-          if (!createOpts.imProjectQuery?.snapshot && !createOpts.remoteHostId && createOpts.workingDir) {
+          const sharedWorkspace = !createOpts.remoteHostId && createOpts.workingDir &&
+            isDeviceShareStartDirectory(deviceShareProfile(), createOpts.workingDir, sessionId);
+          if (!createOpts.imProjectQuery?.snapshot && !createOpts.remoteHostId && createOpts.workingDir && !sharedWorkspace) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });
@@ -2529,7 +2532,7 @@ export function getMaker(): Maker {
           applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
-          await prepareClaudeWorkerProjectDirectories(sessionId, opts);
+          if (!sharedWorkspace) await prepareClaudeWorkerProjectDirectories(sessionId, opts);
           const shareOwner = activeOwnerScopeKey();
           await prepareDeviceShareSession(sessionId, opts, createDeviceShareSessionPorts({
             profile: deviceShareProfile(),
@@ -2551,7 +2554,7 @@ export function getMaker(): Maker {
             : false;
           const restartMayHaveInvalidatedScan = agentKind === 'codex' && !remoteHostId
             && await _beforeLocalCodexSessionStartHook?.();
-          if (remoteHostId || !workingDir) return;
+          if (remoteHostId || !workingDir || isDeviceShareStartDirectory(deviceShareProfile(), workingDir)) return;
           if (!scanAlreadyPrepared || restartMayHaveInvalidatedScan) {
             const result = await prepareSharedProjectSkillLinks({ workingDir });
             if (result.changed) {

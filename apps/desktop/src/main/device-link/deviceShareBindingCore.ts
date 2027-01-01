@@ -65,11 +65,20 @@ export function sharedWorkspaceForGhost(profile: string, id: string, cwd: string
   } catch { return; }
 }
 
-export function readDeviceShareBinding(profile: string, id: string, cwd?: string | null) {
+function isReservedWorkspace(profile: string, cwd?: string | null) {
   const parts = cwd ? path.resolve(cwd).split(path.sep) : [];
-  const reserved = parts.some((part, index) => part.toLowerCase() === folder &&
+  return parts.some((part, index) => part.toLowerCase() === folder &&
     (deviceSharePrepareSchema.shape.clientId.safeParse(parts[index + 1]).success ||
       !path.relative(path.resolve(profile, folder), parts.slice(0, index + 1).join(path.sep))));
+}
+
+export function isDeviceShareStartDirectory(profile: string, cwd: string, sessionId?: string) {
+  if (!isReservedWorkspace(profile, cwd)) return false;
+  return Boolean(readDeviceShareBinding(profile, sessionId ?? path.basename(path.resolve(cwd)), cwd));
+}
+
+export function readDeviceShareBinding(profile: string, id: string, cwd?: string | null) {
+  const reserved = isReservedWorkspace(profile, cwd);
   if (!deviceSharePrepareSchema.shape.clientId.safeParse(id).success) return reserved ? fail() : undefined;
   const { localDir, file } = location(profile, id);
   if (!existsSync(file)) return reserved ? fail() : undefined;

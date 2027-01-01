@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { CreateSessionOptions, Session } from '@cindy/maker-core';
 import { DeviceShareHost } from '../deviceShareCore.js';
-import { sharedWorkspaceForGhost, releaseDeviceShareBinding, prepareDeviceShareBinding, readDeviceShareBinding } from '../deviceShareBindingCore.js';
+import { isDeviceShareStartDirectory, sharedWorkspaceForGhost, releaseDeviceShareBinding, prepareDeviceShareBinding, readDeviceShareBinding } from '../deviceShareBindingCore.js';
 import { createDeviceShareSessionPorts, closeDeviceShareSession, prepareDeviceShareSession } from '../deviceShareSessionCore.js';
 
 vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-client') }));
@@ -32,6 +32,16 @@ async function fixture(projectRoot?: string) {
 }
 
 describe('native shared workspace', () => {
+  it('checks the current binding for startup hooks with and without a session id', async () => {
+    const { ports: { profile }, binding: { localDir }, id } = await fixture();
+    expect(isDeviceShareStartDirectory(profile, localDir, id)).toBe(true);
+    expect(isDeviceShareStartDirectory(profile, localDir)).toBe(true);
+    expect(isDeviceShareStartDirectory(profile, path.join(profile, 'repo', id))).toBe(false);
+    expect(isDeviceShareStartDirectory(profile, path.join(profile, 'repo', 'device-share-workspaces', 'src'))).toBe(false);
+    expect(() => isDeviceShareStartDirectory(profile, localDir, randomUUID())).toThrow('DEVICE_SHARE_BINDING_UNAVAILABLE');
+    expect(() => isDeviceShareStartDirectory(path.join(profile, 'other'), localDir)).toThrow('DEVICE_SHARE_BINDING_UNAVAILABLE');
+  });
+
   it('resumes from the original Host binding only after fresh context is available', async () => {
     const { opts, id, ports, binding, run } = await fixture('/project');
     const anotherHost = { ...ports, profile: path.join(ports.profile, 'another-host') };
