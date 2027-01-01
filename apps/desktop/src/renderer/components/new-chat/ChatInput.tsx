@@ -516,7 +516,8 @@ import {
   setEffortForModel,
   setFastModeForModel,
 } from '@/state/newMakerDraft';
-import type { MessageDeliveryMode, QueuedMessage } from '@/lib/makerChatStore';
+import type { AgentSwitchIntentRecord, MessageDeliveryMode, QueuedMessage } from '@/lib/makerChatStore';
+import { PLUGIN_ENGINE_PROVIDER_PREFIX } from '../../../shared/pluginEngines';
 import { relocatedDraftPrefSyncOptions, writeAgentDeviceModelPrefs } from './agentDeviceModelWriteBack';
 import {
   builtinAgentSwitchIntent,
@@ -608,6 +609,56 @@ function resolveToolbarWidthMode(width: number): ToolbarWidthMode {
 
 function isVoiceInputIdleLike(state: VoiceInputState): boolean {
   return state === 'idle' || state === 'done' || state === 'error';
+}
+
+function supportsInitialSlashAutoSubmitRoute(route: {
+  deviceLinkDeviceId: string | null | undefined;
+  remoteHostId: string | null | undefined;
+  sessionDeviceId: string | null | undefined;
+  agentDeviceId: string | null | undefined;
+  effectiveAgentDeviceId: string | null | undefined;
+  runtimeEffective: SessionRuntimeProfileProjection | null | undefined;
+  runtimePending: SessionRuntimePendingProjection | null | undefined;
+  switchIntent: AgentSwitchIntentRecord | null | undefined;
+  alignmentTarget:
+    | {
+        agentKind?: string | null;
+        providerId?: string | null;
+        agentDeviceId?: string | null;
+      }
+    | null
+    | undefined;
+  pluginEngineActive: boolean;
+  initialProviderId: string | null | undefined;
+  activeProviderId: string | null | undefined;
+}): boolean {
+  if (
+    route.deviceLinkDeviceId ||
+    route.remoteHostId ||
+    route.sessionDeviceId ||
+    route.agentDeviceId ||
+    route.effectiveAgentDeviceId ||
+    route.runtimeEffective?.agentDeviceId ||
+    route.runtimePending?.profile?.agentDeviceId ||
+    route.switchIntent?.agentDeviceId ||
+    route.alignmentTarget?.agentDeviceId
+  ) {
+    return false;
+  }
+  if (
+    route.pluginEngineActive ||
+    route.switchIntent?.target === 'acp' ||
+    route.alignmentTarget?.agentKind === 'acp' ||
+    route.switchIntent?.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX) ||
+    route.alignmentTarget?.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX) ||
+    route.initialProviderId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX) ||
+    route.activeProviderId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX) ||
+    route.runtimeEffective?.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX) ||
+    route.runtimePending?.profile?.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export type SessionModelPick = (pick: {
@@ -1430,6 +1481,15 @@ export function ChatInput({
   const editorStorageKeyRef = useRef<string | undefined>(storageKey);
   const storageKeyForDraftRef = useRef<string | undefined>(storageKey);
   const cancelledInitialSubmitKeyRef = useRef<string | undefined>(undefined);
+  const initialSubmitRef = useRef(initialSubmit);
+  initialSubmitRef.current = initialSubmit;
+  const cancelUnsupportedSlashInitialSubmit = useCallback((key: string | undefined) => {
+    const pending = initialSubmitRef.current;
+    if (!key || !pending || pending.storageKey !== key || !pending.text.startsWith('/')) return;
+    if (cancelledInitialSubmitKeyRef.current === key) return;
+    cancelledInitialSubmitKeyRef.current = key;
+    pending.take();
+  }, []);
   const imeCompositionTokenRef = useRef<{ token: object; localKey: string | undefined } | null>(null);
   const editorDataOwnerRef = useRef(getDataOwnerGeneration());
   const hasHydratedRef = useRef(false);
@@ -7550,6 +7610,7 @@ export function ChatInput({
           },
         });
         if (ackAction === 'discard') return false;
+        if (relocateTo) cancelUnsupportedSlashInitialSubmit(storageKeyForDraftRef.current);
         if (ackAction === 'apply-intent') {
           if (result.pendingSwitchRevision !== undefined) overrides?.onSwitchStaged?.(result.pendingSwitchRevision);
           if (!registeredIntentMatchesCurrent) {
@@ -7688,6 +7749,7 @@ export function ChatInput({
       piCaps.capabilities,
       syncRelocatedModelPrefs,
       syncSessionDraftModelPrefs,
+      cancelUnsupportedSlashInitialSubmit,
     ],
   );
   const performAgentSwitchRef = useRef(performAgentSwitch);
@@ -9207,8 +9269,46 @@ export function ChatInput({
     !commonSendDisabled && (!modeBlocked(runningDeliveryMode) || !modeBlocked(alternateDeliveryMode));
   const modifierSendsAlternate = composerSendShortcutPreference === 'enter';
   composerCanSubmitRef.current = !queueEditActive && !sendButtonDisabled;
+  const initialSubmitRouteSupported = !initialSubmit?.text.startsWith('/') || supportsInitialSlashAutoSubmitRoute({
+    deviceLinkDeviceId,
+    remoteHostId,
+    sessionDeviceId: sessionId ? getSessionDeviceId(sessionId) : null,
+    agentDeviceId: _agentDeviceId,
+    effectiveAgentDeviceId,
+    runtimeEffective,
+    runtimePending,
+    switchIntent: storedIntent,
+    alignmentTarget: modelGroups?.managedMeta?.alignmentTarget,
+    pluginEngineActive,
+    initialProviderId,
+    activeProviderId,
+  });
   useEffect(() => {
-    if (!initialSubmit || initialSubmit.storageKey !== storageKey || !sessionId || !editor || editor.isDestroyed ||
+    if (!initialSubmit || initialSubmit.storageKey !== storageKey || !sessionId) return;
+    const liveRouteSupported = initialSubmitRouteSupported && (
+      !initialSubmit.text.startsWith('/') || supportsInitialSlashAutoSubmitRoute({
+        deviceLinkDeviceId,
+        remoteHostId,
+        sessionDeviceId: getSessionDeviceId(sessionId),
+        agentDeviceId: _agentDeviceId,
+        effectiveAgentDeviceId,
+        runtimeEffective,
+        runtimePending,
+        switchIntent: makerChatStore.getAgentSwitchIntent(sessionId) ?? storedIntent,
+        alignmentTarget: modelGroups?.managedMeta?.alignmentTarget,
+        pluginEngineActive,
+        initialProviderId,
+        activeProviderId,
+      })
+    );
+    if (!liveRouteSupported) {
+      if (cancelledInitialSubmitKeyRef.current !== storageKey) {
+        cancelledInitialSubmitKeyRef.current = storageKey;
+        initialSubmit.take();
+      }
+      return;
+    }
+    if (!editor || editor.isDestroyed ||
         !hasHydratedRef.current || editorStorageKeyRef.current !== storageKey || !composerHydrationGeneration ||
         queueEditActive || sendButtonDisabled || remoteSendShouldWait || voiceBusyOnCurrentComposer ||
         composerMutationLockedRef.current || hasPendingAgentSendDispatch(sessionId)) return;
@@ -9235,8 +9335,10 @@ export function ChatInput({
     }
     const sendRun = dispatchSend('queue', null, { literalText: true });
     registerPendingComposerSend(initialSubmit.storageKey, sendRun);
-  }, [initialSubmit, storageKey, sessionId, editor, composerHydrationGeneration, queueEditActive, sendButtonDisabled,
-    remoteSendShouldWait, voiceBusyOnCurrentComposer, attachments, dispatchSend]);
+  }, [initialSubmit, initialSubmitRouteSupported, storageKey, sessionId, editor, composerHydrationGeneration,
+    queueEditActive, sendButtonDisabled, remoteSendShouldWait, voiceBusyOnCurrentComposer, attachments, dispatchSend,
+    deviceLinkDeviceId, remoteHostId, _agentDeviceId, effectiveAgentDeviceId, runtimeEffective, runtimePending,
+    storedIntent, modelGroups?.managedMeta?.alignmentTarget, pluginEngineActive, initialProviderId, activeProviderId]);
   useEffect(() => {
     voiceInputCanStopAndSendRef.current = !queueEditActive && !sendButtonDisabled;
   }, [queueEditActive, sendButtonDisabled]);

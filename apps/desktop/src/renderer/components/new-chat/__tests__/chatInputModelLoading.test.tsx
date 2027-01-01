@@ -60,6 +60,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
   selectProvider: undefined as ModelSelectorProps['onProviderChange'],
   selectFast: undefined as ModelSelectorProps['onFastModeChange'],
+  remoteAgent: undefined as ModelSelectorProps['remoteAgent'],
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
   deviceProviders: [] as ProviderView[],
@@ -138,6 +139,7 @@ vi.mock('../ModelSelector', async (original) => {
     h.selectEffortChange = onEffortChange;
     h.selectThinking = onThinkingChange;
     h.selectFast = props.onFastModeChange;
+    h.remoteAgent = props.remoteAgent;
     h.thinkingValue = thinkingEnabled;
     return <button data-testid="model-selector" disabled={disabled}>{modelId}</button>;
   } };
@@ -2893,8 +2895,9 @@ it.each(['accepted', 'rejected', 'edited', 'composing', 'composed'] as const)('s
     size: 16, category: 'image' as const, url: 'image:shot', mimeType: 'image/png' };
   const onSend = vi.fn().mockResolvedValue(outcome === 'accepted');
   const initialSubmit = { storageKey: key, text, attachmentIds: [file.id], take: vi.fn(() => false).mockReturnValueOnce(true) };
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
   saveComposerDraft(key, { text: plainTextToTiptapDoc(text), attachments: [file] });
-  const input = { ...props, sessionId: 'side-child', draftKey: key, onSend, initialSubmit,
+  const input = { ...props, deviceLinkDeviceId: null, sessionId: 'side-child', draftKey: key, onSend, initialSubmit,
     initialModel: 'gpt-6-astra', initialProviderId: 'openai', initialEffort: 'medium' as const,
     attachmentState: { ...attachments, hasAttachments: true, attachments: [file] } };
   const view = render(<ChatInput {...input} initialSubmit={outcome === 'composed' ? undefined : initialSubmit} disabled />);
@@ -2965,8 +2968,9 @@ it.each(['unchanged', 'remounted', 'edited'] as const)('manual retry after rejec
   const text = '/compact explain this command';
   const onSend = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const initialSubmit = { storageKey: key, text, attachmentIds: [], take: vi.fn(() => false).mockReturnValueOnce(true) };
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
   saveComposerDraft(key, { text: plainTextToTiptapDoc(text), attachments: [] });
-  const input = { ...props, sessionId: 'side-child-retry', draftKey: key, onSend, initialSubmit,
+  const input = { ...props, deviceLinkDeviceId: null, sessionId: 'side-child-retry', draftKey: key, onSend, initialSubmit,
     initialModel: 'gpt-6-astra', initialProviderId: 'openai', initialEffort: 'medium' as const };
   let view = render(<ChatInput {...input} />);
   try {
@@ -2994,6 +2998,144 @@ it.each(['unchanged', 'remounted', 'edited'] as const)('manual retry after rejec
     }
   } finally {
     view.unmount();
+    clearDraft(key);
+  }
+});
+
+it.each(['immediate', 'deferred'] as const)('cancels pending slash side-chat auto-submit when relocated to a hosted runtime: %s', async mode => {
+  const sessionId = `side-child-relocate-${mode}`;
+  const key = `side-draft-relocate-${mode}`;
+  const text = '/compact explain this command';
+  const onSend = vi.fn().mockResolvedValue(true);
+  const initialSubmit = { storageKey: key, text, attachmentIds: [], take: vi.fn(() => false).mockReturnValueOnce(true) };
+  h.switchSessionAgent.mockReset();
+  h.switchSessionAgent.mockResolvedValueOnce(
+    mode === 'deferred'
+      ? { switched: false, deferred: true, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true }
+      : { switched: true, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true },
+  );
+  saveComposerDraft(key, { text: plainTextToTiptapDoc(text), attachments: [], literalText: true });
+  const baseProps = {
+    ...props,
+    sessionId,
+    draftKey: key,
+    onSend,
+    initialSubmit,
+    vendorKey: 'cc' as const,
+    runtimeAgentKind: 'claude-code' as const,
+    deviceLinkDeviceId: null,
+    remoteHostId: null,
+    sessionOrcaRole: null,
+    hideRuntimeControls: false,
+    remoteAgentDevices: [{ deviceId: 'hosted-claude', name: 'Hosted Mac' }],
+    initialModel: 'claude-sonnet-4-6',
+    initialProviderId: 'anthropic',
+    initialEffort: 'medium' as const,
+  };
+  const view = render(<ChatInput {...baseProps} />);
+  try {
+    await waitFor(() => expect(h.editor?.getText()).toBe(text));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(initialSubmit.take).not.toHaveBeenCalled();
+    expect(h.remoteAgent?.onRelocate).toBeDefined();
+    await act(async () => {
+      await h.remoteAgent!.onRelocate!({
+        agent: 'claude-code',
+        modelId: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        fast: false,
+        retryQueuedSend: false,
+        agentDevice: { deviceId: 'hosted-claude', name: 'Hosted Mac' },
+      });
+    });
+    expect(initialSubmit.take).toHaveBeenCalledOnce();
+    view.rerender(<ChatInput {...baseProps} agentDeviceId="hosted-claude" />);
+    await waitFor(() => expect(h.editor?.getText().trim()).toBe(text));
+    expect(onSend).not.toHaveBeenCalled();
+    h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+    view.rerender(<ChatInput {...baseProps} agentDeviceId={null} initialModel="gpt-6-astra" initialProviderId="openai" />);
+    expect(onSend).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    h.remoteAgent = undefined;
+    h.switchSessionAgent.mockReset();
+    makerChatStore.purgeSession(sessionId);
+    clearDraft(key);
+  }
+});
+
+it.each(['hosted-prop', 'pending-runtime', 'acp-intent', 'plain-relocated'] as const)('revalidates pending side-chat auto-submit route before dispatch: %s', async scenario => {
+  const sessionId = `side-child-route-${scenario}`;
+  const key = `side-draft-route-${scenario}`;
+  const text = scenario === 'plain-relocated' ? 'Explain this command' : '/compact explain this command';
+  const onSend = vi.fn().mockResolvedValue(true);
+  const initialSubmit = { storageKey: key, text, attachmentIds: [], take: vi.fn(() => false).mockReturnValueOnce(true) };
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+  saveComposerDraft(key, {
+    text: plainTextToTiptapDoc(text),
+    attachments: [],
+    ...(text.startsWith('/') ? { literalText: true } : {}),
+  });
+  const baseProps = {
+    ...props,
+    deviceLinkDeviceId: null,
+    sessionId,
+    draftKey: key,
+    onSend,
+    initialSubmit,
+    vendorKey: 'cc' as const,
+    runtimeAgentKind: 'claude-code' as const,
+    initialModel: 'gpt-6-astra',
+    initialProviderId: 'openai',
+    initialEffort: 'medium' as const,
+  };
+  const view = render(<ChatInput {...baseProps} disabled />);
+  try {
+    await waitFor(() => expect(h.editor?.getText()).toBe(text));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(initialSubmit.take).not.toHaveBeenCalled();
+    if (scenario === 'acp-intent') {
+      act(() => {
+        makerChatStore.mirrorAgentSwitchIntent(sessionId, {
+          targetAgentKind: 'acp',
+          model: 'plugin-model',
+          providerId: 'acp-plugin:example:harness',
+        });
+      });
+      view.rerender(<ChatInput {...baseProps} disabled={false} />);
+    } else if (scenario === 'pending-runtime') {
+      view.rerender(
+        <ChatInput
+          {...baseProps}
+          disabled={false}
+          runtimePending={{
+            generation: 2,
+            source: 'agent',
+            profile: {
+              agentKind: 'claude-code',
+              model: 'claude-sonnet-4-6',
+              providerId: 'anthropic',
+              effort: 'medium',
+              fastMode: false,
+              agentDeviceId: 'hosted-claude',
+            },
+          }}
+        />,
+      );
+    } else {
+      view.rerender(<ChatInput {...baseProps} agentDeviceId="hosted-claude" disabled={false} />);
+    }
+    await waitFor(() => expect(initialSubmit.take).toHaveBeenCalledOnce());
+    if (scenario === 'plain-relocated') {
+      await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+      expect(onSend.mock.calls[0][0]).toBe(text);
+    } else {
+      expect(onSend).not.toHaveBeenCalled();
+      expect(h.editor!.getText().trim()).toBe(text);
+    }
+  } finally {
+    view.unmount();
+    makerChatStore.purgeSession(sessionId);
     clearDraft(key);
   }
 });
