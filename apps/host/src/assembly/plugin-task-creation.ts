@@ -172,6 +172,8 @@ export function bindPluginTaskCreation(
       queue: taskQueue, bind,
       idle: id => inputQueue.hasPendingQueuedWork(id) === false && inputQueue.isTurnRecovering(id) === false
         && inputQueue.isTurnRunning(id) === false,
+      readyForInput: id => inputQueue.hasDispatchableQueuedWork?.(id) === false && inputQueue.isTurnRecovering(id) === false
+        && inputQueue.isTurnRunning(id) === false,
       async drain(id) { await inputQueue.drainHistory(id); },
       ...(typeof inputQueue.onSilentStopSettled === 'function' ? {
         onSilentStopSettled: (id: string, settled: (sessionId: string, reason: string) => void) =>

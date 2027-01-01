@@ -3126,6 +3126,7 @@ export function createInputQueue(deps) {
       whenTurnErrorPersisted: (id, persistId) => executor.whenTurnErrorPersisted?.(id, persistId) ?? Promise.resolve(),
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
+      hasDispatchableQueuedWork: id => coordinator.hasDispatchableQueuedWork(id),
       hasQueuedItems: id => coordinator.hasQueuedItemWhere(id, () => true, { includeRecovery: true }),
       hasActiveTurn: id => coordinator.hasActiveTurn(id),
       onSessionArchived: id => {
