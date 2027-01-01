@@ -13798,6 +13798,7 @@
       },
       "failedTitle": "Übernahme nicht abgeschlossen",
       "failedDescription": "Die Inhalte im Status „Nicht angemeldet“ sind unverändert. Du kannst es erneut versuchen.",
+      "reselectCheckout": "Einige Inhalte brauchen ein Git-Repository, einen Worktree oder ein Skript für eine geplante Aufgabe, die Cindy nicht übernehmen kann. Wähle die betroffenen Optionen ab und versuche es erneut.",
       "skip": "Nicht übernehmen",
       "retry": "Erneut versuchen",
       "done": "Inhalte aus der Zeit vor der Anmeldung übernommen"

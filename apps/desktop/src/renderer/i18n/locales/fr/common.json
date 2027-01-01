@@ -13939,6 +13939,7 @@
       },
       "failedTitle": "La récupération n’a pas abouti",
       "failedDescription": "Le contenu du mode non connecté n’a pas changé. Vous pouvez réessayer.",
+      "reselectCheckout": "Certains éléments dépendent d’un dépôt Git, d’un worktree ou d’un script de tâche planifiée que Cindy ne peut pas transférer. Décochez les options concernées et réessayez.",
       "skip": "Ne pas récupérer",
       "retry": "Réessayer",
       "done": "Contenu créé sans connexion récupéré"

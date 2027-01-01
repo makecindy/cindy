@@ -13749,6 +13749,7 @@
       },
       "failedTitle": "Gagal menyelesaikan",
       "failedDescription": "Konten saat belum masuk tidak berubah. Anda bisa mencoba lagi.",
+      "reselectCheckout": "Sebagian item bergantung pada repositori Git, worktree, atau skrip tugas terjadwal yang tidak bisa dibawa oleh Cindy. Batalkan pilihan yang terdampak dan coba lagi.",
       "skip": "Jangan bawa",
       "retry": "Coba lagi",
       "done": "Konten dari saat belum masuk sudah dibawa"

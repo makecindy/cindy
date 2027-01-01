@@ -13702,6 +13702,7 @@
       },
       "failedTitle": "带入没有完成",
       "failedDescription": "未登录时的内容没有变化，可以重试。",
+      "reselectCheckout": "部分内容依赖无法带入的 Git 仓库、worktree 或定时任务脚本。取消勾选相关选项后重试。",
       "skip": "暂不带入",
       "retry": "重试",
       "done": "已带入未登录时的内容"

@@ -13702,6 +13702,7 @@
       },
       "failedTitle": "携入未竟",
       "failedDescription": "未登门时之物未改，可再试。",
+      "reselectCheckout": "所择或系于不可迁之 Git 仓库、worktree 或定时差事脚本。撤其所涉之选，而后复试。",
       "skip": "暂不携入",
       "retry": "再试",
       "done": "未登门时之物已携入"

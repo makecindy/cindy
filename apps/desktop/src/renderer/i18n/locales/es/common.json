@@ -13939,6 +13939,7 @@
       },
       "failedTitle": "No se pudo terminar",
       "failedDescription": "El contenido sin iniciar sesión no cambió. Puedes reintentar.",
+      "reselectCheckout": "Algunos elementos dependen de un repositorio Git, de un worktree o de un script de una tarea programada que Cindy no puede transferir. Desmarca las opciones afectadas e inténtalo de nuevo.",
       "skip": "No traer",
       "retry": "Reintentar",
       "done": "Se trajo el contenido creado sin iniciar sesión"
