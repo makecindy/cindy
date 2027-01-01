@@ -27,7 +27,7 @@ vi.mock('@/hooks/useUserPrompt', async () => {
   const { useState } = await import('react');
   return { useUserPrompt: () => {
     const [value, setValue] = useState(leaveProbe.value);
-    return { value, ownerKey: 'owner', setValue: async (v: string) => { await leaveProbe.save(v); setValue(v); } };
+    return { value, ownerKey: 'owner', ready: true, revision: 'local', setValue: async (v: string) => { await leaveProbe.save(v); setValue(v); } };
   } };
 });
 vi.mock('@/voice-input/useFieldVoiceInput', async () => {
