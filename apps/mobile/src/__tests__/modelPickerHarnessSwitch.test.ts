@@ -17,7 +17,7 @@ import {
   refreshAuthoritativeSessionModelState,
   SESSION_MODEL_SELECTION_FIELDS,
 } from '@/session/sessionModelSwitchControl';
-import { isSamePluginEngineChoice } from '@/session/pluginEngines';
+import { isPluginEngineSwitchSourceAllowed, isSamePluginEngineChoice } from '@/session/pluginEngines';
 import { parseHostModelGroupSessionBinding } from '@/session/hostModelGroups';
 import type { RemoteSession } from '@/session/types';
 import { callbackExpression } from './fixtures/callbackExpression';
@@ -56,6 +56,26 @@ const runControlActionJs = compileSingleCallback('runControlAction');
 const writeSwitchJs = compileSingleCallback('writeSessionAgentSwitchIntent');
 const pluginEngineJs = compileSingleCallback('selectComposerPluginEngine');
 const studioProviders = [{ id: 'studio-account' }];
+
+it.each([
+  ['active', 'desktop', true], ['archived', 'desktop', true], ['archived', 'review', false],
+])('offers every model choice regardless of archiving (%s, %s)', (status, taskSource, eligible) => {
+  const values = ['pluginEngineSwitchEligible', 'sessionModelGroupsEligible'].map((name) => {
+    let initializer: ts.Expression | undefined;
+    const find = (node: ts.Node) => {
+      if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) initializer = node.initializer;
+      ts.forEachChild(node, find);
+    };
+    find(source);
+    const env = {
+      currentSession: { status, source: taskSource }, deviceId: 'studio', isSharedTaskPeer: () => false,
+      isPluginEngineSwitchSourceAllowed, pluginEngineTask: false, sessionAgentSwitchSupported: true,
+    };
+    return new Function(...Object.keys(env), `return ${initializer!.getText(source)};`)(...Object.values(env));
+  });
+  expect(values).toEqual([eligible, eligible]);
+});
+
 function harness(
   saved = true,
   session: Record<string, unknown> = {},

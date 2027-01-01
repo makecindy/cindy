@@ -2,7 +2,11 @@ import Database from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
-import { hasConversationChanges, readTaskArchiveHumanRevision } from '../historyChangeCheck';
+import {
+  hasConversationChanges,
+  readTaskArchiveHumanRevision,
+  readTaskArchiveHumanState,
+} from '../historyChangeCheck';
 
 let db: Database.Database;
 afterEach(() => {
@@ -11,11 +15,11 @@ afterEach(() => {
 });
 function openHistory() {
   db = new Database(':memory:');
-  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT);
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, pinned_at INTEGER);
     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
     CREATE INDEX message_time ON messages(created_at);
     CREATE INDEX session_time ON messages(session_id, created_at);
-    INSERT INTO sessions VALUES ('s', 'active');`);
+    INSERT INTO sessions VALUES ('s', 'active', NULL);`);
   setCurrentDbClient(
     {
       queryOne: async (sql: string, params: unknown[]) => db.prepare(sql).get(...params),
@@ -67,9 +71,15 @@ it('changes the archive revision for human messages including official IM hooks'
   expect(await readTaskArchiveHumanRevision('s')).not.toBe(human);
 });
 
-it('stops issuing an archive revision once the task is archived', async () => {
+it('stops issuing an archive revision once the task is archived or pinned', async () => {
   openHistory();
   expect(await readTaskArchiveHumanRevision('s')).toBe('empty');
-  db.exec("UPDATE sessions SET status = 'archived' WHERE id = 's'");
+  expect(await readTaskArchiveHumanState('s')).toEqual({ revision: 'empty', lastHumanAt: null });
+  db.prepare("INSERT INTO messages VALUES ('m1', 's', 'user', 4200, NULL, NULL)").run();
+  const state = await readTaskArchiveHumanState('s');
+  expect(state?.lastHumanAt).toBe(4200);
+  db.exec("UPDATE sessions SET pinned_at = 5000 WHERE id = 's'");
+  expect(await readTaskArchiveHumanState('s')).toBeUndefined();
+  db.exec("UPDATE sessions SET pinned_at = NULL, status = 'archived' WHERE id = 's'");
   expect(await readTaskArchiveHumanRevision('s')).toBeUndefined();
 });

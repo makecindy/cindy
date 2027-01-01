@@ -133,7 +133,7 @@ import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAtta
 import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
-import type { UnsentInputMutation } from '@cindy/device-link';
+import type { Topic, UnsentInputMutation } from '@cindy/device-link';
 import {
   useRemoteDraftImagePreviews,
   useSyncedComposerDraft,
@@ -237,7 +237,10 @@ import {
   resolveVisibleConnectionError,
 } from '@/components/connectionBannerVisibility';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLinkPeerDetail } from '@/device-link/deviceLinkStateStore';
+import {
+  useDeviceLinkPeerDetail,
+  useDeviceLinkSubscriptionIdentity,
+} from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
 import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
@@ -508,6 +511,7 @@ import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDispl
 import {
   buildMobileModelSections,
   isSessionComposerSourceDisconnected,
+  unavailableSelectionMessageKey,
   resolveRowSelection,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
@@ -1281,6 +1285,7 @@ const ENQUEUE_RECONNECT_BACKOFF_MS = 300;
 const COMPOSER_ACTIVITY_SETTLE_MS = 600;
 const MOBILE_AGENT_PREWARM_INTERVAL_MS = 30_000;
 const EMPTY_PROVIDER_VIEWS: readonly ProviderView[] = [];
+const EMPTY_SUBSCRIPTION_TOPICS: readonly Topic[] = [];
 const EMPTY_MODEL_OPTIONS: readonly MobileModelOption[] = [];
 const RETURN_FALSE_ASYNC = () => Promise.resolve(false);
 const RETURN_FALSE = () => false;
@@ -2277,8 +2282,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const pluginEngineTargetIsRemote = !!pluginEngineTargetId && pluginEngineTargetId !== deviceId;
   const pluginEngineSwitchEligible = !!currentSession && !!deviceId && !isSharedTaskPeer(deviceId)
     && !currentSession.remoteHostId
-    && isPluginEngineSwitchSourceAllowed(currentSession.source)
-    && currentSession.status !== 'archived';
+    && isPluginEngineSwitchSourceAllowed(currentSession.source);
   const [pluginAppActive, setPluginAppActive] = useState(() => AppState.currentState === 'active');
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -2391,9 +2395,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [readAckSyncedKey, setReadAckSyncedKey] = useState<string | null>(null);
   const [contentSyncedKey, setContentSyncedKey] = useState<string | null>(null);
-  const subscriptionAck = deviceId && sessionId
-    ? (getSubscriptionIdentity?.(deviceId, ['sessions', `session:${sessionId}`]) ?? null)
-      : null;
+  const subscriptionTopics = useMemo<readonly Topic[]>(
+    () => (deviceId && sessionId ? ['sessions', `session:${sessionId}`] : EMPTY_SUBSCRIPTION_TOPICS),
+    [deviceId, sessionId],
+  );
+  const subscriptionAck = useDeviceLinkSubscriptionIdentity(deviceId, subscriptionTopics);
   const contentRecoveryKey = subscriptionAck === null ? null
     : JSON.stringify([deviceId, sessionId, connectionEpoch, subscriptionAck]);
   const contentRecoveryKeyRef = useRef(contentRecoveryKey);
@@ -4310,6 +4316,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setLocallyRemovedQueueClientIds(new Set());
   }, [sessionId]);
 
+  const queueEditSessionMetaRef = useRef<{
+    sessionId: string;
+    deviceId: string;
+    status: RemoteSession['status'] | undefined;
+  }>({
+    sessionId,
+    deviceId,
+    status: currentSession?.status,
+  });
+  useEffect(() => {
+    queueEditSessionMetaRef.current = {
+      sessionId,
+      deviceId,
+      status: currentSession?.status,
+    };
+  }, [currentSession?.status, deviceId, sessionId]);
+
   useEffect(() => () => {
     const editing = queueEditingRef.current;
     if (editing) {
@@ -4349,17 +4372,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         discardComposerAnnotationSnapshot(annotationsSnapshot);
         discardQueueEditTransientAttachmentResources?.(editing, attachmentsSnapshot);
       };
-      const sessionStatus = currentSessionRef?.current?.status;
+      const leavingSessionMeta = queueEditSessionMetaRef?.current;
+      const sessionStatus = leavingSessionMeta?.sessionId === sessionId
+        ? leavingSessionMeta.status
+        : undefined;
       const sessionRemoved = sessionRemovedKeyRef?.current === sessionId
         || sessionStatus === 'archived'
         || sessionStatus === 'deleted';
+      const leaveDeviceId = leavingSessionMeta?.sessionId === sessionId
+        ? (leavingSessionMeta.deviceId || deviceId)
+        : deviceId;
       const activeDraftSource = activeComposerDraftSourceRef?.current;
       const suspended = Boolean(
         !inFlightSave
         && !sendInFlightRef.current
         && !sessionRemoved
         && editing.draftTarget?.suspend({
-          deviceId: deviceIdRef?.current || deviceId,
+          deviceId: leaveDeviceId,
           document: activeDraftSource ? activeDraftSource.getSnapshot().document : composerDocumentRef.current,
           attachments: attachmentsSnapshot,
           attachmentPreviews: attachmentPreviewsSnapshot,
@@ -9490,7 +9519,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : '[NOT_CONNECTED]');
       return;
     }
-    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true });
+    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
     if (isAndroid) androidStopInFlightRef.current = true;
     playHaptic('commit');
     setStopPending(true);
@@ -11964,8 +11993,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const sessionModelGroupsEligible = !!currentSession && !!deviceId && !isSharedTaskPeer(deviceId)
     && (!pluginEngineTask || sessionAgentSwitchSupported)
-    && currentSession.source !== 'review'
-    && currentSession.status !== 'archived';
+    && currentSession.source !== 'review';
   const activeSessionModelGroupBinding = sessionModelGroupsEligible
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
@@ -13244,7 +13272,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const modelSheetWarningNotice = boundByokNeedsReselection
     ? t('session.common.boundByokReselect')
     : composerSelectedSourceDisconnected
-      ? t('models.unified.draftSourceUnavailable')
+      ? t(unavailableSelectionMessageKey({
+          providers: composerAgentCatalog.providers,
+          providerId: composerDisplaySession?.providerId,
+          modelId: composerDisplayModel,
+          agentKind: composerDisplayAgentKind,
+          visibility: composerAgentCatalog.modelVisibilityOverrides,
+        }))
       : null;
   const modelSheetUnified = useMemo(
     () => ({

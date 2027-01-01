@@ -71,7 +71,7 @@ async function fixture(test: TestContext, { pool = true } = {}) {
   let db = open('owner-a');
   const isProfileHeld = () => state.held;
   const recording = createHostUsageRecording({
-    pricing: {} as never, isOpenAiSubscriptionProviderId: () => false, readGatewayKey: () => null, codexProxyAuthInjection: () => 'env-key', isProfileHeld,
+    pricing: {} as never, isOpenAiSubscriptionProviderId: () => false, readGatewayKey: () => null, loadDeviceProviders: async () => undefined, codexProxyAuthInjection: () => 'env-key', isProfileHeld,
     onUsagePush: (_channel, payload) => { state.pushes.push(payload); },
   });
   t.after(() => recording.close());

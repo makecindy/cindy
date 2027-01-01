@@ -61,6 +61,20 @@ describe('phone fork recovery', () => {
     expect(alert).not.toHaveBeenCalled();
     expect(requestFork).toHaveBeenCalledTimes(modern ? 1 : 0);
   });
+  it.each(['legacy', 'request', 'receipt'])('explains that Cindy is closed on the Agent computer and keeps the choices (%s)', async (path) => {
+    const error = new Error('[PRECONDITION_FAILED] [REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_CODE_APP_NOT_RUNNING] The native history is unavailable');
+    if (path === 'legacy') { capabilities.mockResolvedValue({}); legacyFork.mockRejectedValueOnce(error); }
+    else if (path === 'request') requestFork.mockRejectedValue(error);
+    else requestFork.mockResolvedValueOnce({ state: 'failed', failure: error });
+    const { result } = renderHook(() => useForkRecovery(input()));
+    await act(async () => result.current.run('anchor'));
+    expect(alert).toHaveBeenCalledOnce();
+    expect(alert.mock.calls[0]!.slice(0, 2)).toEqual(['session.forkRecovery.unavailableTitle', 'deviceLink.remoteError.agentAppNotRunning']);
+    expect(alert.mock.calls[0]![2].map((button: { text: string }) => button.text)).toEqual([
+      'session.screen.forkCancel', 'session.forkRecovery.retry', path === 'legacy' ? 'session.forkRecovery.update' : 'session.forkRecovery.choose',
+    ]);
+    expect(onError).not.toHaveBeenCalled();
+  });
   it('preserves localized input-projection errors on a legacy host', async () => {
     capabilities.mockResolvedValue({});
     const { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } = await import('@cindy/maker-shared/agent-input-projection');

@@ -28,6 +28,10 @@ import {
   writeRetainedPayloadFile,
   type ToolResultRetention,
 } from '../cindy-brain/toolResultRetention.js';
+import {
+  deriveSessionRetentionTokenSecret,
+  resolvePersistedRetentionTokenSecret,
+} from './retentionTokenSecretCore.js';
 
 const decompressors: Record<string, (bytes: Uint8Array) => Promise<Buffer>> = {
   zstd: promisify(zstdDecompress),
@@ -42,7 +46,6 @@ const compressors: typeof decompressors = {
 };
 
 const MODEL_REQUEST_PATH_RE = /\/(?:responses|messages|chat\/completions)\/?(?:\?.*)?$/;
-const PROCESS_RETENTION_TOKEN_SECRET = randomBytes(32);
 
 export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
   file?: string;
@@ -85,6 +88,7 @@ export interface ModelRequestPayloadRunnerDeps {
   rootDir?: string;
   readOwnerId?: () => string;
   tokenSecret?: Buffer | string;
+  resolveTokenSecret?: () => Buffer | string;
 }
 
 function isModelRequestSelectionChanged(error: unknown): boolean {
@@ -117,7 +121,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   const retention = deps.retention ?? getToolResultRetention();
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
   const readOwnerId = deps.readOwnerId ?? activeOwnerScopeKey;
-  const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
+  const resolveTokenSecret = deps.tokenSecret !== undefined
+    ? () => deps.tokenSecret!
+    : (deps.resolveTokenSecret ?? resolvePersistedRetentionTokenSecret);
 
   const lastDiagnostic = new Map<string, number>();
   function diagnose(sessionId: string, reason: ModelRequestDiagnosticReason) {
@@ -209,9 +215,10 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         if (publicItems.length) retainedForPlugin = publicItems;
       } else {
         try {
+          const sessionTokenSecret = deriveSessionRetentionTokenSecret(resolveTokenSecret(), input.sessionId);
           const compacted = compactModelRequestForPlugin(
             pluginRequest,
-            (text, disambiguator = 0) => createHmac('sha256', tokenSecret)
+            (text, disambiguator = 0) => createHmac('sha256', sessionTokenSecret)
               .update(input.sessionId)
               .update('\0')
               .update(disambiguator ? `${disambiguator}\0` : '')
@@ -276,14 +283,16 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           if (!('phase' in data) || data.phase !== 'payload' || !data.retained?.length) return;
           const aliasesByToken = new Map<string, string>();
           const tokensByAlias = new Map<string, string>();
+          const isGrantCurrent = () => scope.isGrantCurrent() && installationCurrent();
+          const isDeliveryCurrent = async () => await scope.isConversationCurrent() && isGrantCurrent();
           const retained = data.retained.map(item => {
             const entry = retention.meta(item.token);
             const alias = (entry?.sessionId === input.sessionId && entry.ownerId === readOwnerId()
               ? retention.bindCompanionReader(item.token, {
                 grant: scope.grant,
                 pluginId: target.pluginId,
-                isCurrent: async () => await scope.isConversationCurrent()
-                  && scope.isGrantCurrent() && installationCurrent(),
+                isCurrent: isDeliveryCurrent,
+                isGrantCurrent,
               }) : undefined) ?? randomBytes(8).toString('hex');
             aliasesByToken.set(item.token, alias);
             tokensByAlias.set(alias, item.token);

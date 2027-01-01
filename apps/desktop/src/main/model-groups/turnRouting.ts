@@ -38,6 +38,7 @@ import { modelGroupAlignmentExpired, modelGroupAlignmentFitsContext, modelGroupF
 import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
 import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
+import { carryCooldownSource } from './sourceCooldown.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
@@ -112,6 +113,7 @@ export interface ModelGroupTurnDecisionSwitch {
   usesCredits?: true;
   disabledModel?: true;
   cooldown?: ModelGroupTurnSwitchCooldown;
+  cooldownUntilMs?: number;
   decisionId?: string;
   target: {
     agentKind: ModelGroupAgentKind;
@@ -414,7 +416,9 @@ export async function evaluateModelGroupBeforeSend(
       toLabel: `${chosenTrace.modelName} · ${chosenTrace.sourceName}`,
       ...(extra.fromSource ? { fromSource: extra.fromSource } : {}),
       ...(extra.disabledModel ? { disabledModel: true } : {}),
-      ...(cause === 'preflight-unavailable' && skippedCooldown ? { cooldown: skippedCooldown } : {}),
+      ...(cause === 'preflight-unavailable' && skippedCooldown
+        ? carryCooldownSource({ cooldown: skippedCooldown, cooldownUntilMs: currentTrace?.coolingUntilMs }, currentTrace)
+        : {}),
       ...(chosenTrace.why === 'creditsFallback' ? { usesCredits: true } : {}),
       ...(extra.decisionId ? { decisionId: extra.decisionId } : {}),
       target: {

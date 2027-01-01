@@ -909,7 +909,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
   }
 
   return {
-    isSupervised: () => supervised !== null,
+    isSupervised: () => supervised !== null && !disposed,
     maintenanceControl: supervised ? maintenanceControl : undefined,
     openDatabasePorts,
     registerWorkspaceReceipt,
