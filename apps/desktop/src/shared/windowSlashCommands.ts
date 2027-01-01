@@ -5,6 +5,7 @@ export const FIRST_SERVICE_CONNECTION_ARGUMENT = '--cindy-first-service-connecti
 export const HOST_SWITCH_ARGUMENT = '--cindy-host-switch';
 export const HOST_SWITCH_POSTPONED_TEXT = {
   check: 'profileHandover.SWITCH_POSTPONED',
+  busy: 'profileHandover.SWITCH_POSTPONED_BUSY',
   unsent: 'profileHandover.SWITCH_POSTPONED_UNSENT',
   sharing: 'profileHandover.SWITCH_POSTPONED_SHARING',
 } as const;

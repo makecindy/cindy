@@ -769,6 +769,54 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         throw error;
       }
     },
+    async readRemotePluginEngineSupport(deviceId: string): Promise<{
+      supportsPluginEngines: boolean;
+      pluginEngines: NonNullable<OrcaRemoteWorkerModelsResult['pluginEngines']>;
+    } | null> {
+      const owner = ownerToken();
+      assertOwner(owner);
+      try {
+        const devices = await refreshDeviceNames();
+        assertOwner(owner);
+        if (!devices.some(device => device.deviceId === deviceId && isExecutionDeviceCandidate(device))) {
+          return null;
+        }
+        const caps = await probeSupported(deviceId);
+        assertOwner(owner);
+        if (!caps || caps.pluginEngines !== true) {
+          return { supportsPluginEngines: false, pluginEngines: [] };
+        }
+        const request: OrcaRemoteWorkerModelsRequest = {
+          agentDeviceId: null,
+          ...(caps.modelCatalogSnapshot === true ? { snapshotOnly: true, omitLocations: true } : {}),
+        };
+        const result = await invoke(deviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [request]) as OrcaRemoteWorkerModelsResult;
+        assertOwner(owner);
+        if (
+          !result
+          || typeof result !== 'object'
+          || Array.isArray(result)
+          || (result.agentDeviceId ?? null) !== null
+          || result.pluginEngineCatalogUnavailable
+        ) {
+          return { supportsPluginEngines: true, pluginEngines: [] };
+        }
+        const pluginEngines = Array.isArray(result.pluginEngines)
+          ? result.pluginEngines.filter((engine) =>
+              Boolean(engine)
+              && typeof engine === 'object'
+              && typeof engine.providerId === 'string'
+              && typeof engine.available === 'boolean'
+              && Array.isArray(engine.models))
+          : [];
+        return {
+          supportsPluginEngines: true,
+          pluginEngines,
+        };
+      } catch {
+        return null;
+      }
+    },
     async findPendingOwnedWorker(input: { teamId: string; label: string; required?: boolean }) {
       const entry = findPendingOwnedWorker(input, input.required);
       if (!entry) return undefined;

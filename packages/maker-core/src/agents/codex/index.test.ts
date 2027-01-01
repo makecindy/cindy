@@ -9,6 +9,7 @@ import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import { applyPatch, formatPatch, parsePatch, reversePatch } from 'diff';
 import sharp from 'sharp';
+import { formatAsyncQuestionSupplement } from '@cindy/maker-shared/interaction';
 
 import {
   CodexAgent,
@@ -61,6 +62,7 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../
 import type { AgentEvent as CoreAgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import type { Logger } from '../../interfaces/logger.js';
 import {
+  AUTO_REVIEW_RETURN_GUIDANCE,
   AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE,
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
@@ -21357,6 +21359,60 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it.each([undefined, '123e4567-e89b-12d3-a456-426614174000'])(
+    'uses the official reviewer on XD once the host can route it (resume %s)', async (resumeSessionId) => {
+      const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext: vi.fn() }));
+      const host = installFakeHost(agent, (method) => method === Method.TurnStart ? { turn: { id: 'turn-xd-native' } } : undefined);
+      const handle = await agent.startSession({
+        sessionId: 'session-xd-native', model: 'openai/gpt-6.3-astra', providerId: 'xd', workingDir: '/repo',
+        permissionMode: 'auto', ...(resumeSessionId ? { resumeSessionId } : {}),
+      });
+      const started = resumeSessionId ? Method.ThreadResume : Method.ThreadStart;
+      expect(host.request.mock.calls.find(([method]) => method === started)?.[1])
+        .toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' });
+      expect(handle.getAutoReviewOwner?.()).toBe('native');
+
+      await handle.send({ type: 'user', content: 'hello' }, { turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'wechat', taskId: 'task-xd' }, confirmationSurface: 'channel', forceConfirmToolCall: () => false,
+      } });
+      expect(host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1])
+        .toMatchObject({ approvalPolicy: 'untrusted', sandboxPolicy: { type: 'readOnly' } });
+      expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+      await handle.close();
+    });
+
+  it('returns XD to the Cindy reviewer after the official reviewer fails', async () => {
+    const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext: vi.fn() }));
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-xd-native-failed', model: 'openai/gpt-6.3-astra', providerId: 'xd', workingDir: '/repo', permissionMode: 'auto',
+    });
+    expect(handle.getAutoReviewOwner?.()).toBe('native');
+    host.getThreadHandlers()?.autoApprovalReviewCompleted?.({
+      threadId: 'start-thread-id', turnId: 'turn-1', startedAtMs: 1, completedAtMs: 2, reviewId: 'review-xd', targetItemId: 'item-1',
+      decisionSource: 'agent', review: { status: 'timedOut', riskLevel: null, userAuthorization: null, rationale: null },
+      action: { type: 'networkAccess', target: 'https://example.com', host: 'example.com', protocol: 'https', port: 443 },
+    } as never);
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    await handle.send({ type: 'user', content: 'hello' });
+    expect(host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1])
+      .toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+    await handle.close();
+  });
+
+  it.each([
+    ['a remote task', { providerId: 'xd', remoteHostId: 'gpu-box' }],
+    ['another gateway provider', { providerId: 'custom-gateway' }],
+  ])('keeps the Cindy reviewer for %s', async (_label, route) => {
+    const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext: vi.fn() }));
+    installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-not-native', model: 'openai/gpt-6.3-astra', workingDir: '/repo', permissionMode: 'auto', ...route,
+    });
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    await handle.close();
+  });
+
   it('falls back to user approvals on XD without interrupting when the UI switches to Ask', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent, (method) => {
@@ -21469,7 +21525,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
-  it('opens the approval UI only when the lightweight reviewer explicitly returns ask', async () => {
+  it('returns two high-risk actions to the agent, then opens the approval UI for the third', async () => {
     const reviewAutoPermissionAction = vi.fn<AutoReviewDelegate>(async (_request) => ({
       verdict: 'ask' as const,
       reason: 'This action crosses a high-impact boundary.',
@@ -21491,17 +21547,20 @@ describe('CodexAgent MCP thread context hooks', () => {
     });
     handle.setInteractionResolver(resolver);
 
-    const result = await handlers.commandExecutionApproval({
+    const approve = (index: number) => handlers.commandExecutionApproval!({
       threadId: 'start-thread-id',
       turnId: 'turn-1',
-      itemId: 'cmd-1',
-      approvalId: 'approval-1',
-      command: 'npm install express',
+      itemId: `cmd-${index}`,
+      approvalId: `approval-${index}`,
+      command: `npm install express@${index}`,
       cwd: '/repo',
     });
 
-    expect(result).toEqual({ decision: 'accept' });
-    expect(reviewAutoPermissionAction).toHaveBeenCalledOnce();
+    expect(await approve(1)).toEqual({ decision: 'decline' });
+    expect(await approve(2)).toEqual({ decision: 'decline' });
+    expect(resolver).not.toHaveBeenCalled();
+    expect(await approve(3)).toEqual({ decision: 'accept' });
+    expect(reviewAutoPermissionAction).toHaveBeenCalledTimes(3);
     expect(resolver).toHaveBeenCalledOnce();
     const request = (resolver.mock.calls as unknown as Array<[InteractionRequest]>)[0]?.[0];
     expect(request?.kind).toBe('permission');
@@ -21765,6 +21824,14 @@ describe('CodexAgent MCP thread context hooks', () => {
       reason: scenario === 'system' ? 'interaction_timeout' : 'Do not change this document.' }));
     await handle.send({ type: 'user', content: 'Inspect my notes.' });
     const handlers = host.getThreadHandlers()!;
+    if (scenario === 'user' || scenario === 'system') {
+      for (const itemId of ['returned-1', 'returned-2']) {
+        await handlers.commandExecutionApproval!({ threadId: 'start-thread-id', turnId: 'feedback-lifecycle',
+          itemId, command: `python3 ${itemId}.py`, cwd: '/repo' });
+      }
+      expect(JSON.stringify(host.request.mock.calls)).toContain(AUTO_REVIEW_RETURN_GUIDANCE);
+      host.request.mockClear();
+    }
     const approval = handlers.commandExecutionApproval!({ threadId: 'start-thread-id', turnId: 'feedback-lifecycle',
       itemId: 'denial', command: 'python3 rewrite.py', cwd: '/repo' });
     if (scenario === 'turn-ended') {
@@ -21781,7 +21848,8 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(JSON.stringify(steers)).toContain('the user did not reject it');
       expect(JSON.stringify(steers)).not.toContain('User denied');
     }
-    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart))
+      .toHaveLength(scenario === 'user' || scenario === 'system' ? 0 : 1);
     await handle.close();
   });
 
@@ -25387,6 +25455,25 @@ describe('CodexAgent MCP thread context hooks', () => {
       }
     },
   );
+
+  it.each([false, true])('clarifies late-answer context only for a marked question reply (%s)', async marked => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, method =>
+      method === Method.TurnStart ? { turn: { id: 'answer-turn' } } : undefined);
+    const handle = await agent.startSession({ sessionId: 'async-answer', model: 'gpt-5.4', workingDir: '/repo' });
+    const id = JSON.stringify(['request_user_input_async', 'question-item', 0]);
+    const text = formatAsyncQuestionSupplement([{ id, question: 'Which scope?' }], { [id]: 'Personal' }, { late: true });
+    try {
+      await handle.send({ type: 'user', content: text }, marked ? { [ASYNC_QUESTION_ANSWER]: true } : undefined);
+      const turn = host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1] as TurnStartParams;
+      const expected = marked
+        ? text.replace('This is a delayed answer to an earlier question.', 'The user has now responded to an earlier question.')
+        : text;
+      expect(turn.input).toContainEqual({ type: 'text', text: expected });
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('only dispatches a new async question after release when a completed-only Worker question is replayed', async () => {
     const agent = new CodexAgent(createDeps());
@@ -45999,13 +46086,56 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
       await handle.close();
       const events = [];
       for await (const event of handle.events()) events.push(event);
-      const notices = events.filter(event => event.type === 'error' || event.standaloneText);
-      const unavailable = { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE' };
-      expect(notices).toMatchObject(state === 'failed' && serverName === 'cindy_helper' ? [
-        { type: 'error', data: unavailable },
-        { type: 'text', standaloneText: true, data: unavailable },
-      ] : []);
+      expect(events.filter(event => event.type === 'error' || event.standaloneText)).toEqual([]);
     } finally { await agent.dispose(); }
+  });
+
+  const helperNotices = async (handle: { events(): AsyncIterable<{ type: string; standaloneText?: boolean; data: unknown }> }) => {
+    const notices = [];
+    for await (const event of handle.events()) {
+      if (event.standaloneText && (event.data as { code?: string }).code === 'CINDY_EXPECTED_HELPER_UNAVAILABLE') notices.push(event);
+    }
+    return notices;
+  };
+  const helperCount = serverName === 'cindy_helper' ? 1 : 0;
+
+  it('stays silent on resume until an input reaches the adapter', async () => {
+    const { agent, host, handle } = await setup('failed');
+    await handle.close();
+    expect(await helperNotices(handle)).toEqual([]);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(1);
+    expect(host.request.mock.calls.some(([method]) => method === Method.ThreadBackgroundTerminalsList)).toBe(false);
+    expect(host.request.mock.calls.some(([method]) => method === Method.TurnStart)).toBe(false);
+    await agent.dispose();
+  });
+  it.each([
+    ['recovers', true, async () => ({ data: [] }), 0, 2],
+    ['stays failed', false, async () => ({ data: [] }), helperCount, 2],
+    ['is busy', true, async () => ({ data: [{}] }), helperCount, 1],
+  ] as const)('warns after the recovery decision when the gateway %s', async (_, recover, background, notices, resumes) => {
+    const { agent, host, handle } = await setup('failed', background, recover);
+    await handle.send({ type: 'user', content: 'first input' });
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'helper-turn', status: 'completed' } });
+    await handle.send({ type: 'user', content: 'second input' });
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(resumes);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(2);
+    await handle.close();
+    expect(await helperNotices(handle)).toHaveLength(notices);
+    await agent.dispose();
+  });
+  it('keeps the confirmed failure visible when Stop interrupts the recovery decision', async () => {
+    let release!: (value: unknown) => void;
+    const background = new Promise<unknown>(resolve => { release = resolve; });
+    const { agent, host, handle } = await setup('failed', () => background);
+    const send = handle.send({ type: 'user', content: 'not dispatched' }, { throwOnStartFailure: true });
+    const rejected = expect(send).rejects.toThrow();
+    await waitForExpectation(() => expect(host.request.mock.calls.some(([m]) => m === Method.ThreadBackgroundTerminalsList)).toBe(true));
+    await handle.abort();
+    release({ data: [] });
+    await rejected;
+    await handle.close();
+    expect(await helperNotices(handle)).toHaveLength(helperCount);
+    await agent.dispose();
   });
 
   it('cold-resumes the intact thread once before dispatching the pending input', async () => {

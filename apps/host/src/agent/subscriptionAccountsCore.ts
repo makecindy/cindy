@@ -1,5 +1,5 @@
-import { AgentStartupStoppedError, NATIVE_SUBSCRIPTION_ACCOUNT, resolveAgentCredentialMode, type AgentKind, type AuthState, type BaseAgent,
-  type ForkSdkSessionOptions, type NativeSubscriptionAccount, type StartSessionOptions } from '@cindy/maker-core';
+import { AgentStartupStoppedError, isTerminalTurnEvent, NATIVE_SUBSCRIPTION_ACCOUNT, resolveAgentCredentialMode, type AgentKind,
+  type AgentSessionHandle, type AuthState, type BaseAgent, type ForkSdkSessionOptions, type NativeSubscriptionAccount, type StartSessionOptions } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { providerGroupMemberUsageState } from '../../../desktop/src/main/provider-group/usage.js';
 import { createSubscriptionAccountAgents, type SubscriptionAccountAgentPorts,
@@ -7,13 +7,14 @@ import { createSubscriptionAccountAgents, type SubscriptionAccountAgentPorts,
 import { apiKeyPoolMember, apiKeyPoolMembers, legacyApiKeyPoolBindingRemoved } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readCreatedSubscriptionProvidersIfReadable,
   resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import { poolBoundBelowReserve, poolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { poolBoundReserveHold, poolReserveHold, type PoolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { accountDirectory, accountOwnerPrefix, defaultPool, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, readPool,
   replaceTaskAccountBinding } from '../../../desktop/src/main/subscription-accounts/store.js';
 import type { SubscriptionAccountView, SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { CHATGPT_MODEL_PREFIX } from '../../../desktop/src/shared/subscriptionModels.js';
 import type { HostChatgptAccounts } from './chatgptAccountsCore.js';
-import { defaultAccountBound, type createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
+import type { HostSubscriptionAccountCommands } from './subscriptionAccountCommandsCore.js';
+import { defaultAccountBound, LOGIN_REQUIRED, SIGNING_IN, type createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFacts, HostSubscriptionAccountFactsSource } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
 
 export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
@@ -23,11 +24,13 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
   linked: '关联到外部登录的账号，那份登录可能随时被别的程序换成别人。每次启动和每次发送前都不看缓存、重读一次，对不上就要求重新登录，和桌面一致。',
   mixed: '含 API 密钥成员的 ChatGPT 池在普通任务里明确拒绝，不跳过密钥成员去用订阅账号。分组自己的分配路径不受影响。旧版本把任务记在某个 API 密钥上、那个连接后来被删掉时，任务没有别的账号记录也没有智能路由的选择，就拒绝，不改用主账号。',
   unselected: '没带账号就走到引擎的启动和派生，由 guardUnselectedAccount 再查一次：账号文件读不出、独立连接已不存在、任务绑着别的账号或智能路由选了别的账号时拒绝，不落到主账号。',
+  mainFirst: '主账号在建立账号列表之前就开着的任务没有租约，由 followMainAccount 补上同样的保护：正在回复时算作占用，不能重新登录或移除；登录中、或重新登录成了别人时，下一条消息拒绝发送。中途换供应商或模型后按新的来源重新判断。',
+  waiting: '一轮回复结束后，任务可能还在等后台子代理或后台命令，完成时引擎会自己接着跑，不经过发送检查。重新登录和移除前用 occupied 直接问每个开着的任务，还在等的也算占用，不另外记数。引擎进程意外退出时任务不会再调 close，所以事件流一结束也算任务结束，否则账号会一直显示正在使用。一直开着的服务类命令（例如开发服务器）不算，否则账号过期后没法重新登录。',
   handoff: '进行中的任务换到另一个订阅连接时，原会话的历史在原账号目录里，不能直接续。needsNewSession 先确认新连接有可用账号（只试算，不占名额，也不影响下一个任务轮到谁），再让发送前的恢复步骤用已有对话另起会话。没有账号记录的旧 Claude 会话按主账号算；没有账号记录的旧 Codex、Pi 会话能带着历史直接换账号，和桌面一致。新连接不可用就报错，任务留在原处。',
   routedChange: '智能路由在任务中途换账号或换连接时，用 routedChange 先改写任务账号，再另起会话；写库失败会还原，路由提交前不启动。',
   placement: '账号归属文件读不出时，分不清哪个账号属于独立连接，没有账号记录的新任务一律拒绝；已有记录的任务照旧用原账号。',
   limit: '额度用完只停下并记录冷却，不自动换号；observeFailure 对外恒为 false。Claude 账号在启动前就拒绝；ChatGPT 账号可能还有额外额度，已绑定的任务照旧交给 OpenAI 判断，和桌面一致。',
-  reserve: '别的电脑或分享来宾来用时，按本机设的最低保留配额停下。已绑定或指定了账号的任务由启动租约拒绝；没有账号表、只有 ChatGPT 主登录时，由 readLegacySubscriptionBelowReserve 在启动和每次发送前拒绝。它和 runHost 发送前的检查读同一处：同一份登录的实时额度和存下来的记录，哪个新用哪个，只更新记录里有的那几项限额，和桌面一致。都没有时先重读一次，仍没有就按读不到额度拦下。读到了但账号本来就没有限额的照常放行。没写明属于哪个登录的记录，要先读到过这份登录自己的额度才算数。设了保留配额时，ChatGPT 额度超过 30 秒就重读，Claude 只在接近保留线时才这么勤。本人在本机直接选用时，也按智能路由的最低保留配额检查。',
+  reserve: '别的电脑或分享来宾来用时，按本机设的最低保留配额停下。已绑定或指定了账号的任务由启动租约拒绝；没有账号表、只有 ChatGPT 主登录时，由 readLegacySubscriptionBelowReserve 在启动和每次发送前拒绝。它和 runHost 发送前的检查读同一处：同一份登录的实时额度和存下来的记录，哪个新用哪个，只更新记录里有的那几项限额，和桌面一致。都没有时先重读一次，仍没有就按读不到额度拦下。读到了但账号本来就没有限额的照常放行。没写明属于哪个登录的记录，要先读到过这份登录自己的额度才算数。设了保留配额时，ChatGPT 额度超过 30 秒就重读，Claude 只在接近保留线时才这么勤。本人在本机直接选用时，也按智能路由的最低保留配额检查。没进账号表的单独 ChatGPT 登录由 readStandaloneReserveHold 在每次发送前检查，和桌面共用 standaloneCodexReserveCore；登录文件或额度读不出就停下，已登出和用 API 密钥的照常交给引擎。',
   login: '主账号或旧式独立 ChatGPT 连接登录、退出后，loginChanged 立即作废这个账号的缓存并重读（没有账号表、只登录了一个账号时也一样），刚登录完就能发消息，也不显示上一个登录的额度。换登录的途中（settled 为 false）只作废不重读，否则会拿旧登录又启动一次 Codex；主 ChatGPT 账号要等旧进程关掉（onAuthBoundary）才算换完。',
   handover: '桌面占用资料期间可能给任务换账号、新建独立连接或改智能路由的选择。交还后第一次读账号文件、归属文件和智能路由绑定都会重新读盘，不用占用前的缓存，也不把旧账号写回去。',
   view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。分享额度和分组经 activeHostSubscriptionAccounts().facts 读它，不另建一份；那里提供 facts、known、onAccountChange，分组还可以经 credentialOf、rejectCredential 上报坏登录；分享只用前三个；都不能作废登录。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。没有绑定到 Cindy 的主账号一律当作未登录，不看之前读到的登录状态，所以智能路由不会把任务记到它名下。',
@@ -46,6 +49,7 @@ export interface HostSubscriptionAccountsPorts {
   allocators: Record<SubscriptionProvider, Allocator>;
   chatgpt: HostChatgptAccounts;
   readLegacySubscriptionBelowReserve: SubscriptionAccountAgentPorts['readLegacySubscriptionBelowReserve'];
+  readStandaloneReserveHold(providerId: string, model: string, reservePercent: number): Promise<PoolReserveHold | null>;
   held(): boolean;
   holdGeneration(): number;
   changed(provider: SubscriptionProvider): void;
@@ -88,10 +92,79 @@ async function mainAccountKind(agent: AgentKind, options: UnselectedStart, routi
   return state.authenticated && state.authSource === 'oauth' ? native : undefined;
 }
 
-function guardUnselectedAccount<T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T {
+interface MainAccountUse {
+  assertUsable(kind: SubscriptionProvider): void;
+  turn(task: symbol, kind: SubscriptionProvider | undefined): void;
+  opened(handle: AgentSessionHandle, account: () => string | undefined): () => void;
+  idle(account: NativeSubscriptionAccount): void;
+}
+
+const accountKey = (kind: SubscriptionProvider, accountId: string) => `${accountOwnerPrefix()}:${kind}:${accountId}`;
+const occupied = (handle: AgentSessionHandle) => handle.isTurnRunning?.() === true || (handle.countPendingWakeContinuations?.() ?? 0) > 0
+  || handle.listBackgroundTasks?.().some(task => task.backgroundCommandKind !== 'service') === true;
+
+function followOpenTask(handle: AgentSessionHandle, main: MainAccountUse, account: () => string | undefined, idle: () => void): AgentSessionHandle {
+  const forget = main.opened(handle, account);
+  const ended = () => { forget(); idle(); };
+  return new Proxy(handle, {
+    get(target, property) {
+      if ((property === 'close' || property === 'detach') && target[property]) return async (...args: Parameters<AgentSessionHandle['close']>) => {
+        const result = await target[property]!(...args);
+        ended();
+        return result;
+      };
+      if (property === 'events') return async function* () {
+        try { yield* target.events(); } finally { ended(); }
+      };
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+function followMainAccount(handle: AgentSessionHandle, started: UnselectedStart, first: SubscriptionProvider | undefined, main: MainAccountUse,
+  kindOf: (options: UnselectedStart) => Promise<SubscriptionProvider | undefined>): AgentSessionHandle {
+  const task = Symbol('main-account-task');
+  let kind = first;
+  let using = { providerId: started.providerId, model: started.model };
+  const running = (value: boolean) => main.turn(task, value ? kind : undefined);
+  return new Proxy(followOpenTask(handle, main, () => kind && accountKey(kind, 'default'), () => running(false)), {
+    get(target, property) {
+      if (property === 'send') return async (...args: Parameters<AgentSessionHandle['send']>) => {
+        if (kind) main.assertUsable(kind);
+        running(true);
+        try {
+          return await target.send(...args);
+        } catch (error) {
+          running(false);
+          throw error;
+        }
+      };
+      if (property === 'events') return async function* () {
+        for await (const event of target.events()) {
+          if (isTerminalTurnEvent(event)) running(false);
+          else if (event.type === 'status' && (event.data as { isRunning?: boolean })?.isRunning) running(true);
+          yield event;
+        }
+      };
+      if (property === 'setModel' && target.setModel) return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
+        const next = { providerId: args[1]?.providerId !== undefined ? args[1].providerId : using.providerId, model: args[0] };
+        const nextKind = await kindOf(next);
+        await target.setModel!(...args);
+        using = next;
+        kind = nextKind;
+      };
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+function guardUnselectedAccount<T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting, main: MainAccountUse): T {
+  const kindOf = async (options: UnselectedStart) => agent.kind === 'acp' ? undefined : mainAccountKind(agent.kind, options, routing);
   const check = async (options: UnselectedStart, keys: string[], sessionId?: string) => {
     if (options[NATIVE_SUBSCRIPTION_ACCOUNT] || options.remoteHostId) return;
-    const kind = agent.kind === 'acp' ? undefined : await mainAccountKind(agent.kind, options, routing);
+    const kind = await kindOf(options);
     if (!kind) return;
     const providerId = options.providerId?.trim();
     const readable = readOpenAiLegacyAccountsIfReadable() !== null;
@@ -99,16 +172,21 @@ function guardUnselectedAccount<T extends BaseAgent>(agent: T, routing: Subscrip
     const chosen = [...keys.map(key => readAccountBinding(key, kind)?.accountId), routed];
     if (!readable || separateConnectionKind(providerId ?? '') || (!routed && lostApiKey(kind, providerId || kind, keys))
       || chosen.some(accountId => (accountId ?? 'default') !== 'default')) throw new Error(UNAVAILABLE);
+    return kind;
   };
   return new Proxy(agent, {
     get(target, property) {
       if (property === 'startSession') return async (options: StartSessionOptions) => {
+        let kind: SubscriptionProvider | undefined;
         try {
-          await check(options, [`task:${options.sessionId}`, `native:${options.resumeSessionId}`], options.sessionId);
+          kind = await check(options, [`task:${options.sessionId}`, `native:${options.resumeSessionId}`], options.sessionId);
         } catch (error) {
           throw new AgentStartupStoppedError(error);
         }
-        return target.startSession(options);
+        const handle = await target.startSession(options);
+        const own = options[NATIVE_SUBSCRIPTION_ACCOUNT];
+        if (own) return followOpenTask(handle, main, () => own.id, () => main.idle(own));
+        return options.remoteHostId ? handle : followMainAccount(handle, options, kind, main, kindOf);
       };
       if (property === 'forkSdkSession') return async (options: ForkSdkSessionOptions) => {
         await check(options, [`native:${options.sourceSdkSessionId}`]);
@@ -124,6 +202,8 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
   const { facts, allocators, chatgpt } = ports;
   const owner = activeOwnerScopeKey();
   const reads = new Map<string, Promise<HostSubscriptionAccountFacts | null>>();
+  const mainTurns = new Map<symbol, SubscriptionProvider>();
+  const open = new Set<{ handle: AgentSessionHandle; account(): string | undefined }>();
   const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && !ports.held();
   const assertCurrent = () => { if (!current()) throw new Error('Subscription account owner changed'); };
   const captureCheck = () => {
@@ -132,6 +212,29 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       assertCurrent();
       if (ports.holdGeneration() !== generation) throw new Error('Subscription account owner changed');
     };
+  };
+
+  const leases = new WeakMap<NativeSubscriptionAccount['assertCurrent'], () => void>();
+  const main: MainAccountUse = {
+    idle: account => leases.get(account.assertCurrent)?.(),
+    opened(handle, account) {
+      const task = { handle, account };
+      open.add(task);
+      return () => { open.delete(task); };
+    },
+    assertUsable(kind) {
+      const known = facts.known(kind, 'default');
+      if (known?.signingIn) throw new Error(SIGNING_IN);
+      if (kind === 'anthropic' && !known?.authenticated && readPool(kind)?.accounts.some(account => account.id === 'default' && account.reloginIdentity))
+        throw new Error(LOGIN_REQUIRED);
+    },
+    turn(task, kind) {
+      const before = mainTurns.get(task);
+      if (before === kind) return;
+      if (kind) mainTurns.set(task, kind);
+      else mainTurns.delete(task);
+      for (const changed of new Set([before, kind])) if (changed && readPool(changed)) ports.changed(changed);
+    },
   };
 
   function refresh(kind: SubscriptionProvider, accountId: string, before: HostSubscriptionAccountFacts | null, late: () => boolean) {
@@ -213,28 +316,30 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       lease.release();
       throw error;
     }
+    const account: NativeSubscriptionAccount = {
+      ...profile,
+      id: accountKey(kind, accountId),
+      defaultProfile: accountId === 'default',
+      assertCurrent: assertLease,
+      async readState(): Promise<AuthState> {
+        assertLease();
+        const info = await facts.facts(kind, accountId, assertCurrent);
+        assertLease();
+        if (!info || info.unavailable) throw new Error(UNAVAILABLE);
+        return { authenticated: info.authenticated, authSource: 'oauth', ...(info.identity ? { identity: info.identity } : {}),
+          ...(info.authenticated ? {} : { errorReason: 'not_connected' }) };
+      },
+      invalidateAuth(_reason, token) {
+        assertLease();
+        if (kind === 'openai' && token) chatgpt.rejectToken(accountId, token);
+        facts.rejectCredential(kind, accountId, { owner, ...(kind === 'openai' && token ? { token } : {}) });
+      },
+    };
+    leases.set(assertLease, () => lease.running(false));
     return {
       accountId,
       pinned: lease.pinned,
-      account: {
-        ...profile,
-        id: `${accountOwnerPrefix()}:${kind}:${accountId}`,
-        defaultProfile: accountId === 'default',
-        assertCurrent: assertLease,
-        async readState(): Promise<AuthState> {
-          assertLease();
-          const info = await facts.facts(kind, accountId, assertCurrent);
-          assertLease();
-          if (!info || info.unavailable) throw new Error(UNAVAILABLE);
-          return { authenticated: info.authenticated, authSource: 'oauth', ...(info.identity ? { identity: info.identity } : {}),
-            ...(info.authenticated ? {} : { errorReason: 'not_connected' }) };
-        },
-        invalidateAuth(_reason, token) {
-          assertLease();
-          if (kind === 'openai' && token) chatgpt.rejectToken(accountId, token);
-          facts.rejectCredential(kind, accountId, { owner, ...(kind === 'openai' && token ? { token } : {}) });
-        },
-      },
+      account,
       assertDispatchable(next) {
         assertCurrent();
         lease.assertDispatchable(next ?? running);
@@ -298,6 +403,9 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     settleOpenAiGroupAccountHealth: async () => {},
   });
 
+  const running = (kind: SubscriptionProvider, accountId: string) => allocators[kind].load(accountId)
+    + (accountId === 'default' ? [...mainTurns.values()].filter(used => used === kind).length : 0);
+
   return {
     read,
     facts: {
@@ -307,12 +415,13 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       rejectCredential: facts.rejectCredential,
       onAccountChange: facts.onAccountChange,
     },
-    async belowReserve(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<boolean | undefined> {
+    async boundReserveHold(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<PoolReserveHold | false | undefined> {
       const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
-      if (info?.unavailable) return reservePercent > 0;
+      if (info?.unavailable) return reservePercent > 0 && 'quotaUnreadable';
       return info?.authenticated
-        ? poolBoundBelowReserve(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
+        ? poolBoundReserveHold(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
     },
+    readStandaloneReserveHold: ports.readStandaloneReserveHold,
     captureCheck,
     loginChanged(providerId: string, settled = true): void {
       const kind = providerId === 'anthropic' ? 'anthropic' : 'openai';
@@ -330,7 +439,9 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       return known.includes(null) ? undefined : false;
     },
     unreadable: (providerId: string) => serving(providerId).some(account => account.known?.unavailable === true),
-    running: (kind: SubscriptionProvider, accountId: string) => allocators[kind].load(accountId),
+    running,
+    occupied: (kind: SubscriptionProvider, accountId: string) => running(kind, accountId) > 0
+      || [...open].some(task => task.account() === accountKey(kind, accountId) && occupied(task.handle)),
     cooling(kind: SubscriptionProvider, accountId: string): Record<string, number> | undefined {
       const scopes = allocators[kind].memoryCooling(kind, accountId);
       return typeof scopes === 'object' ? scopes : undefined;
@@ -364,11 +475,12 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       };
     },
     wrap: <T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T =>
-      agents.withSubscriptionAccounts(guardUnselectedAccount(agent, routing), routing),
+      agents.withSubscriptionAccounts(guardUnselectedAccount(agent, routing, main), routing),
   };
 }
 
-export type HostSubscriptionAccounts = ReturnType<typeof createHostSubscriptionAccountsCore>;
+export type HostSubscriptionAccounts = ReturnType<typeof createHostSubscriptionAccountsCore>
+  & Pick<HostSubscriptionAccountCommands, 'signingIn'> & { change: HostSubscriptionAccountCommands['run'] };
 
 let active: HostSubscriptionAccounts | null = null;
 

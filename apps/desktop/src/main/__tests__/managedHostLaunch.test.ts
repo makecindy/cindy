@@ -40,7 +40,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   launcher.postponeManagedSwitch();
-  await rm(appData, { recursive: true, force: true });
+  await rm(appData, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 function installed(host: string) {
@@ -282,6 +282,9 @@ it('after a check that did not pass this run stays on Desktop and the next start
   launcher.postponeManagedSwitch('unsent');
   expect(launcher.managedSwitchPostponed()).toBe(true);
   expect(launcher.managedSwitchPostponedReason()).toBe('unsent');
+  launcher.postponeManagedSwitch('busy');
+  expect(launcher.managedSwitchPostponed()).toBe(true);
+  expect(launcher.managedSwitchPostponedReason()).toBe('busy');
   expect(launcher.hasManagedRetirement()).toBe(false);
   expect(launcher.requestManagedRetirement(owner)).toBe(false);
   expect(launcher.pendingManagedRetirement(f.source, owner)).toBeUndefined();
@@ -361,7 +364,7 @@ await import(${JSON.stringify(host('src/main.ts'))});
   const hint = vi.fn(() => true);
   const gate = createRoutineHandoverGate({
     handingOver: launcher.hasManagedRetirement, working: async () => [], unsent: async () => [], sharing: async () => 'none', stayNow: () => null, ownerRoot: () => path.join(f.source, 'owners', 'a'),
-    waiting: async () => [], check: checked, retire: () => { launcher.requestManagedRetirement(owner); },
+    waiting: async () => [], check: checked, retire: () => launcher.requestManagedRetirement(owner),
     postpone: launcher.postponeManagedSwitch, hint, show: () => false, notify: () => false, onShowable: () => () => {},
   });
   await gate.signedIn();

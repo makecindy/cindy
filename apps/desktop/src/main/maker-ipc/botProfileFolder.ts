@@ -15,6 +15,7 @@ import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { BOT_SKILL_SLOTS, botSkillSlot, isBotSkillTouched, logBotSkillMigrationConflict } from './botSkillMigrationState.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
 import { BotSkillMigrationAdmissionError, captureBotSkillMigrationAdmission, type BotSkillMigrationAdmission } from './botSkillMigrationAdmission.js';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
@@ -881,7 +882,8 @@ export async function migrateHostBotSkillHomeExclusively(scope: BotSkillMigratio
     const workspace = projectMode ? await captureWorkspaceResources(ownerRoot, botId) : undefined;
     const checkPlacement = () => { checkTarget(); workspace?.assertCurrent(); };
     checkPlacement();
-    return migrateHostBotSkillHome(ownerRoot, profileRoot, botId, projectMode, checkPlacement, workspace?.directory, beforeProfileImport);
+    return trackManualTeammateWrite({ botId, workspace: workspace?.directory }, () =>
+      migrateHostBotSkillHome(ownerRoot, profileRoot, botId, projectMode, checkPlacement, workspace?.directory, beforeProfileImport));
   });
 }
 

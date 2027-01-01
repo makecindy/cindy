@@ -412,8 +412,10 @@ export function BotGroupComposer({
   }, [groupId, thread, conversationKind, topicMode, openTopicComposer]);
   const attachmentsRef = useRef(attachmentState.attachments);
   attachmentsRef.current = attachmentState.attachments;
-  const quoteRef = useRef(quote?.view ?? null);
-  quoteRef.current = quote?.view ?? null;
+  const activeQuote = topicMode && !thread ? null : quote;
+  const activeQuoteView = activeQuote?.view ?? null;
+  const quoteRef = useRef(activeQuoteView);
+  quoteRef.current = activeQuoteView;
   const quoteView = quote?.view ?? null;
   const focusInputOnMenuCloseRef = useRef(false);
   const sendingRef = useRef(false);
@@ -481,9 +483,8 @@ export function BotGroupComposer({
   const showStop = !voice.isBusy && !thread && canStop && running && !plugin && caption.length === 0 && attachmentCount === 0 && !hasPendingAttachments;
 
   useEffect(() => {
-    if (quoteView && topicMode && !thread) openTopicComposer();
-    else if (quoteView) textareaRef.current?.focus();
-  }, [quoteView, topicMode, thread, openTopicComposer]);
+    if (activeQuoteView) textareaRef.current?.focus();
+  }, [activeQuoteView]);
   const previousSelectionQuoteCount = useRef(0);
   useEffect(() => {
     if (selectionQuotes.length > previousSelectionQuoteCount.current) {
@@ -708,7 +709,7 @@ export function BotGroupComposer({
             setTopicTitle(entry.input.title);
           }
           if (topicMode && !thread) setTopicComposerOpen(true);
-          if (entry.quote && !quoteRef.current) {
+          if (!topicMode && entry.quote && !quoteRef.current) {
             quoteRef.current = entry.quote;
             onQuoteChangeRef.current?.(entry.quote);
           }
@@ -723,6 +724,7 @@ export function BotGroupComposer({
   );
 
   const send = async () => {
+    const sentQuote = quoteRef.current;
     if (plugin?.organization) {
       if (!canSend || sendingRef.current) return;
       const owner = getDataOwnerGeneration();
@@ -761,7 +763,6 @@ export function BotGroupComposer({
     const files: readonly AttachedFile[] = attachmentState.attachments;
     const mentions = mention.resolve(text);
     const tracked = mention.tracked;
-    const sentQuote = quoteRef.current;
     const sentTitle = topicMode && !thread ? normalizeBotGroupTopicTitle(topicTitleRef.current) : null;
     const fields = {
       groupId,
@@ -968,7 +969,7 @@ export function BotGroupComposer({
       return;
     }
     if (mention.onKeyDown(event)) return;
-    if (event.key === 'Escape' && quote && onQuoteChange) {
+    if (event.key === 'Escape' && activeQuote && onQuoteChange) {
       event.preventDefault();
       onQuoteChange(null);
       return;
@@ -1110,9 +1111,9 @@ export function BotGroupComposer({
               </span>
             </div>
           ) : null}
-          {quote && onQuoteChange ? (
+          {activeQuote && onQuoteChange ? (
             <BotGroupQuotePreview
-              display={quote.display}
+              display={activeQuote.display}
               onRemove={() => {
                 onQuoteChange(null);
                 textareaRef.current?.focus();
