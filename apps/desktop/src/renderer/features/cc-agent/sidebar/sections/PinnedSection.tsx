@@ -121,6 +121,8 @@ function ViewStyleMenu({
         ).map((opt) => (
           <DropdownMenuItem
             key={opt.value}
+            role="menuitemradio"
+            aria-checked={sortBy === opt.value}
             onSelect={() => setSortBy(opt.value)}
             className={MENU_ITEM_CLASS}
           >
@@ -138,6 +140,8 @@ function ViewStyleMenu({
         {OPTIONS.map((opt) => (
           <DropdownMenuItem
             key={opt.value}
+            role="menuitemradio"
+            aria-checked={mode === opt.value}
             onSelect={() => setMode(opt.value)}
             className={MENU_ITEM_CLASS}
           >

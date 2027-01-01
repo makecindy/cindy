@@ -545,7 +545,7 @@ export default {
       const chooseSort = async key => {
         await subject.getByRole('button', { name: await ui.t('ccAgent.sidebar.pinned'), exact: true }).hover();
         await subject.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
-        await page.getByRole('menuitem', { name: await ui.t(key), exact: true }).click();
+        await page.getByRole('menuitemradio', { name: await ui.t(key), exact: true }).click();
       };
       await chooseSort('ccAgent.sidebar.filterSortBy.activity');
       await row('pinned-2').dragTo(row('pinned-0'));
@@ -591,14 +591,22 @@ export default {
       const titles = () => page.locator('[data-sortable-id]')
         .evaluateAll(rows => rows.map(row => row.getAttribute('data-sortable-id')));
       assert.deepEqual(await titles(), ['pinned-0', 'pinned-1', 'pinned-2']);
+      const expectSort = async (current) => assert.deepEqual(
+        await Promise.all(['manual', 'activity'].map(async key => page
+          .getByRole('menuitemradio', { name: await ui.t(`ccAgent.sidebar.filterSortBy.${key}`), exact: true })
+          .getAttribute('aria-checked'))),
+        ['manual', 'activity'].map(key => String(key === current)),
+      );
       await openMenu();
+      await expectSort('manual');
       await ui.capture('sorting-menu');
-      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.filterSortBy.activity'), exact: true }).click();
+      await page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.filterSortBy.activity'), exact: true }).click();
       assert.deepEqual(await titles(), ['pinned-2', 'pinned-1', 'pinned-0']);
       assert.equal(await page.evaluate(() => localStorage.getItem('cc-agent.sidebar.pinnedSortBy')), 'recency');
       await ui.capture('recent-first');
       await openMenu();
-      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.filterSortBy.manual'), exact: true }).click();
+      await expectSort('activity');
+      await page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.filterSortBy.manual'), exact: true }).click();
       assert.deepEqual(await titles(), ['pinned-0', 'pinned-1', 'pinned-2']);
       await ui.capture('manual-restored');
       await openMenu();
