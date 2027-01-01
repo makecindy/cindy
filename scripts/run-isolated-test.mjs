@@ -501,6 +501,10 @@ function removeOwnedSandboxDirectory(sandboxRoot, { expectedIdentity = null } = 
   return { removedRoot: root };
 }
 
+function sameFileIdentity(a, b) {
+  return Boolean(a && b && a.dev === b.dev && a.ino === b.ino);
+}
+
 function assertSafeReceiptPath(receiptPath, sandboxRoot, cleanup) {
   let st;
   try {
@@ -529,6 +533,18 @@ function assertSafeReceiptPath(receiptPath, sandboxRoot, cleanup) {
       `--receipt cannot overwrite sandbox marker: ${receiptPath}`,
     );
   }
+  if (st) {
+    let markerStat = null;
+    try {
+      markerStat = readBigIntLstat(markerPath);
+    } catch {}
+    if (sameFileIdentity(st, markerStat)) {
+      throw createIsolationError(
+        "ISOLATION_INVALID_SANDBOX",
+        `--receipt cannot overwrite sandbox marker: ${receiptPath}`,
+      );
+    }
+  }
   if (cleanup === "all" && isPathWithinDirectory(receiptPath, sandboxRoot)) {
     throw createIsolationError(
       "ISOLATION_INVALID_SANDBOX",
@@ -537,22 +553,34 @@ function assertSafeReceiptPath(receiptPath, sandboxRoot, cleanup) {
   }
 }
 
-function writeReceiptNoFollow(receiptPath, payload) {
+function writeReceiptNoFollow(receiptPath, payload, sandboxRoot) {
   fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
   const openFlags =
     fs.constants.O_WRONLY |
     fs.constants.O_CREAT |
-    fs.constants.O_TRUNC |
     (fs.constants.O_NOFOLLOW ?? 0);
+  const markerPath = path.join(sandboxRoot, SANDBOX_MARKER_FILENAME);
   let fd;
   try {
     fd = fs.openSync(receiptPath, openFlags, 0o600);
-    if (!fs.fstatSync(fd).isFile()) {
+    const receiptStat = fs.fstatSync(fd, { bigint: true });
+    if (!receiptStat.isFile()) {
       throw createIsolationError(
         "ISOLATION_INVALID_SANDBOX",
         `--receipt must be a regular file: ${receiptPath}`,
       );
     }
+    let markerStat = null;
+    try {
+      markerStat = readBigIntLstat(markerPath);
+    } catch {}
+    if (sameFileIdentity(receiptStat, markerStat)) {
+      throw createIsolationError(
+        "ISOLATION_INVALID_SANDBOX",
+        `--receipt cannot overwrite sandbox marker: ${receiptPath}`,
+      );
+    }
+    fs.ftruncateSync(fd, 0);
     fs.writeFileSync(fd, payload, "utf8");
   } catch (err) {
     if (err?.code === "ELOOP") {
@@ -990,7 +1018,7 @@ function runSandbox(options, baseEnv) {
         2,
       )}\n`;
       try {
-        writeReceiptNoFollow(receiptPath, receiptPayload);
+        writeReceiptNoFollow(receiptPath, receiptPayload, sandboxRoot);
       } catch (err) {
         if (SANDBOX_ISOLATION_ERROR_CODES.has(err?.code)) {
           cleanupBlocked = true;

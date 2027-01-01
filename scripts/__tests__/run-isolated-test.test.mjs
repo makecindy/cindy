@@ -964,6 +964,27 @@ test("CLI blocks cleanup and receipt writes when sandbox marker is removed, dir 
       assert.equal(danglingRun.status, EXIT_ISOLATION_STOP);
       assert.match(danglingRun.stderr, /--receipt cannot be a symbolic link/);
       assert.equal(fs.existsSync(danglingSandbox), false);
+
+      const hardlinkSandbox = makeOwnedSandbox("cindy-iso-hardlink-receipt-");
+      const hardlinkReceipt = path.join(root, "marker-hardlink-receipt.json");
+      try {
+        fs.linkSync(path.join(hardlinkSandbox, SANDBOX_MARKER_FILENAME), hardlinkReceipt);
+        const hardlinkRun = spawnSync(
+          process.execPath,
+          [RUNNER_PATH, "--sandbox", hardlinkSandbox, "--cleanup", "slim", "--receipt", hardlinkReceipt, "--", process.execPath, "-e", "process.exit(0)"],
+          { env, encoding: "utf8" },
+        );
+        assert.equal(hardlinkRun.status, EXIT_ISOLATION_STOP);
+        assert.match(hardlinkRun.stderr, /--receipt cannot overwrite sandbox marker/);
+        const reuseRun = spawnSync(
+          process.execPath,
+          [RUNNER_PATH, "--sandbox", hardlinkSandbox, "--cleanup", "slim", "--", process.execPath, "-e", "process.exit(0)"],
+          { env, encoding: "utf8" },
+        );
+        assert.equal(reuseRun.status, 0, reuseRun.stderr);
+      } finally {
+        fs.rmSync(hardlinkSandbox, { recursive: true, force: true });
+      }
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
