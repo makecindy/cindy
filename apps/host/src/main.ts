@@ -18,6 +18,7 @@ import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
+import { recordManagedCutoverRestart } from './agent/cutoverRestartDiagnosticCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
 import { createCloudGuestBinding } from './cloud-guest-binding.js';
@@ -43,7 +44,7 @@ import type { EngineKind } from '@cindy/maker-core';
 import { resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createMakerMemoryEntriesService } from '../../desktop/src/main/maker-ipc/makerMemoryEntriesService.js';
 import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ipc/makerMemoryRemoteResource.js';
-import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
+import { createClaudeTaskLookup, createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import type { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
@@ -68,6 +69,7 @@ import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-i
 import { configureProvisionalSessions, deleteUnsentSessionRow, isProvisionalSession, forgetProvisionalSession, removeEmptyDialogueDir, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
 import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
+import { createAccountLeaveGuard } from '../../desktop/src/main/device-link/accountLeaveCore.js';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { getRemoteControlAccountForSession } from '../../desktop/src/main/device-link/settings-store.js';
 import { workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
@@ -900,7 +902,14 @@ const isHostProfileHeldSync = (): boolean =>
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
   process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release, unattended ? serviceLease : undefined).catch((error: unknown) => {
     const exitCode = managedCutoverExitCode(managedPhase, error);
-    if (exitCode !== undefined) process.exit(exitCode);
+    if (exitCode !== undefined) {
+      if (exitCode === 75) {
+        try {
+          recordManagedCutoverRestart(resolveHostAppDataDir(), resolveHostRegion(), profileDir, managedPhase, error);
+        } catch {}
+      }
+      process.exit(exitCode);
+    }
     throw error;
   });
 const runtimeAdmission = profileOccupancy.runtimeAdmission;
@@ -1116,6 +1125,8 @@ let accountUser: AccountUser | null = null;
 let currentSessionToken: string | null = null;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
+const hasSharedExecution = () => deviceLink?.hasSharedExecution() ?? false;
+const accountLeave = createAccountLeaveGuard(activeOwnerScopeKey, hasSharedExecution, () => loginFlow.epoch());
 
 function releaseSharedWorkspace(id: string) {
   if (isAppSessionBoundaryPending()) return;
@@ -2829,9 +2840,10 @@ async function ensureRuntime(
         runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
-        resolveTaskId: sdkSessionId => agentGraph?.maker.listActiveSessions()
-          .find(session => session.requestSessionId === sdkSessionId)?.id
-          ?? deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId) ?? null,
+        resolveTaskId: createClaudeTaskLookup({
+          activeTasks: () => agentGraph?.maker.listActiveSessions() ?? [],
+          hostedTask: sdkSessionId => deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId),
+        }),
       });
       await claudeProxy.ready();
     }
@@ -4802,7 +4814,7 @@ function captureOfficialIm() {
 deletionFlight = createAccountDeletionRetirement({
   shuttingDown: () => shuttingDown, authClosed: () => authClosed, invalidating: () => !!invalidation,
   loggingOut: () => logoutInFlight, loginSealed: () => loginFlow.isCommitSealed(),
-  runningTurns: () => inputQueue.hasRunningTurns(), user: () => accountUser, realm: () => account.realm,
+  runningTurns: () => inputQueue.hasRunningTurns() || hasSharedExecution(), user: () => accountUser, realm: () => account.realm,
   clearTimer: clearAuthRefreshTimer, cancelLogin: () => loginFlow.cancel(),
   refresh: () => authRefreshFlight, scheduleRefresh: scheduleAuthRefresh,
   signOut(realm) {
@@ -5338,7 +5350,15 @@ const serverDeps = {
   connectProjectSearch: projectSearch.connect,
   officialModelPages,
   connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
-  beginOwnerBoundaryStop: () => ownerBoundary.begin(),
+  authorizeLogout: (body: unknown, source?: AbortSignal) => {
+    accountLeave.start('logout', body, source);
+    if (deletionFlight?.committed || accountSwitcher.isBusy()) throw Object.assign(new Error('AUTH_FLOW_SUPERSEDED'), { code: 'AUTH_FLOW_SUPERSEDED' });
+  },
+  beginOwnerBoundaryStop: () => {
+    const release = ownerBoundary.begin();
+    logoutInFlight = true;
+    return () => { logoutInFlight = false; release(); };
+  },
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,
   profileHold: hostWriteRefusal,
   profileHoldGeneration: inputQueue.profileHoldGeneration,
@@ -5510,7 +5530,9 @@ const serverDeps = {
     return { ok, ...projectAuthState() };
   },
   authAccounts: {
-    list: async () => {
+    loginEpoch: () => loginFlow.epoch(),
+    list: async (input?: Parameters<typeof accountLeave.preview>[0], source?: AbortSignal) => {
+      if (input?.leaveAction !== undefined) return accountLeave.preview(input, source);
       await startup.catch(() => undefined);
       return accountSwitcher.listAccounts();
     },
@@ -5518,25 +5540,37 @@ const serverDeps = {
       await startup.catch(() => undefined);
       return accountSwitcher.syncAccounts();
     },
-    switchAccount: (input: { accountKey?: unknown; interruptConfirmed?: boolean }) => withStartupRetryHeld(() =>
-      accountSwitcher.switchAccount({
+    switchAccount: (input: { accountKey?: unknown; interruptConfirmed?: boolean }, source?: AbortSignal) => {
+      const checkSharedExecution = accountLeave.start('switch', input, source, input.accountKey);
+      return withStartupRetryHeld(() => accountSwitcher.switchAccount({
+        checkSharedExecution,
         accountKey: input.accountKey,
         interruptConfirmed: input.interruptConfirmed,
-      })),
-    beginAdd: async () => {
-      await startup.catch(() => undefined);
-      return loginFlow.begin();
+      }));
     },
-    dispatchLoginAction: async (action: unknown) => {
+    beginAdd: async (input?: unknown, source?: AbortSignal) => {
+      const epoch = loginFlow.epoch();
+      const check = accountLeave.start('add-account', input, source);
       await startup.catch(() => undefined);
-      return loginFlow.dispatchAction(action);
+      if (epoch !== loginFlow.epoch()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      return loginFlow.begin(check);
     },
-    getLoginState: async () => {
+    dispatchLoginAction: async (action: unknown, source?: AbortSignal) => {
+      const epoch = loginFlow.epoch();
+      if (!loginFlow.acceptsDocument(source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       await startup.catch(() => undefined);
-      return loginFlow.getState();
+      if (epoch !== loginFlow.epoch()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      return loginFlow.dispatchAction(action, source);
+    },
+    getLoginState: async (source?: AbortSignal) => {
+      const epoch = loginFlow.epoch();
+      if (!loginFlow.acceptsDocument(source)) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      await startup.catch(() => undefined);
+      if (epoch !== loginFlow.epoch()) return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      return loginFlow.getState(source);
     },
     getCaptchaChallengeUrl: () => loginFlow.getCaptchaChallengeUrl(),
-    cancelAdd: () => loginFlow.cancel(),
+    cancelAdd: (source?: AbortSignal) => loginFlow.cancelForDocument(source, accountLeave.cancelAdd),
   },
   logout: async () => {
     await withStartupRetryHeld(async () => {
@@ -6286,6 +6320,7 @@ const accountSwitcher = createHostAccountSwitcher({
   isLoginCommitSealed: () => loginFlow.isCommitSealed(),
   hasActiveRuntime: () => activeOwner !== null || runtime.state === 'awaiting-guest-adoption',
   hasRunningTurns: () => inputQueue.hasRunningTurns(),
+  hasSharedExecution,
   getCurrentAccount: () => {
     const owner = activeOwner ?? (runtime.state === 'awaiting-guest-adoption' ? runtime.owner : null);
     return owner && (account.realm === 'cn' || account.realm === 'global')
@@ -6297,10 +6332,12 @@ const accountSwitcher = createHostAccountSwitcher({
     return readGhostSkillProjectionBoundaryState();
   },
   runBoundary: async (steps) => {
+    let disposed = false;
     let releaseBoundary = () => {};
     const boundarySteps = {
       ...steps,
       beforeDispose: async () => {
+        disposed = true;
         server.freezeOwnerRequests();
         authClosed = true;
         cloudGuestCommands.stop();
@@ -6313,7 +6350,7 @@ const accountSwitcher = createHostAccountSwitcher({
       return await runOwnerBoundary(ownerBoundary, boundarySteps);
     } finally {
       releaseBoundary();
-      if (!isAppSessionBoundaryPending() && runtime.state === 'ready') {
+      if (disposed && !isAppSessionBoundaryPending() && runtime.state === 'ready') {
         hostLearn.recover();
         recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
         recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
@@ -7697,7 +7734,7 @@ function startDeviceLink(): void {
     getWsUrl: () => endpoint.replace(/^https:/, 'wss:') + '/api/device-link/ws',
     getToken: async () => currentSessionToken,
     refreshToken: async () => { await refreshAuthSession(); },
-    canRegister: () => hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && !authClosed,
+    canRegister: () => hostDeviceIdentity.isRemoteIdentityReady() && account.authenticated && !authClosed && !logoutInFlight,
     getRemoteControlAccount: getRemoteControlAccountForSession,
     agentNet: hostAgentNetPorts(),
     deviceDirectory: () => readDeviceLinkDeviceIds(),

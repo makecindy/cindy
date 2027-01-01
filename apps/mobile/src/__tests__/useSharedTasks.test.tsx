@@ -17,7 +17,7 @@ const state = vi.hoisted(() => ({
   link: { status: 'online', sharedTaskAvailable: false as boolean | undefined,
     openLink: vi.fn(), closeLink: vi.fn(), invoke: vi.fn(),
     readDeviceList: vi.fn<() => Promise<{ devices: { deviceId: string }[]; stale?: boolean; partial?: boolean }>>(async () => ({ devices: [{ deviceId: 'desktop' }] })) },
-  api: { list: vi.fn<() => Promise<SharedTaskListItem[]>>(async () => []), leave: vi.fn() },
+  api: { list: vi.fn<() => Promise<SharedTaskListItem[]>>(async () => []), leave: vi.fn(), retryHost: vi.fn() },
   revoked: vi.fn(),
   sessions: new Set<string>(),
   store: { getSessions: vi.fn<() => RemoteSession[]>(() => []), removeDevice: vi.fn(), setDeviceSessions: vi.fn() },
@@ -649,4 +649,18 @@ describe('a round that is overtaken while it runs', () => {
     expect(state.api.list).toHaveBeenCalledTimes(6);
     expect(targets(state.store.setDeviceSessions)).toEqual(Array.from({ length: 6 }, () => [peerOf('first'), peerOf('second')]).flat());
   });
+});
+
+it('retries offline shared hosts when the user pulls to refresh, never on its own reads, even while the public relay is down', async () => {
+  state.link.sharedTaskAvailable = true;
+  await render();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); state.appStateListener?.(); notifySharedTaskMembershipChanged(); });
+  expect(state.api.list.mock.calls.length).toBeGreaterThan(5);
+  expect(state.api.retryHost).not.toHaveBeenCalled();
+  await act(async () => { refreshSharedTaskList(); });
+  expect(state.api.retryHost).toHaveBeenCalledExactlyOnceWith();
+  state.link.status = 'connecting';
+  await render();
+  await act(async () => { refreshSharedTaskList(); });
+  expect(state.api.retryHost).toHaveBeenCalledTimes(2);
 });

@@ -359,7 +359,7 @@ describe('Host main.ts wiring', () => {
     const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
     assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
-    const httpLogout = server.slice(server.indexOf('  const logout = () => {'), server.indexOf('  const server = createServer('));
+    const httpLogout = server.slice(server.indexOf('  const logout = ('), server.indexOf('  const server = createServer('));
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') > 0);
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') < httpLogout.indexOf('deps.platformClient?.()?.close()'));
   });

@@ -145,7 +145,7 @@ import {
 } from '@cindy/model-providers';
 import type { SubagentRunsListResponse } from '@cindy/maker-shared/subagent-workspace';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
-import { useSubagentRunStatusIndex } from '@/hooks/useSubagentRunStatusIndex';
+import { useSubagentRunStatusSnapshot } from '@/hooks/useSubagentRunStatusIndex';
 import {
   AlertCircle,
   ArrowDown,
@@ -1454,7 +1454,7 @@ function CCAgentSessionContent({
     if (!sessionId || !canRestoreSideChats) return;
     return watchSideChatTabs(sessionId);
   }, [sessionId, canRestoreSideChats, rightSidebarDeviceLinkDeviceId, session?.deviceLinkConnectionStatus]);
-  const subagentRunStatuses = useSubagentRunStatusIndex({
+  const { index: subagentRunStatuses, complete: subagentRunsLoaded } = useSubagentRunStatusSnapshot({
     sessionId: confirmedSessionId,
     deviceId: rightSidebarDeviceLinkDeviceId,
     enabled: !awaitingCreation && rightSidebarDeviceLinkDeviceId !== undefined,
@@ -3557,6 +3557,14 @@ function CCAgentSessionContent({
     mainTurnActive: mainTurnActiveForSession,
     session,
   });
+  const settledSubagentTurn = useMemo(() => {
+    if (!subagentRunsLoaded || !historyLoaded || !session || session.id !== confirmedSessionId ||
+      agentStatus.isRunning || remoteTurnActive || session.autoContinuePending) return undefined;
+    if (interruptedFromSession && activeTurnStartedAt) return { interruptedSince: activeTurnStartedAt };
+    const endedAt = session.lastTurnEndedAt;
+    return endedAt && endedAt >= (activeTurnStartedAt ?? 0) ? { endedAt } : undefined;
+  }, [subagentRunsLoaded, historyLoaded, session?.id, confirmedSessionId, agentStatus.isRunning,
+    remoteTurnActive, session?.autoContinuePending, interruptedFromSession, activeTurnStartedAt, session?.lastTurnEndedAt]);
   const interruptedAwaitingAskClientId = useInterruptedAskClientId(
     interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
   );
@@ -7602,6 +7610,7 @@ function CCAgentSessionContent({
     historyClearedAtMs: session?.clearedAt ? Date.parse(session.clearedAt) : null,
     taskUpdates,
     subagentRunStatuses,
+    settledSubagentTurn,
     isSessionStreaming: isStreaming || pluginEngineBackgroundWork,
     isPlanTurnWorking,
     continuationTurnClientId,

@@ -4,7 +4,9 @@ import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
 import { setImmediate as nextTurn } from 'node:timers/promises';
-import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
+import {
+  AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE, type AdmissionRestartReason,
+} from '@cindy/maker-core/handover-gate';
 import { grantPath, removedScopePath, stopRequestPath } from '../../../remote-daemon/src/credentials/recovery.js';
 import { buildRemoteDaemonPaths, isSafeVersionString } from '../../../remote-daemon/src/paths.js';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
@@ -20,7 +22,7 @@ import { readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks } from './managedSkillLinksCore.js';
 import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
-import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
+import { sameLockedDbStat, type LockedWalIndex, type ProfileCutover, type RetirementEvidence } from './handover-admission.js';
 
 export interface WriterBoot {
   machine: string;
@@ -288,7 +290,7 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
     daemonRuntimeFiles.add(join(paths.logsDir, 'startup.log.1'));
     daemonTokens.add(paths.tokenFile);
   }
-  const isFinderFile = (name: string, stat: BigIntStats) => hostOwned && isFinderEntry(name, stat);
+  const isFinderFile = isFinderEntry;
   async function skipClientRegistration(path: string, name: string, stat: BigIntStats) {
     if (/^Singleton(?:Lock|Cookie|Socket)$/.test(name)) {
       if (!stat.isSymbolicLink()) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -463,20 +465,24 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
       if (directory === root && /^cindy-.+\.db-(?:wal|journal)$/.test(name) && stat.isFile() && stat.size === 0n) continue;
       if (original && directory === root && /^cindy-.+\.db$/.test(name) && !names.has(name + '-shm') && lockedWalIndex?.(path))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
-      const encoded = encodeFields(path, stat);
+      const dbShift = original && directory === root && /^cindy-.+\.db$/.test(name)
+        ? lockedWalIndex?.dbCtimeShift?.(path)
+        : undefined;
+      const effectiveStat = dbShift && sameLockedDbStat(stat, dbShift.after) ? dbShift.before : stat;
+      const encoded = encodeFields(path, effectiveStat);
       if (directory === root && /^cindy-.+\.db-shm$/.test(name) && stat.isFile()) {
         const locked = original && lockedWalIndex?.(path.slice(0, -4));
         if (original && locked) {
           if (stat.nlink !== 1n || stat.dev !== locked.after.dev || stat.ino !== locked.after.ino ||
               stat.birthtimeNs !== locked.after.birthtimeNs) throw new AdmissionError('HANDOVER_UNVERIFIED');
           const before = original.get(path);
-          if (before !== (locked.before && encodeFields(path, locked.before))) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+          if (before !== (locked.before && encodeFields(path, locked.before))) throw new AdmissionError('WRITER_RESTART_REQUIRED', 'recheck-shm');
           if (before !== undefined) hash.update(before);
           continue;
         }
         if (stat.nlink === 1n) shm.set(path, encoded);
       }
-      include(path, stat, encoded);
+      include(path, effectiveStat, encoded);
       if (stat.isDirectory()) {
         if (realpathSync.native(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
         await visitFolder(path);
@@ -544,7 +550,7 @@ export async function prepareRetirementCutover(input: {
       const scan = () => scanSharedProfile(root, hostOwned, undefined, original?.shm, lockedWalIndex);
       const shared = source ? undefined : hostOwned && original ? original : await scan();
       const fingerprint = shared?.fingerprint ?? await fingerprintProfile(hostOwned);
-      if (original && original.fingerprint !== fingerprint) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+      if (original && original.fingerprint !== fingerprint) throw new AdmissionError('WRITER_RESTART_REQUIRED', 'recheck-fingerprint');
       const cleanRestart = await input.cleanRestart?.(fingerprint) === true;
       const changed = newBoot && record.fingerprint !== fingerprint;
       const untouched = (changed || !newBoot) && !cleanRestart && hostOwned && openedBeforeRestart() &&
@@ -557,7 +563,12 @@ export async function prepareRetirementCutover(input: {
       if (!inventory.complete || inventory.pids.length || (!untouched && (changed || (!observed && !newBoot && !cleanRestart)))) {
         rememberForRestart();
         if (inventory.pids.length) throw new AdmissionError('WRITER_STILL_RUNNING');
-        throw new AdmissionError('WRITER_RESTART_REQUIRED');
+        const reason: AdmissionRestartReason = !inventory.complete
+          ? 'inventory-incomplete'
+          : changed
+            ? 'fingerprint-changed'
+            : 'witness-missing-or-same-boot';
+        throw new AdmissionError('WRITER_RESTART_REQUIRED', reason);
       }
       if (restarted && !observed) {
         try { await barrier.assertRebootWindowCovered(source || root, boot); }
@@ -570,7 +581,7 @@ export async function prepareRetirementCutover(input: {
       if (restarted || cleanRestart) {
         finalScanDue = !!shared && hostOwned && !!lockedWalIndex && !original;
         if (!finalScanDue && (shared ? (await scan()).fingerprint : await fingerprintProfile(hostOwned)) !== fingerprint)
-          throw new AdmissionError('WRITER_RESTART_REQUIRED');
+          throw new AdmissionError('WRITER_RESTART_REQUIRED', 'recheck-fingerprint');
       }
       barrier.assertCurrent();
       if (Object.values(states).some(state => state === 'active')) throw new AdmissionError('WRITER_STILL_RUNNING');
@@ -578,6 +589,13 @@ export async function prepareRetirementCutover(input: {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (shared && lockedWalIndex && !original && (restarted || cleanRestart)) verified.set(lockedWalIndex, shared);
       return { profile, inventory: 'complete', writerPids: inventory.pids, ...states };
+    },
+    async rememberRestartWitness(hostOwned = false) {
+      assertUnsealed();
+      if (await identity() !== scope) throw new AdmissionError('HANDOVER_UNVERIFIED');
+      const fingerprint = await fingerprintProfile(hostOwned);
+      assertUnsealed();
+      witness.remember({ scope, ...boot, fingerprint });
     },
     async rememberShutdown(before) {
       barrier.assertCurrent();
