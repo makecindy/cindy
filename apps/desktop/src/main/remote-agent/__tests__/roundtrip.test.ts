@@ -5920,7 +5920,7 @@ describe('shared startup lease budget', () => {
       startupEnd: undefined as { reason: string; idleReclaimed?: true } | undefined,
       switchAvailable: true, pauseSwitch: false, legacySwitch: false, closeLinkOnFailure: false,
       blockClose: false, failClose: false, blockCleanup: false, failCleanup: false, blockAgentCaps: false,
-      maxRuns: 10, idleReclaimMinutes: undefined as number | undefined,
+      maxRuns: 10, idleReclaimMinutes: undefined as number | undefined, extraMethods: [] as string[],
       blockPrepare: false, preparing: false, blockAllocation: false, ownerOffline: false, ownerPaused: false, loseGrantOnOpen: false,
       directStatusBatch: false, agentNetStandby: false, authorityOffline: false, localFirst: false, loseOpenAck: false, rejectHandoff: false };
     const emit = (run: Run, value: unknown) => run.onData(Buffer.from(JSON.stringify(value) + '\n'), false);
@@ -5936,7 +5936,7 @@ describe('shared startup lease budget', () => {
           body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).toString('base64') } });
         return;
       }
-      const item = { t: 'started', handle: { id: state.startedId ?? 'sdk-' + run.runId, model: 'm', shadowDir: '', methods: state.pluginEngine ? ['setModel', 'setVendorOptions'] : ['setModel'], state: {} } };
+      const item = { t: 'started', handle: { id: state.startedId ?? 'sdk-' + run.runId, model: 'm', shadowDir: '', methods: state.pluginEngine ? ['setModel', 'setVendorOptions'] : ['setModel', ...state.extraMethods], state: {} } };
       const end = state.startupEnd;
       if (end && end.reason !== 'missing') {
         run.onData(Buffer.from(`${JSON.stringify(item)}\n${JSON.stringify({ t: 'closed', ...end })}\n`), true);
@@ -7298,84 +7298,223 @@ describe('shared startup lease budget', () => {
   );
 
   async function taskWithCommand(mode: { resumed: boolean; reclaimed: boolean }) {
-    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000; f.state.agentKind = 'claude-code';
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000; f.state.agentKind = 'claude-code'; f.state.extraMethods = ['getContextUsage'];
     guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true };
+    const command = { state: 'finished' as 'running' | 'finished' | 'stopped' };
+    vi.spyOn(RemoteExecutor.prototype, 'listActiveBackgroundTasks').mockImplementation(() => command.state === 'running'
+      ? [{ taskId: 'bash_lease', taskType: 'local_bash', title: 'dev server', outputFile: '' }] : []);
+    const close = RemoteExecutor.prototype.close;
+    vi.spyOn(RemoteExecutor.prototype, 'close').mockImplementation(function (this: RemoteExecutor) {
+      if (command.state === 'running') command.state = 'stopped';
+      return close.call(this);
+    });
     let handle = await f.open('history-renew');
     if (mode.resumed) {
       await handle.close({ reason: 'navigation' });
       await vi.advanceTimersByTimeAsync(2 * 60_000);
       handle = await f.open('history-renew', f.owner, 'm', 'native-only-on-m');
     }
-    handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
+    command.state = 'running';
     const run = [...f.runs.values()].at(-1)!;
-    const track = vi.spyOn(registry, 'trackTaskExecutionProcess');
-    const stopFile = path.join(project, `command-${randomUUID()}.stop`);
-    const script = path.join(project, 'lease-command.cjs');
-    fs.writeFileSync(script, `setInterval(() => { if (require('node:fs').existsSync(process.argv[2])) process.exit(0); }, 10);`);
-    const requestId = randomUUID();
-    f.emit(run, { t: 'request', requestId, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec',
-      headers: [['content-type', 'application/json']],
-      body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'Bash',
-        arguments: { command: `node lease-command.cjs ${path.basename(stopFile)}`, run_in_background: true } } })).toString('base64') } });
-    while (!f.calls.some(call => call.op === 'reply' && 'requestId' in call && call.requestId === requestId)) {
-      await new Promise<void>(resolve => { setImmediate(resolve); });
-    }
-    expect(track).toHaveBeenCalledOnce();
-    const child = track.mock.calls[0]![0];
-    const exited = new Promise<void>(resolve => { child.once('exit', () => resolve()); });
     if (mode.reclaimed) f.emit(run, { t: 'closed', reason: 'ended', idleReclaimed: true });
     await flush();
-    return { f, handle, child, exited, finish: async () => { fs.writeFileSync(stopFile, ''); await exited; } };
+    const allocations = () => f.calls.filter(call => call.op === 'allocate').length;
+    const releases = () => f.calls.filter(call => call.op === 'direct-release').length;
+    return { f, handle, run, command, allocations, releases };
   }
 
-  it.each([
+  const commandModes = [
     { resumed: false, reclaimed: false },
     { resumed: false, reclaimed: true },
     { resumed: true, reclaimed: false },
     { resumed: true, reclaimed: true },
-  ])('keeps a background command running past the original lease: resumed=$resumed reclaimed=$reclaimed', async mode => {
-    const { f, handle, child, finish } = await taskWithCommand(mode);
+  ];
+
+  it.each(commandModes)('keeps a background command running past the original lease: resumed=$resumed reclaimed=$reclaimed', async mode => {
+    const { f, handle, command, allocations } = await taskWithCommand(mode);
     try {
       await vi.advanceTimersByTimeAsync(45 * 60_000);
       expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
-      expect(child.killed || child.exitCode !== null || child.signalCode !== null).toBe(false);
-      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
+      expect(command.state).toBe('running');
+      expect(allocations()).toBe(3);
       expect(f.calls.filter(call => call.method === 'send')).toHaveLength(0);
-      await finish();
     } finally { await handle.close({ reason: 'account-boundary' }); }
   });
 
-  it.each([
-    { resumed: false, reclaimed: true, end: 'finished' },
-    { resumed: true, reclaimed: false, end: 'finished' },
-    { resumed: true, reclaimed: true, end: 'finished' },
-    { resumed: false, reclaimed: true, end: 'offline' },
-    { resumed: true, reclaimed: false, end: 'offline' },
-    { resumed: true, reclaimed: true, end: 'offline' },
-    { resumed: false, reclaimed: true, end: 'revoked' },
-    { resumed: true, reclaimed: false, end: 'revoked' },
-    { resumed: true, reclaimed: true, end: 'revoked' },
-  ] as const)('still ends a task whose command no longer justifies the lease: resumed=$resumed reclaimed=$reclaimed $end', async ({ end, ...mode }) => {
-    const { f, handle, exited, finish } = await taskWithCommand(mode);
+  it.each(commandModes.filter(mode => mode.resumed || mode.reclaimed).flatMap(mode =>
+    (['finished', 'offline', 'revoked'] as const).map(end => ({ ...mode, end }))),
+  )('still ends a task whose command no longer justifies the lease: resumed=$resumed reclaimed=$reclaimed $end', async ({ end, ...mode }) => {
+    const { f, handle, command, allocations } = await taskWithCommand(mode);
     try {
       await vi.advanceTimersByTimeAsync(25 * 60_000);
-      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
-      if (end === 'finished') await finish();
+      expect(allocations()).toBe(2);
+      if (end === 'finished') command.state = 'finished';
       if (end === 'offline') { f.state.ownerOffline = true; guestPermission.availabilityOwner!.hostOnline = false; }
       if (end === 'revoked') {
         guestPermission.epoch++;
         for (const listener of guestPermission.listeners) listener();
+        await flush();
       } else {
         expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
         await vi.advanceTimersByTimeAsync(30 * 60_000);
       }
-      await exited;
+      expect(command.state).toBe(end === 'finished' ? 'finished' : 'stopped');
       expect(liveSharedTaskTarget('history-renew', f.owner)).toBeNull();
       expect(liveDirectGuestSession('history-renew')).toBeNull();
-      const allocations = f.calls.filter(call => call.op === 'allocate').length;
+      const before = allocations();
       await vi.advanceTimersByTimeAsync(60 * 60_000);
-      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(allocations);
+      expect(allocations()).toBe(before);
     } finally { await handle.close({ reason: 'account-boundary' }); }
+  });
+
+  it('keeps the renewed lease when the connection drops before the running turn settles', async () => {
+    const { f, handle, run, command, allocations, releases } = await taskWithCommand({ resumed: true, reclaimed: false });
+    try {
+      await handle.send({ type: 'user', content: 'continue' });
+      f.emit(run, { t: 'state', state: { turnRunning: true } });
+      f.state.blockAllocation = true;
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(allocations()).toBe(2);
+      f.emit(run, { t: 'closed', reason: 'provider-restarting' });
+      f.state.blockAllocation = false;
+      f.allocation.resolve();
+      await flush();
+      expect(releases()).toBe(0);
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      expect(allocations()).toBe(2);
+      expect(command.state).toBe('running');
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+    } finally { f.allocation.resolve(); await handle.close({ reason: 'account-boundary' }); }
+  });
+
+  it.each([false, true])('keeps renewing a task that was used while its command lease was renewing: reclaimed=%s', async reclaimed => {
+    const { f, handle, command, allocations, releases } = await taskWithCommand({ resumed: true, reclaimed });
+    try {
+      f.state.blockAllocation = true;
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(allocations()).toBe(2);
+      const events = handle.events()[Symbol.asyncIterator]();
+      await handle.send({ type: 'user', content: 'continue' });
+      const run = [...f.runs.values()].at(-1)!;
+      f.emit(run, { t: 'event', event: { type: 'done', source: 'claude-code', data: {} } });
+      f.emit(run, { t: 'state', state: { turnRunning: false } });
+      let next = await events.next();
+      while (!next.done && next.value.type !== 'done') next = await events.next();
+      expect(next.done).toBe(false);
+      command.state = 'finished';
+      f.state.blockAllocation = false;
+      f.allocation.resolve();
+      await flush();
+      expect(releases()).toBe(0);
+      await vi.advanceTimersByTimeAsync(40 * 60_000);
+      expect(allocations()).toBeGreaterThan(2);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+    } finally { f.allocation.resolve(); await handle.close({ reason: 'account-boundary' }); }
+  });
+
+  it('keeps the renewed lease when it arrives while the task is reconnecting', async () => {
+    const { f, handle, command, allocations, releases } = await taskWithCommand({ resumed: true, reclaimed: true });
+    let usage: Promise<unknown> | undefined;
+    try {
+      f.state.blockAllocation = true;
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(allocations()).toBe(2);
+      f.state.ready = false;
+      usage = handle.getContextUsage!();
+      await flush();
+      f.state.blockAllocation = false;
+      f.allocation.resolve();
+      await flush();
+      expect(releases()).toBe(0);
+      await vi.waitFor(() => expect(f.calls.filter(call => call.op === 'open')).toHaveLength(3), { timeout: 10_000 });
+      f.started([...f.runs.values()].at(-1)!);
+      await usage;
+      expect(allocations()).toBe(2);
+      expect(command.state).toBe('running');
+    } finally {
+      f.allocation.resolve();
+      await handle.close({ reason: 'account-boundary' });
+      await Promise.allSettled([usage]);
+    }
+  });
+
+  it.each([false, true])('keeps the renewed lease for a message that is still reconnecting when the command ends: resumed=%s', async resumed => {
+    const { f, handle, command, allocations, releases } = await taskWithCommand({ resumed, reclaimed: true });
+    const opens = () => f.calls.filter(call => call.op === 'open').length;
+    let sending: Promise<unknown> | undefined;
+    try {
+      f.state.blockAllocation = true;
+      await vi.advanceTimersByTimeAsync(21 * 60_000);
+      expect(allocations()).toBe(2);
+      f.state.ready = false;
+      const before = opens();
+      sending = handle.send({ type: 'user', content: 'continue' });
+      await flush();
+      command.state = 'finished';
+      f.state.blockAllocation = false;
+      f.allocation.resolve();
+      await flush();
+      expect(releases()).toBe(0);
+      await vi.waitFor(() => expect(opens()).toBe(before + 1), { timeout: 10_000 });
+      const run = [...f.runs.values()].at(-1)!;
+      f.started(run);
+      await sending;
+      f.emit(run, { t: 'event', event: { type: 'done', source: 'claude-code', data: {} } });
+      f.emit(run, { t: 'state', state: { turnRunning: false } });
+      await vi.advanceTimersByTimeAsync(40 * 60_000);
+      expect(allocations()).toBeGreaterThan(2);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+    } finally {
+      f.allocation.resolve();
+      await handle.close({ reason: 'account-boundary' });
+      await Promise.allSettled([sending]);
+    }
+  });
+
+  it('keeps renewing a task whose message was still being prepared when its command lease renewed', async () => {
+    const { f, handle, run, command, allocations } = await taskWithCommand({ resumed: true, reclaimed: false });
+    const image = deferred();
+    const readFile = fs.promises.readFile;
+    vi.spyOn(fs.promises, 'readFile').mockImplementation((async (...args: Parameters<typeof readFile>) => {
+      if (args[0] !== '/lease-probe.png') return readFile(...args);
+      await image.promise;
+      return Buffer.from('image');
+    }) as typeof readFile);
+    let sending: Promise<unknown> | undefined;
+    try {
+      sending = handle.send({ type: 'user', content: [{ type: 'image', path: '/lease-probe.png', mimeType: 'image/png' }] });
+      await vi.advanceTimersByTimeAsync(21 * 60_000);
+      expect(allocations()).toBe(2);
+      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(0);
+      image.resolve();
+      await sending;
+      f.emit(run, { t: 'event', event: { type: 'done', source: 'claude-code', data: {} } });
+      f.emit(run, { t: 'state', state: { turnRunning: false } });
+      command.state = 'finished';
+      await vi.advanceTimersByTimeAsync(40 * 60_000);
+      expect(allocations()).toBeGreaterThan(2);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+    } finally {
+      image.resolve();
+      await handle.close({ reason: 'account-boundary' });
+      await Promise.allSettled([sending]);
+    }
+  });
+
+  it.each([false, true])('drops a renewal when the command ends before it is granted: resumed=%s', async resumed => {
+    const { f, handle, command, allocations, releases } = await taskWithCommand({ resumed, reclaimed: true });
+    try {
+      f.state.blockAllocation = true;
+      await vi.advanceTimersByTimeAsync(21 * 60_000);
+      expect(allocations()).toBe(2);
+      command.state = 'finished';
+      f.allocation.resolve();
+      await flush();
+      expect(releases()).toBe(1);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(allocations()).toBe(2);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBeNull();
+    } finally { f.allocation.resolve(); await handle.close({ reason: 'account-boundary' }); }
   });
 
   it('still ends an idle task reclaimed by the other computer when no command is running', async () => {

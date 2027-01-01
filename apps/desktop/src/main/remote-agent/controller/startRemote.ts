@@ -182,6 +182,8 @@ export interface PreparedRemoteMcp {
   takeMcpToolResult?: import('@cindy/maker-core').TakeMcpToolResult;
 }
 
+export type LocalCommandState = 'idle' | 'running' | 'reconnecting';
+
 export interface StartRemoteAgentDeps {
   commandShareId?: string;
   runtimeSelectionDeviceId?: string;
@@ -203,7 +205,7 @@ export interface StartRemoteAgentDeps {
   canRecoverAuthorization?(): boolean;
   onTaskGrantRenewable?(renewable: boolean): void;
   registerActiveTurnCheck?(check: () => boolean): void;
-  registerLocalCommandCheck?(check: () => boolean): void;
+  registerLocalCommandState?(read: () => LocalCommandState): void;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
   invoke: RemoteAgentInvoke;
   poller?: RemoteAgentPoller;
@@ -2074,8 +2076,10 @@ async function prepareAndStartRemoteAgentSession(
         log: deps.log,
       });
       deps.registerActiveTurnCheck?.(controller.hasActiveTurn);
-      deps.registerLocalCommandCheck?.(() => (linkState === 'connected' || linkState === 'released')
-        && (executor.listActiveBackgroundTasks().length > 0 || relay?.busy() === true));
+      deps.registerLocalCommandState?.(() => {
+        if (linkState === 'closed' || (!executor.listActiveBackgroundTasks().length && !relay?.busy())) return 'idle';
+        return linkState === 'connected' || linkState === 'released' ? 'running' : 'reconnecting';
+      });
       const commands = kind === 'claude-code' && deps.recoverSharedReconnect && opts.sessionId
         ? startupHandoff?.sessionId === opts.sessionId ? startupHandoff.commands
           : !sharedReconnectQuotaProbe.getStore() ? retryHeldCommands(opts.sessionId, opts.workingDir, deps.commandShareId) : undefined
