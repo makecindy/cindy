@@ -17211,13 +17211,19 @@ function resumeQueue(sessionId: string): void {
   const endStarting = () => {
     if (starts && getStartingInputClientId(sessionId) === preResumeHeadClientId) clearSessionStarting(sessionId);
   };
+  const pendingResume = trackLocalEnqueue(sessionId, '');
   const resumed = runQueueChange(sessionId, resumeQueueRows(), (track) =>
     runAgentDispatchProjectionOperation(sessionId, (input) =>
       track(input.resume(sessionId, { ...boundaryOpts, resumeExecution: true })),
     ));
   if (starts) markSessionStarting(sessionId, preResumeHeadClientId);
   resumed
+    .finally(() => settleLocalEnqueue(sessionId, pendingResume))
     .then(({ projection }) => {
+      // A Stop pressed while the resume was in flight may have reached the host before it.
+      if (pendingResume.stopOnArrival && !isQueueEffectivelyPaused(projection)) {
+        requestSessionStop(sessionId, pendingResume.stopOnArrival);
+      }
       if (isQueueEffectivelyPaused(projection)) endStarting();
       if (
         preResumeHeadClientId &&
@@ -19051,8 +19057,9 @@ function requestSessionStop(sessionId: string, opts?: StopSessionOpts, arrivedCl
           }
         }
       }
+      const localStartingStop = !remoteDeviceId && stoppedStart && !beforeAgentStatus?.isRunning;
       if (
-        !remoteDeviceId ||
+        (!remoteDeviceId && !localStartingStop) ||
         (!beforeAgentStatus?.isRunning && !stoppedStart) ||
         !isDataOwnerGenerationCurrent(operation.dataOwner) ||
         getStickySessionDeviceId(sessionId) !== remoteDeviceId ||
@@ -19065,7 +19072,8 @@ function requestSessionStop(sessionId: string, opts?: StopSessionOpts, arrivedCl
       if (!beforeAgentStatus?.isRunning) {
         markSessionStarting(sessionId, startingClientId);
         setState(sessionId, (s) => ({ ...s, turnStoppedByUser: false }));
-        toast.warning(i18n.t('ccAgent.remoteSession.stopNotDelivered'));
+        // The warning names the other computer, so it only fits a remote session.
+        if (remoteDeviceId) toast.warning(i18n.t('ccAgent.remoteSession.stopNotDelivered'));
         return;
       }
       setState(sessionId, (s) =>
@@ -19416,6 +19424,7 @@ function retryLastError(
         ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
       }
     : boundaryOpts;
+  const pendingRetry = trackLocalEnqueue(sessionId, '');
   return runAgentDispatchProjectionOperation(sessionId, (input) =>
     retryOpts ? input.retryLastError(sessionId, retryOpts) : input.retryLastError(sessionId),
   ).then(
@@ -19423,6 +19432,8 @@ function retryLastError(
       pendingLocalRetryIntents.delete(sessionId);
       if (!sessions.has(sessionId)) return;
       const retryTookEffect = projection.error === null && projection.recovery === null;
+      // A Stop pressed while the retry was in flight may have reached the host before it.
+      if (retryTookEffect && pendingRetry.stopOnArrival) requestSessionStop(sessionId, pendingRetry.stopOnArrival);
       if (retryTookEffect) {
         const nextInput = queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage);
         if (nextInput && !isQueueEffectivelyPaused(projection) && !sessions.get(sessionId)?.agentStatus.isRunning) {
@@ -19466,7 +19477,7 @@ function retryLastError(
       }
       throw err;
     },
-  );
+  ).finally(() => settleLocalEnqueue(sessionId, pendingRetry));
 }
 
 function continueAfterSilentStop(sessionId: string): Promise<void> {

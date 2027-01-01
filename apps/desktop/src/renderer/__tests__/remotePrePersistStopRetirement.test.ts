@@ -41,6 +41,7 @@ vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { makerChatStore } from '@/lib/makerChatStore';
 import * as sessionService from '@/lib/sessionService';
+import { clearSessionStarting, getStartingSessionIds, markSessionStarting } from '@/lib/sessionStartingStore';
 import { confirmRemoteUsers, projectRemoteUsers } from '@/lib/remoteUserHandoff';
 
 const DEVICE = 'lucca-host';
@@ -327,6 +328,49 @@ describe('Stop pressed before the message is acknowledged', () => {
       await h.advance(0);
 
       expect(h.localStop).toHaveBeenCalledTimes(2);
+      makerChatStore.purgeSession(localSessionId);
+    });
+
+    it.each([
+      ['a retry', 'retry'],
+      ['a queue resume', 'resume'],
+    ] as const)('stops %s again once the computer accepts it when Stop was pressed while it was in flight', async (_label, action) => {
+      const h = setupRemoteHarness();
+      const localSessionId = `${action}-stop-in-flight-${++serial}`;
+      const idle = await h.localStop.getMockImplementation()!(localSessionId);
+      const gate = Promise.withResolvers<void>();
+      const accepted = async () => { await gate.promise; return idle; };
+      const input = (globalThis as unknown as { electronAPI: { maker: { input: Record<string, unknown> } } }).electronAPI.maker.input;
+      if (action === 'retry') input.retryLastError = vi.fn(accepted);
+      else input.resume = vi.fn(accepted);
+
+      const running = action === 'retry'
+        ? makerChatStore.retryLastError(localSessionId)
+        : Promise.resolve(makerChatStore.resumeQueue(localSessionId));
+      await h.advance(0);
+      makerChatStore.stopSession(localSessionId, stopChoice);
+      await h.advance(0);
+      expect(h.localStop).toHaveBeenCalledTimes(1);
+      gate.resolve();
+      await running;
+      await h.advance(0);
+
+      expect(h.localStop).toHaveBeenCalledTimes(2);
+      makerChatStore.purgeSession(localSessionId);
+    });
+
+    it('brings the starting state back when stopping a local message that is still starting cannot be delivered', async () => {
+      const h = setupRemoteHarness();
+      const localSessionId = `local-stop-rejected-${++serial}`;
+      markSessionStarting(localSessionId, 'starting-message');
+      h.localStop.mockRejectedValueOnce(new Error('local stop failed'));
+
+      makerChatStore.stopSession(localSessionId, stopChoice);
+      expect(getStartingSessionIds().has(localSessionId)).toBe(false);
+      await h.advance(0);
+
+      expect(getStartingSessionIds().has(localSessionId)).toBe(true);
+      clearSessionStarting(localSessionId);
       makerChatStore.purgeSession(localSessionId);
     });
 
