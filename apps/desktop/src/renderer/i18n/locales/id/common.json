@@ -6109,6 +6109,7 @@
           "entry": {
             "synced": "Kunci disinkronkan antar komputer yang disetujui",
             "waiting": "Kunci belum diterima. Proses berlanjut saat komputer yang memilikinya online",
+            "remote-off": "Kunci belum ada di sini: kendali jarak jauh mati di komputer ini dan di komputer yang memilikinya. Nyalakan di salah satunya untuk melanjutkan",
             "own": "Komputer ini memakai kuncinya sendiri, berbeda dari yang disinkronkan",
             "excluded": "Kunci penyedia ini tidak disinkronkan"
           },

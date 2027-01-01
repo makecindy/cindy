@@ -1,4 +1,4 @@
-export type ProviderKeySyncEntryState = 'synced' | 'waiting' | 'own' | 'excluded';
+export type ProviderKeySyncEntryState = 'synced' | 'waiting' | 'remote-off' | 'own' | 'excluded';
 
 export type ProviderKeySyncJoinFailure = 'no-computer' | 'declined' | 'unavailable' | 'remote-off' | 'outdated' | 'mismatch';
 

@@ -22,6 +22,7 @@ import {
   parseKeySyncItems,
   parseKeySyncRequest,
   parseKeySyncVault,
+  parseKeyStamps,
   parsePeers,
   PROVIDER_KEY_SYNC_KEY,
   PROVIDER_KEY_SYNC_PULL_BATCH,
@@ -32,6 +33,7 @@ import {
   type KeySyncPeer,
   type KeySyncRequest,
   type KeySyncVault,
+  type KeyStamp,
 } from './keySyncDoc.js';
 import { keySyncDigest, type KeySyncLocal } from './keySyncLocal.js';
 
@@ -40,6 +42,7 @@ export const KEY_SYNC_RETRY_MS = 5_000;
 export const KEY_SYNC_MAX_RETRY_MS = 10 * 60_000;
 export const KEY_SYNC_APPROVAL_MS = 2 * 60_000;
 export const KEY_SYNC_HELLO_MS = 30_000;
+export const KEY_SYNC_TICKET_MS = 2 * 60_000;
 const MAX_ROUNDS = 5;
 const MAX_REPLY_CHARS = 900_000;
 
@@ -57,6 +60,7 @@ export interface KeySyncPorts {
   account(): string | null;
   deviceId(): string | null;
   isOnline(deviceId: string): boolean;
+  canBeAsked(): boolean;
   invoke(deviceId: string, request: KeySyncRequest): Promise<unknown>;
   wanted(entryKey: string): 'yes' | 'chosen' | 'no' | 'unknown';
   newId(): string;
@@ -100,6 +104,13 @@ interface Join {
   peers?: Map<string, KeySyncPeer>;
 }
 
+interface Ticket {
+  id: string;
+  entries: Set<string>;
+  expiresAt: number;
+}
+
+type BoxRequest = Extract<KeySyncRequest, { box: string }>;
 type Outcome = 'done' | 'again' | 'later' | 'failed';
 
 export function keySyncErrorCode(error: unknown): string {
@@ -117,6 +128,8 @@ const JOIN_FAILURES: Record<string, ProviderKeySyncJoinFailure> = {
   UNSUPPORTED_CAPABILITY: 'outdated',
 };
 
+const NOT_OFFERED = new Set(['REMOTE_DISABLED', 'CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY', 'KEY_SYNC_INVALID']);
+
 export function createKeySync(ports: KeySyncPorts): KeySync {
   let started = false;
   let epoch = 0;
@@ -128,6 +141,9 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
   let behind = true;
   let waiting = new Set<string>();
   let requested = new Set<string>();
+  let refused = false;
+  let given = new Map<string, KeySyncItem>();
+  let tickets = new Map<string, Ticket>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let timerDue = 0;
   let running: Promise<void> | null = null;
@@ -155,6 +171,9 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     behind = true;
     waiting = new Set();
     requested = new Set();
+    refused = false;
+    given = new Map();
+    tickets = new Map();
     running = null;
     again = false;
     failures = 0;
@@ -210,7 +229,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
         if (!current(at)) return;
         if (outcome !== 'done') behind = true;
         ports.onChanged();
-        if (outcome === 'failed' || outcome === 'later') break;
+        if (outcome === 'failed' || (outcome === 'later' && !again)) break;
       }
       if (outcome === 'done' && !again) {
         failures = 0;
@@ -439,7 +458,48 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
 
     const pending = new Set([...want, ...compare]);
     waiting = new Set(pending);
+    refused = false;
     ports.onChanged();
+    const receive = async (items: Iterable<KeySyncItem>) => {
+      for (const item of items) {
+        const theirs = listed.entries.get(item.entryKey);
+        if (!theirs || !pending.has(item.entryKey) || isNewerKeyStamp(theirs, item)) continue;
+        const before = digests.get(item.entryKey);
+        if (compare.has(item.entryKey)) {
+          entries.set(item.entryKey, {
+            at: item.at, by: item.by, digest: before!, ...(before === keySyncDigest(item, secret) ? {} : { own: true as const }),
+          });
+          pending.delete(item.entryKey);
+          continue;
+        }
+        if (await localDigest(at, item.entryKey, secret) !== before) {
+          raced = true;
+          given.set(item.entryKey, item);
+          continue;
+        }
+        const applied = await ports.local.apply(item, () => assertCurrent(at)).catch((error: unknown) => {
+          ports.log.warn('provider key could not be saved', { code: keySyncErrorCode(error) });
+          return false;
+        });
+        assertCurrent(at);
+        const digest = applied ? await localDigest(at, item.entryKey, secret) : undefined;
+        if (!digest) {
+          given.set(item.entryKey, item);
+          continue;
+        }
+        entries.set(item.entryKey, { at: item.at, by: item.by, digest });
+        digests.set(item.entryKey, digest);
+        pending.delete(item.entryKey);
+        requested.delete(item.entryKey);
+        ports.log.info('provider key received from another computer');
+      }
+      await saveEntries();
+    };
+    if (given.size > 0) {
+      const items = [...given.values()];
+      given.clear();
+      await receive(items);
+    }
     const strangers = () => [...listed.members].some(([deviceId, member]) => deviceId !== self && member.on
       && (vault!.peers.get(deviceId)?.at ?? 0) < member.at);
     if (pending.size > 0 || strangers()) {
@@ -460,44 +520,19 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
             items = await pull(at, peer, batch);
           } catch (error) {
             assertCurrent(at);
-            ports.log.info('provider keys not read from another computer', { code: keySyncErrorCode(error) });
+            const code = keySyncErrorCode(error);
+            if (code === 'REMOTE_DISABLED') refused = true;
+            ports.log.info('provider keys not read from another computer', { code });
             break;
           }
-          for (const item of items) {
-            const theirs = listed.entries.get(item.entryKey)!;
-            if (isNewerKeyStamp(theirs, item)) continue;
-            const before = digests.get(item.entryKey);
-            if (compare.has(item.entryKey)) {
-              entries.set(item.entryKey, {
-                at: item.at, by: item.by, digest: before!, ...(before === keySyncDigest(item, secret) ? {} : { own: true as const }),
-              });
-              pending.delete(item.entryKey);
-              continue;
-            }
-            if (await localDigest(at, item.entryKey, secret) !== before) {
-              raced = true;
-              continue;
-            }
-            const applied = await ports.local.apply(item, () => assertCurrent(at)).catch((error: unknown) => {
-              ports.log.warn('provider key could not be saved', { code: keySyncErrorCode(error) });
-              return false;
-            });
-            assertCurrent(at);
-            const digest = applied ? await localDigest(at, item.entryKey, secret) : undefined;
-            if (!digest) continue;
-            entries.set(item.entryKey, { at: item.at, by: item.by, digest });
-            digests.set(item.entryKey, digest);
-            pending.delete(item.entryKey);
-            requested.delete(item.entryKey);
-            ports.log.info('provider key received from another computer');
-          }
-          await saveEntries();
+          await receive(items);
         }
       }
     }
     waiting = pending;
+    const owed = !ports.canBeAsked() && await offerAll(at, self);
     if (raced) return 'again';
-    return pending.size > 0 || unsure || strangers() ? 'later' : 'done';
+    return pending.size > 0 || unsure || strangers() || owed ? 'later' : 'done';
   }
 
   async function prepared(assertAllowed?: () => void): Promise<number> {
@@ -726,7 +761,69 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
     };
   }
 
-  async function servePull(at: number, self: string, peer: string, request: Extract<KeySyncRequest, { action: 'pull' }>): Promise<unknown> {
+  function giveable(entryKey: string): KeySyncEntryState | null {
+    const known = vault!.entries.get(entryKey);
+    return known && !known.own && !known.gone && !doc!.excluded.has(entryKey) ? known : null;
+  }
+
+  async function collect(at: number, wanted: ReadonlySet<unknown>): Promise<KeySyncItem[]> {
+    const local = wanted.size > 0 ? await ports.local.read() : null;
+    assertCurrent(at);
+    const items: KeySyncItem[] = [];
+    let size = 0;
+    for (const [entryKey, payload] of local ?? []) {
+      const known = wanted.has(entryKey) ? giveable(entryKey) : null;
+      if (!known || Object.keys(payload.keys).length === 0 || keySyncDigest(payload, vault!.privateKey) !== known.digest) continue;
+      const item = { entryKey, at: known.at, by: known.by, config: payload.config, keys: payload.keys };
+      size += JSON.stringify(item).length;
+      if (items.length > 0 && size > MAX_REPLY_CHARS) break;
+      items.push(item);
+    }
+    return items;
+  }
+
+  async function offerAll(at: number, self: string): Promise<boolean> {
+    const stamps = new Map<string, KeyStamp>();
+    for (const entryKey of doc!.entries.keys()) {
+      const known = giveable(entryKey);
+      if (known) stamps.set(entryKey, { at: known.at, by: known.by });
+    }
+    if (stamps.size === 0) return false;
+    let owed = false;
+    for (const peer of trustedPeers()) {
+      try {
+        await offerTo(at, self, peer, stamps);
+      } catch (error) {
+        assertCurrent(at);
+        const code = keySyncErrorCode(error);
+        if (!NOT_OFFERED.has(code)) owed = true;
+        ports.log.info('provider keys not offered to another computer', { code });
+      }
+    }
+    return owed;
+  }
+
+  async function offerTo(at: number, self: string, peer: string, stamps: ReadonlyMap<string, KeyStamp>): Promise<void> {
+    const keys = { ownPrivateKey: vault!.privateKey, peerPublicKey: vault!.peers.get(peer)!.publicKey };
+    const ask = async (action: 'offer' | 'give', value: unknown) => {
+      const id = ports.newId();
+      const raw = await ports.invoke(peer, { v: 1, action, id, box: sealKeySyncBox(value, { ...keys, from: self, to: peer, id, kind: action }) });
+      assertCurrent(at);
+      return openKeySyncBox((raw as { box?: unknown } | null)?.box, { ...keys, from: peer, to: self, id, kind: `${action}-reply` });
+    };
+    const reply = await ask('offer', { entries: Object.fromEntries(stamps), members: sharedPeers(self) });
+    await learnPeers(at, parsePeers(reply.members));
+    let left = (Array.isArray(reply.entries) ? reply.entries : []).filter((entryKey) => stamps.has(entryKey));
+    while (left.length > 0 && memberOn(peer)) {
+      const batch = new Set(left.slice(0, PROVIDER_KEY_SYNC_PULL_BATCH));
+      const items = await collect(at, batch);
+      if (items.length > 0) await ask('give', { ticket: reply.ticket, items });
+      const sent = new Set(items.map((item) => item.entryKey));
+      left = left.filter((entryKey) => (items.length > 0 ? !sent.has(entryKey) : !batch.has(entryKey)));
+    }
+  }
+
+  function peerRoute(peer: string, id: string) {
     const pinned = vault!.peers.get(peer);
     const member = doc!.members.get(peer);
     if (!member?.on) throw new KeySyncError('KEY_SYNC_NOT_APPROVED');
@@ -734,30 +831,59 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       refresh();
       throw new KeySyncError('KEY_SYNC_UNKNOWN_COMPUTER');
     }
-    const route = { ownPrivateKey: vault!.privateKey, peerPublicKey: pinned.publicKey, id: request.id };
+    return { ownPrivateKey: vault!.privateKey, peerPublicKey: pinned.publicKey, id };
+  }
+
+  async function servePull(at: number, self: string, peer: string, request: BoxRequest): Promise<unknown> {
+    const route = peerRoute(peer, request.id);
     const asked = openKeySyncBox(request.box, { ...route, from: peer, to: self, kind: 'request' });
-    const wanted = new Set((Array.isArray(asked.entries) ? asked.entries : []).slice(0, PROVIDER_KEY_SYNC_PULL_BATCH));
-    const local = wanted.size > 0 ? await ports.local.read() : null;
-    assertCurrent(at);
-    const items: KeySyncItem[] = [];
-    let size = 0;
-    for (const [entryKey, payload] of local ?? []) {
-      const known = vault!.entries.get(entryKey);
-      if (!wanted.has(entryKey) || !known || known.own || known.gone || doc!.excluded.has(entryKey)) continue;
-      if (Object.keys(payload.keys).length === 0 || keySyncDigest(payload, vault!.privateKey) !== known.digest) continue;
-      const item = { entryKey, at: known.at, by: known.by, config: payload.config, keys: payload.keys };
-      size += JSON.stringify(item).length;
-      if (items.length > 0 && size > MAX_REPLY_CHARS) break;
-      items.push(item);
-    }
+    const items = await collect(at, new Set((Array.isArray(asked.entries) ? asked.entries : []).slice(0, PROVIDER_KEY_SYNC_PULL_BATCH)));
     return { box: sealKeySyncBox({ members: sharedPeers(self), items }, { ...route, from: self, to: peer, kind: 'reply' }) };
+  }
+
+  async function serveOffer(at: number, self: string, peer: string, request: BoxRequest): Promise<unknown> {
+    const route = peerRoute(peer, request.id);
+    const offer = openKeySyncBox(request.box, { ...route, from: peer, to: self, kind: 'offer' });
+    await learnPeers(at, parsePeers(offer.members));
+    const local = await ports.local.read();
+    assertCurrent(at);
+    if (!local) throw new KeySyncError('KEY_SYNC_UNAVAILABLE');
+    const wanted = [...parseKeyStamps(offer.entries)].filter(([entryKey, stamp]) => {
+      const theirs = doc!.entries.get(entryKey);
+      if (!theirs || doc!.excluded.has(entryKey) || isNewerKeyStamp(theirs, stamp)) return false;
+      const known = vault!.entries.get(entryKey);
+      const payload = local.get(entryKey);
+      if (!payload) return ports.wanted(entryKey) === 'chosen' || (!known && ports.wanted(entryKey) === 'yes');
+      return requested.has(entryKey) || !known || known.gone !== undefined
+        || known.digest !== keySyncDigest(payload, vault!.privateKey) || (!known.own && isNewerKeyStamp(theirs, known));
+    }).map(([entryKey]) => entryKey);
+    const ticket: Ticket = { id: ports.newId(), entries: new Set(wanted), expiresAt: ports.now() + KEY_SYNC_TICKET_MS };
+    tickets.set(peer, ticket);
+    return {
+      box: sealKeySyncBox({ entries: wanted, ticket: ticket.id, members: sharedPeers(self) }, {
+        ...route, from: self, to: peer, kind: 'offer-reply',
+      }),
+    };
+  }
+
+  async function serveGive(self: string, peer: string, request: BoxRequest): Promise<unknown> {
+    const route = peerRoute(peer, request.id);
+    const value = openKeySyncBox(request.box, { ...route, from: peer, to: self, kind: 'give' });
+    const ticket = tickets.get(peer);
+    if (!ticket || ticket.id !== value.ticket || ticket.expiresAt <= ports.now()) throw new KeySyncError('KEY_SYNC_EXPIRED');
+    for (const item of parseKeySyncItems(value.items, ticket.entries)) {
+      const held = given.get(item.entryKey);
+      if (!held || isNewerKeyStamp(item, held)) given.set(item.entryKey, item);
+    }
+    void run();
+    return { box: sealKeySyncBox({ ok: true }, { ...route, from: self, to: peer, kind: 'give-reply' }) };
   }
 
   function entryStates(): Record<string, ProviderKeySyncEntryState> {
     const states: Record<string, ProviderKeySyncEntryState> = {};
     if (!doc?.on) return states;
     for (const entryKey of doc.entries.keys()) {
-      if (waiting.has(entryKey)) states[entryKey] = 'waiting';
+      if (waiting.has(entryKey)) states[entryKey] = refused && !ports.canBeAsked() ? 'remote-off' : 'waiting';
       const known = vault?.entries.get(entryKey);
       if (known && !known.gone && !waiting.has(entryKey)) states[entryKey] = known.own ? 'own' : 'synced';
     }
@@ -786,7 +912,7 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       schedule(0);
     },
     peerOnline() {
-      if (!adopt() || failures === 0) return;
+      if (!adopt() || (failures === 0 && ports.canBeAsked())) return;
       failures = 0;
       schedule(KEY_SYNC_DEBOUNCE_MS);
     },
@@ -838,6 +964,8 @@ export function createKeySync(ports: KeySyncPorts): KeySync {
       if (!approvedHere()) throw new KeySyncError('KEY_SYNC_UNAVAILABLE');
       if (request.action === 'hello') return serveHello(at, peer, request);
       if (request.action === 'reveal') return serveReveal(at, self, peer, request);
+      if (request.action === 'offer') return serveOffer(at, self, peer, request);
+      if (request.action === 'give') return serveGive(self, peer, request);
       return servePull(at, self, peer, request);
     },
     async sync() {

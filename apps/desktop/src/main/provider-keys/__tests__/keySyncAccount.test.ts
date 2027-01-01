@@ -101,6 +101,7 @@ function computer(network: ReturnType<typeof createNetwork>, id: string) {
     },
     link: {
       isOnline: (deviceId) => network.peers.has(deviceId),
+      canBeAsked: () => !network.remoteOff.has(id),
       invoke: (deviceId, channel, args) => network.invoke(id, deviceId, channel, args),
     },
     onChanged() {},

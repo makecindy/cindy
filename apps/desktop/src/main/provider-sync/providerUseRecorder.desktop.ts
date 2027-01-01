@@ -10,6 +10,7 @@ import {
   onDeviceLinkConnectivitySignal,
   remoteBackgroundInvoke,
 } from '../device-link/index.js';
+import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
 import { delegatedProviderShareLeases } from '../device-link/providerShareDelegatedAccess.js';
 import { getProviderShareHostCompleteSnapshot, onProviderShareHostChanged } from '../device-link/providerShareHost.js';
 import { accountProviderReadinessBarrier } from '../maker-host/account-provider-readiness-barrier.js';
@@ -218,6 +219,7 @@ const desktopProviderKeySync = createProviderKeySync({
   },
   link: {
     isOnline: isDeviceLinkPeerOnline,
+    canBeAsked: () => readDeviceLinkSettings().remoteControlEnabled,
     invoke: (deviceId, channel, args) => remoteBackgroundInvoke(deviceId, channel, args),
   },
   account: desktopProviderSyncAccount,

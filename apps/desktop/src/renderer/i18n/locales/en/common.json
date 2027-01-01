@@ -6123,6 +6123,7 @@
           "entry": {
             "synced": "The key is synced between your approved computers",
             "waiting": "The key hasn't arrived yet. It will continue when a computer that has it is online",
+            "remote-off": "Key not here yet: remote control is off on both this computer and the one that has it. Turn it on for either one to continue",
             "own": "This computer uses its own key, which differs from the synced one",
             "excluded": "This provider's key is not synced"
           },

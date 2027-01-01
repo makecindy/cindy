@@ -6200,6 +6200,7 @@
           "entry": {
             "synced": "La clave se sincroniza entre tus ordenadores aprobados",
             "waiting": "La clave aún no ha llegado. Continuará cuando esté en línea un ordenador que la tenga",
+            "remote-off": "La clave aún no está aquí: el control remoto está desactivado en este ordenador y en el que la tiene. Actívalo en uno de los dos para continuar",
             "own": "Este ordenador usa su propia clave, distinta de la sincronizada",
             "excluded": "La clave de este proveedor no se sincroniza"
           },

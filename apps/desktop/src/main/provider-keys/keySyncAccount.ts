@@ -18,6 +18,7 @@ export interface KeySyncCodec {
 
 export interface KeySyncLink {
   isOnline(deviceId: string): boolean;
+  canBeAsked(): boolean;
   invoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
 }
 
@@ -79,6 +80,7 @@ export function createProviderKeySync(ports: {
     account: ports.account,
     deviceId: ports.deviceId,
     isOnline: (deviceId) => ports.link.isOnline(deviceId),
+    canBeAsked: () => ports.link.canBeAsked(),
     async invoke(deviceId, request) {
       const reply = await ports.link.invoke(deviceId, PROVIDER_KEYS_CHANNEL, [request]);
       if (reply.ok) return reply.result;

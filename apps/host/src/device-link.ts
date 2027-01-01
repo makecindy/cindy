@@ -4681,6 +4681,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     linkedShareBinding: () => agentNet && current() ? linkedShareBinding : null,
     sameAccountPresence: () => (current() ? sameAccountPresence : null),
+    acceptsRemoteControl: () => current() && settings.readDeviceLinkSettings().remoteControlEnabled,
     handleDaemonInboundLinkAccepted: (link: Parameters<typeof dispatch.noteDaemonInboundLinkAccepted>[0]) => {
       if (delegatedToDaemon && daemonInboundBridgeAttached) dispatch.noteDaemonInboundLinkAccepted(link);
     },

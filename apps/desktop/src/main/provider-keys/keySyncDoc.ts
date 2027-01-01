@@ -63,7 +63,7 @@ export interface KeySyncItem extends KeySyncPayload, KeyStamp {
 export type KeySyncRequest =
   | { v: 1; action: 'hello'; publicKey: string; commit: string }
   | { v: 1; action: 'reveal'; id: string; nonce: string }
-  | { v: 1; action: 'pull'; id: string; box: string };
+  | { v: 1; action: 'pull' | 'offer' | 'give'; id: string; box: string };
 
 export class KeySyncError extends Error {
   constructor(readonly code: string) {
@@ -82,6 +82,15 @@ function isTime(value: unknown): value is number {
 
 function stampOf(value: unknown): KeyStamp | null {
   return isRecord(value) && isTime(value.at) && isProviderDeviceId(value.by) ? { at: value.at, by: value.by } : null;
+}
+
+export function parseKeyStamps(raw: unknown): Map<string, KeyStamp> {
+  const stamps = new Map<string, KeyStamp>();
+  for (const [entryKey, value] of Object.entries(isRecord(raw) ? raw : {}).slice(0, MAX_ENTRIES)) {
+    const stamp = stampOf(value);
+    if (stamp && isSyncableKeyEntry(entryKey)) stamps.set(entryKey, stamp);
+  }
+  return stamps;
 }
 
 export function isNewerKeyStamp(a: KeyStamp, b: KeyStamp): boolean {
@@ -214,8 +223,9 @@ export function parseKeySyncRequest(raw: unknown): KeySyncRequest {
       if (raw.action === 'reveal' && typeof raw.nonce === 'string' && raw.nonce.length === 43) {
         return { v: 1, action: 'reveal', id: raw.id, nonce: raw.nonce };
       }
-      if (raw.action === 'pull' && typeof raw.box === 'string' && raw.box.length <= PROVIDER_KEY_SYNC_MAX_BOX) {
-        return { v: 1, action: 'pull', id: raw.id, box: raw.box };
+      if ((raw.action === 'pull' || raw.action === 'offer' || raw.action === 'give')
+        && typeof raw.box === 'string' && raw.box.length <= PROVIDER_KEY_SYNC_MAX_BOX) {
+        return { v: 1, action: raw.action, id: raw.id, box: raw.box };
       }
     }
   }
@@ -237,7 +247,7 @@ export interface KeySyncBoxRoute {
   from: string;
   to: string;
   id: string;
-  kind: 'request' | 'reply';
+  kind: 'request' | 'reply' | 'offer' | 'offer-reply' | 'give' | 'give-reply';
 }
 
 const boxContext = (route: KeySyncBoxRoute) => ({

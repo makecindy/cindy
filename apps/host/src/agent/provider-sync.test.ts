@@ -576,7 +576,7 @@ test('keeps key sync records encrypted in the owner folder, sends no keys to the
       create: async () => true,
       update: async () => true,
     },
-    link: { isOnline: () => false, invoke: async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } }) },
+    link: { isOnline: () => false, canBeAsked: () => true, invoke: async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } }) },
   });
   sync.start();
   use.start();

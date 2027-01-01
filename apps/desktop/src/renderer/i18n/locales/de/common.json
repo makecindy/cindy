@@ -6123,6 +6123,7 @@
           "entry": {
             "synced": "Der Schlüssel wird zwischen deinen bestätigten Computern synchronisiert",
             "waiting": "Der Schlüssel ist noch nicht da. Es geht weiter, sobald ein Computer mit dem Schlüssel online ist",
+            "remote-off": "Schlüssel noch nicht da: Die Fernsteuerung ist auf diesem Computer und auf dem mit dem Schlüssel ausgeschaltet. Schalte sie auf einem von beiden ein, um fortzufahren",
             "own": "Dieser Computer nutzt einen eigenen Schlüssel, der vom synchronisierten abweicht",
             "excluded": "Der Schlüssel dieses Anbieters wird nicht synchronisiert"
           },

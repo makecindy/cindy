@@ -7328,6 +7328,7 @@ function startDeviceLink(): void {
       }),
       link: {
         isOnline: id => deviceLink?.sameAccountPresence()?.isOnline(id) === true,
+        canBeAsked: () => deviceLink?.acceptsRemoteControl() === true,
         invoke: async (id, channel, args) => await (deviceLink ?? throwIpcError('PRECONDITION_FAILED', 'Device link is not ready'))
           .invokeRemoteWorker(id, channel, args),
       },

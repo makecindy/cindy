@@ -30,6 +30,7 @@ function createWorld() {
   const world = {
     rows, computers, traffic,
     offline: new Set<string>(),
+    remoteOff: new Set<string>(),
     beforeWrite: null as (() => void) | null,
     intercept: null as ((from: string, to: string, request: KeySyncRequest) => Promise<unknown> | undefined) | null,
     doc: () => rows.get(PROVIDER_KEY_SYNC_KEY)?.value as AccountDoc,
@@ -63,6 +64,7 @@ function createWorld() {
     }),
     async invoke(from: string, to: string, request: KeySyncRequest) {
       if (world.offline.has(from) || world.offline.has(to)) throw new Error('offline');
+      if (world.remoteOff.has(to)) throw Object.assign(new Error('remote control disabled'), { code: 'REMOTE_DISABLED' });
       traffic.push(JSON.stringify(request));
       const replaced = world.intercept?.(from, to, request);
       const reply = structuredClone(await (replaced ?? computers.get(to)!.keys.serve(structuredClone(request), from)));
@@ -115,6 +117,7 @@ function createComputer(world: World, device: string) {
     account: () => state.account,
     deviceId: () => device,
     isOnline: (id) => world.computers.has(id) && !world.offline.has(id) && !world.offline.has(device),
+    canBeAsked: () => !world.remoteOff.has(device),
     invoke: (to, request) => world.invoke(device, to, request),
     wanted: (entryKey) => cells.get(entryKey) ?? 'yes',
     newId: () => `${String((ids += 1)).padStart(8, '0')}-0000-4000-8000-${Buffer.from(device).toString('hex').padStart(12, '0').slice(0, 12)}`,
@@ -241,6 +244,77 @@ describe('provider keys follow approved computers', () => {
       baseUrl: 'https://new.example.com', models: [{ id: 'mine' }],
     });
     expect(laptop.key('acme')).toBe('sk-acme-2');
+  });
+
+  it('a computer that cannot be asked hands its keys over itself', async () => {
+    studio.put('acme', 'sk-acme-1');
+    world.remoteOff.add('laptop');
+    await pair();
+    expect(laptop.key('acme')).toBe('sk-acme-1');
+    for (let n = 1; n <= 10; n += 1) laptop.put(`beta${n}`, `sk-beta-${n}`);
+    laptop.put('acme', 'sk-acme-2');
+    await settle(5_000);
+    expect(studio.key('acme')).toBe('sk-acme-2');
+    for (let n = 1; n <= 10; n += 1) expect(studio.key(`beta${n}`)).toBe(`sk-beta-${n}`);
+    expect(studio.state1('beta1')).toBe('synced');
+    expect(world.traffic.join('')).not.toMatch(/sk-(acme|beta)/);
+
+    const before = world.traffic.length;
+    studio.drop('beta1');
+    laptop.put('gamma', 'sk-gamma-1');
+    await settle();
+    expect(studio.key('gamma')).toBe('sk-gamma-1');
+    expect(studio.key('beta1')).toBeUndefined();
+    expect(world.traffic.slice(before).filter((line) => line.includes('"give"'))).toHaveLength(1);
+
+    world.offline.add('studio');
+    laptop.put('beta2', 'sk-beta-2b');
+    await settle();
+    expect(studio.key('beta2')).toBe('sk-beta-2');
+    studio.back();
+    laptop.keys.peerOnline();
+    await settle();
+    expect(studio.key('beta2')).toBe('sk-beta-2b');
+  });
+
+  it('says so when neither computer can be asked, and goes on once one can', async () => {
+    await pair();
+    world.remoteOff.add('studio').add('laptop');
+    studio.put('acme', 'sk-acme-1');
+    await settle();
+    expect(laptop.key('acme')).toBeUndefined();
+    expect(laptop.state1('acme')).toBe('remote-off');
+    world.remoteOff.delete('laptop');
+    studio.keys.resumed();
+    await settle();
+    expect(laptop.key('acme')).toBe('sk-acme-1');
+    expect(laptop.state1('acme')).toBe('synced');
+  });
+
+  it('keeps a handed-over key until it can be saved, and takes none without asking for it', async () => {
+    await pair();
+    world.remoteOff.add('laptop');
+    studio.state.refuse = true;
+    laptop.put('acme', 'sk-acme-1');
+    await settle(3_000);
+    expect(studio.key('acme')).toBeUndefined();
+    studio.state.refuse = false;
+    await settle(60_000);
+    expect(studio.key('acme')).toBe('sk-acme-1');
+
+    let replayed: KeySyncRequest | undefined;
+    world.intercept = (_from, _to, request) => {
+      if (request.action === 'give') replayed = structuredClone(request);
+      return undefined;
+    };
+    laptop.put('acme', 'sk-acme-2');
+    await settle();
+    expect(studio.key('acme')).toBe('sk-acme-2');
+    world.intercept = null;
+    await settle(3 * 60_000);
+    await expect(studio.keys.serve(replayed, 'laptop')).rejects.toMatchObject({ code: 'KEY_SYNC_EXPIRED' });
+    await expect(studio.keys.serve({ ...replayed!, action: 'pull' }, 'laptop')).rejects.toMatchObject({ code: 'KEY_SYNC_INVALID' });
+    await expect(studio.keys.serve(replayed, 'stranger')).rejects.toMatchObject({ code: 'KEY_SYNC_NOT_APPROVED' });
   });
 
   it('a third computer approved once is known to all', async () => {

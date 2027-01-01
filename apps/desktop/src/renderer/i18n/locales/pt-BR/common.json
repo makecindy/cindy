@@ -6200,6 +6200,7 @@
           "entry": {
             "synced": "A chave é sincronizada entre seus computadores aprovados",
             "waiting": "A chave ainda não chegou. Continuará quando um computador que a tem estiver online",
+            "remote-off": "A chave ainda não está aqui: o controle remoto está desativado neste computador e no que tem a chave. Ative em um dos dois para continuar",
             "own": "Este computador usa a própria chave, diferente da sincronizada",
             "excluded": "A chave deste provedor não é sincronizada"
           },

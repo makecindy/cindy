@@ -6200,6 +6200,7 @@
           "entry": {
             "synced": "La clé est synchronisée entre vos ordinateurs approuvés",
             "waiting": "La clé n’est pas encore arrivée. La suite reprendra quand un ordinateur qui la possède sera en ligne",
+            "remote-off": "La clé n’est pas encore arrivée : le contrôle à distance est désactivé sur cet ordinateur et sur celui qui la possède. Activez-le sur l’un des deux pour continuer",
             "own": "Cet ordinateur utilise sa propre clé, différente de la clé synchronisée",
             "excluded": "La clé de ce fournisseur n’est pas synchronisée"
           },
