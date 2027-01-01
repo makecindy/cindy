@@ -500,7 +500,11 @@ export function readCodexQuotaSnapshot(providerId?: string): Promise<CodexAccoun
 }
 
 export function peekCodexAccountUsageSnapshot(providerId?: string): CodexAccountUsagePayload | null {
-  return codexUsageStore(providerId).peek();
+  return codexUsageStore(providerId).peek('public');
+}
+
+export function peekCodexQuotaSnapshot(providerId?: string): CodexAccountUsagePayload | null {
+  return codexUsageStore(providerId).peek('quota');
 }
 
 function createCodexUsageStore(providerId: string) {
@@ -695,9 +699,9 @@ function createCodexUsageStore(providerId: string) {
     return (await readAttributedCodexAccountUsage(view))?.snapshot ?? null;
   }
 
-  function peekCodexAccountUsageSnapshot(): CodexAccountUsagePayload | null {
+  function peekCodexAccountUsageSnapshot(view: 'quota' | 'public'): CodexAccountUsagePayload | null {
     if (codexAccountUsageOwner !== currentAccountUsageOwner() || !accountPresent()) return null;
-    return buildCodexAccountUsagePayload('public');
+    return buildCodexAccountUsagePayload(view);
   }
 
   return { record: recordCodexAccountUsageSnapshot, clear: clearCodexAccountUsageSnapshot, read: readCodexAccountUsageSnapshot,

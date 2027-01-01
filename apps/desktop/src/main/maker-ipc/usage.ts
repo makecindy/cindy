@@ -60,7 +60,7 @@ import {
   clearXaiSubscriptionUsageSnapshot,
   readAgentTodayUsage,
   readClaudeSubscriptionUsageSnapshot,
-  peekCodexAccountUsageSnapshot,
+  peekCodexQuotaSnapshot,
   readCodexAccountUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
   recordClaudeSubscriptionUsageSnapshot,
@@ -286,7 +286,7 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       return clearCodexAccountUsageSnapshot(providerId);
     },
     readCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),
-    peekCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? peekCodexAccountUsageSnapshot(providerId) : null,
+    peekCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? peekCodexQuotaSnapshot(providerId) : null,
     capacityObservedAt: () => codexProviderCapacityObservedAt(providerId),
     now: () => Date.now(),
     isUnauthorizedError: (err) => err instanceof CodexWebUsageUnauthorizedError,
