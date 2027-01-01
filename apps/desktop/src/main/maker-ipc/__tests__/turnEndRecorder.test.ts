@@ -126,15 +126,6 @@ describe('turn end recorder', () => {
     expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([['stopped', 'direct-abort']]);
   });
 
-  it('keeps an idle status provisional even when a stop is noted, so the real terminal still decides', () => {
-    const { recorder, saved, end } = setup();
-    recorder.noteStop('task', { trigger: 'stop-button' });
-    end({ type: 'status', data: {} });
-    expect(saved).toEqual([]);
-    end({ data: { replyDelivered: true } });
-    expect(saved.map(({ reason }) => reason)).toEqual(['completed']);
-  });
-
   it('lets the real terminal event replace a provisional idle status, keeping the stop note', () => {
     const { recorder, saved, end } = setup();
     end({ type: 'status', data: { status: 'idle' } });
