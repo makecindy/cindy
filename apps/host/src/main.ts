@@ -18,6 +18,7 @@ import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
+import { recordManagedCutoverRestart } from './agent/cutoverRestartDiagnosticCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
 import { createCloudGuestBinding } from './cloud-guest-binding.js';
@@ -43,7 +44,7 @@ import type { EngineKind } from '@cindy/maker-core';
 import { resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createMakerMemoryEntriesService } from '../../desktop/src/main/maker-ipc/makerMemoryEntriesService.js';
 import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ipc/makerMemoryRemoteResource.js';
-import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
+import { createClaudeTaskLookup, createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import type { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
@@ -900,7 +901,14 @@ const isHostProfileHeldSync = (): boolean =>
 const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartup,
   process.env.CINDY_HOST_DRIZZLE_DIR?.trim() || hostRuntimeLayout().drizzleDir, isHostProfileHeldSync, serviceLease.release, unattended ? serviceLease : undefined).catch((error: unknown) => {
     const exitCode = managedCutoverExitCode(managedPhase, error);
-    if (exitCode !== undefined) process.exit(exitCode);
+    if (exitCode !== undefined) {
+      if (exitCode === 75) {
+        try {
+          recordManagedCutoverRestart(resolveHostAppDataDir(), resolveHostRegion(), profileDir, managedPhase, error);
+        } catch {}
+      }
+      process.exit(exitCode);
+    }
     throw error;
   });
 const runtimeAdmission = profileOccupancy.runtimeAdmission;
@@ -2830,9 +2838,10 @@ async function ensureRuntime(
         runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
-        resolveTaskId: sdkSessionId => agentGraph?.maker.listActiveSessions()
-          .find(session => session.requestSessionId === sdkSessionId)?.id
-          ?? deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId) ?? null,
+        resolveTaskId: createClaudeTaskLookup({
+          activeTasks: () => agentGraph?.maker.listActiveSessions() ?? [],
+          hostedTask: sdkSessionId => deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId),
+        }),
       });
       await claudeProxy.ready();
     }
@@ -3168,6 +3177,7 @@ async function ensureRuntime(
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
         getWecomUrl: () => readOfficialEndpoints().wecomHookWsUrl ?? '',
         getDingtalkUrl: () => readOfficialEndpoints().dingtalkHookWsUrl ?? '',
+        getTaptapUrl: () => readOfficialEndpoints().taptapHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),

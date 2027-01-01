@@ -1,10 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it as vitestIt } from 'vitest';
 import {
   isOrcaPeerDeliveryItem,
   resolveOrcaPeerClosureNoticeClientId,
@@ -53,9 +54,41 @@ import {
 } from '../orcaTeamService.js';
 import type { ActiveTurnDeliveredSnapshot } from '../orcaTurnAttribution.js';
 
-async function settleUntil(check: () => boolean, label: string | (() => string), timeoutMs = 3_000): Promise<void> {
+type Disposer = () => Promise<void>;
+
+const testDisposers = new AsyncLocalStorage<Disposer[]>();
+const disposers = {
+  push: (dispose: Disposer): void => {
+    testDisposers.getStore()!.push(dispose);
+  },
+};
+let currentTest: { body: Promise<void>; disposers: Disposer[] } | null = null;
+
+function it(name: string, body: () => Promise<void>): void {
+  vitestIt(name, () => {
+    const ownDisposers: Disposer[] = [];
+    const running = testDisposers.run(ownDisposers, body);
+    currentTest = { body: running, disposers: ownDisposers };
+    return running;
+  });
+}
+
+async function disposeTest(test: { body: Promise<void>; disposers: Disposer[] }): Promise<void> {
+  await Promise.allSettled([test.body]);
+  const failures: unknown[] = [];
+  while (test.disposers.length > 0) {
+    await test.disposers.pop()!().catch((error: unknown) => failures.push(error));
+  }
+  if (failures.length > 0) throw new AggregateError(failures, 'test teardown failed');
+}
+
+async function settleUntil(
+  check: () => boolean | Promise<boolean>,
+  label: string | (() => string),
+  timeoutMs = 3_000,
+): Promise<void> {
   const deadline = performance.now() + timeoutMs;
-  while (!check()) {
+  while (!(await check())) {
     if (performance.now() > deadline) {
       throw new Error(`condition not reached: ${typeof label === 'function' ? label() : label}`);
     }
@@ -70,14 +103,21 @@ function drizzleDir(): string {
 let sharedTemplateDir: string | null = null;
 let sharedTemplateDbPath: string | null = null;
 
+function openScenarioSqlite(filePath: string): Database.Database {
+  const rawDb = new Database(filePath);
+  rawDb.pragma('journal_mode = WAL');
+  rawDb.pragma('synchronous = OFF');
+  loadSqliteVec(rawDb);
+  rawDb.pragma('foreign_keys = ON');
+  return rawDb;
+}
+
 function createMigratedSqlite(filePath: string) {
   const freshCopy = !fs.existsSync(filePath) && sharedTemplateDbPath && fs.existsSync(sharedTemplateDbPath);
   if (freshCopy) {
     fs.copyFileSync(sharedTemplateDbPath!, filePath);
   }
-  const rawDb = new Database(filePath);
-  loadSqliteVec(rawDb);
-  rawDb.pragma('foreign_keys = ON');
+  const rawDb = openScenarioSqlite(filePath);
   if (!freshCopy) {
     runMigrationReplay(rawDb, { drizzleDir: drizzleDir() });
   }
@@ -247,6 +287,19 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
         message.agentMeta ? JSON.stringify(message.agentMeta) : null,
         now,
       );
+  };
+
+  const backgroundWork = new Set<Promise<void>>();
+  const backgroundFailures: unknown[] = [];
+  const trackBackgroundWork = (work: Promise<unknown>): void => {
+    const settled = work.then(
+      () => undefined,
+      (error: unknown) => {
+        backgroundFailures.push(error);
+      },
+    );
+    backgroundWork.add(settled);
+    void settled.then(() => backgroundWork.delete(settled));
   };
 
   let hub!: OrcaPeerCollabHub;
@@ -435,25 +488,25 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
           ...(item.orcaPeerDelivery?.teamMessageId ? [item.orcaPeerDelivery.teamMessageId] : []),
           ...(item.mergedDeliveryClientIds ?? []),
         ]);
-        const sealPromises = [...ids].map((cid) =>
-          saveCancelledInputDelivery(sid, cid).then(
-            (sealed) => (sealed === true ? cid : null),
-            () => null,
-          ),
+        const sealPromises = [...ids].map(async (cid) =>
+          (await saveCancelledInputDelivery(sid, cid)) === true ? cid : null,
         );
+        sealPromises.forEach(trackBackgroundWork);
         if (sealPeer && !opts?.skipPeerDiscardReconcile) {
-          void Promise.all(sealPromises)
-            .then((results) => {
-              const sealedIds = results.filter((id): id is string => typeof id === 'string' && id.length > 0);
+          trackBackgroundWork(
+            Promise.allSettled(sealPromises).then(async (results) => {
+              const sealedIds = results.flatMap((result) =>
+                result.status === 'fulfilled' && result.value ? [result.value] : [],
+              );
               if (sealedIds.length > 0) {
-                return hub.reconcileDiscardedPeerMessage({ sessionId: sid, item, messageIds: sealedIds });
+                await hub.reconcileDiscardedPeerMessage({ sessionId: sid, item, messageIds: sealedIds });
               }
-            })
-            .catch(() => undefined);
+            }),
+          );
         }
       }
       if (opts?.wireReviewDiscardReconcile && !discardOpts?.mergedInto && !discardOpts?.admissionFailed) {
-        void hub.reconcileDiscardedReviewNotice({ sessionId: sid, item }).catch(() => undefined);
+        trackBackgroundWork(hub.reconcileDiscardedReviewNotice({ sessionId: sid, item }));
       }
     },
   });
@@ -920,11 +973,21 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
   };
 
   const dispose = async (keepFiles = false) => {
-    clearCurrentDbClient(client);
-    await client.dispose();
-    if (!keepFiles && !opts.dbPath) {
-      fs.rmSync(tempDir, { recursive: true, force: true });
+    while (backgroundWork.size > 0) {
+      await Promise.all(backgroundWork);
     }
+    hub.dispose();
+    clearCurrentDbClient(client);
+    const failures = backgroundFailures.splice(0);
+    await client.dispose().catch((error: unknown) => failures.push(error));
+    if (!keepFiles && !opts.dbPath) {
+      try {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) throw new AggregateError(failures, 'harness teardown failed');
   };
 
   const rebuildSessionInstance = (sid: string) => {
@@ -966,14 +1029,10 @@ function createDesktopPr4Harness(opts: DesktopPr4HarnessOptions = {}) {
 }
 
 describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integration (PR 4 Desktop)', () => {
-  const disposers: Array<() => Promise<void>> = [];
-
   beforeAll(() => {
     sharedTemplateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr4-template-'));
     sharedTemplateDbPath = path.join(sharedTemplateDir, 'template.sqlite');
-    const templateDb = new Database(sharedTemplateDbPath);
-    loadSqliteVec(templateDb);
-    templateDb.pragma('foreign_keys = ON');
+    const templateDb = openScenarioSqlite(sharedTemplateDbPath);
     runMigrationReplay(templateDb, { drizzleDir: drizzleDir() });
     templateDb.close();
   });
@@ -987,9 +1046,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
   });
 
   afterEach(async () => {
-    while (disposers.length > 0) {
-      await disposers.pop()!().catch(() => {});
-    }
+    const finished = currentTest;
+    currentTest = null;
+    if (finished) await disposeTest(finished);
   });
 
   it('4.01-C: 4 workers run in parallel with 2 Lead reports, 0 Lead relays, 0 raw peer text CC, and 0 unanswered questions', async () => {
@@ -1123,10 +1182,10 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect(unanswered).toHaveLength(0);
   });
 
-  it('4.02-C: A waits for Linux while B runs independently across all 5 Linux reply timings without premature waiting completion or mixing numbers', async () => {
-    const timings = ['before-B', 'early-B', 'mid-B', 'late-B', 'after-B'] as const;
+  const linuxReplyTimings = ['before-B', 'early-B', 'mid-B', 'late-B', 'after-B'] as const;
 
-    for (const timing of timings) {
+  for (const timing of linuxReplyTimings) {
+    it(`4.02-C: A waits for Linux while B runs independently without premature waiting completion or mixing numbers (${timing})`, async () => {
       const h = createDesktopPr4Harness();
       disposers.push(() => h.dispose());
       const teamId = `team-402-${timing}`;
@@ -1274,8 +1333,8 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       const bCall = h.autoBridgeCalls.find((c) => c.message.includes('TASK_B_COUNT_4_MEMBERS'));
       expect(aCall?.sourceMessageClientId).toBe(idA);
       expect(bCall?.sourceMessageClientId).not.toBe(idA);
-    }
-  });
+    });
+  }
 
   it('4.03-C: shared multi-assignment turns never duplicate finalText, emit 1 unattributed reminder without marking complete, respect partial/full explicit reports, duplicate terminals, and preserved downstream waits', async () => {
     const h = createDesktopPr4Harness();
@@ -2790,19 +2849,8 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect((h3.deliveredTurns.get('sd9-a') ?? []).some((t) => t.text.includes('Late follow-up answer for Part Q2'))).toBe(true);
   });
 
-  it('Desktop queued notice toolsDisabled, 4.11 same-process unlock vs Lead-report unknown lock, 1000-history read cost, and 201 void pagination with partial failure', async () => {
-    let throwUnc = true;
-    let failVoidTarget: string | null = null;
-    const h = createDesktopPr4Harness({
-      onSteerToAgent: async () => {
-        if (throwUnc) throw new Error('SIMULATED_UNKNOWN_STEER');
-      },
-      onDispatchHostNotice: async ({ clientId }) => {
-        if (failVoidTarget && clientId === failVoidTarget) {
-          throw new Error('SIMULATED_SINGLE_VOID_NOTICE_FAILURE');
-        }
-      },
-    });
+  const openDr411Team = async (opts: DesktopPr4HarnessOptions = {}) => {
+    const h = createDesktopPr4Harness(opts);
     disposers.push(() => h.dispose());
     seedTeam(h.rawDb, 'team-dr411', 'lead-dr411', [
       { workerId: 'wd11-a', sessionId: 'sd11-a', label: 'Alice' },
@@ -2812,6 +2860,16 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       teamId: 'team-dr411',
       actor: 'lead',
       changes: [{ memberASessionId: 'sd11-a', memberBSessionId: 'sd11-b', action: 'connect' }],
+    });
+    return h;
+  };
+
+  it('4.11 Desktop: same-process uncertain steer unlocks on matched confirmation while an unknown Lead report stays locked', async () => {
+    let throwUnc = true;
+    const h = await openDr411Team({
+      onSteerToAgent: async () => {
+        if (throwUnc) throw new Error('SIMULATED_UNKNOWN_STEER');
+      },
     });
 
     await h.team.sendToWorker({ callerLeadSessionId: 'lead-dr411', targetSessionId: 'sd11-a', message: 'Task 411' });
@@ -2865,6 +2923,24 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect(h.autoBridgeCalls.filter((c) => c.message.includes('FINAL_411_DESKTOP_42'))).toHaveLength(1);
     expect(h.team.getWorkerPendingLeadAssignments('sd11-a').find((a) => a.assignmentId === idA)?.status).toBe('settled');
 
+    const hLeadUnc = createDesktopPr4Harness({
+      sendAutoBridgeOverride: async () => ({ accepted: false, deliveryUnknown: true }),
+    });
+    disposers.push(() => hLeadUnc.dispose());
+    seedTeam(hLeadUnc.rawDb, 'team-dr411-lu', 'lead-dr411-lu', [
+      { workerId: 'wd11-lu', sessionId: 'sd11-lu', label: 'LeadUnc' },
+    ]);
+    await hLeadUnc.team.sendToWorker({ callerLeadSessionId: 'lead-dr411-lu', targetSessionId: 'sd11-lu', message: 'Task LU' });
+    const idLU = (hLeadUnc.deliveredTurns.get('sd11-lu') ?? []).at(-1)!.clientId;
+    await hLeadUnc.completeTurn('sd11-lu', 'FIRST_UNKNOWN');
+    expect(hLeadUnc.team.getWorkerPendingLeadAssignments('sd11-lu').find((a) => a.assignmentId === idLU)?.status).toBe('delivery_unknown');
+    await hLeadUnc.completeTurn('sd11-lu', 'SECOND_MUST_NOT_RESEND');
+    expect(hLeadUnc.team.getWorkerPendingLeadAssignments('sd11-lu').find((a) => a.assignmentId === idLU)?.status).toBe('delivery_unknown');
+  });
+
+  it('Desktop queued notice toolsDisabled: host notices keep tools while external follow-up events disable them', async () => {
+    const h = await openDr411Team();
+    h.busySessions.add('sd11-b');
     h.busySessions.add('sd11-a');
     const qVoid = await h.hub.sendPeerMessage({
       senderSessionId: 'sd11-a',
@@ -2933,7 +3009,10 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     );
     expect(h.sendOptionsLog.find((e) => e.clientId === 'orca-peer-review:busy-lead-test')?.toolsDisabled).toBeUndefined();
     h.finishLeadTurn('lead-dr411');
+  });
 
+  it('Desktop evaluates peer wait and review state without reading 1000 settled history exchanges', async () => {
+    const h = await openDr411Team();
     const now = Date.now();
     const bigBody = 'D'.repeat(2048);
     const insertStmt = h.rawDb.prepare(
@@ -2970,7 +3049,23 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     const reviewStat = h.graphReadStats.find((s) => s.mode === 'review');
     expect(reviewStat).toBeDefined();
     expect(reviewStat!.rows).toBe(0);
+  });
 
+  it('Desktop paginates 201 void notices and leaves only the failed notice pending', async () => {
+    let failVoidTarget: string | null = null;
+    const h = await openDr411Team({
+      onDispatchHostNotice: async ({ clientId }) => {
+        if (failVoidTarget && clientId === failVoidTarget) {
+          throw new Error('SIMULATED_SINGLE_VOID_NOTICE_FAILURE');
+        }
+      },
+    });
+    await h.hub.setTeamLinks({
+      teamId: 'team-dr411',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sd11-a', memberBSessionId: 'sd11-b', action: 'disconnect' }],
+    });
+    const now = Date.now();
     const insertVoidStmt = h.rawDb.prepare(
       `INSERT INTO orca_team_messages
         (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch,
@@ -2993,28 +3088,14 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       .prepare(`SELECT id FROM orca_team_messages WHERE team_id = 'team-dr411' AND delivery_status = 'voided_disconnected' AND void_notified_at IS NULL`)
       .all() as Array<{ id: string }>;
     expect(unnotifiedRows.map((r) => r.id)).toEqual(['dvoid_pg_005']);
-
-    const hLeadUnc = createDesktopPr4Harness({
-      sendAutoBridgeOverride: async () => ({ accepted: false, deliveryUnknown: true }),
-    });
-    disposers.push(() => hLeadUnc.dispose());
-    seedTeam(hLeadUnc.rawDb, 'team-dr411-lu', 'lead-dr411-lu', [
-      { workerId: 'wd11-lu', sessionId: 'sd11-lu', label: 'LeadUnc' },
-    ]);
-    await hLeadUnc.team.sendToWorker({ callerLeadSessionId: 'lead-dr411-lu', targetSessionId: 'sd11-lu', message: 'Task LU' });
-    const idLU = (hLeadUnc.deliveredTurns.get('sd11-lu') ?? []).at(-1)!.clientId;
-    await hLeadUnc.completeTurn('sd11-lu', 'FIRST_UNKNOWN');
-    expect(hLeadUnc.team.getWorkerPendingLeadAssignments('sd11-lu').find((a) => a.assignmentId === idLU)?.status).toBe('delivery_unknown');
-    await hLeadUnc.completeTurn('sd11-lu', 'SECOND_MUST_NOT_RESEND');
-    expect(hLeadUnc.team.getWorkerPendingLeadAssignments('sd11-lu').find((a) => a.assignmentId === idLU)?.status).toBe('delivery_unknown');
   });
 
-  it('4.02-C r2: Desktop unified Lead attribution survives peer notice/correction/request and user steer (before & after ask), restart, pure-peer non-blocking, true multi-assignment, and incomplete provenance', async () => {
-    const scenarios = ['control', 'notice', 'correction', 'request', 'user'] as const;
-    const orders = ['before', 'after'] as const;
-    for (const kind of scenarios) {
-      for (const order of orders) {
-        if (kind === 'control' && order === 'after') continue;
+  const d402r2Scenarios = ['control', 'notice', 'correction', 'request', 'user'] as const;
+  const d402r2Orders = ['before', 'after'] as const;
+  for (const kind of d402r2Scenarios) {
+    for (const order of d402r2Orders) {
+      if (kind === 'control' && order === 'after') continue;
+      it(`4.02-C r2: Desktop unified Lead attribution survives peer ${kind} ${order} the ask`, async () => {
         const h = createDesktopPr4Harness();
         disposers.push(() => h.dispose());
         seedTeam(h.rawDb, 'team-d402r2', 'lead-d402r2', [
@@ -3169,9 +3250,11 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         expect(h.team.getWorkerPendingLeadAssignments('sd-m').find((a) => a.assignmentId === idA)?.status).toBe('settled');
         expect(h.team.hasPendingWorkerReport('sd-m')).toBe(false);
         expect((h.deliveredTurns.get('lead-d402r2') ?? []).filter((t) => t.text.includes(`FINAL_${kind}_${order}`))).toHaveLength(1);
-      }
+      });
     }
+  }
 
+  it('4.02-C r2: Desktop resumes an attributed peer wait after restart', async () => {
     const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr4-402r2-rst-'));
     const dbPath = path.join(dbDir, 'pr4.sqlite');
     disposers.push(async () => fs.rmSync(dbDir, { recursive: true, force: true }));
@@ -3227,7 +3310,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     await hR2.completeTurn('sdr-m', 'FINAL_AFTER_NOTICE_RESTART');
     expect(hR2.autoBridgeCalls).toHaveLength(1);
     expect(hR2.autoBridgeCalls[0]!.message).toContain('FINAL_AFTER_NOTICE_RESTART');
+  });
 
+  it('4.02-C r2: Desktop never blocks an unrelated Lead assignment on a pure-peer question', async () => {
     const hUnr = createDesktopPr4Harness();
     disposers.push(() => hUnr.dispose());
     seedTeam(hUnr.rawDb, 'team-d402r2-unr', 'lead-d402r2-unr', [
@@ -3271,7 +3356,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect(hUnr.team.getWorkerPendingLeadAssignments('sdu-m').find((a) => a.assignmentId === idB)?.status).toBe('settled');
     expect(hUnr.team.hasPendingWorkerReport('sdu-m')).toBe(false);
     expect((hUnr.deliveredTurns.get('lead-d402r2-unr') ?? []).filter((t) => t.text.includes('FINAL_UNRELATED_B'))).toHaveLength(1);
+  });
 
+  it('4.02-C r2: Desktop reminds instead of guessing for a true multi-assignment turn', async () => {
     const hMulti = createDesktopPr4Harness();
     disposers.push(() => hMulti.dispose());
     seedTeam(hMulti.rawDb, 'team-d402r2-m', 'lead-d402r2-m', [
@@ -3319,7 +3406,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect(hMulti.autoBridgeCalls[0]!.message).toContain('reminder');
     expect(hMulti.autoBridgeCalls[0]!.message).not.toContain('SHARED_WAITING_TEXT');
     expect(hMulti.team.getWorkerPendingLeadAssignments('sdm-m').every((a) => a.status === 'reminded')).toBe(true);
+  });
 
+  it('4.02-C r2: Desktop reminds instead of guessing when turn provenance is incomplete', async () => {
     const hInc = createDesktopPr4Harness();
     disposers.push(() => hInc.dispose());
     seedTeam(hInc.rawDb, 'team-d402r2-inc', 'lead-d402r2-inc', [
@@ -3621,8 +3710,8 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect(hMultiExp.team.getWorkerPendingLeadAssignments('sd5me-m').every((a) => a.status === 'reminded')).toBe(true);
   });
 
-  it('4.02-C & 4.05-C r3: Desktop separates lookup failure (throw, store-error, team-error) from empty attribution across single/continuous failures, held B, and A-resumed + B-entered multi-assignment', async () => {
-    for (const failMode of ['throw', 'store-error'] as const) {
+  for (const failMode of ['throw', 'store-error'] as const) {
+    it(`4.02-C r3: Desktop separates lookup failure from empty attribution (${failMode})`, async () => {
       let remainingFails = 0;
       const h = createDesktopPr4Harness({
         onWrapTx: (args) => {
@@ -3772,9 +3861,11 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       expect(h.autoBridgeCalls[0]!.message).toContain('FINAL_A_R3');
       expect(h.autoBridgeCalls[0]!.message).not.toContain('WAITING_2_NOT_FINAL');
       expect(h.team.getWorkerPendingLeadAssignments(sidM).find((a) => a.assignmentId === idA)?.status).toBe('settled');
-    }
+    });
+  }
 
-    for (const scenario of ['single-throw', 'single-store', 'delayed-direct', 'delayed-queued', 'delayed-unknown', 'delayed-rejected', 'cont-direct', 'cont-unknown', 'cont-team-err'] as const) {
+  for (const scenario of ['single-throw', 'single-store', 'delayed-direct', 'delayed-queued', 'delayed-unknown', 'delayed-rejected', 'cont-direct', 'cont-unknown', 'cont-team-err'] as const) {
+    it(`4.05-C r3: Desktop keeps explicit reports attributed across lookup failures (${scenario})`, async () => {
       let remainingMsgFails = 0;
       let failTeamCtx = false;
       const h = createDesktopPr4Harness({
@@ -3908,9 +3999,11 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         expect(h.autoBridgeCalls).toHaveLength(0);
         expect(leadTexts.some((t) => t.includes(`FINAL_A_${scenario}`))).toBe(false);
       }
-    }
+    });
+  }
 
-    for (const mode of ['single', 'continuous'] as const) {
+  for (const mode of ['single', 'continuous'] as const) {
+    it(`4.02-C & 4.05-C r3: Desktop reminds for both assignments when lookups fail in a mixed A+B turn (${mode})`, async () => {
       let remainingFails = 0;
       const h = createDesktopPr4Harness({
         onWrapTx: (args) => {
@@ -4001,8 +4094,8 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       expect(h.autoBridgeCalls).toHaveLength(1);
       expect(h.autoBridgeCalls[0]!.message).toContain('reminder');
       expect(h.autoBridgeCalls[0]!.message).not.toContain(`FINAL_AB_${mode}`);
-    }
-  });
+    });
+  }
 
   it('4.05-C r4: Desktop auto-resume inherits unresolved explicit report only on matching retrySourceClientId across same-instance, rebuilt-instance, unknown, still-failing, independent B, and manual retry controls', async () => {
     for (const scenario of ['confirmed-same-inst', 'unknown-same-inst', 'still-failing-same-inst', 'confirmed-rebuilt-inst'] as const) {
@@ -5200,7 +5293,7 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     const accountBDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-b2-acctb-'));
     const accountB = createMigratedSqlite(path.join(accountBDir, 'acctb.sqlite'));
     disposers.push(async () => {
-      clearCurrentDbClient();
+      clearCurrentDbClient(accountB.client);
       await accountB.client.dispose();
       fs.rmSync(accountBDir, { recursive: true, force: true });
     });
@@ -5631,13 +5724,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     await hWriteRec2.dispose(true);
   });
 
-  it('SB-4.06/4.09/4.10 P1-P4 & Point 3 Desktop: protects clear/rewind after real handoff, fails closed on DB read error, recovers queued-then-dequeued confirmations, isolates per-team retries, keeps cold-start reads pure, and reconciles confirmed normal turns & corrections before startup recovery', async () => {
+  it('SB-4.09 P1 Desktop: protects clear and rewind after real handoff and fails closed on DB read errors across restart', async () => {
     let blockLeadReceiptConfirm = false;
     let failHasConfirmedHandoff = false;
-    let failFinalizeOnce = false;
-    let failQueuedFinalizeOnce = false;
-    let rejectTeamALeadCalls = 0;
-
     const hP1 = createDesktopPr4Harness({
       pendingConfirmationRetryMs: 60_000,
       onWrapTx: (txArgs) => {
@@ -5794,7 +5883,10 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect((hP1Reopen.deliveredTurns.get('lead-p1d') ?? []).filter((t) => t.clientId === leadCancelCid)).toHaveLength(0);
     await hP1Reopen.dispose(false);
     fs.rmSync(hP1.tempDir, { recursive: true, force: true });
+  });
 
+  it('SB-4.09 P2 Desktop: recovers queued-then-dequeued confirmations across restart', async () => {
+    let failFinalizeOnce = false;
     const hP2 = createDesktopPr4Harness({
       pendingConfirmationRetryMs: 60_000,
       onWrapTx: (txArgs) => {
@@ -5889,7 +5981,10 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     ).toBe('pending');
     await hP2Reopen.dispose(false);
     fs.rmSync(hP2.tempDir, { recursive: true, force: true });
+  });
 
+  it('SB-4.10 P3 Desktop: isolates background retries per team', async () => {
+    let rejectTeamALeadCalls = 0;
     let failTeamBFinalizeOnce = false;
     const hP3 = createDesktopPr4Harness({
       pendingConfirmationRetryMs: 12,
@@ -6007,7 +6102,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     ).toBe('accepted');
     expect(rejectTeamALeadCalls).toBe(6);
     await hP3.dispose(false);
+  });
 
+  it('SB-4.09 P4 Desktop: keeps cold-start reads pure', async () => {
     const hP4 = createDesktopPr4Harness();
     seedTeam(hP4.rawDb, 'team-p4d', 'lead-p4d', [
       { workerId: 'w1', sessionId: 'p4d-rep', label: 'Rep' },
@@ -6106,7 +6203,10 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     expect(postQueue.ok).toBe(true);
     await hP4Cold.dispose(false);
     fs.rmSync(hP4.tempDir, { recursive: true, force: true });
+  });
 
+  it('SB-4.06 Point 3 Desktop: removes a queued correction whose queued write-back failed', async () => {
+    let failQueuedFinalizeOnce = false;
     let failPoint3Accepted = false;
     const hPt3 = createDesktopPr4Harness({
       pendingConfirmationRetryMs: 60_000,
@@ -6166,12 +6266,22 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     ).rejects.toThrow('simulated point3 finalize queued failure');
     await awaitAgentInputQueueSnapshotPersistence('pt3d-rep');
     hPt3.busySessions.delete('pt3d-rep');
-    hPt3.coordinator.remove(
-      'pt3d-rep',
-      (hPt3.rawDb.prepare(`SELECT id FROM orca_team_messages WHERE request_id = ?`).get('pt3d-corr-queued') as { id: string }).id,
+    const pt3QueuedId = (hPt3.rawDb.prepare(`SELECT id FROM orca_team_messages WHERE request_id = ?`).get('pt3d-corr-queued') as { id: string }).id;
+    expect(hPt3.coordinator.hasPendingQueueItem('pt3d-rep', pt3QueuedId)).toBe(true);
+    hPt3.coordinator.remove('pt3d-rep', pt3QueuedId);
+    expect(hPt3.coordinator.hasPendingQueueItem('pt3d-rep', pt3QueuedId)).toBe(false);
+    await settleUntil(
+      () =>
+        (hPt3.rawDb.prepare(`SELECT role FROM messages WHERE session_id = 'pt3d-rep' AND client_id = ?`).get(pt3QueuedId) as { role: string } | undefined)?.role
+        === 'message_tombstone',
+      'removed correction sealed',
     );
     await hPt3.dispose(true);
+    fs.rmSync(hPt3.tempDir, { recursive: true, force: true });
+  });
 
+  it('SB-4.06 Point 3 Desktop: reconciles confirmed normal turns and accepted corrections before startup recovery', async () => {
+    let failPoint3Accepted = false;
     const hPt3Acc = createDesktopPr4Harness({
       pendingConfirmationRetryMs: 60_000,
       onWrapTx: (txArgs) => {
@@ -6285,7 +6395,10 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     }
     await hPt3Cold.dispose(false);
     fs.rmSync(hPt3Acc.tempDir, { recursive: true, force: true });
+  });
 
+  it('SB-4.06 Point 3 Desktop: reconciles queued corrections before startup recovery', async () => {
+    let failQueuedFinalizeOnce = false;
     const hPt3Q = createDesktopPr4Harness({
       onWrapTx: (txArgs) => {
         if (txArgs.action === 'finalizeDelivery' && txArgs.nextStatus === 'queued' && failQueuedFinalizeOnce) {
@@ -6368,7 +6481,6 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     }
     await hPt3QCold.dispose(false);
     fs.rmSync(hPt3Q.tempDir, { recursive: true, force: true });
-    fs.rmSync(hPt3.tempDir, { recursive: true, force: true });
   });
 
   it('audit c5e15e Gap #2: confirms retried active-turn review notice across supersede/clear/restart for both lead and reporter, handles double retry + transient receipt write fail + uncertain review notice, and rejects continuation/non-orca/cross-recipient spoofing', async () => {
@@ -7100,7 +7212,7 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       expect(leadReports[0]!.text).toContain('A4_FINAL_REPORT_AFTER_RESTART');
       expect(h2.team.getWorkerPendingLeadAssignments('s-sr1').find((a) => a.assignmentId === id4)?.status).toBe('settled');
     } finally {
-      if (activeHarness) await activeHarness.dispose(true).catch(() => undefined);
+      if (activeHarness) await activeHarness.dispose(true);
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
@@ -8518,11 +8630,11 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         await h3.dispose(true);
       }
     } finally {
-      await h1.dispose(false).catch(() => undefined);
+      await h1.dispose(false);
     }
   });
 
-  it('PR 5 Desktop lifecycle boundaries: unifies pre-turn and post-wait void/remove notices, busy-lead drain, restart recovery, exact cross-turn self-cancel reminders, and pause/stop/idle controls', async () => {
+  describe('PR 5 Desktop lifecycle boundaries', () => {
     const settleUntil = async (check: () => boolean, label: string, timeoutMs = 5_000) => {
       const deadline = performance.now() + timeoutMs;
       while (!check()) {
@@ -8568,77 +8680,79 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
     };
 
     for (const mode of ['remove', 'stop', 'disconnect', 'disconnectBusyLead'] as const) {
-      const h = createDesktopPr4Harness();
-      disposers.push(() => h.dispose());
-      const s = await setupPair(h, `bw-${mode}`);
-      h.busySessions.add(s.receiver);
-      const a = await s.assign('ASSIGNMENT_A');
-      const q = await h.hub.sendPeerMessage({
-        senderSessionId: s.sender,
-        recipientSessionId: s.receiver,
-        requestId: `q-bw-${mode}`,
-        body: 'QUESTION_A',
-        messageKind: 'request',
-        expectsReply: true,
-        assignmentId: a,
-      });
-      expect(q.ok && q.dispatchMode === 'queued').toBe(true);
-      if (!q.ok) throw new Error('expected queued');
-
-      const expectedNoticeId = mode.startsWith('disconnect')
-        ? `orca-peer-void:${q.message.id}`
-        : `orca-peer-removed:${q.message.id}`;
-      if (mode === 'remove') {
-        h.coordinator.remove(s.receiver, q.message.id);
-      } else if (mode === 'stop') {
-        h.coordinator.stop(s.receiver, { keepQueue: false });
-      } else {
-        const disc = await h.hub.setTeamLinks({
-          teamId: s.teamId,
-          actor: 'lead',
-          changes: [{ memberASessionId: s.sender, memberBSessionId: s.receiver, action: 'disconnect' }],
+      it(`settles a question withdrawn before the turn ends (${mode})`, async () => {
+        const h = createDesktopPr4Harness();
+        disposers.push(() => h.dispose());
+        const s = await setupPair(h, `bw-${mode}`);
+        h.busySessions.add(s.receiver);
+        const a = await s.assign('ASSIGNMENT_A');
+        const q = await h.hub.sendPeerMessage({
+          senderSessionId: s.sender,
+          recipientSessionId: s.receiver,
+          requestId: `q-bw-${mode}`,
+          body: 'QUESTION_A',
+          messageKind: 'request',
+          expectsReply: true,
+          assignmentId: a,
         });
-        expect(disc.ok).toBe(true);
-      }
-      await settleUntil(
-        () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === expectedNoticeId),
-        `queued notice ${mode}`,
-      );
+        expect(q.ok && q.dispatchMode === 'queued').toBe(true);
+        if (!q.ok) throw new Error('expected queued');
 
-      await h.completeTurn(s.sender, '我还在等同伴答复，尚未完成。');
-      await settleUntil(
-        () => (h.deliveredTurns.get(s.sender) ?? []).length === 2,
-        `turn 2 woken by ${expectedNoticeId}`,
-      );
-      expect(h.deliveredTurns.get(s.sender)!.at(-1)!.clientId).toBe(expectedNoticeId);
-      expect(s.statusOf(a)).toBe('waiting_peer');
-      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(true);
-      expect(s.leadReceipts()).toHaveLength(0);
-      expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
-      expect(s.leadRowCount()).toBe(0);
-
-      if (mode === 'disconnectBusyLead') {
-        h.busySessions.add(s.lead);
-      }
-      await h.completeTurn(s.sender, 'FINISHED_A');
-      if (mode === 'disconnectBusyLead') {
+        const expectedNoticeId = mode.startsWith('disconnect')
+          ? `orca-peer-void:${q.message.id}`
+          : `orca-peer-removed:${q.message.id}`;
+        if (mode === 'remove') {
+          h.coordinator.remove(s.receiver, q.message.id);
+        } else if (mode === 'stop') {
+          h.coordinator.stop(s.receiver, { keepQueue: false });
+        } else {
+          const disc = await h.hub.setTeamLinks({
+            teamId: s.teamId,
+            actor: 'lead',
+            changes: [{ memberASessionId: s.sender, memberBSessionId: s.receiver, action: 'disconnect' }],
+          });
+          expect(disc.ok).toBe(true);
+        }
         await settleUntil(
-          () => h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue.length === 1,
-          'queued final report on busy lead',
+          () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === expectedNoticeId),
+          `queued notice ${mode}`,
         );
+
+        await h.completeTurn(s.sender, '我还在等同伴答复，尚未完成。');
+        await settleUntil(
+          () => (h.deliveredTurns.get(s.sender) ?? []).length === 2,
+          `turn 2 woken by ${expectedNoticeId}`,
+        );
+        expect(h.deliveredTurns.get(s.sender)!.at(-1)!.clientId).toBe(expectedNoticeId);
+        expect(s.statusOf(a)).toBe('waiting_peer');
+        expect(h.team.hasPendingWorkerReport(s.sender)).toBe(true);
         expect(s.leadReceipts()).toHaveLength(0);
-        h.finishLeadTurn(s.lead);
-      }
-      await settleUntil(() => s.leadReceipts().length === 1, `lead final receipt ${mode}`);
-      expect(s.leadReceipts()[0]).toContain('FINISHED_A');
-      expect(s.leadReceipts()[0]).not.toContain('尚未完成');
-      expect(s.statusOf(a)).toBe('settled');
-      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
-      expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
-      expect(s.leadRowCount()).toBe(1);
+        expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
+        expect(s.leadRowCount()).toBe(0);
+
+        if (mode === 'disconnectBusyLead') {
+          h.busySessions.add(s.lead);
+        }
+        await h.completeTurn(s.sender, 'FINISHED_A');
+        if (mode === 'disconnectBusyLead') {
+          await settleUntil(
+            () => h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue.length === 1,
+            'queued final report on busy lead',
+          );
+          expect(s.leadReceipts()).toHaveLength(0);
+          h.finishLeadTurn(s.lead);
+        }
+        await settleUntil(() => s.leadReceipts().length === 1, `lead final receipt ${mode}`);
+        expect(s.leadReceipts()[0]).toContain('FINISHED_A');
+        expect(s.leadReceipts()[0]).not.toContain('尚未完成');
+        expect(s.statusOf(a)).toBe('settled');
+        expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+        expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
+        expect(s.leadRowCount()).toBe(1);
+      });
     }
 
-    {
+    it('retries a transient void notice failure on turn finish', async () => {
       let failNoticeOnce = true;
       const h = createDesktopPr4Harness({
         pendingConfirmationRetryMs: 60_000,
@@ -8693,132 +8807,136 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       expect(s.leadReceipts()[0]).toContain('FINISHED_A');
       expect(s.statusOf(a)).toBe('settled');
       expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
-    }
+    });
 
     for (const order of ['removeBeforeExplicitIdleLead', 'removeBeforeExplicitBusyLead', 'explicitBeforeRemove'] as const) {
-      const h = createDesktopPr4Harness();
-      disposers.push(() => h.dispose());
-      const s = await setupPair(h, `exp-${order}`);
-      h.busySessions.add(s.receiver);
-      if (order === 'removeBeforeExplicitBusyLead') h.busySessions.add(s.lead);
-      const a = await s.assign('ASSIGNMENT_A');
-      const q = await h.hub.sendPeerMessage({
-        senderSessionId: s.sender,
-        recipientSessionId: s.receiver,
-        requestId: `q-${order}`,
-        body: 'QUESTION_A',
-        messageKind: 'request',
-        expectsReply: true,
-        assignmentId: a,
-      });
-      if (!q.ok) throw new Error('expected queued');
+      it(`settles removed questions around an explicit report (${order})`, async () => {
+        const h = createDesktopPr4Harness();
+        disposers.push(() => h.dispose());
+        const s = await setupPair(h, `exp-${order}`);
+        h.busySessions.add(s.receiver);
+        if (order === 'removeBeforeExplicitBusyLead') h.busySessions.add(s.lead);
+        const a = await s.assign('ASSIGNMENT_A');
+        const q = await h.hub.sendPeerMessage({
+          senderSessionId: s.sender,
+          recipientSessionId: s.receiver,
+          requestId: `q-${order}`,
+          body: 'QUESTION_A',
+          messageKind: 'request',
+          expectsReply: true,
+          assignmentId: a,
+        });
+        if (!q.ok) throw new Error('expected queued');
 
-      if (order === 'explicitBeforeRemove') {
-        const exp = await h.explicitReportToLead({
-          workerSessionId: s.sender,
-          workerId: s.workerId,
-          leadSessionId: s.lead,
-          message: 'FINISHED_A_EXPLICIT',
-          assignmentId: a,
-        });
-        expect(exp.ok).toBe(true);
-        h.coordinator.remove(s.receiver, q.message.id);
-        await settleUntil(() => s.msgRow(q.message.id).delivery_status === 'rejected', 'converged after explicit');
-        await settleUntil(() => s.msgRow(q.message.id).void_notified_at !== null, 'marked notified without wake');
-        await h.completeTurn(s.sender, 'Done explicitly.');
-        expect(h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue).toHaveLength(0);
-        expect(h.deliveredTurns.get(s.sender)).toHaveLength(1);
-        expect(s.leadReceipts()).toHaveLength(1);
-        expect(s.leadReceipts()[0]).toContain('FINISHED_A_EXPLICIT');
-        expect(s.statusOf(a)).toBe('settled');
-        expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
-      } else {
-        h.coordinator.remove(s.receiver, q.message.id);
-        await settleUntil(
-          () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === `orca-peer-removed:${q.message.id}`),
-          `queued removed notice ${order}`,
-        );
-        const exp = await h.explicitReportToLead({
-          workerSessionId: s.sender,
-          workerId: s.workerId,
-          leadSessionId: s.lead,
-          message: 'FINISHED_A_EXPLICIT',
-          assignmentId: a,
-        });
-        expect(exp.ok).toBe(true);
-        await h.completeTurn(s.sender, 'Done explicitly.');
-        await settleUntil(() => (h.deliveredTurns.get(s.sender) ?? []).length === 2, `notice turn 2 ${order}`);
-        await h.completeTurn(s.sender, 'Already reported A.');
-        if (order === 'removeBeforeExplicitBusyLead') {
-          h.finishLeadTurn(s.lead);
+        if (order === 'explicitBeforeRemove') {
+          const exp = await h.explicitReportToLead({
+            workerSessionId: s.sender,
+            workerId: s.workerId,
+            leadSessionId: s.lead,
+            message: 'FINISHED_A_EXPLICIT',
+            assignmentId: a,
+          });
+          expect(exp.ok).toBe(true);
+          h.coordinator.remove(s.receiver, q.message.id);
+          await settleUntil(() => s.msgRow(q.message.id).delivery_status === 'rejected', 'converged after explicit');
+          await settleUntil(() => s.msgRow(q.message.id).void_notified_at !== null, 'marked notified without wake');
+          await h.completeTurn(s.sender, 'Done explicitly.');
+          expect(h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue).toHaveLength(0);
+          expect(h.deliveredTurns.get(s.sender)).toHaveLength(1);
+          expect(s.leadReceipts()).toHaveLength(1);
+          expect(s.leadReceipts()[0]).toContain('FINISHED_A_EXPLICIT');
+          expect(s.statusOf(a)).toBe('settled');
+          expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+        } else {
+          h.coordinator.remove(s.receiver, q.message.id);
+          await settleUntil(
+            () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === `orca-peer-removed:${q.message.id}`),
+            `queued removed notice ${order}`,
+          );
+          const exp = await h.explicitReportToLead({
+            workerSessionId: s.sender,
+            workerId: s.workerId,
+            leadSessionId: s.lead,
+            message: 'FINISHED_A_EXPLICIT',
+            assignmentId: a,
+          });
+          expect(exp.ok).toBe(true);
+          await h.completeTurn(s.sender, 'Done explicitly.');
+          await settleUntil(() => (h.deliveredTurns.get(s.sender) ?? []).length === 2, `notice turn 2 ${order}`);
+          await h.completeTurn(s.sender, 'Already reported A.');
+          if (order === 'removeBeforeExplicitBusyLead') {
+            h.finishLeadTurn(s.lead);
+          }
+          await settleUntil(() => s.leadReceipts().length === 1, `lead explicit receipt ${order}`);
+          expect(s.leadReceipts()).toHaveLength(1);
+          expect(s.leadReceipts()[0]).toContain('FINISHED_A_EXPLICIT');
+          expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
+          expect(s.statusOf(a)).toBe('settled');
+          expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
         }
-        await settleUntil(() => s.leadReceipts().length === 1, `lead explicit receipt ${order}`);
-        expect(s.leadReceipts()).toHaveLength(1);
-        expect(s.leadReceipts()[0]).toContain('FINISHED_A_EXPLICIT');
-        expect(h.coordinator.getQueueControlSnapshot(s.lead).pendingQueue).toHaveLength(0);
-        expect(s.statusOf(a)).toBe('settled');
-        expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
-      }
+      });
     }
 
     for (const op of ['removeAfterWait', 'stopAfterWait'] as const) {
-      const h = createDesktopPr4Harness();
-      disposers.push(() => h.dispose());
-      const s = await setupPair(h, op);
-      h.busySessions.add(s.receiver);
-      const a = await s.assign('ASSIGNMENT_A');
-      const q = await h.hub.sendPeerMessage({
-        senderSessionId: s.sender,
-        recipientSessionId: s.receiver,
-        requestId: `q-${op}`,
-        body: 'QUESTION_A',
-        messageKind: 'request',
-        expectsReply: true,
-        assignmentId: a,
+      it(`wakes the sender in order after a post-wait withdrawal (${op})`, async () => {
+        const h = createDesktopPr4Harness();
+        disposers.push(() => h.dispose());
+        const s = await setupPair(h, op);
+        h.busySessions.add(s.receiver);
+        const a = await s.assign('ASSIGNMENT_A');
+        const q = await h.hub.sendPeerMessage({
+          senderSessionId: s.sender,
+          recipientSessionId: s.receiver,
+          requestId: `q-${op}`,
+          body: 'QUESTION_A',
+          messageKind: 'request',
+          expectsReply: true,
+          assignmentId: a,
+        });
+        if (!q.ok) throw new Error('expected queued');
+        await h.completeTurn(s.sender, 'Waiting on Two.');
+        expect(s.statusOf(a)).toBe('waiting_peer');
+        expect(h.team.hasPendingWorkerReport(s.sender)).toBe(true);
+
+        const b = await s.assign('UNRELATED_ASSIGNMENT_B');
+        expect(b).not.toBe(a);
+        if (op === 'removeAfterWait') {
+          h.coordinator.remove(s.receiver, q.message.id);
+        } else {
+          h.coordinator.stop(s.receiver, { keepQueue: false });
+        }
+        await settleUntil(
+          () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === `orca-peer-removed:${q.message.id}`),
+          `removed notice queued during B (${op})`,
+        );
+        await h.completeTurn(s.sender, 'RESULT_B');
+        await settleUntil(() => (h.deliveredTurns.get(s.sender) ?? []).length === 3, `woken after B (${op})`);
+        expect(s.statusOf(b)).toBe('settled');
+        expect(s.statusOf(a)).toBe('waiting_peer');
+        expect(h.deliveredTurns.get(s.sender)!.at(-1)!.clientId).toBe(`orca-peer-removed:${q.message.id}`);
+
+        h.finishLeadTurn(s.lead);
+        await h.completeTurn(s.sender, 'FINISHED_A');
+        await settleUntil(() => s.leadReceipts().length === 2, `both B and A delivered (${op})`);
+        expect(s.leadReceipts()[0]).toContain('RESULT_B');
+        expect(s.leadReceipts()[0]).not.toContain('FINISHED_A');
+        expect(s.leadReceipts()[1]).toContain('FINISHED_A');
+        expect(s.leadReceipts()[1]).not.toContain('RESULT_B');
+        expect(s.statusOf(a)).toBe('settled');
+        expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
+
+        const formalDisc = await h.hub.setTeamLinks({
+          teamId: s.teamId,
+          actor: 'lead',
+          changes: [{ memberASessionId: s.sender, memberBSessionId: s.receiver, action: 'disconnect' }],
+        });
+        expect(formalDisc.ok).toBe(true);
+        if (formalDisc.ok) expect(formalDisc.voidedMessages).toHaveLength(0);
+        expect((h.deliveredTurns.get(s.sender) ?? []).some((t) => t.clientId.startsWith('orca-peer-void:'))).toBe(false);
       });
-      if (!q.ok) throw new Error('expected queued');
-      await h.completeTurn(s.sender, 'Waiting on Two.');
-      expect(s.statusOf(a)).toBe('waiting_peer');
-      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(true);
-
-      const b = await s.assign('UNRELATED_ASSIGNMENT_B');
-      expect(b).not.toBe(a);
-      if (op === 'removeAfterWait') {
-        h.coordinator.remove(s.receiver, q.message.id);
-      } else {
-        h.coordinator.stop(s.receiver, { keepQueue: false });
-      }
-      await settleUntil(
-        () => h.coordinator.getQueueControlSnapshot(s.sender).pendingQueue.some((i) => i.clientId === `orca-peer-removed:${q.message.id}`),
-        `removed notice queued during B (${op})`,
-      );
-      await h.completeTurn(s.sender, 'RESULT_B');
-      await settleUntil(() => (h.deliveredTurns.get(s.sender) ?? []).length === 3, `woken after B (${op})`);
-      expect(s.statusOf(b)).toBe('settled');
-      expect(s.statusOf(a)).toBe('waiting_peer');
-      expect(h.deliveredTurns.get(s.sender)!.at(-1)!.clientId).toBe(`orca-peer-removed:${q.message.id}`);
-
-      h.finishLeadTurn(s.lead);
-      await h.completeTurn(s.sender, 'FINISHED_A');
-      await settleUntil(() => s.leadReceipts().length === 2, `both B and A delivered (${op})`);
-      expect(s.leadReceipts()[0]).toContain('RESULT_B');
-      expect(s.leadReceipts()[0]).not.toContain('FINISHED_A');
-      expect(s.leadReceipts()[1]).toContain('FINISHED_A');
-      expect(s.leadReceipts()[1]).not.toContain('RESULT_B');
-      expect(s.statusOf(a)).toBe('settled');
-      expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
-
-      const formalDisc = await h.hub.setTeamLinks({
-        teamId: s.teamId,
-        actor: 'lead',
-        changes: [{ memberASessionId: s.sender, memberBSessionId: s.receiver, action: 'disconnect' }],
-      });
-      expect(formalDisc.ok).toBe(true);
-      if (formalDisc.ok) expect(formalDisc.voidedMessages).toHaveLength(0);
-      expect((h.deliveredTurns.get(s.sender) ?? []).some((t) => t.clientId.startsWith('orca-peer-void:'))).toBe(false);
     }
 
-    {
+    it('recovers a withdrawn question after restart', async () => {
       const h1 = createDesktopPr4Harness({ skipPeerDiscardReconcile: true });
       const dbPath = h1.dbPath;
       const tempDir = h1.tempDir;
@@ -8884,9 +9002,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         await h3.dispose(true);
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
-    }
+    });
 
-    {
+    it('settles after the sender discards the withdrawal notice across restart', async () => {
       const h1 = createDesktopPr4Harness();
       const dbPath = h1.dbPath;
       const tempDir = h1.tempDir;
@@ -8926,9 +9044,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         await h2.dispose(true);
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
-    }
+    });
 
-    {
+    it('keeps cross-turn self-cancel reminders exact', async () => {
       const h = createDesktopPr4Harness();
       disposers.push(() => h.dispose());
       const s = await setupPair(h, 'cancel-later-turn-b');
@@ -9024,9 +9142,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       await settleUntil(() => s.statusOf(c) === 'reminded', 'C reminded after final cancel');
       expect(s.statusOf(e)).toBe('settled');
       expect(h.team.hasPendingWorkerReport(s.sender)).toBe(false);
-    }
+    });
 
-    {
+    it('respects pause, stop, and idle controls', async () => {
       const h = createDesktopPr4Harness();
       disposers.push(() => h.dispose());
       const s = await setupPair(h, 'controls');
@@ -9142,10 +9260,10 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       await settleUntil(() => s.msgRow(q4.message.id).void_notified_at !== null, 'abandoned stopped worker skipped wake');
       expect(h.deliveredTurns.get(s.sender)).toHaveLength(turnsBeforeStopRemove);
       expect(s.leadReceipts()).toHaveLength(2);
-    }
+    });
   });
 
-  it('4.06 partial revision regression: never clears unaddressed corrections on omitted, empty, or unrelated revisions across restart, chained follow-ups, and parallel branches', async () => {
+  describe('4.06 partial revision regression: never clears unaddressed corrections', () => {
     const setupScenario = async (teamId: string) => {
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `orca-pr5-partial-${teamId}-`));
       const dbPath = path.join(tempDir, 'partial.sqlite');
@@ -9179,9 +9297,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       }
       const drain = async () => {
         await settleUntil(
-          () => {
+          async () => {
             if (h.busySessions.has(rep)) {
-              void h.completeTurn(rep, 'Ack rep');
+              await h.completeTurn(rep, 'Ack rep');
               return false;
             }
             if (h.busySessions.has(lead)) {
@@ -9257,7 +9375,7 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       return { dbPath, h, teamId, lead, rep, lin, win, rev, mLin, mWin, mOther, cLin, cWin, r1Id: r1.message.id, sendPeer, drain, noticeCounts };
     };
 
-    {
+    it('clears both corrections when the revision adopts both', async () => {
       const s = await setupScenario('d-pr-both');
       const r2 = await s.h.hub.recordLeadReportAdoption({
         teamId: s.teamId,
@@ -9273,9 +9391,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       expect(rev.reviews[0]?.pendingCorrections).toHaveLength(0);
       expect(rev.reviews[0]?.resolvedByReportId).toBe(r2.message.id);
       expect(s.noticeCounts()).toEqual({ lead: 2, reporter: 2 });
-    }
+    });
 
-    {
+    it('keeps an omitted correction pending across restart until a later revision adopts it', async () => {
       const s = await setupScenario('d-pr-omit');
       const r2 = await s.h.hub.recordLeadReportAdoption({
         teamId: s.teamId,
@@ -9341,9 +9459,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       const afterR4 = await h2.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
       expect(afterR4.reviews[0]?.pendingCorrections).toHaveLength(0);
       expect(afterR4.reviews[0]?.resolvedByReportId).toBe(r3.message.id);
-    }
+    });
 
-    {
+    it('keeps corrections pending after empty or unrelated revisions across restart', async () => {
       const s = await setupScenario('d-pr-empty-unrel');
       const rEmpty = await s.h.hub.recordLeadReportAdoption({
         teamId: s.teamId,
@@ -9382,9 +9500,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       const rec = await h2.hub.recoverPeerCollabOnStartup({ teamId: s.teamId });
       expect(rec.notifiedReviewKeys).toEqual([`${s.r1Id}:${s.cLin}`, `${s.r1Id}:${s.cWin}`]);
       expect(s.noticeCounts(h2)).toEqual({ lead: 0, reporter: 0 });
-    }
+    });
 
-    {
+    it('routes chained corrections to the branch that adopted them', async () => {
       const s = await setupScenario('d-pr-chain');
       const rStale = await s.h.hub.recordLeadReportAdoption({
         teamId: s.teamId,
@@ -9459,9 +9577,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
         cLin2,
         cWin2,
       ]);
-    }
+    });
 
-    {
+    it('routes a follow-up correction to the original report when no sibling adopted it', async () => {
       const s = await setupScenario('d-pr-omit-followup');
       const rLinOnly = await s.h.hub.recordLeadReportAdoption({
         teamId: s.teamId,
@@ -9498,9 +9616,9 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       const done = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
       expect(done.reviews[0]?.pendingCorrections).toHaveLength(0);
       expect(done.reviews[0]?.resolvedByReportId).toBe(r3.message.id);
-    }
+    });
 
-    {
+    it('tracks sibling corrections of the same message independently', async () => {
       const s = await setupScenario('d-pr-sib');
       const cLinSibling = await s.sendPeer(s.lin, `${s.teamId}-clin-sib`, 'Linux direct sibling 45/50', {
         messageKind: 'correction',
@@ -9532,6 +9650,6 @@ describe('Orca peer collab AutoBridge, restart recovery, and 4-worker integratio
       const afterNewer = await s.h.hub.listPendingReportReviews({ teamId: s.teamId, reportId: 'R1' });
       expect(afterNewer.reviews[0]?.pendingCorrections.map((c) => c.id)).toEqual([s.cWin]);
       expect(afterNewer.reviews[0]?.resolvedByReportId).toBeNull();
-    }
+    });
   });
 });

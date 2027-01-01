@@ -203,17 +203,17 @@ export function AccountSwitcherDialog({
                 <button
                   key={account.accountKey}
                   type="button"
+                  aria-current={account.isCurrent ? 'true' : undefined}
+                  aria-disabled={account.isCurrent || undefined}
                   disabled={
-                    account.isCurrent ||
-                    switchingKey !== null ||
-                    addingAccount ||
-                    !mutationAllowed
+                    !account.isCurrent &&
+                    (switchingKey !== null || addingAccount || !mutationAllowed)
                   }
                   onClick={() => void handleSwitch(account)}
                   className={cn(
                     'flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors',
                     'hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                    'disabled:cursor-default disabled:opacity-100',
+                    'disabled:cursor-default disabled:opacity-100 aria-disabled:cursor-default',
                   )}
                 >
                   <AccountAvatar account={account} />

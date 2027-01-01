@@ -872,6 +872,7 @@ it.each([
 function loadBashTimeoutHelpers(): {
   resolveCindyBashTimeout: (params: unknown) => number;
   applyCindyBashTimeoutParams: (params: unknown) => Record<string, unknown>;
+  normalizeCindyBashTimeoutArguments: (params: unknown) => unknown;
 } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS =');
@@ -880,10 +881,11 @@ function loadBashTimeoutHelpers(): {
     throw new Error('bash timeout helpers were not found in the generated bridge');
   }
   const factory = new Function(
-    `${source.slice(start, end)}; return { resolveCindyBashTimeout, applyCindyBashTimeoutParams };`,
+    `${source.slice(start, end)}; return { resolveCindyBashTimeout, applyCindyBashTimeoutParams, normalizeCindyBashTimeoutArguments };`,
   ) as () => {
     resolveCindyBashTimeout: (params: unknown) => number;
     applyCindyBashTimeoutParams: (params: unknown) => Record<string, unknown>;
+    normalizeCindyBashTimeoutArguments: (params: unknown) => unknown;
   };
   return factory();
 }
@@ -2358,17 +2360,27 @@ describe('cindy-bridge extension source', () => {
     expect(executeSlice).not.toContain('AbortController');
     expect(executeSlice).not.toContain('setTimeout');
 
-    const { resolveCindyBashTimeout, applyCindyBashTimeoutParams } = loadBashTimeoutHelpers();
+    const {
+      resolveCindyBashTimeout,
+      applyCindyBashTimeoutParams,
+      normalizeCindyBashTimeoutArguments,
+    } = loadBashTimeoutHelpers();
     expect(resolveCindyBashTimeout(undefined)).toBe(CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS);
     expect(resolveCindyBashTimeout({})).toBe(CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS);
     expect(resolveCindyBashTimeout({ timeout: 0 })).toBe(CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS);
     expect(resolveCindyBashTimeout({ timeout: -1 })).toBe(CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS);
     expect(resolveCindyBashTimeout({ timeout: 45 })).toBe(45);
+    expect(resolveCindyBashTimeout({ timeoutSeconds: 90 })).toBe(90);
+    expect(resolveCindyBashTimeout({ timeout_seconds: 120 })).toBe(120);
+    expect(resolveCindyBashTimeout({ timeout: 30, timeoutSeconds: 90 })).toBe(30);
     expect(resolveCindyBashTimeout({ timeout: CINDY_PI_BASH_MAX_TIMEOUT_SECONDS })).toBe(
       CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
     );
     expect(() => resolveCindyBashTimeout({ timeout: CINDY_PI_BASH_MAX_TIMEOUT_SECONDS + 1 })).toThrow(
       /Invalid timeout: timeout is in seconds; maximum is 1800 seconds \(received 1801\)/,
+    );
+    expect(() => resolveCindyBashTimeout({ timeoutSeconds: 2000 })).toThrow(
+      /Invalid timeout: timeout is in seconds; maximum is 1800 seconds \(received 2000\)/,
     );
     expect(() => resolveCindyBashTimeout({ timeout: 180000 })).toThrow(
       /Invalid timeout: timeout is in seconds; maximum is 1800 seconds \(received 180000\)/,
@@ -2384,6 +2396,22 @@ describe('cindy-bridge extension source', () => {
     expect(applyCindyBashTimeoutParams({ command: 'ls', timeout: 12 })).toEqual({
       command: 'ls',
       timeout: 12,
+    });
+    expect(applyCindyBashTimeoutParams({ command: 'ls', timeoutSeconds: 75 })).toEqual({
+      command: 'ls',
+      timeout: 75,
+    });
+    expect(applyCindyBashTimeoutParams({ command: 'ls', timeout_seconds: 60 })).toEqual({
+      command: 'ls',
+      timeout: 60,
+    });
+    expect(normalizeCindyBashTimeoutArguments({ command: 'ls', timeoutSeconds: 45 })).toEqual({
+      command: 'ls',
+      timeout: 45,
+    });
+    expect(normalizeCindyBashTimeoutArguments({ command: 'ls', timeout: 20, timeout_seconds: 90 })).toEqual({
+      command: 'ls',
+      timeout: 20,
     });
   });
 
@@ -3258,7 +3286,59 @@ describe('cindy-bridge extension source', () => {
     expect(await live.fire('tool_result', clean, ctx)).toBeUndefined();
   });
 
-  it('bounds a retained Pi tool result on every request without changing the transcript or system patches', async () => {
+  it('appends bounded diff snippets to Pi edit tool results and collapses CR progress frames in shell output', async () => {
+    const live = await loadRejectedRequestHooks();
+    const ctx = { model: { contextWindow: 65_536 } };
+
+    const editEvent = {
+      toolName: 'edit',
+      toolCallId: 'call_edit_1',
+      isError: false,
+      content: [{ type: 'text', text: 'Successfully replaced 1 block(s) in app.ts.' }],
+      details: { diff: '-1: const a = 1;\n+1: const a = 2;' },
+    };
+    const enriched = await live.fire('tool_result', editEvent, ctx);
+    expect(enriched?.content?.[0]?.text).toContain('Successfully replaced 1 block(s) in app.ts.');
+    expect(enriched?.content?.[0]?.text).toContain('-1: const a = 1;\n+1: const a = 2;');
+
+    const alreadyIncluded = {
+      ...editEvent,
+      content: enriched.content,
+    };
+    expect(await live.fire('tool_result', alreadyIncluded, ctx)).toBeUndefined();
+
+    const editError = { ...editEvent, isError: true };
+    expect(await live.fire('tool_result', editError, ctx)).toBeUndefined();
+
+    const hugeDiff = Array.from({ length: 200 }, (_, i) => `+${i + 1}: ${'x'.repeat(30)}`).join('\n');
+    const cappedEdit = await live.fire('tool_result', {
+      ...editEvent,
+      details: { diff: hugeDiff },
+    }, ctx);
+    expect(cappedEdit?.content?.[0]?.text).toContain('diff truncated');
+    expect(cappedEdit.content[0].text.length).toBeLessThan(3_200);
+
+    const bashEvent = {
+      toolName: 'bash',
+      toolCallId: 'call_bash_1',
+      isError: false,
+      content: [{ type: 'text', text: 'Fetching\n10%\r50%\r100%\r\nDone\r\n' }],
+      structuredContent: { output: 'raw', exit_code: 0 },
+    };
+    const collapsed = await live.fire('tool_result', bashEvent, ctx);
+    expect(collapsed?.content?.[0]?.text).toBe('Fetching\n100%\r\nDone\r\n');
+    expect(collapsed?.structuredContent).toEqual({ output: 'raw', exit_code: 0 });
+
+    const crlfOnly = {
+      toolName: 'powershell',
+      toolCallId: 'call_ps_1',
+      isError: false,
+      content: [{ type: 'text', text: 'line1\r\nline2\r\n' }],
+    };
+    expect(await live.fire('tool_result', crlfOnly, ctx)).toBeUndefined();
+  });
+
+  it('bounds a retained Pi tool result with head and tail slices without changing the transcript or system patches', async () => {
     const live = await loadRejectedRequestHooks();
     const text = '界'.repeat(147_895) + 'a'.repeat(630_565);
     const result = { role: 'toolResult', toolCallId: 'original', content: [{ type: 'text', text }] };
@@ -3273,17 +3353,18 @@ describe('cindy-bridge extension source', () => {
     const first = await project(65_536);
     const preview = first.messages[2];
     expect(preview.toolCallId).toBe('original');
-    expect(preview.content[0].text).toBe('界'.repeat(8144));
-    expect(preview.content[1].text).toContain('[0, 8144) of 778460');
+    expect(preview.content[0].text).toBe('界'.repeat(2714));
+    expect(preview.content[1].text).toContain('kept first 2714 and last 32576 of 778460');
     expect(preview.content[1].text).toContain('smaller range');
+    expect(preview.content[2].text).toBe('a'.repeat(32576));
     for (const i of [0, 1, 3]) expect(first.messages[i]).toBe(messages[i]);
     expect(result.content).toEqual([{ type: 'text', text }]);
     expect((await project(65_536, structuredClone(messages))).messages[2]).toEqual(preview);
     expect(await project(65_536, first.messages)).toBeUndefined();
-    expect((await project(131_072)).messages[2].content[0].text.length).toBeGreaterThan(8144);
+    expect((await project(131_072)).messages[2].content[0].text.length).toBeGreaterThan(2714);
   });
 
-  it('shares the text budget across blocks and keeps images and whole Unicode characters in both summary inputs', async () => {
+  it('shares the text budget across blocks and keeps head, tail, images and whole Unicode characters in both summary inputs', async () => {
     const live = await loadRejectedRequestHooks();
     const ctx = { model: { contextWindow: 65_536 } };
     const image = { type: 'image', mimeType: 'image/png', data: 'AAAA' };
@@ -3298,8 +3379,14 @@ describe('cindy-bridge extension source', () => {
     expect(preparation.messagesToSummarize).toEqual(messages);
     expect(preparation.turnPrefixMessages).toEqual(messages);
     expect(messages[0].isError).toBe(true);
-    expect(messages[0].content.slice(0, 3)).toEqual([first, image, image]);
-    expect(messages[0].content[3].text).toContain('[0, 8143) of 8350');
+    const images = messages[0].content.filter((block: any) => block.type === 'image');
+    expect(images).toEqual([image, image]);
+    const texts = messages[0].content.filter((block: any) => block.type === 'text').map((block: any) => block.text);
+    expect(texts[0]).toBe('界'.repeat(2714));
+    expect(texts.some((item: string) => item.includes('kept first 2714 and last 5435 of 8350'))).toBe(true);
+    expect(texts.some((item: string) => item === '😃'.repeat(100))).toBe(true);
+    expect(texts.at(-1)).toBe('omitted');
+    expect(await live.fire('context_with_system', { messages }, ctx)).toBeUndefined();
     expect(original[0].content).toHaveLength(5);
   });
 
@@ -3477,6 +3564,7 @@ describe('cindy-bridge extension source', () => {
       process: { platform: 'win32', cwd: () => cwd },
       guestToolGate: null,
       isolatedBashEnvironment: loadBashIsolationHelper(path.win32),
+      normalizeCindyBashTimeoutArguments: loadBashTimeoutHelpers().normalizeCindyBashTimeoutArguments,
       bashPackageHome,
     });
     const { spawnHook } = factory.mock.calls[0][1];
