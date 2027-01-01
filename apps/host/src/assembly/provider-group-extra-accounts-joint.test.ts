@@ -1917,8 +1917,7 @@ test('13. stale binding left after post-commit clear failure (hold/authority los
     const warnBeforeOverride = f.clearWarnings.length;
     f.setBeforeClearBinding(async () => {
       f.setAuthorityLost(true);
-      f.groupOwner.sync();
-      await f.groupStore.execution.drained();
+      await f.groupOwner.retireOwner();
     });
     await assert.rejects(
       f.runtimeSelection.useScheduledModel(
@@ -1962,8 +1961,7 @@ test('13. stale binding left after post-commit clear failure (hold/authority los
     const warnBeforeRestore = f.clearWarnings.length;
     f.setBeforeClearBinding(async () => {
       f.setAuthorityLost(true);
-      f.groupOwner.sync();
-      await f.groupStore.execution.drained();
+      await f.groupOwner.retireOwner();
     });
     await f.runtimeSelection.restoreScheduledModel('grp-post-commit-auth');
     assert.ok(f.clearWarnings.length > warnBeforeRestore, 'restore clearBindingAfterSwitch swallowed PRECONDITION_FAILED as warning');
@@ -2007,8 +2005,7 @@ test('13. stale binding left after post-commit clear failure (hold/authority los
 
     f.setBeforeClearBinding(async () => {
       f.setHeld(true);
-      f.groupOwner.sync();
-      await f.groupStore.execution.drained();
+      await f.groupOwner.retireOwner();
     });
     await assert.rejects(
       f.runtimeSelection.useScheduledModel(
@@ -2051,8 +2048,7 @@ test('13. stale binding left after post-commit clear failure (hold/authority los
 
     f.setBeforeClearBinding(async () => {
       f.setHeld(true);
-      f.groupOwner.sync();
-      await f.groupStore.execution.drained();
+      await f.groupOwner.retireOwner();
     });
     await assert.rejects(
       f.runtimeSelection.restoreScheduledModel('grp-post-commit-hold'),
@@ -2116,8 +2112,7 @@ test('13. stale binding left after post-commit clear failure (hold/authority los
 
     f.setBeforeClearBinding(async () => {
       f.setAuthorityLost(true);
-      f.groupOwner.sync();
-      await f.groupStore.execution.drained();
+      await f.groupOwner.retireOwner();
     });
     await f.runtimeSelection.applyPendingAgentSwitch('grp-post-commit-hold');
     const rowAfterAppliedStage = (await f.client.drizzle.select().from(sessions).where(eq(sessions.id, 'grp-post-commit-hold')))[0]!;
