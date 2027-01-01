@@ -634,7 +634,14 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
     async function leaveDuringInstallAndReopen({
       settleBeforeStatusRead,
       probeError = 'binary_not_ready',
-    }: { settleBeforeStatusRead?: 'success' | 'failure'; probeError?: string } = {}) {
+      leftoverVersion,
+      holdStatusRead,
+    }: {
+      settleBeforeStatusRead?: 'success' | 'failure';
+      probeError?: string;
+      leftoverVersion?: string;
+      holdStatusRead?: Promise<void>;
+    } = {}) {
       const completion = Promise.withResolvers<{ disabled: boolean; lockedByEnv: boolean }>();
       let installing = false;
       let ready = false;
@@ -667,12 +674,13 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
           if (outcome === 'success') finishInstall();
           else failInstall();
         }
-        return Promise.resolve({
+        const snapshot = () => ({
           disabled: disabledByKind[kind],
           lockedByEnv: false,
           hasResidualFiles: false,
           ...(installing ? { installing: true } : {}),
         });
+        return installing && holdStatusRead ? holdStatusRead.then(snapshot) : Promise.resolve(snapshot());
       });
       const baseGetBinaryVersion = getBinaryVersion.getMockImplementation()!;
       getBinaryVersion.mockImplementation((target: ManagedKind, options?: { checkLatest?: boolean }) =>
@@ -680,10 +688,10 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
           ? Promise.resolve({
               kind,
               binaryPath: null,
-              version: null,
-              error: probeError,
-              latestVersion: null,
-              updateAvailable: false,
+              version: leftoverVersion ?? null,
+              ...(leftoverVersion ? {} : { error: probeError }),
+              latestVersion: leftoverVersion && options?.checkLatest ? '1.0.0' : null,
+              updateAvailable: Boolean(leftoverVersion && options?.checkLatest),
               latestCheckFailed: false,
             })
           : baseGetBinaryVersion(target, options),
@@ -697,7 +705,7 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
       firstPage.unmount();
 
       renderAbout();
-      if (!settleBeforeStatusRead) {
+      if (!settleBeforeStatusRead && !leftoverVersion) {
         await waitFor(() =>
           expect(versionRow().textContent).toContain(
             probeError === 'binary_not_ready' ? 'settings.about.version.notReady' : 'settings.about.version.unknown',
@@ -755,6 +763,61 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
 
       await waitFor(() => expect(versionRow().textContent).toContain(shown));
       expect(versionRow().textContent).not.toContain('settings.about.harnessInstalling');
+    });
+
+    it('replaces the leftover version when the install finishes before the page asks about it', async () => {
+      await leaveDuringInstallAndReopen({ settleBeforeStatusRead: 'success', leftoverVersion: '0.9.0' });
+
+      await waitFor(() => expect(versionRow().textContent).toContain('1.0.0'));
+      expect(versionRow().textContent).not.toContain('0.9.0');
+    });
+
+    it('drops an uninstall confirmed after the page has caught up with the running install', async () => {
+      const statusRead = Promise.withResolvers<void>();
+      const install = await leaveDuringInstallAndReopen({ holdStatusRead: statusRead.promise });
+      await openHarnessMenu(name);
+      fireEvent.click(screen.getByRole('menuitem', { name: `settings.about.harnessUninstallButton ${name}` }));
+      const confirm = await screen.findByRole('button', { name: `settings.about.harnessUninstallConfirm ${name}` });
+
+      await act(async () => statusRead.resolve());
+      await waitFor(() => expect(managedCli).toHaveBeenCalledWith(kind, 'wait-install'));
+      await act(async () => {
+        fireEvent.click(confirm);
+      });
+
+      expect(managedCli).not.toHaveBeenCalledWith(kind, 'uninstall');
+      expect(versionRow().textContent).toContain('settings.about.harnessInstalling');
+      await install.succeed();
+      await waitFor(() => expect(versionRow().textContent).toContain('1.0.0'));
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(`settings.about.harnessInstalledToast ${name}`);
+    });
+
+    it('drops an update confirmed after the page has caught up with the running install', async () => {
+      const statusRead = Promise.withResolvers<void>();
+      const relaunchForHarnessUpdate = vi.fn(async () => {});
+      Object.assign((window as unknown as { electronAPI: object }).electronAPI, {
+        prepareHarnessUpdate: vi.fn(async () => ({ applied: false })),
+        anyActivityBlockingRelaunch: vi.fn(async () => false),
+        relaunchForHarnessUpdate,
+      });
+      const install = await leaveDuringInstallAndReopen({
+        leftoverVersion: '0.9.0',
+        holdStatusRead: statusRead.promise,
+      });
+      await waitFor(() => expect(versionRow().textContent).toContain('settings.about.harnessUpdateAvailable'));
+      await openHarnessMenu(name);
+      fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(`harnessUpdateButton ${name}`) }));
+      const confirm = await screen.findByRole('button', { name: `settings.about.harnessUpdateConfirm ${name}` });
+
+      await act(async () => statusRead.resolve());
+      await waitFor(() => expect(managedCli).toHaveBeenCalledWith(kind, 'wait-install'));
+      await act(async () => {
+        fireEvent.click(confirm);
+      });
+
+      expect(relaunchForHarnessUpdate).not.toHaveBeenCalled();
+      await install.succeed();
     });
 
     it('keeps showing the install in progress and blocks further changes until it settles', async () => {

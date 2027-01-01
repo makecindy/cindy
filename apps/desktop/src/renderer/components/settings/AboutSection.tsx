@@ -432,10 +432,12 @@ function AgentVersionRow({
   const latestVersion = state.latestVersion ? extractSemver(state.latestVersion) : null;
   const updateAvailable = Boolean(!isDisabled && state.updateAvailable && currentVersion && latestVersion);
   const busy = preparing || managingAction !== null;
+  const managingActionRef = useRef(managingAction);
+  managingActionRef.current = managingAction;
   const canUpdate = () => {
     const next = stateRef.current;
     return Boolean(
-      active.current && !next.checking &&
+      active.current && !next.checking && managingActionRef.current === null &&
         next.error !== 'engine_disabled' &&
         next.updateAvailable &&
         next.version &&
@@ -520,7 +522,7 @@ function AgentVersionRow({
   };
 
   const runManagedCliUninstall = async () => {
-    if (!managedCliApi || kind === 'pi' || busy) return;
+    if (!managedCliApi || kind === 'pi' || busy || managingActionRef.current !== null) return;
     setManagingAction('uninstalling');
     onManagedCliAction?.(kind, true);
     try {
@@ -592,9 +594,9 @@ function AgentVersionRow({
         void followInstallRef.current(managedCliApi(kind, 'wait-install'));
         return;
       }
-      if (stateRef.current.version && !cli.disabled) return;
       const latest = await window.electronAPI.maker.agent.getBinaryVersion(kind);
-      if (!cancelled && latest.error !== stateRef.current.error) void onRefresh(true);
+      const shown = stateRef.current;
+      if (!cancelled && (latest.version !== shown.version || latest.error !== shown.error)) void onRefresh(true);
     })().catch((error: unknown) => {
       log.warn('managed cli install status read failed', { kind, code: extractIpcError(error)?.code ?? 'unknown' });
     });
