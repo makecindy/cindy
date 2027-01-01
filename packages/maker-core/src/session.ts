@@ -31,6 +31,7 @@ import {
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import type { CodexAccountReadRetryIdentity } from './interfaces/auth-adapter.js';
 export type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
 import type {
@@ -178,6 +179,18 @@ export interface SessionOptions {
   toolLoopReviewer?: ToolLoopReviewer;
 }
 
+function redactFailedToolResult(text: string): string {
+  const redacted = redactSensitiveText(text);
+  if (redacted === text || text.length > 1024 * 1024) return redacted;
+  const diagnostics = (value: string) => extractToolResultDiagnostics(
+    value.trimStart().startsWith('<tool_use_error>') ? value : `<tool_use_error>${value}</tool_use_error>`,
+  );
+  if (diagnostics(redacted)?.errorCode) return redacted;
+  const original = diagnostics(text);
+  if (original?.ok !== false || !original.errorCode) return redacted;
+  return JSON.stringify({ type: 'tool_result_redacted', ...original, isError: true, message: redacted });
+}
+
 function redactEventForListeners(event: AgentEvent): AgentEvent {
   if (!event.data || typeof event.data !== 'object') return event;
 
@@ -196,10 +209,10 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
       ensureSafeData().usageLimit = true;
     }
   }
-  const redactField = (key: string): void => {
+  const redactField = (key: string, redact = redactSensitiveText): void => {
     const value = data[key];
     if (typeof value !== 'string') return;
-    const redacted = redactSensitiveText(value);
+    const redacted = redact(value);
     if (redacted !== value) {
       ensureSafeData()[key] = redacted;
     }
@@ -208,7 +221,7 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
   redactField('sdkError');
   redactField('summary');
   if (event.type === 'tool_result_full' && data.isError === true) {
-    redactField('fullText');
+    redactField('fullText', redactFailedToolResult);
   }
 
   if (

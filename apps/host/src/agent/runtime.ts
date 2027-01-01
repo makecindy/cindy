@@ -852,6 +852,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),
     reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
     toolLoopReviewer: autoReview.toolLoopReviewer,
+    trackClaudeRequestSession: claudeProxy?.trackRequestSession,
     registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
     getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
     resolveClaudeSubagentModelAccess: createHostClaudeSubagentModelAccess({
