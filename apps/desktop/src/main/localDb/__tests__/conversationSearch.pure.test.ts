@@ -305,6 +305,14 @@ describe('conversationSearch.pure', () => {
     })).toBe('Update the search index Keep the UI stable');
   });
 
+  it('centers the snippet on the first of many case-insensitive keyword matches', () => {
+    const content = 'before first XYZ marker' + ' fillerword XYZ'.repeat(15_499);
+    expect(normalizeConversationContentPreview('assistant', content, 'xYz', 15)).toMatchObject({
+      snippet: '...first XYZ marke...',
+      keywordMatchedVisibleText: true,
+    });
+  });
+
   it('centers snippets on exact phrase and underscore identifier hits instead of earlier sub-tokens', () => {
     const content = `iOS build step ${'a'.repeat(240)} updated ios_build_manifest now`;
     expect(normalizeConversationContentPreview('assistant', content, 'ios_build_manifest', 120).snippet)

@@ -436,6 +436,7 @@ function findRangesForTokens(
       const end = endRaw + origEndLen(text, endRaw);
       const next = { start, end };
       if (next.end > next.start && !ranges.some((range) => rangesOverlap(range, next))) {
+        if (tokens.length === 1) return [next];
         ranges.push(next);
       }
       index = lowerText.indexOf(lowerToken, index + lowerToken.length);
