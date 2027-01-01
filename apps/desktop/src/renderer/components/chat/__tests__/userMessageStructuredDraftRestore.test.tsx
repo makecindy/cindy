@@ -63,7 +63,7 @@ import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentInputReference } from '../../../../shared/agentInputQueue';
 
-const DRAFT_SESSION_IDS = ['source-session', 'fork-structured', 'fork-prefix', 'fork-directive', 'fork-quotes', 'fork-forwarded'];
+const DRAFT_SESSION_IDS = ['source-session', 'fork-structured', 'fork-prefix', 'fork-directive', 'fork-quotes', 'fork-indented-list', 'fork-forwarded'];
 
 function createComposerEditor(doc: JSONContent | null | undefined): Editor {
   const normalized = doc ? normalizeComposerDocumentJSON(doc) : { type: 'doc', content: [{ type: 'paragraph' }] };
@@ -364,6 +364,51 @@ describe('UserMessage structured reference and pasted-text draft restore on rewi
       expect(collectNodesByType(doc, COMPOSER_QUOTE_NODE_TYPE)).toHaveLength(1);
       expect(collectNodesByType(doc, 'pastedTextChip')).toHaveLength(0);
       expect(serializeDraft(doc).text).toBe(content);
+    }
+  });
+
+  it('keeps indented list quotes and multiline pastes unchanged across rewind and fork', async () => {
+    const pastedText = 'if (x) {\n    run();\n}';
+    const quote = { type: COMPOSER_QUOTE_NODE_TYPE, attrs: { text: 'quoted line', sourcePath: null, startLine: null, endLine: null } };
+    const paste = { type: 'pastedTextChip', attrs: { text: pastedText, display: 'Pasted text (3 lines)' } };
+    const cases: { label: string; doc: JSONContent }[] = [
+      {
+        label: 'indented bullet',
+        doc: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: '- outer' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: '  - nested ' }, quote, paste] },
+          ],
+        },
+      },
+      {
+        label: 'indented ordered list',
+        doc: {
+          type: 'doc',
+          content: [
+            { type: 'paragraph', content: [{ type: 'text', text: '1. outer' }] },
+            { type: 'paragraph', content: [{ type: 'text', text: '   1. nested ' }, quote, paste] },
+          ],
+        },
+      },
+    ];
+    for (const item of cases) {
+      discardDraft('source-session');
+      discardDraft('fork-indented-list');
+      mocks.rewindCommit.mockClear();
+      const sent = serializeDraft(item.doc);
+      const view = renderUserMessage({
+        content: sent.text,
+        quotesEncoded: true,
+        agentReferences: sent.agentReferences,
+        pastedTextRanges: sent.pastedTextRanges,
+      });
+      await triggerRewindAndConfirm();
+      expect(serializeDraft(getDraft('source-session')?.text).text, item.label).toBe(sent.text);
+      await triggerForkAndConfirm('fork-indented-list');
+      expect(serializeDraft(getDraft('fork-indented-list')?.text).text, item.label).toBe(sent.text);
+      view.unmount();
     }
   });
 });
