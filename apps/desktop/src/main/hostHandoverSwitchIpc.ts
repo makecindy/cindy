@@ -2,6 +2,7 @@ import { app, ipcMain } from 'electron';
 
 import type { HostSwitchState } from '../shared/windowSlashCommands.js';
 import { HANDOVER_SWITCH_REQUIRES_BETA, installedHandoverSwitch, type HandoverSwitch } from './hostHandoverSwitchCore.js';
+import { createPendingReportId, isOutcomeDiagnosticsEnabledNow } from './log-upload/outcomeDiagnosticsCore.js';
 import { createLogger } from './logger.js';
 import { hasManagedRetirement, managedSwitchPostponed, managedSwitchPostponedReason } from './profileHandoverLauncher.js';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
@@ -40,7 +41,12 @@ export function registerHandoverSwitchIpc(embedded: boolean): boolean {
   handle('update-host-switch-set', (choice, enabled) => {
     if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled required (boolean)');
     try {
-      choice.choose(enabled);
+      choice.choose(
+        enabled,
+        enabled && isOutcomeDiagnosticsEnabledNow()
+          ? { recordPendingReportId: createPendingReportId() }
+          : undefined,
+      );
     } catch (error) {
       log.error('the switch could not be saved', error);
       throwIpcError('INTERNAL', 'failed to save the switch');

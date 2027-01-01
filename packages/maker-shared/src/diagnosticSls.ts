@@ -12,8 +12,56 @@ const SLS_REGIONS: readonly CindyRegion[] = ['cn', 'global', 'dev'];
 const SLS_ENDPOINT_HOST_RE = /^[a-z0-9][a-z0-9-]*\.log\.aliyuncs\.com$/;
 const SLS_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 const PLATFORM_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const ARCH_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const OUTCOME_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const OUTCOME_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const OPTIONAL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const LOCALE_RE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,3}$/;
+
+export type OutcomeDiagnosticCategory = 'update-result' | 'host-switch-result';
+export type OutcomeDiagnosticStage = 'download' | 'verify' | 'replace' | 'launch' | 'switch' | 'rollback';
+export type OutcomeDiagnosticStatus = 'ok' | 'failed';
+
+const OUTCOME_CATEGORIES = new Set<string>(['update-result', 'host-switch-result']);
+const OUTCOME_STAGES = new Set<string>(['download', 'verify', 'replace', 'launch', 'switch', 'rollback']);
+const OUTCOME_STATUSES = new Set<string>(['ok', 'failed']);
+const OUTCOME_LEVELS = new Set<string>(['info', 'error']);
+
+export interface OutcomeDiagnosticEvent {
+  ts: number;
+  level: 'info' | 'error';
+  category: OutcomeDiagnosticCategory;
+  code: string;
+  stage: OutcomeDiagnosticStage;
+  status: OutcomeDiagnosticStatus;
+  arch: string;
+  targetVersion?: string;
+}
+
+export interface OutcomeDiagnosticSlsMeta {
+  target: SlsUploadTarget;
+  uploadCode: string;
+  region: string;
+  platform: string;
+  appVersion: string;
+  arch: string;
+  deviceId?: string | null;
+}
+
+export interface EncodedOutcomeDiagnosticSlsBatch {
+  url: string;
+  body: string;
+  byteLength: number;
+  uploadCode: string;
+  headers: Record<string, string>;
+}
+
+export function sanitizeOutcomeVersion(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 48) return undefined;
+  return OUTCOME_VERSION_RE.test(trimmed) ? trimmed : undefined;
+}
 
 export interface SlsUploadTarget {
   region: CindyRegion;
@@ -112,17 +160,27 @@ function optionalId(value: unknown): string | undefined {
   return typeof value === 'string' && OPTIONAL_ID_RE.test(value) ? value : undefined;
 }
 
+function validateSlsEnvelope(
+  target: SlsUploadTarget | undefined,
+  region: string,
+  uploadCode: string,
+  platform: string,
+): target is SlsUploadTarget {
+  if (!target || !isCindyRegion(region) || target.region !== region) return false;
+  if (!SLS_NAME_RE.test(target.project) || !SLS_NAME_RE.test(target.logstore) || !SLS_ENDPOINT_HOST_RE.test(target.endpointHost)) {
+    return false;
+  }
+  if (!isDiagnosticUploadCodeForRegion(uploadCode, region)) return false;
+  if (!PLATFORM_RE.test(platform)) return false;
+  return true;
+}
+
 export function encodeDiagnosticBatchForSls(
   batch: StructuredDiagnosticBatch,
   meta: DiagnosticSlsMeta,
 ): EncodedDiagnosticSlsBatch | null {
   const target = meta.target;
-  if (!target || !isCindyRegion(meta.region) || target.region !== meta.region) return null;
-  if (!SLS_NAME_RE.test(target.project) || !SLS_NAME_RE.test(target.logstore) || !SLS_ENDPOINT_HOST_RE.test(target.endpointHost)) {
-    return null;
-  }
-  if (!isDiagnosticUploadCodeForRegion(meta.uploadCode, meta.region)) return null;
-  if (!PLATFORM_RE.test(meta.platform)) return null;
+  if (!validateSlsEnvelope(target, meta.region, meta.uploadCode, meta.platform)) return null;
   if (!Array.isArray(batch.events) || batch.events.length === 0) return null;
   const batchId = safeTag(batch.batchId, 64);
   if (!batchId) return null;
@@ -174,6 +232,88 @@ export function encodeDiagnosticBatchForSls(
     body,
     byteLength,
     batchId,
+    headers: {
+      'Content-Type': 'application/json',
+      'x-log-apiversion': '0.6.0',
+      'x-log-bodyrawsize': String(byteLength),
+    },
+  };
+}
+
+export function encodeOutcomeDiagnosticBatchForSls(
+  events: readonly OutcomeDiagnosticEvent[],
+  meta: OutcomeDiagnosticSlsMeta,
+): EncodedOutcomeDiagnosticSlsBatch | null {
+  const target = meta.target;
+  if (!validateSlsEnvelope(target, meta.region, meta.uploadCode, meta.platform)) return null;
+  if (!Array.isArray(events) || events.length === 0) return null;
+  const appVersion = sanitizeOutcomeVersion(meta.appVersion);
+  if (!appVersion) return null;
+  if (typeof meta.arch !== 'string' || !ARCH_RE.test(meta.arch)) return null;
+
+  const tags: Record<string, string> = {
+    uploadCode: meta.uploadCode,
+    region: meta.region,
+    platform: meta.platform,
+    arch: meta.arch,
+    appVersion,
+  };
+  const deviceId = optionalId(meta.deviceId);
+  if (deviceId) tags.deviceId = deviceId;
+
+  const logs: Array<Record<string, string>> = [];
+  for (const event of events) {
+    if (!event || typeof event !== 'object') return null;
+    if (typeof event.ts !== 'number' || !Number.isFinite(event.ts)) return null;
+    if (!OUTCOME_LEVELS.has(event.level)) return null;
+    if (!OUTCOME_CATEGORIES.has(event.category)) return null;
+    if (typeof event.code !== 'string' || !OUTCOME_CODE_RE.test(event.code)) return null;
+    if (!OUTCOME_STAGES.has(event.stage)) return null;
+    if (!OUTCOME_STATUSES.has(event.status)) return null;
+    if (typeof event.arch !== 'string' || !ARCH_RE.test(event.arch)) return null;
+
+    let targetVersion: string | undefined;
+    if (event.targetVersion !== undefined) {
+      targetVersion = sanitizeOutcomeVersion(event.targetVersion);
+      if (!targetVersion) return null;
+    }
+
+    const isoTs = new Date(event.ts).toISOString();
+    const cleanPayload: Record<string, string> = {
+      ts: isoTs,
+      level: event.level,
+      category: event.category,
+      code: event.code,
+      stage: event.stage,
+      status: event.status,
+      arch: event.arch,
+      ...(targetVersion ? { targetVersion } : {}),
+    };
+    logs.push({
+      ts: isoTs,
+      level: event.level,
+      category: event.category,
+      code: event.code,
+      src: meta.platform,
+      scope: DIAGNOSTIC_EVENTS_SLS_SCOPE,
+      uploadCode: meta.uploadCode,
+      msg: JSON.stringify(cleanPayload),
+    });
+  }
+
+  const body = JSON.stringify({
+    __topic__: DIAGNOSTIC_EVENTS_SLS_TOPIC,
+    __source__: meta.platform,
+    __tags__: tags,
+    __logs__: logs,
+  });
+  const byteLength = utf8ByteLength(body);
+  if (byteLength > MAX_SLS_DIAGNOSTIC_BODY_BYTES) return null;
+  return {
+    url: buildSlsTrackUrl(target),
+    body,
+    byteLength,
+    uploadCode: meta.uploadCode,
     headers: {
       'Content-Type': 'application/json',
       'x-log-apiversion': '0.6.0',

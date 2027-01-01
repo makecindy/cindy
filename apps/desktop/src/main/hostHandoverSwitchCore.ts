@@ -8,12 +8,39 @@ export const HANDOVER_SWITCH_REQUIRES_BETA = true;
 
 const ARGUMENT = '--handover-to-host';
 
-function readSaved(file: string): { enabled?: boolean; failed: boolean } {
+export interface HandoverSwitchPendingReport {
+  id: string;
+  code?: string;
+}
+
+interface SavedHandoverSwitch {
+  enabled?: boolean;
+  failed: boolean;
+  pendingReport?: HandoverSwitchPendingReport;
+}
+
+const PENDING_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const PENDING_CODE_RE = /^(?:PH_[A-Z_]{2,32}|SWITCH_ROLLBACK_FAILED)$/;
+
+function parsePendingReport(raw: unknown): HandoverSwitchPendingReport | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !PENDING_ID_RE.test(obj.id)) return undefined;
+  const code = typeof obj.code === 'string' && PENDING_CODE_RE.test(obj.code) ? obj.code : undefined;
+  return code ? { id: obj.id, code } : { id: obj.id };
+}
+
+function readSaved(file: string): SavedHandoverSwitch {
   try {
     const text = readAtomicFileSync(file, { repair: false });
     if (text === null) return { failed: false };
     const saved = JSON.parse(text);
-    return { enabled: saved?.enabled === true, failed: saved?.failed === true };
+    const pendingReport = parsePendingReport(saved?.pendingReport);
+    return {
+      enabled: saved?.enabled === true,
+      failed: saved?.failed === true,
+      ...(pendingReport ? { pendingReport } : {}),
+    };
   } catch {
     return { enabled: false, failed: false };
   }
@@ -41,7 +68,8 @@ export function createHandoverSwitch(input: {
   const file = join(input.appData, `.cindy-handover-switch-${input.region}.json`);
   const requested = packaged !== null && takeArgument(input.argv);
   let withdrawn = false;
-  const save = (state: { enabled: boolean; failed?: true }) => atomicWriteFileSync(file, `${JSON.stringify(state)}\n`);
+  const save = (state: { enabled: boolean; failed?: true; pendingReport?: HandoverSwitchPendingReport }) =>
+    atomicWriteFileSync(file, `${JSON.stringify(state)}\n`);
   let betaResult: boolean | undefined;
   const beta = (): boolean => {
     if (betaResult === undefined) {
@@ -60,20 +88,85 @@ export function createHandoverSwitch(input: {
     started: () => input.started(),
     withdrawn: () => withdrawn,
     failed: () => readSaved(file).failed,
-    choose(enabled: boolean) {
+    choose(enabled: boolean, options?: { recordPendingReportId?: string }) {
       if (!enabled && input.started()) throw new Error('this computer has already begun switching');
-      save({ enabled });
+      const id = enabled && typeof options?.recordPendingReportId === 'string' && PENDING_ID_RE.test(options.recordPendingReportId)
+        ? options.recordPendingReportId
+        : undefined;
+      save(id ? { enabled, pendingReport: { id } } : { enabled });
       withdrawn = !enabled;
     },
-    abandon(): 'refused' | 'off' | 'unsaved' {
+    abandon(failureCode?: string): 'refused' | 'off' | 'unsaved' {
       if (packaged === null || input.started()) return 'refused';
       if (withdrawn) return 'off';
       withdrawn = true;
       try {
-        save({ enabled: false, failed: true });
+        const existing = readSaved(file).pendingReport;
+        const code = typeof failureCode === 'string' && PENDING_CODE_RE.test(failureCode)
+          ? failureCode
+          : 'SWITCH_ROLLBACK_FAILED';
+        save(existing
+          ? { enabled: false, failed: true, pendingReport: { id: existing.id, code } }
+          : { enabled: false, failed: true });
         return 'off';
       } catch {
         return 'unsaved';
+      }
+    },
+    noteFailure(failureCode: string): void {
+      try {
+        const current = readSaved(file);
+        if (!current.pendingReport) return;
+        const code = PENDING_CODE_RE.test(failureCode) ? failureCode : 'PH_UNKNOWN';
+        save({
+          enabled: current.enabled === true,
+          ...(current.failed ? { failed: true } : {}),
+          pendingReport: { id: current.pendingReport.id, code },
+        });
+      } catch {
+      }
+    },
+    peekPendingReport(): { id: string; code?: string; enabled: boolean; failed: boolean } | null {
+      try {
+        const current = readSaved(file);
+        if (!current.pendingReport) return null;
+        return {
+          id: current.pendingReport.id,
+          ...(current.pendingReport.code ? { code: current.pendingReport.code } : {}),
+          enabled: current.enabled === true,
+          failed: current.failed,
+        };
+      } catch {
+        return null;
+      }
+    },
+    consumePendingReport(): { id: string; code?: string; enabled: boolean; failed: boolean } | null {
+      try {
+        const current = readSaved(file);
+        if (!current.pendingReport) return null;
+        save({
+          enabled: current.enabled === true,
+          ...(current.failed ? { failed: true } : {}),
+        });
+        return {
+          id: current.pendingReport.id,
+          ...(current.pendingReport.code ? { code: current.pendingReport.code } : {}),
+          enabled: current.enabled === true,
+          failed: current.failed,
+        };
+      } catch {
+        return null;
+      }
+    },
+    clearPendingReport(): void {
+      try {
+        const current = readSaved(file);
+        if (!current.pendingReport) return;
+        save({
+          enabled: current.enabled === true,
+          ...(current.failed ? { failed: true } : {}),
+        });
+      } catch {
       }
     },
   };

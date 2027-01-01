@@ -28,6 +28,7 @@ vi.mock('../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.
 
 import { createHandoverSwitch } from '../hostHandoverSwitchCore.js';
 import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from '../hostHandoverSwitchIpc.js';
+import { setOutcomeDiagnosticsPolicyReader } from '../log-upload/outcomeDiagnosticsCore.js';
 import { inspectUpdateChannelSettings } from '../updateChannelStore.js';
 
 let open: boolean;
@@ -67,6 +68,7 @@ beforeEach(() => {
   mocks.postponedReason.mockReturnValue(undefined);
 });
 afterEach(() => {
+  setOutcomeDiagnosticsPolicyReader(null);
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -252,4 +254,22 @@ it('never offers the switch when the package disabled it even if beta updates an
   mocks.installed.mockReturnValue(current(false));
   expect(registerHandoverSwitchIpc(true)).toBe(false);
   expect(mocks.handlers.size).toBe(0);
+});
+
+it('records a pending switch report only when enabling the switch with automatic diagnostics on, and drops it when turning off', () => {
+  const appData = makeTempDir();
+  const choice = createHandoverSwitch({ packaged: 'off', appData, region: 'global', argv: [], started: () => false });
+  mocks.installed.mockReturnValue(choice);
+  registerHandoverSwitchIpc(true);
+
+  setOutcomeDiagnosticsPolicyReader(() => 'off');
+  call('set', true);
+  expect(choice.peekPendingReport()).toBeNull();
+
+  setOutcomeDiagnosticsPolicyReader(() => 'on');
+  call('set', true);
+  expect(choice.peekPendingReport()).toMatchObject({ enabled: true, failed: false });
+
+  call('set', false);
+  expect(choice.peekPendingReport()).toBeNull();
 });

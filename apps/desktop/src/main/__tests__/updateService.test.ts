@@ -661,6 +661,48 @@ describe('explicit Beta recovery to the official release', () => {
     expect(freezeSessionActiveTurnMarkers).toHaveBeenCalledOnce();
   });
 
+  it('stages pending update launch with the prepared beta release version after discarding the staged patch and before forceQuit', async () => {
+    const service = await freshUpdateService('darwin', 'arm64');
+    const outcomeCore = await import('../log-upload/outcomeDiagnosticsCore.js');
+    const dir = path.join(TEST_USER_DATA, 'updates');
+    const info = path.join(dir, 'patch-info.json');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(info, JSON.stringify({
+      version: '0.0.99-other',
+      fileName: 'cindy-0.0.99-other.zip',
+      sha256: 'a'.repeat(64),
+      downloadedAt: 1,
+      enableBeta: true,
+    }));
+    const stagedVersions: Array<string | undefined> = [];
+    const pendingFile = outcomeCore.pendingUpdateResultPath(TEST_USER_DATA);
+    outcomeCore.setOutcomeDiagnosticsSink({
+      recordOutcome: () => true,
+      stagePendingUpdate: (target) => {
+        expect(fs.existsSync(info)).toBe(false);
+        stagedVersions.push(target);
+        return outcomeCore.stagePendingUpdateLaunch(
+          pendingFile,
+          { attemptId: 'beta-stage-1', fromVersion: '0.0.64', targetVersion: target, arch: 'arm64', now: 1_700_000_000_000 },
+          'on',
+        );
+      },
+    });
+    try {
+      await expect(service.prepareBetaRelease()).resolves.toEqual({ version, schema });
+      freezeSessionActiveTurnMarkers.mockImplementationOnce(() => {
+        expect(stagedVersions).toEqual([version]);
+        const saved = JSON.parse(fs.readFileSync(pendingFile, 'utf8')) as { targetVersion: string };
+        expect(saved.targetVersion).toBe(version);
+      });
+      await service.installBetaRelease(version, schema, beforeInstall);
+      expect(stagedVersions).toEqual([version]);
+      expect(freezeSessionActiveTurnMarkers).toHaveBeenCalledOnce();
+    } finally {
+      outcomeCore.setOutcomeDiagnosticsSink(null);
+    }
+  });
+
   it('allows recovery after switching Beta off in this session but rejects an ordinary stable start', async () => {
     const service = await freshUpdateService('darwin', 'arm64');
     service.initUpdateService();

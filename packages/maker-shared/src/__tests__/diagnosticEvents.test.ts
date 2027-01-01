@@ -26,9 +26,11 @@ import {
   classifySyncErrorCode,
   classifyTurnErrorCode,
   encodeDiagnosticBatchForSls,
+  encodeOutcomeDiagnosticBatchForSls,
   generateDiagnosticUploadCode,
   parseRetryAfterMs,
   parseSlsUploadTarget,
+  sanitizeOutcomeVersion,
   redactDiagnosticText,
   resolveAutoDiagnosticsDefault,
   resolveEffectiveAutoDiagnosticsEnabled,
@@ -1071,5 +1073,171 @@ describe('SLS encoding', () => {
     expect(encodeDiagnosticBatchForSls(batch, { ...meta, uploadCode: 'GLOBAL-ABCD-EFGH' })).toBeNull();
     expect(encodeDiagnosticBatchForSls(batch, { ...meta, platform: 'iOS Dash' })).toBeNull();
     expect(encodeDiagnosticBatchForSls({ ...batch, events: [] }, meta)).toBeNull();
+  });
+
+  it('encodes outcome batches with strictly approved fields only and fails if any extra field appears', () => {
+    const target = parseSlsUploadTarget(
+      JSON.stringify({ region: 'global', project: 'cindy-sgp', logstore: 'client', endpointHost: 'ap-southeast-1.log.aliyuncs.com' }),
+      'global',
+    )!;
+    const uploadCode = 'GLOBAL-ABCD-EFGH';
+    const encoded = encodeOutcomeDiagnosticBatchForSls(
+      [{
+        ts: 1_700_000_000_000,
+        level: 'error',
+        category: 'update-result',
+        code: 'UPDATE_DL_TIMEOUT',
+        stage: 'download',
+        status: 'failed',
+        arch: 'arm64',
+        targetVersion: '0.1.242',
+      }],
+      {
+        target,
+        uploadCode,
+        region: 'global',
+        platform: 'desktop-darwin',
+        appVersion: '0.1.241',
+        arch: 'arm64',
+        deviceId: 'dev_01',
+      },
+    )!;
+    expect(encoded).not.toBeNull();
+    expect(encoded.url).toBe('https://cindy-sgp.ap-southeast-1.log.aliyuncs.com/logstores/client/track');
+    expect(encoded.byteLength).toBe(Buffer.byteLength(encoded.body, 'utf8'));
+
+    const body = JSON.parse(encoded.body) as {
+      __topic__: string;
+      __source__: string;
+      __tags__: Record<string, string>;
+      __logs__: Array<Record<string, string>>;
+    };
+    expect(Object.keys(body).sort()).toEqual(['__logs__', '__source__', '__tags__', '__topic__']);
+    expect(body.__topic__).toBe(DIAGNOSTIC_EVENTS_SLS_TOPIC);
+    expect(body.__source__).toBe('desktop-darwin');
+    expect(Object.keys(body.__tags__).sort()).toEqual([
+      'appVersion',
+      'arch',
+      'deviceId',
+      'platform',
+      'region',
+      'uploadCode',
+    ]);
+    expect(body.__tags__).toEqual({
+      uploadCode,
+      region: 'global',
+      platform: 'desktop-darwin',
+      arch: 'arm64',
+      appVersion: '0.1.241',
+      deviceId: 'dev_01',
+    });
+
+    expect(body.__logs__).toHaveLength(1);
+    const logItem = body.__logs__[0]!;
+    expect(Object.keys(logItem).sort()).toEqual([
+      'category',
+      'code',
+      'level',
+      'msg',
+      'scope',
+      'src',
+      'ts',
+      'uploadCode',
+    ]);
+    const msg = JSON.parse(logItem.msg) as Record<string, string>;
+    expect(Object.keys(msg).sort()).toEqual([
+      'arch',
+      'category',
+      'code',
+      'level',
+      'stage',
+      'status',
+      'targetVersion',
+      'ts',
+    ]);
+    expect(msg).toEqual({
+      ts: new Date(1_700_000_000_000).toISOString(),
+      level: 'error',
+      category: 'update-result',
+      code: 'UPDATE_DL_TIMEOUT',
+      stage: 'download',
+      status: 'failed',
+      arch: 'arm64',
+      targetVersion: '0.1.242',
+    });
+
+    const withoutDeviceOrTarget = encodeOutcomeDiagnosticBatchForSls(
+      [{
+        ts: 1_700_000_001_000,
+        level: 'info',
+        category: 'host-switch-result',
+        code: 'SWITCH_OK',
+        stage: 'switch',
+        status: 'ok',
+        arch: 'arm64',
+      }],
+      {
+        target,
+        uploadCode,
+        region: 'global',
+        platform: 'desktop-darwin',
+        appVersion: '0.1.241',
+        arch: 'arm64',
+        deviceId: null,
+      },
+    )!;
+    const bodyNoOpt = JSON.parse(withoutDeviceOrTarget.body) as {
+      __tags__: Record<string, string>;
+      __logs__: Array<Record<string, string>>;
+    };
+    expect(Object.keys(bodyNoOpt.__tags__).sort()).toEqual([
+      'appVersion',
+      'arch',
+      'platform',
+      'region',
+      'uploadCode',
+    ]);
+    expect(Object.keys(JSON.parse(bodyNoOpt.__logs__[0]!.msg)).sort()).toEqual([
+      'arch',
+      'category',
+      'code',
+      'level',
+      'stage',
+      'status',
+      'ts',
+    ]);
+  });
+
+  it('rejects malformed outcome events, download URLs in version fields, and cross-region targets', () => {
+    const target = parseSlsUploadTarget(rawTarget, 'cn')!;
+    const validEvent = {
+      ts: 1_700_000_000_000,
+      level: 'error' as const,
+      category: 'update-result' as const,
+      code: 'UPDATE_DL_NETWORK',
+      stage: 'download' as const,
+      status: 'failed' as const,
+      arch: 'x64',
+      targetVersion: '0.1.242',
+    };
+    const meta = {
+      target,
+      uploadCode: 'CN-ABCD-EFGH',
+      region: 'cn',
+      platform: 'desktop-win32',
+      appVersion: '0.1.241',
+      arch: 'x64',
+    };
+    expect(encodeOutcomeDiagnosticBatchForSls([validEvent], meta)).not.toBeNull();
+    expect(encodeOutcomeDiagnosticBatchForSls([{ ...validEvent, targetVersion: 'https://hotfix.cindy.app/0.1.242.zip' }], meta)).toBeNull();
+    expect(encodeOutcomeDiagnosticBatchForSls([{ ...validEvent, targetVersion: '/Users/alice/0.1.242' }], meta)).toBeNull();
+    expect(encodeOutcomeDiagnosticBatchForSls([validEvent], { ...meta, region: 'global', uploadCode: 'GLOBAL-ABCD-EFGH' })).toBeNull();
+    expect(encodeOutcomeDiagnosticBatchForSls([validEvent], { ...meta, uploadCode: 'GLOBAL-ABCD-EFGH' })).toBeNull();
+    expect(encodeOutcomeDiagnosticBatchForSls([validEvent], { ...meta, appVersion: 'https://evil.example/1.0.0' })).toBeNull();
+    expect(encodeOutcomeDiagnosticBatchForSls([{ ...validEvent, code: 'raw error /Users/a' }], meta)).toBeNull();
+    expect(encodeOutcomeDiagnosticBatchForSls([], meta)).toBeNull();
+    expect(sanitizeOutcomeVersion('0.1.242-beta.1')).toBe('0.1.242-beta.1');
+    expect(sanitizeOutcomeVersion('https://hotfix.cindy.app/cindy-0.1.242.dmg')).toBeUndefined();
+    expect(sanitizeOutcomeVersion('/tmp/cindy-0.1.242.dmg')).toBeUndefined();
   });
 });

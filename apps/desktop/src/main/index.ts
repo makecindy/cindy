@@ -47,7 +47,8 @@ import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from 
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
-import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
+import { installHandoverSwitch, installedHandoverSwitch } from './hostHandoverSwitchCore.js';
+import { classifyHandoverFailureStage } from './log-upload/outcomeDiagnosticsCore.js';
 import { inspectUpdateChannelSettings } from './updateChannelStore.js';
 import { createProfileStartupDiagnostics, type StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { recoveryFailure, recoveryStage } from './handoverFailureCore.js';
@@ -359,7 +360,7 @@ async function startDesktop(): Promise<void> {
           await app.whenReady();
           safeStorage.isEncryptionAvailable();
         })).catch((error: unknown) => {
-          if (switching || handoverSwitch.abandon() === 'refused') throw error;
+          if (switching || handoverSwitch.abandon(classifyHandoverFailureStage(recoveryStage(error))) === 'refused') throw error;
           handover.reject(error);
           return 'legacy' as const;
         });
@@ -532,6 +533,7 @@ async function startDesktop(): Promise<void> {
   } catch (error) {
     if (!(error instanceof AdmissionError)) throw error;
     handover.reject(error);
+    installedHandoverSwitch()?.noteFailure(classifyHandoverFailureStage(recoveryStage(error)));
     const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
     const message = service && recoveryStage(error) === 'UPDATE'
       ? t('profileHandover.SERVICE_UPDATE')
