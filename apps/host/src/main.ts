@@ -43,7 +43,7 @@ import type { EngineKind } from '@cindy/maker-core';
 import { resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createMakerMemoryEntriesService } from '../../desktop/src/main/maker-ipc/makerMemoryEntriesService.js';
 import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ipc/makerMemoryRemoteResource.js';
-import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
+import { createClaudeTaskLookup, createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import type { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
@@ -2829,9 +2829,10 @@ async function ensureRuntime(
         runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
-        resolveTaskId: sdkSessionId => agentGraph?.maker.listActiveSessions()
-          .find(session => session.requestSessionId === sdkSessionId)?.id
-          ?? deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId) ?? null,
+        resolveTaskId: createClaudeTaskLookup({
+          activeTasks: () => agentGraph?.maker.listActiveSessions() ?? [],
+          hostedTask: sdkSessionId => deviceLink?.resolveRemoteAgentClaudeSessionId(sdkSessionId),
+        }),
       });
       await claudeProxy.ready();
     }
