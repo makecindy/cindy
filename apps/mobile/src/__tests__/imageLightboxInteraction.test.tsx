@@ -37,6 +37,7 @@ type GestureNode = {
 type Animation = {
   target: number;
   done?: (finished: boolean) => void;
+  velocity?: number;
   decay?: { velocity: number; clamp: [number, number]; rubberBandEffect?: boolean;
   };
 };
@@ -46,9 +47,12 @@ const runtime = vi.hoisted(() => ({
   nodes: new Map<string, any>(),
   values: [] as Value[],
   immediate: false,
+  reduceMotion: false,
   dimensions: { width: 400, height: 800 },
   insets: { top: 40, bottom: 20, left: 0, right: 0 },
   gesture: null as GestureNode | null,
+  backdrop: null as { current: { opacity: number } } | null,
+  styles: new WeakMap<Element, any>(),
   alerts: [] as Array<[string, string, Array<{ text: string; style?: string; onPress?: () => void }>]>,
   savePreviewImage: vi.fn(),
   scrollToOffset: vi.fn(),
@@ -64,6 +68,10 @@ vi.mock('@/session/useLiquidGlassAvailable', () => ({ useLiquidGlassAvailable: (
 vi.mock('@/platform/chrome', () => ({
   NativePullDownMenu: (props: any) => { runtime.nodes.set('preview.menu', props); return props.children; },
   usesNativePullDownMenu: () => false,
+}));
+vi.mock('@/hooks/useReduceMotion', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useReduceMotion')>()),
+  useReduceMotionEnabled: () => runtime.reduceMotion,
 }));
 vi.mock('@/session/savePreviewImage', () => ({ savePreviewImage: runtime.savePreviewImage }));
 vi.mock("@/session/SheetModal", () => ({
@@ -86,6 +94,7 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   Download: () => null,
+  FolderDown: () => null,
   MessageSquarePlus: () => null,
   Pen: () => null,
   Share: () => null,
@@ -110,7 +119,9 @@ vi.mock("react-native", async () => {
   const { createElement, useImperativeHandle } = await import("react");
   const view = (name: string) => (props: any) => {
     runtime.nodes.set(props.testID ?? name, props);
-    return createElement("div", { 'data-testid': props.testID, 'data-native-name': name }, props.children as ReactNode);
+    if (props.pointerEvents === "none" && !props.children && props.style?.[1]?.current) runtime.backdrop = props.style[1];
+    const ref = (node: HTMLElement | null) => { if (node) runtime.styles.set(node, props.style); };
+    return createElement("div", { 'data-testid': props.testID, 'data-native-name': name, ref }, props.children as ReactNode);
   };
   return {
     View: view("View"),
@@ -250,7 +261,8 @@ vi.mock("react-native-reanimated", async () => {
     runOnJS: (fn: Handler) => fn,
     cancelAnimation: cancel,
     withTiming: timing,
-    withSpring: timing,
+    withSpring: (target: number, config?: { velocity?: number }, done?: Animation['done']) =>
+      ({ target, done, velocity: config?.velocity }),
     withDecay: (decay: NonNullable<Animation["decay"]>, done?: Animation["done"]) => ({
       target: decay.velocity > 0 ? decay.clamp[1] : decay.clamp[0],
       done,
@@ -273,6 +285,7 @@ beforeEach(() => {
   runtime.nodes.clear();
   runtime.values = [];
   runtime.immediate = false;
+  runtime.reduceMotion = false;
   runtime.dimensions = { width: 400, height: 800 };
   runtime.insets = { top: 40, bottom: 20, left: 0, right: 0 };
   runtime.alerts = [];
@@ -1105,6 +1118,33 @@ describe('pending image gallery updates', () => {
 });
 
 describe('gallery prefetch boundaries', () => {
+  it('shows the cached copy notice only while viewing the fallback original', async () => {
+    const images = ['a', 'b'].map<ImageLightboxProps['images'][number]>(key => {
+      const url = `xdt-file://open?path=%2Fworkspace%2F${key}.png`;
+      return { key, title: key, url, payload: { kind: 'media', title: key, body: '',
+        media: { kind: 'image', url, previewable: false } } };
+    });
+    await act(async () => { mount({
+      images, initialUrl: images[0].url,
+      onResolveRemoteMedia: async media => ({
+        url: media.thumbnail ? 'file:///preview.png' : media.url === images[0].url ? 'file:///old.png' : 'file:///new.png',
+        cachedOriginalFallback: !media.thumbnail && media.url === images[0].url,
+        ossKey: '', mimeType: 'image/png', size: 100, expiresAt: '2099-01-01', previewable: true,
+      }),
+    }); });
+    const notice = 'message.lightbox.cachedOriginal';
+    expect(container.textContent).not.toContain(notice);
+    const load = () => runtime.nodes.get('Image').onLoad({ source: { width: 400, height: 800 } });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///old.png');
+    await act(async () => { load(); });
+    expect(container.textContent).toContain(notice);
+    runtime.renderPageIndex = 1;
+    await act(async () => { runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 400 } } }); });
+    expect(runtime.nodes.get('Image').source.uri).toBe('file:///new.png');
+    await act(async () => { load(); });
+    expect(container.textContent).not.toContain(notice);
+  });
+
   it('decodes the tapped image first and measures each displayed layer once without paths', async () => {
     const images = ['a', 'b', 'c'].map<ImageLightboxProps['images'][number]>(key => {
       const url = `xdt-image://private/${key}.png`;
@@ -1591,6 +1631,181 @@ function visual() {
 const press = (id: string) =>
   act(() => runtime.nodes.get(id).onPress({ stopPropagation: vi.fn() }));
 const doubleTapAtCorner = () => fire(doubleTap(), "onEnd", { x: 330, y: 650 });
+
+describe("dragging the image away", () => {
+  const drag = () => gestures().find((g) => g.kind === "Pan" && "activeOffsetY" in g.options)!;
+  const touch = () => {
+    const state = { fail: vi.fn() };
+    act(() => drag().handlers.onTouchesDown({}, state));
+    return state.fail;
+  };
+  const move = (translationY: number) => fire(drag(), "onUpdate", { translationY });
+  const release = (translationY: number, velocityY: number) => {
+    fire(drag(), "onEnd", { translationY, velocityY });
+    fire(drag(), "onFinalize", {}, true);
+  };
+  const pull = (translationY: number, velocityY: number, releasedY = translationY) => {
+    touch();
+    fire(drag(), "onStart");
+    move(translationY);
+    release(releasedY, velocityY);
+  };
+  const backdrop = () => runtime.backdrop!.current.opacity;
+  const flight = () => runtime.values.find((v) => v.animation?.velocity !== undefined)?.animation;
+
+  it.each([
+    ["down", 180, 300, 1000],
+    ["up", -180, -300, -1000],
+    ["down on a short flick", 30, 1200, 1000],
+    ["up when flicked back past the start", 150, -1200, -1000],
+  ])("keeps going %s at the speed of the hand and closes once it is gone", (_name, y, velocity, target) => {
+    const { props } = mount();
+    const touchable = () => runtime.nodes.get("message.imageLightbox").pointerEvents;
+    expect(touchable()).toBe("auto");
+    pull(y, velocity);
+    expect(touchable()).toBe("none");
+    expect(transform().y).toBe(y);
+    expect(flight()).toMatchObject({ velocity, target });
+    expect(props.onClose).not.toHaveBeenCalled();
+    advanceAnimationsHalfway();
+    const opacity = backdrop();
+    expect(touch()).toHaveBeenCalledOnce();
+    fire(drag(), "onFinalize", {}, false);
+    expect(flight()?.target).toBe(target);
+    finishAnimations();
+    expect(props.onClose).toHaveBeenCalledOnce();
+    expect(backdrop()).toBe(0);
+    expect(opacity).toBeGreaterThan(0);
+    expect(opacity).toBeLessThan(1);
+  });
+
+  it("counts the distance up to where the finger lifted", () => {
+    mount();
+    pull(100, 300, 130);
+    expect(flight()?.target).toBe(1000);
+    finishAnimations();
+    expect(runtime.nodes.get("message.imageLightbox").pointerEvents).toBe("none");
+  });
+
+  it("adds a second drag to where the first one was caught", () => {
+    mount();
+    pull(110, 0);
+    advanceAnimationsHalfway();
+    pull(70, 0);
+    expect(flight()?.target).toBe(1000);
+  });
+
+  it("springs back with the speed of the hand, and can be caught on the way", () => {
+    const { props } = mount();
+    pull(100, 400);
+    expect(flight()).toMatchObject({ velocity: 400, target: 0 });
+    advanceAnimationsHalfway();
+    touch();
+    expect(transform().y).toBe(50);
+    fire(drag(), "onStart");
+    move(0);
+    expect(transform().y).toBe(50);
+    move(30);
+    expect(transform().y).toBe(80);
+    release(30, 0);
+    finishAnimations();
+    expect(transform().y).toBe(0);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it("finishes the way back when the catching touch turns out not to be a drag", () => {
+    mount();
+    pull(100, 0);
+    advanceAnimationsHalfway();
+    touch();
+    expect(flight()).toBeUndefined();
+    fire(drag(), "onFinalize", {}, false);
+    expect(transform().y).toBe(50);
+    finishAnimations();
+    expect(transform().y).toBe(0);
+  });
+
+  it("lets go instead of closing when a second finger takes the drag over", () => {
+    const { props } = mount();
+    pull(100, 0);
+    advanceAnimationsHalfway();
+    touch();
+    fire(drag(), "onStart");
+    move(80);
+    fire(drag(), "onEnd", { translationY: 80, velocityY: 0 }, false);
+    fire(drag(), "onFinalize", {}, false);
+    advanceAnimationsHalfway();
+    expect(transform().y).toBe(65);
+    fire(pinch(), "onStart", { focalX: 200, focalY: 400, numberOfPointers: 2 });
+    expect(transform().y).toBe(65);
+    finishAnimations();
+    expect(transform().y).toBe(0);
+    expect(backdrop()).toBe(1);
+    expect(runtime.nodes.get("message.imageLightbox").pointerEvents).toBe("auto");
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(["loading", "failed", "cached"])("fades the %s message together with the controls", async (state) => {
+    const url = "xdt-image://cache/away.png";
+    const file = { url: "file:///away.png", previewable: true, mimeType: "image/png", cachedOriginalFallback: state === "cached" };
+    await act(async () => { mount({
+      images: [{ key: "away", url, payload: { kind: "media", media: { kind: "image", url, previewable: false } } } as never],
+      initialUrl: url,
+      onResolveRemoteMedia: ((media: { thumbnail?: boolean }) => {
+        if (state === "loading") return new Promise(() => undefined);
+        if (state === "failed" && !media.thumbnail) return Promise.reject(new Error("offline"));
+        return Promise.resolve(file);
+      }) as never,
+    }); });
+    if (state === "cached") act(() => runtime.nodes.get("Image").onLoad({ source: { width: 400, height: 800 } }));
+    const shown = () => {
+      const message = state === "cached"
+        ? [...container.querySelectorAll("div")].findLast((node) => node.textContent === "message.lightbox.cachedOriginal")!
+        : container.querySelector(`[data-testid="message.imageLightbox${state === "failed" ? "OriginalNotice" : "Loading"}"]`)!;
+      let opacity = 1;
+      for (let node: Element | null = message; node; node = node.parentElement) {
+        for (const style of [runtime.styles.get(node)].flat()) opacity *= style?.current?.opacity ?? 1;
+      }
+      return opacity;
+    };
+    expect(shown()).toBe(1);
+    pull(180, 300);
+    advanceAnimationsHalfway();
+    expect(shown()).toBe(0.5);
+    finishAnimations();
+    expect(shown()).toBe(0);
+  });
+
+  it.each([
+    ["springs back", 80, false, 0],
+    ["flies away", 180, false, 1],
+    ["closes in place with reduced motion", 180, true, 1],
+  ])("keeps the file preview below covered while the image %s", (_name, y, reduceMotion, left) => {
+    runtime.reduceMotion = reduceMotion;
+    const embedded = { onDragAway: vi.fn(), onZoomChange: vi.fn(), width: 400 };
+    const { props } = mount({ embedded });
+    touch();
+    fire(drag(), "onStart");
+    move(y);
+    expect(backdrop()).toBe(1);
+    release(y, 0);
+    advanceAnimationsHalfway();
+    expect(backdrop()).toBe(1);
+    finishAnimations();
+    expect(backdrop()).toBe(1);
+    expect(embedded.onDragAway).toHaveBeenCalledTimes(left);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes in place with reduced motion", () => {
+    runtime.reduceMotion = true;
+    const { props } = mount();
+    pull(180, 300);
+    expect(transform().y).toBe(180);
+    expect(flight()).toBeUndefined();
+    expect(props.onClose).toHaveBeenCalledOnce();
+  });
+});
 
 describe("image viewer gesture lifecycle", () => {
   it.each(["before", "after"])(
@@ -2158,6 +2373,71 @@ describe("image viewer actions", () => {
     act(() => runtime.nodes.get("Image").onLoad({ source: { width: 400, height: 800 } }));
     await act(async () => { await runtime.nodes.get("message.imageLightboxSave").onPress(); });
     expect(runtime.savePreviewImage).toHaveBeenCalledWith(props.initialUrl, undefined, "Image");
+  });
+
+  it('keeps the displayed cache file protected through a pending save and releases it on failure', async () => {
+    const cache = await import('@/session/remoteMediaDiskCache');
+    const release = vi.fn();
+    const retain = vi.spyOn(cache, 'retainProtectedRemoteMediaFile').mockReturnValueOnce(release);
+    const pending = Promise.withResolvers<void>();
+    try {
+      const { props } = mount({ onSaveFile: () => pending.promise });
+      press('message.imageLightboxSaveFile');
+      expect(retain).toHaveBeenCalledExactlyOnceWith(props.initialUrl);
+      expect(release).not.toHaveBeenCalled();
+      await act(async () => { pending.reject(new Error('disk full')); });
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      retain.mockRestore();
+    }
+  });
+
+  it('cancels an unfinished image save download when the lightbox closes', async () => {
+    const pending = Promise.withResolvers<void>();
+    const onSaveFile = vi.fn<NonNullable<ImageLightboxProps['onSaveFile']>>(() => pending.promise);
+    mount({ onSaveFile });
+    press('message.imageLightboxSaveFile');
+    await act(async () => { await Promise.resolve(); });
+    const signal = onSaveFile.mock.calls[0]![3];
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+    act(() => root.render(null));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { pending.resolve(); });
+  });
+
+  it('does not report an account change during image save as a write failure', async () => {
+    mount({ onSaveFile: vi.fn().mockRejectedValue(new Error('FILE_SAVE_CANCELLED')) });
+    await act(async () => { press('message.imageLightboxSaveFile'); });
+    expect(runtime.alerts).toEqual([]);
+    expect(runtime.nodes.get('message.imageLightboxSaveFile').disabled).toBe(false);
+  });
+
+  it("shows save-to-phone busy state on the lightbox button and alerts inside the lightbox on failure", async () => {
+    let reject!: (error: Error) => void;
+    const onSaveFile = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+    mount({ onSaveFile });
+    const button = () => runtime.nodes.get("message.imageLightboxSaveFile");
+    expect(button()).toBeTruthy();
+    expect(button().disabled).toBe(false);
+    press("message.imageLightboxSaveFile");
+    await act(async () => { await Promise.resolve(); });
+    expect(onSaveFile).toHaveBeenCalledOnce();
+    expect(button().disabled).toBe(true);
+    await act(async () => { reject(new Error("disk full")); });
+    expect(runtime.alerts.at(-1)?.[0]).toBe("files.preview.saveFailed");
+    expect(button().disabled).toBe(false);
+  });
+
+  it("keeps save-to-phone disabled until the active image is ready", () => {
+    const image = {
+      key: "remote",
+      url: "xdt-image://cache/remote.png",
+      title: "remote.png",
+      payload: { kind: "media" as const, media: { kind: "image" as const, url: "xdt-image://cache/remote.png", previewable: false } },
+    } as unknown as ImageLightboxProps["images"][number];
+    mount({ images: [image], initialUrl: image.url, onSaveFile: vi.fn() });
+    expect(runtime.nodes.get("message.imageLightboxSaveFile").disabled).toBe(true);
   });
 
   it.each(['replace', 'close'])('does not alert for a pending share after the image has left (%s)', async mode => {

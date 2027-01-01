@@ -1,9 +1,20 @@
+import os from 'node:os';
+
+import {
+  AGENT_RESOURCE_LIMIT_KEYS,
+  MAX_CONCURRENT_COMMANDS_CAP,
+  UNLIMITED_AGENT_RESOURCES,
+  balancedAgentResources,
+  sameAgentResourceLimits,
+  type AgentResourceLimits,
+} from '../../shared/agentResourcePresets.js';
 import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
 
 import { userDataPath } from '../userDataPath.js';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
+  completeSavedTogether,
   createOverrideSettingsFile,
   portableOverrideSettings,
   type OverrideSettingsState,
@@ -19,29 +30,38 @@ export function inspectAgentResourceSettings() {
       maxConcurrentCommands: isSettingNumber,
       processPriority: (value) => value === 'normal' || value === 'low' || value === 'lowest',
       capToolchainThreads: isSettingBoolean,
+      maxDelegationDepth: isSettingNumber,
     }),
+    complete: (raw) => completeSavedTogether<AgentResourceSettings>(raw, AGENT_RESOURCE_LIMIT_KEYS, UNLIMITED_AGENT_RESOURCES),
   });
 }
 
-export type AgentProcessPriority = 'normal' | 'low' | 'lowest';
+export type AgentProcessPriority = AgentResourceLimits['processPriority'];
 
 export interface AgentResourceSettings {
   maxConcurrentCommands: number;
   processPriority: AgentProcessPriority;
   capToolchainThreads: boolean;
+  maxDelegationDepth: number;
+  saveWhenPowerIsShort: boolean;
 }
 
 const DEFAULTS: AgentResourceSettings = {
-  maxConcurrentCommands: 0,
-  processPriority: 'normal',
-  capToolchainThreads: false,
+  ...balancedAgentResources(os.availableParallelism()),
+  maxDelegationDepth: 4,
+  saveWhenPowerIsShort: true,
 };
 
 export function agentResourceSettingsDefaults(): AgentResourceSettings {
   return { ...DEFAULTS };
 }
 
-export const MAX_CONCURRENT_COMMANDS_CAP = 64;
+export function isBalancedAgentResources(settings: Partial<AgentResourceLimits>): boolean {
+  return sameAgentResourceLimits(settings, DEFAULTS);
+}
+
+export { MAX_CONCURRENT_COMMANDS_CAP };
+export const MAX_DELEGATION_DEPTH_CAP = 16;
 
 function settingsFilePath(): string {
   return userDataPath('agent-resource-settings.json');
@@ -56,10 +76,19 @@ function normalize(raw: unknown): AgentResourceSettings {
         ? clampInt(r.maxConcurrentCommands, 0, MAX_CONCURRENT_COMMANDS_CAP)
         : DEFAULTS.maxConcurrentCommands,
     processPriority:
-      r.processPriority === 'low' || r.processPriority === 'lowest'
+      r.processPriority === 'normal' || r.processPriority === 'low' || r.processPriority === 'lowest'
         ? r.processPriority
         : DEFAULTS.processPriority,
-    capToolchainThreads: r.capToolchainThreads === true,
+    capToolchainThreads:
+      typeof r.capToolchainThreads === 'boolean' ? r.capToolchainThreads : DEFAULTS.capToolchainThreads,
+    maxDelegationDepth:
+      typeof r.maxDelegationDepth === 'number'
+      && Number.isFinite(r.maxDelegationDepth)
+      && Number.isInteger(r.maxDelegationDepth)
+      && r.maxDelegationDepth >= 0
+        ? clampInt(r.maxDelegationDepth, 0, MAX_DELEGATION_DEPTH_CAP)
+        : DEFAULTS.maxDelegationDepth,
+    saveWhenPowerIsShort: r.saveWhenPowerIsShort !== false,
   };
 }
 
@@ -74,6 +103,7 @@ const store = createOverrideSettingsFile<AgentResourceSettings>({
   normalize,
   log,
   label: 'agent-resource',
+  savedTogether: { keys: AGENT_RESOURCE_LIMIT_KEYS, whenMissing: UNLIMITED_AGENT_RESOURCES },
 });
 
 export function readAgentResourceSettings(): AgentResourceSettings {

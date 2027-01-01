@@ -60,11 +60,15 @@ function fixture(context: TestContext) {
       const code = find(target)?.access;
       if (code) fail(code);
     }),
-    context.mock.method(childProcess, 'spawn', (_file: string, _args: readonly string[], options: childProcess.SpawnOptions) =>
-      spawn(process.execPath, nonRepositoryGit, { ...options, cwd: os.tmpdir() })),
-    context.mock.method(childProcess, 'execFile', (_file: string, _args: readonly string[], options: childProcess.ExecFileOptions,
+    context.mock.method(childProcess, 'spawn', (file: string, args: readonly string[], options: childProcess.SpawnOptions) =>
+      path.basename(file) === 'git'
+        ? spawn(process.execPath, nonRepositoryGit, { ...options, cwd: os.tmpdir() })
+        : spawn(file, args, options)),
+    context.mock.method(childProcess, 'execFile', (file: string, args: readonly string[], options: childProcess.ExecFileOptions,
       callback: (error: childProcess.ExecFileException | null, stdout: string | Buffer, stderr: string | Buffer) => void) =>
-      execFile(process.execPath, nonRepositoryGit, { ...options, cwd: os.tmpdir() }, callback)),
+      path.basename(file) === 'git'
+        ? execFile(process.execPath, nonRepositoryGit, { ...options, cwd: os.tmpdir() }, callback)
+        : execFile(file, args, options, callback)),
   ];
   syncBuiltinESMExports();
   t.after(() => { for (const mock of mocks) mock.mock.restore(); syncBuiltinESMExports(); });

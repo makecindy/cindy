@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { useGroupPluginSummary } from './GroupPluginShare';
 import { prStatusKey, prStatusQuery, type PrIdentity } from '@cindy/maker-shared';
 import {
   botGroupCodeRefLabel,
@@ -163,14 +164,15 @@ function ThreadIndexRow({
   const actionable = isBotGroupThreadActionable(thread);
   const openThread = () => onOpen(thread.rootId, preview?.focusMessageId, thread);
   const runningLabel = t('bots.groupChat.task.live.running');
+  const replyText = useGroupPluginSummary(preview?.text ?? '');
   const snippet = preview
-    ? [preview.authorName, preview.text || t(key('emptyReply'))].filter(Boolean).join(' · ')
+    ? [preview.authorName, replyText || t(key('emptyReply'))].filter(Boolean).join(' · ')
     : running ? runningLabel : t('bots.groupChat.server.replyCount', { count: thread.replyCount });
   const activityMs = botGroupThreadActivityAt(thread);
   const activityIso = activityMs > 0 ? new Date(activityMs).toISOString() : undefined;
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
   const prStatus = pr ? prStatuses.get(prStatusKey(toPrIdentity(pr))) : undefined;
-  const rootTitle = formatBotGroupThreadRootTitle(thread, {
+  const rootTitle = useGroupPluginSummary(formatBotGroupThreadRootTitle(thread, {
     kinds: {
       task: t(key('rootKind.task')),
       image: t(key('rootKind.image')),
@@ -181,7 +183,7 @@ function ThreadIndexRow({
       card: t(key('rootKind.card')),
     },
     empty: t(key('emptyReply')),
-  });
+  }));
 
   return (
     <div

@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { preflightDivergedMergeTree, withBranchMutation } from '../worktree/branchSync.js';
 import { runLocalGit } from './gitRunner.js';
 import type { GitReviewDeps, LocalMergeResult } from './types.js';
 
 type Dependencies = Pick<GitReviewDeps, 'resolveScope' | 'isSessionRunning'>;
 const operations = new Set([
-  'MERGE_HEAD', 'REBASE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD',
+  'MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD',
   'REVERT_HEAD', 'BISECT_START', 'BISECT_LOG', 'sequencer', 'index.lock',
 ]);
 
@@ -116,13 +117,16 @@ export async function localMerge(
           await oid(sourceRef) !== sourceOid || await oid(ref) !== targetOid) return { kind: 'stale' };
       if (await deps.isSessionRunning?.(sessionId)) return { kind: 'running' };
       if (checkout) {
-        await runLocalGit([
-          '-c', 'branch.' + target + '.mergeOptions=', 'merge', '--ff-only', '--no-squash',
-          '--no-autostash', '--no-overwrite-ignore', sourceOid,
-        ], { cwd: checkout });
+        await trackManualTeammateWrite(
+          { path: checkout },
+          () => runLocalGit([
+            '-c', 'branch.' + target + '.mergeOptions=', 'merge', '--ff-only', '--no-squash',
+            '--no-autostash', '--no-overwrite-ignore', sourceOid,
+          ], { cwd: checkout, settleAfterExit: true }),
+        );
         if (await oid(ref) !== sourceOid) return { kind: 'blocked' };
       } else {
-        await runLocalGit(['update-ref', '--no-deref', ref, sourceOid, targetOid], { cwd: dir });
+        await runLocalGit(['update-ref', '--no-deref', ref, sourceOid, targetOid], { cwd: dir, settleAfterExit: true });
       }
       return { kind: 'merged', pushed: false, removedWorktree: false };
     }

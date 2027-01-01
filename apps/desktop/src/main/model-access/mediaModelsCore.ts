@@ -17,7 +17,7 @@ import {
   parseResolvedMediaInvocationGuide,
   type ResolvedMediaInvocationGuide,
 } from '../../shared/mediaInvocation.js';
-import { supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
+import { isGuideDeclaredOnlyCapability, supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
 import { listSharedImageModels } from '../cindy-media/sharedImageCatalog.js';
 import { supportsLegacyMediaInput } from '../cindy-media/legacyMediaInvocation.js';
 import { listProviderMediaModels, providerMediaGuideOfficialOnly, providerMediaGuideScope, providerMediaGuideProtocol, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
@@ -183,6 +183,7 @@ let executableMediaRefreshInflight: Promise<ExecutableMediaSnapshot> | null = nu
 let executableMediaRefreshInflightKey: string | null = null;
 const gatewayMediaModelsInflightByKey = new Map<string, Promise<GatewayMediaCatalogEntry[]>>();
 let executableMediaCacheGeneration = 0;
+let announcedMediaAvailability: string | null = null;
 
 function getScopedExecutableMediaSnapshot(
   scope: MediaCatalogScope = currentMediaCatalogScope(),
@@ -208,11 +209,30 @@ function getScopedRefreshBackoff(scope: MediaCatalogScope) {
 
 export function resetExecutableMediaModelCache(): void {
   executableMediaCacheGeneration += 1;
+  announcedMediaAvailability = null;
   executableMediaSnapshotEntry = null;
   executableMediaBackoff = null;
   executableMediaRefreshInflight = null;
   executableMediaRefreshInflightKey = null;
   gatewayMediaModelsInflightByKey.clear();
+}
+
+function executableMediaAvailability(): string {
+  const snapshot = executableMediaSnapshotEntry && getScopedExecutableMediaSnapshot();
+  return JSON.stringify([...snapshot?.capabilitiesByModel ?? []].map(([modelId, values]) => [modelId, [...values].sort()] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+export function isExecutableMediaAnnouncementPending(): boolean {
+  return announcedMediaAvailability !== executableMediaAvailability();
+}
+
+export function noteExecutableMediaAnnounced(): void {
+  announcedMediaAvailability = executableMediaAvailability();
+}
+
+export function executableMediaRefreshFailures(): number {
+  return getScopedRefreshBackoff(currentMediaCatalogScope())?.failures ?? 0;
 }
 
 export function isMediaModelExecutable(
@@ -761,8 +781,10 @@ export async function listExecutableMediaModels(
   } = {},
 ): Promise<ExecutableMediaModelsResult> {
   const includeSharedImages = options.includeSharedImages ?? true;
-  const providerModels =
-    includeSharedImages && capabilities.every((capability) => capability === 'image.generate')
+  const guideDeclaredOnly = capabilities.some(isGuideDeclaredOnlyCapability);
+  const providerModels = guideDeclaredOnly
+    ? []
+    : includeSharedImages && capabilities.every((capability) => capability === 'image.generate')
       ? await availableProviderMediaModels(capabilities, true)
       : mapProviderMediaModels(listProviderMediaModels(capabilities), capabilities);
   if (options.skipGateway || (!options.includeDisabled && isProviderDisabled(readModelDisableOverrides(), CINDY_AI_PROVIDER_ID)))
@@ -800,6 +822,7 @@ export async function listExecutableMediaModels(
       gatewayModels.push({ ...model, providerId: CINDY_AI_PROVIDER_ID });
       continue;
     }
+    if (guideDeclaredOnly) continue;
     unavailable.push(
       snapshot.unavailableByModel.get(model.id) ?? {
         modelId: model.id,
@@ -813,6 +836,6 @@ export async function listExecutableMediaModels(
   return {
     models,
     unavailable,
-    candidateCount: candidates.length + providerModels.length,
+    candidateCount: gatewayModels.length + unavailable.length + providerModels.length,
   };
 }

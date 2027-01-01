@@ -307,7 +307,7 @@ export function useMobileLocalAttachments(
 
   const enqueueUploads = (
     candidates: readonly MobileLocalAttachmentUploadCandidate[],
-    opts: { token: string | Promise<string | null> },
+    opts: Parameters<MobileLocalAttachmentUploadController['enqueue']>[1],
     replacesPastePlaceholder = false,
   ) => {
     if (!isAttachmentScopeActive()) {
@@ -468,8 +468,20 @@ export function useMobileLocalAttachments(
       enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() });
       unclaimedPickerUris = unclaimedPickerUris.slice(limit);
       optionsRef.current.onPicked?.();
-    } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
+    } catch (error) {
+      if (!isAttachmentScopeActive()) return;
+      const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
+      const alreadyLocalized = error instanceof Error && (
+        ['composer.upload.noFileRead', 'composer.upload.noImageRead'] as const
+      ).some(key => error.message === i18n.t(key) || error.message === t(key));
+      if (diagnostic.report && !alreadyLocalized) {
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'image', stage: 'composer' });
+      }
+      optionsRef.current.onError(attachmentFailureMessage(
+        error,
+        key => t(key),
+        diagnostic.report && !alreadyLocalized ? 'composer.upload.noFileRead' : undefined,
+      ));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
       endPick();
@@ -481,10 +493,12 @@ export function useMobileLocalAttachments(
     if (!begun) return;
     let unclaimedPickerUris: string[] = [];
     try {
+      const pickerStarted = performance.now();
       const picked = await DocumentPicker.getDocumentAsync({
         copyToCacheDirectory: true,
         multiple: false,
       });
+      const pickedAt = performance.now();
       if (picked.canceled) return;
       unclaimedPickerUris = picked.assets.map((asset) => asset.uri.trim());
       if (!isAttachmentScopeActive()) return;
@@ -522,7 +536,7 @@ export function useMobileLocalAttachments(
         name,
         size,
         mimeType: asset.mimeType || undefined,
-      }], { token: optionsRef.current.getAccessToken() });
+      }], { token: optionsRef.current.getAccessToken(), picker: { pickedAt, ms: Math.round(pickedAt - pickerStarted) } });
       unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
     } catch (error) {

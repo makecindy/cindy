@@ -141,6 +141,8 @@ describe('production reader to v2 coverage seam', () => {
     expect(Object.keys(report.fields)).toEqual([...SETTINGS_SNAPSHOT_V2_FIELD_IDS]);
     expect(Object.keys(inspection.fields).filter(id => !Object.hasOwn(report.fields, id)).sort())
       .toEqual([
+        'agentResource.maxDelegationDepth',
+        'agentResource.saveWhenPowerIsShort',
         'deviceLink.keepAwakeOnBattery',
         'gitSafety.autoInitProjectGit',
         'gitSafety.mode',
@@ -173,6 +175,7 @@ describe('production reader to v2 coverage seam', () => {
         'shortcuts.open-task-new-window',
         'shortcuts.region-screenshot',
         'shortcuts.rename-task',
+        'shortcuts.reopen-closed-tab',
         'shortcuts.search-tasks',
         'shortcuts.session-history-back',
         'shortcuts.session-history-forward',

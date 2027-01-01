@@ -7,6 +7,7 @@ export const HOOK_CONTROL_INVOKE = {
   SET_ENABLED: 'maker:hook-control:set-enabled',
   SET_LIFECYCLE_ANNOUNCEMENT: 'maker:hook-control:set-lifecycle-announcement',
   ADD_PROJECT: 'maker:hook-control:add-project',
+  REMOVE_PROJECT: 'maker:hook-control:remove-project',
   SET_PROVIDER_DEFAULT_WORKSPACE: 'maker:hook-control:set-provider-default-workspace',
   SET_X_COMPANION: 'maker:hook-control:set-x-companion',
   SET_PROVIDER_COMPANION: 'maker:hook-control:set-provider-companion',
@@ -21,6 +22,7 @@ export const HOOK_CONTROL_INVOKE = {
   SET_PROVIDER_ENABLED: 'maker:hook-control:set-provider-enabled',
   PROVIDER_BIND_START: 'maker:hook-control:provider-bind-start',
   PROVIDER_BIND_CANCEL: 'maker:hook-control:provider-bind-cancel',
+  PROVIDER_BIND_CONFIRM: 'maker:hook-control:provider-bind-confirm',
   PROVIDER_BIND_REVOKE: 'maker:hook-control:provider-bind-revoke',
   PROVIDER_BIND_SELECT: 'maker:hook-control:provider-bind-select',
   PROVIDER_OPEN_ACTION: 'maker:hook-control:provider-open-action',
@@ -41,9 +43,18 @@ export const HOOK_CONTROL_EVENT = {
   WORKSPACE_PROVIDER_SOURCE_CHANGED: 'maker:hook-control:workspace-provider-source-changed',
 } as const;
 
+export const HOOK_AUTHORIZATION_OPEN_CHANNEL = 'maker:hook-control:open-authorization';
+export const HOOK_AUTHORIZATION_OPEN_MAX_AGE_MS = 60_000;
+
+export interface HookAuthorizationOpenRequest {
+  provider: 'slack' | 'x';
+  url: string;
+  issuedAt: number;
+}
+
 export const HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES = 256;
 
-export type HookProvider = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
+export type HookProvider = 'slack' | 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap';
 
 export type NeutralHookProvider = Exclude<HookProvider, 'slack'>;
 
@@ -135,6 +146,10 @@ export const HOOK_BIND_REASON_WECOM_BOT_NOT_CONFIGURED = 'wecom_bot_not_configur
 
 export const HOOK_BIND_REASON_DINGTALK_BOT_NOT_CONFIGURED = 'dingtalk_bot_not_configured';
 
+export const HOOK_BIND_REASON_TAPTAP_EXPIRED = 'taptap_bind_expired';
+
+export const HOOK_BIND_REASON_TAPTAP_CODE_CONTESTED = 'taptap_bind_code_contested';
+
 export const HOOK_BIND_REASON_ALREADY_BOUND = 'already-bound';
 
 export interface HookTeamBindingView {
@@ -172,6 +187,7 @@ export interface SlackHookView {
   lifecycleAnnouncement: boolean;
   url: string;
   workspaces: Record<string, string>;
+  removedProjects?: Record<string, string>;
   status: HookConnectionStatus;
   lastError: string | null;
   binding: HookBindingView | null;
@@ -185,6 +201,7 @@ export interface SlackHookView {
   discord: ProviderHookView;
   wecom: ProviderHookView;
   dingtalk: ProviderHookView;
+  taptap: ProviderHookView;
 }
 
 export const HOOK_WORKSPACE_ALIAS_RE =

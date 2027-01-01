@@ -14,14 +14,24 @@ export function writeTeammatesSectionCollapsed(ownerId: string | null, collapsed
   writeSidebarOwnerStorage(KEY, ownerId, collapsed ? 'collapsed' : 'expanded');
 }
 
-export type TeammatesViewMode = 'icons' | 'list';
+export type TeammatesViewMode = 'icons' | 'list' | 'compact';
 const VIEW_KEY = 'sidebar.teammatesView.v1';
+const LAST_LIST_KEY = 'sidebar.teammatesLastList.v1';
+
+export function readLastTeammatesListMode(ownerId: string | null): 'compact' | 'list' {
+  return readSidebarOwnerStorage(LAST_LIST_KEY, ownerId) === 'compact' ? 'compact' : 'list';
+}
 
 export function readTeammatesViewMode(ownerId: string | null): TeammatesViewMode {
-  return readSidebarOwnerStorage(VIEW_KEY, ownerId) === 'icons' ? 'icons' : 'list';
+  const mode = readSidebarOwnerStorage(VIEW_KEY, ownerId);
+  return mode === 'icons' || mode === 'compact' ? mode : 'list';
 }
 
 export function writeTeammatesViewMode(ownerId: string | null, mode: TeammatesViewMode): void {
+  if (mode === 'icons') {
+    const previous = readTeammatesViewMode(ownerId);
+    if (previous !== 'icons') writeSidebarOwnerStorage(LAST_LIST_KEY, ownerId, previous);
+  }
   writeSidebarOwnerStorage(VIEW_KEY, ownerId, mode);
 }
 

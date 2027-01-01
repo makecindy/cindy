@@ -13,7 +13,7 @@ import { modelGroupWhyText } from '@/features/model-groups/modelGroupsClient';
 import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
 import type { CreditsBackup } from '@/features/model-groups/creditsBackup';
 import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
-import { remainingQuotaLevel } from '@/lib/quotaHeadline';
+import { remainingPercentLabel, remainingQuotaLevel } from '@/lib/quotaHeadline';
 import { SourceQuotaBalance } from './ModelGroupRowControls';
 import { isQuotaResetReason } from '@/features/model-groups/sourceAvailability';
 import {
@@ -223,7 +223,7 @@ function MapNodeButton({ node, left, exhausted, credits, creditsIsolated, credit
             </span>
           ) : left != null ? (
             <span data-model-group-node-left className={cn(balanceClassName,
-              QUOTA_TEXT_COLOR_CLASSES[credits && left <= 0 ? 'warn' : remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]')}>{left}%</span>
+              QUOTA_TEXT_COLOR_CLASSES[credits && left <= 0 ? 'warn' : remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]')}>{remainingPercentLabel(left)}%</span>
           ) : node.payg && (
             <span data-model-group-node-payg className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{paygLabel}</span>
           )}

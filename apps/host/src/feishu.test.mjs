@@ -148,6 +148,7 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
     status: { kind: 'idle' }, appId: 'cli_0000000000000001', service: 'lark',
     ownerConfigured: true, ownerOpenId: 'ou_test_owner',
   });
+  assert.equal(runtime.chatSource(() => {}).configuredBotId(), 'cli_0000000000000001');
   assert.deepEqual((await fs.readdir(storage)).sort(), beforeList);
   for (const [file, bytes] of backedUp) assert.deepEqual(await fs.readFile(file + '.bak'), bytes);
   assert.equal(connected, 2);
@@ -172,6 +173,7 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
   }, body: JSON.stringify({ action: 'list' }) })).status, 500);
   writable = true;
   assert.equal((await cli(['remove'])).appId, null);
+  assert.equal(runtime.chatSource(() => {}).configuredBotId(), null);
   await runtime.close();
   runtime = buildRuntime();
   runtime.start();
@@ -297,4 +299,47 @@ test('createHostFeishu group guests follow the selected companion member setting
 
   writePersonalChannelChoice('feishu', { companionBotId: null }, ownerRoot);
   assert.equal(guests(chatId), false);
+});
+
+test('an automation message leaves only through a started connection of the same account and writer', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-feishu-notify-'));
+  const ownerId = 'synthetic-feishu-notify-owner';
+  const credentials = await createCredentialStore({ userDataDir: profile, platform: 'linux', keyPromise: Promise.resolve(Buffer.alloc(16, 42)) });
+  const state = { current: true, writable: true };
+  const sent = [];
+  const runtime = createHostFeishu({
+    profileDir: profile, ownerRoot: path.join(profile, 'owners', dataOwnerStorageKey(ownerId)), ownerId, credentials,
+    isCurrent: () => state.current,
+    assertWritable() { if (!state.writable) throw new Error('synthetic hold'); },
+    media: {}, files: {}, attach: () => ({ async drain() {}, unregister() {} }),
+    createIm: () => ({
+      async init() {}, async pause() {}, async dispose() {},
+      getStatus: () => ({ kind: 'connected', appId: 'cli_0000000000000001' }),
+      getOwnerOpenId: () => 'ou_owner', getBotAppId: () => 'cli_0000000000000001',
+      async sendMarkdownText(openId, text) { sent.push([openId, text]); },
+    }),
+  });
+  t.after(async () => { state.current = state.writable = true; await runtime.close(); await fs.rm(profile, { recursive: true, force: true }); });
+  let callerCurrent = true;
+  const port = runtime.notifications(() => { if (!callerCurrent) throw new Error('caller retired'); });
+  await assert.rejects(port.sendToOwner('ou_owner', 'too early'), /IM_NOT_READY/);
+  runtime.start();
+  await port.whenReady();
+  assert.equal(port.ownerOpenId(), 'ou_owner');
+  const order = [];
+  await port.sendToOwner('ou_owner', 'report', async () => { order.push('beforeSend'); });
+  assert.deepEqual(order, ['beforeSend']);
+  state.writable = false;
+  let heldBeforeSendCalled = false;
+  await assert.rejects(port.sendToOwner('ou_owner', 'held', async () => { heldBeforeSendCalled = true; }), /synthetic hold/);
+  assert.equal(heldBeforeSendCalled, false);
+  state.writable = true; state.current = false;
+  await assert.rejects(port.sendToOwner('ou_owner', 'other account'), /Account changed/);
+  state.current = true; callerCurrent = false;
+  await assert.rejects(port.sendToOwner('ou_owner', 'stale'), /caller retired/);
+  assert.throws(() => port.ownerOpenId(), /caller retired/);
+  await runtime.pause();
+  callerCurrent = true;
+  await assert.rejects(port.sendToOwner('ou_owner', 'paused'), /IM_NOT_READY/);
+  assert.deepEqual(sent, [['ou_owner', 'report']]);
 });

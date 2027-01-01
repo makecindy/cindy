@@ -1,4 +1,5 @@
 import { isScopedPeer } from '@cindy/device-link';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { readRecapConnections, type RecapSource } from '@cindy/maker-shared/recap-connections';
 import {
   getDataOwnerGeneration,
@@ -44,7 +45,8 @@ export function readDesktopRecapConnections(
       isScopedPeer(id) ||
       isProviderShareAgentDeviceId(id) ||
       seen.has(id) ||
-      ['ios', 'android', 'web'].includes(peer.platform ?? '')
+      isMobilePlatform(peer.platform) ||
+      peer.platform === 'web'
     )
       continue;
     if (peer.status === 'offline' || peer.status === 'remote-disabled') continue;

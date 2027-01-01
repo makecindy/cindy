@@ -15,4 +15,6 @@ export type NativeNotificationsApi = Pick<
   | 'clearLastNotificationResponseAsync'
   | 'setNotificationCategoryAsync'
   | 'scheduleNotificationAsync'
->;
+> & {
+  getFreshDevicePushTokenAsync?: typeof import('expo-notifications').getDevicePushTokenAsync;
+};

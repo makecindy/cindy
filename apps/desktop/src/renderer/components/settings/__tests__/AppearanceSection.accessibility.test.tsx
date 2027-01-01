@@ -114,6 +114,17 @@ vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null, FontFamily
 vi.mock('../LayoutResetControl', () => ({ LayoutResetControl: () => null }));
 
 describe('AppearanceSection accessibility', () => {
+  it('defaults to Worker previews and persists the one-line choice', () => {
+    render(<AppearanceSection />);
+    const group = within(screen.getByRole('radiogroup', { name: 'settings.appearance.workerReports.title' }));
+    const preview = group.getByRole('radio', { name: 'settings.appearance.workerReports.preview' });
+    expect(preview.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(group.getByRole('radio', { name: 'settings.appearance.workerReports.oneLine' }));
+    expect(localStorage.getItem('appearance.workerReports')).toBe('oneLine');
+    fireEvent.click(preview);
+    expect(localStorage.getItem('appearance.workerReports')).toBeNull();
+  });
+
   it('offers a single live window switch with a privacy notice and tracks window state', () => {
     const { rerender } = render(<AppearanceSection />);
     const selector = { name: 'settings.appearance.liveView.label' };

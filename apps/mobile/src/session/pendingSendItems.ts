@@ -26,10 +26,11 @@ import {
   buildVisibleSentInlineTokens,
   type SentInlineToken,
 } from '@/session/sentMessageAtoms';
-import type { QueuedRemoteMessage } from '@/session/types';
+import type { InputProjection, QueuedRemoteMessage } from '@/session/types';
 import type { RemoteSessionRunStatus } from '@/session/remoteSessionStore';
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { queuedMessageReplyQuote } from '@/session/inputProjection';
+import { workdirBlockedQueueHeadClientId } from '@/session/inputProjectionError';
 import { sentImageGalleryKey, type GetSentMessageImagePreview } from '@/session/sentMessageImagePreviews';
 import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
 import {
@@ -85,6 +86,7 @@ export interface MobilePendingSendItem {
   dispatchedOutbox?: true;
   waitingForRemoteAccount?: true;
   held?: true;
+  workdirMissing?: true;
   holdAction?: MobilePendingSendHoldAction;
   queueIndex: number | null;
   thumbs: MobileOutboxThumb[];
@@ -194,10 +196,14 @@ function renderItemTimelineOrder(item: MobileMessageRenderItem): OutboxTimelineO
       return renderHistoryGroupTimelineOrder(item.children, item.deferred);
     case 'subagent_group':
       return renderHistoryGroupTimelineOrder(item.childItems, item.deferred);
+    case 'silent_turns':
+      return renderGroupTimelineOrder(item.turns.flatMap(turn => turn.items.map(renderItemTimelineOrder)));
     case 'pending_send':
       return item.historyAnchor ? timelineOrderAt(Date.parse(item.historyAnchor.createdAt), item.historyAnchor.rowid) : undefined;
     case 'fork_origin':
+    case 'history_gap':
     case 'bot_started_tasks':
+    case 'turn_changes':
       return undefined;
   }
 }
@@ -228,6 +234,10 @@ function renderItemMatchesClientIds(
       return lastChild !== undefined ? renderItemMatchesClientIds(lastChild, targets)
         : item.type === 'subagent_group' && item.sourceClientId !== undefined && targets.has(item.sourceClientId);
     }
+    case 'silent_turns': {
+      const lastChild = item.turns.at(-1)?.items.at(-1);
+      return lastChild !== undefined && renderItemMatchesClientIds(lastChild, targets);
+    }
     case 'pending_send':
       return Boolean(item.historyAnchor) && targets.has(item.clientId);
     default:
@@ -246,7 +256,8 @@ function insertAnchoredOutboxItems(
 
   for (const item of anchored) {
     if (item.historyAnchor) {
-      const insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
+      let insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
+      while (result[insertAt]?.type === 'turn_changes') insertAt += 1;
       result.splice(insertAt, 0, item);
       minCursor = insertAt + 1;
       continue;
@@ -270,6 +281,7 @@ function insertAnchoredOutboxItems(
       renderItemTimelineOrder, item => idSet.size > 0 && renderItemMatchesClientIds(item, idSet));
     while (
       insertAt < end && (result[insertAt]?.type === 'bot_started_tasks'
+        || result[insertAt]?.type === 'turn_changes'
         || isAgentSwitchRenderItem(result[insertAt]))
     ) {
       insertAt += 1;
@@ -492,6 +504,7 @@ export interface BuildPendingSendItemsInput {
   previewByOssRef?: ReadonlyMap<string, string>;
   getImagePreview?: GetSentMessageImagePreview;
   outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
+  projection?: Pick<InputProjection, 'error' | 'recovery' | 'pendingQueue' | 'queueHoldPerMessage'>;
 }
 
 export type MobilePendingSendWaitingFor = 'network' | 'computer' | 'previous';
@@ -513,6 +526,7 @@ function queuedSharedAuthorName(item: QueuedRemoteMessage): string | undefined {
 export function buildPendingSendItems(input: BuildPendingSendItemsInput): MobilePendingSendItem[] {
   const items: MobilePendingSendItem[] = [];
   const seen = new Set<string>();
+  const workdirBlockedClientId = input.projection ? workdirBlockedQueueHeadClientId(input.projection) : null;
   const acceptedIds = new Set(input.outbox.filter((item) => item.deliveryAccepted
     && !item.failed && !item.historyConfirmation).map((item) => item.clientId));
   const outboxByClientId = new Map(input.outbox.map((item) => [item.clientId, item]));
@@ -554,6 +568,8 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
         ? { dispatchedOutbox: true as const } : {}),
       ...(phase === 'queued' && item.waitingForRemoteAccount === true ? { waitingForRemoteAccount: true as const } : {}),
       ...(phase === 'queued' && item.held === true ? { held: true as const } : {}),
+      ...(phase === 'queued' && item.held !== true && item.waitingForRemoteAccount !== true
+        && item.clientId === workdirBlockedClientId ? { workdirMissing: true as const } : {}),
       ...(phase === 'queued' && presentation?.holdAction ? { holdAction: presentation.holdAction } : {}),
       queueIndex,
       thumbs: attachments.thumbs,

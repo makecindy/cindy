@@ -96,11 +96,20 @@ export async function detect(input: DetectInput): Promise<DetectResult> {
   return { items };
 }
 
+async function isMissingPath(target: string): Promise<boolean> {
+  try {
+    await fs.lstat(target);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
 async function detectAgentsMd(wd: string, direction: MigrationDirection, items: MigrationItem[]): Promise<void> {
   const claudeMd = path.join(wd, 'CLAUDE.md');
   const agentsMd = path.join(wd, 'AGENTS.md');
   if (direction === 'to-codex') {
-    if ((await isNonEmptyTextFile(claudeMd)) && (await isMissingOrEmptyTextFile(agentsMd))) {
+    if ((await isNonEmptyTextFile(claudeMd)) && (await isMissingPath(agentsMd))) {
       items.push({
         id: 'agents-md:0',
         kind: 'agents-md',

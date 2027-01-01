@@ -33,7 +33,6 @@ import {
   codexResetScope,
   isPluginEngineProviderIdShape,
   isSubscriptionProvider,
-  pluginLoginErrorKeys,
   SUBSCRIPTION_ACCOUNTS_CHANGED,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   type SubscriptionAccountUsage,
@@ -76,7 +75,6 @@ import {
   readPluginEngineSessionAccount,
   runPluginEngineAccountCommand,
 } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
-import { isAccountServiceUnreachable } from '../../desktop/src/main/subscription-accounts/accountServiceError.js';
 import { apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import {
@@ -99,11 +97,13 @@ import {
   readSubscriptionAccountName,
   resolveSubscriptionPoolProvider,
 } from '../../desktop/src/main/subscription-accounts/placement.js';
+import type { PoolReserveHold } from '../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { subscriptionUsageView } from '../../desktop/src/main/subscription-accounts/usageView.js';
 import {
   providerGroupCodexUsageFromReads,
   providerGroupCodexUsageSnapshot,
   providerGroupMemberUsageState,
+  providerGroupUsageSnapshot,
   type ProviderGroupCodexUsageSnapshot,
 } from '../../desktop/src/main/provider-group/usage.js';
 import {
@@ -134,6 +134,10 @@ import { createLogger } from '../../desktop/src/main/logger.js';
 import { requireString, throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { applyHostModelFavorite, getHostModelFavorites } from './agent/model-favorites.js';
 import { currentCodexUsageRecord } from './agent/codexAccountUsageCore.js';
+import { isHostSubscriptionAccountChange } from './agent/subscriptionAccountCommandsCore.js';
+import { throwSubscriptionAccountError } from './agent/subscriptionAccountErrorsCore.js';
+import { activeHostSubscriptionAccounts, subscriptionAccountStatus } from './agent/subscriptionAccountsCore.js';
+import type { HostSubscriptionAccountFacts } from './agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
 import {
   CODEX_POOL_RESET_PREFIX,
   createHostUsageService,
@@ -156,17 +160,9 @@ export {
 
 const log = createLogger('host-device-link-usage-plugins');
 
-const KNOWN_SUBSCRIPTION_FAILURE_REASONS = new Set([
-  ...pluginLoginErrorKeys.keys(),
-  'login_cancelled', 'login_failed', 'login_in_progress', 'not_a_subscription',
-  'codex_provider_managed_auth', 'account_mismatch', 'account_identity_unknown', 'account_signed_in_elsewhere',
-  'timeout', 'local_unavailable', 'not_signed_in', 'token_not_permitted', 'token_unsupported',
-  'Account is in use', 'Account not found', 'Too many subscription accounts',
-  'Subscription accounts changed', 'Codex CLI unavailable',
-]);
-
 export interface HostSubscriptionAccountsPorts {
   isPluginEngineRemoteOffered?(providerId: string, model?: string): boolean;
+  runPluginEngineAccountCommand?: typeof runPluginEngineAccountCommand;
 }
 
 export interface HostModelCatalogPorts {
@@ -197,7 +193,7 @@ export interface HostDefaultClaudeSubscriptionUsageDeps {
   hasClaudeNativeLogin(): boolean;
   currentAccountFingerprint(): string | null;
   readCachedSnapshot(): Promise<ClaudeSubscriptionUsageSnapshot | null>;
-  readLive(options?: { fresh?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
+  readLive(options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   syncForCredentialChange(): Promise<void>;
   markActivity(): void;
   triggerRefresh(options: { manual?: boolean; activity?: boolean }): void;
@@ -237,7 +233,7 @@ export function createHostDefaultClaudeSubscriptionUsagePort(
 
   const readSnapshot = async (
     providerId?: string,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
   ): Promise<ClaudeSubscriptionUsageSnapshot | null> => {
     if (providerId && providerId !== 'anthropic') return null;
     const currentOwner = deps.activeOwnerScopeKey();
@@ -264,6 +260,21 @@ export function createHostDefaultClaudeSubscriptionUsagePort(
         return null;
       }
       return cached;
+    }
+    if (options?.cacheOnly === true) {
+      if (
+        !loggedIn
+        || !currentFp
+        || invalidationPending
+        || currentOwner !== lastOwner
+        || currentFp !== lastFingerprint
+      ) {
+        if (currentOwner !== lastOwner || currentFp !== lastFingerprint) {
+          invalidationPending = true;
+        }
+        return null;
+      }
+      return deps.readLive({ cacheOnly: true });
     }
     await syncIfAccountChanged();
     return deps.readLive(options);
@@ -307,6 +318,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   subscriptionAccounts?: HostSubscriptionAccountsPorts;
   modelCatalog?: HostModelCatalogPorts;
   modelFavorites?: HostModelFavoritesPorts;
+  onModelFavoritesChanged?(): void;
   composerPlugins?: HostComposerPluginsPorts;
   pluginList?: HostPluginListPorts;
   deviceAnswer?: DeviceAnswerBinding;
@@ -330,59 +342,6 @@ function assertSameAccountOwner(message = 'An authorized same-account device lin
     throwIpcError('PERMISSION_DENIED', message);
   }
   return source;
-}
-
-function mapSubscriptionError(error: unknown, action: string, providerId: string): never {
-  const reason = error instanceof Error ? error.message : '';
-  const unreachable = isAccountServiceUnreachable(error);
-  if (reason !== 'login_cancelled') {
-    log.warn('subscription account command failed', {
-      action,
-      providerId,
-      reason: unreachable
-        ? 'account_service_unreachable'
-        : KNOWN_SUBSCRIPTION_FAILURE_REASONS.has(reason)
-          ? reason
-          : error instanceof Error ? error.name : typeof error,
-    });
-  }
-  if (reason === 'Account not found' || reason === 'Unknown subscription provider') {
-    throwIpcError('NOT_FOUND', 'Subscription account not found');
-  }
-  if (unreachable) {
-    throwIpcError(
-      'SUBSCRIPTION_ACCOUNT_UNREACHABLE',
-      'The account service could not be reached; the sign-in could not be confirmed',
-    );
-  }
-  if (reason === 'codex_provider_managed_auth') {
-    throwIpcError('SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'The active Codex provider does not expose a ChatGPT account');
-  }
-  if (reason === 'account_mismatch') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH', 'Sign in again with the selected Claude account');
-  }
-  if (reason === 'account_signed_in_elsewhere') {
-    throwIpcError(
-      'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE',
-      'The CLI is still signed in as another account; sign it out before signing in again',
-    );
-  }
-  if (reason === 'account_identity_unknown') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN', 'The selected Claude account identity could not be confirmed');
-  }
-  if (reason === 'not_signed_in') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_TOKEN_NEEDS_LOGIN', 'Sign in to the Claude account before creating its long-lived token');
-  }
-  if (reason === 'token_not_permitted') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_TOKEN_NOT_PERMITTED', 'The organization does not permit long-lived Claude tokens');
-  }
-  if (reason === 'token_unsupported') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_TOKEN_UNSUPPORTED', 'This account cannot use a long-lived Claude token here');
-  }
-  throwIpcError(
-    reason === 'login_cancelled' ? 'SUBSCRIPTION_LOGIN_CANCELLED' : 'SUBSCRIPTION_ACCOUNT_FAILED',
-    'Could not update the subscription account',
-  );
 }
 
 function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown): SubscriptionAccountUsage | undefined {
@@ -418,6 +377,11 @@ function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown)
       credits,
     },
   };
+}
+
+function liveAccountUsage(provider: SubscriptionProvider, info: HostSubscriptionAccountFacts | null | undefined): SubscriptionAccountUsage | undefined {
+  if (!info?.authenticated) return undefined;
+  return storedUsageToAccountUsage(provider, provider === 'anthropic' ? info.usage?.claudeUsage : info.usage?.codexUsage);
 }
 
 function storedSubscriptionDisplayIdentity(account: SubscriptionAccountConfig, localView: boolean): string | undefined {
@@ -486,11 +450,15 @@ export async function readDefaultSubscriptionPoolView(
       ? !!codexPreview?.accountKey && codexPreview.accountKey === account.linkedLogin?.accountKey
       : !!previewIdentity && [account.lastConfirmedIdentity, account.linkedLogin?.identity]
         .some(identity => identity?.trim().toLowerCase() === previewIdentity)));
+  const live = pool && !previewDefault ? activeHostSubscriptionAccounts() : null;
   const accounts: SubscriptionAccountView[] = await Promise.all(members.map(async (account) => {
     const label = readSubscriptionAccountName(ref.kind, account.id);
-    const stored = await readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent);
+    const [stored, info] = await Promise.all([
+      readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent), live?.read(ref.kind, account.id),
+    ]);
     assertCurrent();
-    const usage = storedUsageToAccountUsage(ref.kind, stored);
+    const usage = liveAccountUsage(ref.kind, info) ?? storedUsageToAccountUsage(ref.kind, stored);
+    const cooling = live?.cooling(ref.kind, account.id);
     const accountDisconnected = Boolean(effectivePool.disconnected && accountProviderId(ref.kind, account.id) === ref.kind);
     const preview = previewDefault && account.id === 'default';
     const authenticated = account.id === 'default'
@@ -506,14 +474,15 @@ export async function readDefaultSubscriptionPoolView(
       ...baseAccount
     } = account;
     const identity = preview && ref.kind === 'openai' && codexPreview?.authSource === 'oauth'
-      ? codexPreview.identity : storedSubscriptionDisplayIdentity(account, localView);
+      ? codexPreview.identity : storedSubscriptionDisplayIdentity(account, localView) ?? (localView ? info?.identity : undefined);
     return {
       ...baseAccount,
       ...(label ? { label } : {}),
       ...(identity ? { identity } : {}),
       directory,
-      status: authenticated ? 'ready' : 'signed-out',
-      running: 0,
+      status: info && !accountDisconnected ? subscriptionAccountStatus(ref.kind, info) : authenticated ? 'ready' : 'signed-out',
+      running: live?.running(ref.kind, account.id) ?? 0,
+      ...(cooling ? { coolingScopes: cooling } : {}),
       ...(ref.kind === 'openai'
         ? { codexResetProviderId: readLegacyCodexProviderId(account.id) ?? codexResetScope(account.id) }
         : {}),
@@ -568,7 +537,12 @@ function captureSubscriptionReadOwner(): () => void {
 }
 
 async function readStoredUsageRecord(provider: SubscriptionProvider, accountId: string, assertCurrent = () => {}) {
-  if (accountId !== 'default') return readStoredAccountUsage(provider, accountId, []).catch(() => null);
+  if (accountId !== 'default') {
+    const legacyId = provider === 'openai' ? readLegacyCodexProviderId(accountId) : undefined;
+    const record = await readStoredAccountUsage(provider, accountId, []).catch(() => null);
+    assertCurrent();
+    return legacyId ? currentCodexUsageRecord(record, legacyId) : record;
+  }
   const legacyKeys = [provider === 'anthropic' ? 'claude-code' : 'codex'];
   for (const read of [readStoredAccountUsage, readStoredLegacyAccountUsage]) {
     const record = await read(provider, accountId, legacyKeys).catch(() => null);
@@ -679,7 +653,10 @@ export async function readDefaultSubscriptionSessionAccount(
   if ((pool.disconnected && destination === provider) || !admitsBoundAccount(destination)) {
     return { providerId: provider, ...routeEcho, state: 'unavailable' };
   }
-  const stored = await readSubscriptionUsageSnapshot(provider, member.id, assertCurrent);
+  const [stored, info] = await Promise.all([
+    readSubscriptionUsageSnapshot(provider, member.id, assertCurrent),
+    activeHostSubscriptionAccounts()?.read(provider, member.id),
+  ]);
   assertCurrent();
   const currentDestination = localView ? accountProviderId(provider, member.id) : destination;
   const currentPool = localView ? readPool(provider) : pool;
@@ -690,7 +667,7 @@ export async function readDefaultSubscriptionSessionAccount(
   const accountRows = localView && currentPool ? providerAccounts(provider, currentPool.accounts, currentDestination) : members;
   const number = poolSessionAccountNumber(localView ? currentDestination : requestedRoute, currentMember.id, accountRows,
     localView && provider === 'openai' ? apiKeyPoolMembers(currentDestination) : []);
-  const usage = storedUsageToAccountUsage(provider, stored);
+  const usage = liveAccountUsage(provider, info) ?? storedUsageToAccountUsage(provider, stored);
   const authenticated = currentMember.id === 'default'
     ? isNativeProviderAuthBound(provider, { repair: false })
     : Boolean(currentMember.linkedLogin || currentMember.lastConfirmedIdentity || usage);
@@ -705,7 +682,7 @@ export async function readDefaultSubscriptionSessionAccount(
       number: number || 1,
       ...(identity ? { identity } : {}),
       paused: currentMember.paused,
-      status: authenticated ? 'ready' : 'signed-out',
+      status: info ? subscriptionAccountStatus(provider, info, keys.model) : authenticated ? 'ready' : 'signed-out',
       ...(usage ? { usage } : {}),
       ...(localView && currentDestination !== requestedRoute ? { ownerProviderId: currentDestination } : {}),
     },
@@ -715,6 +692,87 @@ export async function readDefaultSubscriptionSessionAccount(
 interface ProjectedPoolUsage {
   claudeUsage?: ClaudeSubscriptionUsageSnapshot | null;
   codexUsage?: ProviderGroupCodexUsageSnapshot | null;
+}
+
+async function readPoolMemberUsageEntries(
+  kind: SubscriptionProvider,
+  members: NonNullable<ReturnType<typeof readPool>>['accounts'],
+) {
+  return Promise.all(members.map(async (account) => {
+    const stored = await readStoredUsageRecord(kind, account.id);
+    const claudeUsage = kind === 'anthropic' && stored && typeof stored === 'object' && !Array.isArray(stored)
+      ? stored as ClaudeSubscriptionUsageSnapshot
+      : null;
+    const codexUsage = kind === 'openai' ? providerGroupCodexUsageSnapshot(stored) : null;
+    const authenticated = account.id === 'default'
+      ? isNativeProviderAuthBound(kind, { repair: false })
+      : Boolean(account.linkedLogin || account.lastConfirmedIdentity || claudeUsage || codexUsage);
+    return { account, authenticated, claudeUsage, codexUsage };
+  }));
+}
+
+export async function readDefaultSubscriptionPoolModelAvailability(
+  providerId: string,
+  model: string,
+): Promise<boolean | null> {
+  if (isAppSessionBoundaryPending()) return null;
+  const owner = activeOwnerScopeKey();
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return null;
+  const pool = readPool(ref.kind);
+  if (!pool) return null;
+  const members = providerAccounts(ref.kind, pool.accounts, ref.providerId);
+  if (members.length < 2) return null;
+  if (pool.disconnected && ref.providerId === ref.kind) return false;
+  const entries = await readPoolMemberUsageEntries(ref.kind, members);
+  if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) return null;
+  const latest = readPool(ref.kind);
+  if (!latest || (latest.disconnected && ref.providerId === ref.kind)) return false;
+  const current = providerAccounts(ref.kind, latest.accounts, ref.providerId);
+  if (current.length < 2) return false;
+  const byId = new Map(entries.map(entry => [entry.account.id, entry]));
+  const eligible = current
+    .map(account => {
+      const loaded = byId.get(account.id);
+      return loaded ? { ...loaded, account } : null;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null && !entry.account.paused && entry.authenticated);
+  if (eligible.length === 0) return false;
+  const now = Date.now();
+  let hasUnknown = false;
+  for (const entry of eligible) {
+    if (ref.kind === 'openai') {
+      if (!entry.codexUsage) {
+        hasUnknown = true;
+        continue;
+      }
+      const usage = providerGroupMemberUsageState(
+        { codexUsage: entry.codexUsage },
+        model.replace(/^chatgpt\//, ''),
+        now,
+        'codex',
+      );
+      const limited = usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
+      if (limited) continue;
+      if (usage.quota !== null) return true;
+      hasUnknown = true;
+      continue;
+    }
+    const snap = providerGroupUsageSnapshot(entry.claudeUsage, now);
+    if (!snap) {
+      hasUnknown = true;
+      continue;
+    }
+    const usage = providerGroupMemberUsageState({ claudeUsage: snap }, model, now, 'claude-code');
+    if (usage.limited) continue;
+    if (usage.quota !== null) return true;
+    const scoped = matchScopedWindowForModel(snap.scoped, model);
+    if (scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now) {
+      return true;
+    }
+    hasUnknown = true;
+  }
+  return hasUnknown ? null : false;
 }
 
 export async function readDefaultSubscriptionPoolUsage(
@@ -727,17 +785,7 @@ export async function readDefaultSubscriptionPoolUsage(
   if (pool.disconnected && ref.providerId === ref.kind) return null;
   const members = providerAccounts(ref.kind, pool.accounts, ref.providerId);
   const now = Date.now();
-  const entries = await Promise.all(members.map(async (account) => {
-    const stored = await readStoredUsageRecord(ref.kind, account.id);
-    const claudeUsage = ref.kind === 'anthropic' && stored && typeof stored === 'object' && !Array.isArray(stored)
-      ? stored as ClaudeSubscriptionUsageSnapshot
-      : null;
-    const codexUsage = ref.kind === 'openai' ? providerGroupCodexUsageSnapshot(stored) : null;
-    const authenticated = account.id === 'default'
-      ? isNativeProviderAuthBound(ref.kind)
-      : Boolean(account.linkedLogin || account.lastConfirmedIdentity || claudeUsage || codexUsage);
-    return { account, authenticated, claudeUsage, codexUsage };
-  }));
+  const entries = await readPoolMemberUsageEntries(ref.kind, members);
 
   const eligible = entries.filter(entry => !entry.account.paused && entry.authenticated);
   if (eligible.length === 0) return null;
@@ -808,6 +856,53 @@ export async function readDefaultSubscriptionPoolUsage(
       nativeAccountPool: true,
     },
   };
+}
+
+export async function readHostBoundSubscriptionBelowReserve(
+  ...args: Parameters<typeof readHostBoundSubscriptionReserveHold>
+): Promise<boolean | undefined> {
+  const hold = await readHostBoundSubscriptionReserveHold(...args);
+  return hold === undefined ? undefined : hold !== false;
+}
+
+export async function readHostBoundSubscriptionReserveHold(
+  providerId: string,
+  sessionId: string,
+  model: string,
+  reservePercent: number,
+  nativeSessionId?: string | null,
+): Promise<PoolReserveHold | false | undefined> {
+  if (reservePercent <= 0) return false;
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return await activeHostSubscriptionAccounts()?.readStandaloneReserveHold(providerId, model, reservePercent) ?? undefined;
+  if (ref.apiKey) return false;
+  const pool = readPool(ref.kind) ?? defaultPool();
+  if (pool.disconnected && ref.providerId === ref.kind) return undefined;
+  const binding = [
+    sessionId ? `task:${sessionId}` : '',
+    nativeSessionId ? `native:${nativeSessionId}` : '',
+  ]
+    .filter(Boolean)
+    .map(key => readAccountBinding(key, ref.kind))
+    .find(Boolean);
+  const routeAccountId = ref.providerId !== ref.kind ? pinnedOwnAccount(ref) : undefined;
+  const accountId = binding?.accountId ?? routeAccountId ?? 'default';
+  if (ref.kind === 'openai' && apiKeyPoolMember(accountId)) return false;
+  const member = pool.accounts.find(account => account.id === accountId);
+  if (!member) return undefined;
+  const live = await activeHostSubscriptionAccounts()?.boundReserveHold(ref.kind, accountId, model, reservePercent);
+  if (live !== undefined) return live;
+  const entries = await readPoolMemberUsageEntries(ref.kind, [member]);
+  const entry = entries[0];
+  if (!entry) return undefined;
+  const now = Date.now();
+  const usage = ref.kind === 'openai'
+    ? providerGroupMemberUsageState({ codexUsage: entry.codexUsage }, model.replace(/^chatgpt\//, ''), now, 'codex')
+    : providerGroupMemberUsageState({ claudeUsage: providerGroupUsageSnapshot(entry.claudeUsage, now) }, model, now, 'claude-code');
+  const limited = usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
+  if (limited) return 'belowReserve';
+  if (usage.minWindowLeft == null) return undefined;
+  return usage.minWindowLeft <= reservePercent ? 'belowReserve' : false;
 }
 
 async function readSingleAccountProjectedUsage(
@@ -1044,8 +1139,9 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
 
     try {
       if (isPluginEngineProviderIdShape(command.providerId)) {
-        if (readOnly) return await readRemoteSubscription(() => runPluginEngineAccountCommand(command));
-        const result = await runPluginEngineAccountCommand(command);
+        const executePluginCommand = subPorts?.runPluginEngineAccountCommand ?? runPluginEngineAccountCommand;
+        if (readOnly) return await readRemoteSubscription(() => executePluginCommand(command));
+        const result = await executePluginCommand(command);
         assertCurrent();
         return result;
       }
@@ -1055,10 +1151,13 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
           command.action === 'read' ? { taskId: command.taskId } : undefined,
         ));
       }
-      throwIpcError(
-        'UNSUPPORTED_CAPABILITY',
-        'Subscription account pool changes are unavailable on Node Host',
-      );
+      const accounts = isHostSubscriptionAccountChange(command) ? activeHostSubscriptionAccounts() : null;
+      if (!accounts || !isHostSubscriptionAccountChange(command)) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'This subscription account change is unavailable on Node Host');
+      }
+      const shown = await accounts.change(command);
+      assertCurrent();
+      return await readDefaultSubscriptionPoolView(shown);
     } catch (error) {
       if (readOnly && isIpcError(error) && error.code === 'PERMISSION_DENIED') throw error;
       if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'UNSUPPORTED_CAPABILITY') {
@@ -1067,7 +1166,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'PRECONDITION_FAILED') {
         throw error;
       }
-      mapSubscriptionError(error, command.action, command.providerId);
+      throwSubscriptionAccountError(error, command.action, command.providerId);
     }
   });
 
@@ -1140,6 +1239,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       : await applyHostModelFavorite(mutation, refuseWhileHeld);
     assertCurrent();
     emitScoped(MODEL_FAVORITES_CHANGED, {});
+    args.onModelFavoritesChanged?.();
     return result;
   });
 

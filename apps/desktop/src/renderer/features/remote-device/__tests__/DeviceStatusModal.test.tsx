@@ -517,6 +517,23 @@ describe('status and devices dialog', () => {
     expect(stubs.toast.success.mock.calls).toEqual([['settings.devices.rejoin.done']]);
   });
 
+  it('describes Windows standby on this device before enabling desktop access', async () => {
+    const state = vi.fn().mockResolvedValueOnce({ enabled: false })
+      .mockResolvedValue({ enabled: true, backgroundService: true, windowsSupport: 'missing' });
+    const enable = vi.fn(async () => undefined);
+    Object.assign(window.electronAPI, { platform: 'win32', remoteDesktop: { state, enable } });
+    await open(deviceLinkSettings([{ ...SELF, platform: 'win32' }, MINI]), { tab: 'this-device' });
+    const self = page('this-device');
+    const toggle = self.getByRole('switch', { name: 'remoteDesktop.title' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(self.getByText('remoteDesktop.windowsStandbyHint')).toBeTruthy();
+    expect(enable).not.toHaveBeenCalled();
+    await click(toggle);
+    expect(enable).toHaveBeenCalledExactlyOnceWith(true);
+    expect(self.queryByText('remoteDesktop.windowsStandbyHint')).toBeNull();
+    expect(self.getByText('remoteDesktop.backgroundService')).toBeTruthy();
+  });
+
   it('lets others switch this computer off only when that is allowed here', async () => {
     const { show } = await open(deviceLinkSettings([SELF, MINI]), { tab: 'this-device' });
     await click(page('this-device').getByRole('switch', { name: 'statusDevices.self.power' }));

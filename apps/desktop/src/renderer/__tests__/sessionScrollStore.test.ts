@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import {
+  clearRenderWindowFloor,
   clearSessionScroll,
   markSessionAutomaticHistoryLoadCompleted,
+  MAX_SESSION_SCROLL_ENTRIES,
   readSessionScroll,
   resetSessionAutomaticHistoryLoadCompletion,
   resetSessionScrollToLatest,
   restoreSessionAutomaticHistoryLoadAttempts,
   saveSessionScroll,
   shouldRestoreSessionScrollSnapshot,
+  subscribeSessionScrollInvalidation,
   updateRenderWindowFloor,
   type SessionScrollSnapshot,
 } from '../lib/sessionScrollStore';
@@ -181,5 +185,74 @@ describe('session automatic history load memory', () => {
     expect(shouldRestoreSessionScrollSnapshot(historySnapshot, { clientId: 'msg-11' })).toBe(false);
     expect(shouldRestoreSessionScrollSnapshot(bottomSnapshot, { clientId: 'msg-10' })).toBe(false);
     expect(shouldRestoreSessionScrollSnapshot({ ...historySnapshot, readingTail: undefined }, { clientId: 'msg-11' })).toBe(true);
+  });
+
+  it('bounds inactive scroll snapshots with LRU eviction while preserving mounted views', () => {
+    const pinnedFloor = 'pinned-floor-session';
+    const pinnedWriter = 'pinned-writer-session';
+    const hotSession = 'hot-session';
+    const unsubscribeWriter = subscribeSessionScrollInvalidation(pinnedWriter, () => undefined);
+    const createdKeys = [pinnedFloor, pinnedWriter, hotSession];
+
+    try {
+      saveSessionScroll(pinnedFloor, { ...bottomSnapshot, itemHeights: { width: 600, byKey: { a: 42 } } });
+      updateRenderWindowFloor(pinnedFloor, 'floor-pinned', 'pane-pinned');
+      saveSessionScroll(pinnedWriter, { ...bottomSnapshot, itemHeights: { width: 600, byKey: { b: 44 } } });
+      saveSessionScroll(hotSession, { ...bottomSnapshot, itemHeights: { width: 600, byKey: { c: 46 } } });
+
+      for (let index = 0; index < MAX_SESSION_SCROLL_ENTRIES + 20; index += 1) {
+        const key = `scroll-lru-${index}`;
+        createdKeys.push(key);
+        if (index === 5) {
+          expect(readSessionScroll(hotSession)?.itemHeights?.byKey.c).toBe(46);
+        }
+        saveSessionScroll(key, {
+          ...bottomSnapshot,
+          viewportTopKey: `top-${index}`,
+          itemHeights: { width: 600, byKey: { [`k-${index}`]: 40 } },
+        });
+      }
+
+      expect(readSessionScroll(pinnedFloor)?.renderFloorsByView).toEqual({ 'pane-pinned': 'floor-pinned' });
+      expect(readSessionScroll(pinnedWriter)?.itemHeights?.byKey.b).toBe(44);
+      expect(readSessionScroll('scroll-lru-0')).toBeUndefined();
+      expect(readSessionScroll(`scroll-lru-${MAX_SESSION_SCROLL_ENTRIES + 19}`)?.viewportTopKey).toBe(
+        `top-${MAX_SESSION_SCROLL_ENTRIES + 19}`,
+      );
+    } finally {
+      clearRenderWindowFloor(pinnedFloor, 'pane-pinned');
+      unsubscribeWriter();
+      for (const key of createdKeys) clearSessionScroll(key);
+    }
+  });
+
+  it('clears stored scroll snapshots and auto-load markers when the data owner changes', () => {
+    try {
+      dataOwnerTesting.reset();
+      setDataOwnerGeneration('owner-a', 1);
+      saveSessionScroll(SESSION_A, {
+        ...bottomSnapshot,
+        isNearBottom: false,
+        itemHeights: { width: 640, byKey: { m1: 80 } },
+      });
+      markSessionAutomaticHistoryLoadCompleted(SESSION_A);
+      expect(readSessionScroll(SESSION_A)?.itemHeights?.byKey.m1).toBe(80);
+      expect(restoreSessionAutomaticHistoryLoadAttempts(SESSION_A, MAX_AUTO_LOAD_ATTEMPTS)).toBe(
+        MAX_AUTO_LOAD_ATTEMPTS,
+      );
+
+      setDataOwnerGeneration('owner-b', 2);
+      expect(readSessionScroll(SESSION_A)).toBeUndefined();
+      expect(restoreSessionAutomaticHistoryLoadAttempts(SESSION_A, MAX_AUTO_LOAD_ATTEMPTS)).toBe(0);
+
+      saveSessionScroll(SESSION_B, bottomSnapshot);
+      expect(readSessionScroll(SESSION_B)).toEqual(bottomSnapshot);
+      setDataOwnerGeneration(null, 3);
+      expect(readSessionScroll(SESSION_B)).toBeUndefined();
+    } finally {
+      dataOwnerTesting.reset();
+      clearSessionScroll(SESSION_A);
+      clearSessionScroll(SESSION_B);
+    }
   });
 });

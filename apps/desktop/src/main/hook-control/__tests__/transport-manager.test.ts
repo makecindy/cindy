@@ -28,6 +28,7 @@ import {
   HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_PROVIDER_WECOM,
   HOOK_FEATURE_PROVIDER_DINGTALK,
+  HOOK_FEATURE_PROVIDER_TAPTAP,
   HOOK_FEATURE_PROVIDER_X,
   HOOK_FEATURE_MESSAGE_OPS,
   HOOK_FEATURE_SESSION_PICKER,
@@ -72,7 +73,7 @@ import {
   telegramGroupMessageOwner,
   type HookControlManagerDeps,
 } from '../manager';
-import { dingtalkLaneIdentityOf, wecomLaneIdentityOf } from '../providerRouting';
+import { dingtalkLaneIdentityOf, taptapLaneIdentityOf, wecomLaneIdentityOf } from '../providerRouting';
 import {
   computeBackoffDelayMs,
   createHookTransport as createTransport,
@@ -82,6 +83,7 @@ import {
 import type { SlackHookStore, SlackHookConfigState } from '../store';
 
 const noopLog = { info: () => {}, warn: () => {} };
+const TAPTAP_THREAD = '0123456789abcdef0123456789abcdef';
 
 function createHookTransport(
   options: HookTransportOpts,
@@ -100,6 +102,7 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
     discordEnabled: initial.discordEnabled ?? false,
     wecomEnabled: initial.wecomEnabled ?? false,
     dingtalkEnabled: initial.dingtalkEnabled ?? false,
+    taptapEnabled: initial.taptapEnabled ?? false,
     urlOverride: initial.url,
     workspaces: initial.workspaces ?? {},
     bindingsCache: initial.bindingsCache ?? [],
@@ -116,6 +119,8 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
     wecomDefaultWorkspace: initial.wecomDefaultWorkspace ?? null,
     dingtalkBindingCache: initial.dingtalkBindingCache ?? null,
     dingtalkDefaultWorkspace: initial.dingtalkDefaultWorkspace ?? null,
+    taptapBindingCache: initial.taptapBindingCache ?? null,
+    taptapDefaultWorkspace: initial.taptapDefaultWorkspace ?? null,
   };
   return {
     get: () => ({
@@ -128,6 +133,7 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
       discordBindingCache: state.discordBindingCache ? { ...state.discordBindingCache } : null,
       wecomBindingCache: state.wecomBindingCache ? { ...state.wecomBindingCache } : null,
       dingtalkBindingCache: state.dingtalkBindingCache ? { ...state.dingtalkBindingCache } : null,
+      taptapBindingCache: state.taptapBindingCache ? { ...state.taptapBindingCache } : null,
     }),
     effectiveUrl: () => state.urlOverride ?? 'wss://unused.example',
     setEnabled(enabled) {
@@ -148,13 +154,15 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
                   ? { ...state, wecomEnabled: enabled }
                   : provider === 'dingtalk'
                     ? { ...state, dingtalkEnabled: enabled }
-                    : { ...state, telegramEnabled: enabled };
+                    : provider === 'taptap'
+                      ? { ...state, taptapEnabled: enabled }
+                      : { ...state, telegramEnabled: enabled };
       return state;
     },
     anyProviderEnabled() {
       return (
         state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled ||
-        state.wecomEnabled || state.dingtalkEnabled
+        state.wecomEnabled || state.dingtalkEnabled || state.taptapEnabled
       );
     },
     setWorkspaces(workspaces) {
@@ -193,7 +201,9 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
                 ? { ...state, wecomBindingCache: entry ? { ...entry } : null }
                 : provider === 'dingtalk'
                   ? { ...state, dingtalkBindingCache: entry ? { ...entry } : null }
-                  : { ...state, telegramBindingCache: entry ? { ...entry } : null };
+                  : provider === 'taptap'
+                    ? { ...state, taptapBindingCache: entry ? { ...entry } : null }
+                    : { ...state, telegramBindingCache: entry ? { ...entry } : null };
       return state;
     },
     setXCompanionBotId(botId) {
@@ -207,7 +217,7 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
       return state;
     },
     setProviderDefaultWorkspace(
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       alias: string | null,
     ) {
       state =
@@ -221,7 +231,9 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
                 ? { ...state, wecomDefaultWorkspace: alias }
                 : provider === 'dingtalk'
                   ? { ...state, dingtalkDefaultWorkspace: alias }
-                  : { ...state, telegramDefaultWorkspace: alias };
+                  : provider === 'taptap'
+                    ? { ...state, taptapDefaultWorkspace: alias }
+                    : { ...state, telegramDefaultWorkspace: alias };
       return state;
     },
   };
@@ -930,6 +942,27 @@ describe('provider dispatch boundary', () => {
     }
   });
 
+  it('routes official TapTap dispatches only when source and lane key agree, and reads the bot and player from the key', () => {
+    const lane = `taptap:thr:9001:10001:${TAPTAP_THREAD}:g0`;
+    expect(providerForTaskDispatch({ externalKey: lane, source: { im: 'taptap' } })).toBe('taptap');
+    expect(providerForTaskDispatch({ externalKey: lane })).toBeNull();
+    expect(providerForTaskDispatch({ externalKey: lane, source: { im: 'dingtalk' } })).toBeNull();
+    expect(providerForTaskDispatch({ externalKey: 'dingtalk:dm:dingrobot1:staff-1:g0', source: { im: 'taptap' } })).toBeNull();
+    expect(taptapLaneIdentityOf(lane)).toEqual({ botId: '9001', userId: '10001' });
+    for (const malformed of [
+      `taptap:thr:9001:10001:${TAPTAP_THREAD}`,
+      `taptap:thr:9001::${TAPTAP_THREAD}:g0`,
+      `taptap:thr:9001:${TAPTAP_THREAD}:g0`,
+      `taptap:thr:9001:user-1:${TAPTAP_THREAD}:g0`,
+      `taptap:thr:9001:10001:${TAPTAP_THREAD.slice(1)}:g0`,
+      `taptap:thr:9001:10001:${TAPTAP_THREAD}:10002:g0`,
+      `taptap:dm:9001:10001:${TAPTAP_THREAD}:g0`,
+      `dingtalk:thr:9001:10001:${TAPTAP_THREAD}:g0`,
+    ]) {
+      expect(taptapLaneIdentityOf(malformed), malformed).toBeNull();
+    }
+  });
+
   it('routes only known provider lane keys for session archive', () => {
     expect(providerForExternalKey('slack:dm:T1:U1:g2')).toBe('slack');
     expect(providerForExternalKey('dm:U1:g2')).toBe('slack');
@@ -942,6 +975,7 @@ describe('provider dispatch boundary', () => {
     expect(providerForExternalKey('discord:dm:100000000000000001:200000000000000002:g1')).toBe('discord');
     expect(providerForExternalKey('wecom:dm:aib-bot-1:member-1:g1')).toBe('wecom');
     expect(providerForExternalKey('dingtalk:dm:dingrobot1:staff-1:g1')).toBe('dingtalk');
+    expect(providerForExternalKey(`taptap:thr:9001:10001:${TAPTAP_THREAD}:g1`)).toBe('taptap');
     expect(providerForExternalKey('matrix:channel-1')).toBeNull();
     expect(providerForExternalKey('arbitrary')).toBeNull();
   });
@@ -2141,6 +2175,23 @@ describe('Telegram provider capability, binding and prefs', () => {
         lastError: 'Telegram service endpoint is not configured',
       },
     });
+  });
+
+  it('未配置 Slack 端点时明确报错且不建连接，退出账号后不留旧错误', async () => {
+    const manager = makeManager(memoryStore({ url: '', enabled: true }), {
+      createTransport: () => {
+        throw new Error('transport must not be created without a Slack endpoint');
+      },
+    });
+    cleanups.push(() => manager.dispose());
+
+    manager.sync();
+    expect(manager.snapshot()).toMatchObject({
+      enabled: true, status: 'error', lastError: 'Slack service endpoint is not configured',
+    });
+
+    await manager.deactivateAccount();
+    expect(manager.snapshot()).toMatchObject({ enabled: true, lastError: null });
   });
 
   it('provider lane 的 hello 各带自己那份默认工作目录, 互不串', async () => {
@@ -4098,6 +4149,20 @@ function discordLaneHarness(
 }
 
 describe('官方 Discord provider lane', () => {
+  it('网络断开与主动停用分开通知 dispatcher', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = discordLaneHarness({ dispatcher }, { enabled: true, discordEnabled: true });
+    manager.sync();
+    expect(transports).toHaveLength(2);
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    for (const opts of transports) opts.onStatus('connecting', null);
+    expect(vi.mocked(dispatcher.onDisconnected).mock.calls.map(([, retired]) => retired)).toEqual([undefined, undefined]);
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    manager.setProviderEnabled('slack', false);
+    manager.setProviderEnabled('discord', false);
+    expect(vi.mocked(dispatcher.onDisconnected).mock.calls.map(([, retired]) => retired)).toEqual([true, true]);
+  });
+
   it.each(['connecting', 'error', 'standby'] as const)('失租后的 %s 只清理连接，不推进绑定', (status) => {
     let admitted = true;
     const dispatcher = stubDispatcher();
@@ -4831,6 +4896,398 @@ describe('官方钉钉(组织) provider lane', () => {
     expect(manager.snapshot().dingtalk.binding).toMatchObject({
       state: 'failed', reason: 'connection-changed', bindCode: null, actions: ['retry'],
     });
+  });
+});
+
+const TAPTAP_FEATURES = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TAPTAP];
+const TAPTAP_BOT_ID = '9001';
+const TAPTAP_USER_ID = '10001';
+const TAPTAP_ATTEMPT_ID = 'attempt-taptap-1';
+
+const TAPTAP_NONE: ProviderBindStatusPayload = {
+  provider: 'taptap',
+  replyTo: null,
+  state: 'none',
+  attemptId: null,
+  bindingId: null,
+  principalId: null,
+  principalName: null,
+  scopeId: TAPTAP_BOT_ID,
+  scopeName: null,
+  connectUrl: null,
+  bindCode: null,
+  expiresAt: null,
+  reason: null,
+  remediationUrl: null,
+  actions: [],
+};
+
+const TAPTAP_PENDING: ProviderBindStatusPayload = {
+  ...TAPTAP_NONE,
+  state: 'pending',
+  attemptId: TAPTAP_ATTEMPT_ID,
+  bindCode: 'H3KD-7QXA',
+  expiresAt: Date.now() + 600_000,
+  actions: ['copy_bind_code', 'cancel'],
+};
+
+const TAPTAP_AWAITING: ProviderBindStatusPayload = {
+  ...TAPTAP_NONE,
+  state: 'awaiting_confirmation',
+  attemptId: TAPTAP_ATTEMPT_ID,
+  principalId: TAPTAP_USER_ID,
+  principalName: 'Player One',
+  expiresAt: Date.now() + 600_000,
+  actions: ['confirm', 'cancel'],
+};
+
+const TAPTAP_CONFIRMED: ProviderBindStatusPayload = {
+  ...TAPTAP_NONE,
+  state: 'confirmed',
+  bindingId: 'binding-taptap-1',
+  principalId: TAPTAP_USER_ID,
+  principalName: 'Player One',
+  actions: ['revoke'],
+};
+
+function taptapLaneHarness(
+  overrides: Partial<HookControlManagerDeps> = {},
+  storeInit: Partial<SlackHookConfigState> = { taptapEnabled: true },
+) {
+  const transports: HookTransportOpts[] = [];
+  const sent: HookMessage[] = [];
+  const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false, ...storeInit });
+  const manager = makeManager(store, {
+    getTaptapUrl: () => 'wss://feishu-hook.example.test/taptap',
+    createTransport: (opts) => {
+      transports.push(opts);
+      return {
+        send: (message) => {
+          sent.push(message);
+          return true;
+        },
+        dispose: vi.fn(),
+      };
+    },
+    ...overrides,
+  });
+  cleanups.push(() => manager.dispose());
+  const connect = (snapshot: ProviderBindStatusPayload | null = TAPTAP_NONE) => {
+    if (transports.length === 0) manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: TAPTAP_FEATURES });
+    opts.onStatus('connected', null);
+    if (snapshot !== null) opts.onMessage(makeProviderBindState(snapshot), () => true);
+    return opts;
+  };
+  const update = (payload: ProviderBindStatusPayload) =>
+    transports[0]!.onMessage(makeProviderBindUpdate(payload), () => true);
+  const requestIdOf = (type: 'provider.bind.start' | 'provider.bind.confirm' | 'provider.bind.cancel' | 'provider.bind.revoke') => {
+    const message = sent.filter((frame) => frame.type === type).at(-1);
+    if (message === undefined) throw new Error(`${type} was not sent`);
+    return (message.payload as { requestId: string }).requestId;
+  };
+  const awaitConfirmation = () => {
+    connect();
+    expect(manager.providerBindStart('taptap')).toBe(true);
+    update({ ...TAPTAP_PENDING, replyTo: requestIdOf('provider.bind.start') });
+    update(TAPTAP_AWAITING);
+  };
+  return { manager, transports, sent, store, connect, update, requestIdOf, awaitConfirmation };
+}
+
+describe('官方 TapTap provider lane', () => {
+  it('清单地址为空时不建连接, 打开开关只提示服务地址缺失', () => {
+    const createTransport = vi.fn();
+    const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false });
+    const manager = makeManager(store, { createTransport });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    expect(manager.snapshot().taptap).toMatchObject({
+      enabled: false, url: '', status: 'disabled', available: false, capabilityPending: false, binding: null,
+    });
+    manager.setProviderEnabled('taptap', true);
+    expect(manager.snapshot().taptap).toMatchObject({
+      enabled: true, url: '', status: 'error', lastError: 'TapTap service endpoint is not configured',
+    });
+    expect(createTransport).not.toHaveBeenCalled();
+  });
+
+  it('hello 只声明关联、偏好和 TapTap 能力; 服务端未宣告 provider:taptap 时拒收派发', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = taptapLaneHarness({ dispatcher });
+    manager.sync();
+    expect(transports).toHaveLength(1);
+    const opts = transports[0]!;
+    expect(opts.url).toBe('wss://feishu-hook.example.test/taptap');
+    expect(opts.buildHello().features).toEqual(TAPTAP_FEATURES);
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS] });
+    opts.onStatus('connected', null);
+    expect(manager.snapshot().taptap).toMatchObject({ enabled: true, status: 'connected', available: false });
+    const replies: HookMessage[] = [];
+    opts.onMessage(makeTaskDispatch({
+      requestId: 'taptap-task-1',
+      externalKey: `taptap:thr:${TAPTAP_BOT_ID}:${TAPTAP_USER_ID}:${TAPTAP_THREAD}:g0`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'taptap' },
+    }), (message) => {
+      replies.push(message);
+      return true;
+    });
+    expect(replies).toEqual([
+      expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected', reason: 'invalid' }) }),
+    ]);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+  });
+
+  it('打开开关不自动关联; 点击关联后只显示关联码, 不接受任何链接', () => {
+    const { manager, sent, connect, update, requestIdOf } = taptapLaneHarness({}, {});
+    manager.setProviderEnabled('taptap', true);
+    connect();
+    expect(sent.some((message) => message.type === 'provider.bind.start')).toBe(false);
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'none' });
+
+    expect(manager.providerBindStart('taptap')).toBe(true);
+    update({
+      ...TAPTAP_PENDING,
+      replyTo: requestIdOf('provider.bind.start'),
+      connectUrl: 'https://evil.example/connect',
+      remediationUrl: 'https://evil.example/help',
+      actions: ['copy_bind_code', 'open_connect_url', 'open_provider', 'cancel'],
+    });
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      provider: 'taptap', state: 'pending', bindCode: 'H3KD-7QXA', connectUrl: null, remediationUrl: null,
+      actions: ['copy_bind_code', 'cancel'],
+    });
+    expect(manager.providerActionUrl('taptap', 'connect')).toBeNull();
+  });
+
+  it('服务端没有给出关联码: 按关联失败处理并允许重试', () => {
+    const { manager, connect, update, requestIdOf } = taptapLaneHarness();
+    connect();
+    manager.providerBindStart('taptap');
+    update({ ...TAPTAP_PENDING, replyTo: requestIdOf('provider.bind.start'), bindCode: null });
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'failed', bindCode: null, actions: ['retry'] });
+    expect(manager.providerBindStart('taptap')).toBe(true);
+  });
+
+  it('论坛里有人发出关联码后, 要在本机确认同一次关联和同一个账号才发送确认', () => {
+    const { manager, sent, store, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'awaiting_confirmation', principalId: TAPTAP_USER_ID, principalName: 'Player One', bindCode: null,
+      actions: ['confirm', 'cancel'],
+    });
+    expect(store.get().taptapBindingCache).toBeNull();
+    expect(manager.providerBindConfirm('taptap', 'attempt-taptap-0', TAPTAP_USER_ID)).toBe(false);
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, '10002')).toBe(false);
+    expect(manager.providerBindConfirm('dingtalk', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(false);
+    expect(sent.some((message) => message.type === 'provider.bind.confirm')).toBe(false);
+
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(true);
+    expect(sent.at(-1)).toMatchObject({
+      type: 'provider.bind.confirm',
+      payload: { provider: 'taptap', attemptId: TAPTAP_ATTEMPT_ID, principalId: TAPTAP_USER_ID },
+    });
+    expect(manager.snapshot().taptap.binding?.state).toBe('awaiting_confirmation');
+
+    update({ ...TAPTAP_CONFIRMED, replyTo: requestIdOf('provider.bind.confirm') });
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'confirmed', bindingId: 'binding-taptap-1', principalId: TAPTAP_USER_ID, actions: ['revoke'],
+    });
+    expect(store.get().taptapBindingCache).toEqual({
+      bindingId: 'binding-taptap-1',
+      principalId: TAPTAP_USER_ID,
+      principalName: 'Player One',
+      scopeId: TAPTAP_BOT_ID,
+      scopeName: null,
+    });
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(false);
+  });
+
+  it('服务端没有开放确认时不发送确认', () => {
+    const { manager, sent, connect } = taptapLaneHarness();
+    connect({ ...TAPTAP_AWAITING, actions: ['cancel'] });
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'awaiting_confirmation', principalId: TAPTAP_USER_ID });
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(false);
+    expect(sent.some((message) => message.type === 'provider.bind.confirm')).toBe(false);
+  });
+
+  it('没有回应时可以再次确认, 只认最后一次确认的回复', () => {
+    const { manager, sent, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(true);
+    const first = requestIdOf('provider.bind.confirm');
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(true);
+    const second = requestIdOf('provider.bind.confirm');
+    expect(second).not.toBe(first);
+    expect(sent.filter((message) => message.type === 'provider.bind.confirm')).toHaveLength(2);
+    update({ ...TAPTAP_CONFIRMED, replyTo: first });
+    expect(manager.snapshot().taptap.binding?.state).toBe('awaiting_confirmation');
+    update({ ...TAPTAP_CONFIRMED, replyTo: second });
+    expect(manager.snapshot().taptap.binding?.state).toBe('confirmed');
+  });
+
+  it('确认时已过期: 显示过期原因并允许重试', () => {
+    const { manager, store, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID);
+    update({
+      ...TAPTAP_NONE,
+      replyTo: requestIdOf('provider.bind.confirm'),
+      state: 'expired',
+      attemptId: TAPTAP_ATTEMPT_ID,
+      reason: 'taptap_bind_expired',
+      actions: ['retry'],
+    });
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'expired', reason: 'taptap_bind_expired', actions: ['retry'],
+    });
+    expect(store.get().taptapBindingCache).toBeNull();
+    expect(manager.providerBindStart('taptap')).toBe(true);
+  });
+
+  it('两个账号使用同一个关联码: 作废原因不会被随后到达的过期回复覆盖', () => {
+    const { manager, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID);
+    update({
+      ...TAPTAP_NONE,
+      state: 'failed',
+      attemptId: TAPTAP_ATTEMPT_ID,
+      reason: 'taptap_bind_code_contested',
+      actions: ['retry'],
+    });
+    update({
+      ...TAPTAP_NONE,
+      replyTo: requestIdOf('provider.bind.confirm'),
+      state: 'expired',
+      attemptId: TAPTAP_ATTEMPT_ID,
+      reason: 'taptap_bind_expired',
+      actions: ['retry'],
+    });
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'failed', reason: 'taptap_bind_code_contested',
+    });
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(false);
+  });
+
+  it('取消时确认已经生效: 按服务端回报显示已关联', () => {
+    const { manager, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID);
+    const confirm = requestIdOf('provider.bind.confirm');
+    expect(manager.providerBindCancel('taptap')).toBe(true);
+    update({ ...TAPTAP_CONFIRMED, replyTo: confirm });
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'failed', reason: 'cancelled' });
+    update({ ...TAPTAP_CONFIRMED, replyTo: requestIdOf('provider.bind.cancel') });
+    expect(manager.snapshot().taptap.binding?.state).toBe('confirmed');
+  });
+
+  it('断线重连后仍能确认断线期间发出的关联码', () => {
+    const { manager, connect, update, requestIdOf } = taptapLaneHarness();
+    const opts = connect();
+    manager.providerBindStart('taptap');
+    update({ ...TAPTAP_PENDING, replyTo: requestIdOf('provider.bind.start') });
+    opts.onStatus('connecting', 'socket closed');
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'failed', reason: 'connection-changed', bindCode: null, actions: ['retry'],
+    });
+    connect();
+    update(TAPTAP_AWAITING);
+    expect(manager.snapshot().taptap.binding?.state).toBe('awaiting_confirmation');
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(true);
+
+    opts.onStatus('connecting', 'socket closed');
+    connect(TAPTAP_AWAITING);
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'awaiting_confirmation', attemptId: TAPTAP_ATTEMPT_ID, principalId: TAPTAP_USER_ID,
+    });
+  });
+
+  it('正在进行另一次关联、已关联或刚取消时, 不接受别的确认请求', () => {
+    const other: ProviderBindStatusPayload = { ...TAPTAP_AWAITING, attemptId: 'attempt-taptap-2', principalId: '10002' };
+    const pending = taptapLaneHarness();
+    pending.connect();
+    pending.manager.providerBindStart('taptap');
+    pending.update({ ...TAPTAP_PENDING, replyTo: pending.requestIdOf('provider.bind.start') });
+    pending.update(other);
+    expect(pending.manager.snapshot().taptap.binding).toMatchObject({ state: 'pending', attemptId: TAPTAP_ATTEMPT_ID });
+    pending.update(TAPTAP_AWAITING);
+    pending.update(other);
+    expect(pending.manager.snapshot().taptap.binding).toMatchObject({
+      state: 'awaiting_confirmation', attemptId: TAPTAP_ATTEMPT_ID, principalId: TAPTAP_USER_ID,
+    });
+    pending.manager.providerBindCancel('taptap');
+    pending.update(TAPTAP_AWAITING);
+    pending.update(other);
+    expect(pending.manager.snapshot().taptap.binding).toMatchObject({ state: 'failed', reason: 'cancelled' });
+
+    const linked = taptapLaneHarness();
+    linked.connect(TAPTAP_CONFIRMED);
+    linked.update(other);
+    expect(linked.manager.snapshot().taptap.binding).toMatchObject({ state: 'confirmed', principalId: TAPTAP_USER_ID });
+  });
+
+  it.each([
+    { state: 'superseded', reason: 'rebound' },
+    { state: 'revoked', reason: 'revoked_by_desktop' },
+  ] as const)('关联在别处失效($state)后开关保持打开, 也不自动重新关联', ({ state, reason }) => {
+    const { manager, sent, store, connect, update } = taptapLaneHarness();
+    connect(TAPTAP_CONFIRMED);
+    expect(store.get().taptapBindingCache).not.toBeNull();
+    update({ ...TAPTAP_CONFIRMED, state, reason, actions: [] });
+    expect(manager.snapshot().taptap).toMatchObject({ enabled: true, status: 'connected' });
+    expect(manager.snapshot().taptap.binding?.state).toBe(state);
+    expect(store.get()).toMatchObject({ taptapEnabled: true, taptapBindingCache: null });
+    expect(sent.some((message) => message.type === 'provider.bind.start')).toBe(false);
+  });
+
+  it('只执行发给本机已关联账号的任务', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, connect, update } = taptapLaneHarness({ dispatcher });
+    const opts = connect();
+    const replies: HookMessage[] = [];
+    const dispatch = (requestId: string, externalKey: string, im: 'taptap' | 'dingtalk' = 'taptap') => {
+      const message = makeTaskDispatch({ requestId, externalKey, workspace: 'chat', prompt: 'hello', source: { im } });
+      opts.onMessage(message, (reply) => {
+        replies.push(reply);
+        return true;
+      });
+      return message;
+    };
+    const own = `taptap:thr:${TAPTAP_BOT_ID}:${TAPTAP_USER_ID}:${TAPTAP_THREAD}:g0`;
+    dispatch('before-link', own);
+    opts.onStatus('connecting', 'socket closed');
+    connect(TAPTAP_CONFIRMED);
+    dispatch('other-player', `taptap:thr:${TAPTAP_BOT_ID}:10002:${TAPTAP_THREAD}:g0`);
+    dispatch('other-bot', `taptap:thr:9002:${TAPTAP_USER_ID}:${TAPTAP_THREAD}:g0`);
+    dispatch('malformed', `taptap:thr:${TAPTAP_BOT_ID}:${TAPTAP_USER_ID}:g0`);
+    dispatch('other-source', own, 'dingtalk');
+    opts.onStatus('connecting', 'socket closed');
+    connect(null);
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'confirmed', principalId: TAPTAP_USER_ID });
+    dispatch('before-state', own);
+    expect(replies.map((reply) => reply.type === 'task.ack' && [reply.payload.requestId, reply.payload.result])).toEqual([
+      ['before-link', 'rejected'],
+      ['other-player', 'rejected'],
+      ['other-bot', 'rejected'],
+      ['malformed', 'rejected'],
+      ['other-source', 'rejected'],
+      ['before-state', 'rejected'],
+    ]);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+    opts.onMessage(makeProviderBindState(TAPTAP_CONFIRMED), () => true);
+
+    const accepted = dispatch('own-task', own);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledOnce();
+    expect(dispatcher.handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:taptap$/), accepted.payload, expect.any(Function), undefined, undefined);
+
+    update({ ...TAPTAP_CONFIRMED, state: 'superseded', reason: 'rebound', actions: [] });
+    dispatch('after-move', own);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledOnce();
+    expect(manager.snapshot().taptap.binding?.state).toBe('superseded');
   });
 });
 

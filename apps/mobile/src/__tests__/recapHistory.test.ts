@@ -127,6 +127,7 @@ describe('mobile recap usage', () => {
             computer('new'),
             computer('lost'),
             { ...computer('ios'), platform: 'ios' },
+            { ...computer('harmony-phone'), platform: 'harmonyos' },
             { ...computer('revoked'), remoteControlEnabled: false },
           ],
         }),

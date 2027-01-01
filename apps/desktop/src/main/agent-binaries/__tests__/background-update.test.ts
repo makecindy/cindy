@@ -32,6 +32,7 @@ vi.mock('../index.js', () => ({
   hotUpdate: mocks.hotUpdate,
   prepare: mocks.prepare,
   getReadyBinaryPath: mocks.getReadyBinaryPath,
+  isManagedCliDisabled: () => false,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 

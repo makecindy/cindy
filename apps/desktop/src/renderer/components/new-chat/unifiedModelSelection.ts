@@ -4,6 +4,7 @@ import { remoteInvocationModels, resolveStoredModelEntry, displayNameOfStoredMod
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { SelectableVendor } from '@/lib/agentVendors';
 import type { Effort } from '@/lib/userPreferences.types';
+import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines';
 import { applyProviderOrderIds } from '../../../shared/providerOrder';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { modelConfigCopyIdentity, type ModelConfigCopy } from '@/state/modelConfigCopy';
@@ -513,7 +514,9 @@ export function buildUnifiedListSections(args: {
   for (const item of favorites) {
     const boundFavorite = args.resolveBoundPluginFavorite?.(item);
     if (boundFavorite) {
-      if ((rail.kind !== 'all' && rail.kind !== 'favorites') || !matches(boundFavorite, q)) continue;
+      const matchesRail = rail.kind === 'all' || rail.kind === 'favorites' ||
+        (rail.kind === 'provider' && boundFavorite.providerId === rail.providerId);
+      if (!matchesRail || !matches(boundFavorite, q)) continue;
       favRows.push({
         anchor: { kind: 'fav', uid: item.uid, providerId: item.providerId, modelId: item.modelId },
         entry: boundFavorite,
@@ -527,6 +530,8 @@ export function buildUnifiedListSections(args: {
       const matchesRail =
         rail.kind === 'all' ||
         rail.kind === 'favorites' ||
+        (rail.kind === 'provider' && !pluginFavorite.engine.deviceId &&
+          pluginEngineHostProviderIdFromProviderId(pluginFavorite.engine.providerId) === rail.providerId) ||
         (rail.kind === 'plugin-engine' &&
           pluginFavorite.engine.providerId === rail.providerId &&
           (pluginFavorite.engine.deviceId ?? null) === (rail.deviceId ?? null));

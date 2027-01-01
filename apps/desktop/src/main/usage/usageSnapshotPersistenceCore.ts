@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { parseGhostHarnessUsage, routableHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentDbClientUserId, tryGetDbClient } from '../localDb/client/current.js';
 import type { ClaudeAccountUsageSnapshot, OrganizationQuotaOwner } from './organizationAccountUsageCore.js';
@@ -176,7 +176,7 @@ export function createPluginHarnessUsagePersistence(canWrite: () => boolean = ()
     write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<void> {
       return writePersistedUsageSnapshot(
         usagePersistenceKey('plugin-usage', [cacheKey]),
-        value,
+        routableHarnessUsage(value) ?? null,
         { isCurrent, canWrite },
       );
     },
