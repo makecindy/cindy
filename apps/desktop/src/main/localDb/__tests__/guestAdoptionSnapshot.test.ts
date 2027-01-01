@@ -326,7 +326,7 @@ describe('guest adoption snapshot', () => {
     ['copied', '.sh'], ['nested', '.fixture'], ['absolute', '.sh'], ['external', '.sh'],
     ['directory', '.sh'], ['collision', '.sh'], ['symlink', '.sh'], ['non-executable', '.sh'], ['interpreter', '.cjs'],
     ['comma', ''], ['comma', '.sh'], ['unicode', ''],
-    ['node-option', '.cjs'],
+    ['node-option', '.cjs'], ['node-preload', '.cjs'], ['guest-preload', '.cjs'],
   ])(
     'validates direct and interpreted script bindings before publishing (%s%s)', async (scenario, extension) => {
       const userData = path.join(dir, 'script-binding-' + scenario + extension);
@@ -335,14 +335,19 @@ describe('guest adoption snapshot', () => {
       const external = path.join(userData, 'external', 'job' + extension);
       const operand = scenario === 'nested' ? 'bin/job fixture' + extension : scenario === 'parent' ? '../job' :
         scenario === 'external' ? path.relative(guest, external) :
-          scenario === 'absolute' || scenario === 'node-option' ? path.join(guest, 'job fixture' + extension) :
+          scenario === 'absolute' || scenario === 'node-option' || scenario === 'node-preload' || scenario === 'guest-preload'
+            ? path.join(guest, 'job fixture' + extension) :
           scenario === 'comma' ? './job,local' + extension : scenario === 'unicode' ? './任务-📁' : './job' + extension;
       const script = path.resolve(guest, operand);
       const adoptedScript = path.join(owner, path.relative(guest, script));
-      const interpreter = scenario === 'node-option' ? 'node --no-warnings ' : scenario === 'interpreter' ? 'node ' : '';
+      const preload = path.join(scenario === 'guest-preload' ? guest : userData, 'shared preload.cjs');
+      const usesPreload = scenario === 'node-preload' || scenario === 'guest-preload';
+      const interpreter = usesPreload ? `node --no-warnings --require ${shellQuotePath(preload)} ` :
+        scenario === 'node-option' ? 'node --no-warnings ' : scenario === 'interpreter' ? 'node ' : '';
       const mode = scenario === 'non-executable' || interpreter ? 0o600 : 0o700;
       const fixture = (label: string) => `#!${process.execPath}\nconsole.log(JSON.stringify({protocol:'cindy-script/1',type:'complete',resultText:${JSON.stringify(label)}+':'+process.argv[2]}))\n`;
       mkdirSync(guest, { recursive: true });
+      if (usesPreload) writeFileSync(preload, 'module.exports = {};');
       mkdirSync(path.dirname(script), { recursive: true });
       if (scenario === 'symlink') {
         mkdirSync(path.dirname(external), { recursive: true });
@@ -375,7 +380,7 @@ describe('guest adoption snapshot', () => {
           projects: false, memory: false, partners: true,
         });
         const prune = () => pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
-        if (['collision', 'symlink', 'directory', 'non-executable'].includes(scenario)) {
+        if (['collision', 'symlink', 'directory', 'non-executable', 'guest-preload'].includes(scenario)) {
           await expect(prune()).rejects.toThrow(/cannot publish/i);
           expect(drizzle(db).select().from(schedules).get()?.workingDir).toBe(guest);
           if (scenario === 'collision') expect(readFileSync(adoptedScript, 'utf8')).toBe(fixture('collision'));

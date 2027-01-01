@@ -51,14 +51,38 @@ describe('schedule script binding', () => {
     expect(rebindPreRunHookScript(command, rebind)).toBe(`node --no-warnings -- ${shellQuotePath(destination)}${suffix}`);
     expect(rebind).toHaveBeenCalledExactlyOnceWith(operand, true, false);
 
-    const unknownOption = `node --require ${shellQuotePath(operand)} ordinary.cjs`;
+    const preload = `node --require ${shellQuotePath(operand)} ordinary.cjs`;
     const retain = vi.fn((file: string) => file);
-    expect(rebindPreRunHookScript(unknownOption, retain)).toBe(unknownOption);
-    expect(retain).toHaveBeenCalledExactlyOnceWith(operand, false, false);
+    expect(rebindPreRunHookScript(preload, retain)).toBe(preload);
+    expect(retain.mock.calls).toEqual([[operand, false, false], ['ordinary.cjs', true, false]]);
     retain.mockClear();
     const optionWithValue = `node --conditions development ${shellQuotePath(operand)}`;
     expect(rebindPreRunHookScript(optionWithValue, retain)).toBe(optionWithValue);
     expect(retain).toHaveBeenCalledExactlyOnceWith(operand, false, false);
+  });
+
+  it.each(['-r', '--require', '--require='])('keeps the %s value and only rebinds the main script', (flag) => {
+    const preload = './shared module.cjs';
+    const main = './job fixture.cjs';
+    const argumentsText = `  ${shellQuotePath(main)} "two words"`;
+    const option = flag.endsWith('=') ? shellQuotePath(flag + preload) : flag + ' ' + shellQuotePath(preload);
+    const prefix = `node --no-warnings ${option} -- `;
+    const rebind = vi.fn((file: string) => file === main ? './account.cjs' : file);
+    expect(rebindPreRunHookScript(prefix + shellQuotePath(main) + argumentsText, rebind))
+      .toBe(prefix + shellQuotePath('./account.cjs') + argumentsText);
+    expect(rebind.mock.calls).toEqual([[preload, false, false], [main, true, false]]);
+  });
+
+  it('still checks explicit guest paths after an external operand of an unknown option', () => {
+    const external = './external.cjs';
+    const main = './guest.cjs';
+    const command = `node --conditions ${shellQuotePath(external)} ${shellQuotePath(main)}`;
+    const rebind = vi.fn((file: string) => {
+      if (file === main) throw new Error('Unavailable workspace content');
+      return file;
+    });
+    expect(() => rebindPreRunHookScript(command, rebind)).toThrow('Unavailable workspace content');
+    expect(rebind.mock.calls).toEqual([[external, false, false], [main, false, false]]);
   });
 
   it.runIf(process.platform !== 'win32')('checks only the relative executable operand in script mode', () => {

@@ -309,6 +309,26 @@ export function shellQuotePath(p: string): string {
   return process.platform === 'win32' ? `"${p}"` : `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
+function nodeScheduleOperand(prefix: string): 'script' | 'terminated-script' | 'preload' | 'uncertain' {
+  const args = tokenizeSimpleHookCommand(prefix);
+  if (!args) return 'uncertain';
+  for (let index = 1; index < args.length; index++) {
+    const option = args[index];
+    if (option === '--no-warnings' || (option?.startsWith('--require=') && option.length > '--require='.length)) continue;
+    if (option === '--') return index === args.length - 1 ? 'terminated-script' : 'uncertain';
+    if (option !== '--require' && option !== '-r') return 'uncertain';
+    const value = args[++index];
+    if (value === undefined) return 'preload';
+    if (!value || value.startsWith('-')) return 'uncertain';
+  }
+  return 'script';
+}
+
+function isExplicitNodePath(operand: string): boolean {
+  return path.isAbsolute(operand) || /^\.\.?\//.test(operand) ||
+    (process.platform === 'win32' && /^\.\.?\\/.test(operand));
+}
+
 export function rebindPreRunHookScript(
   command: string,
   rebind: (scriptPath: string, canRewrite: boolean, requiresExecutable: boolean) => string,
@@ -321,27 +341,49 @@ export function rebindPreRunHookScript(
     const start = command.indexOf('"') + 1;
     return command.slice(0, start) + binding + command.slice(start + managed.length);
   }
+  const nodeOptions = /^[ \t]*node[ \t]+--?(?:[A-Za-z]|-?[ \t])/i.test(command);
+  let uncertainNodeOptions = false;
+  let foundUncertainPath = false;
   let tokenIndex = 0;
   for (const token of command.matchAll(SHELL_TOKEN_RE)) {
-    if (tokenIndex >= 5) break;
+    if (!nodeOptions && tokenIndex >= 5) break;
     const index = tokenIndex++;
     const prefix = command.slice(0, token.index);
-    const nodeOptionPrefix = /^node[ \t]+--?(?:[A-Za-z]|-?[ \t])/i.test(prefix.trimStart());
-    const knownNodeOptions = /^node(?:[ \t]+--no-warnings)+(?:[ \t]+--)?[ \t]+$/i.test(prefix.trimStart());
-    const shape = parseSingleFileHookCommand(nodeOptionPrefix ? 'node hook-script' : prefix + 'hook-script');
+    const nodeOperand = nodeOptions && index > 0
+      ? uncertainNodeOptions ? 'uncertain' : nodeScheduleOperand(prefix)
+      : undefined;
+    if (nodeOperand === 'uncertain') uncertainNodeOptions = true;
+    const shape = parseSingleFileHookCommand(nodeOperand ? 'node hook-script' : prefix + 'hook-script');
     if (!shape || (index && !/\s$/.test(prefix))) continue;
     const scriptPath = shellTokenPath(token[1], token[2], token[3]);
     const extension = path.extname(scriptPath).toLowerCase();
+    if (nodeOperand === 'preload') {
+      if (isExplicitNodePath(scriptPath) || NODE_SCRIPT_EXTENSIONS.has(extension)) rebind(scriptPath, false, false);
+      continue;
+    }
+    if (nodeOperand && nodeOperand !== 'terminated-script' && scriptPath.startsWith('-')) {
+      const preload = /^--require=(.+)$/.exec(scriptPath)?.[1];
+      if (preload && isExplicitNodePath(preload)) rebind(preload, false, false);
+      continue;
+    }
+    if (nodeOperand === 'uncertain') {
+      if (isExplicitNodePath(scriptPath) || (!foundUncertainPath && NODE_SCRIPT_EXTENSIONS.has(extension))) {
+        rebind(scriptPath, false, false);
+        foundUncertainPath = true;
+      }
+      continue;
+    }
     const direct = allowDirectExecutable && index === 0 && !shape.prefix;
     const posixDirect = direct && process.platform !== 'win32' && scriptPath.includes('/');
     const directExecutable = posixDirect || (direct && !extension && path.isAbsolute(scriptPath));
-    if (!directExecutable && (!extension || (!shape.prefix && !scriptPath.includes('/') && !scriptPath.includes('\\')))) continue;
+    if (!nodeOperand && !directExecutable &&
+        (!extension || (!shape.prefix && !scriptPath.includes('/') && !scriptPath.includes('\\')))) continue;
     const supported = directExecutable || shape.extensions.has(extension) ||
       (process.platform !== 'win32' && !shape.prefix && extension === '.mjs');
     const literalPosixOperand = token[3] !== undefined
       ? !/^(?:[#~]|[A-Za-z_][A-Za-z_0-9]*=)|[*?[{\\]/.test(token[3])
       : !token[1]?.includes('\\');
-    const canRewrite = supported && (!nodeOptionPrefix || knownNodeOptions) && (!posixDirect || literalPosixOperand) &&
+    const canRewrite = supported && (!posixDirect || literalPosixOperand) &&
       tokenizeSimpleHookCommand(command)?.[index] === scriptPath;
     const binding = rebind(scriptPath, canRewrite, posixDirect);
     if (binding === scriptPath) return command;
