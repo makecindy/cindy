@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
-import { captureDeviceShareAccess, deviceShareSnapshot } from '../deviceShareManagementCore.js';
+import { captureDeviceShareAccess, deviceShareFailureReason, deviceShareSnapshot } from '../deviceShareManagementCore.js';
 
 const view = { shareId: 'share', deviceName: 'Studio', hostDeviceId: 'device', online: true };
 const unavailable = async (): Promise<never> => { throw new Error('offline'); };
 
 describe('device share management', () => {
+  it('names only predefined failure reasons and never repeats other error text', () => {
+    expect(deviceShareFailureReason(new Error('DEVICE_SHARE_UNAVAILABLE'))).toBe('DEVICE_SHARE_UNAVAILABLE');
+    expect(deviceShareFailureReason(new Error('AGENT_NET_OWNER_CHANGED'))).toBe('AGENT_NET_OWNER_CHANGED');
+    expect(deviceShareFailureReason(new Error('Studio at https://host/private'))).toBe('OTHER');
+    expect(deviceShareFailureReason('DEVICE_SHARE_UNAVAILABLE')).toBe('OTHER');
+  });
+
   it('keeps owned grants available for revocation while incoming directories are unavailable', async () => {
     const snapshot = await deviceShareSnapshot(async () => [view], unavailable, () => {});
     expect(snapshot).toEqual({ platform: process.platform, owned: [view], received: [] });

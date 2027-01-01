@@ -134,4 +134,34 @@ describe('device sharing settings', () => {
     expect(api.join).toHaveBeenCalledWith('invite');
     expect(screen.queryByText(/private-detail/)).toBeNull();
   });
+
+  it('keeps shares usable while a later refresh fails and clears the warning once it recovers', async () => {
+    const snapshot = { owned: [{ shareId: 'one', guestSubject: 'Guest', policy: { directories: ['/first'], maxPermissionMode: 'plan', worktree: 'disabled' } }],
+      received: [{ shareId: 'two', deviceName: 'Shared Mac', online: true }], platform: 'darwin' };
+    const list = vi.fn().mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('private-detail')).mockResolvedValue(snapshot);
+    vi.stubGlobal('electronAPI', { deviceShare: { list } });
+    render(<DeviceSharePanel />);
+    await screen.findByText('Shared Mac');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    expect(screen.getByText('Guest')).toBeTruthy();
+    expect(screen.getByText('Shared Mac')).toBeTruthy();
+    for (const name of ['deviceShare.join', 'deviceShare.invite', 'deviceShare.edit', 'deviceShare.revoke', 'deviceShare.refresh']) {
+      expect((screen.getByText(name) as HTMLButtonElement).disabled).toBe(false);
+    }
+    await act(async () => { screen.getByText('deviceShare.refresh').click(); });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Shared Mac')).toBeTruthy();
+  });
+
+  it('does not bring a revoked share back when the following refresh fails', async () => {
+    const list = vi.fn().mockResolvedValueOnce({ owned: [{ shareId: 'one', guestSubject: 'Guest' }], received: [], platform: 'darwin' })
+      .mockRejectedValue(new Error('private-detail'));
+    vi.stubGlobal('electronAPI', { deviceShare: { list, revoke: vi.fn().mockResolvedValue(undefined) } });
+    render(<DeviceSharePanel />);
+    fireEvent.click(await screen.findByText('deviceShare.revoke'));
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    expect(screen.queryByText('Guest')).toBeNull();
+  });
 });

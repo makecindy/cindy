@@ -17,6 +17,11 @@ export function captureDeviceShareAccess(read: DeviceShareSettingsReader) {
   return () => initial !== null && generation() === initial;
 }
 
+const failureReasons = ['DEVICE_SHARE_UNAVAILABLE', 'DEVICE_SHARE_OWNER_CHANGED', 'AGENT_NET_OWNER_CHANGED', 'SECURE_STORAGE_UNAVAILABLE'];
+export function deviceShareFailureReason(error: unknown): string {
+  return failureReasons.find(reason => error instanceof Error && error.message === reason) ?? 'OTHER';
+}
+
 export async function readDeviceShareSource<T>(read: () => Promise<T>, check: () => void) {
   try {
     return await read();
