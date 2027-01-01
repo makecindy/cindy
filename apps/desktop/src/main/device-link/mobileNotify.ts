@@ -108,7 +108,7 @@ interface TeammateSenderOptions {
   teammateBotId?: string;
   teammateAvatar?: NotificationAvatar;
   avatarOwner?: string;
-  compactAvatar?: boolean;
+  avatarTransport?: 'agent-net' | 'device-link' | 'daemon';
 }
 
 function teammateSender(deviceId: string, opts: TeammateSenderOptions): NotifySender | undefined {
@@ -117,13 +117,14 @@ function teammateSender(deviceId: string, opts: TeammateSenderOptions): NotifySe
   const source = opts.teammateAvatar;
   if (!source) return { id };
   const { kind, value, compactValue, mediaVersion } = source;
-  const avatarKey = kind === 'jpeg' && mediaVersion && opts.avatarOwner
+  const avatarKey = opts.avatarTransport === 'agent-net' && kind === 'jpeg' && mediaVersion && opts.avatarOwner
     ? createHash('sha256').update(JSON.stringify([opts.avatarOwner, deviceId, mediaVersion])).digest('hex').slice(0, 32)
     : undefined;
+  const compact = opts.avatarTransport === 'agent-net' || opts.avatarTransport === 'daemon';
   return {
     id,
     ...(avatarKey ? { avatarKey } : {}),
-    avatar: { kind, value: opts.compactAvatar && compactValue ? compactValue : value },
+    avatar: { kind, value: compact && compactValue ? compactValue : value },
   };
 }
 

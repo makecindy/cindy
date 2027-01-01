@@ -22,6 +22,7 @@ final class NotificationService: UNNotificationServiceExtension {
     completionLock.unlock()
 
     var content = request.content
+    var verifiedAvatarKey: String?
     if let link = content.userInfo["deepLink"] as? String, link.hasPrefix("cindy://agent-net-notification") {
       guard let payload = AgentNetNotifications.open(link), let next = content.mutableCopy() as? UNMutableNotificationContent else {
         Self.logger.error("Agent-Net encrypted notification open failed")
@@ -31,6 +32,7 @@ final class NotificationService: UNNotificationServiceExtension {
       next.body = payload["body"] as? String ?? ""
       next.threadIdentifier = payload["collapseId"] as? String ?? ""
       next.userInfo = payload
+      verifiedAvatarKey = (payload["sender"] as? [String: Any])?["avatarKey"] as? String
       content = next
       completionLock.lock(); original = next; completionLock.unlock()
     }
@@ -52,7 +54,7 @@ final class NotificationService: UNNotificationServiceExtension {
       personHandle: INPersonHandle(value: id, type: .unknown),
       nameComponents: nil,
       displayName: senderName,
-      image: Self.avatar(senderData["avatar"], name: senderName, cacheKey: isChat ? nil : senderData["avatarKey"] as? String),
+      image: Self.avatar(senderData["avatar"], name: senderName, cacheKey: isChat ? nil : verifiedAvatarKey),
       contactIdentifier: nil,
       customIdentifier: id
     )

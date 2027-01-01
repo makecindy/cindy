@@ -12,6 +12,8 @@
 
 `NotifySender.avatarKey` 是可选的缓存标识。对受管头像，桌面端与手机端取 `SHA-256(JSON.stringify([accountKey, deviceId, mediaUrl]))` 的前 32 个小写十六进制字符。输入按 UTF-8 编码，`accountKey` 为 `JSON.stringify([realm, membershipId])`，设备为伙伴所属电脑，图片地址包含内容哈希。发送者 ID 不随头像更新而变化。通知不携带本地路径或受管图片地址。
 
+桌面端仅在直接通过 Agent-Net 加密发送时附带缓存标识。Device Link 主连接、混合连接的中转补发和可能改走中转的后台程序转发均沿用原有 `sender.avatar`，不发送缓存标识。iOS 通知扩展只使用通过 Agent-Net 解密验签的伙伴通知中的缓存标识。共享缓存需主应用和通知扩展在原生包签名中启用同一 App Group。
+
 手机每次取得伙伴头像的本地副本时，可向当前账号的 iOS 通知缓存写入 128 像素静态缩略图。换账号和退出时清除旧副本。通知扩展只读取已有缓存，未命中、旧原生包或旧发送端沿用 `sender.avatar` 和姓名首字。Agent-Net 在图片超限时可单独保留缓存标识，仍超限时保留发送者 ID。关闭通知预览时不得用发送者 ID 推断头像。
 
 ## 伙伴会话活动通知

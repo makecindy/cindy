@@ -4416,10 +4416,12 @@ let notificationActivity: ((sessionId: string) => AgentIslandSessionSnapshot | u
 let notificationRequestIds: ((sessionId: string) => string[]) | undefined;
 
 function notificationAvatarOptions() {
+  if (isDelegatedToLiveDaemon()) return { avatarTransport: 'daemon' as const };
+  if (!primaryUsesEncryptedTransport) return { avatarTransport: 'device-link' as const };
   const user = authManager.getCurrentUserId();
   return {
+    avatarTransport: 'agent-net' as const,
     avatarOwner: user ? JSON.stringify([authManager.getActiveAuthRealm(), user]) : undefined,
-    compactAvatar: primaryUsesEncryptedTransport || isDelegatedToLiveDaemon(),
   };
 }
 

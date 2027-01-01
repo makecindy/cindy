@@ -48,7 +48,7 @@ describe('notification avatars', () => {
     assert(teammateAvatar);
     const uuid = '00000000-0000-4000-8000-000000000001';
     const opts = { sessionId: uuid, selfDeviceId: 'host', title: '伙伴', kind: 'done' as const, reply: true,
-      teammateBotId: uuid, teammateAvatar, avatarOwner: JSON.stringify(['global', 'owner']), compactAvatar: true,
+      teammateBotId: uuid, teammateAvatar, avatarOwner: JSON.stringify(['global', 'owner']), avatarTransport: 'agent-net' as const,
       detail: '好'.repeat(80), fallbackBody: 'Done' };
     const { sender } = buildSessionNotifyPayload(opts);
     const key = '7c3bf7e4583ec8c947f25845269f2b4d';
@@ -56,7 +56,13 @@ describe('notification avatars', () => {
     expect(buildBotGroupNotifyPayload({ ...opts, groupId: uuid, eventId: uuid, body: 'Reply' }).sender).toEqual(sender);
     expect(JSON.stringify(sender)).not.toContain('cindy-media');
     expect(Object.keys(sender!.avatar!).sort()).toEqual(['kind', 'value']);
-    expect(buildSessionNotifyPayload({ ...opts, compactAvatar: false }).sender?.avatar?.value).toBe(teammateAvatar.value);
+    for (const avatarTransport of ['device-link', 'daemon', undefined] as const) {
+      const fallback = { ...opts, avatarTransport };
+      const value = avatarTransport === 'daemon' ? teammateAvatar.compactValue ?? teammateAvatar.value : teammateAvatar.value;
+      const expected = { id: sender?.id, avatar: { kind: 'jpeg', value } };
+      expect(buildSessionNotifyPayload(fallback).sender).toStrictEqual(expected);
+      expect(buildBotGroupNotifyPayload({ ...fallback, groupId: uuid, eventId: uuid, body: 'Reply' }).sender).toStrictEqual(expected);
+    }
     expect(buildSessionNotifyPayload({ ...opts, teammateAvatar: undefined }).sender).toEqual({ id: sender?.id });
     expect(buildSessionNotifyPayload({ ...opts, avatarOwner: 'other' }).sender?.avatarKey).not.toBe(key);
     const swapped = buildSessionNotifyPayload({ ...opts, teammateAvatar: { ...teammateAvatar, mediaVersion: value.replace('aaa', 'bbb') } });
