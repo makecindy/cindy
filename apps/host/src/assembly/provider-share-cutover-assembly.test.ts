@@ -48,7 +48,7 @@ function clockOf(t: TestContext) {
 async function claudeAccountHost(t: TestContext, used: number, change: CutoverHostOptions['change'] = {}) {
   const account = { email: 'owner@example.invalid', used, readable: true, reads: [] as number[] };
   const h = await cutoverHost(t, { reserve: { percent: 20 }, change, claude: {
-    refreshClaudeCliLoginStatus: async () => ({ loggedIn: true, email: account.email }) as never,
+    runClaudeCliLogin: async () => assert.fail('no sign-in'), refreshClaudeCliLoginStatus: async () => ({ loggedIn: true, email: account.email }) as never,
     async readClaudeCliPlanUsage() {
       account.reads.push(account.used);
       if (!account.readable) throw new Error('usage is unreachable');
@@ -151,7 +151,7 @@ test('saving which models of a plugin engine are shared looks up the current mod
 
 test('once the shared account is down to the quota its owner keeps back, a guest message is refused before the engine sees it and names no account detail', async t => {
   const asked: unknown[][] = [];
-  let below = false;
+  let below: false | 'belowReserve' = false;
   const h = await cutoverHost(t, { reserve: { percent: 20, below: (...args) => { asked.push(args); return below; } } });
   await h.begin();
   const guest = await h.guest(GUEST_DEVICE);
@@ -159,7 +159,7 @@ test('once the shared account is down to the quota its owner keeps back, a guest
   assert.equal(h.maker.runs[0]!.sends.length, 1);
   assert.deepEqual([asked.length, asked[0]![0], asked[0]![2], asked[0]![3]], [1, PROVIDER, MODEL_ALLOWED, 20]);
 
-  below = true;
+  below = 'belowReserve';
   const shown = await guest.refused('below-reserve');
   assert.match(shown, /REMOTE_AGENT_UNAVAILABLE/);
   assert.match(shown, /owner quota reserve/);

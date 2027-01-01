@@ -124,6 +124,7 @@ export async function createShareWorld(t: Pick<TestContext, 'after' | 'mock'>, o
     let next = databases.get(owner);
     if (!next) {
       const db = new Database(':memory:');
+      db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
       databases.set(owner, next = { db, client: createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) }) });
     }
     setCurrentDbClient(client = next.client, owner);

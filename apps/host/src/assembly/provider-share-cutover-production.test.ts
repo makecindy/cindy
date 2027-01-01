@@ -19,7 +19,7 @@ test('the production wiring brings up the plain device link and keeps sharing cl
     eventHub: f.hub, profileHolds: { subscribe: () => () => {} }, profileWritableListeners: writable, layout: { version: 'test' }, runtime: { owner: f.owner },
     inputQueue: { isHeldForDesktop: () => f.state.held, profileHoldGeneration: () => f.state.hold }, agentGraph: null, providerConfig: null,
     currentGateway: refuse('gateway'), listProviders: refuse('providers'),
-    hostProviderBindings: { readProviderGroupBinding: refuse('bindings') }, hostProviderGroups: { readProviderGroup: refuse('groups') },
+    hostModelGroups: { refresh: refuse('model catalog') }, hostProviderBindings: { readProviderGroupBinding: refuse('bindings') }, hostProviderGroups: { readProviderGroup: refuse('groups') },
   }) as unknown as HostProviderShareCutoverServices;
   const built: unknown[] = [];
   let stops = 0;
@@ -27,7 +27,7 @@ test('the production wiring brings up the plain device link and keeps sharing cl
     groupOwner: () => null, deviceLink: () => null, onDesktopSettingsCommitted: () => () => {},
     buildLink(directory) { built.push(directory); return { stop() { stops++; } }; },
     confirmations: () => null, pluginEngines: refuse('plugin engines'), remoteAccess: refuse('remote access'), usageService: refuse('usage'),
-    enterpriseQuota: refuse('quota'), credentials: refuse('credentials'), availabilityPolicy: refuse('availability'), codexRuntime: refuse('codex'),
+    enterpriseQuota: refuse('quota'), credentials: refuse('credentials'), availabilityPolicy: refuse('availability'), fastPolicies: refuse('fast policies'),
     pricing: { getGatewayModelPricing: refuse('pricing') },
   } satisfies HostProviderShareCutoverRuntime);
   t.after(() => cutover.close());

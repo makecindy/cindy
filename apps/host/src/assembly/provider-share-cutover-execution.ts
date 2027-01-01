@@ -62,6 +62,7 @@ export interface HostShareCutoverExecutionDeps {
   session(): DelegationSession | null;
   onBoundary(listener: () => void): () => void;
   runHost(): RemoteAgentHost | null;
+  refreshModelCatalog?(): Promise<unknown>;
 }
 
 function unavailable(): never {
@@ -140,6 +141,7 @@ export function createHostShareCutoverExecution(deps: HostShareCutoverExecutionD
     admit() { if (deps.lists.isProfileHeld() || !active()?.writable()) unavailable(); },
     selfDeviceId: deps.selfDeviceId,
     connect,
+    ...(deps.refreshModelCatalog ? { refreshModelCatalog: deps.refreshModelCatalog } : {}),
     invokeMemberAccountCheck: async (device, channel, args, check) => {
       const reply = await link().invokeRemoteAgent(device, channel, args, { beforeDispatch: check, noResultCache: true });
       return reply.ok ? { ok: true, result: reply.result } : { ok: false, error: reply.error?.message ?? 'unavailable' };

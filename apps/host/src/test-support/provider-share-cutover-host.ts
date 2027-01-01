@@ -1,17 +1,20 @@
 import '../boot-settings.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, REMOTE_AGENT_CHANNEL, providerShareHostPeer, resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
+import { controlFileVersion } from '../../../desktop/src/main/device-link/controlCommitCore.js';
+import { DEVICE_LINK_SETTINGS_FILE } from '../../../desktop/src/main/device-link/newProfileDefaults.js';
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { createProfileHoldNotifier } from '../agent/profile-hold.js';
 import { createHostBuiltinRemoteHosting, type HostBuiltinRemoteHostingPorts } from '../agent/remote-agent-builtin-hosting.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
-import { readHostBoundSubscriptionBelowReserve } from '../device-link-usage-plugins.js';
+import { readHostBoundSubscriptionReserveHold } from '../device-link-usage-plugins.js';
 import { createHostDeviceLink, type HostDeviceLinkPorts } from '../device-link.js';
 import { shareActivationFixture, SWITCHED_ON } from './provider-share-activation-fixture.js';
 import {
@@ -33,7 +36,7 @@ type Link = ReturnType<typeof createHostDeviceLink>;
 export interface CutoverHostOptions {
   readonly change?: Partial<HostProviderShareCutoverDeps>;
   readonly link?: Partial<HostDeviceLinkPorts>;
-  readonly reserve?: { readonly percent: number; below?(...args: Parameters<HostBuiltinRemoteHostingPorts['readBoundSubscriptionBelowReserve']>): boolean | undefined };
+  readonly reserve?: { readonly percent: number; below?(...args: Parameters<HostBuiltinRemoteHostingPorts['readBoundSubscriptionBelowReserve']>): Awaited<ReturnType<HostBuiltinRemoteHostingPorts['readBoundSubscriptionBelowReserve']>> };
   readonly claude?: HostSubscriptionAccountsDeps['claude'];
   readonly server?: (path: string, body: unknown) => unknown;
   readonly plugins?: Partial<NonNullable<ReturnType<HostProviderShareCutoverDeps['pluginEngines']>>>;
@@ -73,11 +76,13 @@ export async function cutoverHost(t: TestContext, options: CutoverHostOptions = 
     modelAccess: () => domain.pluginEngines.remoteModelAccess as never,
     piAgentHome: () => path.join(f.profile, 'pi-agent-home'),
     readInheritedReserve: () => options.reserve?.percent ?? 0,
-    readBoundSubscriptionBelowReserve: async (...args) => options.reserve?.below ? options.reserve.below(...args) : readHostBoundSubscriptionBelowReserve(...args),
+    readBoundSubscriptionBelowReserve: async (...args) => options.reserve?.below ? options.reserve.below(...args) : readHostBoundSubscriptionReserveHold(...args),
     readBoundPluginEngineBelowReserve: async () => undefined,
     purge: { claudeTranscripts: async () => {}, claudeArtifacts: async () => {}, piSubagentRuns: async () => {} },
+    ...groupCutover.hostingPorts,
   });
-  const attachedWhenServerIsAsked: Array<boolean | undefined> = [];
+  const attachedWhenServerIsAsked: Array<boolean | undefined> = [], fastChanged = { count: 0 };
+  const fastPolicies = { async notifySubscriptionFastPolicyChanged() { fastChanged.count++; } };
   let link: Link | null = null;
 
   const policy = createAvailabilityPolicy(async () => {});
@@ -109,7 +114,7 @@ export async function cutoverHost(t: TestContext, options: CutoverHostOptions = 
         createWebSocket: (url: string, headers: Record<string, string>) => new WebSocket(url, { headers }),
         invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
         createRuntimeSession: async () => { throw new Error('unused'); }, closeRuntimeSession: async () => {},
-        profileHold: () => null, profileHoldGeneration: () => f.state.hold,
+        profileHold: () => null, profileHoldGeneration: () => f.state.hold, disableShareAvailability: async () => {},
         remoteAgentPluginEngines: { getMaker: () => maker.maker, isOffered: () => true, supportsHostToolsOnly: () => true, checkHostedReserve: builtinHosting.checkHostedReserve },
         remoteAgentBuiltinHosting: builtinHosting,
         ...options.link,
@@ -165,15 +170,16 @@ export async function cutoverHost(t: TestContext, options: CutoverHostOptions = 
   groupCutover.start(services, {
     deviceLink: () => link as never, codexRuntime: () => null, remoteProviderAccess: () => remoteAccess,
     remoteModelAccess: () => ({ allows: () => true }), hostUsageService: () => null, runtimeSelection: () => null,
-    withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+    fastPolicies: () => fastPolicies, withAvailabilityPolicyMutation: async (_providerId, work) => work(),
     partyUsage: () => cutover.partyUsage(), shareApprovals: () => cutover.approvals(), shareExecution: () => sharedModelGroup,
     ...options.group,
   });
   const accounts = agents ? null : createHostSubscriptionAccounts({
     remoteInvocationAllowed: () => remoteAccess.isRemoteProviderInvocationAllowed(),
-    claude: options.claude ?? { refreshClaudeCliLoginStatus: async () => ({ loggedIn: false }) as never, readClaudeCliPlanUsage: async () => null },
+    claude: options.claude ?? { runClaudeCliLogin: async () => assert.fail('no sign-in'), refreshClaudeCliLoginStatus: async () => ({ loggedIn: false }) as never, readClaudeCliPlanUsage: async () => null },
     codexHome: () => path.join(f.profile, 'codex-home'), legacyCodexProvider: () => ({ authenticated: false }), held: () => f.state.held, holdGeneration: () => f.state.hold,
     changed() {}, assertWritable() {}, outboundFetch: async () => assert.fail('no account request'),
+    profileDir: f.profile, republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null,
   });
   t.after(() => accounts?.close());
   const cutover = assembled = createHostProviderShareCutover(deps);
@@ -190,6 +196,18 @@ export async function cutoverHost(t: TestContext, options: CutoverHostOptions = 
     rgPath: () => path.join(f.profile, 'rg'), mcpProviders: [], prepareMcpBridge: async () => null, disabledSkillPaths: () => [],
   });
   assert.ok(groupCutover.owner()?.providerGroupCommand());
+
+  function desktopCommits(change?: (settings: { revokedControllers?: string[]; remoteControlEnabled?: boolean }) => void) {
+    const file = path.join(f.profile, DEVICE_LINK_SETTINGS_FILE);
+    if (change) {
+      const settings = JSON.parse(readFileSync(file, 'utf8'));
+      change(settings);
+      writeFileSync(`${file}.desktop`, JSON.stringify(settings), { mode: 0o600 });
+      renameSync(`${file}.desktop`, file);
+    }
+    const version = controlFileVersion(file);
+    for (const listener of [...settingsWritten]) listener(version);
+  }
 
   async function begin() {
     await cutover.begin();
@@ -237,5 +255,5 @@ export async function cutoverHost(t: TestContext, options: CutoverHostOptions = 
     f.state.held = false;
     for (const listener of [...writable]) listener();
   };
-  return { f, relay, maker, agents, sharedModels, sharedModelGroup, get tasks() { return sharedModelTasks!; }, get accounts() { return accounts ?? assert.fail('the agents own the accounts'); }, cutover, groupCutover, links, attachedWhenServerIsAsked, begin, guest, hold, release, link: () => link };
+  return { f, relay, maker, agents, fastChanged, sharedModels, sharedModelGroup, get tasks() { return sharedModelTasks!; }, get accounts() { return accounts ?? assert.fail('the agents own the accounts'); }, cutover, groupCutover, links, attachedWhenServerIsAsked, begin, guest, hold, release, desktopCommits, link: () => link };
 }

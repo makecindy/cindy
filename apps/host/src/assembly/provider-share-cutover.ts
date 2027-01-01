@@ -47,7 +47,7 @@ import {
   type HostProviderShareBoundarySources,
 } from './provider-share-boundary.js';
 import { createHostShareDeletion, type HostShareAccess } from './provider-share-deletion.js';
-import { createHostShareCutoverExecution, type HostShareCutoverGroupOwner } from './provider-share-cutover-execution.js';
+import { createHostShareCutoverExecution, type HostShareCutoverExecution, type HostShareCutoverGroupOwner } from './provider-share-cutover-execution.js';
 import {
   createHostProviderShareDeviceLinkInboundBridge,
   type ProviderShareDeviceLinkInboundBridge,
@@ -100,6 +100,7 @@ export interface HostProviderShareCutoverDeps {
   readonly directoryServices: ProviderDirectoryServices;
   readonly boundaryServices: HostProviderShareBoundarySources['services'];
   onDesktopSettingsCommitted: HostProviderShareBoundarySources['onDesktopSettingsCommitted'];
+  refreshModelCatalog?(): Promise<unknown>;
   onWritable(listener: () => void): () => void;
   publish: HostProviderShareEventsDeps['publish'];
   notifyRemotePush?(deviceId: string, channel: string): void;
@@ -158,7 +159,7 @@ interface ActiveCutoverRound {
   readonly bridge: ProviderShareDeviceLinkInboundBridge;
   readonly ownerActivation: { close(): Promise<void> };
   readonly adapter: HostProviderShareOwnerDeviceLinkAdapter;
-  readonly execution: { close(): Promise<void> };
+  readonly execution: Pick<HostShareCutoverExecution, 'close' | 'direct'>;
   readonly deletion: { close(): void };
   authorizeDelegation(request: DelegationRequest): Promise<boolean>;
   partyUsage(): HostShareService['attribution']['party'] | null;
@@ -345,13 +346,7 @@ export function createHostProviderShareCutover(deps: HostProviderShareCutoverDep
       },
     };
 
-    const policyRevision = () => {
-      const link = deps.deviceLink();
-      const settingsGen = boundary.lifecycle.lists.sharingPolicyGeneration();
-      const read = link?.settings.inspectDeviceLinkSettings();
-      const revokedCount = read?.status === 'ready' ? read.value.revokedControllers.length : 0;
-      return settingsGen * 1024 + revokedCount;
-    };
+    const policyRevision = () => boundary.lifecycle.lists.sharingPolicyGeneration();
     const listProviders = () => deps.listProviders({ allowSideEffects: false });
 
     let service: HostShareService | null = null;
@@ -373,6 +368,7 @@ export function createHostProviderShareCutover(deps: HostProviderShareCutoverDep
       shareAllowed: deletion.shareAllowed,
       providerEpoch: deps.remoteProviderEpoch,
       policyRevision,
+      ...(deps.refreshModelCatalog ? { refreshModelCatalog: deps.refreshModelCatalog } : {}),
       agentAvailable: kind => bridge.inboundDeps.builtin?.isAgentAvailable(kind) === true,
       service: () => service,
       guests: guestRuntime,
@@ -711,7 +707,7 @@ export function createHostProviderShareCutover(deps: HostProviderShareCutoverDep
   function deviceLinkOptions(
     directory: ShareDirectoryOwner | null,
     fallbackDirectory: HostDeviceLinkPorts['providerDirectory'],
-  ): Pick<HostDeviceLinkPorts, 'providerDirectory' | 'sharePeerPush' | 'providerShareGuestInbound'> {
+  ): Pick<HostDeviceLinkPorts, 'providerDirectory' | 'sharePeerPush' | 'providerShareGuestInbound' | 'withdrawLentShareTasks'> {
     if (!directory) {
       return { providerDirectory: fallbackDirectory };
     }
@@ -719,7 +715,10 @@ export function createHostProviderShareCutover(deps: HostProviderShareCutoverDep
     return {
       providerDirectory: directory,
       sharePeerPush: () => (round && !round.disposed ? round.opened?.sharePeerPush ?? null : null),
-      ...(round && !round.disposed ? { providerShareGuestInbound: round.adapter.seam } : {}),
+      ...(round && !round.disposed ? {
+        providerShareGuestInbound: round.adapter.seam,
+        withdrawLentShareTasks: async () => { if (!round.disposed) await round.execution.direct.refresh(); },
+      } : {}),
     };
   }
 

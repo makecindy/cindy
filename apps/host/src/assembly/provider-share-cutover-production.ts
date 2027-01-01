@@ -6,6 +6,7 @@ import { listPluginEngineViewsForAdmission } from '../../../desktop/src/main/mak
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import type { User as AccountUser } from '../../../desktop/src/shared/authUser.js';
 import type { createHostCodexRuntime } from '../agent/codex-runtime.js';
+import type { createHostModelGroups } from '../agent/model-groups.js';
 import type { createHostAgentGraph } from '../agent/runtime.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { hostPackageRegion } from '../auth/region-policy.js';
@@ -32,6 +33,7 @@ export type HostProviderShareCutoverServices = Deps['directoryServices'] & Omit<
   readonly accountUser: AccountUser | null;
   readonly agentGraph: ReturnType<typeof createHostAgentGraph> | null;
   readonly eventHub: SharedWiringServices['eventHub'];
+  readonly hostModelGroups: Pick<ReturnType<typeof createHostModelGroups>, 'refresh'>;
   readonly hostProviderBindings: Pick<Deps, 'readProviderGroupBinding'>;
   readonly hostProviderGroups: { readProviderGroup: Deps['readGroup'] };
   readonly layout: { readonly version: string };
@@ -40,7 +42,7 @@ export type HostProviderShareCutoverServices = Deps['directoryServices'] & Omit<
 
 export interface HostProviderShareCutoverRuntime extends Pick<Deps,
   'availabilityPolicy' | 'buildLink' | 'credentials' | 'deviceLink' | 'enterpriseQuota' | 'groupOwner' | 'onDesktopSettingsCommitted' | 'onSharingChanged' | 'pricing' | 'usageService'> {
-  codexRuntime(): Pick<ReturnType<typeof createHostCodexRuntime>, 'fastPolicies'> | null;
+  fastPolicies(): Pick<ReturnType<typeof createHostCodexRuntime>['fastPolicies'], 'createSubscriptionFastPolicy'>;
   confirmations(): Pick<ReturnType<typeof createHostConfirmations>, 'captureDocument'> | null;
   pluginEngines(): PluginEngines | null;
   remoteAccess(): HostShareAccess & { isRemoteProviderInvocationAllowed(providerId: string): boolean; remoteProviderAccessEpoch(providerId: string): string } | null;
@@ -127,10 +129,11 @@ export function wireHostProviderShareCutover(services: HostProviderShareCutoverS
     maker: () => services.agentGraph?.maker ?? null,
     credentials: runtime.credentials,
     availabilityPolicy: runtime.availabilityPolicy,
+    refreshModelCatalog: () => services.hostModelGroups.refresh(),
     readGroup: providerId => services.hostProviderGroups.readProviderGroup(providerId),
     readProviderGroupBinding: id => services.hostProviderBindings.readProviderGroupBinding(id),
     createFastModePolicy: (sessionId, providerId, requireGroupPolicy) =>
-      runtime.codexRuntime()?.fastPolicies.createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
+      runtime.fastPolicies().createSubscriptionFastPolicy(sessionId, providerId, requireGroupPolicy),
     pushes: { providerChanged: () => announce({}), catalogChanged: providerId => announce({ providerId }) },
     fetch: (input, init) => hostOutbound.outboundFetch(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init),
     createWebSocket: (url, headers) => openSocket(url, { headers }),
@@ -140,4 +143,20 @@ export function wireHostProviderShareCutover(services: HostProviderShareCutoverS
   attachProviderShareEntry(services, cutover.entry);
   attachProviderShareDirectory(services, cutover.directory);
   return cutover;
+}
+
+export function ownedDeviceLink(link: { stop(): Promise<void> }, current: () => unknown, release: () => void, retire: () => void) {
+  let stopped = false;
+  return {
+    async stop(): Promise<void> {
+      if (stopped) return;
+      stopped = true;
+      try {
+        if (current() === link) release();
+        retire();
+      } finally {
+        await link.stop();
+      }
+    },
+  };
 }

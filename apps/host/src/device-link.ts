@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { holdError, requestHold, runHostRequest, type ProfileHold } from './agent/profile-hold.js';
 import { requestPluginOauth, invalidatePluginOauth, supportsRemotePluginOauth } from '../../desktop/src/main/plugin-oauth/runtime.js';
 import WebSocket from 'ws';
@@ -530,6 +531,7 @@ export interface HostDeviceLinkPorts {
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
   remoteAgentBuiltinHosting?: HostBuiltinRemoteHosting;
+  withdrawLentShareTasks?(): Promise<void>;
   providerShareGuestInbound?: (host: {
     current(): boolean;
     assertCurrent(): void;
@@ -564,6 +566,7 @@ export interface HostDeviceLinkPorts {
       | 'ownerModelAllowed'
       | 'readHostedSessionProvider'
       | 'purgeHostedTranscripts'
+      | 'fastPolicy'
       | 'settleContextWindowBudget'
       | 'getTextGenerator'
       | 'textAdmission'
@@ -3091,6 +3094,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let agentNetWasActive = agentNet?.active() ?? false;
   let remoteAgentHost: RemoteAgentHost | null = null;
   let offRemoteAgentAccess: (() => void) | null = null;
+  let recheckGuestAccess: (() => void) | null = null;
   if (deps.remoteAgentPluginEngines) {
     const pluginHost = deps.remoteAgentPluginEngines;
     if (shareGuestInbound) {
@@ -3110,10 +3114,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         dispatch.setProviderShareAccess(shareGuestInbound.providerShareAccess);
         dispatch.setRemoteAgentHandler(shareGuestInbound.createRemoteAgentHandler(host));
         shareGuestInbound.attachRunHost(host);
-        offRemoteAgentAccess = pluginHost.onAccessChanged?.(() => {
+        const stopUnauthorizedGuests = () => {
+          shareGuestInbound.onAccessChanged?.();
+          void host.abortControllers(controller => isProviderSharePeer(controller)
+            && !shareGuestInbound.remoteAgentHostDeps.isControllerAuthorized(controller));
+        };
+        const offModelAccess = pluginHost.onAccessChanged?.(() => {
           shareGuestInbound.onAccessChanged?.();
           void host.revalidateModelAccess();
-        }) ?? null;
+        });
+        const recheck = () => { queueMicrotask(() => { if (recheckGuestAccess === recheck) stopUnauthorizedGuests(); }); };
+        const offControlAccess = access.onRemoteControlAccessChanged(recheck);
+        recheckGuestAccess = recheck;
+        offRemoteAgentAccess = () => { recheckGuestAccess = null; offControlAccess(); offModelAccess?.(); };
       } catch (error) {
         dispatch.setProviderShareAccess(null);
         dispatch.setRemoteAgentHandler(null);
@@ -3799,6 +3812,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let daemonEdgeStatus: { connected: boolean; issue: string | null } | null = null;
   let lastRemotePluginControlEnabled: boolean | null = null;
   let lastRemotePluginRevoked = new Set<string>();
+  let leavingRelay: Promise<void> | null = null;
 
   const isRemotePluginPeerBaseEligible = (peerId: string): boolean => {
     const localSettings = settings.readDeviceLinkSettings();
@@ -3992,6 +4006,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     for (const id of lastRemotePluginRevoked) {
       if (!nextRevoked.has(id)) remotePluginCallService.onPeerRestored(id);
     }
+    if ([...nextRevoked].some(id => !lastRemotePluginRevoked.has(id))) recheckGuestAccess?.();
     lastRemotePluginRevoked = nextRevoked;
     if (delegatedToDaemon || !deps.canRegister() || value.remoteControlEnabled || issue === 'device-removed') releaseSetupWindows();
     for (const window of setupWindows.values()) {
@@ -4025,10 +4040,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     if (!value.remoteControlEnabled || !deps.canRegister()) {
       dispatch.dropAllControllers(client, 'toggle-off');
-      if (!setupWindows.size) {
-        client.stop();
-        agentNet?.close();
-      }
+      if (!setupWindows.size) leaveRelay();
       releaseAppsInBackground();
     } else {
       client.start();
@@ -4041,6 +4053,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
     }
   };
+  function leaveRelay(): void {
+    const withdraw = deps.canRegister() && client.getStatus() === 'online' ? deps.withdrawLentShareTasks : undefined;
+    if (!withdraw) {
+      client.stop();
+      agentNet?.close();
+      return;
+    }
+    leavingRelay ??= Promise.race([Promise.resolve().then(withdraw).catch(() => {}), delay(3_000, undefined, { ref: false })]).finally(() => {
+      leavingRelay = null;
+      if (closed || setupWindows.size || settings.readDeviceLinkSettings().remoteControlEnabled) return;
+      client.stop();
+      agentNet?.close();
+    });
+  }
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();

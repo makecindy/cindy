@@ -46,14 +46,14 @@ import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ip
 import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
-import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
+import type { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
 import {
   createHostAvailabilityRevocation,
   createHostLegacyShareAvailabilityDisabler,
   type HostLegacyShareAvailabilityDisableOptions,
 } from './assembly/agent-net-pool-revoke.js';
 import type { HostProviderShareCutover } from './assembly/provider-share-cutover.js';
-import { wireHostProviderShareCutover } from './assembly/provider-share-cutover-production.js';
+import { ownedDeviceLink, wireHostProviderShareCutover } from './assembly/provider-share-cutover-production.js';
 import { configureWindowsDirectoryPin } from '../../desktop/src/main/utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from '../../desktop/src/main/windowsAtomicRename.js';
 import { isDefinitiveRefreshError } from '../../desktop/src/main/authRefreshError.js';
@@ -4917,20 +4917,11 @@ providerGroupCutover.start(hostWiringServices, {
   shareExecution: () => sharedModelGroupPort,
 });
 const providerShareCutover: HostProviderShareCutover = wireHostProviderShareCutover(hostWiringServices, {
-  groupOwner: providerGroupCutover.owner,
-  onSharingChanged: sharedModelSource.sharingChanged,
-  deviceLink: () => deviceLink,
-  buildLink: directory => startDeviceLink(directory),
-  onDesktopSettingsCommitted: listener => hostSettingsObservation.onDesktopSettingsCommitted(listener),
-  confirmations: () => hostConfirmations,
-  pluginEngines: () => pluginEngines,
-  remoteAccess: () => remoteProviderAccessStore,
-  pricing: usagePricing,
-  usageService: () => hostUsageService,
-  enterpriseQuota: () => hostEnterpriseQuota,
-  credentials: () => ownerCredentials,
-  availabilityPolicy: () => availabilityPolicy,
-  codexRuntime: () => codexRuntime,
+  groupOwner: providerGroupCutover.owner, buildLink: startDeviceLink, onSharingChanged: sharedModelSource.sharingChanged,
+  onDesktopSettingsCommitted: hostSettingsObservation.onDesktopSettingsCommitted, fastPolicies: hostFastPolicies,
+  deviceLink: () => deviceLink, confirmations: () => hostConfirmations, pluginEngines: () => pluginEngines,
+  remoteAccess: () => remoteProviderAccessStore, credentials: () => ownerCredentials, availabilityPolicy: () => availabilityPolicy,
+  pricing: usagePricing, usageService: () => hostUsageService, enterpriseQuota: () => hostEnterpriseQuota,
 });
 const ipcRoute = createSkillhubHostIpcRoute({
   deletionReplies: true,
@@ -7716,27 +7707,15 @@ function startDeviceLink(
   refreshCompanionRuntime?.();
   startupResume.start();
   hostAvailabilityRevocation?.attachDeviceLink(deviceLink);
-  let stopped = false;
-  return {
-    async stop() {
-      if (stopped) return;
-      stopped = true;
-      try {
-        if (deviceLink === createdLink) {
-          deviceLink = null;
-          refreshCompanionRuntime = undefined;
-          unsubscribeCompanionAuth?.();
-          unsubscribeCompanionAuth = undefined;
-          groupEntry?.stopExecution();
-          companionAssembly?.handOff();
-          providerShareCutover.notifyDeviceLinkReplaced();
-        }
-        hostSettingsObservation.retire();
-      } finally {
-        await createdLink.stop();
-      }
-    },
-  };
+  return ownedDeviceLink(createdLink, () => deviceLink, () => {
+    deviceLink = null;
+    refreshCompanionRuntime = undefined;
+    unsubscribeCompanionAuth?.();
+    unsubscribeCompanionAuth = undefined;
+    groupEntry?.stopExecution();
+    companionAssembly?.handOff();
+    providerShareCutover.notifyDeviceLinkReplaced();
+  }, hostSettingsObservation.retire);
 }
 
 function disableShareAvailability(shareId: string, options?: HostLegacyShareAvailabilityDisableOptions): Promise<void> {
