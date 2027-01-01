@@ -119,6 +119,10 @@ test('a release only takes the renderer build of its own region', () => {
     assert.doesNotThrow(() => assertWebRegion(cn, 'cn'));
     assert.throws(() => assertWebRegion(cn, 'global'), /is for cn, not global/);
     assert.throws(() => assertWebRegion(web('none', 'export const x=1;'), 'cn'), /Cannot read the region/);
+    const cnBacktick = web('cn-backtick', 'MZ(e={MODE:`production`,VITE_CINDY_AUTH_REGION:`cn`});', 'export const x=1;');
+    assert.deepEqual(readWebRegions(cnBacktick), ['cn']);
+    assert.doesNotThrow(() => assertWebRegion(cnBacktick, 'cn'));
+    assert.throws(() => assertWebRegion(web('unterminated', 'a={VITE_CINDY_AUTH_REGION:"cn`}'), 'cn'), /Cannot read the region/);
     assert.throws(() => assertWebRegion(web('mixed', 'a={VITE_CINDY_AUTH_REGION:"cn"}', 'b={VITE_CINDY_AUTH_REGION:"global"}'), 'cn'),
       /is for cn, global, not cn/);
   } finally {

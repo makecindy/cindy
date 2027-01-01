@@ -17,6 +17,18 @@ export function teammateRuntimeInstructionItem(instructions: string) {
   };
 }
 
+export function userPromptInstructionItem(instructions: string) {
+  const hash = createHash('sha256').update(instructions).digest('hex');
+  const marker = `<!-- user-prompt-runtime-context:${hash} -->`;
+  return {
+    marker,
+    item: {
+      type: 'message', role: 'developer',
+      content: [{ type: 'input_text', text: `${marker}\nCurrent user instructions replace earlier host-provided user instructions. Conversation history remains intact.\n\n${instructions}` }],
+    },
+  };
+}
+
 function tailInstructionState(tail: string, marker: string, truncated: boolean): 'current' | 'stale' | 'unknown' {
   const lines = tail.split('\n');
   if (truncated) lines.shift();

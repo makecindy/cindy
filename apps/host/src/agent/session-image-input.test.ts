@@ -60,7 +60,7 @@ test('createHostMakerLifecycleHooks blocks image input on non-vision CC and Code
   t.after(() => clearSessionProvider(sessionId));
 
   const hooks = createHostMakerLifecycleHooks(
-    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+    { prepareStartOptions: async () => {}, preparePersonalization: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
     {
       readSessionForRun: undefined,
       modelContext: {

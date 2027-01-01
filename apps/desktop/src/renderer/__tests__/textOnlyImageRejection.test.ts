@@ -23,7 +23,7 @@ vi.mock('@/lib/sessionService', () => ({
 vi.mock('@/lib/sessionsBus', () => ({
   emitPatch: vi.fn(), emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: vi.fn(),
 }));
-vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '' }));
+vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '', getUserPromptRevision: () => undefined }));
 vi.mock('@/lib/memorySettingsStore', () => ({ getMakerMemoryEnabled: () => true }));
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),

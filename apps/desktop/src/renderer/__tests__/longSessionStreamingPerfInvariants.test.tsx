@@ -81,7 +81,7 @@ vi.mock('@/lib/sessionsBus', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/sessionsBus')>()),
   emitPatch: vi.fn(),
 }));
-vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '' }));
+vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '', getUserPromptRevision: () => undefined }));
 vi.mock('@/lib/memorySettingsStore', () => ({ getMakerMemoryEnabled: () => true }));
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),

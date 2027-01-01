@@ -73,7 +73,7 @@ async function fixture(context: TestContext) {
   const live = new Map<string, Session>();
   const checkTurnProvider = createTurnProviderCheck({ listProviderViews: config.currentViews, isGroupTask: id => groups.has(id) });
   const hooks = createHostMakerLifecycleHooks(
-    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+    { prepareStartOptions: async () => {}, preparePersonalization: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
     { checkTurnProvider });
   const queue = createInputQueue({ getOwner: getCurrentDbClientSnapshot, hub: { publish() {} }, checkTurnProvider,
     getMaker: () => ({ getSession: (id: string) => live.get(id) }),

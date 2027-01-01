@@ -106,6 +106,7 @@ import {
   hydrateSessionProvider,
 } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import {
   CredentialModeSwitchBusyError,
   crossesCodexSessionCustomProviderIdentity,
@@ -3524,6 +3525,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
       } catch (err) {
         await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, session.id);
         throw err;
+      }
+    }
+
+    await whenUserPromptInvalidationSettled();
+    if (session.hasPendingSoftRetirement?.() || session.hasStartedClosing?.()) {
+      if (
+        session.hasStartedClosing?.()
+        || (await session.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
+      ) {
+        this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
+        session = await this.createSession(createSessionOpts, ctx.signal, holder.assertOwner);
+        this.runtime.wireSessionToIpc(session);
       }
     }
 

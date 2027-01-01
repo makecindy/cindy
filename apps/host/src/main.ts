@@ -18,6 +18,7 @@ import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
+import { resetColdCodexMarkerSweep } from '../../desktop/src/main/maker-host/user-prompt-runtime-invalidation.js';
 import { recordManagedCutoverRestart } from './agent/cutoverRestartDiagnosticCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
@@ -2880,6 +2881,7 @@ async function ensureRuntime(
         request: (session, request, signal, isCurrent) =>
           interactionBroker.requestHost(session.id, request, signal, { session, isCurrent }),
       }),
+      personalizationChanged: ownerStamp => eventHub.publish({ type: 'plugin_push', channel: 'personalization:changed', payload: null, ownerStamp }),
       sharedModels: {
         source: sharedModelSource,
         realm: hostAccountRealm,
@@ -6026,6 +6028,7 @@ function disposeOwnerRuntime(): Promise<void> {
 }
 
 async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: MaintenanceHolderRetirer): Promise<void> {
+  resetColdCodexMarkerSweep();
   liveRuntime.retire();
   const retiring = productionOwner;
   productionOwner = undefined;

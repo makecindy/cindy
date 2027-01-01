@@ -52,6 +52,7 @@ import type {
   AgentSessionTeardownOptions,
   AgentSessionTeardownReason,
   BaseAgent,
+  BotRuntimeProfile,
   StartSessionOptions,
   OneShotOptions,
   RefreshLocalModelsOptions,
@@ -69,6 +70,54 @@ export interface SessionBeforeStartContext {
   remoteHostId?: string;
 }
 
+export function consumesStartupUserPrompt(kind: EngineKind): boolean {
+  switch (kind) {
+    case 'claude-code':
+    case 'codex':
+    case 'pi':
+      return true;
+    case 'acp':
+      return false;
+    default: {
+      const exhaustive: never = kind;
+      void exhaustive;
+      return true;
+    }
+  }
+}
+
+export interface StartupUserPromptConsumerShape {
+  agentKind: EngineKind;
+  consumesStartupUserPrompt?: false;
+  remoteHostId?: string | null;
+  agentDeviceId?: string;
+  reviewMode?: true;
+  botRuntimeProfile?: BotRuntimeProfile;
+  isolatedBot?: boolean;
+}
+
+export function startReadsLocalStartupUserPrompt(shape: StartupUserPromptConsumerShape): boolean {
+  return consumesStartupUserPrompt(shape.agentKind) && !startupShapeExcludedFromLocalUserPrompt(shape);
+}
+
+export function startupShapeExcludedFromLocalUserPrompt(
+  shape: Pick<StartupUserPromptConsumerShape, 'remoteHostId' | 'agentDeviceId' | 'reviewMode' | 'botRuntimeProfile' | 'isolatedBot' | 'consumesStartupUserPrompt'>,
+): boolean {
+  return shape.consumesStartupUserPrompt === false
+    || Boolean(shape.remoteHostId)
+    || Boolean(shape.agentDeviceId)
+    || shape.reviewMode === true
+    || shape.isolatedBot === true
+    || isolatedBotProfile(shape.botRuntimeProfile) !== undefined;
+}
+
+export function resumeReadsLocalCodexHistoryMarker(
+  shape: Pick<StartupUserPromptConsumerShape, 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'reviewMode' | 'botRuntimeProfile' | 'isolatedBot'>,
+): boolean {
+  return shape.agentKind === 'codex'
+    && !startupShapeExcludedFromLocalUserPrompt(shape);
+}
+
 export interface SessionStartFailureContext {
   sessionId: string;
   options: CreateSessionOptions;
@@ -81,6 +130,7 @@ export interface SessionLifecycleHooks {
   beforeTurn?: (session: Session, signal?: AbortSignal, start?: Readonly<CreateSessionOptions>) => Promise<void>;
   assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   prepareStartOptions?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
+  assertStartCurrent?: (sessionId: string, options: CreateSessionOptions) => void;
   onBeforeStart?: (context: SessionBeforeStartContext) => void | Promise<void>;
   onStartSucceeded?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   beforeSessionPublish?: (session: Session, options: CreateSessionOptions) => Promise<void>;
@@ -118,6 +168,8 @@ export interface MakerDeps {
   lifecycleHooks?: SessionLifecycleHooks;
   makerMemory?: MakerMemoryManager;
   toolLoopReviewer?: import('./agents/shared/tool-loop-review.js').ToolLoopReviewer;
+  startupPromptRevision?: () => string | null | undefined;
+  whenColdCodexMarkerSweepSettled?: () => Promise<void>;
 }
 
 export class SessionCreationCleanupPendingError extends Error {
@@ -449,6 +501,8 @@ export class Maker {
   protected readonly logger: Logger;
   protected readonly lifecycleHooks: SessionLifecycleHooks;
   protected readonly activeSessions = new Map<string, Session>();
+  private readonly isolatedBotSessionIds = new Set<string>();
+  private readonly voidedCodexHistoryMarkers = new Set<string>();
   protected readonly listeners = new Set<MakerEventListener>();
   private readonly inFlightSessionCreations = new Map<
     string,
@@ -461,6 +515,7 @@ export class Maker {
   private readonly pendingLocalEngineCreations = new Set<{ kind: EngineKind; promise: Promise<unknown> }>();
   private shutdownStarted = false;
   private localPiPackageRuntimeGeneration = 0;
+  onStaleStartupPromptRetired?: (session: Session) => void | Promise<void>;
   private mcpHotMountGeneration = 0;
   private readonly failedHandleCleanups = new Map<string, FailedHandleCleanup>();
   private readonly activeCodexThreadClaims = new Map<string, CodexThreadClaimOwner>();
@@ -473,6 +528,20 @@ export class Maker {
   private readonly startDeviceAgentSession: MakerDeps['startDeviceAgentSession'];
   private readonly listFallbackPluginEngineSkills: MakerDeps['listFallbackPluginEngineSkills'];
   private readonly createOneShotUsageRecorder: MakerDeps['createOneShotUsageRecorder'];
+  private readonly startupPromptRevision: MakerDeps['startupPromptRevision'];
+  private readonly whenColdCodexMarkerSweepSettled: MakerDeps['whenColdCodexMarkerSweepSettled'];
+
+  private async notifyStartFailedAfterColdMarkerBarrier(
+    notifyStartFailed: (stage: 'prepare', error: unknown) => Promise<void>,
+    sessionId: string,
+  ): Promise<void> {
+    try {
+      await this.whenColdCodexMarkerSweepSettled?.();
+    } catch (error) {
+      await notifyStartFailed('prepare', error);
+      throw error;
+    }
+  }
 
   constructor(deps: MakerDeps) {
     this.agents = deps.agents;
@@ -481,6 +550,8 @@ export class Maker {
     this.startDeviceAgentSession = deps.startDeviceAgentSession;
     this.listFallbackPluginEngineSkills = deps.listFallbackPluginEngineSkills;
     this.toolLoopReviewer = deps.toolLoopReviewer;
+    this.startupPromptRevision = deps.startupPromptRevision;
+    this.whenColdCodexMarkerSweepSettled = deps.whenColdCodexMarkerSweepSettled;
     this.logger = deps.logger;
     this.lifecycleHooks = deps.lifecycleHooks ?? {};
     this.makerMemory = deps.makerMemory;
@@ -660,6 +731,13 @@ export class Maker {
     const localPiPackageGeneration = (
       opts.agentKind === 'pi' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
     ) ? this.localPiPackageRuntimeGeneration : null;
+    const staleLocalStartupCause = (): 'pi-package' | null => {
+      if (
+        localPiPackageGeneration !== null
+        && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
+      ) return 'pi-package';
+      return null;
+    };
 
     this.logger.debug('createSession ↓', {
       localSessionId: id,
@@ -745,12 +823,17 @@ export class Maker {
     if (this.lifecycleHooks.onBeforeStart && !startOpts.imProjectQuery?.snapshot) {
       await runBeforeStartHook(startOpts.workingDir, opts.remoteHostId);
     }
+    const voidedCodexMarkerOverride = opts.agentKind === 'codex' && this.voidedCodexHistoryMarkers.has(id);
+    if (voidedCodexMarkerOverride) {
+      startOpts.codexHistoryHasProductPrompt = false;
+    }
     if (
-      opts.agentKind === 'codex' &&
-      opts.resumeSessionId &&
-      startOpts.codexHistoryHasProductPrompt === undefined &&
-      this.lifecycleHooks.getCodexHistoryHasProductPrompt
+      opts.resumeSessionId
+      && startOpts.codexHistoryHasProductPrompt === undefined
+      && this.lifecycleHooks.getCodexHistoryHasProductPrompt
+      && resumeReadsLocalCodexHistoryMarker(opts)
     ) {
+      await this.notifyStartFailedAfterColdMarkerBarrier(notifyStartFailed, id);
       try {
         startOpts.codexHistoryHasProductPrompt =
           await this.lifecycleHooks.getCodexHistoryHasProductPrompt(id);
@@ -762,6 +845,11 @@ export class Maker {
         startOpts.codexHistoryHasProductPrompt = undefined;
       }
     }
+    const localUserPromptRevision = (
+      startReadsLocalStartupUserPrompt(startOpts)
+      && typeof startOpts.startupUserPromptRevision === 'string'
+    ) ? startOpts.startupUserPromptRevision
+    : null;
     const sessionInstanceId = generateSessionId();
     let codexThreadClaim: CodexThreadClaimLease | null = null;
     let handle: AgentSessionHandle;
@@ -806,10 +894,11 @@ export class Maker {
         });
       }
       observer?.assertStartCurrent();
+      this.lifecycleHooks.assertStartCurrent?.(id, startOpts);
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
       if (opts.agentKind === 'acp') {
-        startOpts.userPrompt = startOpts.reviewMode || isolatedBotProfile(startOpts.botRuntimeProfile)
+        startOpts.userPrompt = startOpts.reviewMode === true || isolatedBotProfile(startOpts.botRuntimeProfile) !== undefined
           ? undefined
           : startOpts.hostStartupPreferences?.userPrompt;
       }
@@ -969,10 +1058,8 @@ export class Maker {
       elapsedMs: Date.now() - startedAt,
     });
 
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
+    const staleCauseAtStart = staleLocalStartupCause();
+    if (staleCauseAtStart) {
       let cleanupFailed = false;
       try {
         await handle.close({ reason: 'navigation' });
@@ -988,7 +1075,9 @@ export class Maker {
           error: String(closeError),
         });
       }
-      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(
+        'Local Pi runtime startup was invalidated by a package change; retry the task.',
+      );
       await notifyStartFailed('agent-start', error, cleanupFailed);
       throw error;
     }
@@ -1079,7 +1168,9 @@ export class Maker {
         await this.storage.compareAndClearSdkSessionId(id, handle.id, nativeOwner);
       }
     };
-    const rejectStaleLocalPiAfterPersistence = async (): Promise<never> => {
+    const rejectStaleLocalPiAfterPersistence = async (
+      cause: 'pi-package' | 'user-prompt' = 'pi-package',
+    ): Promise<never> => {
       try {
         await rollbackUnpublishedMetadata();
       } catch (error) {
@@ -1103,15 +1194,15 @@ export class Maker {
           error: String(closeError),
         });
       }
-      const error = new Error('Local Pi runtime startup was invalidated by a package change; retry the task.');
+      const error = new Error(
+        'Local Pi runtime startup was invalidated by a package change; retry the task.',
+      );
       await notifyStartFailed('storage', error, cleanupFailed);
       throw error;
     };
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
-      return rejectStaleLocalPiAfterPersistence();
+    const staleCauseAfterPersistence = staleLocalStartupCause();
+    if (staleCauseAfterPersistence) {
+      return rejectStaleLocalPiAfterPersistence(staleCauseAfterPersistence);
     }
 
     const delivery = handle.codexProductPromptDelivery;
@@ -1149,14 +1240,12 @@ export class Maker {
       }
     }
 
-    if (
-      localPiPackageGeneration !== null
-      && localPiPackageGeneration !== this.localPiPackageRuntimeGeneration
-    ) {
-      return rejectStaleLocalPiAfterPersistence();
+    const staleCauseBeforePublish = staleLocalStartupCause();
+    if (staleCauseBeforePublish) {
+      return rejectStaleLocalPiAfterPersistence(staleCauseBeforePublish);
     }
-
     if (signal?.aborted) return rejectCancelledStartup();
+    if (voidedCodexMarkerOverride) this.voidedCodexHistoryMarkers.delete(id);
     let verifyRemoteWorkerOnFirstTurn = startOpts.vendorOptions?.orcaRemoteWorker === true;
     const session = new Session({
       id: meta.id,
@@ -1168,7 +1257,7 @@ export class Maker {
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
       handle,
-      hostStartupPreferences: opts.hostStartupPreferences,
+      hostStartupPreferences: startOpts.hostStartupPreferences,
       beforeTurn: verifyRemoteWorkerOnFirstTurn || beforeTurn ? async (current, turnSignal) => {
         if (verifyRemoteWorkerOnFirstTurn && this.lifecycleHooks.beforeSessionPublish) {
           if (current.isRemoteOrcaWorker()) await this.lifecycleHooks.beforeSessionPublish(current, startOpts);
@@ -1199,6 +1288,7 @@ export class Maker {
       agentDeviceId: startOpts.agentDeviceId || null,
       toolLoopReviewer: this.toolLoopReviewer,
       isHostShuttingDown: () => this.shutdownStarted,
+      startupUserPromptRevision: localUserPromptRevision,
     });
     if (startOpts.vendorOptions?.orcaRemoteWorker === true && this.lifecycleHooks.beforeSessionPublish) {
       try {
@@ -1285,9 +1375,40 @@ export class Maker {
     });
 
     this.activeSessions.set(meta.id, session);
+    if (isolatedBotProfile(startOpts.botRuntimeProfile)) this.isolatedBotSessionIds.add(meta.id);
+    else this.isolatedBotSessionIds.delete(meta.id);
     this.emit({ type: 'session:created', session });
     if (createdMetadata) observer?.onMetadataCreated?.(session);
     observer?.onCreated?.(session);
+    const startupPromptRevisionNow = localUserPromptRevision !== null
+      ? this.startupPromptRevision?.()
+      : undefined;
+    if (
+      localUserPromptRevision !== null
+      && typeof startupPromptRevisionNow === 'string'
+      && localUserPromptRevision !== startupPromptRevisionNow
+      && !startupShapeExcludedFromLocalUserPrompt(startOpts)
+    ) {
+      void this.closeSessionIfCurrent(session, 'runtime-refresh', {
+        afterCurrentTurn: true,
+        soft: true,
+      })
+        .catch((error) => {
+          this.logger.warn('failed to retire runtime after a custom prompt change', {
+            sessionId: meta.id,
+            error: String(error),
+          });
+        });
+      if (opts.agentKind === 'codex') this.voidedCodexHistoryMarkers.add(meta.id);
+      try {
+        await this.onStaleStartupPromptRetired?.(session);
+      } catch (error) {
+        this.logger.warn('failed to clear the stale codex history marker', {
+          sessionId: meta.id,
+          error: String(error),
+        });
+      }
+    }
     return session;
   }
 
@@ -1379,6 +1500,10 @@ export class Maker {
 
   getSession(id: string): Session | undefined {
     return this.activeSessions.get(id);
+  }
+
+  isIsolatedBotSession(id: string): boolean {
+    return this.isolatedBotSessionIds.has(id);
   }
 
   getSessionRuntimeCapabilities(id: string): PiRuntimeCapabilityManifest | undefined {
@@ -1503,7 +1628,12 @@ export class Maker {
   async closeSessionIfCurrent(
     session: Session,
     reason: SessionCloseRequest = 'requested',
-    opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean },
+    opts?: {
+    afterCurrentTurn?: boolean;
+    soft?: boolean;
+    failureEvent?: () => AgentEvent;
+    onlyIfIdle?: boolean;
+  },
   ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
     let idleClose: Promise<boolean> | undefined;

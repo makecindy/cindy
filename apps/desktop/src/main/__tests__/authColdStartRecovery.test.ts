@@ -384,6 +384,7 @@ function setup(random = 0, useRealSnapshots = false) {
     invalidateAccountDeletionReceiptPresenceCache: vi.fn(),
     clearPerAccountIntegrationsInBackground: vi.fn(),
     commitActiveAppSession: vi.fn(),
+    prepareAppSessionInvalidation: vi.fn(),
     isOwnerChangeShellPending: vi.fn(() => false),
     isLoginFlowCommitSealed: () => false,
     ownerChangeShellGate: { isPending: () => false },

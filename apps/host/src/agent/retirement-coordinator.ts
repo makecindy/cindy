@@ -11,6 +11,7 @@ import { grantPath, removedScopePath, stopRequestPath } from '../../../remote-da
 import { buildRemoteDaemonPaths, isSafeVersionString } from '../../../remote-daemon/src/paths.js';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
+import { isDeviceAccessFenceArtifactName } from '../../../desktop/src/main/device-link/deviceAccessFence.js';
 import { rememberRefusedPath } from '../../../desktop/src/main/managedProfileCheckCore.js';
 import { restartStableLocation } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
@@ -379,6 +380,7 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
           name === WRITER_ADMISSION_MARKER_FILE || /^\.writer-admission\.adopted\.json\.\d+-[0-9a-f]{16}\.tmp$/.test(name) ||
           name === 'handover-reboot.sqlite' || name === 'handover-reboot.sqlite-journal' ||
           /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
+          isDeviceAccessFenceArtifactName(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
       if (directory === logs && MAIN_LOG_RESERVE.test(name)) {
         const reserve = lstatSync(path, { bigint: true, throwIfNoEntry: false });

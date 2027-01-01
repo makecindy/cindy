@@ -156,6 +156,7 @@ export function startLearnHost(deps: StartLearnHostDeps): LearnController {
           : {}),
         permissionMode: 'acceptEdits',
         title: opts.title,
+        consumesStartupUserPrompt: false,
       });
       wireSessionToIpc(session);
       return session;

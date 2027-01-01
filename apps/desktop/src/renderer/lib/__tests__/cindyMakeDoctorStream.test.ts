@@ -23,7 +23,7 @@ vi.mock('@/lib/sessionService', () => ({
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { prependCreated: h.prepend } }));
 vi.mock('@/lib/messageService', () => ({ create: vi.fn(), updateContent: vi.fn() }));
 vi.mock('@/lib/sessionsBus', () => ({ emitPatch: vi.fn() }));
-vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '' }));
+vi.mock('@/lib/userPromptStore', () => ({ getUserPrompt: () => '', getUserPromptRevision: () => undefined }));
 vi.mock('@/lib/imageRef', () => ({
   parseUserContent: (text: string) => ({ text, images: [], files: [] }),
 }));

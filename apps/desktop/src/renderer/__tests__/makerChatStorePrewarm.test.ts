@@ -12,6 +12,7 @@ vi.mock('@/lib/makerTransport', () => ({
 
 vi.mock('@/lib/userPromptStore', () => ({
   getUserPrompt: () => '',
+  getUserPromptRevision: () => undefined,
 }));
 
 import { makerChatStore } from '@/lib/makerChatStore';
