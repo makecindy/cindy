@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { traceMainSources } from './main-source-reach.mjs';
+import { listMainSources, traceMainSources } from './main-source-reach.mjs';
 
 const require = createRequire(import.meta.url);
 let ts;
@@ -92,26 +92,29 @@ if (extra.length > 0) {
   );
 }
 
-const renderer = parseConfig(RENDERER_SHARD);
-const { mainFiles, entries } = traceMainSources({
-  ts,
-  desktop: DESKTOP,
-  rootFiles: renderer.fileNames,
-  options: renderer.options,
-});
-if (mainFiles > RENDERER_MAIN_FILE_LIMIT) {
+const rendererMainFiles = (await listMainSources({ desktop: DESKTOP, tsconfig: RENDERER_SHARD })).length;
+if (rendererMainFiles > RENDERER_MAIN_FILE_LIMIT) {
   console.error(
-    `❌  [typecheck-shards] FAIL — ${RENDERER_SHARD} 经引用带进了 ${mainFiles} 个 src/main 文件（上限 ${RENDERER_MAIN_FILE_LIMIT}），内存会成倍上涨。带进最多的引用：`,
+    `❌  [typecheck-shards] FAIL — ${RENDERER_SHARD} 经引用带进了 ${rendererMainFiles} 个 src/main 文件（上限 ${RENDERER_MAIN_FILE_LIMIT}），内存会成倍上涨。带进最多的引用：`,
   );
-  for (const { importer, target, mainFiles: count } of entries.slice(0, 5)) {
-    console.error(`      ${toRelative(importer)} → ${toRelative(target)}（${count} 个）`);
+  const renderer = parseConfig(RENDERER_SHARD);
+  const entries = traceMainSources({
+    ts,
+    desktop: DESKTOP,
+    rootFiles: renderer.fileNames,
+    options: renderer.options,
+  });
+  for (const { importer, target, mainFiles } of entries.slice(0, 5)) {
+    console.error(`      ${toRelative(importer)} → ${toRelative(target)}（${mainFiles} 个）`);
   }
   console.error(
     '    Fix: 源码只需要类型时，把类型放到 src/shared；测试确实要用主进程实现时，把它同时加进 tsconfig.renderer.json 的 exclude 和 tsconfig.renderer-tests-b.json 的 include。',
   );
   process.exit(1);
 }
-console.log(`ℹ️  [typecheck-shards] ${RENDERER_SHARD} 带进 ${mainFiles} 个 src/main 文件（上限 ${RENDERER_MAIN_FILE_LIMIT}）`);
+console.log(
+  `ℹ️  [typecheck-shards] ${RENDERER_SHARD} 带进 ${rendererMainFiles} 个 src/main 文件（上限 ${RENDERER_MAIN_FILE_LIMIT}）`,
+);
 
 for (const [file, files] of shardFiles) {
   console.log(`ℹ️  [typecheck-shards] ${file}: ${files.size} 个文件`);

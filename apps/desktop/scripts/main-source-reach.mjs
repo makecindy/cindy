@@ -1,7 +1,32 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { runTs7Typecheck } from '../../../scripts/run-ts7-typecheck.mjs';
+import { HEAP_LIMIT_MB } from './typecheck-shard.mjs';
+
 const TS_SOURCE = /\.[cm]?tsx?$/;
+
+export async function listMainSources({ desktop, tsconfig }) {
+  const run = await runTs7Typecheck({
+    cwd: desktop,
+    tscArgs: ['-p', path.join(desktop, tsconfig), '--listFilesOnly'],
+    limitMb: HEAP_LIMIT_MB,
+    label: `desktop:${tsconfig}:files`,
+    captureStdout: true,
+    lockOptions: { maxSlots: 0 },
+  });
+  if (run.status !== 0) {
+    throw new Error(`tsc --listFilesOnly ${tsconfig} 失败（${run.signal ?? run.status}）：${run.stdout.slice(-2000)}`);
+  }
+  const files = run.stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((file) => path.relative(desktop, path.resolve(desktop, file)).split(path.sep).join('/'));
+  if (!files.some((file) => file.startsWith('src/'))) {
+    throw new Error(`tsc --listFilesOnly ${tsconfig} 没有列出任何 src 文件`);
+  }
+  return files.filter((file) => file.startsWith('src/main/'));
+}
 
 function readReferences(ts, file) {
   const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest);
@@ -34,8 +59,9 @@ export function traceMainSources({ ts, desktop, rootFiles, options }) {
     const imports = new Set();
     importsByFile.set(file, imports);
     const { modules, paths } = readReferences(ts, file);
-    for (const target of paths) {
-      if (!TS_SOURCE.test(target) || !fs.existsSync(target)) continue;
+    for (const reference of paths) {
+      const target = ['', '.ts', '.tsx', '.d.ts'].map((ext) => reference + ext).find((file) => TS_SOURCE.test(file) && fs.existsSync(file));
+      if (!target) continue;
       imports.add(target);
       queue.push(target);
     }
@@ -71,5 +97,5 @@ export function traceMainSources({ ts, desktop, rootFiles, options }) {
     }
   }
   entries.sort((a, b) => b.mainFiles - a.mainFiles || a.importer.localeCompare(b.importer));
-  return { mainFiles: [...importsByFile.keys()].filter(isMain).length, entries };
+  return entries;
 }
