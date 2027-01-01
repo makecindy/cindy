@@ -34,6 +34,7 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
+import { protectPeerMedia } from '@/device-link/peerFileRegistry';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { formatRemoteError } from '@/device-link/remoteStatus';
@@ -1487,7 +1488,7 @@ function PdfPreviewPage({
     })
       .then(async (url) => {
         if (abort.signal.aborted) return;
-        if (!model) return { uri: url, release() {} };
+        if (!model) return { uri: url, release: protectPeerMedia(url) };
         const uri = await downloadRemoteMediaShareTemp(
           url,
           shareMimeForFileName(item.name),

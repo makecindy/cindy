@@ -1,9 +1,18 @@
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './index.js';
+import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { resolveSessionGitDirLive } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
-import { runGit, withGitExecutionBackend } from '../../../desktop/src/main/git-review/gitRunner.js';
+import { GitRunError, runGit, withGitExecutionBackend } from '../../../desktop/src/main/git-review/gitRunner.js';
+import {
+  assertNoSelectedRepoPath,
+  INELIGIBLE_REVIEW_REPOS_RESULT,
+  listReviewRepos,
+  resolveValidatedReviewRepoRoot,
+  type MultiRepoDeps,
+  type RepoAuthorizationStatus,
+} from '../../../desktop/src/main/git-review/multiRepoCore.js';
 import {
   parseBranchDiffPayload,
   parseCommitDiffPayload,
@@ -14,6 +23,7 @@ import {
   parseOpenFilePayload,
   parseReviewDataPayload,
   parseSessionId,
+  parseSummaryPayload,
   readReviewBranchDiff,
   readReviewCommitDiff,
   readReviewCommits,
@@ -26,6 +36,7 @@ import {
 } from '../../../desktop/src/main/git-review/readCore.js';
 import {
   resolveReviewScope,
+  withSessionReviewWorkspace,
   type SessionReviewRow,
 } from '../../../desktop/src/main/git-review/scopeResolverCore.js';
 import {
@@ -54,6 +65,9 @@ import type {
   ReviewImagePreviewData,
   ReviewImagePreviewSide,
   ReviewMarkdownPreviewData,
+  ReviewActiveAutoRepo,
+  ReviewRepoEntry,
+  ReviewReposResult,
   ReviewScope,
   ReviewStatus,
   FileDiff,
@@ -167,69 +181,120 @@ const IMAGE_SIDE: Fields = {
   tooLarge: 'optional', error: 'optional',
 } satisfies ResultFields<ReviewImagePreviewSide>;
 
+const BRANCH_DIFF_FIELDS = {
+  result: {
+    scope: 'required', baseRef: 'required', baseOid: 'required', headOid: 'required', mergeBaseOid: 'required',
+    candidates: 'required', diffs: 'required', capped: 'required', warning: 'required',
+  } satisfies ResultFields<ReviewBranchDiffData>,
+  ...at('result.scope', SCOPE),
+  'result.candidates[]': {
+    refName: 'required', shortName: 'required', kind: 'required', remote: 'required', oid: 'required',
+    isLocalUpstream: 'optional', isStaleRisk: 'optional', isDefaultBranch: 'optional',
+  } satisfies ResultFields<ReviewBranchBaseCandidate>,
+  ...at('result.diffs[]', FILE_DIFF),
+  ...at('result.capped', CAPPED),
+  'result.warning': WARNING,
+} as const;
+
+const COMMIT_DIFF_FIELDS = {
+  result: { scope: 'required', commitOid: 'required', diffs: 'required', capped: 'required' } satisfies ResultFields<ReviewCommitDiffData>,
+  ...at('result.scope', SCOPE),
+  ...at('result.diffs[]', FILE_DIFF),
+  ...at('result.capped', CAPPED),
+} as const;
+
+const COMMITS_FIELDS = {
+  result: {
+    scope: 'required', baseRef: 'required', baseOid: 'required', headOid: 'required', commits: 'required',
+    warning: 'required',
+  } satisfies ResultFields<ReviewCommitListData>,
+  ...at('result.scope', SCOPE),
+  'result.commits[]': { oid: 'required', shortOid: 'required', title: 'required', authorTime: 'required' } satisfies ResultFields<ReviewCommit>,
+  'result.warning': WARNING,
+} as const;
+
+const FILE_DIFF_RESULT_FIELDS = {
+  result: { scope: 'required', diff: 'required' } satisfies ResultFields<ReviewFileDiffData>,
+  ...at('result.scope', SCOPE),
+  ...at('result.diff', FILE_DIFF),
+} as const;
+
+const GET_FIELDS = {
+  result: { scope: 'required', status: 'required', diffs: 'required', summary: 'required' } satisfies ResultFields<ReviewData>,
+  ...at('result.scope', SCOPE),
+  ...at('result.status', STATUS),
+  'result.diffs': { staged: 'required', unstaged: 'required', capped: 'optional' } satisfies ResultFields<ReviewData['diffs']>,
+  ...at('result.diffs.staged[]', FILE_DIFF),
+  ...at('result.diffs.unstaged[]', FILE_DIFF),
+  'result.diffs.capped': { staged: 'required', unstaged: 'required' } satisfies ResultFields<NonNullable<ReviewData['diffs']['capped']>>,
+  ...at('result.diffs.capped.staged', CAPPED),
+  ...at('result.diffs.capped.unstaged', CAPPED),
+  'result.summary': SUMMARY,
+} as const;
+
+const IMAGE_PREVIEW_FIELDS = {
+  result: { diffId: 'required', old: 'required', new: 'required', maxBytes: 'required' } satisfies ResultFields<ReviewImagePreviewData>,
+  'result.old': IMAGE_SIDE,
+  'result.new': IMAGE_SIDE,
+} as const;
+
+const MARKDOWN_PREVIEW_FIELDS = {
+  result: {
+    diffId: 'required', content: 'required', size: 'required', baseDir: 'required', maxBytes: 'required',
+    reason: 'required', error: 'required',
+  } satisfies ResultFields<ReviewMarkdownPreviewData>,
+} as const;
+
+const OPEN_TARGET_FIELDS = {
+  result: { targetReal: 'required' } satisfies ResultFields<{ targetReal: string }>,
+} as const;
+
+const SUMMARY_FIELDS = { result: SUMMARY } as const;
+
 export const GIT_REVIEW_RESULT_FIELDS = {
-  'git-review:branch-diff': {
+  'git-review:branch-diff': BRANCH_DIFF_FIELDS,
+  'git-review:branch-diff:v2': BRANCH_DIFF_FIELDS,
+  'git-review:commit-diff': COMMIT_DIFF_FIELDS,
+  'git-review:commit-diff:v2': COMMIT_DIFF_FIELDS,
+  'git-review:commits': COMMITS_FIELDS,
+  'git-review:commits:v2': COMMITS_FIELDS,
+  'git-review:file-diff': FILE_DIFF_RESULT_FIELDS,
+  'git-review:file-diff:v2': FILE_DIFF_RESULT_FIELDS,
+  'git-review:get': GET_FIELDS,
+  'git-review:get:v2': GET_FIELDS,
+  'git-review:image-preview': IMAGE_PREVIEW_FIELDS,
+  'git-review:image-preview:v2': IMAGE_PREVIEW_FIELDS,
+  'git-review:markdown-preview': MARKDOWN_PREVIEW_FIELDS,
+  'git-review:markdown-preview:v2': MARKDOWN_PREVIEW_FIELDS,
+  'git-review:open-target': OPEN_TARGET_FIELDS,
+  'git-review:open-target:v2': OPEN_TARGET_FIELDS,
+  'git-review:repos': {
     result: {
-      scope: 'required', baseRef: 'required', baseOid: 'required', headOid: 'required', mergeBaseOid: 'required',
-      candidates: 'required', diffs: 'required', capped: 'required', warning: 'required',
-    } satisfies ResultFields<ReviewBranchDiffData>,
-    ...at('result.scope', SCOPE),
-    'result.candidates[]': {
-      refName: 'required', shortName: 'required', kind: 'required', remote: 'required', oid: 'required',
-      isLocalUpstream: 'optional', isStaleRisk: 'optional', isDefaultBranch: 'optional',
-    } satisfies ResultFields<ReviewBranchBaseCandidate>,
-    ...at('result.diffs[]', FILE_DIFF),
-    ...at('result.capped', CAPPED),
-    'result.warning': WARNING,
+      eligible: 'required',
+      repos: 'required',
+      defaultRepoPath: 'required',
+      activeAutoRepo: 'required',
+      truncated: 'required',
+      truncatedReason: 'required',
+    } satisfies ResultFields<ReviewReposResult>,
+    'result.repos[]': {
+      relativePath: 'required',
+      branch: 'required',
+      isDetached: 'required',
+      changedFiles: 'required',
+    } satisfies ResultFields<ReviewRepoEntry>,
+    'result.activeAutoRepo': {
+      name: 'required',
+      branch: 'required',
+      isDetached: 'required',
+      changedFiles: 'required',
+    } satisfies ResultFields<ReviewActiveAutoRepo>,
   },
-  'git-review:commit-diff': {
-    result: { scope: 'required', commitOid: 'required', diffs: 'required', capped: 'required' } satisfies ResultFields<ReviewCommitDiffData>,
-    ...at('result.scope', SCOPE),
-    ...at('result.diffs[]', FILE_DIFF),
-    ...at('result.capped', CAPPED),
-  },
-  'git-review:commits': {
-    result: {
-      scope: 'required', baseRef: 'required', baseOid: 'required', headOid: 'required', commits: 'required',
-      warning: 'required',
-    } satisfies ResultFields<ReviewCommitListData>,
-    ...at('result.scope', SCOPE),
-    'result.commits[]': { oid: 'required', shortOid: 'required', title: 'required', authorTime: 'required' } satisfies ResultFields<ReviewCommit>,
-    'result.warning': WARNING,
-  },
-  'git-review:file-diff': {
-    result: { scope: 'required', diff: 'required' } satisfies ResultFields<ReviewFileDiffData>,
-    ...at('result.scope', SCOPE),
-    ...at('result.diff', FILE_DIFF),
-  },
-  'git-review:get': {
-    result: { scope: 'required', status: 'required', diffs: 'required', summary: 'required' } satisfies ResultFields<ReviewData>,
-    ...at('result.scope', SCOPE),
-    ...at('result.status', STATUS),
-    'result.diffs': { staged: 'required', unstaged: 'required', capped: 'optional' } satisfies ResultFields<ReviewData['diffs']>,
-    ...at('result.diffs.staged[]', FILE_DIFF),
-    ...at('result.diffs.unstaged[]', FILE_DIFF),
-    'result.diffs.capped': { staged: 'required', unstaged: 'required' } satisfies ResultFields<NonNullable<ReviewData['diffs']['capped']>>,
-    ...at('result.diffs.capped.staged', CAPPED),
-    ...at('result.diffs.capped.unstaged', CAPPED),
-    'result.summary': SUMMARY,
-  },
-  'git-review:image-preview': {
-    result: { diffId: 'required', old: 'required', new: 'required', maxBytes: 'required' } satisfies ResultFields<ReviewImagePreviewData>,
-    'result.old': IMAGE_SIDE,
-    'result.new': IMAGE_SIDE,
-  },
-  'git-review:markdown-preview': {
-    result: {
-      diffId: 'required', content: 'required', size: 'required', baseDir: 'required', maxBytes: 'required',
-      reason: 'required', error: 'required',
-    } satisfies ResultFields<ReviewMarkdownPreviewData>,
-  },
-  'git-review:open-target': { result: { targetReal: 'required' } satisfies ResultFields<{ targetReal: string }> },
-  'git-review:summary': { result: SUMMARY },
+  'git-review:summary': SUMMARY_FIELDS,
+  'git-review:summary:v2': SUMMARY_FIELDS,
 };
 
-const FORWARDABLE_REVIEW_ERROR = /^\[(INVALID_PARAMS|PRECONDITION_FAILED|PERMISSION_DENIED|OWNER_CHANGED|STALE_DIFF|SSH_[A-Z_]+)\]/;
+const FORWARDABLE_REVIEW_ERROR = /^\[(INVALID_PARAMS|PRECONDITION_FAILED|PERMISSION_DENIED|OWNER_CHANGED|STALE_DIFF|UNSUPPORTED_CAPABILITY|SSH_[A-Z_]+)\]/;
 
 function rethrowReviewError(error: unknown, ctx: HostIpcHandlerContext): never {
   if (ctx.signal.aborted) throw error;
@@ -260,6 +325,35 @@ type GitReviewSources = 'local-only' | 'local-and-ssh';
 export class LocalGitReviewRequiredError extends Error {
   readonly code = 'PRECONDITION_FAILED';
   constructor() { super('[PRECONDITION_FAILED] Review evidence requires a local source'); }
+}
+
+function createHostAuthorizeRepo(
+  owned: Parameters<typeof assertRepositoryInsideScope>[0],
+  ctx: HostIpcHandlerContext,
+) {
+  return async (repoRootReal: string, timeoutMs: number): Promise<RepoAuthorizationStatus> => {
+    if (ctx.signal.aborted) return 'timed-out';
+    try {
+      await assertRepositoryInsideScope(owned, repoRootReal, async (dir) => {
+        const { stdout } = await runGit(GIT_LOCATION_ARGS, {
+          cwd: dir,
+          readOnly: true,
+          timeoutMs,
+          signal: ctx.signal,
+        });
+        return stdout;
+      });
+      return 'authorized';
+    } catch (error) {
+      if (isIpcError(error) && error.code === 'PERMISSION_DENIED') return 'denied';
+      if (ctx.signal.aborted) return 'timed-out';
+      if (error instanceof GitRunError) {
+        if (error.timeoutMs !== undefined || error.aborted === true) return 'timed-out';
+        if (error.exitCode === 128) return 'denied';
+      }
+      return 'timed-out';
+    }
+  };
 }
 
 export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: GitReviewSources) {
@@ -328,7 +422,49 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
     return scope;
   }
 
-  function review<P extends { sessionId: string }, T>(
+  async function buildHostMultiRepoContext(
+    row: SessionReviewRow | null,
+    sessionId: string,
+    admission: GitReadAdmission,
+    ctx: HostIpcHandlerContext,
+    deadlineAtMs: number,
+    extraRoots?: readonly string[],
+  ) {
+    const managed = row ? await deps.getWorktree().getForSession(sessionId, admission.owner, admission.client) : null;
+    admission.assertCurrent();
+    if (managed?.path) deps.bindReviewRoot?.(managed.path);
+    const baseOwned = await readOwnerWorktreeScope(admission.client, ctx.signal);
+    const selectedRoots = extraRoots?.filter(root => path.isAbsolute(root)).map(root => path.resolve(root)) ?? [];
+    const owned = selectedRoots.length
+      ? { ...baseOwned, roots: [...new Set([...baseOwned.roots, ...selectedRoots])] }
+      : baseOwned;
+    admission.assertCurrent();
+    const budget = createReadOnlyGitBudget({ signal: ctx.signal, deadlineAtMs });
+    const locate = async (dir: string) => {
+      const { stdout } = await runGit(GIT_LOCATION_ARGS, { cwd: dir });
+      if (deps.bindReviewRoot) {
+        for (const gitDir of stdout.trimEnd().split(/\r?\n/)) deps.bindReviewRoot(gitDir);
+      }
+      return stdout;
+    };
+    const multiRepoDeps: MultiRepoDeps = {
+      getSessionRow: async (id) => (id === sessionId ? row : await readSessionRow(admission, id)),
+      getManagedWorktreePath: () => managed?.path ?? null,
+      resolveSessionDir: input => resolveSessionGitDirLive(input, {
+        authorizeDir: async dir => (await scopeAuthorizesDirectory(owned, dir)) && !ctx.signal.aborted,
+        authorizeGitDir: authorizeGitDir(owned),
+        detect: dir => detectHostWorktreeForRead(dir, budget),
+        signal: ctx.signal,
+      }),
+      git: runGit,
+      isDeviceLink: () => Boolean(getDeviceLinkInvokeContext()),
+      authorizeDir: async dir => (await scopeAuthorizesDirectory(owned, dir)) && !ctx.signal.aborted,
+      authorizeRepo: createHostAuthorizeRepo(owned, ctx),
+    };
+    return { owned, locate, multiRepoDeps };
+  }
+
+  function review<P extends { sessionId: string; repoPath?: string }, T>(
     ctx: HostIpcHandlerContext,
     supportedVcs: 'git' | 'git-and-svn',
     parse: () => P,
@@ -357,6 +493,14 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
             return deps.filterDiffs ? deps.filterDiffs(scope, status, diffs, ctx) : diffs;
           },
         };
+        if (input.repoPath) {
+          if (getDeviceLinkInvokeContext()) {
+            throwIpcError('PRECONDITION_FAILED', 'Repository selection is unavailable for remote or shared task review');
+          }
+          if (row?.remoteHostId) {
+            throwIpcError('PRECONDITION_FAILED', remoteRefusal ?? 'Repository selection is unavailable for SSH sessions');
+          }
+        }
         if (row?.remoteHostId && remoteRefusal) throwIpcError('PRECONDITION_FAILED', remoteRefusal);
         if (row?.remoteHostId) {
           if (sources === 'local-only') throw new LocalGitReviewRequiredError();
@@ -371,7 +515,23 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
         }
         const local = createReadOnlyReviewBackend(admission, ctx.signal, deadlineAtMs);
         backend = local;
-        return await withGitExecutionBackend(local, () => task(input, reviewDeps));
+        return await withGitExecutionBackend(local, async () => {
+          if (!input.repoPath) {
+            return task(input, reviewDeps);
+          }
+          const { owned, locate, multiRepoDeps } = await buildHostMultiRepoContext(
+            row, input.sessionId, admission, ctx, deadlineAtMs, extraRoots,
+          );
+          const repoRootReal = await resolveValidatedReviewRepoRoot(
+            input.sessionId,
+            input.repoPath,
+            multiRepoDeps,
+          );
+          deps.bindReviewRoot?.(repoRootReal);
+          await assertRepositoryInsideScope(owned, repoRootReal, locate);
+          admission.assertCurrent();
+          return withSessionReviewWorkspace(input.sessionId, repoRootReal, () => task(input, reviewDeps));
+        });
       } catch (error) {
         rethrowReviewError(error, ctx);
       } finally {
@@ -384,42 +544,135 @@ export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: G
 }
 
 export function gitReviewIpcBindings(deps: GitReviewReadDeps, sources: GitReviewSources = 'local-and-ssh'): Record<string, HostIpcBinding> {
+  const admit = createGitReadAdmission(deps);
   const review = createGitReviewReadOperation(deps, sources);
   const remotePreview = { createRemotePreviewDeps: createSshPreviewReaderDeps };
+  const rejectV1RepoPath = (payload: unknown) =>
+    assertNoSelectedRepoPath(payload, 'INVALID_PARAMS', 'repoPath requires v2 channel');
+
+  const handleBranchDiff = (allowRepoPath: boolean): HostIpcBinding => (args, ctx) =>
+    review(ctx, 'git', () => {
+      if (!allowRepoPath) rejectV1RepoPath(args[0]);
+      return parseBranchDiffPayload(args[0]);
+    }, ({ sessionId, baseRef, options }, reviewDeps) => readReviewBranchDiff(sessionId, baseRef, options, reviewDeps));
+  const handleCommitDiff = (allowRepoPath: boolean): HostIpcBinding => (args, ctx) =>
+    review(ctx, 'git', () => {
+      if (!allowRepoPath) rejectV1RepoPath(args[0]);
+      return parseCommitDiffPayload(args[0]);
+    }, ({ sessionId, oid, options }, reviewDeps) => readReviewCommitDiff(sessionId, oid, options, reviewDeps));
+  const handleCommits = (allowRepoPath: boolean): HostIpcBinding => (args, ctx) =>
+    review(ctx, 'git', () => {
+      if (!allowRepoPath) rejectV1RepoPath(args[0]);
+      return parseCommitsPayload(args[0]);
+    }, ({ sessionId, baseRef }, reviewDeps) => readReviewCommits(sessionId, baseRef, reviewDeps));
+  const handleFileDiff = (allowRepoPath: boolean): HostIpcBinding => (args, ctx) =>
+    review(ctx, 'git-and-svn', () => {
+      if (!allowRepoPath) rejectV1RepoPath(args[0]);
+      return parseFileDiffPayload(args[0]);
+    }, async ({ sessionId, request }, reviewDeps) => {
+      if (!deps.canReadFileDiff && !deps.filterFileDiff) {
+        return readReviewFileDiff(sessionId, request, reviewDeps);
+      }
+      const scope = await reviewDeps.resolveScope(sessionId);
+      if (scope.disabledReason || !scope.repoRoot) return { scope, diff: null };
+      if (deps.canReadFileDiff && !(await deps.canReadFileDiff(scope, request, ctx))) {
+        return { scope, diff: null };
+      }
+      const result = await readReviewFileDiff(sessionId, request, {
+        ...reviewDeps,
+        resolveScope: async resolvedId => resolvedId === sessionId ? scope : reviewDeps.resolveScope(resolvedId),
+      });
+      return deps.filterFileDiff ? deps.filterFileDiff(result, request, ctx) : result;
+    });
+  const handleGet = (allowRepoPath: boolean): HostIpcBinding => (args, ctx) =>
+    review(ctx, 'git-and-svn', () => {
+      if (!allowRepoPath) rejectV1RepoPath(args[0]);
+      return parseReviewDataPayload(args[0]);
+    }, ({ sessionId, options }, reviewDeps) => readReviewData(sessionId, options, reviewDeps));
+  const handleImagePreview = (allowRepoPath: boolean): HostIpcBinding => (args, ctx) =>
+    review(ctx, 'git', () => {
+      if (!allowRepoPath) rejectV1RepoPath(args[0]);
+      return parseImagePreviewPayload(args[0]);
+    }, ({ sessionId, request }, reviewDeps) => readReviewImagePreview(sessionId, request, { ...reviewDeps, ...remotePreview }));
+  const handleMarkdownPreview = (allowRepoPath: boolean): HostIpcBinding => (args, ctx) =>
+    review(ctx, 'git', () => {
+      if (!allowRepoPath) rejectV1RepoPath(args[0]);
+      return parseMarkdownPreviewPayload(args[0]);
+    }, ({ sessionId, request }, reviewDeps) => readReviewMarkdownPreview(sessionId, request, { ...reviewDeps, ...remotePreview }));
+  const handleOpenTarget = (allowRepoPath: boolean): HostIpcBinding => (args, ctx) =>
+    review(ctx, 'git', () => {
+      if (!allowRepoPath) rejectV1RepoPath(args[0]);
+      return parseOpenFilePayload(args[0]);
+    }, async ({ sessionId, path }, reviewDeps) => ({ targetReal: await resolveReviewOpenTarget(sessionId, path, reviewDeps) }),
+      'Opening files is unavailable for SSH workspace review');
+  const handleSummary = (allowRepoPath: boolean): HostIpcBinding => (args, ctx) =>
+    review(ctx, 'git-and-svn', () => {
+      if (!allowRepoPath) rejectV1RepoPath(args[0]);
+      return parseSummaryPayload(args[0]);
+    }, ({ sessionId }, reviewDeps) => readReviewSummary(sessionId, reviewDeps));
 
   return {
-    'git-review:branch-diff': (args, ctx) => review(ctx, 'git', () => parseBranchDiffPayload(args[0]),
-      ({ sessionId, baseRef, options }, reviewDeps) => readReviewBranchDiff(sessionId, baseRef, options, reviewDeps)),
-    'git-review:commit-diff': (args, ctx) => review(ctx, 'git', () => parseCommitDiffPayload(args[0]),
-      ({ sessionId, oid, options }, reviewDeps) => readReviewCommitDiff(sessionId, oid, options, reviewDeps)),
-    'git-review:commits': (args, ctx) => review(ctx, 'git', () => parseCommitsPayload(args[0]),
-      ({ sessionId, baseRef }, reviewDeps) => readReviewCommits(sessionId, baseRef, reviewDeps)),
-    'git-review:file-diff': (args, ctx) => review(ctx, 'git-and-svn', () => parseFileDiffPayload(args[0]),
-      async ({ sessionId, request }, reviewDeps) => {
-        if (!deps.canReadFileDiff && !deps.filterFileDiff) {
-          return readReviewFileDiff(sessionId, request, reviewDeps);
+    'git-review:branch-diff': handleBranchDiff(false),
+    'git-review:branch-diff:v2': handleBranchDiff(true),
+    'git-review:commit-diff': handleCommitDiff(false),
+    'git-review:commit-diff:v2': handleCommitDiff(true),
+    'git-review:commits': handleCommits(false),
+    'git-review:commits:v2': handleCommits(true),
+    'git-review:file-diff': handleFileDiff(false),
+    'git-review:file-diff:v2': handleFileDiff(true),
+    'git-review:get': handleGet(false),
+    'git-review:get:v2': handleGet(true),
+    'git-review:image-preview': handleImagePreview(false),
+    'git-review:image-preview:v2': handleImagePreview(true),
+    'git-review:markdown-preview': handleMarkdownPreview(false),
+    'git-review:markdown-preview:v2': handleMarkdownPreview(true),
+    'git-review:open-target': handleOpenTarget(false),
+    'git-review:open-target:v2': handleOpenTarget(true),
+    'git-review:repos': (args, ctx) => admit(ctx, async (admission) => {
+      const deadlineAtMs = performance.now() + READ_ONLY_GIT_TIMEOUT_MS;
+      let backend: ReadOnlyReviewBackend | null = null;
+      try {
+        const sessionId = parseSessionId(args[0]);
+        if (getDeviceLinkInvokeContext()) {
+          return { ...INELIGIBLE_REVIEW_REPOS_RESULT, repos: [] };
         }
-        const scope = await reviewDeps.resolveScope(sessionId);
-        if (scope.disabledReason || !scope.repoRoot) return { scope, diff: null };
-        if (deps.canReadFileDiff && !(await deps.canReadFileDiff(scope, request, ctx))) {
-          return { scope, diff: null };
+        const row = await readSessionRow(admission, sessionId);
+        if (!row || row.remoteHostId) {
+          return { ...INELIGIBLE_REVIEW_REPOS_RESULT, repos: [] };
         }
-        const result = await readReviewFileDiff(sessionId, request, {
-          ...reviewDeps,
-          resolveScope: async resolvedId => resolvedId === sessionId ? scope : reviewDeps.resolveScope(resolvedId),
-        });
-        return deps.filterFileDiff ? deps.filterFileDiff(result, request, ctx) : result;
-      }),
-    'git-review:get': (args, ctx) => review(ctx, 'git-and-svn', () => parseReviewDataPayload(args[0]),
-      ({ sessionId, options }, reviewDeps) => readReviewData(sessionId, options, reviewDeps)),
-    'git-review:image-preview': (args, ctx) => review(ctx, 'git', () => parseImagePreviewPayload(args[0]),
-      ({ sessionId, request }, reviewDeps) => readReviewImagePreview(sessionId, request, { ...reviewDeps, ...remotePreview })),
-    'git-review:markdown-preview': (args, ctx) => review(ctx, 'git', () => parseMarkdownPreviewPayload(args[0]),
-      ({ sessionId, request }, reviewDeps) => readReviewMarkdownPreview(sessionId, request, { ...reviewDeps, ...remotePreview })),
-    'git-review:open-target': (args, ctx) => review(ctx, 'git', () => parseOpenFilePayload(args[0]),
-      async ({ sessionId, path }, reviewDeps) => ({ targetReal: await resolveReviewOpenTarget(sessionId, path, reviewDeps) }),
-      'Opening files is unavailable for SSH workspace review'),
-    'git-review:summary': (args, ctx) => review(ctx, 'git-and-svn', () => ({ sessionId: parseSessionId(args[0]) }),
-      ({ sessionId }, reviewDeps) => readReviewSummary(sessionId, reviewDeps)),
+        const managed = await deps.getWorktree().getForSession(sessionId, admission.owner, admission.client);
+        admission.assertCurrent();
+        if (managed?.path) {
+          return { ...INELIGIBLE_REVIEW_REPOS_RESULT, repos: [] };
+        }
+        const owned = await readOwnerWorktreeScope(admission.client, ctx.signal);
+        admission.assertCurrent();
+        const budget = createReadOnlyGitBudget({ signal: ctx.signal, deadlineAtMs });
+        const local = createReadOnlyReviewBackend(admission, ctx.signal, deadlineAtMs);
+        backend = local;
+        return await withGitExecutionBackend(local, () =>
+          listReviewRepos(sessionId, {
+            getSessionRow: async id => (id === sessionId ? row : await readSessionRow(admission, id)),
+            getManagedWorktreePath: () => managed?.path ?? null,
+            resolveSessionDir: input => resolveSessionGitDirLive(input, {
+              authorizeDir: async dir => (await scopeAuthorizesDirectory(owned, dir)) && !ctx.signal.aborted,
+              authorizeGitDir: authorizeGitDir(owned),
+              detect: dir => detectHostWorktreeForRead(dir, budget),
+              signal: ctx.signal,
+            }),
+            git: runGit,
+            isDeviceLink: () => Boolean(getDeviceLinkInvokeContext()),
+            authorizeDir: async dir => (await scopeAuthorizesDirectory(owned, dir)) && !ctx.signal.aborted,
+            authorizeRepo: createHostAuthorizeRepo(owned, ctx),
+          }),
+        );
+      } catch (error) {
+        rethrowReviewError(error, ctx);
+      } finally {
+        await backend?.dispose();
+      }
+    }),
+    'git-review:summary': handleSummary(false),
+    'git-review:summary:v2': handleSummary(true),
   };
 }

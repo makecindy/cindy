@@ -2,7 +2,10 @@ import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { CLOUD_ROW_REVISION } from '@/chat/cloudCompanion';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { getActiveMobileSessionRealm } from '@/config/env';
-import { peekRemoteCollectionCache, peekRemoteCollectionCacheForAccount } from '@/device-link/remoteResourceAvailability';
+import {
+  isCurrentRemoteCollectionReply, peekRemoteCollectionCache, peekRemoteCollectionCacheForAccount,
+  peekRemoteCollectionReplies, type RemoteCollectionConnection, type RemoteCollectionReplies,
+} from '@/device-link/remoteResourceAvailability';
 import { peekCachedCloudHome, peekRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
@@ -75,7 +78,13 @@ function isBetterTeammateRow(
   candidate: HostedRemoteCollectionItem,
   existing: HostedRemoteCollectionItem,
   isDeviceOnline: (deviceId: string) => boolean | null | undefined,
+  hasCurrentReply?: (row: HostedRemoteCollectionItem) => boolean,
 ): boolean {
+  if (hasCurrentReply && candidate.item.ref.id === existing.item.ref.id) {
+    const candidateReplied = hasCurrentReply(candidate);
+    const existingReplied = hasCurrentReply(existing);
+    if (candidateReplied !== existingReplied) return candidateReplied;
+  }
   const candidateOnline = onlineRank(isDeviceOnline(candidate.host.deviceId));
   const existingOnline = onlineRank(isDeviceOnline(existing.host.deviceId));
   if (candidateOnline !== existingOnline) return candidateOnline > existingOnline;
@@ -126,6 +135,8 @@ export function resolveCompanionHomeTarget(input: {
   cloudSupported: boolean;
   cloudActors: readonly ChatActor[];
   teammateRows: readonly HostedRemoteCollectionItem[];
+  connection?: RemoteCollectionConnection;
+  replyEpochs?: RemoteCollectionReplies;
   isDeviceOnline: (deviceId: string) => boolean | null | undefined;
   isDeviceRevoked?: (deviceId: string) => boolean;
 }): ResolvedCompanionHomeTarget | null {
@@ -135,9 +146,14 @@ export function resolveCompanionHomeTarget(input: {
     cloudSupported,
     cloudActors,
     teammateRows,
+    connection,
+    replyEpochs,
     isDeviceOnline,
     isDeviceRevoked,
   } = input;
+  const hasCurrentReply = connection && replyEpochs
+    ? (row: HostedRemoteCollectionItem) => isCurrentRemoteCollectionReply(row, connection, replyEpochs)
+    : undefined;
   const activeRows = teammateRows.filter(
     (row) => row.item.ref.kind === 'bot' && row.host.deviceId && !isDeviceRevoked?.(row.host.deviceId),
   );
@@ -147,7 +163,7 @@ export function resolveCompanionHomeTarget(input: {
     let matched: HostedRemoteCollectionItem | null = null;
     for (const row of activeRows) {
       if (companionRowConversationSessionId(row) !== sessionId) continue;
-      if (!matched || isBetterTeammateRow(row, matched, isDeviceOnline)) matched = row;
+      if (!matched || isBetterTeammateRow(row, matched, isDeviceOnline, hasCurrentReply)) matched = row;
     }
     botId = matched?.item.ref.id ?? '';
   }
@@ -175,7 +191,7 @@ export function resolveCompanionHomeTarget(input: {
   let best: HostedRemoteCollectionItem | null = null;
   for (const row of activeRows) {
     if (row.item.ref.id !== botId || companionRowConversationSessionId(row) !== sessionId) continue;
-    if (!best || isBetterTeammateRow(row, best, isDeviceOnline)) best = row;
+    if (!best || isBetterTeammateRow(row, best, isDeviceOnline, hasCurrentReply)) best = row;
   }
   if (!best) return null;
   return {
@@ -202,10 +218,12 @@ export function readCachedCompanionHomeTarget(
   routeBotId: string | null | undefined,
   isDeviceOnline: (deviceId: string) => boolean | null | undefined,
   collectionOwner?: string,
+  connection?: RemoteCollectionConnection,
 ): ResolvedCompanionHomeTarget | null {
   if (!sessionId && !routeBotId) return null;
   const owner = getMobileAuthOwner();
   if (!owner.accountId || owner.switching) return null;
+  if (collectionOwner && !collectionOwner.startsWith(`${owner.accountId}:`)) return null;
   const realm = getActiveMobileSessionRealm();
   const cloud = peekCachedCloudHome(owner.accountId, realm);
   const diskRows = peekRemoteResourceSnapshot(owner.accountId)?.items[TEAMMATES_COLLECTION_ID] ?? [];
@@ -218,6 +236,8 @@ export function readCachedCompanionHomeTarget(
     cloudSupported: cloud?.supported === true,
     cloudActors: cloud?.actors ?? [],
     teammateRows: mergeCompanionHomeRows(memoryRows, diskRows),
+    connection,
+    replyEpochs: collectionOwner ? peekRemoteCollectionReplies(collectionOwner, TEAMMATES_COLLECTION_ID) : undefined,
     isDeviceOnline,
     isDeviceRevoked: (deviceId) => revokedDevicesStore.has(deviceId),
   });

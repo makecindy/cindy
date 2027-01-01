@@ -26,6 +26,7 @@ const bot = 'fixture-companion';
 const route = { harness: 'claude' as const, model: 'fixture-model', providerId: null as string | null, effort: '', fastMode: false };
 const wecomKey = 'wecom:dm:aib-fixture-bot:member-1:g0';
 const dingtalkKey = 'dingtalk:dm:dingrobotfixture:staff-1:g0';
+const taptapKey = 'taptap:thr:9001:10001:0123456789abcdef0123456789abcdef:g0';
 const unused = (): never => assert.fail('unexpected companion port');
 
 function tempDir(t: TestContext, prefix: string) {
@@ -66,15 +67,17 @@ async function routesFixture(t: TestContext) {
   return { client, routes, homes, created, link };
 }
 
-test('a Host companion runs canonical, Feishu, WeCom, DingTalk, Slack and X official lanes but no other official or personal lane', () => {
+test('a Host companion runs canonical, Feishu, WeCom, DingTalk, TapTap, Slack and X official lanes but no other official or personal lane', () => {
   const wecom = officialCompanionLane('wecom', wecomKey).routeKey;
   const dingtalk = officialCompanionLane('dingtalk', dingtalkKey).routeKey;
+  const taptap = officialCompanionLane('taptap', taptapKey).routeKey;
   for (const link of [
     { role: 'canonical', routeKey: null },
     { role: 'channel', routeKey: officialCompanionLane('feishu', 'feishu:dm:cli_fixture:ou_1:g0').routeKey },
     { role: 'channel', routeKey: 'im:feishu:cli_fixture:g:oc_fixture' },
     { role: 'channel', routeKey: wecom },
     { role: 'channel', routeKey: dingtalk },
+    { role: 'channel', routeKey: taptap },
     { role: 'channel', routeKey: officialCompanionLane('slack', wecomKey).routeKey },
     { role: 'channel', routeKey: officialCompanionLane('x', wecomKey).routeKey },
   ]) assert.equal(isHostRunnableCompanionLane(link), true, JSON.stringify(link));
@@ -85,6 +88,8 @@ test('a Host companion runs canonical, Feishu, WeCom, DingTalk, Slack and X offi
     { role: 'channel', routeKey: 'im:dingtalk:dingrobotfixture:g:cid-1' },
     { role: 'channel', routeKey: dingtalk + ':t:topic' },
     { role: 'group', routeKey: dingtalk },
+    { role: 'channel', routeKey: 'im:taptap:official:' },
+    { role: 'channel', routeKey: taptap + ':t:topic' },
     { role: 'channel', routeKey: wecom + ':t:topic' },
     { role: 'channel', routeKey: officialCompanionLane('telegram', wecomKey).routeKey },
     { role: 'channel', routeKey: officialCompanionLane('discord', wecomKey).routeKey },
@@ -100,14 +105,15 @@ test('a Host companion runs canonical, Feishu, WeCom, DingTalk, Slack and X offi
 test('the Host official connection carries the chosen companion for every lane it can run', t => {
   const store = createSlackHookStore({ filePath: path.join(tempDir(t, 'cindy-official-connection-'), 'slack-hook.json'),
     defaultUrl: () => '', getAccountFingerprint: () => 'fixture-account', log: { info() {}, warn() {} } });
-  for (const provider of ['slack', 'x', 'telegram', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
+  for (const provider of ['slack', 'x', 'telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'] as const) {
     store.setProviderEnabled(provider, true);
     store.setCompanionBotId(provider, `${provider}-companion`);
   }
   const urls = {
     getTelegramUrl: () => 'wss://telegram.invalid/hook', getFeishuUrl: () => 'wss://feishu.invalid/hook',
     getDiscordUrl: () => 'wss://discord.invalid/hook', getWecomUrl: () => 'wss://wecom.invalid/hook',
-    getDingtalkUrl: () => 'wss://dingtalk.invalid/hook', getSlackUrl: () => 'wss://slack.invalid/hook',
+    getDingtalkUrl: () => 'wss://dingtalk.invalid/hook', getTaptapUrl: () => 'wss://taptap.invalid/hook',
+    getSlackUrl: () => 'wss://slack.invalid/hook',
     getXUrl: () => 'wss://x.invalid/hook',
   };
   const connection = (provider: string) => hostOfficialHookConnection(`slack:fixture-account:${provider}`, store.get(), urls);
@@ -118,6 +124,10 @@ test('the Host official connection carries the chosen companion for every lane i
   assert.deepEqual(
     (({ url, enabled, companionBotId }) => ({ url, enabled, companionBotId }))(connection('dingtalk')!),
     { url: 'wss://dingtalk.invalid/hook', enabled: true, companionBotId: 'dingtalk-companion' },
+  );
+  assert.deepEqual(
+    (({ url, enabled, companionBotId }) => ({ url, enabled, companionBotId }))(connection('taptap')!),
+    { url: 'wss://taptap.invalid/hook', enabled: true, companionBotId: 'taptap-companion' },
   );
   assert.equal(connection('feishu')?.companionBotId, 'feishu-companion');
   assert.equal(Object.hasOwn(connection('telegram')!, 'companionBotId'), false);
@@ -167,6 +177,16 @@ test('a DingTalk official companion reply resolves to its own Host channel lane'
   assert.deepEqual(again, { sessionId: first.sessionId, workingDir: first.workingDir });
   const wecomTurn = await f.routes.official(bot, wecomKey, 'Plan the launch', 'wecom');
   assert.notEqual(wecomTurn.sessionId, first.sessionId);
+});
+
+test('a TapTap official companion reply resolves to its own Host channel lane', { timeout: 20_000 }, async t => {
+  const f = await routesFixture(t);
+  const first = await f.routes.official(bot, taptapKey, 'Change the map', 'taptap');
+  assert.deepEqual(await f.link(first.sessionId),
+    { role: 'channel', routeKey: officialCompanionLane('taptap', taptapKey).routeKey });
+  assert.equal(isHostRunnableCompanionLane((await f.link(first.sessionId))!), true);
+  const again = await f.routes.official(bot, taptapKey, 'Follow up', 'taptap');
+  assert.deepEqual(again, { sessionId: first.sessionId, workingDir: first.workingDir });
 });
 
 test('Slack and X official companion replies resolve to their own Host channel lanes', { timeout: 20_000 }, async t => {
