@@ -203,6 +203,7 @@ export interface StartRemoteAgentDeps {
   canRecoverAuthorization?(): boolean;
   onTaskGrantRenewable?(renewable: boolean): void;
   registerActiveTurnCheck?(check: () => boolean): void;
+  registerLocalCommandCheck?(check: () => boolean): void;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
   invoke: RemoteAgentInvoke;
   poller?: RemoteAgentPoller;
@@ -2073,6 +2074,8 @@ async function prepareAndStartRemoteAgentSession(
         log: deps.log,
       });
       deps.registerActiveTurnCheck?.(controller.hasActiveTurn);
+      deps.registerLocalCommandCheck?.(() => (linkState === 'connected' || linkState === 'released')
+        && (executor.listActiveBackgroundTasks().length > 0 || relay?.busy() === true));
       const commands = kind === 'claude-code' && deps.recoverSharedReconnect && opts.sessionId
         ? startupHandoff?.sessionId === opts.sessionId ? startupHandoff.commands
           : !sharedReconnectQuotaProbe.getStore() ? retryHeldCommands(opts.sessionId, opts.workingDir, deps.commandShareId) : undefined

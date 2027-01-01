@@ -395,6 +395,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     let target = input.deviceId;
     let grantRenewable = true;
     let hasActiveTurn: (() => boolean) | undefined;
+    let hasLocalCommands: () => boolean = () => false;
     let selectedDirectRoute: ReturnType<typeof directTasks.get>;
     let cloudAllocation = false;
     let prepareStandby: (() => Promise<void>) | undefined;
@@ -977,6 +978,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       reconnectAuthorization: (isCurrent, options) => reconnectAuthorization?.(isCurrent, options) ?? Promise.resolve(),
       onTaskGrantRenewable: (renewable) => { grantRenewable = renewable; },
       registerActiveTurnCheck: (check) => { hasActiveTurn = check; },
+      registerLocalCommandCheck: (check) => { hasLocalCommands = check; },
       readImageDeliveryEpoch: deps.readImageDeliveryEpoch,
       attachmentPreservation: deps.attachmentPreservation,
       attachmentStorageRoots: deps.attachmentStorageRoots,
@@ -1497,8 +1499,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         }
       });
       const canRenew = () => {
+        if (!grantRenewable && !hasLocalCommands()) return false;
         if (!reusedHistory) return true;
-        if (!openingDirectRoute?.standby && !hasActiveTurn?.()) return false;
+        if (!openingDirectRoute?.standby && !hasActiveTurn?.() && !hasLocalCommands()) return false;
         const owner = findReceivedShare(shareId);
         return owner?.status === 'active' && (owner.hostDeviceOnline ?? owner.hostOnline);
       };
@@ -1527,17 +1530,19 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         scheduleRenewal(wait);
       };
       const renew = async (): Promise<void> => {
-        if (stopped || !grantRenewable || changingModel || renewing || Date.now() < nextRenewAt || !canRenew()) return;
+        if (stopped || changingModel || renewing || Date.now() < nextRenewAt || !canRenew()) return;
         renewing = true;
         let attempted = false;
         await serializeGrant(async () => {
-          if (stopped || changingModel || !grantRenewable || !canRenew() || Date.now() < nextRenewAt) return;
+          if (stopped || changingModel || !canRenew() || Date.now() < nextRenewAt) return;
           if (reusedHistory && !openingDirectRoute?.standby) {
             const authorized = captureSharedTaskAuthorizationCheck(input.deviceId, sessionId, agentKind, authorizedModel, target);
             if (!authorized) return;
             attempted = true;
-            await applyAuthorization(authorizedModel, () => authorized() && permissionCurrent() && grantRenewable
+            const onlyForCommands = !hasActiveTurn?.();
+            await applyAuthorization(authorizedModel, () => authorized() && permissionCurrent() && (grantRenewable || onlyForCommands)
               && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity && Date.now() < wallDeadline);
+            if (onlyForCommands) reusedHistory = true;
           } else {
             attempted = true;
             await applyAuthorization(authorizedModel);

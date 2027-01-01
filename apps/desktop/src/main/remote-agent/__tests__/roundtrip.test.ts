@@ -7297,6 +7297,108 @@ describe('shared startup lease budget', () => {
     },
   );
 
+  async function taskWithCommand(mode: { resumed: boolean; reclaimed: boolean }) {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000; f.state.agentKind = 'claude-code';
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true };
+    let handle = await f.open('history-renew');
+    if (mode.resumed) {
+      await handle.close({ reason: 'navigation' });
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      handle = await f.open('history-renew', f.owner, 'm', 'native-only-on-m');
+    }
+    handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
+    const run = [...f.runs.values()].at(-1)!;
+    const track = vi.spyOn(registry, 'trackTaskExecutionProcess');
+    const stopFile = path.join(project, `command-${randomUUID()}.stop`);
+    const script = path.join(project, 'lease-command.cjs');
+    fs.writeFileSync(script, `setInterval(() => { if (require('node:fs').existsSync(process.argv[2])) process.exit(0); }, 10);`);
+    const requestId = randomUUID();
+    f.emit(run, { t: 'request', requestId, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec',
+      headers: [['content-type', 'application/json']],
+      body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'Bash',
+        arguments: { command: `node lease-command.cjs ${path.basename(stopFile)}`, run_in_background: true } } })).toString('base64') } });
+    while (!f.calls.some(call => call.op === 'reply' && 'requestId' in call && call.requestId === requestId)) {
+      await new Promise<void>(resolve => { setImmediate(resolve); });
+    }
+    expect(track).toHaveBeenCalledOnce();
+    const child = track.mock.calls[0]![0];
+    const exited = new Promise<void>(resolve => { child.once('exit', () => resolve()); });
+    if (mode.reclaimed) f.emit(run, { t: 'closed', reason: 'ended', idleReclaimed: true });
+    await flush();
+    return { f, handle, child, exited, finish: async () => { fs.writeFileSync(stopFile, ''); await exited; } };
+  }
+
+  it.each([
+    { resumed: false, reclaimed: false },
+    { resumed: false, reclaimed: true },
+    { resumed: true, reclaimed: false },
+    { resumed: true, reclaimed: true },
+  ])('keeps a background command running past the original lease: resumed=$resumed reclaimed=$reclaimed', async mode => {
+    const { f, handle, child, finish } = await taskWithCommand(mode);
+    try {
+      await vi.advanceTimersByTimeAsync(45 * 60_000);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+      expect(child.killed || child.exitCode !== null || child.signalCode !== null).toBe(false);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(3);
+      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(0);
+      await finish();
+    } finally { await handle.close({ reason: 'account-boundary' }); }
+  });
+
+  it.each([
+    { resumed: false, reclaimed: true, end: 'finished' },
+    { resumed: true, reclaimed: false, end: 'finished' },
+    { resumed: true, reclaimed: true, end: 'finished' },
+    { resumed: false, reclaimed: true, end: 'offline' },
+    { resumed: true, reclaimed: false, end: 'offline' },
+    { resumed: true, reclaimed: true, end: 'offline' },
+    { resumed: false, reclaimed: true, end: 'revoked' },
+    { resumed: true, reclaimed: false, end: 'revoked' },
+    { resumed: true, reclaimed: true, end: 'revoked' },
+  ] as const)('still ends a task whose command no longer justifies the lease: resumed=$resumed reclaimed=$reclaimed $end', async ({ end, ...mode }) => {
+    const { f, handle, exited, finish } = await taskWithCommand(mode);
+    try {
+      await vi.advanceTimersByTimeAsync(25 * 60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      if (end === 'finished') await finish();
+      if (end === 'offline') { f.state.ownerOffline = true; guestPermission.availabilityOwner!.hostOnline = false; }
+      if (end === 'revoked') {
+        guestPermission.epoch++;
+        for (const listener of guestPermission.listeners) listener();
+      } else {
+        expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+        await vi.advanceTimersByTimeAsync(30 * 60_000);
+      }
+      await exited;
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBeNull();
+      expect(liveDirectGuestSession('history-renew')).toBeNull();
+      const allocations = f.calls.filter(call => call.op === 'allocate').length;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(allocations);
+    } finally { await handle.close({ reason: 'account-boundary' }); }
+  });
+
+  it('still ends an idle task reclaimed by the other computer when no command is running', async () => {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000; f.state.agentKind = 'claude-code';
+    const handle = await f.open('history-renew');
+    try {
+      f.emit([...f.runs.values()].at(-1)!, { t: 'closed', reason: 'ended', idleReclaimed: true });
+      await vi.advanceTimersByTimeAsync(31 * 60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBeNull();
+    } finally { await handle.close({ reason: 'account-boundary' }); }
+  });
+
+  it('renews a resumed Codex task while its local command channel has work', async () => {
+    const { f, resumed } = await resumeBeforeRenewal(true);
+    const busy = vi.spyOn(ExecServerRelay.prototype, 'busy').mockReturnValue(true);
+    try {
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
+      expect(liveSharedTaskTarget('history-renew', f.owner)).toBe(f.target);
+    } finally { busy.mockRestore(); await resumed.close({ reason: 'account-boundary' }); }
+  });
+
   it('requests an overdue renewal as soon as a restored online turn starts', async () => {
     const { f, resumed } = await resumeBeforeRenewal(true);
     try {
