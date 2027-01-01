@@ -622,4 +622,67 @@ describe('VoiceKeyboardRunner', () => {
     expect(states.at(-1)?.phase).toBe('committed');
     expect(states.at(-1)?.finalText).toBe('今天把语音输入法发测试版');
   });
+
+  it('cancels an in-flight start while previous session cleanup is awaiting', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    let resolveFirstCancel!: () => void;
+    const firstSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => ''),
+      cancel: vi.fn(() => new Promise<void>((resolve) => {
+        resolveFirstCancel = resolve;
+      })),
+      currentDraft: vi.fn(() => ''),
+    };
+    const secondStartSpy = vi.fn(async () => undefined);
+    const secondSession: MobileVoiceControllerSession = {
+      start: secondStartSpy,
+      stop: vi.fn(async () => ''),
+      cancel: vi.fn(async () => undefined),
+      currentDraft: vi.fn(() => ''),
+    };
+    const createSession = vi.fn()
+      .mockReturnValueOnce(firstSession)
+      .mockReturnValueOnce(secondSession);
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession,
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-first',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    const supersedingStart = runner.handleCommand({
+      id: 'utt-second',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_001_000,
+    });
+    await runner.handleCommand({
+      id: 'utt-second',
+      action: 'cancel',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_002_000,
+    });
+
+    resolveFirstCancel();
+    await supersedingStart;
+
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(secondStartSpy).not.toHaveBeenCalled();
+    expect(captureEvents).toEqual([true, false]);
+    expect(states.at(-1)?.phase).toBe('idle');
+  });
 });

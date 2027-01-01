@@ -26,6 +26,7 @@ final class VoiceKeyboardBridge: ObservableObject {
   var onInsertNewline: (() -> Void)?
   var onAdvanceInputMode: (() -> Void)?
   var onReadContextBefore: ((Int) -> String)?
+  var onReadSelectedText: (() -> String)?
   var onOpenHostArmURL: ((URL) -> Void)?
   var onExpansionChanged: ((Bool) -> Void)?
 
@@ -347,8 +348,9 @@ final class VoiceKeyboardBridge: ObservableObject {
             onReplaceBeforeCursor?(replaceCount, text)
             lastUndoEntry = (insertedText: text, previousText: previous)
           } else {
+            let replacedSelection = onReadSelectedText?() ?? ""
             onInsertText?(text)
-            lastUndoEntry = (insertedText: text, previousText: "")
+            lastUndoEntry = (insertedText: text, previousText: replacedSelection)
           }
           canUndo = true
           UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -423,16 +425,8 @@ final class VoiceKeyboardBridge: ObservableObject {
         guard let self, self.activeCommandId == commandId, self.hostState.commandId != commandId else {
           return
         }
-        self.startAckTimer = nil
-        self.stopElapsedTimer()
-        self.activeCommandId = nil
-        self.pendingTranslationCharCount = nil
-        self.isRecording = false
-        self.isProcessing = false
-        self.tapMode = false
-        self.activeZone = .primary
+        self.cancelVoiceCapture()
         self.markHostUnresponsive()
-        self.onExpansionChanged?(false)
         UINotificationFeedbackGenerator().notificationOccurred(.error)
       }
     }

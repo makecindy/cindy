@@ -112,6 +112,9 @@ final class KeyboardViewController: UIInputViewController {
       if before.count <= maxLength { return before }
       return String(before.suffix(maxLength))
     }
+    bridge.onReadSelectedText = { [weak self] in
+      self?.textDocumentProxy.selectedText ?? ""
+    }
     bridge.onOpenHostArmURL = { [weak self] url in
       self?.openHostURL(url)
     }

@@ -70,8 +70,14 @@ interface PendingFinalization {
   session: MobileVoiceControllerSession;
 }
 
+interface PendingStart {
+  commandId: string;
+  generation: number;
+}
+
 export class VoiceKeyboardRunner {
   private activeCapture: ActiveCapture | null = null;
+  private pendingStart: PendingStart | null = null;
   private pendingFinalization: PendingFinalization | null = null;
   private captureGeneration = 0;
   private lastHandledCommandKey: string | null = null;
@@ -141,6 +147,7 @@ export class VoiceKeyboardRunner {
     const active = this.activeCapture;
     const pending = this.pendingFinalization;
     this.activeCapture = null;
+    this.pendingStart = null;
     this.pendingFinalization = null;
     if (active) {
       await active.session.cancel().catch(() => undefined);
@@ -183,13 +190,22 @@ export class VoiceKeyboardRunner {
     const previousPending = this.pendingFinalization;
     this.activeCapture = null;
     this.pendingFinalization = null;
+    this.pendingStart = { commandId: command.id, generation };
     if (previousActive) {
       await previousActive.session.cancel().catch(() => undefined);
     }
     if (previousPending && previousPending.session !== previousActive?.session) {
       await previousPending.session.cancel().catch(() => undefined);
     }
-    if (this.captureGeneration !== generation) return;
+    if (this.captureGeneration !== generation) {
+      if (this.pendingStart?.generation === generation) {
+        this.pendingStart = null;
+      }
+      return;
+    }
+    if (this.pendingStart?.generation === generation) {
+      this.pendingStart = null;
+    }
 
     const armedUntilMs = this.deps.native.armBackgroundAudio(this.armDurationSeconds);
     this.deps.native.setAudioCaptureActive(true);
@@ -477,15 +493,20 @@ export class VoiceKeyboardRunner {
   private async cancelCapture(commandId: string): Promise<void> {
     const active = this.activeCapture;
     const pending = this.pendingFinalization;
+    const starting = this.pendingStart;
     const cancelActive = Boolean(active && (!commandId || active.commandId === commandId));
     const cancelPending = Boolean(pending && (!commandId || pending.commandId === commandId));
-    if (cancelActive || cancelPending) {
+    const cancelStarting = Boolean(starting && (!commandId || starting.commandId === commandId));
+    if (cancelActive || cancelPending || cancelStarting) {
       this.captureGeneration += 1;
       if (cancelActive && active) {
         this.activeCapture = null;
       }
       if (cancelPending && pending) {
         this.pendingFinalization = null;
+      }
+      if (cancelStarting && starting) {
+        this.pendingStart = null;
       }
       if (cancelActive && active) {
         await active.session.cancel().catch(() => undefined);
@@ -494,7 +515,7 @@ export class VoiceKeyboardRunner {
         await pending.session.cancel().catch(() => undefined);
       }
     }
-    if (!this.activeCapture && !this.pendingFinalization) {
+    if (!this.activeCapture && !this.pendingFinalization && !this.pendingStart) {
       this.deps.native.setAudioCaptureActive(false);
     }
     this.publishIdle();
