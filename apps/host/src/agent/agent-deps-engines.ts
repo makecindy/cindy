@@ -53,6 +53,7 @@ export const PORTS_ONLY_CODEX_READS = {
 } as const satisfies UnreadPorts;
 
 export const PORTS_ONLY_PI_READS = {
+  derivePiModelRequestRetentionSecret: undefined,
   derivePiProxySessionToken: undefined,
   formatPiStartupCloudFileHint: undefined,
   getLocalPiHttpsProxy: undefined,
