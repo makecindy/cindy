@@ -51,7 +51,7 @@ import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostCom
 import { deliverHostDeviceLinkPush, isHostDeviceLinkPush } from './hostDeviceLinkPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
-import { findHostIpcEntry, type HostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, type HostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp, REMOTE_DESKTOP_SERVICE_IPC } from '@cindy/maker-shared/host-ipc-registry';
 import { hostLocalAgentControl, hostLocalAgentControls, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
@@ -935,6 +935,7 @@ let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
   registerRemoteDesktopIpc,
+  setHostRemoteDesktopService,
   showMacStandbyPermissions,
   syncControlledOverlay,
   requestRemoteDesktop,
@@ -1242,6 +1243,7 @@ import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
 import { createPluginScreenRelay } from './remote-desktop-viewer/pluginHostRelayCore.js';
 import { createViewerRelay } from './remote-desktop-viewer/hostRelayCore.js';
+import { createHostStandbyView } from './remote-desktop/hostStandbyCore.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
 import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
@@ -2365,6 +2367,18 @@ function installHostClientMode(): boolean {
   installHostSkillForImport = hostSetupSkillPorts.installHostSkill;
   setHostSkillEnabledForImport = hostSetupSkillPorts.setHostSkillEnabled;
   hostManagementIpcProxy = ipcProxy;
+  const hostRemoteDesktop = createHostStandbyView({
+    invoke: async action => {
+      const document = mainWindowRef && capturePickerDocument?.(mainWindowRef.webContents);
+      if (!document) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+      return ipcProxy.invoke(REMOTE_DESKTOP_SERVICE_IPC, [action], document);
+    },
+    owner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+    changed: syncControlledOverlay,
+    permissionsNeeded: () => { void showMacStandbyPermissions(); },
+    turnOff: () => writeDeviceLinkSetting('remoteDesktopEnabled', false),
+  });
+  setHostRemoteDesktopService(hostRemoteDesktop.service);
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const pinnedCardMode = createPinnedCardModeRelay({
     send: async enabled => {
@@ -3415,6 +3429,7 @@ function installHostClientMode(): boolean {
       }
       if (state.status !== 'connected') {
         regionalClient.onConnectionDisconnected();
+        hostRemoteDesktop.disconnected();
         if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
@@ -3429,6 +3444,7 @@ function installHostClientMode(): boolean {
     onPluginUiState: frame => { relayPluginUiState(frame); },
     onPluginPush: (channel, payload, ownerStamp) => {
       if (relayHost.receive(channel, payload, ownerStamp)) return;
+      if (hostRemoteDesktop.receive(channel, payload, ownerStamp)) return;
       if (providerShare.windows.route(channel, payload, ownerStamp)) return;
       if (providerGroup.receivePush(channel, payload, ownerStamp)) return;
       if (isDocumentScopedImPushChannel(channel)) {
@@ -12720,7 +12736,7 @@ async function initializeReadyDesktop(): Promise<void> {
   registerRemoteResourcesIpc();
   const disableDesktop = () => writeDeviceLinkSetting('remoteDesktopEnabled', false);
   const desktopServiceProfile = () => resolveAttachedServiceProfile(app.getPath('userData'));
-  if (app.isPackaged && !getInstanceConfig()) {
+  if (!hostClientMode && app.isPackaged && !getInstanceConfig()) {
     await consumeDesktopStop(desktopServiceProfile(), disableDesktop);
   }
   initDeviceLinkService({
@@ -12756,7 +12772,7 @@ async function initializeReadyDesktop(): Promise<void> {
       onEdgeStateChanged: updateRemoteDaemonEdgeState,
       onDelegationChanged: setDeviceLinkDelegatedToDaemon,
     });
-  } else if (app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&
+  } else if (!hostClientMode && app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&
       !process.argv.some(arg => arg === '--user-data-dir' || arg.startsWith('--user-data-dir='))) {
     const exeDir = path.dirname(app.getPath('exe'));
     let restoringSession = getPersistedAppSessionMode() === 'cloud';
