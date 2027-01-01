@@ -104,14 +104,21 @@ const wire = vi.hoisted(() => {
 });
 vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: () => wire.open('relay') }));
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getItemAsync } from 'expo-secure-store';
 import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '../auth/authOwnerGeneration';
+import * as responsiveness from '../device-link/unresponsiveDevicesStore';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
+import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
+import { isSharedTaskHostSessionLost, onSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
 import { withTransientRemoteRetry } from '../device-link/remoteRetry';
+import { onSessionsSubscriptionOutcome } from '../device-link/sessionsSubscriptionOutcome';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
+import { getActiveSelfHostedRelay, setActiveSelfHostedRelay } from '../device-link/selfHostedRelayRouting';
 import { presignMobileAttachmentUpload } from '../session/mobileAttachmentUpload';
-import { resetDeviceResponsivenessTracking, settleDeviceSend } from '../device-link/unresponsiveDevicesStore';
+import { acquireDeviceSendSlot, expediteDeviceResponsivenessProbe, resetDeviceResponsivenessTracking, settleDeviceSend, unresponsiveDevicesStore } from '../device-link/unresponsiveDevicesStore';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const accept: LinkAcceptPayload = { appVersion: 'test', allowlistHash: 'test' };
@@ -182,6 +189,52 @@ afterEach(async () => {
   resetDeviceResponsivenessTracking();
   await setMobileAgentNetPreferences({ enabled: false });
   vi.useRealTimers();
+});
+
+describe('a shared task host session becoming ready', () => {
+  beforeEach(mount);
+  const ready = vi.fn();
+  const session = () => ({ closedReason: null, open: vi.fn(async () => accept), request: vi.fn(), close: vi.fn() });
+  let off: () => void;
+  beforeEach(() => {
+    vi.spyOn(MobileAgentNetEngine, 'available').mockReturnValue(true);
+    ready.mockClear(); off = onSharedTaskHostSessionReady(ready);
+  });
+  afterEach(() => { off(); vi.mocked(MobileAgentNetEngine.available).mockRestore(); });
+
+  it('is announced only for shared task hosts, and is known to be lost once it ends', async () => {
+    const peer = sharedTaskHostPeer('announced', 'host');
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    net.session = session();
+    await act(async () => { net.handlers!('host'); net.handlers!(peer); });
+    expect(ready).toHaveBeenCalledExactlyOnceWith(peer);
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    net.session = null;
+    expect(isSharedTaskHostSessionLost(peer)).toBe(true);
+  });
+
+  it('is no longer remembered once encrypted connections are turned off, even after turning them on again', async () => {
+    const peer = sharedTaskHostPeer('switched-off', 'host');
+    net.session = session();
+    await act(async () => { net.handlers!(peer); });
+    net.session = null;
+    expect(isSharedTaskHostSessionLost(peer)).toBe(true);
+    await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+    await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+  });
+
+  it.each([
+    ['the session is already gone', () => { net.session = null; }],
+    ['the account changed', () => { setMobileAuthOwner('owner-b'); }],
+  ] as const)('is not announced when %s', async (_name, change) => {
+    const peer = sharedTaskHostPeer('silent', 'host');
+    net.session = session();
+    await act(async () => { net.handlers!(peer); change(); });
+    expect(ready).not.toHaveBeenCalled();
+    expect(isSharedTaskHostSessionLost(peer)).toBe(false);
+  });
 });
 
 describe('opening a control link while the computer is still being dialed', () => {
@@ -669,6 +722,172 @@ describe('retrying a request that was refused on the phone', () => {
   });
 });
 
+describe('retrying a refused request after the self-hosted relay changes', () => {
+  const home = { relayId: 'home', name: 'Home', baseUrl: 'https://home.example.test', credential: 'first', signing: null };
+  const office = { ...home, relayId: 'office', name: 'Office', baseUrl: 'https://office.example.test' };
+  const invoke = (peer: string) => () => context.invoke(peer, 'maker:send', ['session', 'message']);
+  const invokes = () => wire.sent.filter(env => env.kind === 'invoke').length;
+  const finishBackoff = async () => {
+    for (let i = 0; i < 6; i++) {
+      await finishDial('relay');
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    }
+  };
+  afterEach(() => { setActiveSelfHostedRelay(null); });
+
+  it.each([
+    ['another relay is selected', home, office, 1],
+    ['the relay moves to another address', home, { ...home, baseUrl: office.baseUrl }, 1],
+    ['a relay replaces the official one', null, home, 1],
+    ['the official relay is restored', home, null, 1],
+    ['the same relay renews its credential', home, { ...home, credential: 'second' }, 2],
+  ] as const)('decides whether to write it again when %s', async (_name, before, after, attempts) => {
+    setActiveSelfHostedRelay(before);
+    await mount();
+    const attempt = vi.fn(invoke('host'));
+    await openWhileDialing(() => withTransientRemoteRetry(attempt, { maxAttempts: 2 }));
+    expect(invokes()).toBe(0);
+    await act(async () => { setActiveSelfHostedRelay(after); await vi.advanceTimersByTimeAsync(0); });
+    await finishBackoff();
+    expect([attempt.mock.calls.length, invokes()]).toEqual([attempts, attempts - 1]);
+  });
+
+  it.each([
+    ['the saved relay is restored', false, 2],
+    ['the user joins another relay first', true, 1],
+  ] as const)('decides whether to write it again when %s at launch', async (_name, joins, attempts) => {
+    const key = 'A'.repeat(43);
+    let finishLoading!: (raw: string) => void;
+    const saved = new Promise<string>(resolve => { finishLoading = resolve; });
+    const readItem = vi.mocked(AsyncStorage.getItem);
+    readItem.mockImplementation(async name => name.startsWith('cindy.mobile.self-hosted-relay.v2.') ? saved : null);
+    vi.mocked(getItemAsync).mockResolvedValue(JSON.stringify({ credential: 'first', seed: key }));
+    try {
+      setMobileAuthOwner('launching-owner');
+      root = createRoot(document.createElement('div'));
+      await act(async () => render());
+      expect(context.status).toBe('connecting');
+      const attempt = vi.fn(invoke('host'));
+      await start(() => withTransientRemoteRetry(attempt, { maxAttempts: 2 }));
+      expect([attempt.mock.calls.length, invokes()]).toEqual([1, 0]);
+      if (joins) await act(async () => { setActiveSelfHostedRelay(office); await vi.advanceTimersByTimeAsync(0); });
+      else {
+        await act(async () => {
+          finishLoading(JSON.stringify({ version: 2, mode: 'self-hosted', relayId: home.relayId, name: home.name,
+            baseUrl: home.baseUrl, role: 'member', deviceId: 'mobile', ownerPublicKey: key }));
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      }
+      expect(getActiveSelfHostedRelay()?.relayId).toBe(joins ? 'office' : 'home');
+      await finishBackoff();
+      expect([attempt.mock.calls.length, invokes()]).toEqual([attempts, attempts - 1]);
+    } finally {
+      finishLoading('');
+      readItem.mockImplementation(async () => null);
+      vi.mocked(getItemAsync).mockResolvedValue(null);
+    }
+  });
+
+  it('keeps asking for the upload address of a shared task, which stays on the official relay', async () => {
+    await mount();
+    const upload = (sharedTaskId?: string) => {
+      const apiFetch = vi.fn(async () => { throw new Error('NETWORK_UNAVAILABLE'); });
+      return { apiFetch, run: () => presignMobileAttachmentUpload({ name: 'a.txt', size: 1, mimeType: 'text/plain' },
+        { token: 'synthetic', sharedTaskId, deps: { apiFetch: apiFetch as never } }, () => {}) };
+    };
+    const shared = upload('11111111-1111-4111-8111-111111111111'), own = upload();
+    await start(shared.run);
+    await start(own.run);
+    await act(async () => { setActiveSelfHostedRelay(home); await vi.advanceTimersByTimeAsync(0); });
+    await finishBackoff();
+    expect([shared.apiFetch.mock.calls.length, own.apiFetch.mock.calls.length]).toEqual([2, 1]);
+  });
+});
+
+describe('hearing from a silent computer again', () => {
+  const shareId = '11111111-1111-4111-8111-111111111111';
+  const fromHost = { sharedTaskId: shareId, source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } };
+  const share = { peer: sharedTaskHostPeer(shareId, 'host-1'), src: 'host-1', scope: { sharedTask: fromHost }, topic: 'session:task', channel: 'local-db:sessions:get' };
+  const own = { peer: 'host', src: 'host', scope: {}, topic: 'sessions', channel: 'local-db:sessions:list' };
+  const silent = (peer: string) => responsiveness.unresponsiveDevicesStore.has(peer);
+  const read = { ok: true, result: null };
+  let checks: Envelope[];
+
+  const answerDials = async () => { for (let turn = 0; turn < 10 && net.dials.length > 0; turn += 1) await finishDial('relay'); };
+  async function checkSilentComputer({ peer, src, scope, topic, channel }: typeof own | typeof share, reply: object | null) {
+    checks = [];
+    auth.apiFetch.mockImplementation((async (path: string) => path.includes('/shared-tasks/')
+      ? { sharedTaskId: shareId, sessionId: 'task', ownerAccountId: 'owner', hostDeviceId: 'host-1', revision: 1, status: 'active', title: 'Task', guests: [] }
+      : { devices: [] }) as never);
+    wire.answer = env => ({ ...acceptFor(env, { capabilities: [] }), ...scope });
+    wire.answerInvoke = env => {
+      const check = (env.payload as { channel?: string }).channel === channel;
+      if (check) checks.push(env);
+      const payload = check ? reply : { ok: true, result: { ok: true, result: null } };
+      return payload && { v: 1, kind: 'invoke-result', id: env.id, src, dst: 'mobile', payload, ...scope };
+    };
+    await mount();
+    await start(() => context.openLink(peer));
+    await answerDials();
+    await start(() => context.subscribe('home', peer, [topic]));
+    await answerDials();
+    checks.length = 0;
+    await act(async () => {
+      for (let i = 0; i < 3; i += 1) responsiveness.settleDeviceSend(peer, responsiveness.acquireDeviceSendSlot(peer), 'timeout');
+    });
+    expect(silent(peer)).toBe(true);
+    await act(async () => {
+      background(); await vi.advanceTimersByTimeAsync(0);
+      responsiveness.expediteDeviceResponsivenessProbe(peer);
+      foreground(); await vi.advanceTimersByTimeAsync(0);
+    });
+    await answerDials();
+    expect(checks).toHaveLength(1);
+  }
+  const answerLate = () => act(async () => {
+    relay().push({ v: 1, kind: 'invoke-result', id: checks[0]!.id, src: share.src, dst: 'mobile', payload: read, ...share.scope });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  afterEach(() => { auth.apiFetch.mockImplementation(async () => ({ devices: [] })); });
+
+  it.each([['own computer', own], ['shared task', share]] as const)('trusts the first answered check of the %s', async (_name, target) => {
+    await checkSilentComputer(target, read);
+    expect(silent(target.peer)).toBe(false);
+  });
+
+  it.each([
+    ['is not connected to the share', { code: 'NOT_CONNECTED', message: 'unavailable' }],
+    ['denies the read', { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] denied' }],
+  ] as const)('keeps a shared task silent when its host %s', async (_name, error) => {
+    await checkSilentComputer(share, { ok: false, error });
+    expect(silent(share.peer)).toBe(true);
+  });
+
+  it.each(['toggle-off', 'shutdown', 'user'] as const)('keeps a shared task silent when the answer arrives after its host closed the link (%s)', async reason => {
+    await checkSilentComputer(share, null);
+    await act(async () => { relay().push({ v: 1, kind: 'link-close', src: share.src, dst: 'mobile', payload: { reason }, ...share.scope }); await vi.advanceTimersByTimeAsync(0); });
+    await answerLate();
+    expect(silent(share.peer)).toBe(true);
+  });
+
+  it('keeps access revoked when the answer arrives after its host revoked the share', async () => {
+    await checkSilentComputer(share, null);
+    await act(async () => { relay().push({ v: 1, kind: 'link-close', src: share.src, dst: 'mobile', payload: { reason: 'revoked' }, ...share.scope }); await vi.advanceTimersByTimeAsync(0); });
+    await answerLate();
+    expect(revokedDevicesStore.has(share.peer)).toBe(true);
+  });
+
+  it('refuses what the user sends to a silent shared task, so only a check can lift it', async () => {
+    await checkSilentComputer(share, null);
+    const sent = await start(() => context.invoke(share.peer, 'local-db:messages:list', ['task']));
+    expect(sent.result()).toMatchObject({ error: { code: 'DEVICE_UNRESPONSIVE' } });
+    expect(silent(share.peer)).toBe(true);
+    await answerLate();
+    expect(silent(share.peer)).toBe(false);
+  });
+});
+
 describe('recovering while the reads of an earlier round are still unanswered', () => {
   const channelOf = (env: Envelope) => (env.payload as { channel?: string } | undefined)?.channel;
   const sent = (channel: string) => wire.sent.filter(env => env.kind === 'invoke' && channelOf(env) === channel).length;
@@ -778,5 +997,201 @@ describe('recovering while the reads of an earlier round are still unanswered', 
       expect(page.result()).toEqual({ value: undefined });
       expect(sent('device-link:subscribe')).toBe(1);
     });
+  });
+});
+
+describe('checking whether a silent computer answers again', () => {
+  const shareId = '11111111-1111-4111-8111-111111111111';
+  const fromHost = { sharedTaskId: shareId, source: { role: 'host' }, target: { role: 'guest', memberId: 'member-1' } };
+  const channelOf = (env: Envelope) => (env.payload as { channel?: string } | undefined)?.channel;
+  const kinds = {
+    'own computer': { peer: 'host', src: 'host', scope: {}, topic: 'sessions', channel: 'local-db:sessions:list' },
+    'shared task': { peer: sharedTaskHostPeer(shareId, 'host-1'), src: 'host-1', scope: { sharedTask: fromHost }, topic: 'session:task', channel: 'local-db:sessions:get' },
+  };
+  const answerDials = async () => { for (let turn = 0; turn < 10 && net.dials.length > 0; turn += 1) await finishDial('relay'); };
+
+  afterEach(() => { auth.apiFetch.mockImplementation(async () => ({ devices: [] })); });
+
+  describe.each(['own computer', 'shared task'] as const)('for the %s', kind => {
+    const { peer, src, scope, topic, channel } = kinds[kind];
+    const probes = () => wire.sent.filter(env => env.kind === 'invoke' && channelOf(env) === channel).length;
+    const peerCloses = (reason: string) => relay().push({ v: 1, kind: 'link-close', src, dst: 'mobile', payload: { reason }, ...scope });
+    let proof: 'ready' | 'needed';
+    let answerEarlierRequest: () => void;
+
+    beforeEach(async () => {
+      proof = 'ready';
+      const session = {};
+      selfHosted.auth = { sign: () => ({ signature: 'unit' }), verify: () => true, peerChallenge: { session, state: () => proof } };
+      auth.apiFetch.mockImplementation((async (path: string) => path.includes('/shared-tasks/')
+        ? { sharedTaskId: shareId, sessionId: 'task', ownerAccountId: 'owner', hostDeviceId: 'host-1', revision: 1, status: 'active', title: 'Task', guests: [] }
+        : { devices: [] }) as never);
+      wire.answer = env => ({ ...acceptFor(env, { capabilities: [] }), ...scope });
+      wire.answerInvoke = env => channelOf(env) === channel ? null
+        : { v: 1, kind: 'invoke-result', id: env.id, src, dst: 'mobile', payload: { ok: true, result: { ok: true, result: null } }, ...scope };
+      await mount();
+      await start(() => context.openLink(peer));
+      await answerDials();
+      await start(() => context.subscribe('home', peer, [topic]));
+      await answerDials();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await answerDials();
+      await act(async () => {
+        const earlier = acquireDeviceSendSlot(peer);
+        answerEarlierRequest = () => settleDeviceSend(peer, earlier, 'responded');
+        for (let i = 0; i < 3; i += 1) settleDeviceSend(peer, acquireDeviceSendSlot(peer), 'timeout');
+      });
+      expect(unresponsiveDevicesStore.has(peer)).toBe(true);
+      wire.sent.length = 0;
+      await act(async () => {
+        background(); await vi.advanceTimersByTimeAsync(0);
+        expediteDeviceResponsivenessProbe(peer);
+        foreground(); await vi.advanceTimersByTimeAsync(0);
+      });
+      expect([net.dials.length > 0, opens(src), probes()]).toEqual([true, 0, 0]);
+    });
+
+    it.each([
+      ['nothing changed', () => {}],
+      ['the transport timed out', () => peerCloses('transport-timeout')],
+      ['the app came straight back from the background', async () => { background(); await vi.advanceTimersByTimeAsync(100); foreground(); }],
+    ] as const)('sends one check when %s', async (_name, change) => {
+      await act(async () => { await change(); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      expect(probes()).toBe(1);
+    });
+
+    it.each([
+      ['the user closed the link', () => context.closeLink(peer)],
+      ['the computer closed the link', () => peerCloses('user')],
+      ['the computer shut down', () => peerCloses('shutdown')],
+      ['the computer turned remote control off', () => peerCloses('toggle-off')],
+      ['the computer revoked access', () => peerCloses('revoked')],
+      ['the app moved to the background', background],
+    ] as const)('sends no check after %s', async (_name, change) => {
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      expect(probes()).toBe(0);
+    });
+
+    it('checks again once the app returns after an earlier check was dropped', async () => {
+      await act(async () => { background(); await vi.advanceTimersByTimeAsync(0); });
+      await answerDials();
+      expect(probes()).toBe(0);
+      await act(async () => { foreground(); await vi.advanceTimersByTimeAsync(0); });
+      let waited = 0;
+      for (; probes() === 0 && waited < 60_000; waited += 500) {
+        await answerDials();
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      }
+      expect(probes()).toBe(1);
+      expect(waited).toBeLessThanOrEqual(30_000);
+    });
+
+    if (kind === 'own computer') it.each([
+      ['nothing changed', () => {}, 1],
+      ['the user closed the link', () => context.closeLink(peer), 0],
+      ['the computer closed the link', () => peerCloses('user'), 0],
+      ['the app moved to the background', background, 0],
+    ] as const)('decides again when a self-hosted relay finishes checking the computer after %s', async (_name, change, count) => {
+      proof = 'needed';
+      await answerDials();
+      expect(wire.sent.some(env => channelOf(env) === RELAY_AUTH_CHANNEL)).toBe(true);
+      expect(probes()).toBe(0);
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => {
+        proof = 'ready';
+        relay().push({ v: 1, kind: 'push', id: 'proof', src, dst: 'mobile', payload: { channel: RELAY_AUTH_CHANNEL, payload: { type: 'response' } } });
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(probes()).toBe(count);
+    });
+
+    it.each([
+      ['the user', () => context.closeLink(peer)],
+      ['the computer', () => peerCloses('user')],
+    ] as const)('does not send the old check over a link opened again after %s closed it', async (_name, close) => {
+      await act(async () => { close(); answerEarlierRequest(); await vi.advanceTimersByTimeAsync(0); });
+      const again = await start(() => context.openLink(peer));
+      await answerDials();
+      expect(again.result()).toMatchObject({ value: { appVersion: 'test' } });
+      expect(opens(src)).toBe(1);
+      expect(probes()).toBe(0);
+    });
+  });
+
+  it('still opens a link the user asked for when the computer closes the previous one meanwhile', async () => {
+    await mount();
+    const open = await openWhileDialing();
+    await act(async () => { relay().push({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile', payload: { reason: 'user' } }); });
+    await finishDial('relay');
+    expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
+    expect(opens()).toBe(1);
+  });
+});
+
+describe('a sessions subscription on a computer whose Cindy is closed', () => {
+  const outcomes = vi.fn();
+  let off: () => void;
+  let failure: string | null;
+  let reads: string[];
+  const channelOf = (env: Envelope) => (env.payload as { channel?: string } | undefined)?.channel ?? '';
+  const waitUntil = async (done: () => boolean) => {
+    for (let i = 0; i < 40 && !done(); i += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await finishDial('relay');
+    }
+    expect(done()).toBe(true);
+  };
+  const subscribe = async (owner: string, topic: 'sessions' | 'session:task') => {
+    const request = await start(() => context.subscribe(owner, 'host', [topic]));
+    await finishDial('relay');
+    return request;
+  };
+
+  beforeEach(async () => {
+    outcomes.mockClear();
+    off = onSessionsSubscriptionOutcome(outcomes);
+    failure = null;
+    reads = [];
+    wire.answer = env => acceptFor(env, { capabilities: [] });
+    wire.answerInvoke = env => {
+      if (!channelOf(env).startsWith('device-link:')) { reads.push(channelOf(env)); return null; }
+      const payload = failure
+        ? { ok: false, error: { code: 'IPC_ERROR', message: failure } }
+        : { ok: true, result: { ok: true, result: null } };
+      return { v: 1, kind: 'invoke-result', id: env.id, src: env.dst, dst: 'mobile', payload };
+    };
+    await mount();
+    await start();
+    await finishDial('relay');
+  });
+  afterEach(() => off());
+
+  it('reports it as running again once the computer confirms, even if the task content then times out', async () => {
+    failure = 'CINDY_UPSTREAM_DISCONNECTED';
+    const failed = await subscribe('home', 'sessions');
+    expect(String(failed.result()?.error)).toContain('CINDY_UPSTREAM_DISCONNECTED');
+    expect(outcomes.mock.calls.every(([, outcome]) => outcome === 'appNotRunning')).toBe(true);
+    await subscribe('task', 'session:task');
+    failure = null;
+    await waitUntil(() => reads.length > 0);
+    expect(outcomes).toHaveBeenLastCalledWith('host', 'acknowledged');
+  });
+
+  it.each([
+    ['CINDY_UPSTREAM_DISCONNECTED', true],
+    ['CINDY_APP_UPGRADING', false],
+  ])('reports a computer that already synced when its next subscription answers %s: %s', async (message, reported) => {
+    await subscribe('home', 'sessions');
+    expect(outcomes).toHaveBeenLastCalledWith('host', 'acknowledged');
+    outcomes.mockClear();
+    failure = message;
+    wire.sent.length = 0;
+    await act(async () => { relay().push({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile', payload: { reason: 'transport-timeout' } }); });
+    await waitUntil(() => wire.sent.filter(env => channelOf(env).startsWith('device-link:')).length > 1);
+    expect(outcomes.mock.calls).toEqual(reported ? expect.arrayContaining([['host', 'appNotRunning']]) : []);
+    failure = null;
+    await waitUntil(() => outcomes.mock.lastCall?.[1] === 'acknowledged');
   });
 });

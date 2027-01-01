@@ -261,6 +261,12 @@ describe('formatMobileSystemCard — task moved between computers', () => {
       handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: 'opus', to: 'sonnet' }),
     });
     expect(formatMobileSystemCard('task-move', { model: { from: 'opus' } }).handoffNotice).toBeUndefined();
+    expect(formatMobileSystemCard('task-move', { modelHost: 'Laptop' }).handoffNotice)
+      .toBe(i18n.t('message.systemCard.taskMove.modelHost', { host: 'Laptop' }));
+    expect(formatMobileSystemCard('task-move', { modelHost: ' ' }).handoffNotice)
+      .toBe(i18n.t('message.systemCard.taskMove.modelHost', { host: other }));
+    expect(formatMobileSystemCard('task-move', { needsModel: true }).handoffNotice)
+      .toBe(i18n.t('message.systemCard.taskMove.needsModel'));
   });
 });
 

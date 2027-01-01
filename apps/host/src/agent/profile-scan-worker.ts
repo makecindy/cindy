@@ -12,10 +12,13 @@ export function encodeFields(path: string, stat: BigIntStats) {
   return JSON.stringify([path, ...fields.map(String)]);
 }
 
+export const lastChange = (stat: BigIntStats) => stat.isDirectory() ? stat.birthtimeNs : stat.ctimeNs;
+
 export const isFinderFile = (name: string, stat: BigIntStats) => name === '.DS_Store' && stat.isFile() && stat.nlink === 1n;
 
-function scanFolder(root: string, hostOwned: boolean, folder: string): ScanPart[] {
+function scanFolder(root: string, hostOwned: boolean, folder: string) {
   const parts: ScanPart[] = [];
+  let changedAt = 0n;
   let text = '';
   let left = ENTRIES_PER_REPLY;
   const leave = (part?: ScanPart) => {
@@ -30,9 +33,10 @@ function scanFolder(root: string, hostOwned: boolean, folder: string): ScanPart[
       if (userFiles && isUserFile(root, path)) continue;
       const stat = lstatSync(path, { bigint: true });
       left--;
-      if (hostOwned && isFinderFile(name, stat)) continue;
+      if (isFinderFile(name, stat)) continue;
       if (!stat.isFile() && !stat.isDirectory()) { leave({ directory, name }); continue; }
       text += encodeFields(path, stat);
+      if (lastChange(stat) > changedAt) changedAt = lastChange(stat);
       if (stat.isFile()) continue;
       if (realpathSync.native(path) !== path) throw new Error('Folder is not at its own path');
       if (left > 0) visit(path); else leave({ folder: path });
@@ -40,14 +44,14 @@ function scanFolder(root: string, hostOwned: boolean, folder: string): ScanPart[
   };
   visit(folder);
   leave();
-  return parts;
+  return { parts, changedAt };
 }
 
 const port = parentPort;
 const job = workerData?.profileScan as { root: string; hostOwned: boolean } | undefined;
 if (port && job) {
   port.on('message', (path: string) => {
-    const parts = scanFolder(job.root, job.hostOwned, path);
-    port.postMessage({ path, parts }, parts.flatMap(part => part instanceof Uint8Array ? [part.buffer as ArrayBuffer] : []));
+    const { parts, changedAt } = scanFolder(job.root, job.hostOwned, path);
+    port.postMessage({ path, parts, changedAt }, parts.flatMap(part => part instanceof Uint8Array ? [part.buffer as ArrayBuffer] : []));
   });
 }

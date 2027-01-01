@@ -2,6 +2,7 @@ import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { deviceSubscriptionKind, readKnownDeviceProvider, resetDeviceProviderFactsForTests } from '../../maker-host/device-provider-facts.js';
 import { parseDeviceProviderViews, readDeviceProviderViews } from '../controller/deviceCatalog';
 import {
   readRemotePluginEngines,
@@ -22,6 +23,19 @@ const provider = (overrides: Record<string, unknown> = {}) => ({
   connected: true,
   models: { pi: [{ id: 'spark/qwen', name: 'Qwen' }, { id: '' }, { name: 'no id' }] },
   ...overrides,
+});
+
+it('remembers how the other computer bills a provider, including one it does not offer and one it later drops', async () => {
+  resetDeviceProviderFactsForTests();
+  const own = { id: 'grok-two', agents: ['pi'], auth: { method: 'oauth', native: 'xai' }, access: { kind: 'subscription' } };
+  deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: true, result: { providers: [provider(own)] } })
+    .mockResolvedValueOnce({ ok: true, result: { providers: [provider()] } });
+  expect(await readDeviceProviderViews(deviceLink.remoteBackgroundInvoke, 'lender')).toEqual([]);
+  await readDeviceProviderViews(deviceLink.remoteBackgroundInvoke, 'lender');
+  const known = readKnownDeviceProvider('lender', 'grok-two');
+  expect(deviceSubscriptionKind('grok-two', known)).toBe('xai');
+  expect(readKnownDeviceProvider('another', 'grok-two')).toBeUndefined();
+  expect(deviceSubscriptionKind('spark', readKnownDeviceProvider('lender', 'spark'))).toBeNull();
 });
 
 describe('parseDeviceProviderViews', () => {

@@ -9588,12 +9588,15 @@ describe('codex proxy host', () => {
       const errors = [
         { code: 'user_model_access_denied', message: 'user not allowed to access model' },
         { code: 'permission_error', message: 'generic permission failure'.repeat(1_000) },
+        { code: 'context_length_exceeded', message: 'private context fixture' },
       ];
       const upstream = createServer(async (req, res) => {
         for await (const chunk of req) void chunk;
         const error = errors[upstreamPaths.length];
         upstreamPaths.push(req.url ?? '');
-        res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error }));
+        const contextRejection = error?.code === 'context_length_exceeded';
+        res.writeHead(contextRejection ? 400 : 403, { 'content-type': 'application/json' })
+          .end(JSON.stringify(contextRejection ? error : { error }));
       });
       await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
       try {
@@ -9645,10 +9648,18 @@ describe('codex proxy host', () => {
         expect(second.status).toBe(protocol === 'native-chat' ? 200 : 403);
         expect(host.getRejectedCodexDownshiftModel('bridge-session', 'bridge-root', 'generic')).toBeUndefined();
         expect(host.getRejectedCodexDownshiftModel('bridge-session', 'bridge-root', 'denied')).toBeUndefined();
+        if (protocol === 'native-chat') {
+          const context = await send('context');
+          expect(context.body).toContain('HTTP 400; category=request_rejected; reason=context_length_exceeded');
+          expect(context.body).not.toContain('private context fixture');
+          expect(host.getRejectedCodexDownshiftModel('bridge-session', 'bridge-root', 'context')).toBeUndefined();
+        }
         const upstreamPath = {
           'openai-chat': '/v1/custom-chat', 'anthropic-messages': '/v1/messages', 'native-chat': '/v1/chat/completions',
         }[protocol];
-        expect(upstreamPaths).toEqual([upstreamPath, upstreamPath]);
+        expect(upstreamPaths).toEqual(protocol === 'native-chat'
+          ? [upstreamPath, upstreamPath, upstreamPath]
+          : [upstreamPath, upstreamPath]);
       } finally {
         vi.mocked(createResponsesChatHandler).mockReset();
         vi.mocked(createResponsesAnthropicHandler).mockReset();

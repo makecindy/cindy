@@ -11,6 +11,7 @@ import { isQrLoginLinkPath, receiveQrLoginIntent } from '@/auth/qrLoginIntent';
 import { isChatInviteLinkPath, receiveChatInviteLink } from '@/chat/chatInviteIntent';
 import { isGiftCardLinkPath, receiveGiftCardLink } from '@/gift-card/giftCardIntent';
 import { isShortcutDeepLinkPath, receiveShortcutDeepLink } from '@/shortcuts/shortcutIntent';
+import { isVoiceKeyboardArmDeepLink, receiveVoiceKeyboardArmDeepLink } from '@/voice-keyboard/protocol';
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
 import { cancelColdStartRestore } from '@/session/mobileSessionResume';
@@ -27,6 +28,7 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
     if (receiveChatInviteLink(path)) return initial ? '/' : null;
     if (receiveGiftCardLink(path)) return initial ? '/' : null;
     if (receiveShortcutDeepLink(path)) return initial ? '/' : null;
+    if (receiveVoiceKeyboardArmDeepLink(path)) return initial ? '/' : null;
     if (receiveProviderShareLinkIntent(path)) return PROVIDER_SHARE_LINK_ROUTE;
     if (receiveRelayJoinIntent(path)) return RELAY_JOIN_ROUTE;
     const invitationUrl = /^\/(?:shared-session|shared-task\/join)\?/.test(path) ? `cindy:/${path}` : path;
@@ -107,6 +109,7 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
     if (isChatInviteLinkPath(path)) return initial ? '/' : null;
     if (isGiftCardLinkPath(path)) return initial ? '/' : null;
     if (isShortcutDeepLinkPath(path)) return initial ? '/' : null;
+    if (isVoiceKeyboardArmDeepLink(path)) return initial ? '/' : null;
     if (isProviderShareLinkPath(path)) return PROVIDER_SHARE_LINK_ROUTE;
     return isRelayJoinPath(path) ? RELAY_JOIN_ROUTE : path;
   }

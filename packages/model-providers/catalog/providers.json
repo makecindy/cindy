@@ -3611,6 +3611,29 @@
           "wireProtocol": "openai-chat"
         }
       }
+    },
+    {
+      "id": "quicksilverpro",
+      "name": "QuickSilver Pro",
+      "docsUrl": "https://quicksilverpro.io/docs/quickstart/",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.quicksilverpro.io",
+          "modelsUrl": "https://api.quicksilverpro.io/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.quicksilverpro.io/v1",
+          "modelsUrl": "https://api.quicksilverpro.io/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.quicksilverpro.io/v1",
+          "modelsUrl": "https://api.quicksilverpro.io/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
     }
   ]
 }

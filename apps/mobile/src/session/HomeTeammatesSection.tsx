@@ -401,7 +401,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       request.go(() => onOpened ? push(route, onOpened) : push(route));
     } else if (!online && hasTeammateConversation(row)) {
       void navigation.openTeammate(row, { watchForOffline: true, onOpened, request });
-    } else void navigation.openTeammate(row, { onOpened, request });
+    } else void navigation.openTeammate(row, { onOpened, request, ...(online ? { replyEpochs: roster.replyEpochs } : {}) });
   };
   const openGroup = (row: HostedRemoteCollectionItem) => {
     if (swipeRegistry?.closeOpenRow()) return;

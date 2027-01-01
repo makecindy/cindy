@@ -1,11 +1,18 @@
 {
   "git-review:commit": "bcdd43b5872605c2",
+  "git-review:commit:v2": "548ae2e645154a7e",
   "git-review:stage-all": "1c696934da046046",
+  "git-review:stage-all:v2": "22394d3ed3f1c230",
   "git-review:stage-file": "a31ba3aaa49648a9",
+  "git-review:stage-file:v2": "fbf6ce2d829ed255",
   "git-review:stage-hunk": "c508edab663ac629",
+  "git-review:stage-hunk:v2": "dca86a2f68d4fb5d",
   "git-review:unstage-all": "413976195059800f",
+  "git-review:unstage-all:v2": "d9818300ee8b4593",
   "git-review:unstage-file": "70793ff1b6cc30c2",
+  "git-review:unstage-file:v2": "5213f45adc1c439c",
   "git-review:unstage-hunk": "934d5783699bb794",
+  "git-review:unstage-hunk:v2": "044a6bfa3d877aea",
   "remote-precreated-worktree-ledger:forget": "d1e28aa15975db5c",
   "remote-precreated-worktree-ledger:list": "556dea2502d477df",
   "remote-precreated-worktree-ledger:register": "4270b81047d73e88"

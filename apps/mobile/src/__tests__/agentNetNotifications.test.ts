@@ -223,6 +223,15 @@ it('shortens the notification body before dropping sender.avatar when sealing hi
   expect(accepted.sender?.avatar).toEqual({ kind: 'jpeg', value: 'A'.repeat(900) });
   expect(accepted.body.length).toBeGreaterThan(0);
   expect(accepted.body.length).toBeLessThan(240);
+
+  const avatarKey = 'f'.repeat(32);
+  await sendMobileAgentNetNotification(identity, recipient, {
+    category: 'session-done', title: 'Cindy', body: '完'.repeat(240), deepLink: '/sessions/s1?deviceId=host',
+    collapseId: 'd'.repeat(32),
+    sender: { id: 's'.repeat(64), avatarKey, avatar: { kind: 'jpeg', value: 'B'.repeat(1800) } },
+  }, new AbortController().signal, guard);
+  expect(JSON.parse(sealedTexts.at(-1)!)[8]).toMatchObject({ body: '完'.repeat(240) });
+  expect(JSON.parse(sealedTexts.at(-1)!)[8].sender).toEqual({ id: 's'.repeat(64), avatarKey });
 });
 
 it('keeps rejecting registration with the cached 401 auth failure instead of resolving as success until the certificate changes', async () => {

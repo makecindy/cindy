@@ -1,9 +1,10 @@
 import {
   DEVICE_LINK_CONNECTION_ISSUE_CHANNEL, DEVICE_LINK_GET_STATE_CHANNEL, DEVICE_LINK_LIST_DEVICES_CHANNEL,
-  DEVICE_LINK_STATUS_CHANGED_CHANNEL,
+  DEVICE_LINK_STATUS_CHANGED_CHANNEL, REMOTE_DESKTOP_SERVICE_CHANGED_CHANNEL, REMOTE_DESKTOP_SERVICE_IPC,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { createHostDeviceLink } from '../device-link.js';
+import type { HostRemoteDesktop } from '../device-link/remoteDesktopCore.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 
@@ -13,6 +14,7 @@ type Request = Parameters<HostIpcBinding>[1];
 declare module './family-ports.js' {
   interface HostFamilySources {
     readonly deviceLinkReads?: () => HostDeviceLink | null;
+    readonly remoteDesktopService?: Pick<HostRemoteDesktop, 'readPermissions' | 'stopByUser'>;
   }
 }
 
@@ -63,7 +65,7 @@ function deviceView(device: Record<string, unknown>) {
 
 export const deviceLinkReadsFamily = {
   family: 'device-link-reads',
-  ports: { deviceLinkReads: 'lazy' },
+  ports: { deviceLinkReads: 'lazy', remoteDesktopService: 'eager' },
   resultFields: {
     [DEVICE_LINK_GET_STATE_CHANNEL]: {
       result: {
@@ -91,7 +93,17 @@ export const deviceLinkReadsFamily = {
   nativeOwnerPushChannels: [
     { channel: DEVICE_LINK_STATUS_CHANGED_CHANNEL, stampedOnly: true },
     { channel: DEVICE_LINK_CONNECTION_ISSUE_CHANNEL, stampedOnly: true },
+    { channel: REMOTE_DESKTOP_SERVICE_CHANGED_CHANNEL, stampedOnly: true },
   ],
+  nativeInternal: ctx => ({
+    [REMOTE_DESKTOP_SERVICE_IPC.channel]: async ([action]) => {
+      const service = ctx.remoteDesktopService;
+      if (!service) throwIpcError('PRECONDITION_FAILED', 'Remote desktop service unavailable');
+      if (action === 'permissions') return service.readPermissions();
+      await service.stopByUser();
+      return null;
+    },
+  }),
   bind: (ctx: HostAssemblyContext) => {
     const current = (request: Request) => {
       request.assertCallerAuthorized?.();

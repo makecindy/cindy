@@ -2,15 +2,22 @@ import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
 
-import { app } from 'electron';
-
-import { engineRoot } from './agent-binaries/managed-root.js';
 import type { RegisteredLocalAgentProcess } from './process-monitor/codex-process-registry.js';
 import { matchesWindowsLocalExecutable } from './process-monitor/localWindowsAgent.js';
 import {
+  expandAgentProcessTree,
+  isBornAfterWindowsParent,
+  selectDirectChildren,
+  selectProcessGroupMembers,
+  type AgentProcessRoot,
+  type AgentProcessRow,
+  type CommandProcessGroup,
+  type ProcessTreeNode,
+} from './process-monitor/agent-process-tree.js';
+import {
   classifyAgentCommandLine,
-  registerEngineRootMarkers,
-  registerUserDataMarkers,
+  scanOsProcesses,
+  type OsProcessRow,
 } from './process-monitor/agent-scan.js';
 export {
   classifyAgentCommandLine,
@@ -20,22 +27,17 @@ export {
   buildLinuxPathMarkers,
 } from './process-monitor/agent-scan.js';
 import { createLogger } from './logger';
+import { listWin32ProcessesNative } from './utils/win32NativeProbe.js';
 import { markMainLoopOperation } from './diagnostics/eventLoopLagMonitorCore.js';
-import {
-  readAgentResourceSettings,
-  type AgentProcessPriority,
-} from './maker-host/agent-resource-settings-store.js';
+import type { AgentProcessPriority } from './maker-host/agent-resource-settings-store.js';
+import { resourceGovernor } from './resource-governor/index.js';
 
 const execFileAsync = promisify(execFile);
 
 const DEFAULT_INTERVAL_MS = 15_000;
+const SETTLE_SWEEPS_AFTER_TIER_CHANGE = 3;
 
-export interface AgentProcessRow {
-  pid: number;
-  kind: 'claude' | 'codex' | 'pi' | 'acp';
-}
-
-export type ApplyPriorityResult = 'applied' | 'process-gone' | 'nice-raise-refused';
+export type ApplyPriorityResult = 'applied' | 'process-gone' | 'nice-raise-refused' | 'failed';
 
 interface WatcherLogger {
   info(message: string, meta?: Record<string, unknown>): void;
@@ -43,14 +45,22 @@ interface WatcherLogger {
   debug(message: string, meta?: Record<string, unknown>): void;
 }
 
+export interface AgentProcessSources {
+  listAcpHarnessPids?: () => readonly number[];
+  listLocalAgentProcesses?: () => readonly RegisteredLocalAgentProcess[];
+  listTaskExecutorProcesses?: () => readonly AgentProcessRoot[];
+  listDetachedCommandGroups?: () => readonly CommandProcessGroup[];
+}
+
 export interface AgentProcessPriorityWatcherDeps {
   readPriority: () => AgentProcessPriority;
-  scanAgentProcesses: () => Promise<AgentProcessRow[]>;
+  scanAgentProcesses: (tracked: readonly AgentProcessRow[]) => Promise<AgentProcessRow[]>;
   applyPriority: (
     pid: number,
     tier: AgentProcessPriority,
     prevTier: AgentProcessPriority | undefined,
   ) => Promise<ApplyPriorityResult>;
+  onManaged?: (tier: AgentProcessPriority, processes: number) => void;
   log: WatcherLogger;
   intervalMs?: number;
 }
@@ -61,8 +71,6 @@ export interface AgentProcessPriorityWatcher {
   tickOnce(): Promise<void>;
 }
 
-const POSIX_PS_ROW_RE = /^(\d+)\s+(\d+)\s+(.+)$/;
-const POSIX_WRAPPER_RE = /^(?:-\s*)?(?:[^\s]*\/)?(?:sh|dash|bash|zsh|env)(?:\s|$)/;
 const WINDOWS_WRAPPER_PROCESS_NAMES = new Set([
   'cmd.exe',
   'powershell.exe',
@@ -82,89 +90,26 @@ function normalizeAcpHarnessPids(pids: readonly number[] | undefined): number[] 
   return [...out];
 }
 
-export function parsePosixAgentProcesses(
-  psOutput: string,
+export function findPosixAgentRoots(
+  processes: readonly Pick<OsProcessRow, 'pid' | 'ppid' | 'cmdLineLower'>[],
   selfPid: number,
   acpHarnessPids: readonly number[] = [],
-): AgentProcessRow[] {
-  const parsed: Array<{ pid: number; ppid: number; cmdLineLower: string }> = [];
-  for (const raw of psOutput.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    const match = line.match(POSIX_PS_ROW_RE);
-    if (!match) continue;
-    const pid = Number.parseInt(match[1], 10);
-    const ppid = Number.parseInt(match[2], 10);
-    if (!Number.isFinite(pid) || !Number.isFinite(ppid)) continue;
-    parsed.push({ pid, ppid, cmdLineLower: match[3].toLowerCase() });
-  }
-
-  const rows: AgentProcessRow[] = [];
-  const seen = new Set<number>();
-  for (const entry of parsed) {
-    if (entry.ppid !== selfPid) continue;
-    const kind = classifyAgentCommandLine(entry.cmdLineLower);
-    if (kind && !seen.has(entry.pid)) {
-      seen.add(entry.pid);
-      rows.push({ pid: entry.pid, kind });
-    }
-  }
-
-  const candidateHarnessPids = normalizeAcpHarnessPids(acpHarnessPids);
-  if (candidateHarnessPids.length === 0) return rows;
-
-  const candidateSet = new Set(candidateHarnessPids);
+): AgentProcessRoot[] {
+  const roots: AgentProcessRoot[] = [];
+  const candidateHarnessPids = new Set(normalizeAcpHarnessPids(acpHarnessPids));
   const verifiedHarnessPids = new Set<number>();
-  for (const entry of parsed) {
-    if (candidateSet.has(entry.pid) && entry.ppid === selfPid) {
-      verifiedHarnessPids.add(entry.pid);
+  for (const entry of processes) {
+    if (entry.ppid !== selfPid) continue;
+    if (candidateHarnessPids.has(entry.pid)) verifiedHarnessPids.add(entry.pid);
+    const kind = classifyAgentCommandLine(entry.cmdLineLower);
+    if (kind) roots.push({ pid: entry.pid, kind });
+  }
+  for (const entry of processes) {
+    if (verifiedHarnessPids.has(entry.ppid) && !verifiedHarnessPids.has(entry.pid)) {
+      roots.push({ pid: entry.pid, kind: 'acp' });
     }
   }
-  if (verifiedHarnessPids.size === 0) return rows;
-
-  const wrapperPids = new Set<number>();
-  for (const entry of parsed) {
-    if (
-      !verifiedHarnessPids.has(entry.ppid) ||
-      entry.pid === selfPid ||
-      verifiedHarnessPids.has(entry.pid)
-    ) {
-      continue;
-    }
-    if (!seen.has(entry.pid)) {
-      seen.add(entry.pid);
-      rows.push({ pid: entry.pid, kind: 'acp' });
-    }
-    if (POSIX_WRAPPER_RE.test(entry.cmdLineLower)) {
-      wrapperPids.add(entry.pid);
-    }
-  }
-
-  if (wrapperPids.size > 0) {
-    for (const entry of parsed) {
-      if (
-        !wrapperPids.has(entry.ppid) ||
-        entry.pid === selfPid ||
-        verifiedHarnessPids.has(entry.pid) ||
-        seen.has(entry.pid)
-      ) {
-        continue;
-      }
-      seen.add(entry.pid);
-      rows.push({ pid: entry.pid, kind: 'acp' });
-    }
-  }
-
-  return rows;
-}
-
-async function scanPosix(acpHarnessPids: readonly number[] = []): Promise<AgentProcessRow[]> {
-  const { stdout } = await execFileAsync('ps', ['-Aww', '-o', 'pid=,ppid=,command='], {
-    encoding: 'utf8',
-    timeout: 5_000,
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  return parsePosixAgentProcesses(stdout, process.pid, acpHarnessPids);
+  return roots;
 }
 
 export const WINDOWS_AGENT_PROCESS_NAMES = ['claude.exe', 'codex.exe', 'pi.exe'] as const;
@@ -194,6 +139,7 @@ export function buildWindowsScanScript(
   selfPid: number,
   acpHarnessPids: readonly number[] = [],
   localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
+  includeProcessTree = false,
 ): string {
   const filter = WINDOWS_AGENT_PROCESS_NAMES.map((name) => `Name='${name}'`).join(' OR ');
   const lines = [
@@ -242,7 +188,39 @@ export function buildWindowsScanScript(
       '}',
     );
   }
+  if (includeProcessTree) {
+    lines.push(
+      '$starts = @{}',
+      'foreach ($p in Get-Process) {',
+      '  try {',
+      '    $t = $p.StartTime.ToUniversalTime().Ticks.ToString()',
+      '    if (-not $p.HasExited) { $starts[[string]$p.Id] = $t }',
+      '  } catch {} finally { $p.Dispose() }',
+      '}',
+      'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name |',
+      'ForEach-Object {',
+      '  Write-Output ("TREE|{0}|{1}|{2}|{3}" -f $_.ProcessId, $_.ParentProcessId, $_.Name, $starts[[string]$_.ProcessId])',
+      '}',
+    );
+  }
   return lines.join('\n');
+}
+
+export function parseWindowsProcessTreeNodes(stdout: string): ProcessTreeNode[] {
+  const nodes: ProcessTreeNode[] = [];
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith('TREE|')) continue;
+    const parts = line.split('|');
+    if (parts.length < 5) continue;
+    const pid = Number.parseInt(parts[1]?.trim() ?? '', 10);
+    const ppid = Number.parseInt(parts[2]?.trim() ?? '', 10);
+    const name = (parts[3] ?? '').trim().toLowerCase();
+    if (!Number.isFinite(pid) || !Number.isFinite(ppid) || name === 'conhost.exe') continue;
+    const rawIdentity = parts[4]?.trim() ?? '';
+    nodes.push({ pid, ppid, startIdentity: /^\d+$/.test(rawIdentity) ? rawIdentity : null });
+  }
+  return nodes;
 }
 
 export function parseWindowsAgentProcesses(
@@ -250,8 +228,8 @@ export function parseWindowsAgentProcesses(
   selfPid: number,
   acpHarnessPids: readonly number[] = [],
   localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
-): AgentProcessRow[] {
-  const rows: AgentProcessRow[] = [];
+): AgentProcessRoot[] {
+  const rows: AgentProcessRoot[] = [];
   const seen = new Set<number>();
   const acpCandidates: Array<{ pid: number; ppid: number; name: string }> = [];
   const localByPid = new Map(
@@ -260,7 +238,7 @@ export function parseWindowsAgentProcesses(
 
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
-    if (!line) continue;
+    if (!line || line.startsWith('TREE|')) continue;
     if (line.startsWith('LOCAL|')) {
       const parts = line.split('|');
       if (parts.length < 5) continue;
@@ -332,48 +310,112 @@ export function parseWindowsAgentProcesses(
   return rows;
 }
 
-async function scanWindows(
+async function runWindowsScan(
   acpHarnessPids: readonly number[] = [],
   localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
-): Promise<AgentProcessRow[]> {
-  const script = buildWindowsScanScript(process.pid, acpHarnessPids, localAgentProcesses);
+  includeProcessTree = false,
+): Promise<{ engineRoots: AgentProcessRoot[]; treeNodes: ProcessTreeNode[] }> {
+  const script = buildWindowsScanScript(
+    process.pid,
+    acpHarnessPids,
+    localAgentProcesses,
+    includeProcessTree,
+  );
   const { stdout } = await execFileAsync(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', script],
     { encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
   );
-  return parseWindowsAgentProcesses(stdout, process.pid, acpHarnessPids, localAgentProcesses);
+  return {
+    engineRoots: parseWindowsAgentProcesses(stdout, process.pid, acpHarnessPids, localAgentProcesses),
+    treeNodes: includeProcessTree ? parseWindowsProcessTreeNodes(stdout) : [],
+  };
 }
 
-function readSafeAcpHarnessPids(
-  listAcpHarnessPids?: () => readonly number[],
-): readonly number[] {
-  if (!listAcpHarnessPids) return [];
+async function scanWindows(
+  acpHarnessPids: readonly number[] = [],
+  localAgentProcesses: readonly RegisteredLocalAgentProcess[] = [],
+): Promise<AgentProcessRoot[]> {
+  const { engineRoots } = await runWindowsScan(acpHarnessPids, localAgentProcesses);
+  return engineRoots;
+}
+
+function readSafeList<T>(list?: () => readonly T[]): readonly T[] {
+  if (!list) return [];
   try {
-    return listAcpHarnessPids();
+    return list();
   } catch {
     return [];
   }
 }
 
-function readSafeLocalAgentProcesses(
-  listLocalAgentProcesses?: () => readonly RegisteredLocalAgentProcess[],
-): readonly RegisteredLocalAgentProcess[] {
-  if (!listLocalAgentProcesses) return [];
-  try {
-    return listLocalAgentProcesses();
-  } catch {
-    return [];
-  }
+function listWindowsProcessTreeNodes(): ProcessTreeNode[] | null {
+  const processes = listWin32ProcessesNative({
+    includeMemory: false,
+    includeCommandLine: false,
+    includeExecutablePath: false,
+  });
+  if (processes === null) return null;
+  return processes
+    .filter((entry) => entry.executableName.toLowerCase() !== 'conhost.exe')
+    .map((entry) => ({ pid: entry.pid, ppid: entry.ppid, startIdentity: entry.creationTimeTicks }));
 }
 
-function defaultScanAgentProcesses(
-  listAcpHarnessPids?: () => readonly number[],
-  listLocalAgentProcesses?: () => readonly RegisteredLocalAgentProcess[],
+async function scanDetachedCommandMembers(
+  groups: readonly CommandProcessGroup[],
+): Promise<AgentProcessRoot[]> {
+  if (groups.length === 0) return [];
+  const { stdout } = await execFileAsync('ps', ['-Ao', 'pid=,pgid='], {
+    encoding: 'utf8', timeout: 5_000, maxBuffer: 4 * 1024 * 1024,
+  });
+  return selectProcessGroupMembers(groups, stdout);
+}
+
+export async function scanAgentProcessTree(
+  sources: AgentProcessSources,
+  tracked: readonly AgentProcessRow[],
 ): Promise<AgentProcessRow[]> {
-  const harnessPids = readSafeAcpHarnessPids(listAcpHarnessPids);
-  if (process.platform !== 'win32') return scanPosix(harnessPids);
-  return scanWindows(harnessPids, readSafeLocalAgentProcesses(listLocalAgentProcesses));
+  const harnessPids = readSafeList(sources.listAcpHarnessPids);
+  const selfPid = process.pid;
+  if (process.platform === 'win32') {
+    const nativeNodes = listWindowsProcessTreeNodes();
+    const { engineRoots, treeNodes } = await runWindowsScan(
+      harnessPids,
+      readSafeList(sources.listLocalAgentProcesses),
+      nativeNodes === null,
+    );
+    if (nativeNodes === null && treeNodes.length === 0) {
+      throw new Error('Windows process tree snapshot unavailable');
+    }
+    const nodes = nativeNodes ?? treeNodes;
+    const commandRoots = selectDirectChildren(
+      readSafeList(sources.listTaskExecutorProcesses),
+      nodes,
+      selfPid,
+    );
+    return expandAgentProcessTree({
+      roots: [...engineRoots, ...commandRoots],
+      tracked,
+      nodes,
+      selfPid,
+      isRealChild: isBornAfterWindowsParent,
+    });
+  }
+  const [{ rows: nodes }, detachedMembers] = await Promise.all([
+    scanOsProcesses(),
+    scanDetachedCommandMembers(readSafeList(sources.listDetachedCommandGroups)),
+  ]);
+  const commandRoots = selectDirectChildren(
+    readSafeList(sources.listTaskExecutorProcesses),
+    nodes,
+    selfPid,
+  );
+  return expandAgentProcessTree({
+    roots: [...findPosixAgentRoots(nodes, selfPid, harnessPids), ...commandRoots, ...detachedMembers],
+    tracked,
+    nodes,
+    selfPid,
+  });
 }
 
 function priorityValue(tier: AgentProcessPriority): number {
@@ -387,15 +429,16 @@ function priorityValue(tier: AgentProcessPriority): number {
   }
 }
 
-async function taskpolicy(args: string[], log: WatcherLogger): Promise<void> {
-  if (process.platform !== 'darwin') return;
+async function taskpolicy(args: string[], log: WatcherLogger): Promise<boolean> {
   try {
     await execFileAsync('/usr/sbin/taskpolicy', args, { timeout: 5_000 });
+    return true;
   } catch (err) {
-    log.debug('taskpolicy failed (best-effort, ignored)', {
+    log.debug('taskpolicy failed; retrying on the next sweep', {
       args,
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 
@@ -407,30 +450,42 @@ export function systemErrnoCode(err: unknown): string | undefined {
   return match?.[1];
 }
 
+function applyNice(
+  pid: number,
+  tier: AgentProcessPriority,
+  prevTier: AgentProcessPriority | undefined,
+  log: WatcherLogger,
+): ApplyPriorityResult {
+  const target = priorityValue(tier);
+  try {
+    const current = os.getPriority(pid);
+    const setByPreviousTier = prevTier !== undefined && current === priorityValue(prevTier);
+    const lowers = tier !== 'normal' && current < target;
+    if (current !== target && (lowers || setByPreviousTier)) os.setPriority(pid, target);
+    return 'applied';
+  } catch (err) {
+    const code = systemErrnoCode(err);
+    if (code === 'ESRCH') return 'process-gone';
+    if (code === 'EPERM' || code === 'EACCES') return 'nice-raise-refused';
+    log.debug('setPriority failed', { pid, tier, code, error: String(err) });
+    return 'applied';
+  }
+}
+
 function makeDefaultApplyPriority(log: WatcherLogger) {
   return async (
     pid: number,
     tier: AgentProcessPriority,
     prevTier: AgentProcessPriority | undefined,
   ): Promise<ApplyPriorityResult> => {
-    let result: ApplyPriorityResult = 'applied';
-    try {
-      os.setPriority(pid, priorityValue(tier));
-    } catch (err) {
-      const code = systemErrnoCode(err);
-      if (code === 'ESRCH') return 'process-gone';
-      if (code === 'EPERM' || code === 'EACCES') {
-        result = 'nice-raise-refused';
-      } else {
-        log.debug('setPriority failed', { pid, tier, code, error: String(err) });
-      }
-    }
+    if (process.platform !== 'darwin') return applyNice(pid, tier, prevTier, log);
     if (tier === 'lowest') {
-      await taskpolicy(['-b', '-p', String(pid)], log);
-    } else if (prevTier === 'lowest') {
-      await taskpolicy(['-B', '-p', String(pid)], log);
+      return (await taskpolicy(['-b', '-p', String(pid)], log)) ? 'applied' : 'failed';
     }
-    return result;
+    if (prevTier === 'lowest' && !(await taskpolicy(['-B', '-p', String(pid)], log))) {
+      return 'failed';
+    }
+    return 'applied';
   };
 }
 
@@ -439,53 +494,94 @@ export function createAgentProcessPriorityWatcher(
 ): AgentProcessPriorityWatcher {
   const { readPriority, scanAgentProcesses, applyPriority, log } = deps;
   const intervalMs = deps.intervalMs ?? DEFAULT_INTERVAL_MS;
-  const applied = new Map<number, { tier: AgentProcessPriority; niceStuck: boolean }>();
+  const applied = new Map<number, { row: AgentProcessRow; tier: AgentProcessPriority }>();
+  let activeTier: AgentProcessPriority = 'normal';
+  let inheritedTier: AgentProcessPriority | undefined;
+  let settleSweepsLeft = 0;
   let timer: ReturnType<typeof setInterval> | null = null;
   let ticking = false;
+
+  function beginTierChange(next: AgentProcessPriority): void {
+    if (activeTier !== 'normal' && inheritedTier !== 'lowest') inheritedTier = activeTier;
+    activeTier = next;
+    settleSweepsLeft = SETTLE_SWEEPS_AFTER_TIER_CHANGE;
+  }
+
+  function forgetVanished(rows: readonly AgentProcessRow[]): void {
+    const identities = new Map(rows.map((row) => [row.pid, row.startIdentity]));
+    for (const [pid, entry] of applied) {
+      if (identities.get(pid) !== entry.row.startIdentity) applied.delete(pid);
+    }
+  }
+
+  function logEngineResult(
+    row: AgentProcessRow,
+    tier: AgentProcessPriority,
+    prevTier: AgentProcessPriority | undefined,
+    result: ApplyPriorityResult,
+  ): void {
+    const { pid, kind } = row;
+    if (tier === 'normal') {
+      log.info('agent process priority restore attempted', {
+        pid,
+        kind,
+        niceRestored: result === 'applied',
+      });
+    } else if (result === 'nice-raise-refused') {
+      log.warn('agent process priority partially applied: nice stuck at previous tier', {
+        pid,
+        kind,
+        requestedTier: tier,
+        stuckAtTier: prevTier ?? 'unknown',
+      });
+    } else if (result === 'applied') {
+      log.info('agent process priority lowered', { pid, kind, tier });
+    }
+  }
+
+  async function sweep(desired: AgentProcessPriority): Promise<number> {
+    const rows = await scanAgentProcesses([...applied.values()].map((entry) => entry.row));
+    forgetVanished(rows);
+    const managedRoots = new Set(
+      rows.filter((row) => applied.has(row.rootPid)).map((row) => row.rootPid),
+    );
+    let changed = 0;
+    let commandProcesses = 0;
+    for (const row of rows) {
+      const tracked = applied.get(row.pid);
+      const underManagedRoot = managedRoots.has(row.rootPid);
+      if (tracked?.tier === desired) continue;
+      if (desired === 'normal' && !tracked && !underManagedRoot) continue;
+      const prevTier = tracked?.tier ?? (underManagedRoot ? inheritedTier : undefined);
+      const result = await applyPriority(row.pid, desired, prevTier);
+      changed += 1;
+      if (result === 'process-gone') applied.delete(row.pid);
+      else if (result !== 'failed') applied.set(row.pid, { row, tier: desired });
+      if (row.pid === row.rootPid) logEngineResult(row, desired, prevTier, result);
+      else if (result === 'applied') commandProcesses += 1;
+    }
+    if (commandProcesses > 0 && settleSweepsLeft > 0) {
+      log.info('agent command priority adjusted', { tier: desired, processes: commandProcesses });
+    }
+    return changed;
+  }
 
   async function tickOnce(): Promise<void> {
     if (ticking) return;
     ticking = true;
     try {
       const desired = readPriority();
-      if (desired === 'normal' && applied.size === 0) return;
-      const rows = await scanAgentProcesses();
-      const alive = new Set(rows.map((r) => r.pid));
-      for (const pid of [...applied.keys()]) {
-        if (!alive.has(pid)) applied.delete(pid);
+      if (desired !== activeTier) beginTierChange(desired);
+      if (desired === 'normal' && applied.size === 0) {
+        inheritedTier = undefined;
+        return;
       }
-      for (const row of rows) {
-        const prev = applied.get(row.pid);
-        if (desired === 'normal') {
-          if (prev === undefined) continue;
-          const result = await applyPriority(row.pid, 'normal', prev.tier);
-          applied.delete(row.pid);
-          log.info('agent process priority restore attempted', {
-            pid: row.pid,
-            kind: row.kind,
-            niceRestored: result === 'applied',
-          });
-        } else if (prev?.tier !== desired) {
-          const result = await applyPriority(row.pid, desired, prev?.tier);
-          if (result === 'process-gone') {
-            applied.delete(row.pid);
-          } else if (result === 'nice-raise-refused') {
-            applied.set(row.pid, { tier: desired, niceStuck: true });
-            log.warn('agent process priority partially applied: nice stuck at previous tier', {
-              pid: row.pid,
-              kind: row.kind,
-              requestedTier: desired,
-              stuckAtTier: prev?.tier ?? 'unknown',
-            });
-          } else {
-            applied.set(row.pid, { tier: desired, niceStuck: false });
-            log.info('agent process priority lowered', {
-              pid: row.pid,
-              kind: row.kind,
-              tier: desired,
-            });
-          }
-        }
+      const changed = await sweep(desired);
+      deps.onManaged?.(desired, applied.size);
+      settleSweepsLeft = changed === 0 ? 0 : Math.max(0, settleSweepsLeft - 1);
+      if (settleSweepsLeft === 0) {
+        inheritedTier = undefined;
+        if (desired === 'normal') applied.clear();
       }
     } catch (err) {
       log.warn('agent process priority tick failed', {
@@ -517,36 +613,20 @@ export function createAgentProcessPriorityWatcher(
 
 export const __testing = {
   makeDefaultApplyPriority,
+  scanAgentProcessTree,
   scanWindows,
   buildWindowsScanScript,
   parseWindowsAgentProcesses,
 };
 
-export interface StartAgentProcessPriorityWatcherOptions {
-  listAcpHarnessPids?: () => readonly number[];
-  listLocalAgentProcesses?: () => readonly RegisteredLocalAgentProcess[];
-}
-
 export function startAgentProcessPriorityWatcher(
-  options?: StartAgentProcessPriorityWatcherOptions,
+  sources: AgentProcessSources = {},
 ): AgentProcessPriorityWatcher {
   const log = createLogger('agent-process-priority');
-  try {
-    registerUserDataMarkers(app.getPath('userData'));
-    try {
-      registerEngineRootMarkers(engineRoot());
-    } catch {
-      registerEngineRootMarkers('');
-    }
-  } catch (err) {
-    log.warn('userData marker registration failed; static brand markers only', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
   const watcher = createAgentProcessPriorityWatcher({
-    readPriority: () => readAgentResourceSettings().processPriority,
-    scanAgentProcesses: () =>
-      defaultScanAgentProcesses(options?.listAcpHarnessPids, options?.listLocalAgentProcesses),
+    readPriority: () => resourceGovernor().processPriority(),
+    onManaged: (tier, processes) => resourceGovernor().noteSlowedProcesses(tier === 'lowest' ? processes : 0),
+    scanAgentProcesses: (tracked) => scanAgentProcessTree(sources, tracked),
     applyPriority: makeDefaultApplyPriority(log),
     log,
   });

@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+import { initLogger } from '../../../desktop/src/main/logger.js';
 import { profileRefusal } from '../../../desktop/src/main/managedProfileCheckCore.js';
-import { openProfileScanPool } from './profile-scan-pool.js';
+import { HOST_PACKAGE_NODE_WORKERS } from '../../scripts/host-package-inputs.js';
+import { openProfileScanPool, PROFILE_SCAN_WORKER } from './profile-scan-pool.js';
 import { scanSharedProfile } from './retirement-coordinator.js';
 
 const FOLDERS = 60;
@@ -66,9 +70,39 @@ test('threads produce exactly the fingerprint the single-threaded scan has alway
   assert.deepEqual(opened.map(pool => pool.failed()), [false], 'the threads did the work');
 });
 
+test('before takeover, threaded scan skips single-link .DS_Store files and matches single-threaded scan', async t => {
+  const root = largeProfile(t);
+  const before = await scanSharedProfile(root, false, undefined, undefined, undefined, (profile, hostOwned) => openProfileScanPool(profile, hostOwned));
+  writeFileSync(join(root, 'python-runtime', 'part 2', '库-2', 'lib', '.DS_Store'), 'finder');
+  writeFileSync(join(root, 'node-runtime', '.DS_Store'), 'finder-updated');
+  const after = await scanSharedProfile(root, false, undefined, undefined, undefined, (profile, hostOwned) => openProfileScanPool(profile, hostOwned));
+  assert.equal(after.fingerprint, before.fingerprint);
+});
+
+test('after takeover no thread is sent into the remote desktop service folder', async t => {
+  const root = largeProfile(t);
+  const without = (await scanWith(root).scan).fingerprint;
+  const service = join(root, 'remote-desktop-service');
+  mkdirSync(join(service, 'versions', '0.1.1'), { recursive: true });
+  writeFileSync(join(service, 'versions', '0.1.1', 'daemon.mjs'), 'service');
+  const asked: string[] = [];
+  const { fingerprint } = await scanSharedProfile(root, true, undefined, undefined, undefined, (profile, hostOwned) => {
+    const pool = openProfileScanPool(profile, hostOwned);
+    return { ...pool, scan: folder => { asked.push(folder); return pool.scan(folder); } };
+  });
+  assert.ok(asked.length > 0);
+  assert.deepEqual(asked.filter(folder => folder.startsWith(service)), []);
+  assert.equal(fingerprint, without);
+});
+
 test('a thread that cannot start, crashes or stops leaves the whole check to the single-threaded scan', async t => {
   const root = largeProfile(t);
   const expected = originalFingerprint(root);
+  const logDir = mkdtempSync(join(tmpdir(), 'cindy-profile-scan-log-'));
+  t.after(() => rmSync(logDir, { recursive: true, force: true }));
+  initLogger({ isDev: false, level: 'info', logDir });
+  const fallbacks = () => readdirSync(logDir).filter(name => name.startsWith('main-')).map(name => readFileSync(join(logDir, name), 'utf8')).join('').split('fell back to one thread').length - 1;
+  let logged = 0;
   for (const [name, source] of [['missing', null], ['crash', "throw new Error('broken')"], ['stop', "import('node:worker_threads').then(({ parentPort }) => parentPort.once('message', () => process.exit(0)))"]] as const) {
     const file = join(root, '..', `cindy-scan-${name}-${process.pid}.mjs`);
     if (source) writeFileSync(file, source);
@@ -76,6 +110,9 @@ test('a thread that cannot start, crashes or stops leaves the whole check to the
     const { scan, opened } = scanWith(root, pathToFileURL(file));
     assert.equal((await scan).fingerprint, expected, name);
     assert.deepEqual(opened.map(pool => pool.failed()), [true], name);
+    // real-wait: the log line reaches the real file through a real stream
+    for (const deadline = Date.now() + 5_000; fallbacks() === logged && Date.now() < deadline;) await delay(20);
+    assert.equal(fallbacks(), ++logged, `${name}: the log says one thread did the work`);
   }
 });
 
@@ -98,4 +135,14 @@ test('a change deep inside a large profile changes the fingerprint', async t => 
   assert.notEqual((await scanWith(root).scan).fingerprint, before);
   rmSync(added);
   assert.equal((await scanWith(root).scan).fingerprint, before);
+});
+
+test('a packaged Host finds its scan thread under the name the package gives it', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cindy-scan-package-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outfile = join(root, 'host.mjs');
+  await build({ entryPoints: [fileURLToPath(new URL('./profile-scan-pool.ts', import.meta.url))], outfile, platform: 'node', format: 'esm', bundle: true });
+  const installed = await import(pathToFileURL(outfile).href) as { PROFILE_SCAN_WORKER: URL };
+  assert.deepEqual(HOST_PACKAGE_NODE_WORKERS.filter(([entry]) => entry.endsWith('/' + basename(PROFILE_SCAN_WORKER.pathname))).map(([, name]) => name),
+    [basename(installed.PROFILE_SCAN_WORKER.pathname)]);
 });
