@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TurnEndRecord } from '@cindy/maker-shared/turn-end';
 
-import { createOrderedTurnEndSaver, createTurnEndRecorder, readTurnStopNote, type EndedTurnEvent } from '../turnEndRecorder.js';
+import { createTurnEndRecorder, readTurnStopNote, type EndedTurnEvent } from '../turnEndRecorder.js';
 import { summarizeTurnEnd } from '../turnEndSummary.js';
 
 const macbook = { deviceId: 'macbook', platform: 'desktop', name: 'MacBook Pro' } as const;
@@ -104,12 +104,18 @@ describe('turn end recorder', () => {
   it('logs codes without the task id or device name', () => {
     const { recorder, log, end } = setup();
     recorder.noteStop('task-private', { trigger: 'stop-button', device: macbook });
-    recorder.recordEnd('task-private', undefined, barrier);
-    end();
+    recorder.recordEnd('task-private', { type: 'done', data: {} }, barrier);
     const output = log.mock.calls.flat().join('\n');
     expect(output).toContain('"trigger":"stop-button"');
     expect(output).not.toContain('task-private');
     expect(output).not.toContain('MacBook Pro');
+  });
+
+  it('does not save a provisional idle status; the real terminal event or the close settles the turn', () => {
+    const { saved, end } = setup();
+    end({ type: 'status', data: { status: 'idle' } });
+    end({ type: undefined, data: undefined });
+    expect(saved).toEqual([]);
   });
 
   it('lets the real terminal event replace a provisional idle status, keeping the stop note', () => {
@@ -117,18 +123,12 @@ describe('turn end recorder', () => {
     end({ type: 'status', data: { status: 'idle' } });
     end({ data: { silentStop: true } });
     end();
-    expect(saved.map(({ reason, errorCode }) => [reason, errorCode])).toEqual([
-      ['completed', undefined],
-      ['interrupted', 'silent_stop'],
-    ]);
+    expect(saved.map(({ reason, errorCode }) => [reason, errorCode])).toEqual([['interrupted', 'silent_stop']]);
     const stopped = setup();
     stopped.recorder.noteStop('task', { trigger: 'stop-button' });
     stopped.end({ type: 'status', data: {} });
     stopped.end({ data: { replyInterrupted: true } });
-    expect(stopped.saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([
-      ['stopped', 'stop-button'],
-      ['stopped', 'stop-button'],
-    ]);
+    expect(stopped.saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([['stopped', 'stop-button']]);
     expect(recorder).toBeDefined();
   });
 
@@ -160,10 +160,7 @@ describe('turn end recorder', () => {
     end({ type: 'status', data: {} });
     recorder.noteStop('task', { trigger: 'escape-key' });
     end({ data: { replyInterrupted: true } });
-    expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([
-      ['completed', undefined],
-      ['stopped', 'escape-key'],
-    ]);
+    expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([['stopped', 'escape-key']]);
   });
 
   it('does not let an identity-only report replace a provisional ending', () => {
@@ -171,7 +168,7 @@ describe('turn end recorder', () => {
     end({ type: 'status', data: {} });
     end({ type: undefined, data: undefined });
     end({ data: { silentStop: true } });
-    expect(saved.map(({ reason }) => reason)).toEqual(['completed', 'interrupted']);
+    expect(saved.map(({ reason }) => reason)).toEqual(['interrupted']);
   });
 
   it('lets a session close settle a provisional idle status and still honours a later stop', () => {
@@ -180,10 +177,7 @@ describe('turn end recorder', () => {
     recorder.noteStop('task', { trigger: 'stop-button' });
     end({ type: undefined, data: undefined, closed: true });
     end({ data: { silentStop: true } });
-    expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([
-      ['completed', undefined],
-      ['stopped', 'stop-button'],
-    ]);
+    expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([['stopped', 'stop-button']]);
   });
 
   it('records an unconfirmed ending when a close finds no terminal event', () => {
@@ -199,36 +193,5 @@ describe('turn end recorder', () => {
     withdraw();
     end();
     expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([['stopped', 'stop-button']]);
-  });
-});
-
-describe('ordered turn end saving', () => {
-  it('writes a session\'s records in the order they were recorded even when an earlier one is slow', async () => {
-    const written: string[] = [];
-    let releaseFirst = () => {};
-    const firstBarrier = new Promise<void>((resolve) => { releaseFirst = resolve; });
-    const save = createOrderedTurnEndSaver(() => undefined, async (_owner, _id, record) => { written.push(record.reason); }, vi.fn());
-    save('task', { reason: 'completed', endedAt: 1 }, firstBarrier);
-    save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve());
-    save('other', { reason: 'error', endedAt: 3 }, Promise.resolve());
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(written).toEqual(['error']);
-    releaseFirst();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(written).toEqual(['error', 'completed', 'stopped']);
-  });
-
-  it('keeps saving after a failed write and reports it', async () => {
-    const written: string[] = [];
-    const failed = vi.fn();
-    const save = createOrderedTurnEndSaver(() => undefined, async (_owner, _id, record) => {
-      if (record.reason === 'completed') throw new Error('locked');
-      written.push(record.reason);
-    }, failed);
-    save('task', { reason: 'completed', endedAt: 1 }, Promise.resolve());
-    save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve());
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(written).toEqual(['stopped']);
-    expect(failed).toHaveBeenCalledTimes(1);
   });
 });
