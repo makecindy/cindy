@@ -7046,7 +7046,13 @@ export function createTurnRunner(
       }
       const active = state.queue[0];
       if (!active || !matches(active)) return { stopped: stoppedBeforeWiring || removed.length > 0, droppedQueued: removed.length };
-      await stopRunningTurn(state);
+      active.stopRequested = true;
+      active.terminalKind = 'aborted';
+      active.permissionWait?.abort();
+      const waitingOverloadRetry = active.overloadRetryPending || active.overloadRetryTimer !== null;
+      clearOverloadRetryTimer(active);
+      await stopSessionTurnExplicitly(state.makerSession.id);
+      if (waitingOverloadRetry) await settleAbortedOverloadRetryTurn(state, active);
       return { stopped: true, droppedQueued: removed.length };
     }
     const dropped = state.sendQueue.length;

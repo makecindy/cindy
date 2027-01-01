@@ -9911,6 +9911,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       });
       const groupIm = {
         ...mocks.feishuIm,
+        getStatus: () => ({ kind: 'connected', appId: 'bot' }),
         onCardAction: () => () => {},
         routesOwnerDmCard: () => true,
         startStreamingText: vi.fn(async (_lane: string, _initial: string | undefined, opts: { turn: string }) => makeStreamHandle(opts.turn)),
@@ -9925,9 +9926,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         ...await fakeRepo.prepareNewSession('bot', 'g/oc_group'), id: member.session.id,
       }));
       const forMember = vi.fn(() => ({ ...fakeRepo, findActiveSession: findMember }));
+      const personalGuests = {
+        queueLimit: 5,
+        isMemberAllowed: (botId: string, chatId: string, companionId: string | null) =>
+          botId === 'bot' && companionId === null && (chatId === 'oc_group' || chatId === 'oc_other'),
+      };
       const local = createTurnRunner({
         ...fakeAdapter, im: groupIm, output: { kind: 'rich-card', im: groupIm }, queuedEmoji: 'OneSecond',
-      }, { ...fakeRepo, forFeishuGroupMember: forMember }, fakeCards, { personalGuests: { queueLimit: 5 }, ...overrides });
+      }, { ...fakeRepo, forFeishuGroupMember: forMember }, fakeCards, { personalGuests, ...overrides });
       runner = local;
       const send = (respondent: string, id: string, extra: Partial<ImRunAgentTurnArgs> = {}) =>
         local.runAgentTurn({
@@ -10418,7 +10424,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
 
     it('keeps inbound claims, quotes, other groups and direct messages on their own routes', async () => {
       const { primary, member, otherGroup, direct, local, groupIm, permission, decisions, scope } = groupQueueHarness();
-      const onMessage = vi.fn((_handler: (event: IMMessageEvent) => void) => () => {});
+      const onMessage = vi.fn<ChannelIM['onMessage']>(() => () => {});
       const im = { ...groupIm, onMessage };
       const detach = createMessageHandler({
         ...fakeAdapter, im, prepareAgentTurnText: async () => null,
