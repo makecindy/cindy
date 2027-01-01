@@ -703,6 +703,7 @@ interface ChatInputProps {
   manualCompacting?: boolean;
   isStreaming?: boolean;
   isAgentBusy?: boolean;
+  isSendStarting?: boolean;
   onStop?: () => void;
   onBeforeVoiceInputStart?: () => boolean | Promise<boolean>;
   onStartVoiceConversation?: () => void;
@@ -1039,6 +1040,7 @@ export function ChatInput({
   manualCompacting = false,
   isStreaming = false,
   isAgentBusy,
+  isSendStarting = false,
   onStop,
   onBeforeVoiceInputStart,
   onStartVoiceConversation,
@@ -1309,6 +1311,7 @@ export function ChatInput({
     });
   }, [credentialFailureKey, deviceLinkDeviceId, sessionId, t]);
   const showStopButton = isAgentBusy ?? isStreaming;
+  const canStop = showStopButton || isSendStarting;
   const { confirm: confirmDialog } = useConfirmDialog();
 
   const voiceInputHandleUndoKeyDownRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
@@ -1319,6 +1322,8 @@ export function ChatInput({
   }, [onStop]);
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
+  const canStopRef = useRef(canStop);
+  canStopRef.current = canStop;
   const visibleQueue = pendingQueue?.filter((item) => !isHiddenPendingQueueClientId(item.clientId)) ?? [];
   const visibleQueueHead = visibleQueue[0];
   const visibleQueueHeld = queueHoldPerMessage
@@ -2507,7 +2512,7 @@ export function ChatInput({
             onQueueEditCancelRef.current();
             return true;
           }
-          if (showStopButtonRef.current && onStopRef.current) {
+          if (canStopRef.current && onStopRef.current) {
             event.preventDefault();
             onStopRef.current();
             return true;
@@ -9156,11 +9161,11 @@ export function ChatInput({
   const sendButtonDisabled = commonSendDisabled || modeBlocked(defaultDeliveryMode);
   const mainSlotIsStop =
     !queueEditActive &&
-    showStopButton &&
+    canStop &&
     (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
   const showSecondaryStop =
     !queueEditActive &&
-    showStopButton &&
+    canStop &&
     (canSend || voiceBusyOnCurrentComposer) &&
     !sendDispatchInFlight;
   const mainSlotIsVoice = Boolean(

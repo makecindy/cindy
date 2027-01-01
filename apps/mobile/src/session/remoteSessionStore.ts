@@ -167,6 +167,11 @@ let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_
 
 export const sessionMetaWriteGuard = createLatestWriteGuard();
 export const sessionMetaWriteQueue = createSessionWriteQueue();
+export const SESSION_CONTROL_WRITES = ['controls'] as const;
+
+export function whenSessionControlsWritten(sessionId: string): Promise<void> {
+  return sessionMetaWriteQueue.enqueue(sessionId, SESSION_CONTROL_WRITES, async () => undefined);
+}
 
 function noteModelEffortSnapshot(
   incoming: RemoteSession,
@@ -9166,6 +9171,14 @@ export function useSessionRunning(sessionId: string): boolean {
     () => remoteSessionStore.isSessionRunning(sessionId),
     subscribe,
   );
+}
+
+export function useSessionStarting(sessionId: string): boolean {
+  const subscribe = useCallback(
+    (cb: () => void) => remoteSessionStore.subscribeSessionRunning(sessionId, cb),
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribe, () => remoteSessionStore.isSessionStarting(sessionId));
 }
 
 export function useSessionRunningOrStarting(sessionId: string): boolean {

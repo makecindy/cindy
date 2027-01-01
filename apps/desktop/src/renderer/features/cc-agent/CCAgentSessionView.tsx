@@ -31,6 +31,7 @@ import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { workingDirEquals } from '../../../shared/workingDir';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
+import { useQuestionDecisionInFlight } from '@/lib/questionDecisionsInFlight';
 import {
   hasBlockingQueueInteractionLock,
   isExecutionPausedLocks,
@@ -2797,21 +2798,30 @@ function CCAgentSessionContent({
     : null;
   const taskLocation = statusAgentLocation(session?.agentDeviceId, agentSwitchIntent?.agentDeviceId, false);
   const statusAgentDeviceId = statusAgentLocation(session?.agentDeviceId, pendingAgentDeviceId, agentStatus.isRunning);
+  const answeringQuestion = useQuestionDecisionInFlight(sessionId, pendingAskUser?.requestId);
+  const decisionSending = Boolean(pendingPlanReview ? pendingPlanReview.submitting
+    : pendingPermission ? pendingPermission.submitting
+    : pendingAskUser ? answeringQuestion
+    : !pendingPluginSetup && (pendingIssueConfirm ? pendingIssueConfirm.submitting
+      : !pendingRenameSessionsConfirm && pendingGhostGrantConfirm?.submitting));
+  const planReviewVisible = Boolean(pendingPlanReview) && !decisionSending;
   const startingInputClientId = sessionId ? getStartingInputClientId(sessionId) : undefined;
   const receivedRemoteResponse = useMemo(
     () => hasTurnResponse(messages, startingInputClientId), [messages, startingInputClientId],
   );
   const receivedTerminalStatus = Boolean(sessionId && hasStartingTerminal(sessionId));
+  const startReturnedToQueue = Boolean(error)
+    && pendingQueue.some((item) => item.clientId === startingInputClientId && !item.isPendingEnqueue);
   const executionPaused = isExecutionPausedLocks(queueInteractionLocks);
   const effectiveQueuePaused = isQueueEffectivelyPaused({ queuePaused, queueInteractionLocks });
   const hasBlockingQueueLock = hasBlockingQueueInteractionLock(queueInteractionLocks);
   const settledStartingSessions = useMemo(() => new Set(
-    statusAgentDeviceId && sessionId && (agentStatus.isRunning || receivedRemoteResponse || receivedTerminalStatus
-      || effectiveQueuePaused || credentialSwitchWait
+    sessionId && (agentStatus.isRunning || receivedRemoteResponse || receivedTerminalStatus
+      || startReturnedToQueue || effectiveQueuePaused || credentialSwitchWait
       || pendingPermission || pendingAskUser || pendingPluginSetup || pendingPlanReview)
       ? [sessionId] : [],
-  ), [statusAgentDeviceId, sessionId, agentStatus.isRunning, receivedRemoteResponse, receivedTerminalStatus,
-    effectiveQueuePaused, credentialSwitchWait,
+  ), [sessionId, agentStatus.isRunning, receivedRemoteResponse, receivedTerminalStatus,
+    startReturnedToQueue, effectiveQueuePaused, credentialSwitchWait,
     pendingPermission, pendingAskUser, pendingPluginSetup, pendingPlanReview]);
   const startingSessions = useStartingSessionIds(settledStartingSessions);
   const steerFeedback = useRef(new Map<string, () => void>());
@@ -2842,8 +2852,20 @@ function CCAgentSessionContent({
     active.set(clientId, cancel);
     return settleQueuedSteerWatch(active, clientId, cancel, sendQueuedSteer(clientId));
   }, [sendQueuedSteer, sessionId, viewVisible, t]);
-  const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
-    && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
+  const [recoveringSessionId, setRecoveringSessionId] = useState<string | null>(null);
+  const recoveryRequested = Boolean(sessionId) && recoveringSessionId === sessionId && !agentStatus.isRunning;
+  const requestRecovery = useCallback(async (run: () => Promise<unknown>) => {
+    if (!sessionId) return;
+    setRecoveringSessionId(sessionId);
+    try {
+      await run();
+    } finally {
+      setRecoveringSessionId((current) => current === sessionId ? null : current);
+    }
+  }, [sessionId]);
+  const isSendStarting = Boolean(sessionId
+    && (recoveryRequested || (startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId))));
+  const waitingRemoteStart = Boolean(statusAgentDeviceId) && isSendStarting;
   const visiblePendingQueue = useMemo(
     () => pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
     [pendingQueue],
@@ -2862,7 +2884,7 @@ function CCAgentSessionContent({
       (message.systemCardType === 'compact' && message.systemCardData?.trigger === 'auto'),
     )?.systemCardType === 'compact';
   const { queuedWaiting, visible: composerRuntimeVisible } = resolveComposerRuntimeStatus({
-    pendingPlanReview: Boolean(pendingPlanReview),
+    pendingPlanReview: planReviewVisible,
     isRunning: agentStatus.isRunning || compactedRemoteTurn,
     reconnecting: activeReconnect !== null,
     waitingRemoteStart,
@@ -2880,6 +2902,7 @@ function CCAgentSessionContent({
       ? t('ccAgent.agentStatus.waitingWorkflowProgress', runningWorkflow)
       : t('ccAgent.agentStatus.waitingWorkflow')
     : waitingRemoteStart ? 'Waiting for remote response'
+    : decisionSending && agentStatus.isRunning ? 'Working...'
     : queuedWaiting ? t('newChat.pendingQueue.queued')
     : compactedRemoteTurn && !backgroundTasksActive
       ? remoteSessionActivity.workingPhase === 'thinking' ? 'Thinking...'
@@ -3493,13 +3516,15 @@ function CCAgentSessionContent({
     invalidateHistoryRecoveryNavigation();
     setErrorTailBannerHiddenFor(row.clientId);
     try {
-      await rebuildClaudeSubscriptionSessionBeforeRetry(rowKind === 'error' ? row.errorReason : null);
-      await makerChatStore.sendUiTrigger(
-        sessionId,
-        rowKind === 'interrupted'
-          ? CONTINUE_AFTER_APP_EXIT_PROMPT
-          : CONTINUE_AFTER_ERROR_PROMPT,
-      );
+      await requestRecovery(async () => {
+        await rebuildClaudeSubscriptionSessionBeforeRetry(rowKind === 'error' ? row.errorReason : null);
+        await makerChatStore.sendUiTrigger(
+          sessionId,
+          rowKind === 'interrupted'
+            ? CONTINUE_AFTER_APP_EXIT_PROMPT
+            : CONTINUE_AFTER_ERROR_PROMPT,
+        );
+      });
       if (!remoteDeviceId) ackErrorAlertHandled(sessionId);
       await markCurrentUnreadFailedScheduleRun();
     } catch (err) {
@@ -3511,6 +3536,7 @@ function CCAgentSessionContent({
     isHistoryRecoveryPending,
     markCurrentUnreadFailedScheduleRun,
     rebuildClaudeSubscriptionSessionBeforeRetry,
+    requestRecovery,
     sessionId,
   ]);
   const handleErrorTailContinue = useCallback(async () => {
@@ -3583,14 +3609,14 @@ function CCAgentSessionContent({
     if (!sessionId) return;
     setSessionInterruptAcked(true);
     try {
-      await makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_APP_EXIT_PROMPT);
+      await requestRecovery(() => makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_APP_EXIT_PROMPT));
       if (!remoteDeviceId) ackErrorAlertHandled(sessionId);
       await markCurrentUnreadFailedScheduleRun();
     } catch (err) {
       setSessionInterruptAcked(false);
       toast.error(err instanceof Error ? err.message : String(err));
     }
-  }, [markCurrentUnreadFailedScheduleRun, remoteDeviceId, sessionId]);
+  }, [markCurrentUnreadFailedScheduleRun, remoteDeviceId, requestRecovery, sessionId]);
   const handleSessionInterruptDismiss = useCallback(() => {
     if (!sessionId) return;
     void markCurrentUnreadFailedScheduleRun().then((marked) => {
@@ -6117,12 +6143,14 @@ function CCAgentSessionContent({
       ? capturedRecoveryClientId
       : getCurrentRecoveryClientId()) ?? undefined;
     invalidateHistoryRecoveryNavigation();
-    void rebuildClaudeSubscriptionSessionBeforeRetry(errorReason)
-      .then(() => retryLastError(confirmedRecoveryClientId))
-      .catch((error) => {
-        log.warn('retryLastError failed', error);
-      });
-  }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
+    void requestRecovery(async () => {
+      await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
+      await retryLastError(confirmedRecoveryClientId);
+    }).catch((error) => {
+      log.warn('retryLastError failed', error);
+      toast.error(t('newChat.remoteOutbox.other'));
+    });
+  }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, requestRecovery, retryLastError, t]);
 
   const reroutedFailedTurn = activeTurnRecovery && session?.id === sessionId
     && isReroutedSwitch(storedAgentSwitchIntent, session);
@@ -6206,8 +6234,10 @@ function CCAgentSessionContent({
   ]);
 
   const handleSilentStopContinue = useCallback(() => {
-    continueAfterSilentStop();
-  }, [continueAfterSilentStop]);
+    void requestRecovery(continueAfterSilentStop).catch(() => {
+      toast.error(t('newChat.remoteOutbox.other'));
+    });
+  }, [continueAfterSilentStop, requestRecovery, t]);
 
   const continueWithText = localTaskComposer && pluginEngineTask && session.source === 'desktop' &&
     !session.agentDeviceId && !window.electronAPI?.hostClientMode && !queueHeadRetry && !inputNotDispatched &&
@@ -6224,10 +6254,12 @@ function CCAgentSessionContent({
   const handleContinueAfterError = useCallback(async () => {
     if (!sessionId || !canContinueError || isHistoryRecoveryPending()) return;
     invalidateHistoryRecoveryNavigation();
-    await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
-    await makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_ERROR_PROMPT);
+    await requestRecovery(async () => {
+      await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
+      await makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_ERROR_PROMPT);
+    });
   }, [canContinueError, errorReason, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending,
-    rebuildClaudeSubscriptionSessionBeforeRetry, sessionId]);
+    rebuildClaudeSubscriptionSessionBeforeRetry, requestRecovery, sessionId]);
 
   const handleDismissError = useCallback(() => {
     if (sessionId) ackErrorAlertHandled(sessionId);
@@ -6729,11 +6761,11 @@ function CCAgentSessionContent({
     pendingGoalConsumedRef.current = false;
   }, [sessionId]);
 
-  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
+  const recoveryPending = recoveryRequested || syntheticContinuationPending || !!activeReconnect?.recoveryAction;
   const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
     && !recoveryPending && !error && !credentialSwitchWait
     && !isStreaming && !agentStatus.isRunning && !!sessionId;
-  const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
+  const showLiveErrorBanner = !readOnly && !!error && !recoveryRequested && !hasInlineOverloadRetry({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
   });
   const liveBannerErrorClientId = showLiveErrorBanner ? liveErrorClientId : null;
@@ -7166,7 +7198,7 @@ function CCAgentSessionContent({
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
-  const composerBlocked = !isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
+  const composerBlocked = !decisionSending && !isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
     pendingPermission ||
     (pendingAskUser && askUserViewerState !== 'minimized') ||
     pendingPluginSetup ||
@@ -7186,7 +7218,7 @@ function CCAgentSessionContent({
   const petScope = localTaskComposer && viewVisible && sessionId && composerDraftKey === sessionId && !getSessionDeviceId(sessionId) &&
     (composerBlocked || (!takeoverMask && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive))
     ? sessionId : null;
-  const petWaiting = composerBlocked || pendingAskUser || pendingIssueConfirm || pendingGhostGrantConfirm ||
+  const petWaiting = composerBlocked || (!decisionSending && (pendingAskUser || pendingIssueConfirm || pendingGhostGrantConfirm)) ||
     pendingRemoteDesktopConfirmation || pendingInputHandoff || waitingRemoteStart || queuedWaiting ||
     credentialSwitchWait || usageLimitWait || networkRecoveryWait;
   const reselectFailedModel = !composerBlocked && !hideRuntimeControls && !readOnly && !remoteWritesBlocked
@@ -7937,7 +7969,7 @@ function CCAgentSessionContent({
               className="mx-auto grid grid-cols-1 grid-rows-1 items-center"
               style={{ width: inputWidth }}
             >
-              {!pendingPlanReview ? (
+              {!planReviewVisible ? (
                 <SessionRunningStatusBar
                   key={sessionId}
                   liveSessionId={confirmedSessionId}
@@ -7971,7 +8003,7 @@ function CCAgentSessionContent({
                     remoteBackground.stopping
                   }
                   suppressDone={showLiveErrorBanner || showErrorTailBanner}
-                  suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
+                  suppressContent={planReviewVisible || errorReason === 'unexecuted-tool-markup'}
                   viewVisible={viewVisible}
                   backgroundCommands={
                     sessionId && !backgroundModelActive && backgroundBashTasks.length > 0
@@ -8092,12 +8124,13 @@ function CCAgentSessionContent({
                     pendingInputHandoff
                   )
                 }
-                placeholder={
+                placeholder={decisionSending ? null :
                   <div className="w-full rounded-xl border border-dashed border-[var(--cmd-palette-border)] bg-[hsl(var(--content-area))] px-4 py-3 text-center text-12 text-[var(--cmd-palette-item-meta)]">
                     {t('ccAgent.layout.waitForReply')}
                   </div>
                 }
               >
+                <div className={decisionSending ? 'hidden' : 'contents'}>
                 {isSharedTaskPeer(remoteDeviceId ?? '') &&
                 !pendingPlanReview && !pendingPermission && !pendingAskUser &&
                 (pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation) ? (
@@ -8117,24 +8150,24 @@ function CCAgentSessionContent({
                     onPlanContentChange={updatePlanContent}
                     onCancel={cancelPlanReview}
                     onRespond={respondToPlanReview}
-                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
-                    inputDeviceActionsEnabled={ownsHardwareTaskActions}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions && !decisionSending}
+                    inputDeviceActionsEnabled={ownsHardwareTaskActions && !decisionSending}
                   />
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
                     allowPersistentGrant={!remoteDeviceId || (!isSharedTaskPeer(remoteDeviceId) && !isScopedPeer(remoteDeviceId))}
-                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
-                    inputDeviceActionsEnabled={ownsHardwareTaskActions}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions && !decisionSending}
+                    inputDeviceActionsEnabled={ownsHardwareTaskActions && !decisionSending}
                     companion={botChatIdentity}
                     onRespond={respondToPermission}
                   />
                 ) : pendingAskUser ? (
                   <AskUserQuestionPrompt
-                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
-                    voiceBridge={voiceModeOpen && voiceQuestionVisible ? voiceQuestionBridge : undefined}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions && !decisionSending}
+                    voiceBridge={voiceModeOpen && voiceQuestionVisible && !decisionSending ? voiceQuestionBridge : undefined}
                     voiceShortcutPreferred={isOrcaLeadSessionView}
-                    hostVisible={viewVisible}
+                    hostVisible={viewVisible && !decisionSending}
                     allowImageAttachments={!remoteDeviceId && !session?.remoteHostId}
                     sessionId={sessionId}
                     workingDir={session?.workingDir ?? ''}
@@ -8181,7 +8214,7 @@ function CCAgentSessionContent({
                     onRespond={respondToGhostGrantConfirm}
                     readOnly={readOnly}
                     sshTask={isRemoteSession}
-                    shortcutsEnabled={!readOnly && viewVisible && ownsHardwareTaskActions}
+                    shortcutsEnabled={!readOnly && viewVisible && ownsHardwareTaskActions && !decisionSending}
                   />
                 ) : pendingInputHandoff && sessionId && !isSharedTaskPeer(remoteDeviceId ?? '') ? (
                   <InputHandoffCard
@@ -8195,6 +8228,7 @@ function CCAgentSessionContent({
                     key={pendingRemoteDesktopConfirmation.requestId}
                   />
                 ) : null}
+                </div>
               </InteractionPromptHost>
               </div>
               {sessionId && !remoteDeviceId && !readOnly ? (
@@ -8326,6 +8360,7 @@ function CCAgentSessionContent({
                   onWorkingDirChange={handleWorkingDirChange}
                   isStreaming={isStreaming}
                   isAgentBusy={isAgentBusy}
+                  isSendStarting={isSendStarting}
                   manualCompacting={agentStatus.isRunning && agentStatus.manualCompact === true}
                   onStop={handleStopSession}
                   pendingQueue={pendingQueue}

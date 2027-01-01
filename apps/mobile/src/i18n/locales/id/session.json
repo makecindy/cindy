@@ -528,6 +528,9 @@
     "forkConfirm": "Mulai tugas baru",
     "forkCancel": "Batal",
     "preparing": "Menyiapkan…",
+    "stopping": "Menghentikan…",
+    "stopAfterUpload": "Dijeda setelah unggahan selesai",
+    "stopNotDelivered": "Permintaan berhenti tidak terkirim ke perangkat jarak jauh. Tugas ini mungkin masih berjalan.",
     "modelSwitchPreparation": {
       "preparing": "Menyiapkan…",
       "failed": "Pergantian gagal",

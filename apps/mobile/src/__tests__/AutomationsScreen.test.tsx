@@ -65,15 +65,17 @@ vi.mock('react-native', async () => {
     onChangeText?: (v: string) => void;
     placeholder?: string;
     numberOfLines?: number;
+    accessibilityState?: { checked?: boolean };
     autoCapitalize?: string;
     autoCorrect?: boolean;
   };
-  const Box = ({ children, testID, onPress, disabled, numberOfLines }: Props) =>
+  const Box = ({ children, testID, onPress, disabled, numberOfLines, accessibilityState }: Props) =>
     createElement(
       'div',
       {
         'data-testid': testID,
         'data-disabled': disabled ? 'true' : undefined,
+        'aria-checked': accessibilityState?.checked,
         'data-number-of-lines': numberOfLines !== undefined ? String(numberOfLines) : undefined,
         onClick: disabled ? undefined : () => onPress?.(),
       },
@@ -1622,7 +1624,8 @@ describe('AutomationsScreen', () => {
       expect(refreshes).toHaveLength(0);
     });
 
-    it('keeps list status and order unchanged after pausing until the refresh ends', async () => {
+    it('flips the switch at once and keeps the row in place until the refresh ends', async () => {
+      const switchedOn = () => find('automations.switch.sched-1')?.getAttribute('aria-checked') === 'true';
       const rowIds = () =>
         Array.from(container.querySelectorAll('[data-testid^="automations.row."]')).map((el) =>
           el.getAttribute('data-testid'),
@@ -1633,7 +1636,7 @@ describe('AutomationsScreen', () => {
       await flush();
       expect(calls('maker:schedule:pause')).toHaveLength(1);
       expect(calls('maker:schedule:resume')).toHaveLength(0);
-      expect(find('automations.switch.sched-1')).toBeNull();
+      expect(switchedOn()).toBe(false);
       expect(rowIds()).toEqual(['automations.row.sched-1', 'automations.row.win-sched']);
       await click('automations.filter.paused');
       expect(row('sched-1')).toBeNull();
@@ -1641,9 +1644,22 @@ describe('AutomationsScreen', () => {
       expect(rowIds()).toEqual(['automations.row.sched-1', 'automations.row.win-sched']);
       await settleRefresh([{ ...daily, status: 'paused', updatedAt: 2_000 }]);
       expect(rowIds()).toEqual(['automations.row.win-sched', 'automations.row.sched-1']);
-      expect(find('automations.switch.sched-1')).not.toBeNull();
+      expect(switchedOn()).toBe(false);
       await click('automations.filter.paused');
       expect(row('sched-1')).not.toBeNull();
+    });
+
+    it('turns the switch back on when the computer refuses the pause', async () => {
+      const refused = Promise.withResolvers<never>();
+      write = () => refused.promise;
+      const switchedOn = () => find('automations.switch.sched-1')?.getAttribute('aria-checked') === 'true';
+      expect(switchedOn()).toBe(true);
+      await click('automations.switch.sched-1');
+      expect(switchedOn()).toBe(false);
+      await act(async () => refused.reject(new Error('pause refused')));
+      await flush();
+      expect(switchedOn()).toBe(true);
+      expect(h.alert).toHaveBeenCalled();
     });
 
     it('sends one run for repeated taps and unlocks after the refresh ends', async () => {

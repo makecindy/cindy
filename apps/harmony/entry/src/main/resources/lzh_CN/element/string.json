@@ -480,6 +480,8 @@
     {"name": "feedback_edit_unconfirmed", "value": "上次所修未验，犹可复其文。"},
     {"name": "feedback_send_checking", "value": "正验前次所发"},
     {"name": "feedback_send_receipt", "value": "俟送达之验"},
+    {"name": "feedback_stop_not_delivered", "value": "止令未达彼机，差事或犹在行"},
+    {"name": "feedback_request_closed", "value": "此请已逾期，或彼端已处之"},
     {"name": "feedback_send_not_received", "value": "主机尚未收原讯"},
     {"name": "feedback_device_not_ready", "value": "此机不可用，请再试。"},
     {"name": "feedback_device_invalid_name", "value": "请输机名一至六十四字。"},

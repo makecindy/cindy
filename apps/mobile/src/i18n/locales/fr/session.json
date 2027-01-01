@@ -529,6 +529,9 @@
     "forkConfirm": "Démarrer une nouvelle tâche",
     "forkCancel": "Annuler",
     "preparing": "Préparation…",
+    "stopping": "Arrêt en cours…",
+    "stopAfterUpload": "Pause après l’envoi",
+    "stopNotDelivered": "Impossible d’envoyer l’arrêt à l’appareil distant. Cette tâche est peut-être encore en cours d’exécution.",
     "modelSwitchPreparation": {
       "preparing": "Préparation…",
       "failed": "Échec du changement",

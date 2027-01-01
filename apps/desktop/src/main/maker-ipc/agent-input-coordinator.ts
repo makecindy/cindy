@@ -822,10 +822,11 @@ interface ActiveTurn {
   stopped?: boolean;
   stoppedByUser?: boolean;
   stopPreservedQueue?: boolean;
+  stopPauseResumeEpoch?: number;
   stopFailed?: boolean;
   stopOutcome?: Promise<boolean>;
-  discardUnpersistedOnStopSettle?: SessionInputState;
-  unpersistedStoppedDiscarded?: boolean;
+  settleUnpersistedOnStop?: SessionInputState;
+  unpersistedStoppedSettled?: boolean;
 }
 
 interface PendingCompactRequest {
@@ -885,6 +886,7 @@ interface SessionInputState {
   pendingSteerRetractions: Promise<void>[];
   lastStopPreservedQueue: boolean;
   lastStopPauseQueue: boolean;
+  queueResumeEpoch: number;
   queuePaused: boolean;
   orcaReportsStopped?: boolean;
   queuePausedByRestore: boolean;
@@ -1029,6 +1031,7 @@ function createInitialInputState(
     pendingSteerRetractions: [],
     lastStopPreservedQueue: false,
     lastStopPauseQueue: false,
+    queueResumeEpoch: 0,
     queuePaused: false,
     queuePausedByRestore: false,
     uncertainDeliveryClientId: null,
@@ -5543,6 +5546,7 @@ export class AgentInputCoordinator {
       if (state.activeTurn) {
         state.activeTurn.stoppedByUser = true;
         state.activeTurn.stopPreservedQueue = stopPreservedQueue;
+        state.activeTurn.stopPauseResumeEpoch = state.lastStopPauseQueue ? state.queueResumeEpoch : undefined;
       }
     }
     this.supersedePendingAutoResumeRecoveries(sessionId);
@@ -5693,6 +5697,7 @@ export class AgentInputCoordinator {
       this.drainRowAtFront(sessionId, state, recovery.clientId)
         ? recovery.clientId
         : null;
+    state.queueResumeEpoch += 1;
     state.queuePaused = false;
     state.queuePausedByRestore = false;
     state.lastStopPreservedQueue = false;
@@ -10043,7 +10048,7 @@ export class AgentInputCoordinator {
           ...(item.recoveryCheckpoint ? { recoveryCheckpoint: item.recoveryCheckpoint } : {}),
           ...(item.origin ? { origin: item.origin } : {}),
           shouldBroadcast: () =>
-            this.isTurnGenerationCurrent(sessionId, active) && !active.unpersistedStoppedDiscarded,
+            this.isTurnGenerationCurrent(sessionId, active) && !active.unpersistedStoppedSettled,
           onPersisting: () => {
             this.notifyUserMessagePersisting(sessionId, item);
             if (this.isTurnGenerationCurrent(sessionId, active)) {
@@ -11054,7 +11059,7 @@ export class AgentInputCoordinator {
         if (latest.queueAbortPending && latest.abortBoundaryToken === null) {
           latest.queueAbortPending = false;
         }
-        this.discardUnpersistedStoppedActiveTurn(sessionId, latest, active, item);
+        this.settleUnpersistedStoppedActiveTurn(sessionId, latest, active, item);
         this.emit(sessionId);
         if (latest.abortBoundaryToken === null) {
           this.scheduleDrain(sessionId, 'stopped-unpersisted-cancelled');
@@ -12715,18 +12720,25 @@ export class AgentInputCoordinator {
     state.pendingQueue.unshift(item);
   }
 
-  private discardUnpersistedStoppedActiveTurn(
+  private settleUnpersistedStoppedActiveTurn(
     sessionId: string,
     state: SessionInputState,
     active: ActiveTurn,
     fallbackItem: AgentInputQueuedMessage,
   ): void {
-    if (active.unpersistedStoppedDiscarded) return;
-    active.unpersistedStoppedDiscarded = true;
+    if (active.unpersistedStoppedSettled) return;
+    active.unpersistedStoppedSettled = true;
+    const restored: AgentInputQueuedMessage[] = [];
     for (const member of active.batchItems ?? [fallbackItem]) {
       if (state.pendingQueue.some((q) => q.clientId === member.clientId)) continue;
       if (active.batchPersistedClientIds?.has(member.clientId)) {
         this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
+      } else if (
+        active.stopPreservedQueue === true &&
+        !active.persisting &&
+        !isRemoteExecBackgroundWakeupClientId(member.clientId)
+      ) {
+        restored.push(member);
       } else {
         this.discardQueuedMessage(sessionId, member);
         if (!active.persisting || active.persistingClientId !== member.clientId) {
@@ -12736,6 +12748,12 @@ export class AgentInputCoordinator {
           this.rememberQueueWithdrawal(state, member.clientId);
         }
       }
+    }
+    if (restored.length === 0) return;
+    this.restoreBatchRows(state, restored, active.queueOrderAtPickup);
+    if (active.stopPauseResumeEpoch === state.queueResumeEpoch) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
     }
   }
 
@@ -12757,7 +12775,7 @@ export class AgentInputCoordinator {
           stopped.item.autoResume !== true &&
           !(stopped.stopPreservedQueue === true && isSchedulerOriginItem(stopped.item)),
       );
-      const discardUnpersistedStoppedImmediately = Boolean(
+      const settleUnpersistedStoppedImmediately = Boolean(
         reason === 'abort-idle-reconciled' &&
           canDeferUnpersistedStopSettle &&
           stopped &&
@@ -12774,10 +12792,10 @@ export class AgentInputCoordinator {
         }
       }
       state.activeTurn = null;
-      if (discardUnpersistedStoppedImmediately && stopped?.item) {
-        this.discardUnpersistedStoppedActiveTurn(sessionId, state, stopped, stopped.item);
+      if (settleUnpersistedStoppedImmediately && stopped?.item) {
+        this.settleUnpersistedStoppedActiveTurn(sessionId, state, stopped, stopped.item);
       } else if (canDeferUnpersistedStopSettle && stopped) {
-        stopped.discardUnpersistedOnStopSettle = state;
+        stopped.settleUnpersistedOnStop = state;
       }
     }
     if (!state.queueAbortPending && !opts?.clearActiveTurn) return;
@@ -13627,8 +13645,8 @@ export class AgentInputCoordinator {
     } else if (
       !dispatchAccepted &&
       options?.cancelledBeforeDispatch === true &&
-      active.discardUnpersistedOnStopSettle &&
-      !active.unpersistedStoppedDiscarded &&
+      active.settleUnpersistedOnStop &&
+      !active.unpersistedStoppedSettled &&
       !active.persisted &&
       !active.persisting &&
       !active.batchPersistedClientIds?.size &&
@@ -13637,10 +13655,10 @@ export class AgentInputCoordinator {
       const latest = this.states.get(sessionId);
       if (
         latest &&
-        latest === active.discardUnpersistedOnStopSettle &&
+        latest === active.settleUnpersistedOnStop &&
         latest.generation === active.generation
       ) {
-        this.discardUnpersistedStoppedActiveTurn(sessionId, latest, active, active.item);
+        this.settleUnpersistedStoppedActiveTurn(sessionId, latest, active, active.item);
         this.emit(sessionId);
         if (latest.abortBoundaryToken === null) {
           this.scheduleDrain(sessionId, 'stopped-unpersisted-cancelled');
@@ -14866,7 +14884,7 @@ export class AgentInputCoordinator {
         },
         {
           shouldBroadcast: () =>
-            this.isTurnGenerationCurrent(sessionId, active) && !active.unpersistedStoppedDiscarded,
+            this.isTurnGenerationCurrent(sessionId, active) && !active.unpersistedStoppedSettled,
           expectedClearBoundaryMs: active.clearBoundaryMs,
         },
       );

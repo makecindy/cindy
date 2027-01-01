@@ -528,6 +528,9 @@
     "forkConfirm": "新しいタスクを始める",
     "forkCancel": "キャンセル",
     "preparing": "準備中…",
+    "stopping": "停止中…",
+    "stopAfterUpload": "アップロード後に一時停止します",
+    "stopNotDelivered": "停止リクエストを被制御デバイスに送信できませんでした。タスクはまだ実行中の可能性があります。",
     "modelSwitchPreparation": {
       "preparing": "準備中…",
       "failed": "切り替えに失敗",

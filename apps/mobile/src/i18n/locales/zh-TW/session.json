@@ -528,6 +528,9 @@
     "forkConfirm": "開啟新任務",
     "forkCancel": "取消",
     "preparing": "準備中…",
+    "stopping": "正在停止…",
+    "stopAfterUpload": "上傳完會先暫停",
+    "stopNotDelivered": "停止未能送到那台電腦，任務可能仍在執行",
     "modelSwitchPreparation": {
       "preparing": "準備中…",
       "failed": "切換失敗",

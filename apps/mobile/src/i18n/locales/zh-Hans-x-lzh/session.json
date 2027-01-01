@@ -528,6 +528,9 @@
     "forkConfirm": "另开差事",
     "forkCancel": "罢",
     "preparing": "正备…",
+    "stopping": "方止…",
+    "stopAfterUpload": "传毕则暂驻",
+    "stopNotDelivered": "止令未达彼机，差事或犹在行",
     "modelSwitchPreparation": {
       "preparing": "正备…",
       "failed": "切换未成",
