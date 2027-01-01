@@ -33,9 +33,8 @@ function directTurnActor(sessionId: string, input: DirectTurnInput) {
     channelGuest: input.channelGuestInput === true,
     originKind: input.origin?.kind,
     sourcePlugin: Boolean(input.sourcePlugin),
-    forwardedRequest: input.autoReviewUserText
-      ? typeof input.autoReviewUserText === 'object'
-      : input.origin?.kind === 'session',
+    forwardedRequest: typeof input.autoReviewUserText !== 'string'
+      || (!input.autoReviewUserText && input.origin?.kind === 'session'),
   });
 }
 

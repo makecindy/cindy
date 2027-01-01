@@ -58,6 +58,8 @@ describe('direct turn input', () => {
   it.each<[string, Partial<DirectTurnInput>, object]>([
     ['another task', { autoReviewUserText: { kind: 'agent-request' } }, { kind: 'automation', surface: 'session-handoff' }],
     ['another task without a receipt', {}, { kind: 'automation', surface: 'session-handoff' }],
+    ['the host after an input handoff', { clientId: 'input-handoff-result:request', origin: undefined },
+      { kind: 'automation', surface: 'session-handoff' }],
     ['an Orca worker start', orcaWorkerReadyInput(id), { kind: 'automation', surface: 'session-handoff' }],
     ['a schedule', { origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'S' }, autoReviewUserText: { kind: 'agent-request' } },
       { kind: 'automation', surface: 'scheduler' }],
