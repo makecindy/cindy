@@ -142,12 +142,6 @@ async function postResponses(
   });
 }
 
-const productInstructions = {
-  type: 'message',
-  role: 'developer',
-  content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }],
-};
-
 function makeByokProvider(
   id: string,
   upstream: string,
@@ -314,10 +308,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       expect((await postResponses({ model: unofferedModel, input: childHistory }, {
         'thread-id': 'child-unoffered',
       })).status).toBe(200);
-      expect(captured.at(-1)?.body).toMatchObject({
-        model: 'openai-codex/gpt-6-luna',
-        input: [productInstructions, ...childHistory],
-      });
+      expect(captured.at(-1)?.body).toMatchObject({ model: 'openai-codex/gpt-6-luna', input: childHistory });
       expect((await postResponses({ model: unofferedModel, input: [] }, {
         'thread-id': 'child-after-parent-switch',
         'x-openai-subagent': 'collab_spawn',
@@ -552,10 +543,9 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
         })).status).toBe(200);
       }
       expect(received.map(body => body.model)).toEqual(['gpt-6', 'gpt-6', 'gpt-6', 'gpt-5.6', 'claude-sonnet-4-6']);
-      expect(received[2]?.input).toEqual([productInstructions, task, compaction]);
-      expect(received[3]?.input).toEqual([productInstructions, compaction]);
+      expect(received[2]?.input).toEqual([task, compaction]);
+      expect(received[3]?.input).toEqual([compaction]);
       expect(received[4]?.input).toEqual([
-        productInstructions,
         { type: 'message', role: 'user', content: [{ type: 'input_text', text: expect.any(String) }] },
       ]);
       expect((await postResponses({ model: childAlias, input: [] }, parentHeaders)).status).toBe(200);
@@ -568,7 +558,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
           'x-openai-subagent': 'collab_spawn',
           'x-codex-parent-thread-id': 'alias-parent',
         })).status).toBe(200);
-        expect(received.at(-1)).toMatchObject({ model: 'gpt-6', input: [productInstructions, compaction] });
+        expect(received.at(-1)).toMatchObject({ model: 'gpt-6', input: [compaction] });
       }
     } finally {
       unregister(sessionId);
@@ -686,7 +676,6 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       expect(JSON.stringify(proxyLogger.info.mock.calls)).not.toContain('fixture-query-marker');
       expect(diffChildSent.model).toBe('gpt-5.6-luna');
       expect(diffChildSent.input).toEqual([
-        productInstructions,
         {
           type: 'agent_message',
           id: 'amsg_parent_to_diff',
@@ -708,7 +697,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       ).toBe(200);
       const sameChildSent = captured.at(-1)!.body;
       expect(sameChildSent.model).toBe('openai-codex/gpt-6-luna');
-      expect(sameChildSent.input).toEqual([productInstructions, parentNewTaskToSameChild]);
+      expect(sameChildSent.input).toEqual([parentNewTaskToSameChild]);
 
       expect(
         (await postResponses(
@@ -722,7 +711,6 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       const parentSent = captured.at(-1)!.body;
       expect(parentSent.model).toBe('openai-codex/gpt-6-luna');
       expect(parentSent.input).toEqual([
-        productInstructions,
         parentCompaction,
         parentReasoning,
         {
@@ -746,7 +734,6 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
         { 'thread-id': 'parent-dual' },
       )).status).toBe(200);
       expect(captured.at(-1)?.body.input).toEqual([
-        productInstructions,
         diffChildReply,
         { ...sameChildReply, content: sameChildReply.content.slice(0, 1) },
       ]);
@@ -755,7 +742,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
         { model: 'byok-openai-codex/gpt-6-luna', input: [parentNewTaskToSameChild] },
         { 'thread-id': 'child-same-channel' },
       )).status).toBe(200);
-      expect(captured.at(-1)?.body.input).toEqual([productInstructions, parentNewTaskToSameChild]);
+      expect(captured.at(-1)?.body.input).toEqual([parentNewTaskToSameChild]);
 
       const newTask = {
         ...parentNewTaskToDiffChild,
@@ -770,7 +757,6 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
         { 'thread-id': 'child-diff-channel' },
       )).status).toBe(200);
       expect(captured.at(-1)?.body.input).toEqual([
-        productInstructions,
         { ...parentNewTaskToDiffChild, content: parentNewTaskToDiffChild.content.slice(0, 1) },
         newTask,
       ]);
@@ -988,7 +974,6 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       expect(captured).toHaveLength(2);
       expect(JSON.stringify(captured[0]!.body.input)).toContain('gAAAA_RESUMED_CROSS_CHANNEL');
       expect(captured[1]!.body.input).toEqual([
-        productInstructions,
         {
           type: 'agent_message',
           id: 'amsg_01a2c5af-b534-75b0-92cd-f0c127908dad',
@@ -1113,7 +1098,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
           { 'thread-id': 'edge-parent' },
         )).status,
       ).toBe(200);
-      expect(captured.at(-1)?.body.input).toEqual([productInstructions, unmappedChildReply, opaqueReply, selfRootNote]);
+      expect(captured.at(-1)?.body.input).toEqual([unmappedChildReply, opaqueReply, selfRootNote]);
 
       const oldSameChannelChild = {
         type: 'agent_message',
@@ -1150,7 +1135,7 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
           { 'thread-id': 'edge-parent' },
         )).status,
       ).toBe(200);
-      expect(captured.at(-1)?.body.input).toEqual([productInstructions, oldSameChannelChild]);
+      expect(captured.at(-1)?.body.input).toEqual([oldSameChannelChild]);
 
       expect(
         (await postResponses(
@@ -1160,7 +1145,6 @@ describe('Codex subagent model alignment and cross-channel agent_message encrypt
       ).toBe(200);
       expect(captured.at(-1)?.body.model).toBe('openai-codex/gpt-6.2-sol');
       expect(captured.at(-1)?.body.input).toEqual([
-        productInstructions,
         {
           type: 'agent_message',
           id: 'amsg_old_same_child',
