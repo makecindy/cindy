@@ -109,6 +109,8 @@
     "taskBusyArchiveBlocked": "此差事方行或尚有背景之役未毕，请先止之再封存。",
     "preconditionFailed": "操作条件已变，请更察后再确认。",
     "transient": "网络或远方之机暂不可用，可稍后重新同步。",
+    "appNotRunning": "此机之 {{appName}} 未启，请于彼机启之。",
+    "agentAppNotRunning": "行 Agent 之机，其 {{appName}} 未启，请于彼机启之。",
     "callFailed": "远程调用未毕。请稍后再试。",
     "unclassified": "此操作未毕。请稍后再试。",
     "notFound": "所欲操作之内容已不存。请归列表更察后再试。"

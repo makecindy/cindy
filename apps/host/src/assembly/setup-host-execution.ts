@@ -12,7 +12,7 @@ import { createSetupMigrationService } from '../../../desktop/src/main/setup-mig
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
   setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
-  setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  setupSkillEnabledSetter, setupSkillLookup, setupTransferClient, setupTransferNegotiator,
   type SetupPreviewSkill, type TargetSkillFact,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -157,11 +157,11 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
           readMcpServers: unsupported, readProviders: unsupported, isUserProvider: unsupported,
           readBuiltinToolOverrides: unsupported, readAccess: unsupported, readHints: unsupported, readSshHosts: unsupported,
         },
-        transfer: deviceId => ({
-          transfer: setupTransferClient(
-            deviceId,
-            transferCall(link, peer, ports.admission, source.grant.registration.signal),
-          ),
+        transfer: deviceId => {
+          const callTransfer = transferCall(link, peer, ports.admission, source.grant.registration.signal);
+          return {
+          negotiateTransfer: setupTransferNegotiator(deviceId, callTransfer),
+          transfer: setupTransferClient(deviceId, callTransfer),
           importLocalSkill: setupLocalSkillImporter({
             identity: sources.identity, inspect: inspectLocalSkill, changed: sources.changed,
             install: params => importLocalSkill({ userDataDir: sources.userDataDir,
@@ -175,7 +175,8 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
           }),
           generateSshKey: ssh ? () => ssh.generateSshKey() : unsupported,
           addSshHost: ssh ? (host, identityFile) => ssh.addSshHost(host, identityFile) : unsupported,
-        }),
+        };
+        },
         apply: {
           ...(plugins ?? {
             marketNames: unsupported, addMarketSource: unsupported, pluginDetail: unsupported, installPlugin: unsupported,

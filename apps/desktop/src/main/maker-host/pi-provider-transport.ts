@@ -41,6 +41,11 @@ export function invocationModelRecord(model: CatalogModel, upstream: string, api
 }
 
 export const NATIVE_ADAPTER_ERROR_BODY_LIMIT = 16 * 1024;
+const NATIVE_CONTEXT_REJECTION_MESSAGES = [
+  /^Your input exceeds the context window of this model\.?(?: Please adjust your input and try again\.?)?$/i,
+  /^Prompt is too long(?:: \d+ tokens(?: > \d+ maximum)?)?\.?$/i,
+  /^This model's maximum context length is \d+ tokens\. However, your messages resulted in \d+ tokens\.?$/i,
+];
 
 const BEDROCK_FAILURE_CODES = new Set([
   'AccessDeniedException', 'ResourceNotFoundException', 'ThrottlingException',
@@ -159,6 +164,7 @@ export interface PiProviderTransportOptions {
   headers?: Record<string, string>;
   env?: Record<string, string>;
   onPayload?: (payload: unknown) => unknown;
+  acceptAlternateContextErrors?: boolean;
   fetchImpl: typeof fetch;
 }
 
@@ -366,10 +372,14 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
           try {
             const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-            const error = (parsed as Record<string, unknown>).error;
+            const payload = parsed as Record<string, unknown>;
+            const error = options.acceptAlternateContextErrors && !('error' in payload) ? payload : payload.error;
             if (!error || typeof error !== 'object' || Array.isArray(error)) return;
-            const { code, type } = error as Record<string, unknown>;
-            if (code === 'context_length_exceeded' || type === 'context_length_exceeded') {
+            const { code, type, message } = error as Record<string, unknown>;
+            const knownContextMessage = 'error' in payload && typeof message === 'string'
+              && NATIVE_CONTEXT_REJECTION_MESSAGES.some(pattern => pattern.test(message.trim()));
+            if (code === 'context_length_exceeded' || type === 'context_length_exceeded'
+              || (options.acceptAlternateContextErrors && (code === 'context_length' || type === 'context_length' || knownContextMessage))) {
               rejectionReason = 'context_length_exceeded';
             }
           } catch { }

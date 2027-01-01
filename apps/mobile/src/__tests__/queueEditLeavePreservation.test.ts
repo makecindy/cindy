@@ -273,6 +273,7 @@ function mountScreen(opts: {
     composerDocumentRef,
     draftRef,
     attachmentsRef,
+    uploadsBeforeHydration: { current: new Set<string>() },
     attachmentPreviewsRef,
     mediaAssetAttachmentsRef,
     messageEditingRef: { current: null },
