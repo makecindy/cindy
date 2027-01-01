@@ -92,9 +92,13 @@ export interface PluginEnginesPickerProps {
   active: PluginEngineSelection | null;
   running?: PluginEngineSelection | null;
   speedConfigurable?: boolean;
-  onSelect(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
+  onSelect(
+    selection: PluginEngineSelection,
+    options?: { onSwitchStaged?: (revision: number) => void },
+  ): void | boolean | Promise<boolean>;
   onSelectMerged?(selection: PluginEngineSelection, sourceRouteId: string): void | boolean | Promise<boolean>;
   onSelectEffort?(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
+  onSelectConfigure?(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
   onSelectSpeed?(fastMode: FastMode): void | boolean | Promise<boolean>;
   readCatalogue?(): void;
 }
@@ -1632,7 +1636,10 @@ export function PluginEnginesSection({
   const sectionRef = useRef<HTMLDivElement>(null);
   const selectionInFlight = useRef(false);
   const choose = (selection: PluginEngineSelection, dismiss: boolean): Promise<boolean> =>
-    apply(() => (!dismiss && picker.onSelectEffort ? picker.onSelectEffort : picker.onSelect)(selection), dismiss);
+    apply(
+      () => (!dismiss ? (picker.onSelectEffort ?? picker.onSelectConfigure ?? picker.onSelect) : picker.onSelect)(selection),
+      dismiss,
+    );
   const apply = async (select: () => ReturnType<PluginEnginesPickerProps['onSelect']>, dismiss: boolean): Promise<boolean> => {
     if (selectionInFlight.current) return false;
     selectionInFlight.current = true;
