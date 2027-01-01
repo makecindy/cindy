@@ -1,7 +1,9 @@
 import { channel } from 'node:diagnostics_channel';
+import type { PerformanceObserver, PerformanceObserverEntryList } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createEventLoopLagMonitor,
+  createPerformanceGcSource,
   markMainLoopOperation,
   measureProcessQuery,
   readRecentMainLoopOperations,
@@ -436,11 +438,90 @@ describe('eventLoopLagMonitorCore', () => {
           expect.objectContaining({ severity: 'severe', lagMs: 3_500, sampleEndAtMs: 21_000 }),
         ]);
         for (const [, meta] of logger.warn.mock.calls) expect(meta).not.toHaveProperty('gcMs');
+        if ('monotonicNow' in overrides) expect(logger.warn.mock.calls[1]![1]).not.toHaveProperty('spawnMs');
         expect(logger.info).not.toHaveBeenCalled();
         expect(() => monitor.stop()).not.toThrow();
         expect(vi.getTimerCount()).toBe(0);
       },
     );
+
+    it('adds garbage collection for a shorter stall that was reported immediately', () => {
+      let pending: GcPause[] = [];
+      const { logger, monitor, tick } = startMonitor({
+        createGcSource: () => ({ drain: () => pending.splice(0), stop: vi.fn() }),
+      });
+      try {
+        tick(1_500);
+        pending = [{ startTime: 10_200, duration: 900, major: true }];
+        tick(500);
+        expect(logger.warn.mock.calls[0]![1]).toMatchObject({ severity: 'warn', lagMs: 1_000 });
+        expect(logger.info.mock.calls[0]![1]).toMatchObject({ sampleEndAtMs: 11_500, gcMs: 900 });
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('omits a wait that could not be timed and reports it again in the next sample', () => {
+      const { clock, logger, monitor, tick } = startMonitor({ reportCooldownMs: 500 });
+      const query = (elapsedMs: number, monotonicNow: () => number) => measureProcessQuery(() => {
+        clock.now += elapsedMs;
+      }, monotonicNow);
+      try {
+        query(1_000, () => clock.now);
+        query(1_000, () => { throw new Error('clock'); });
+        tick(1_000);
+        query(2_000, () => clock.now);
+        tick(1_000);
+        expect(logger.warn.mock.calls[0]![1]).not.toHaveProperty('processQueryMs');
+        expect(logger.warn.mock.calls[1]![1]).toMatchObject({ processQueryMs: 2_000 });
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('keeps observer failures inside the garbage collection source and marks that batch unknown', () => {
+      let deliver: (readEntries: () => unknown[]) => void = () => {};
+      let takeRecords = (): unknown[] => [];
+      class FakeObserver {
+        constructor(callback: (list: PerformanceObserverEntryList) => void) {
+          deliver = (getEntries) => callback({ getEntries } as unknown as PerformanceObserverEntryList);
+        }
+        observe() {}
+        disconnect() {}
+        takeRecords() { return takeRecords(); }
+      }
+      const source = createPerformanceGcSource(FakeObserver as unknown as typeof PerformanceObserver);
+      const entry = { startTime: 1, duration: 2, detail: { kind: 1 } };
+      const fail = () => { throw new Error('entries'); };
+
+      expect(() => deliver(fail)).not.toThrow();
+      deliver(() => [entry]);
+      expect(source.drain()).toBeUndefined();
+
+      deliver(() => [entry]);
+      expect(source.drain()).toEqual([{ startTime: 1, duration: 2, major: false }]);
+
+      deliver(() => [entry]);
+      takeRecords = fail;
+      expect(source.drain()).toBeUndefined();
+      takeRecords = () => [];
+      expect(source.drain()).toEqual([]);
+    });
+
+    it('starts a fresh report window when writing a warning fails', () => {
+      const logger = {
+        info: vi.fn(),
+        warn: vi.fn().mockImplementationOnce(() => { throw new Error('log stream'); }),
+      };
+      const { monitor, tick } = startMonitor({ logger, reportCooldownMs: 500 });
+      try {
+        expect(() => tick(7_000)).not.toThrow();
+        tick(4_000);
+        expect(logger.warn.mock.calls[1]![1]).toMatchObject({ lagMs: 3_500, lagEventsInWindow: 1 });
+      } finally {
+        monitor.stop();
+      }
+    });
 
     it('keeps monitoring when writing the garbage collection detail fails', () => {
       const logger = { info: vi.fn(() => { throw new Error('log stream'); }), warn: vi.fn() };
@@ -459,8 +540,15 @@ describe('eventLoopLagMonitorCore', () => {
       const brokenClock = () => { throw new Error('clock'); };
       const failure = new Error('ps exited');
       expect(measureProcessQuery(() => 'row', brokenClock)).toBe('row');
-      expect(() => measureProcessQuery(() => { throw failure; }, brokenClock)).toThrow(failure);
-      expect(() => measureProcessQuery(() => { throw failure; })).toThrow(failure);
+      for (const clock of [brokenClock, undefined]) {
+        let thrown: unknown;
+        try {
+          measureProcessQuery(() => { throw failure; }, clock);
+        } catch (error) {
+          thrown = error;
+        }
+        expect(thrown).toBe(failure);
+      }
     });
   });
 });

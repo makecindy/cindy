@@ -58,7 +58,7 @@ export interface GcPause {
 }
 
 export interface GcSource {
-  drain(): GcPause[];
+  drain(): GcPause[] | undefined;
   stop(): void;
 }
 
@@ -78,11 +78,19 @@ interface LagSample {
   sampleElapsedMs: number;
   mainThreadCpuMs: number | undefined;
   spawnMs: number | undefined;
-  processQueryMs: number;
+  processQueryMs: number | undefined;
   gc: GcTotals | undefined;
 }
 
-const mainLoopWaitMs = { spawn: 0, processQuery: 0 };
+interface MainLoopWait {
+  ms: number;
+  failures: number;
+}
+
+const mainLoopWaits = {
+  spawn: { ms: 0, failures: 0 },
+  processQuery: { ms: 0, failures: 0 },
+};
 let spawnTimingAvailable = false;
 
 function readClock(monotonicNow: () => number): number | undefined {
@@ -94,12 +102,23 @@ function readClock(monotonicNow: () => number): number | undefined {
 }
 
 function addMainLoopWait(
-  kind: keyof typeof mainLoopWaitMs,
+  kind: keyof typeof mainLoopWaits,
   startedAt: number | undefined,
   endedAt: number | undefined,
 ): void {
-  if (startedAt === undefined || endedAt === undefined) return;
-  mainLoopWaitMs[kind] += Math.max(0, endedAt - startedAt);
+  if (startedAt === undefined || endedAt === undefined) {
+    mainLoopWaits[kind].failures += 1;
+    return;
+  }
+  mainLoopWaits[kind].ms += Math.max(0, endedAt - startedAt);
+}
+
+function readMainLoopWaits(): Record<keyof typeof mainLoopWaits, MainLoopWait> {
+  return { spawn: { ...mainLoopWaits.spawn }, processQuery: { ...mainLoopWaits.processQuery } };
+}
+
+function waitMsBetween(previous: MainLoopWait, current: MainLoopWait): number | undefined {
+  return current.failures === previous.failures ? Math.round(current.ms - previous.ms) : undefined;
 }
 
 export function measureProcessQuery<T>(
@@ -145,23 +164,28 @@ function watchSpawnWait(monotonicNow: () => number): () => void {
   return stop;
 }
 
-function createPerformanceGcSource(): GcSource {
-  let pauses: GcPause[] = [];
-  const collect = (entries: readonly PerformanceEntry[]) => {
-    for (const entry of entries) {
-      const { detail } = entry as PerformanceEntry & { detail?: { kind?: number } };
-      pauses.push({
-        startTime: entry.startTime,
-        duration: entry.duration,
-        major: detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR,
+export function createPerformanceGcSource(Observer: typeof PerformanceObserver = PerformanceObserver): GcSource {
+  let pauses: GcPause[] | undefined = [];
+  const collect = (readEntries: () => readonly PerformanceEntry[]) => {
+    try {
+      const collected = readEntries().map((entry) => {
+        const { detail } = entry as PerformanceEntry & { detail?: { kind?: number } };
+        return {
+          startTime: entry.startTime,
+          duration: entry.duration,
+          major: detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR,
+        };
       });
+      pauses?.push(...collected);
+    } catch {
+      pauses = undefined;
     }
   };
-  const observer = new PerformanceObserver((list) => collect(list.getEntries()));
+  const observer = new Observer((list) => collect(() => list.getEntries()));
   observer.observe({ entryTypes: ['gc'] });
   return {
     drain() {
-      collect(observer.takeRecords());
+      collect(() => observer.takeRecords());
       const drained = pauses;
       pauses = [];
       return drained;
@@ -268,7 +292,7 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
   let windowStartAt = lastTickAt;
   let windowLagEvents = 0;
   let lastMonotonicAt = readClock(monotonicNow);
-  let lastWaitMs = { ...mainLoopWaitMs };
+  let lastWaits = readMainLoopWaits();
   let carriedGc: GcPause[] | undefined = [];
   let peak: LagSample | null = null;
   let awaitingGc: { sample: LagSample; startAt: number; endAt: number; logged: boolean } | null = null;
@@ -283,28 +307,31 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
     if (!peak) return;
     const { lagMs, driftMs, histogramMaxMs, p99Ms, recentTags } = peak;
     const severe = lagMs >= severeThresholdMs;
-    const mem = memoryFn();
-    options.logger.warn('main process event loop lag detected', {
-      severity: severe ? 'severe' : 'warn',
-      lagMs: Math.round(lagMs),
-      driftMs: Math.round(driftMs),
-      sampleEndAtMs: peak.sampleEndAtMs,
-      sampleElapsedMs: peak.sampleElapsedMs,
-      ...(peak.mainThreadCpuMs !== undefined ? { mainThreadCpuMs: peak.mainThreadCpuMs } : {}),
-      ...(peak.spawnMs !== undefined ? { spawnMs: peak.spawnMs } : {}),
-      processQueryMs: peak.processQueryMs,
-      ...peak.gc,
-      histogramMaxMs: Math.round(histogramMaxMs),
-      p99Ms: Math.round(p99Ms),
-      lagEventsInWindow: windowLagEvents,
-      suppressedEvents,
-      maxLagInWindowMs: Math.round(lagMs),
-      windowMs: Math.max(0, Math.round(nowMs - windowStartAt)),
-      platform,
-      rssMb: toMb(mem.rss),
-      heapUsedMb: toMb(mem.heapUsed),
-      ...(recentTags.length > 0 ? { recentTags } : {}),
-    });
+    try {
+      const mem = memoryFn();
+      options.logger.warn('main process event loop lag detected', {
+        severity: severe ? 'severe' : 'warn',
+        lagMs: Math.round(lagMs),
+        driftMs: Math.round(driftMs),
+        sampleEndAtMs: peak.sampleEndAtMs,
+        sampleElapsedMs: peak.sampleElapsedMs,
+        ...(peak.mainThreadCpuMs !== undefined ? { mainThreadCpuMs: peak.mainThreadCpuMs } : {}),
+        ...(peak.spawnMs !== undefined ? { spawnMs: peak.spawnMs } : {}),
+        ...(peak.processQueryMs !== undefined ? { processQueryMs: peak.processQueryMs } : {}),
+        ...peak.gc,
+        histogramMaxMs: Math.round(histogramMaxMs),
+        p99Ms: Math.round(p99Ms),
+        lagEventsInWindow: windowLagEvents,
+        suppressedEvents,
+        maxLagInWindowMs: Math.round(lagMs),
+        windowMs: Math.max(0, Math.round(nowMs - windowStartAt)),
+        platform,
+        rssMb: toMb(mem.rss),
+        heapUsedMb: toMb(mem.heapUsed),
+        ...(recentTags.length > 0 ? { recentTags } : {}),
+      });
+    } catch {
+    }
     if (awaitingGc?.sample === peak) awaitingGc.logged = true;
     lastReportAt = nowMs;
     windowStartAt = nowMs;
@@ -327,7 +354,7 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
     if (!pending || !pauses || !carriedGc) return;
     const { sample } = pending;
     sample.gc = totalGcWithin([...carriedGc, ...pauses], pending.startAt, pending.endAt);
-    if (!pending.logged || sample.lagMs < severeThresholdMs) return;
+    if (!pending.logged) return;
     try {
       options.logger.info('main process event loop lag gc detail', {
         sampleEndAtMs: sample.sampleEndAtMs,
@@ -346,8 +373,8 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
     const previousMonotonicAt = lastMonotonicAt;
     const monotonicAt = readClock(monotonicNow);
     lastMonotonicAt = monotonicAt;
-    const previousWaitMs = lastWaitMs;
-    lastWaitMs = { ...mainLoopWaitMs };
+    const previousWaits = lastWaits;
+    lastWaits = readMainLoopWaits();
     const nowMs = nowFn();
     const elapsedMs = Math.max(0, nowMs - lastTickAt);
     lastTickAt = nowMs;
@@ -371,8 +398,8 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
         peak = {
           lagMs, driftMs, histogramMaxMs, p99Ms, recentTags,
           sampleEndAtMs: nowMs, sampleElapsedMs: elapsedMs, mainThreadCpuMs,
-          spawnMs: spawnTimingAvailable ? Math.round(lastWaitMs.spawn - previousWaitMs.spawn) : undefined,
-          processQueryMs: Math.round(lastWaitMs.processQuery - previousWaitMs.processQuery),
+          spawnMs: spawnTimingAvailable ? waitMsBetween(previousWaits.spawn, lastWaits.spawn) : undefined,
+          processQueryMs: waitMsBetween(previousWaits.processQuery, lastWaits.processQuery),
           gc: undefined,
         };
         awaitingGc = previousMonotonicAt !== undefined && monotonicAt !== undefined
