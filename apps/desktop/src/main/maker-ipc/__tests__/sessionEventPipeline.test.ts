@@ -4714,6 +4714,36 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  it('keeps the turn decision for a Pi receipt that arrives after the turn ended', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const h = harness(undefined, 'pi');
+      borrow(h, 'second-claude', 'api');
+      const writes = vi.fn<(name: string, rows: PiUsageWrite[]) => Promise<{ changed: boolean }>>(async () => ({ changed: true }));
+      effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+      loaded.mockImplementationOnce(() => new Promise<void>(() => undefined));
+      loaded.mockImplementation(async deviceId => rememberDeviceProviders(deviceId, [borrowedView('second-claude',
+        { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } })]));
+      const receipts = (id: string) => ({ ...usage('pi'), settlementId: 'after-done', receipts: [{ ...segment, recordedAt: Date.now(), id }] });
+      h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+      h.emit(event('done', { usage: receipts('pi:1') }, { source: 'pi' }));
+      h.emit(event('account_usage', { type: 'pi/request_usage', usage: receipts('pi:2') }, { source: 'pi' }));
+      await microtasks();
+      rememberDeviceProviders(loaded.mock.calls[0][0], [borrowedView('second-claude',
+        { source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' } })]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flushSessionPiTurnUsage();
+      const rows = writes.mock.calls.flatMap(call => call[1]);
+      expect([...new Set(rows.map(row => row.receiptId))].sort()).toEqual(['pi:1', 'pi:2']);
+      expect(rows.some(row => row.model.includes('#billing=subscription'))).toBe(false);
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ turnUsageDetails: expect.objectContaining({ billingSource: 'provider' }) }));
+      await h.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses the lending computer catalog that arrives while the turn is running', async () => {
     const h = harness(undefined, 'claude-code');
     borrow(h, 'team-api', 'api');
