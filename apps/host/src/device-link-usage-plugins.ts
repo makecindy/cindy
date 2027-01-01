@@ -98,6 +98,7 @@ import {
   resolveSubscriptionPoolProvider,
 } from '../../desktop/src/main/subscription-accounts/placement.js';
 import type { PoolReserveHold } from '../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { subscriptionUsageAccountFilter } from '../../desktop/src/main/subscription-accounts/usageAccountFilter.js';
 import { subscriptionUsageView } from '../../desktop/src/main/subscription-accounts/usageView.js';
 import {
   providerGroupCodexUsageFromReads,
@@ -564,12 +565,13 @@ export async function readDefaultSubscriptionUsage(providerId?: string): Promise
   const assertCurrent = captureSubscriptionReadOwner();
   const now = Date.now();
   const accounts: unknown[] = [];
+  const admits = subscriptionUsageAccountFilter(providerId);
   for (const provider of ['anthropic', 'openai'] as const) {
     const pool = readPool(provider) ?? defaultPool();
     for (const account of pool.accounts) {
       const targetProviderId = accountProviderId(provider, account.id);
       if (pool.disconnected && targetProviderId === provider) continue;
-      if (providerId && targetProviderId !== providerId) continue;
+      if (!admits(provider, account.id)) continue;
       if (account.id === 'default' && !isNativeProviderAuthBound(provider, { repair: false })) continue;
       const stored = await readSubscriptionUsageSnapshot(provider, account.id, assertCurrent);
       assertCurrent();
@@ -783,7 +785,11 @@ export async function readDefaultSubscriptionPoolUsage(
   const pool = readPool(ref.kind);
   if (!pool) return undefined;
   if (pool.disconnected && ref.providerId === ref.kind) return null;
-  const members = providerAccounts(ref.kind, pool.accounts, ref.providerId);
+  const pinned = ref.providerId === ref.kind ? undefined : pinnedOwnAccount(ref);
+  const members = pinned
+    ? pool.accounts.filter(account => account.id === pinned
+      && !(pool.disconnected && accountProviderId(ref.kind, account.id) === ref.kind))
+    : providerAccounts(ref.kind, pool.accounts, ref.providerId);
   const now = Date.now();
   const entries = await readPoolMemberUsageEntries(ref.kind, members);
 
