@@ -42,6 +42,11 @@ export function useDeviceShares(generation: number, enabled = true, settings = f
       setState(last => keepLast && last?.generation === generation ? { ...last, failed: true } : { generation, failed: true });
     }
   }, [generation, enabled, settings]);
+  const refreshAfterFailedRevoke = useCallback(async (shareId: string) => {
+    setState(last => last?.snapshot ? { ...last, snapshot: { ...last.snapshot,
+      owned: last.snapshot.owned.map(share => share.shareId === shareId ? { ...share, policy: undefined } : share) } } : last);
+    await refresh();
+  }, [refresh]);
   useEffect(() => {
     if (!enabled || !window.electronAPI?.deviceShare) return;
     const onChanged = () => {
@@ -57,5 +62,5 @@ export function useDeviceShares(generation: number, enabled = true, settings = f
       window.removeEventListener('focus', refresh);
     };
   }, [refresh, enabled]);
-  return { ...(enabled && state?.generation === generation ? state : {}), refresh };
+  return { ...(enabled && state?.generation === generation ? state : {}), refresh, refreshAfterFailedRevoke };
 }

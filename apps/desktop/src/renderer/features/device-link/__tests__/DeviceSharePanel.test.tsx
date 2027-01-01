@@ -170,6 +170,45 @@ describe('device sharing settings', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('stops showing the old permissions when revoking fails and the following refresh fails too', async () => {
+    const policy = { directories: ['/first'], maxPermissionMode: 'plan', worktree: 'disabled' };
+    const list = vi.fn().mockResolvedValueOnce({ owned: [{ shareId: 'one', guestSubject: 'Guest', policy },
+      { shareId: 'two', guestSubject: 'Other', policy: { ...policy, directories: ['/second'] } }], received: [], platform: 'darwin' })
+      .mockRejectedValueOnce(new Error('private-detail'))
+      .mockResolvedValue({ owned: [{ shareId: 'one', guestSubject: 'Guest' }], received: [], platform: 'darwin' });
+    const revoke = vi.fn().mockRejectedValueOnce(new Error('private-detail')).mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', { deviceShare: { list, revoke } });
+    render(<DeviceSharePanel />);
+    fireEvent.click((await screen.findAllByText('deviceShare.revoke'))[0]);
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Guest')).toBeTruthy();
+    expect(screen.queryByText(/\/first/)).toBeNull();
+    expect(screen.getByText(/\/second/)).toBeTruthy();
+    expect(screen.getAllByText('deviceShare.edit').map(button => (button as HTMLButtonElement).disabled)).toEqual([true, false]);
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    await act(async () => { screen.getByText('deviceShare.refresh').click(); });
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    fireEvent.click(screen.getByText('deviceShare.revoke'));
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps every permission and does not read again when joining fails', async () => {
+    const list = vi.fn().mockResolvedValue({ owned: [{ shareId: 'one', guestSubject: 'Guest',
+      policy: { directories: ['/first'], maxPermissionMode: 'plan', worktree: 'disabled' } }], received: [], platform: 'darwin' });
+    vi.stubGlobal('electronAPI', { deviceShare: { list, join: vi.fn().mockRejectedValue(new Error('private-detail')) } });
+    render(<DeviceSharePanel />);
+    await screen.findByText(/\/first/);
+    fireEvent.click(screen.getByText('deviceShare.join'));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'invite' } });
+    await act(async () => { screen.getByText('deviceShare.accept').click(); });
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    expect(screen.getByText(/\/first/)).toBeTruthy();
+    expect(list).toHaveBeenCalledOnce();
+  });
+
   it('does not bring a revoked share back when the following refresh fails', async () => {
     const list = vi.fn().mockResolvedValueOnce({ owned: [{ shareId: 'one', guestSubject: 'Guest' }], received: [], platform: 'darwin' })
       .mockRejectedValue(new Error('private-detail'));
