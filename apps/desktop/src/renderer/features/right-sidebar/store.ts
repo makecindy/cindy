@@ -6,6 +6,7 @@ import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getTabKind } from './registry';
 import { clearAllBrowserTabNavigations, clearBrowserTabNavigation } from './lib/browserTabNavigation';
+import { captureClosedTabRecord, clearAllClosedTabs, recordClosedTab } from './lib/closedTabs';
 import { browserWebviewPool } from './lib/browserWebviewPool';
 import { unmarkPopupSpawnedTab } from './lib/popupTabs';
 import { closeNativePopupForTab } from './lib/nativePopupTabs';
@@ -861,7 +862,7 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
 export async function closeTab(
   sessionId: string,
   tabId: string,
-  opts: { skipBeforeClose?: boolean } = {},
+  opts: { skipBeforeClose?: boolean; recordClosed?: boolean } = {},
 ): Promise<void> {
   const tab = getBucket(sessionId).tabs.find((t) => t.id === tabId);
   if (!tab) return;
@@ -904,6 +905,9 @@ export async function closeTab(
     const idx = prev.tabs.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
     const closingKind = prev.tabs[idx].kind;
+    const closedRecord = opts.recordClosed
+      ? captureClosedTabRecord(sessionId, prev.tabs[idx], prev.tabs, idx)
+      : null;
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
     if (tabId === prev.activeTabId) {
@@ -916,6 +920,7 @@ export async function closeTab(
       await settleTabStateWrites(sessionId, tabId);
       await cleanupOrphanTabRow(sessionId, tabId, 'closeTab');
       forgetClosedTab(sessionId, tabId, closingKind);
+      if (closedRecord) recordClosedTab(sessionId, closedRecord);
       return;
     }
     try {
@@ -964,9 +969,11 @@ export async function closeTab(
         }
       }
       forgetClosedTab(sessionId, tabId, closingKind);
+      if (closedRecord) recordClosedTab(sessionId, closedRecord);
     } catch (err) {
       if (isTabRowMissingError(err)) {
         forgetClosedTab(sessionId, tabId, closingKind);
+        if (closedRecord) recordClosedTab(sessionId, closedRecord);
         return;
       }
       log.error('closeTab IPC failed; rolling back cache', { sessionId, tabId, err });
@@ -1095,6 +1102,7 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
 
 export function invalidateSessionCaches(): void {
   clearAllBrowserTabNavigations();
+  clearAllClosedTabs();
   const sessionIds = [...cache.keys()];
   cacheGeneration += 1;
   cache.clear();

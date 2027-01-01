@@ -11,6 +11,10 @@ const virtualNativeCodec = 'cindy:real-host-unreadable-login-codec';
 const virtualCredentialStore = 'cindy:real-host-unreadable-login-store';
 const realCredentialStoreToken = 'cindy:real-host-unreadable-login-store-real';
 const virtualCutover = 'cindy:real-host-unreadable-login-cutover';
+const unattendedModules = new Map([
+  [new URL('../unattended/cli', import.meta.url).href, 'cindy:real-host-unattended-cli'],
+  [new URL('../unattended/desktop', import.meta.url).href, 'cindy:real-host-unattended-desktop'],
+]);
 
 export function resolve(
   specifier: string,
@@ -32,6 +36,8 @@ export function resolve(
     if (withoutExt === cutoverModule.replace(/\.ts$/, '')) {
       return { url: virtualCutover, shortCircuit: true };
     }
+    const unattended = process.env.CINDY_TEST_UNATTENDED ? unattendedModules.get(withoutExt) : undefined;
+    if (unattended) return { url: unattended, shortCircuit: true };
   }
   return next(specifier, context);
 }
@@ -41,6 +47,20 @@ export function load(
   context: nodeModule.LoadHookContext,
   next: Parameters<nodeModule.LoadHookSync>[2],
 ): ReturnType<nodeModule.LoadHookSync> {
+  if (url === 'cindy:real-host-unattended-cli') {
+    return {
+      format: 'module',
+      shortCircuit: true,
+      source: `
+        export const currentUnattended = () => ({ region: 'global', profile: process.env.CINDY_HOST_DATA_DIR });
+        export const configureUnattended = () => { throw new Error('not available in this fixture'); };
+        export const serviceStatus = configureUnattended;
+      `,
+    };
+  }
+  if (url === 'cindy:real-host-unattended-desktop') {
+    return { format: 'module', shortCircuit: true, source: 'export const assertUnattendedDesktopIdle = async () => {};' };
+  }
   if (url === virtualNativeCodec) {
     return {
       format: 'module',
@@ -158,6 +178,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promis
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
   if (url.startsWith('https://fixture.invalid/')) {
     const pathname = new URL(url).pathname;
+    if (process.env.CINDY_TEST_SIGN_IN_SERVICE) return originalFetch(new URL(pathname, process.env.CINDY_TEST_SIGN_IN_SERVICE), init);
     if (pathname === '/api/auth/providers') {
       return jsonResponse({
         region: CLOUD_REGION,

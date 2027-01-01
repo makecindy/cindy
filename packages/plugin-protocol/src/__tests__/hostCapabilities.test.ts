@@ -8,6 +8,19 @@ import {
 } from '../hostCapabilities.js';
 
 describe('hostCapabilities protocol contracts', () => {
+  it('describes shared paths as remote read-only data and never exposes the local staging directory', () => {
+    const placeholder = '/profile/device-share-workspaces/5dae147a-fd24-468d-b9ab-e38ad5169064';
+    const snapshot = { workingDir: placeholder, remoteHostId: null, workdirIsReadOnly: false };
+    expect(deriveGhostSessionContext('s', null, snapshot)).toEqual({
+      session_id: 's', workdir: null, workdir_is_local: false, workdir_is_read_only: true,
+    });
+    expect(deriveGhostSessionContext('s', null, { ...snapshot,
+      sharedWorkspace: { projectRoot: '/repo', workingDir: '/repo/task', platform: 'linux' } })).toEqual({
+      session_id: 's', workdir: '/repo/task', workdir_is_local: false, workdir_is_read_only: true,
+      shared_workspace: { project_root: '/repo', platform: 'linux' },
+    });
+  });
+
   it('classifies task kinds from session source, orca role, and companion link', () => {
     expect(deriveGhostSessionTaskKind({ source: 'desktop' })).toBe('chat');
     expect(deriveGhostSessionTaskKind({ source: 'feishu' })).toBe('im');
