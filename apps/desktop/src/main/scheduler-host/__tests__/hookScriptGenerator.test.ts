@@ -42,6 +42,25 @@ const utilitySuccess = (text: string) => ({
 });
 
 describe('schedule script binding', () => {
+  it('selects the script operand after supported Node options and leaves arguments untouched', () => {
+    const operand = './job fixture.cjs';
+    const destination = './adopted fixture.cjs';
+    const suffix = `  ${shellQuotePath(operand)} "two words"`;
+    const command = `node --no-warnings -- ${shellQuotePath(operand)}${suffix}`;
+    const rebind = vi.fn(() => destination);
+    expect(rebindPreRunHookScript(command, rebind)).toBe(`node --no-warnings -- ${shellQuotePath(destination)}${suffix}`);
+    expect(rebind).toHaveBeenCalledExactlyOnceWith(operand, true, false);
+
+    const unknownOption = `node --require ${shellQuotePath(operand)} ordinary.cjs`;
+    const retain = vi.fn((file: string) => file);
+    expect(rebindPreRunHookScript(unknownOption, retain)).toBe(unknownOption);
+    expect(retain).toHaveBeenCalledExactlyOnceWith(operand, false, false);
+    retain.mockClear();
+    const optionWithValue = `node --conditions development ${shellQuotePath(operand)}`;
+    expect(rebindPreRunHookScript(optionWithValue, retain)).toBe(optionWithValue);
+    expect(retain).toHaveBeenCalledExactlyOnceWith(operand, false, false);
+  });
+
   it.runIf(process.platform !== 'win32')('checks only the relative executable operand in script mode', () => {
     const rebind = vi.fn((file: string) => file);
     const bare = 'job "./arg"';

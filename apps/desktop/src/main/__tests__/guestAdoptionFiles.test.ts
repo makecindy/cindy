@@ -134,6 +134,42 @@ describe('guest adoption files', () => {
     expect(fs.existsSync(alternates)).toBe(true);
   });
 
+  it('does not publish checkouts with an absolute Git hooks directory inside the guest profile', async () => {
+    const userData = root();
+    const run = fixtureGit(userData);
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'buddy');
+    const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'buddy');
+    const external = ownerScopedPath(userData, 'local-v1') + '-external';
+    fs.mkdirSync(external, { recursive: true });
+    const fixtures = [
+      ['bound', path.join(guest, 'bound', 'project hooks')],
+      ['relative', 'project hooks'],
+      ['external', external],
+    ];
+    const settings = (directory: string) =>
+      `[core]\nrepositoryformatversion = 0\nhooksPath = "${directory.split(path.sep).join('/')}"\n`;
+    for (const [name, directory] of fixtures) {
+      write(path.join(guest, name, '.git', 'config'), settings(directory));
+      write(path.join(guest, name, 'project hooks', 'fixture.txt'), 'fixture');
+    }
+    const rawCopy = path.join(userData, 'raw-copy');
+    fs.cpSync(path.join(guest, 'bound'), rawCopy, { recursive: true });
+    expect(run(rawCopy, 'config', '--file', '.git/config', '--get', 'core.hooksPath'))
+      .toBe(path.join(guest, 'bound', 'project hooks').split(path.sep).join('/'));
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: true, memory: false, partners: true,
+    });
+    expect(workspaces[0]?.linkedCheckouts).toContain(path.join(guest, 'bound'));
+    expect(guestAdoptionPathMapper(workspaces)(path.join(guest, 'bound'))).toBe(path.join(guest, 'bound'));
+    expect(fs.existsSync(path.join(owner, 'bound'))).toBe(false);
+    for (const [name, directory] of fixtures) {
+      expect(fs.readFileSync(path.join(guest, name, '.git', 'config'), 'utf8')).toBe(settings(directory));
+      if (name === 'bound') continue;
+      expect(fs.readFileSync(path.join(owner, name, '.git', 'config'), 'utf8')).toBe(settings(directory));
+      expect(fs.readFileSync(path.join(owner, name, 'project hooks', 'fixture.txt'), 'utf8')).toBe('fixture');
+    }
+  });
+
   it('excludes directory-form Git bindings that would still point to the guest workspace', async () => {
     const userData = root();
     const run = fixtureGit(userData);

@@ -326,7 +326,9 @@ export function rebindPreRunHookScript(
     if (tokenIndex >= 5) break;
     const index = tokenIndex++;
     const prefix = command.slice(0, token.index);
-    const shape = parseSingleFileHookCommand(prefix + 'hook-script');
+    const nodeOptionPrefix = /^node[ \t]+--?(?:[A-Za-z]|-?[ \t])/i.test(prefix.trimStart());
+    const knownNodeOptions = /^node(?:[ \t]+--no-warnings)+(?:[ \t]+--)?[ \t]+$/i.test(prefix.trimStart());
+    const shape = parseSingleFileHookCommand(nodeOptionPrefix ? 'node hook-script' : prefix + 'hook-script');
     if (!shape || (index && !/\s$/.test(prefix))) continue;
     const scriptPath = shellTokenPath(token[1], token[2], token[3]);
     const extension = path.extname(scriptPath).toLowerCase();
@@ -339,7 +341,7 @@ export function rebindPreRunHookScript(
     const literalPosixOperand = token[3] !== undefined
       ? !/^(?:[#~]|[A-Za-z_][A-Za-z_0-9]*=)|[*?[{\\]/.test(token[3])
       : !token[1]?.includes('\\');
-    const canRewrite = supported && (!posixDirect || literalPosixOperand) &&
+    const canRewrite = supported && (!nodeOptionPrefix || knownNodeOptions) && (!posixDirect || literalPosixOperand) &&
       tokenizeSimpleHookCommand(command)?.[index] === scriptPath;
     const binding = rebind(scriptPath, canRewrite, posixDirect);
     if (binding === scriptPath) return command;

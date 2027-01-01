@@ -679,6 +679,7 @@ function rewriteWorkspaceScheduleBindings(
   const hasScript = hasColumn(db, 'schedules', 'execution_mode') && hasColumn(db, 'schedules', 'script_config');
   if (!hasHook && !hasScript) return;
   const rebind = workspaceScheduleCommandRebinder(workspaces, guestPartnerRoot);
+  const map = guestAdoptionPathMapper(workspaces);
   const scheduleDir = hasColumn(db, 'schedules', 'working_dir') ? 'schedules.working_dir' : 'NULL';
   const sessionDir = hasColumn(db, 'schedules', 'target_session_id') && hasTable(db, 'sessions') &&
     hasColumn(db, 'sessions', 'id') && hasColumn(db, 'sessions', 'working_dir')
@@ -696,8 +697,9 @@ function rewriteWorkspaceScheduleBindings(
   const updateScript = hasScript ? db.prepare('UPDATE schedules SET script_config = ? WHERE rowid = ?') : null;
   db.transaction(() => {
     for (const row of rows) {
-      if (row.command && row.source !== 'bot') {
-        const command = rebind(row.command, row.script ? row.scriptCwd : row.cwd);
+      const hookCwd = row.script ? row.scriptCwd : row.cwd;
+      if (row.command && (row.source !== 'bot' || (hookCwd && map(hookCwd) !== hookCwd))) {
+        const command = rebind(row.command, hookCwd);
         if (command !== row.command) {
           if (row.source === 'project') throw unavailableScheduleBinding();
           updateHook?.run(command, row.rowid);

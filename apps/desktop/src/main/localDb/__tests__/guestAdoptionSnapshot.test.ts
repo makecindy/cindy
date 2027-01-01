@@ -15,6 +15,7 @@ import { ownTeammateProjectState, readOwnTeammateProject } from '../../scheduler
 import { shellQuotePath } from '../../scheduler-host/hookCommandCore.js';
 import { ProjectAutomationLoader } from '../../scheduler-host/project-automation-loader.js';
 import { ScriptScheduleRunner } from '../../scheduler-host/script-runner.desktop.js';
+import { executePreRunHook } from '../../scheduler-host/pre-run-hook.js';
 import { DrizzleScheduleStorage } from '../../scheduler-host/storage.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths.js';
 import { withTeammateHomeGuard } from '../../scheduler-host/teammateHomeGuard.js';
@@ -325,6 +326,7 @@ describe('guest adoption snapshot', () => {
     ['copied', '.sh'], ['nested', '.fixture'], ['absolute', '.sh'], ['external', '.sh'],
     ['directory', '.sh'], ['collision', '.sh'], ['symlink', '.sh'], ['non-executable', '.sh'], ['interpreter', '.cjs'],
     ['comma', ''], ['comma', '.sh'], ['unicode', ''],
+    ['node-option', '.cjs'],
   ])(
     'validates direct and interpreted script bindings before publishing (%s%s)', async (scenario, extension) => {
       const userData = path.join(dir, 'script-binding-' + scenario + extension);
@@ -332,11 +334,13 @@ describe('guest adoption snapshot', () => {
       const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
       const external = path.join(userData, 'external', 'job' + extension);
       const operand = scenario === 'nested' ? 'bin/job fixture' + extension : scenario === 'parent' ? '../job' :
-        scenario === 'external' ? path.relative(guest, external) : scenario === 'absolute' ? path.join(guest, 'job' + extension) :
+        scenario === 'external' ? path.relative(guest, external) :
+          scenario === 'absolute' || scenario === 'node-option' ? path.join(guest, 'job fixture' + extension) :
           scenario === 'comma' ? './job,local' + extension : scenario === 'unicode' ? './任务-📁' : './job' + extension;
       const script = path.resolve(guest, operand);
       const adoptedScript = path.join(owner, path.relative(guest, script));
-      const mode = scenario === 'non-executable' || scenario === 'interpreter' ? 0o600 : 0o700;
+      const interpreter = scenario === 'node-option' ? 'node --no-warnings ' : scenario === 'interpreter' ? 'node ' : '';
+      const mode = scenario === 'non-executable' || interpreter ? 0o600 : 0o700;
       const fixture = (label: string) => `#!${process.execPath}\nconsole.log(JSON.stringify({protocol:'cindy-script/1',type:'complete',resultText:${JSON.stringify(label)}+':'+process.argv[2]}))\n`;
       mkdirSync(guest, { recursive: true });
       mkdirSync(path.dirname(script), { recursive: true });
@@ -353,7 +357,7 @@ describe('guest adoption snapshot', () => {
       }
       if (scenario === 'directory') mkdirSync(adoptedScript, { recursive: true });
       const suffix = ' "literal arg"';
-      const command = (scenario === 'interpreter' ? 'node ' : '') +
+      const command = interpreter +
         (scenario === 'comma' || scenario === 'unicode' ? operand : shellQuotePath(operand)) + suffix;
       const target = freshDb();
       const db = createBetterSqliteDatabase(target);
@@ -384,11 +388,11 @@ describe('guest adoption snapshot', () => {
         if (scenario !== 'external') writeFileSync(adoptedScript, fixture('adopted'));
         const schedule = scheduleToCamel(drizzle(db).select().from(schedules).get()!);
         expect(schedule.workingDir).toBe(owner);
-        expect(schedule.scriptConfig?.command).toBe(scenario === 'absolute' ? shellQuotePath(adoptedScript) + suffix : command);
         const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
         expect(await runner.fire(schedule, {
           runId: 'fixture-relative', firedAt: 1, signal: new AbortController().signal,
         })).toMatchObject({ resultText: `${scenario === 'external' ? 'source' : 'adopted'}:literal arg` });
+        expect(schedule.scriptConfig?.command).toBe(path.isAbsolute(operand) ? interpreter + shellQuotePath(adoptedScript) + suffix : command);
         expect(readFileSync(script, 'utf8')).toBe(fixture('source'));
         expect(lstatSync(adoptedScript).mode & 0o777).toBe(mode);
       } finally {
@@ -508,7 +512,7 @@ describe('guest adoption snapshot', () => {
     const script = path.join(guest, 'fixture.cjs');
     mkdirSync(path.dirname(config), { recursive: true });
     writeFileSync(script, 'fixture');
-    const command = `node ${shellQuotePath(script)}`;
+    const command = `node --no-warnings ${shellQuotePath(script)}`;
     const raw = JSON.stringify({ version: 1, schedules: [{
       id: 'project-hook', name: 'Fixture', prompt: 'Fixture', cronExpr: '0 9 * * *', preRunHook: { command },
     }] });
@@ -539,14 +543,14 @@ describe('guest adoption snapshot', () => {
     }
   });
 
-  it('rebinds only the script operand of retained local user hooks', async () => {
+  it('rebinds only the script operand of retained local user and bot hooks', async () => {
     const userData = path.join(dir, 'hook-accounts');
     const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
     const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
     const relative = path.join('check scripts', 'fixture.cjs');
     const script = path.join(guest, relative);
     mkdirSync(path.dirname(script), { recursive: true });
-    writeFileSync(script, 'fixture');
+    writeFileSync(script, "console.log('guest')");
     const outside = path.join(ownerScopedPath(userData, 'local-v1') + '-outside', 'bots', relative);
     const suffix = `  --literal ${shellQuotePath(script)}  "two words"`;
     const absoluteCommand = `node ${shellQuotePath(script)}${suffix}`;
@@ -556,9 +560,12 @@ describe('guest adoption snapshot', () => {
     const source = freshDb();
     const target = path.join(dir, 'adopted-hooks.db');
     const prunedTarget = path.join(dir, 'adopted-without-hooks.db');
+    const unselectedPartners = path.join(dir, 'adopted-without-partners.db');
     const guestDb = createBetterSqliteDatabase(source);
     const fixtures = [
       ['absolute', 'user', absoluteCommand],
+      ['bot', 'bot', absoluteCommand],
+      ['bot-outside', 'bot', externalCommand],
       ['relative', 'user', relativeCommand],
       ['outside', 'user', externalCommand],
       ['managed', 'user', managedCommand],
@@ -568,9 +575,10 @@ describe('guest adoption snapshot', () => {
       const insert = guestDb.prepare(`INSERT INTO schedules
         (id, name, prompt, cron_expr, timezone, agent_kind, status, source, working_dir, pre_run_hook_command, created_at, updated_at)
         VALUES (?, 'Fixture', 'Fixture', '0 9 * * *', 'UTC', 'codex', 'active', ?, ?, ?, 1, 1)`);
-      for (const [id, type, command] of fixtures) insert.run(id, type, guest, command);
+      for (const [id, type, command] of fixtures) insert.run(id, type, id === 'bot-outside' ? path.dirname(outside) : guest, command);
       await guestDb.backup(target);
       await guestDb.backup(prunedTarget);
+      await guestDb.backup(unselectedPartners);
     } finally {
       guestDb.close();
     }
@@ -587,15 +595,39 @@ describe('guest adoption snapshot', () => {
     };
     const guestPartnerRoot = ownerScopedPath(userData, 'local-v1', 'bots');
     await pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces, guestPartnerRoot);
+    const copiedScript = path.join(owner, relative);
+    writeFileSync(copiedScript, "console.log('account')");
+    const adopted = createBetterSqliteDatabase(target);
+    try {
+      const storage = new DrizzleScheduleStorage(() => drizzle(adopted), vi.fn());
+      const schedule = (await storage.listActive()).find(({ id }) => id === 'bot');
+      expect(schedule?.workingDir).toBe(owner);
+      if (!schedule?.preRunHook) throw new Error('Missing retained bot hook');
+      const output = await executePreRunHook({
+        command: schedule.preRunHook.command, cwd: schedule.workingDir,
+        stdinPayload: { event: 'schedule-pre-run', scheduleId: 'bot', scheduleName: 'Fixture', runId: 'bot-fixture', firedAt: 1 },
+      });
+      expect(output.stdout.trim()).toBe('account');
+      expect(readFileSync(script, 'utf8')).toBe("console.log('guest')");
+    } finally {
+      adopted.close();
+    }
     expect(commands(target)).toEqual([
       { id: 'absolute', command: `node ${shellQuotePath(path.join(owner, relative))}${suffix}` },
+      { id: 'bot', command: `node ${shellQuotePath(copiedScript)}${suffix}` },
+      { id: 'bot-outside', command: externalCommand },
       { id: 'managed', command: `cindy-node-script "${path.join(owner, relative)}"` },
       { id: 'outside', command: externalCommand },
       { id: 'project', command: externalCommand },
       { id: 'relative', command: relativeCommand },
     ]);
     await pruneGuestAdoptionSnapshot(prunedTarget, { ...ALL, schedules: false }, undefined, workspaces, guestPartnerRoot);
-    expect(commands(prunedTarget)).toEqual([]);
+    expect(commands(prunedTarget)).toEqual([
+      { id: 'bot', command: `node ${shellQuotePath(copiedScript)}${suffix}` },
+      { id: 'bot-outside', command: externalCommand },
+    ]);
+    await pruneGuestAdoptionSnapshot(unselectedPartners, { ...ALL, partners: false });
+    expect(commands(unselectedPartners)).not.toContainEqual(expect.objectContaining({ id: 'bot' }));
     expect(commands(source)).toEqual([...fixtures].sort(([a], [b]) => a.localeCompare(b))
       .map(([id, , command]) => ({ id, command })));
   });

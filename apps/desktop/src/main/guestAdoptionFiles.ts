@@ -290,6 +290,7 @@ type MetadataRewrite = (raw: string) => string;
 
 type WorkspaceCopy = {
   sourceRoot: string;
+  guestOwnerRoot: string;
   freshTarget: boolean;
   deferredMetadata: Array<{ source: string; target: string }>;
   excluded: string[];
@@ -345,7 +346,7 @@ async function hasExternalGitAlternates(metadata: string): Promise<boolean> {
   return false;
 }
 
-async function inspectGitBinding(directory: string): Promise<GitBinding> {
+async function inspectGitBinding(directory: string, guestOwnerRoot: string): Promise<GitBinding> {
   const file = path.join(directory, '.git');
   try {
     if (!(await fs.promises.lstat(directory, { bigint: true })).isDirectory()) return { kind: 'absent' };
@@ -354,7 +355,7 @@ async function inspectGitBinding(directory: string): Promise<GitBinding> {
       const config = path.join(file, 'config');
       if (!await pathExists(config)) return { kind: 'directory' };
       const text = await readGitText(config);
-      return { kind: text !== null && isPortableDirectoryGitConfig(text, file) ? 'directory' : 'external' };
+      return { kind: text !== null && isPortableDirectoryGitConfig(text, file, guestOwnerRoot) ? 'directory' : 'external' };
     }
     const text = await readGitText(file);
     return text === null ? { kind: 'external' } : { kind: 'pointer', text };
@@ -368,7 +369,7 @@ function plainRelativeGitPath(value: string): boolean {
   return value.length > 0 && !path.isAbsolute(value) && !/[:\\\r\n\0"]/.test(value);
 }
 
-function isPortableDirectoryGitConfig(raw: string, metadata: string): boolean {
+function isPortableDirectoryGitConfig(raw: string, metadata: string, guestOwnerRoot: string): boolean {
   let section = '';
   for (const rawLine of raw.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     let line = rawLine.trimStart();
@@ -382,7 +383,16 @@ function isPortableDirectoryGitConfig(raw: string, metadata: string): boolean {
     }
     if ((section === 'core' || section === 'extensions') && line.endsWith('\\')) return false;
     if (section === 'extensions' && /^worktreeconfig(?=\s|=|$)/i.test(line)) return false;
-    if (section !== 'core' || !/^worktree(?=\s|=|$)/i.test(line)) continue;
+    if (section !== 'core') continue;
+    if (/^hookspath(?=\s|=|$)/i.test(line)) {
+      const value = /^hookspath\s*=\s*(?:"((?:[^"\\]|\\["\\ntb])*)"|([^"#;]*?))\s*(?:[#;].*)?$/i.exec(line);
+      if (!value) return false;
+      const hooksPath = value[1]?.replace(/\\(["\\ntb])/g, (_, ch: string) =>
+        ch === 'n' ? '\n' : ch === 't' ? '\t' : ch === 'b' ? '\b' : ch) ?? value[2]?.trim();
+      if (hooksPath && path.isAbsolute(hooksPath) && guestAdoptionPathMatcher([guestOwnerRoot])(hooksPath)) return false;
+      continue;
+    }
+    if (!/^worktree(?=\s|=|$)/i.test(line)) continue;
     const value = /^worktree\s*=\s*(?:"([^"\\]*)"|([^#;]*?))\s*(?:[#;].*)?$/i.exec(line);
     const worktree = value?.[1] ?? value?.[2]?.trim();
     if (!worktree || !plainRelativeGitPath(worktree) ||
@@ -445,8 +455,8 @@ async function copyDirectoryIfPresent(
   const entries = inGitMetadata ? directoryEntries(source) : undefined;
   if (workspace) {
     if (!inGitMetadata) {
-      const binding = await inspectGitBinding(source);
-      const existing = await inspectGitBinding(target);
+      const binding = await inspectGitBinding(source, workspace.guestOwnerRoot);
+      const existing = await inspectGitBinding(target, workspace.guestOwnerRoot);
       if (binding.kind === 'external' || existing.kind === 'external' || existing.kind === 'pointer' ||
           (binding.kind === 'pointer' && !await isSelfContainedSubmodule(source, binding.text, workspace))) {
         workspace.excluded.push(source);
@@ -499,7 +509,9 @@ async function copyDirectoryIfPresent(
         });
       } else if (atGitRoot && entry.name === 'config') {
         await copyFileIfAbsent(from, to, journal, (raw) => {
-          if (!isPortableDirectoryGitConfig(raw, source)) throw new Error('Git directory binding changed before guest adoption');
+          if (!workspace || !isPortableDirectoryGitConfig(raw, source, workspace.guestOwnerRoot)) {
+            throw new Error('Git directory binding changed before guest adoption');
+          }
           return raw;
         });
       } else if (inGitMetadata && entry.name === 'alternates' && path.basename(source) === 'info' &&
@@ -654,7 +666,7 @@ export async function copyGuestOwnerFiles(
             const uncopiedFiles: string[] = [];
             const projectAutomationFiles: WorkspaceCopy['projectAutomationFiles'] = [];
             await copyDirectoryIfPresent(source, target, journal, {
-              sourceRoot: source, freshTarget: !(await pathExists(target)), deferredMetadata, excluded, linkedCheckouts,
+              sourceRoot: source, guestOwnerRoot: from(), freshTarget: !(await pathExists(target)), deferredMetadata, excluded, linkedCheckouts,
               uncopiedFiles, projectAutomationFiles,
             });
             workspaces.push({ source, target, excluded, linkedCheckouts,
