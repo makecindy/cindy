@@ -180,6 +180,17 @@ interface LocalDraftScope {
 
 const localDraftScopes = new Map<string, LocalDraftScope>();
 
+interface DraftAttachmentAdd {
+  owner: authOwnerGeneration.MobileAuthOwnerGeneration;
+  deviceId: string;
+  sessionKey: string;
+  updatedAt: number;
+  baseRevision?: number;
+  request?: Promise<ComposerDraftMutateResult | null>;
+}
+
+const attachmentAdds = new WeakMap<RemoteSerializedAttachment, DraftAttachmentAdd>();
+
 function isLocalDraftEcho(localDeviceId: string | undefined, sourceDeviceId: string | undefined): boolean {
   return Boolean(localDeviceId && sourceDeviceId === localDeviceId);
 }
@@ -411,7 +422,8 @@ export interface UseSyncedComposerDraftResult {
   hydrated: boolean;
   syncText: (text: string, syncOptions?: { immediate?: boolean }) => void;
   syncUploadedAttachment: (attachment: RemoteSerializedAttachment) => void;
-  syncRemovedAttachment: (attachmentId: string) => void;
+  hasSyncedAttachment: (id: string) => boolean;
+  syncRemovedAttachment: (attachmentId: string, removed?: RemoteSerializedAttachment) => void;
   clearSyncedDraft: (reason?: ComposerDraftClearReason) => void;
   flushPendingText: () => void;
 }
@@ -2153,6 +2165,7 @@ export function useSyncedComposerDraft(
       const targetDeviceId = optionsRef.current.deviceId;
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
+      if (syncedAttachmentIdsRef.current.has(attachment.id) || inFlightAddIdsRef.current.has(attachment.id)) return;
       const category = toDraftAttachmentCategory(attachment.category);
       if (!shouldPreuploadComposerDraftAttachment(category, attachment.size)) return;
       const remoteRef = extractRemoteAttachmentRef(attachment);
@@ -2186,7 +2199,16 @@ export function useSyncedComposerDraft(
             clearPendingRemoteDraftAttachmentRemoval(targetDeviceId, targetSessionKey, attachment.id);
             return;
           }
-          const res = await invokeMutate(targetDeviceId, {
+          if (syncedAttachmentIdsRef.current.has(attachment.id)) return;
+          let add = attachmentAdds.get(attachment);
+          if (!add || add.owner !== owner || add.deviceId !== targetDeviceId || add.sessionKey !== targetSessionKey) {
+            add = {
+              owner, deviceId: targetDeviceId, sessionKey: targetSessionKey,
+              updatedAt, baseRevision: revisionRef.current || undefined,
+            };
+            attachmentAdds.set(attachment, add);
+          }
+          add.request ??= invokeMutate(targetDeviceId, {
             op: 'addAttachment',
             sessionKey: targetSessionKey,
             attachment: {
@@ -2199,9 +2221,11 @@ export function useSyncedComposerDraft(
               remoteRef,
               ...(attachment.originalName ? { originalName: attachment.originalName } : {}),
             },
-            ...(revisionRef.current ? { baseRevision: revisionRef.current } : {}),
-            updatedAt,
+            ...(add.baseRevision ? { baseRevision: add.baseRevision } : {}),
+            updatedAt: add.updatedAt,
           });
+          const res = await add.request.catch(() => null);
+          if (!res) delete add.request;
           if (
             !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
             scopeEpochRef.current !== epoch ||
@@ -2209,6 +2233,7 @@ export function useSyncedComposerDraft(
           ) {
             return;
           }
+          if (res) attachmentAdds.delete(attachment);
           const record = res && observeAttachmentReceipt(targetDeviceId, targetSessionKey, 'addAttachment', res);
           if (pendingRemovedIdsRef.current.has(attachment.id)) {
             if (res?.applied) {
@@ -2240,7 +2265,16 @@ export function useSyncedComposerDraft(
             }
             return;
           }
-          if (!res?.applied) return;
+          if (!res || res.revision < revisionRef.current) return;
+          if (!res.applied) {
+            if (res.clearedAt !== undefined && !record?.attachments.some(item => item.id === attachment.id)) {
+              const current = optionsRef.current.getCurrentAttachments();
+              if (current.includes(attachment)) {
+                optionsRef.current.onApplyRemoteAttachments(current.filter(item => item !== attachment));
+              }
+            }
+            return;
+          }
           if (record) {
             cachedHostAttachmentsRef.current = record.attachments.map((item) => ({ ...item }));
             syncedAttachmentIdsRef.current = new Set(record.attachments.map((item) => item.id));
@@ -2270,12 +2304,16 @@ export function useSyncedComposerDraft(
   );
 
   const syncRemovedAttachment = useCallback(
-    (attachmentId: string) => {
+    (attachmentId: string, removed?: RemoteSerializedAttachment) => {
       const targetDeviceId = optionsRef.current.deviceId;
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
       const wasSynced = syncedAttachmentIdsRef.current.delete(attachmentId);
-      const wasInFlight = inFlightAddIdsRef.current.has(attachmentId);
+      const add = removed && attachmentAdds.get(removed);
+      const wasInFlight = inFlightAddIdsRef.current.has(attachmentId) || Boolean(
+        add && add.deviceId === targetDeviceId && add.sessionKey === targetSessionKey
+        && authOwnerGeneration.isMobileAuthOwnerCurrent(add.owner),
+      );
       cachedHostAttachmentsRef.current = cachedHostAttachmentsRef.current.filter(
         (item) => item.id !== attachmentId,
       );
@@ -2381,6 +2419,7 @@ export function useSyncedComposerDraft(
     hydrated,
     syncText,
     syncUploadedAttachment,
+    hasSyncedAttachment: (id) => syncedAttachmentIdsRef.current.has(id),
     syncRemovedAttachment,
     clearSyncedDraft,
     flushPendingText,

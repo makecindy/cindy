@@ -14,7 +14,7 @@ import {
   type ComposerDraftMutation,
   type ComposerDraftRecord,
 } from '@cindy/device-link';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { clearQuotes, getQuotes, hydrateQuotes, resolveOrderedQuoteDraft } from '@/session/chatQuoteStore';
 import {
@@ -64,10 +64,33 @@ import {
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { useMobileLocalAttachments, type UseMobileLocalAttachmentsResult } from '@/session/useMobileLocalAttachments';
 import type { ChatFileChipMenuActionKey } from '@/session/chatFileChipMenuModel';
 import type { ChatFilePathTarget } from '@/session/chatFilePathContext';
 
 const storageMap = vi.hoisted(() => new Map<string, string>());
+const files = vi.hoisted(() => ({
+  upload: vi.fn(),
+  discard: vi.fn(),
+  remove: vi.fn(async () => undefined),
+}));
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+vi.mock('@/session/deferredPhotoLibrary', () => ({ pickDeferredLibraryPhotos: vi.fn() }));
+vi.mock('expo-document-picker', () => ({}));
+vi.mock('expo-image-picker', () => ({}));
+vi.mock('expo-file-system/legacy', () => ({ deleteAsync: files.remove }));
+vi.mock('@/session/durableOutboxFiles', () => ({
+  retainComposerAttachmentFile: async (_owner: string, id: string) => `file:///stage/${id}`,
+}));
+vi.mock('@/session/mobileAttachmentUpload', () => ({
+  statMobileAttachmentFileSize: async () => 2048,
+  discardMobileUploadedAttachment: files.discard,
+  uploadMobileAttachmentFromFile: files.upload,
+}));
+vi.mock('@/session/sentAttachmentThumbStore', () => ({
+  getSentAttachmentThumbUri: () => null,
+  registerSentAttachmentThumb: async () => undefined,
+}));
 const storageGetGate = vi.hoisted(() => ({
   current: null as null | { keyPrefix: string; promise: Promise<void>; release: () => void; fail?: boolean },
 }));
@@ -135,15 +158,24 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
   const routeDraft = params.draft ?? null;
   const routeFocusComposerRequestKey = params.focusComposerRequestKey ?? null;
   const preserveLocalDraftOnRebind = false;
-  const auth = { deviceId: 'mobile-phone' };
+  const auth = { deviceId: 'mobile-phone', getAccessToken: async () => 'token' };
   const [queueEditing, setQueueEditing] = useState(false);
   const [messageEditing, setMessageEditing] = useState(false);
   const isCompanionSubpage = false;
   const deviceName = 'Mac';
   ${sliceSource(sessionPage, 'const [attachments, setAttachments] = useState', 'const [goalBusy, setGoalBusy]')}
   const composerAnnotationsRef = useRef(null);
-  const insertUploadedAttachment = (current, item) => [...current, item];
-  const { onUploaded } = { ${sliceSource(sessionPage, 'onUploaded: (rawAttachment, candidate) => {', 'onError: setAttachmentError,')} };
+  const outboxOwner = getMobileAuthOwner();
+  const beforeSessionSwitchRef = useRef(null);
+  const sessionRemovedKeyRef = useRef(null);
+  const currentSession = null;
+  const setAttachmentError = () => undefined;
+  const uploadOptions = { ${sliceSource(sessionPage, 'attachmentScopeKey: sessionId,\n    draftOwner:', 'onError: setAttachmentError,')} onError: setAttachmentError };
+  const local = useMobileLocalAttachments(uploadOptions);
+  const { insertUploadedAttachment, releaseUploadedSources, canKeepUploadDraft, retainUnsyncedAttachments, discardAllPendingUploadsForScopeChange } = local;
+  const { onUploaded } = uploadOptions;
+  ${sliceSource(sessionPage, 'const discardSessionComposerAttachmentStateRef =', '  }, [beforeSessionSwitchRef,')} }, [canKeepUploadDraft, discardAllPendingUploadsForScopeChange]);
+  ${sliceSource(sessionPage, 'const removeRemoteFileAttachment = useCallback(', 'const composerAnnotations = useComposerImageAnnotations(')}
   useLayoutEffect(() => {
     if (restoredUpload) onUploaded(restoredUpload, { kind: 'image', uri: 'file:///preview.png', sourceId: 'photo' });
   }, []);
@@ -157,6 +189,9 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
   ${sliceSource(sessionPage, 'const syncedComposerDraft = useSyncedComposerDraft({', 'const shareLightboxImage =')}
   ${sliceSource(sessionPage, 'const handleChipMenuAction = useCallback(', 'handleChipMenuActionRef.current = handleChipMenuAction;')}
   return {
+    local,
+    removeRemoteFileAttachment,
+    leave: () => beforeSessionSwitchRef.current(),
     applyComposerDocument,
     composerDraftHydrated,
     composerDraftSource,
@@ -204,6 +239,9 @@ interface SessionHarnessProps {
 }
 
 interface SessionHarnessState {
+  local: UseMobileLocalAttachmentsResult;
+  removeRemoteFileAttachment: (id: string) => void;
+  leave: () => void;
   applyComposerDocument: (document: ComposerDocument, options?: { persist?: boolean; preserveEditedAt?: boolean }) => void;
   composerDraftHydrated: boolean;
   composerDraftSource: ComposerDraftSource;
@@ -285,13 +323,25 @@ function createHostDraftBackend() {
         const next: ComposerDraftRecord = {
           sessionKey: mutation.sessionKey,
           text: drafts.get(mutation.sessionKey)?.text ?? '',
-          attachments: [{ ...mutation.attachment, addedAt: Date.now() }],
+          attachments: [
+            ...(drafts.get(mutation.sessionKey)?.attachments ?? []).filter(item => item.id !== mutation.attachment.id),
+            { ...mutation.attachment, addedAt: Date.now() },
+          ],
           revision,
           updatedAt: Date.now(),
           sourceDeviceId: 'mobile-phone',
         };
         drafts.set(mutation.sessionKey, next);
         return { applied: true, revision, draft: next };
+      }
+      if (mutation.op === 'removeAttachment') {
+        const existing = drafts.get(mutation.sessionKey);
+        const revision = nextRevision++;
+        if (existing) {
+          existing.attachments = existing.attachments.filter(item => item.id !== mutation.attachmentId);
+          existing.revision = revision;
+        }
+        return { applied: true, revision, draft: existing ?? null };
       }
       if (mutation.op === 'clear') {
         const revision = nextRevision++;
@@ -398,7 +448,11 @@ async function mountSyncedSession(
     voiceDictationMarks: { noteDraft: () => undefined },
     voiceDictationScope: () => sessionId,
     sendInFlightRef,
-    getMobileAuthOwner: () => ({ accountKey: 'acct-1', generation: 1 }),
+    getMobileAuthOwner,
+    useMobileLocalAttachments,
+    isScopedPeer: () => false,
+    cancelPendingAttachmentCreation: () => undefined,
+    discardMobileUploadedAttachment: files.discard,
     isMobileAuthOwnerCurrent: () => true,
     reconcileMobileOutboxDrafts: async () => undefined,
     formatRemoteError: String,
@@ -594,6 +648,33 @@ async function mountSyncedSession(
   };
 }
 
+function uploadedFile(id: string, size = 2048): RemoteSerializedAttachment {
+  const name = `${id}.pdf`;
+  const mimeType = 'application/pdf';
+  const path = buildAttachmentOssRef({
+    ossKey: `uploads/${name}`, mimeType, originalName: name, size, sha256: 'a'.repeat(64),
+  });
+  return { id, name, path, ext: '.pdf', size, category: 'pdf', mimeType };
+}
+
+async function uploadWhileAway(host: ReturnType<typeof createHostDraftBackend>, file: RemoteSerializedAttachment) {
+  const session = await mountSyncedSession('a', host);
+  const transfer = Promise.withResolvers<RemoteSerializedAttachment>();
+  files.upload.mockReturnValueOnce(transfer.promise);
+  act(() => session.current().local.enqueueUploads([
+    { kind: 'file', name: file.name, uri: 'file:///cache/plan.pdf', size: file.size },
+  ], { token: 'token' }));
+  await settleAsync();
+  expect(files.upload).toHaveBeenCalledOnce();
+  act(() => session.current().leave());
+  session.unmount();
+  const other = await mountSyncedSession('b', host);
+  transfer.resolve(file);
+  await settleAsync();
+  expect(other.current().attachments).toEqual([]);
+  other.unmount();
+}
+
 describe('session file send draft sync', () => {
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -601,6 +682,9 @@ describe('session file send draft sync', () => {
     storageGetGate.current?.release();
     storageGetGate.current = null;
     storageMap.clear();
+    files.upload.mockReset();
+    files.remove.mockClear();
+    files.discard.mockClear();
     draftPushListeners.clear();
     setMobileAuthOwner('acct-1');
     resetSyncedComposerDraftStoreForTest();
@@ -616,6 +700,7 @@ describe('session file send draft sync', () => {
       while (extraRoots.length > 0) extraRoots.pop()?.unmount();
     });
     root = undefined;
+    setMobileAuthOwner(null);
     await flushComposerDraftWrites();
     await clearComposerDrafts();
     resetSyncedComposerDraftStoreForTest();
@@ -767,6 +852,166 @@ describe('session file send draft sync', () => {
     await settleAsync(500);
     expect(session.inputText()).toBe('帮我看看 @src/a.ts ');
     expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(mutateCount);
+  });
+
+  it('retains a completed upload across a second switch before sync and hands it to the original draft once', async () => {
+    const host = createHostDraftBackend();
+    const file = uploadedFile('plan');
+    await uploadWhileAway(host, file);
+    const first = await mountSyncedSession('a', host, {}, false);
+    expect(first.current().attachments).toEqual([file]);
+    act(() => first.current().leave());
+    first.unmount();
+    const other = await mountSyncedSession('b', host);
+    expect(other.current().attachments).toEqual([]);
+    other.unmount();
+    const back = await mountSyncedSession('a', host, {}, false);
+    expect(back.current().attachments).toEqual([file]);
+    expect(back.current().local.getUploadedSource('plan')?.uri).toBe('file:///stage/plan');
+    expect(files.discard).not.toHaveBeenCalled();
+    expect(files.remove).not.toHaveBeenCalledWith('file:///stage/plan', expect.anything());
+    await back.reconnect();
+    expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(['plan']);
+    expect(host.drafts.has('b')).toBe(false);
+    back.unmount();
+    const confirmed = await mountSyncedSession('a', host);
+    expect(confirmed.current().attachments.map(item => item.id)).toEqual(['plan']);
+    expect(confirmed.current().local.getUploadedSource('plan')).toBeUndefined();
+    expect(host.calls.filter(call => call.op === 'addAttachment')).toHaveLength(1);
+    expect(files.upload).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the staged file beside a new photo and forgets only the file removed while offline', async () => {
+    const host = createHostDraftBackend();
+    const file = uploadedFile('plan');
+    await uploadWhileAway(host, file);
+    const first = await mountSyncedSession('a', host, {}, false);
+    const path = buildAttachmentOssRef({
+      ossKey: 'uploads/photo.png', originalName: 'photo.png', mimeType: 'image/png', size: 2048, sha256: 'b'.repeat(64),
+    });
+    files.upload.mockResolvedValueOnce({
+      id: 'photo', path, url: path, name: 'photo.png', mimeType: 'image/png', size: 2048, category: 'image', ext: '.png',
+    });
+    await act(async () => {
+      first.current().local.enqueueUploads([{
+        kind: 'image', name: 'photo.png', uri: 'file:///cache/photo.png', size: 2048,
+        mimeType: 'image/png', skipPreprocess: true, sourceId: 'album',
+      }], { token: 'token' });
+      await first.current().local.waitForPendingUploads();
+    });
+    expect(first.current().attachments.map(item => item.id)).toEqual(['plan', 'photo']);
+    first.unmount();
+    const second = await mountSyncedSession('a', host, {}, false);
+    expect(second.current().attachments.map(item => item.id)).toEqual(['plan', 'photo']);
+    expect(second.current().attachmentPreviews).toEqual({ photo: 'file:///stage/photo' });
+    expect(second.current().mediaAssetAttachments).toEqual({ album: 'photo' });
+    act(() => second.current().removeRemoteFileAttachment('plan'));
+    second.unmount();
+    const back = await mountSyncedSession('a', host);
+    expect(back.current().attachments.map(item => item.id)).toEqual(['photo']);
+    expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(['photo']);
+    expect(files.discard).toHaveBeenCalledWith(file, expect.anything());
+    expect(files.upload).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps large files local until removal and never preuploads them to the draft', async () => {
+    const host = createHostDraftBackend();
+    const file = uploadedFile('large', 20 * 1024 * 1024 + 1);
+    await uploadWhileAway(host, file);
+    const first = await mountSyncedSession('a', host);
+    first.unmount();
+    const second = await mountSyncedSession('a', host);
+    expect(second.current().attachments).toEqual([file]);
+    expect(host.calls.some(call => call.op === 'addAttachment')).toBe(false);
+    act(() => second.current().removeRemoteFileAttachment(file.id));
+    second.unmount();
+    const back = await mountSyncedSession('a', host);
+    expect(back.current().attachments).toEqual([]);
+    expect(files.remove).toHaveBeenCalledWith('file:///stage/large', { idempotent: true });
+  });
+
+  it('rejoins a pending add without duplicating it and honors a subsequent live clear', async () => {
+    const host = createHostDraftBackend();
+    const file = uploadedFile('plan');
+    await uploadWhileAway(host, file);
+    const gate = Promise.withResolvers<void>();
+    const first = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) await gate.promise;
+        return host.invoke<T>(device, channel, args);
+      },
+    });
+    expect(first.current().attachments).toEqual([file]);
+    first.unmount();
+    const back = await mountSyncedSession('a', host);
+    expect(back.current().attachments).toEqual([file]);
+    expect(host.drafts.has('a')).toBe(false);
+    gate.resolve();
+    await settleAsync();
+    expect(host.calls.filter(call => call.op === 'addAttachment')).toHaveLength(1);
+    const draft = host.drafts.get('a')!;
+    expect(draft.attachments.map(item => item.id)).toEqual(['plan']);
+    host.drafts.delete('a');
+    act(() => {
+      for (const listener of draftPushListeners) {
+        listener(back.deviceId, {
+          op: 'clear', sessionKey: 'a', revision: draft.revision + 1, draft: null,
+          clearedAt: Date.now(), updatedAt: Date.now(), sourceDeviceId: 'desktop-host',
+        });
+      }
+    });
+    expect(back.current().attachments).toEqual([]);
+    back.unmount();
+    const cleared = await mountSyncedSession('a', host);
+    expect(cleared.current().attachments).toEqual([]);
+    expect(host.calls.filter(call => call.op === 'addAttachment')).toHaveLength(1);
+  });
+
+  it('removes a restored file offline even when the old screen never received its add receipt', async () => {
+    const host = createHostDraftBackend();
+    await uploadWhileAway(host, uploadedFile('plan'));
+    const gate = Promise.withResolvers<void>();
+    const first = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        const result = await host.invoke<T>(device, channel, args);
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) await gate.promise;
+        return result;
+      },
+    });
+    expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(['plan']);
+    first.unmount();
+    const back = await mountSyncedSession('a', host, {}, false);
+    expect(back.current().attachments.map(item => item.id)).toEqual(['plan']);
+    act(() => back.current().removeRemoteFileAttachment('plan'));
+    gate.resolve();
+    await back.reconnect();
+    expect(back.current().attachments).toEqual([]);
+    expect(host.drafts.get('a')?.attachments).toEqual([]);
+    expect(host.calls.map(call => call.op).filter(Boolean)).toEqual(['addAttachment', 'removeAttachment']);
+  });
+
+  it('retries with the original timestamp and retires an upload rejected by a newer clear', async () => {
+    const host = createHostDraftBackend();
+    await uploadWhileAway(host, uploadedFile('plan'));
+    const attempts: ComposerDraftMutation[] = [];
+    const invoke: RemoteInvoke = async <T,>(device: string, channel: string, args?: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return host.invoke<T>(device, channel, args);
+      attempts.push(args![0] as ComposerDraftMutation);
+      if (attempts.length === 1) throw new Error('disconnected');
+      return { applied: false, revision: 3, draft: null, clearedAt: Date.now() } as T;
+    };
+    const first = await mountSyncedSession('a', host, {}, true, { invoke });
+    expect(first.current().attachments.map(item => item.id)).toEqual(['plan']);
+    first.unmount();
+    await settleAsync(1000);
+    const second = await mountSyncedSession('a', host, {}, true, { invoke });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toEqual(attempts[0]);
+    expect(second.current().attachments).toEqual([]);
+    second.unmount();
+    const back = await mountSyncedSession('a', host);
+    expect(back.current().attachments).toEqual([]);
+    expect(host.drafts.has('a')).toBe(false);
   });
 
   it.each([true, false])('keeps a restored upload across a cached clear and respects a later desktop clear (online=%s)', async (online) => {
