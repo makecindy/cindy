@@ -329,6 +329,18 @@ describe('Android file preview navigation', () => {
   });
 });
 
+it.each([
+  ['scene.glb', 'modelLoading', 'files.preview.fetchingModel'],
+  ['scene.GLTF', 'modelLoading', 'files.preview.fetchingModel'],
+  ['report.pdf', 'pdfLoading', 'files.preview.fetchingPdf'],
+])('shows the matching loading message while fetching %s', async (name, loading, message) => {
+  state.params.relPath = `docs/${name}`;
+  storeCachedListing(state.scope, '/repo', 'docs', [{ ...entries[0], name, relPath: state.params.relPath }]);
+  state.exportFile.mockImplementationOnce(() => new Promise(() => {}));
+  await renderFocused(true);
+  expect(host.querySelector(`[data-testid="filePreview.${loading}"]`)?.textContent).toBe(i18n.t(message));
+});
+
 describe('reopening a PDF from a task', () => {
   it.each(['relative', 'absolute'])('checks the current version on each open of an iOS %s path', async (kind) => {
     state.platform = 'ios';

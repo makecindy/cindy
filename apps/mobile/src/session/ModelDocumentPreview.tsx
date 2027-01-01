@@ -25,7 +25,8 @@ export function ModelDocumentPreview({
   uri: string;
   name: string;
 }) {
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const canvasBackground = mode === "dark" ? colors.surfaceChip : colors.overlay;
   const [data, setData] = useState<DocumentPreviewData | null>(null);
   const [modelJs, setModelJs] = useState<string | null>(() =>
     getCachedModelViewerRuntime(),
@@ -64,7 +65,7 @@ export function ModelDocumentPreview({
       addEventListener('pagehide',()=>URL.revokeObjectURL(url),{once:true});
       model.src=url;
     }).catch(modelError);`;
-    return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;connect-src data: blob:;worker-src blob:"><style>html,body{height:100%;margin:0;background:${colors.surface}}model-viewer{width:100%;height:100%}</style></head><body><script>${modelJs.replace(/<\/script/gi, "<\\/script")}</script><model-viewer id="model" camera-controls autoplay interaction-prompt="none" shadow-intensity="0.8"${source}></model-viewer><script>
+    return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;connect-src data: blob:;worker-src blob:"><style>html,body{height:100%;margin:0;background:${colors.surface}}model-viewer{width:100%;height:100%;background:${canvasBackground}}</style></head><body><script>${modelJs.replace(/<\/script/gi, "<\\/script")}</script><model-viewer id="model" camera-controls autoplay interaction-prompt="none" shadow-intensity="0.8" exposure="0.8"${source}></model-viewer><script>
 const model=document.getElementById('model');
 const modelError=()=>window.ReactNativeWebView.postMessage('error');
 model.addEventListener('load',()=>window.ReactNativeWebView.postMessage('ready'));
@@ -72,8 +73,8 @@ model.addEventListener('error',modelError);
 window.__cindyModelReset=()=>{model.cameraOrbit='0deg 75deg auto';model.cameraTarget='auto auto auto';model.fieldOfView='auto';};
 ${load}
 </script></body></html>`;
-  }, [data, modelJs, name, colors.surface]);
-  const webViewKey = JSON.stringify([uri, retry, name, colors.surface]);
+  }, [data, modelJs, name, colors.surface, canvasBackground]);
+  const webViewKey = JSON.stringify([uri, retry, name, colors.surface, canvasBackground]);
   return (
     <ModelRenderer
       key={webViewKey}
