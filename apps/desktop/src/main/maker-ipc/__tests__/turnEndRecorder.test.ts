@@ -118,6 +118,14 @@ describe('turn end recorder', () => {
     expect(saved).toEqual([]);
   });
 
+  it('records a noted stop when the turn is settled without any terminal event', () => {
+    const { recorder, saved, end } = setup();
+    recorder.noteStop('task', { trigger: 'direct-abort' });
+    end({ type: undefined, data: undefined });
+    end({ data: { silentStop: true } });
+    expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([['stopped', 'direct-abort']]);
+  });
+
   it('lets the real terminal event replace a provisional idle status, keeping the stop note', () => {
     const { recorder, saved, end } = setup();
     end({ type: 'status', data: { status: 'idle' } });
