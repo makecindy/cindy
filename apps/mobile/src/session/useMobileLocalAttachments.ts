@@ -216,7 +216,7 @@ function createUploadBatch(upload: UseMobileLocalAttachmentsOptions['upload']) {
         }
       }
     },
-    onFailed: (err, localId, candidate) => {
+    onFailed: (err, localId, candidate, at) => {
       const optionsRef = listener?.optionsRef;
       const candidateScopeKey = candidate.attachmentScopeKey;
       if (optionsRef && candidateScopeKey != null && (
@@ -231,6 +231,7 @@ function createUploadBatch(upload: UseMobileLocalAttachmentsOptions['upload']) {
           mimeType: candidate.mimeType,
           sizeBytes: candidate.size,
           stage: 'composer',
+          at,
         });
       }
       const message = attachmentUploadFailureKey(err) === 'composer.upload.interrupted'
@@ -590,7 +591,7 @@ export function useMobileLocalAttachments(
         ['composer.upload.noFileRead', 'composer.upload.noImageRead'] as const
       ).some(key => error.message === i18n.t(key) || error.message === t(key));
       if (diagnostic.report && !alreadyLocalized) {
-        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'image', stage: 'composer' });
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'image', stage: 'composer', at: { phase: 'source' } });
       }
       optionsRef.current.onError(attachmentFailureMessage(
         error,
@@ -648,7 +649,7 @@ export function useMobileLocalAttachments(
       if (!isAttachmentScopeActive()) return;
       const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
       if (diagnostic.report) {
-        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer' });
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer', at: { phase: 'source' } });
       }
       optionsRef.current.onError(attachmentFailureMessage(error, key => t(key), 'composer.upload.noFileRead'));
     } finally {

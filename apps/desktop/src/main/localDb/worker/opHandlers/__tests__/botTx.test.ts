@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
+import { runPluginCallTransaction } from '../pluginCallTx.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { tx } from '../tx.js';
@@ -958,6 +960,34 @@ describe('Bot named worker transactions', () => {
       transientSessionIds, now: 30,
     } });
   }
+
+  it('restores a rotated task and its plugin receipt atomically', () => {
+    const restore = seedLegacyRotation();
+    db.exec(readFileSync('drizzle/0187_plugin_call_records.sql', 'utf8'));
+    db.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+      VALUES ('msg', 'event', 'mig-s2', 'tool_use', ?, 12)`).run(JSON.stringify({
+      toolUseId: 'event', toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'art', tool: 'draw' },
+    }));
+    const key = { sessionId: 'mig-s2', callId: 'receipt', boot: 'boot' };
+    runPluginCallTransaction(db, { ...key, action: 'register', ghostId: 'art', logicalGhostId: 'art',
+      pluginName: 'Art', toolName: 'draw', toolUseId: 'event' });
+    runPluginCallTransaction(db, { ...key, action: 'dispatch' });
+    runPluginCallTransaction(db, { ...key, action: 'succeeded', receipt: true, executionId: 'job-12' });
+    const read = () => db.prepare(`SELECT m.session_id, r.status, r.execution_id
+      FROM messages m JOIN plugin_call_records r ON m.session_id = r.session_id AND m.client_id = r.tool_use_id
+      WHERE m.id = 'msg' AND r.call_id = 'receipt'`).get();
+    const expected = { session_id: 'mig-s2', status: 'succeeded', execution_id: 'job-12' };
+    expect(read()).toEqual(expected);
+    db.exec(`CREATE TEMP TRIGGER reject_receipt_move BEFORE UPDATE OF session_id ON plugin_call_records
+      BEGIN SELECT RAISE(ABORT, 'move failed'); END;`);
+    expect(restore).toThrow('move failed');
+    expect(read()).toEqual(expected);
+    db.exec('DROP TRIGGER reject_receipt_move');
+    expect(restore()).toMatchObject({ restored: true });
+    expect(read()).toEqual({ ...expected, session_id: 'mig-s1' });
+    expect(restore()).toMatchObject({ restored: false });
+    expect(db.prepare('SELECT count(*) FROM plugin_call_records').pluck().get()).toBe(1);
+  });
 
   it.each([
     ['ask', 'auto'],

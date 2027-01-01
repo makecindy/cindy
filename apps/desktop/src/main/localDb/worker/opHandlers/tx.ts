@@ -1181,6 +1181,9 @@ function botsRestoreRotatedCanonicalSession(
     copyRotatedSessionPreferences(db, currentCanonicalSessionId, targetCanonicalSessionId);
 
     const hasMcpAppViewStates = hasSqliteTable(db, 'mcp_app_view_states');
+    const movePluginCalls = hasSqliteTable(db, 'plugin_call_records')
+      ? db.prepare('UPDATE plugin_call_records SET session_id = ? WHERE session_id = ?')
+      : undefined;
     const hasSubagentRuns = hasSqliteTable(db, 'subagent_runs');
     const hasMessageEmbeddings = hasSqliteTable(db, 'message_embeddings');
     const hasSchedules = hasSqliteTable(db, 'schedules');
@@ -1268,6 +1271,7 @@ function botsRestoreRotatedCanonicalSession(
         db.prepare("DELETE FROM messages WHERE session_id = ? AND role = 'context_rebuild'").run(
           transientId,
         );
+        movePluginCalls?.run(targetCanonicalSessionId, transientId);
         if (hasMcpAppViewStates) {
           db.prepare('UPDATE mcp_app_view_states SET session_id = ? WHERE session_id = ?').run(
             targetCanonicalSessionId,
