@@ -134,6 +134,7 @@ interface GroupOutbox {
 }
 
 const CLAIMED_LIMIT = 64;
+const COORDINATOR_POLL_MS = 5_000;
 const CONTENT_REFUSALS: ReadonlySet<BotGroupErrorCode> = new Set([
   'TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'QUOTE_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
@@ -184,6 +185,7 @@ function releaseStaged(files: readonly AttachedFile[]): void {
 }
 
 const submitting = new Set<string>();
+const materializeRetries = new Map<string, { revision: number | undefined; at: number }>();
 const entryKey = (groupId: string, clientId: string) => `${groupId}\n${clientId}`;
 const durable = () => botGroupApi()?.botGroupOutbox;
 const coordinator = () => botGroupApi()?.botGroupOutboxCommand;
@@ -280,6 +282,7 @@ function forgetSaved(entry: BotGroupOutboxEntry): void {
 export function startBotGroupOutbox(): () => void {
   ensureOwner();
   loggedOutboxStops.clear();
+  materializeRetries.clear();
   const owner = getDataOwnerGeneration();
   let stopped = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -304,7 +307,7 @@ export function startBotGroupOutbox(): () => void {
   const attachBackgroundPolling = () => {
     if (stopped || pollingActive) return;
     pollingActive = true;
-    timer = setInterval(tick, 5_000);
+    timer = setInterval(tick, COORDINATOR_POLL_MS);
     window.addEventListener('online', tick);
     window.addEventListener('focus', tick);
   };
@@ -348,7 +351,9 @@ export function startBotGroupOutbox(): () => void {
       const first = group.entries.find(waitingForSend);
       if (first && first.retryable !== false && !submitting.has(entryKey(groupId, first.input.clientId))) {
         if (first.retryAt === undefined) {
-          if (first.status === 'failed') retryBotGroupSend(groupId, first.input.clientId);
+          const delayed = materializeRetries.get(entryKey(groupId, first.input.clientId));
+          if (delayed && delayed.revision === first.entryRevision && delayed.at > Date.now()) nextRetryAt = Math.min(nextRetryAt, delayed.at);
+          else if (first.status === 'failed') retryBotGroupSend(groupId, first.input.clientId);
           else schedule(groupId, first.input.clientId);
         } else if (first.status === 'sending') {
           if (first.retryAt <= Date.now()) schedule(groupId, first.input.clientId);
@@ -463,6 +468,7 @@ function ensureOwner(): void {
   if (!durable()) for (const [groupId, group] of groups) releaseUnsubmitted(groupId, group.entries);
   groups.clear();
   preparing.clear();
+  materializeRetries.clear();
   editOperations.clear();
   coordinatorInstance = undefined;
   coordinatorRevision = 0;
@@ -725,6 +731,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     update(groupId, clientId, { baseline: group.latestSequence });
     stage = 'materialize';
     const prepared = await prepare(groupId, clientId);
+    materializeRetries.delete(entryKey(groupId, clientId));
     if (!owned()) return false;
     stage = 'prepare';
     const saved = await coordinate({ action: 'prepared', owner, execution,
@@ -769,6 +776,10 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
   } catch (error) {
     if (isDataOwnerGenerationCurrent(owner)) {
       if (execution && stage === 'materialize') {
+        const retryable = error instanceof BotGroupAttachmentPrepareError ? error.retryable : true;
+        if (retryable) {
+          materializeRetries.set(entryKey(groupId, clientId), { revision: execution.entryRevision, at: Date.now() + COORDINATOR_POLL_MS });
+        }
         try {
           await coordinate({
             action: 'fail',
@@ -779,7 +790,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
               : error instanceof BotGroupAttachmentPrepareError
                 ? 'bots.groupChat.composer.attachmentsFailed'
                 : 'bots.groupChat.composer.sendFailed',
-            retryable: error instanceof BotGroupAttachmentPrepareError ? error.retryable : true,
+            retryable,
           });
         } catch (failError) {
           if (isDataOwnerGenerationCurrent(owner)) reportOutboxStop('fail', failError);
@@ -1147,6 +1158,7 @@ export function resetBotGroupOutboxForTests(): void {
   preparing.clear();
   verifying.clear();
   submitting.clear();
+  materializeRetries.clear();
   for (const timer of retryTimers) clearTimeout(timer);
   retryTimers.clear();
   unwatchGroupList?.();

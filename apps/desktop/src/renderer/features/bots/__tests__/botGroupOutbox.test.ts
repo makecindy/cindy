@@ -2216,3 +2216,121 @@ describe('outbox stall diagnostics', () => {
     }
   });
 });
+
+describe('a head whose attachment cannot be prepared yet', () => {
+  const ATTEMPT_CAP = 8;
+  const url = 'cindy-media://blobs/recovered.png';
+  const clip: AttachedFile = { id: 'clip', name: 'clip.png', path: 'clipboard://paste-1', ext: '.png',
+    size: 4, category: 'image', mimeType: 'image/png', base64: 'iVBORw==' };
+
+  async function settle() {
+    for (let turn = 0; turn < 200; turn += 1) await new Promise<void>(resolve => setImmediate(resolve));
+  }
+
+  async function queueBehindUnpreparedHead() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    let cacheReady = false;
+    const cacheImageFromBuffer = vi.fn(async () => {
+      if (cacheImageFromBuffer.mock.calls.length > ATTEMPT_CAP) return new Promise<never>(() => {});
+      if (!cacheReady) throw new Error('cache write failed');
+      return { url };
+    });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { electronAPI: { cacheImageFromBuffer } }));
+    const listeners = new Set<(event: BotGroupOutboxChanged) => void>();
+    const bridge = coordinatedBridge(undefined, event => { for (const listener of listeners) listener(event); });
+    mocks.onOutboxChanged = listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+    mocks.send.mockImplementation(async input => ({ ok: true, messageId: `sent-${input.clientId}` }));
+    let stop = startBotGroupOutbox();
+    await settle();
+    await enqueueBotGroupSend(draft({ clientId: 'head', text: '' }, { files: [clip] }));
+    await settle();
+    await enqueueBotGroupSend(draft({ clientId: 'follower' }));
+    await enqueueBotGroupSend(draft({ groupId: 'g2', clientId: 'other' }));
+    await settle();
+    return {
+      bridge,
+      attempts: () => cacheImageFromBuffer.mock.calls.length,
+      sent: () => mocks.send.mock.calls.map(([input]) => input.clientId),
+      recover: () => { cacheReady = true; },
+      stop: () => stop(),
+      start: () => { stop = startBotGroupOutbox(); },
+      async advance(ms: number) {
+        await vi.advanceTimersByTimeAsync(ms);
+        await settle();
+      },
+      dispose() {
+        stop();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      },
+    };
+  }
+
+  it('retries at the polling interval without spinning, then sends the group in order', async () => {
+    const queue = await queueBehindUnpreparedHead();
+    try {
+      expect(queue.attempts()).toBe(1);
+      expect(queue.sent()).toEqual(['other']);
+      expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: true });
+      expect(getBotGroupOutbox('g1')[0]?.retryAt).toBeUndefined();
+      await enqueueBotGroupSend(draft({ clientId: 'later' }));
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+      await queue.advance(4_999);
+      expect(queue.attempts()).toBe(1);
+      await queue.advance(1);
+      expect(queue.attempts()).toBe(2);
+      queue.recover();
+      await queue.advance(5_000);
+      expect(queue.attempts()).toBe(3);
+      expect(queue.sent()).toEqual(['other', 'head', 'follower', 'later']);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('keeps manual retry immediate', async () => {
+    const queue = await queueBehindUnpreparedHead();
+    try {
+      queue.recover();
+      retryBotGroupSend('g1', 'head');
+      await settle();
+      expect(queue.attempts()).toBe(2);
+      expect(queue.sent()).toEqual(['other', 'head', 'follower']);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('stops retrying when unmounted and tries once right away after a restart', async () => {
+    const queue = await queueBehindUnpreparedHead();
+    try {
+      queue.stop();
+      await queue.advance(30_000);
+      expect(queue.attempts()).toBe(1);
+      queue.start();
+      await settle();
+      expect(queue.attempts()).toBe(2);
+      expect(queue.sent()).toEqual(['other']);
+    } finally {
+      queue.dispose();
+    }
+  });
+
+  it('drops the delayed retry when the head is deleted', async () => {
+    const queue = await queueBehindUnpreparedHead();
+    try {
+      await discardFailedBotGroupSend(getBotGroupOutbox('g1')[0]!, (await queue.bridge.snapshot()).owner);
+      await settle();
+      await queue.advance(10_000);
+      expect(queue.attempts()).toBe(1);
+      expect(queue.sent()).toEqual(['other', 'follower']);
+    } finally {
+      queue.dispose();
+    }
+  });
+});
