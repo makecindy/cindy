@@ -1009,6 +1009,7 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
 
   it.each([
     'changed', 'unchanged', 'other-format', 'metadata-failed', 'original-current', 'original-refreshed', 'newer-write',
+    'original-from-older-desktop',
   ] as const)(
     'checks a legacy cache pair after a versionless inline thumbnail refresh (%s)',
     async (scenario) => {
@@ -1038,10 +1039,14 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
       )).toBe(true);
       peer.replaceImage(scenario === 'unchanged' ? PNG_BYTES : nextOriginal, nextThumb);
       let offline = false;
+      let olderDesktop = scenario === 'original-from-older-desktop';
       const openChat = () => createCachedRemoteMediaQueue(() => ({
         deviceId: 'desktop-1',
         fetchRemoteMedia: async (u, opts) => {
           if (offline) throw new Error('DEVICE_OFFLINE');
+          if (olderDesktop) {
+            return { ossKey: '', mimeType: 'image/png', size: nextOriginal.length, inlineBase64: base64(nextOriginal) };
+          }
           if (opts?.metadataOnly) {
             if (scenario === 'metadata-failed') throw new Error('DEVICE_OFFLINE');
             if (scenario === 'newer-write') {
@@ -1062,6 +1067,13 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
       const online = openChat();
       try {
         if (scenario === 'original-refreshed') await online.queue.request(original);
+        if (olderDesktop) {
+          await online.queue.request(original);
+          const written = await disk.lookup(diskSource(url));
+          expect(written?.sourceVersion).toBeUndefined();
+          expect(written?.versionKind).toBe('inline');
+          olderDesktop = false;
+        }
         const preview = await online.queue.request(thumbnail);
         expect(preview.url.startsWith('file://')).toBe(true);
         expect(h.fsFiles.get(preview.url)).toEqual(nextThumb);
@@ -1076,7 +1088,7 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
         if (scenario === 'changed') {
           await expect(offlineChat.queue.request(original)).rejects.toThrow('DEVICE_OFFLINE');
         } else {
-          const expected = scenario === 'original-refreshed' ? nextOriginal
+          const expected = scenario === 'original-refreshed' || scenario === 'original-from-older-desktop' ? nextOriginal
             : scenario === 'newer-write' ? newerOriginal : cachedOriginal;
           expect(h.fsFiles.get((await offlineChat.queue.request(original)).url)).toEqual(expected);
         }
