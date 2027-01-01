@@ -302,7 +302,11 @@ for (const [ending, end] of Object.entries({
   test(`a password unlock ends as soon as ${ending}`, async t => {
     const f = setup(t);
     const asked: unknown[] = [];
-    f.unlockWindow = { call: async payload => { asked.push(payload); return payload.action === 'close' || new Promise(() => {}); } };
+    f.unlockWindow = { async call(payload, signal) {
+      asked.push(payload);
+      if (payload.action !== 'close') await new Promise((_resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); });
+      return true;
+    } };
     f.desktop.bind(f.link);
     await flush();
     const unlocking = assert.rejects(f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' }), /CREDENTIAL_CANCELLED/);
@@ -367,7 +371,7 @@ test('closing Host waits until a stop request and a relay permission are written
   f.granting = permissionWritten.promise;
   let closed = false;
   const closing = f.desktop.close(5_000).then(() => { closed = true; });
-  await flush();
+  await f.desktop.unlockEnded();
   assert.equal(closed, false);
   settingsWritten.resolve();
   await flush();
@@ -375,6 +379,32 @@ test('closing Host waits until a stop request and a relay permission are written
   permissionWritten.resolve();
   await closing;
   assert.equal(closed, true);
+});
+
+test('closing Host keeps the window connected until a running unlock has ended, but not after the limit', async t => {
+  for (const answers of [true, false]) {
+    const f = setup(t);
+    const answer = Promise.withResolvers<unknown>();
+    f.unlockWindow = { call: payload => payload.action === 'close' ? Promise.resolve(true) : answer.promise };
+    f.desktop.bind(f.link);
+    await flush();
+    const unlocking = assert.rejects(f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' }), { message: 'CREDENTIAL_CANCELLED' });
+    await flush();
+    const steps: string[] = [];
+    const closed = f.desktop.close(800).then(() => { steps.push('closed'); }, () => { steps.push('unfinished'); });
+    const disconnected = f.desktop.unlockEnded().then(() => { steps.push('window disconnected'); });
+    await unlocking;
+    t.mock.timers.tick(799);
+    await flush();
+    assert.deepEqual(steps, []);
+    if (answers) answer.reject(new Error('CREDENTIAL_CANCELLED'));
+    else t.mock.timers.tick(1);
+    await Promise.all([closed, disconnected]);
+    assert.deepEqual(steps.sort(), [answers ? 'closed' : 'unfinished', 'window disconnected']);
+    assert.equal(f.calls.commandsStopped, answers ? 0 : 1);
+    answer.resolve(null);
+    t.mock.timers.reset();
+  }
 });
 
 for (const [source, platform, limitMs] of [

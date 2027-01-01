@@ -16,6 +16,7 @@ export const HOST_REMOTE_DESKTOP_NOTES = Object.freeze([
   'The remote desktop service and Host use one saved device identity, and the relay keeps only its newest connection. Host therefore waits for a running service to join the local bridge before it goes online, and the service keeps the connection until then. When the service does not join, Host claims the connection a moment before it connects, so the service leaves first.',
   'The authorization scope is the same text the desktop writes, so a computer that moves to Host keeps the permission it already gave.',
   'Closing Host waits until everything remote desktop is writing has finished, because a file that changes later would make the next start ask for a computer restart. Requests to the server are cut short, and a later start repeats them.',
+  'The window can only report the end of an unlock while it is connected. Host therefore disconnects it after a running unlock has ended or the wait is over.',
   'That wait is shorter when the computer is about to end Host by force, so the tasks, files and database still get their turn. When the time is up, Host stops the system commands it was waiting for, because they would keep the process open, and does not record a clean exit.',
   'Plugin screens and single-window handoff need the desktop window. Host does not offer them and answers with a clear error.',
 ]);
@@ -117,6 +118,7 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
   let link: HostRemoteDesktopLink | null = null;
   let standby: ReturnType<typeof startDesktopStandby> | null = null;
   let started: Promise<void> | undefined;
+  let closeEnded: Promise<unknown> = Promise.resolve();
   let changed: () => void = () => {};
   let mayConnect = false;
   let claimed = false;
@@ -367,9 +369,14 @@ export function createHostRemoteDesktop(ports: HostRemoteDesktopPorts) {
       cancelRejoin?.();
       standby?.();
       for (const done of [...joining]) done();
-      if (await within(limitMs, Promise.all([standby?.settled(), turn.settled()]))) return;
+      const finished = within(limitMs, Promise.all([standby?.settled(), turn.settled(), unlock.settled()]));
+      closeEnded = finished;
+      if (await finished) return;
       ports.stopCommands();
       throw new Error('REMOTE_DESKTOP_CLOSE_TIMED_OUT');
+    },
+    async unlockEnded(): Promise<void> {
+      await Promise.race([unlock.settled(), closeEnded]);
     },
   };
 }

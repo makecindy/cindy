@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createRemoteUnlockWindow } from '../../../desktop/src/main/remote-desktop/remoteUnlockCore.js';
+import { sharedProfileFingerprint } from '../agent/retirement-coordinator.js';
+import { createHostRemoteDesktop } from '../device-link/remoteDesktopCore.js';
 import { createHostRemoteUnlock } from '../device-link/remoteUnlockCore.js';
 import { createHostServer } from '../server.mjs';
 import { createPlatformClientBridge } from './client-bridge.js';
@@ -21,6 +26,8 @@ async function setup(t: TestContext, options: { platform?: NodeJS.Platform; olde
     allowed: (_peer: string) => true as boolean,
     request: async (_peer: string, _value: unknown): Promise<unknown> => ({ ciphertext: 'encrypted-answer' }),
     closed: () => {},
+    prepare: async () => {},
+    allClosed: () => {},
     readAccount: () => state.hostAccount,
   };
   const helper: string[] = [];
@@ -28,7 +35,7 @@ async function setup(t: TestContext, options: { platform?: NodeJS.Platform; olde
   const messages: unknown[] = [];
   const window = createRemoteUnlockWindow({
     currentIdentity: () => state.windowAccount,
-    configure: async (realm, membership, authDevice) => { helper.push(`configure ${realm} ${membership} ${authDevice}`); return 'descriptor'; },
+    configure: async (realm, membership, authDevice) => { helper.push(`configure ${realm} ${membership} ${authDevice}`); await state.prepare(); return 'descriptor'; },
     request: async (peer, value) => { helper.push(`request ${peer}`); messages.push(value); return state.request(peer, value); },
     async close(peer) {
       const started = ++epoch;
@@ -37,7 +44,7 @@ async function setup(t: TestContext, options: { platform?: NodeJS.Platform; olde
       helper.push(`close ${peer}`);
       state.closed();
     },
-    closeAll: async () => { helper.push('close all'); },
+    closeAll: async () => { helper.push('close all'); state.allClosed(); },
     dispose() { helper.push('dispose'); },
   }, async () => 'locked');
   const bridge = createPlatformClientBridge({ ownerId: 'owner', assertCurrent() {} });
@@ -66,7 +73,7 @@ async function setup(t: TestContext, options: { platform?: NodeJS.Platform; olde
     account: () => state.readAccount(), allowed: peer => state.allowed(peer),
   });
   return {
-    state, helper, messages, unlock, bridge, window,
+    state, helper, messages, unlock, bridge, window, server, answered,
     async windowIdle() { await bridge.call({ method: 'ready' }); await Promise.all(answered); },
   };
 }
@@ -98,6 +105,57 @@ test('removing one device ends its unlock at once and leaves the other device al
   await f.windowIdle();
   assert.deepEqual(new Set(f.helper.slice(2)), new Set(['close phone']));
   await assert.rejects(f.unlock.request('phone', prepare), /DESKTOP_UNAVAILABLE/);
+});
+
+test('closing Host waits until a running unlock has ended, so the profile stays as Host recorded it', { timeout: 10_000 }, async t => {
+  const profile = await mkdtemp(path.join(tmpdir(), 'cindy-unlock-close-'));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  await writeFile(path.join(profile, 'settings.json'), '{}');
+  const before = await sharedProfileFingerprint(profile);
+  const f = await setup(t);
+  const identity = path.join(profile, 'remote-desktop/credential-identity');
+  const asked = Promise.withResolvers<void>();
+  const told = Promise.withResolvers<void>();
+  const writing = Promise.withResolvers<void>();
+  f.state.prepare = async () => {
+    asked.resolve();
+    await writing.promise;
+    await mkdir(identity, { recursive: true });
+    await writeFile(path.join(identity, 'installation-id'), 'saved');
+  };
+  f.state.allClosed = told.resolve;
+  const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [], agentNetEnabled: true, agentNetOnlyEncrypted: false };
+  const desktop = createHostRemoteDesktop({
+    profile, installDir: '/app', serviceName: 'cindy',
+    account: () => ({ ownerId: OWNER.membership, deviceId: OWNER.authDevice, realm: OWNER.realm, agentNetBase: 'https://net.invalid' }),
+    savedSettings: () => settings, service: () => null, serviceOwnsConnection: async () => false,
+    startStandby: () => Object.assign(() => {}, { settled: async () => {} }),
+    turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
+    loadIce: async () => ({ kind: 'stun' }),
+    unlockPlatform: 'darwin', unlockWindow: () => f.bridge.captureUnlockWindow(),
+    stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
+  });
+  desktop.bind({
+    settings: () => settings, identityRefused: () => false, edgeConfig: async () => null, agentNetClient: () => null,
+    turnOff: async () => {}, connect() {},
+  });
+  const unlocking = assert.rejects(desktop.request('phone', prepare), { message: 'CREDENTIAL_CANCELLED' });
+  await asked.promise;
+  const closed = desktop.close(5_000);
+  let ended = false;
+  const unlockEnded = desktop.unlockEnded().then(() => { ended = true; });
+  await Promise.all([unlocking, told.promise]);
+  await f.bridge.call({ method: 'ready' });
+  assert.equal(ended, false, 'the helper is still writing');
+  writing.resolve();
+  await unlockEnded;
+  await f.server.stopAccepting(Promise.resolve());
+  await closed;
+  const recorded = await sharedProfileFingerprint(profile);
+  await Promise.all(f.answered);
+  assert.equal(await sharedProfileFingerprint(profile), recorded);
+  assert.notEqual(recorded, before);
+  assert.equal(await readFile(path.join(identity, 'installation-id'), 'utf8'), 'saved');
 });
 
 test('an unlock that takes too long is cancelled in the helper too', { timeout: 10_000 }, async t => {

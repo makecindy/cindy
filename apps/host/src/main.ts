@@ -8073,7 +8073,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     releaseService: cutoverSignal ? () => {} : releaseService,
   });
   return (async () => {
-    await plugins?.flushPluginCalls().catch(() => undefined);
+    await Promise.all([plugins?.flushPluginCalls().catch(() => undefined), hostRemoteDesktop?.unlockEnded()]);
     return shutdownAfterUsage();
   })();
 };
