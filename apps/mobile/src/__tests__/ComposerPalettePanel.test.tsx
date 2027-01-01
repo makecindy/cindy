@@ -47,20 +47,44 @@ function atPalette() {
   const maker = { scanAtResources: vi.fn<MobileMakerTransport['scanAtResources']>() };
   const openLink = vi.fn(async (_deviceId: string) => {});
   const select = vi.fn();
-  function Palette({ workingDir, query }: { workingDir: string; query?: string }) {
-    const palette = useAtResourcePalette({ deviceId: 'device', agentKind: 'pi', workingDir, query, maker, openLink });
+  function Palette({ workingDir, query, controlsAvailable }: { workingDir: string; query?: string; controlsAvailable: boolean }) {
+    const palette = useAtResourcePalette({ deviceId: 'device', agentKind: 'pi', workingDir, query, maker, openLink, controlsAvailable });
     return <ComposerPalettePanel testID="at" emptyText="empty" onRetry={palette.retry} loading={palette.loading} failure={palette.failure}>
       {filterAtResources(palette.items, query ?? '').map(item =>
         <button key={item.relPath} onClick={() => select(item.relPath)}>{item.name}</button>)}
     </ComposerPalettePanel>;
   }
   const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(AT_RESOURCE_QUERY_DEBOUNCE_MS); });
-  const show = async (workingDir: string, query?: string) => {
-    await act(async () => root.render(<Palette workingDir={workingDir} query={query} />));
+  const show = async (workingDir: string, query?: string, controlsAvailable = true) => {
+    await act(async () => root.render(<Palette workingDir={workingDir} query={query} controlsAvailable={controlsAvailable} />));
     await flush();
   };
   return { scan: maker.scanAtResources, show, flush, select, openLink };
 }
+
+it('replaces a pending scan on reconnect and ignores its late failure', async () => {
+  const { scan, show } = atPalette();
+  const pending = Promise.withResolvers<MobileAtResourceScanResult>();
+  const retry = Promise.withResolvers<MobileAtResourceScanResult>();
+  scan.mockReturnValueOnce(pending.promise).mockReturnValueOnce(retry.promise);
+  await show('/project', '', false);
+  expect(scan).toHaveBeenCalledTimes(1);
+  await show('/project', '', true);
+  await act(async () => pending.resolve({ success: false, error: 'offline' }));
+  expect(host.textContent).not.toContain('session.recovery.listFailed');
+  await act(async () => retry.resolve(listed));
+  expect(scan).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toBe('file.md');
+});
+
+it('does not retry an unregistered directory on reconnect', async () => {
+  const { scan, show } = atPalette();
+  scan.mockResolvedValueOnce(denied);
+  await show('/project', '', false);
+  await show('/project', '', true);
+  expect(scan).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toBe('session.recovery.projectFolderRequired');
+});
 
 it('explains repeated directory refusals without retry and recovers when the folder becomes available', async () => {
   const { scan, show } = atPalette();

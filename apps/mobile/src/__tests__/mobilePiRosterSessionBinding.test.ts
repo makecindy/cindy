@@ -45,11 +45,11 @@ describe('mobile Pi roster session binding', () => {
     expect(paletteEnd).toBeGreaterThan(paletteStart);
     const palette = source.slice(paletteStart, paletteEnd);
 
-    expect(palette).toContain('const canLoadPalette = canUseComposer && !shareSelectionActive;');
+    expect(palette).toContain('const canLoadPalette = canUseComposer && !shareSelectionActive && !isRemoteSessionMissing(currentSession);');
     expect(palette).toContain('workingDir: canLoadPalette ? currentSession?.workingDir : undefined,');
     expect(palette).toContain("if (!canLoadPalette || composerTrigger.kind !== 'slash' || !currentSession || !deviceId)");
-    expect(palette).toContain('const becameAvailable = !prevCanUseRemoteControlsRef.current && canUseRemoteSessionControls;');
-    expect(palette).toContain("if (composerTrigger.kind === 'slash' && slashFailed)");
-    expect(palette).toContain("if (composerTrigger.kind === 'at' && atPalette.failure === 'retryable')");
+    expect(palette).toContain("canUseRemoteSessionControls, canLoadPalette && composerTrigger.kind === 'slash'");
+    expect(palette).toContain('controlsAvailable: canUseRemoteSessionControls,');
+    expect(palette).toContain('onRetry={retrySlash}');
   });
 });

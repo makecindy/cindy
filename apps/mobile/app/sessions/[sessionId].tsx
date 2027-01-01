@@ -2,6 +2,7 @@ import { useComposerKeyboardVoice } from '@/session/useComposerKeyboardVoice';
 import { RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
+import { usePaletteRetry } from '@/session/usePaletteRetry';
 import { useAtResourcePalette } from '@/session/useAtResourcePalette';
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
@@ -17257,7 +17258,6 @@ function SessionComposerPalette({
   const [slashCommands, setLocalSlashCommands] = useState<MobileSlashCommand[]>([]);
   const [slashPaletteLoading, setSlashPaletteLoading] = useState(false);
   const [slashFailed, setSlashFailed] = useState(false);
-  const [slashRetry, setSlashRetry] = useState(0);
   const partialSlash = useRef<{ key: string; items: MobileSlashCommand[] } | null>(null);
   const setSlashCommands = useCallback((commands: MobileSlashCommand[]) => {
     commandsRef.current = commands;
@@ -17274,8 +17274,12 @@ function SessionComposerPalette({
       : [],
     [canUseComposer, canUseSideChats, composerTrigger, slashCommands, t],
   );
-  const canLoadPalette = canUseComposer && !shareSelectionActive;
+  const canLoadPalette = canUseComposer && !shareSelectionActive && !isRemoteSessionMissing(currentSession);
+  const { attempt: slashRetry, retry: retrySlash } = usePaletteRetry(
+    canUseRemoteSessionControls, canLoadPalette && composerTrigger.kind === 'slash',
+  );
   const atPalette = useAtResourcePalette({
+    controlsAvailable: canUseRemoteSessionControls,
     deviceId,
     sessionId: currentSession?.id,
     agentKind: currentSession ? agentKindForSession(currentSession) : 'claude-code',
@@ -17333,20 +17337,6 @@ function SessionComposerPalette({
     });
   }, [slashRetry, canLoadPalette, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
 
-  const prevCanUseRemoteControlsRef = useRef(canUseRemoteSessionControls);
-  useEffect(() => {
-    const becameAvailable = !prevCanUseRemoteControlsRef.current && canUseRemoteSessionControls;
-    prevCanUseRemoteControlsRef.current = canUseRemoteSessionControls;
-    if (!becameAvailable || !canLoadPalette) return;
-    if (composerTrigger.kind === 'slash' && slashFailed) {
-      setSlashRetry(value => value + 1);
-    }
-    if (composerTrigger.kind === 'at' && atPalette.failure === 'retryable') {
-      atPalette.retry();
-    }
-  }, [canUseRemoteSessionControls, canLoadPalette, composerTrigger.kind, slashFailed, atPalette.failure, atPalette.retry]);
-
-
   return (
     <>
           {!shareSelectionActive && canUseComposer && !isSharedTaskPeer(deviceId) ? (
@@ -17364,7 +17354,7 @@ function SessionComposerPalette({
             <ComposerPalettePanel
               emptyText={t('session.common.noMatchingCommands')}
               failure={slashFailed ? 'retryable' : null}
-              onRetry={() => setSlashRetry(value => value + 1)}
+              onRetry={retrySlash}
               loading={slashPaletteLoading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
               testID="session.slashPalette"
