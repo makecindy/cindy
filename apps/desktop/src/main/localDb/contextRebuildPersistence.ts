@@ -31,6 +31,7 @@ export async function commitContextRebuildWithPorts(
     expectedClearedAt?: number | null;
     expectedSdkSessionId?: string;
     replacementRoute?: ContextRebuildArgs['replacementRoute'];
+    expectedRoute?: ContextRebuildArgs['expectedRoute'];
     restoredModelRoute?: ContextRebuildArgs['restoredModelRoute'];
   },
 ): Promise<{ updatedAt: number }> {
@@ -57,6 +58,7 @@ export async function commitContextRebuildWithPorts(
     updatedAt: now,
     expectedClearedAt: meta.expectedClearedAt ?? null,
     ...(meta.replacementRoute ? { replacementRoute: meta.replacementRoute } : {}),
+    ...(meta.expectedRoute ? { expectedRoute: meta.expectedRoute } : {}),
     ...(meta.restoredModelRoute ? { restoredModelRoute: meta.restoredModelRoute } : {}),
     ...(meta.expectedSdkSessionId !== undefined ? { expectedSdkSessionId: meta.expectedSdkSessionId } : {}),
   });

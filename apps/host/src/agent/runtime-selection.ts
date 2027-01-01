@@ -1578,6 +1578,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
 
   return {
     resolveSharedHandoffWindow: resolveAgentDeviceRouteHandoffWindow,
+    captureSharedAccess(agentDeviceId: string): () => void {
+      if (!deps.agentLocation) throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
+      return deps.agentLocation.captureAccess(agentDeviceId);
+    },
     imSessionControl,
     restoreScheduledModel,
     useScheduledModel: scheduledModel.use,
@@ -1971,7 +1975,7 @@ export function hostRuntimeSelectionQueueHooks(
   getSelection: () => Pick<HostRuntimeSelection,
     'applyPendingAgentSwitch' | 'hasPendingCredentialSwitch' | 'onTurnSettled' | 'deferredTurnSettlements' | 'holdTurnSettlements' | 'disposeTurnSettlements' | 'persistAgentPlanModeChange'
     | 'maybeApplySessionRuntimeFallback' | 'pendingSessionRuntimeFallbackRebuilds' | 'admitLocalRoute' | 'readDispatchRoute'>
-    & Partial<Pick<HostRuntimeSelection, 'prepareCleanSafetyRebuild' | 'getPendingSwitchIntent' | 'resolveSharedHandoffWindow'>>,
+    & Partial<Pick<HostRuntimeSelection, 'prepareCleanSafetyRebuild' | 'getPendingSwitchIntent' | 'resolveSharedHandoffWindow' | 'captureSharedAccess'>>,
   ports: { isSessionRestarting(sessionId: string): boolean; afterTurnSettled?(sessionId: string): void },
 ) {
   return {
@@ -1979,6 +1983,11 @@ export function hostRuntimeSelectionQueueHooks(
       getSelection().applyPendingAgentSwitch(sessionId, options),
     resolveSharedHandoffWindow: async (...args: Parameters<HostRuntimeSelection['resolveSharedHandoffWindow']>) =>
       getSelection().resolveSharedHandoffWindow?.(...args) ?? null,
+    captureSharedAccess: (agentDeviceId: string): (() => void) => {
+      const capture = getSelection().captureSharedAccess;
+      if (!capture) throw new Error('Shared provider access cannot be confirmed on this Host');
+      return capture(agentDeviceId);
+    },
     prepareCleanSafetyRebuild: (
       sessionId: string,
       options?: Parameters<typeof prepareCleanSafetyRebuildForSession>[2],

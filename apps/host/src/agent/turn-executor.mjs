@@ -24,6 +24,7 @@ import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap, SESSION
 import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withSharedSessionResumeRecovery } from '../../../desktop/src/main/maker-ipc/sharedSessionResumeRecovery.ts';
+import { QUEUED_TURN_BATCH } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
 import { isMobileControllerInvoke, runOutsideSharedTaskInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
@@ -1275,7 +1276,37 @@ export function createTurnExecutor(deps) {
     log,
   });
   const statDirectory = workingDirectory.statDirectory;
-  const sharedResumeRecoveryDeps = assertStartCurrent => {
+  const undispatchedInputs = new Map();
+  const noteInputDispatch = (sessionId, turn, delivered) => {
+    const ownIds = [turn.clientId, turn.sendOpts.persistUserMessage?.clientId,
+      ...(turn.sendOpts[QUEUED_TURN_BATCH] ?? []).map(row => row?.clientId)].filter(Boolean);
+    const known = undispatchedInputs.get(sessionId) ?? new Map();
+    if (delivered) {
+      for (const id of ownIds) known.delete(id);
+      return;
+    }
+    const lineage = new Set(ownIds);
+    for (const id of deps.activeInputClientIds?.(sessionId) ?? []) {
+      for (const earlier of known.get(id) ?? []) lineage.add(earlier);
+    }
+    for (const id of ownIds) known.set(id, lineage);
+    undispatchedInputs.set(sessionId, known);
+  };
+  const withoutUndispatchedInput = (sessionId, page) => {
+    const known = undispatchedInputs.get(sessionId);
+    if (!known) return page;
+    const excluded = new Set((deps.activeInputClientIds?.(sessionId) ?? []).flatMap(id => [...known.get(id) ?? []]));
+    return { ...page, messages: page.messages.filter(message =>
+      !(message.role === 'user' && message.clientId && excluded.has(message.clientId))) };
+  };
+  const captureSharedGrant = agentDeviceId => {
+    try {
+      return { agentDeviceId, assertCurrent: deps.captureSharedAccess(agentDeviceId) };
+    } catch (error) {
+      return { agentDeviceId, assertCurrent: () => { throw error; } };
+    }
+  };
+  const sharedResumeRecoveryDeps = (assertStartCurrent, expectedRoute) => {
     const owner = deps.getOwner();
     const assertCurrent = () => {
       assertStartCurrent();
@@ -1290,8 +1321,8 @@ export function createTurnExecutor(deps) {
         const [row] = await owner.client.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
         return row;
       },
-      listMessages: id => readReplayHistoryPage(id),
-      resolveHandoffWindow: (id, route) => deps.resolveSharedHandoffWindow?.(id, route).catch(() => null) ?? null,
+      listMessages: async id => withoutUndispatchedInput(id, await readReplayHistoryPage(id)),
+      resolveHandoffWindow: (id, route) => deps.resolveSharedHandoffWindow?.(id, route) ?? null,
       commit: (id, handoff, meta) => commitContextRebuildWithPorts({
         now: Date.now,
         createId: randomUUID,
@@ -1299,7 +1330,7 @@ export function createTurnExecutor(deps) {
           assertCurrent();
           return owner.client.tx(name, args);
         },
-      }, id, handoff, meta),
+      }, id, handoff, { ...meta, expectedRoute }),
       setPending: (id, handoff, generation) => deps.pendingHandoff.set(id, handoff, generation),
       publish: id => deps.hub.publish({ type: 'session_changed', sessionId: id, patch: { sdkSessionId: null, contextTokens: 0 } }),
     };
@@ -1398,13 +1429,21 @@ export function createTurnExecutor(deps) {
         const recoversSharedResume = startOpts.agentKind === 'codex'
           && isProviderShareAgentDeviceId(startOpts.agentDeviceId)
           && !nativeHistoryResume && !turn?.group && !stored.botId && !stored.orcaRole
-          && Boolean(deps.pendingHandoff && deps.getOwner);
+          && Boolean(startOpts.resumeSessionId && deps.pendingHandoff && deps.getOwner && deps.captureSharedAccess);
+        const grant = recoversSharedResume ? turn?.sharedGrant ?? captureSharedGrant(startOpts.agentDeviceId) : null;
         const session = await (recoversSharedResume
           ? withSharedSessionResumeRecovery(startOpts, start, sharedResumeRecoveryDeps(() => {
             deps.assertCurrent();
             assertAccess?.();
             turn?.check();
             signal?.throwIfAborted();
+            if (grant.agentDeviceId !== startOpts.agentDeviceId) throw new Error('Task computer changed during resume recovery');
+            grant.assertCurrent();
+          }, {
+            agentKind: 'codex',
+            agentDeviceId: startOpts.agentDeviceId,
+            providerId: startOpts.providerId ?? null,
+            model: startOpts.model,
           }))
           : start());
         opts.resumeSessionId = startOpts.resumeSessionId;
@@ -1702,6 +1741,7 @@ export function createTurnExecutor(deps) {
       return await dispatchSelectedRoute(sessionId, turn, message, sendOpts);
     } catch (error) {
       turn.running = false;
+      if (isConfirmedUndispatched(turn, error)) noteInputDispatch(sessionId, turn, false);
       await settleUndispatchedMarker(sessionId, turn, error);
       throw error;
     }
@@ -1783,18 +1823,22 @@ export function createTurnExecutor(deps) {
     });
   }
 
+  function isConfirmedUndispatched(turn, error, rejectedBeforeDispatch = false) {
+    return !(error instanceof TurnDispatchUnconfirmedError) && (!turn.vendorDispatchStarted
+      || turn.providerDispatchRejected
+      || rejectedBeforeDispatch
+      || error instanceof TurnDispatchRejectedError
+      || error instanceof TurnPermissionPolicyUnsupportedError
+      || isUndispatchedRemoteInput(error));
+  }
+
   async function settleUndispatchedMarker(sessionId, turn, error, rejectedBeforeDispatch = false) {
     if (turns.get(sessionId) === turn && turn.userAbortSettled && turn.abortRequested && !deps.isStoppingRuntime()
       && !turn.terminal && deps.getMaker()?.getSession(sessionId)?.isTurnRunning?.() !== true) {
       await finish(sessionId, turn);
       return;
     }
-    const confirmedUndispatched = !turn.vendorDispatchStarted
-      || turn.providerDispatchRejected
-      || rejectedBeforeDispatch
-      || error instanceof TurnDispatchRejectedError
-      || error instanceof TurnPermissionPolicyUnsupportedError
-      || isUndispatchedRemoteInput(error);
+    const confirmedUndispatched = isConfirmedUndispatched(turn, error, rejectedBeforeDispatch);
     if (turns.get(sessionId) !== turn || (turn.terminal && !turn.interruptedByShutdown)
       || !(turn.markerWritten || turn.carriesUnclosedUndispatchedMarker) || !confirmedUndispatched
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
@@ -1905,6 +1949,9 @@ export function createTurnExecutor(deps) {
       turn.dbKind = dbKind(createOpts.agentKind);
       applySessionRuntimeOverrideForStart(createOpts, Boolean(turn.group));
       check();
+      if (createOpts.agentKind === 'codex' && isProviderShareAgentDeviceId(createOpts.agentDeviceId) && deps.captureSharedAccess) {
+        turn.sharedGrant = captureSharedGrant(createOpts.agentDeviceId);
+      }
       if (turn.group) assertHostTaskExecutionSupported({ ...createOpts, agentDeviceId: null }, { ...stored, agentDeviceId: null });
       else {
         assertHostTaskExecutionSupported(createOpts, stored);
@@ -1941,6 +1988,10 @@ export function createTurnExecutor(deps) {
     setSendToSessionLockStage(sessionId, 'host-dispatch-turn');
     const result = await dispatchSelected(sessionId, turn, message, sendOpts);
     try {
+      if (result.accepted) noteInputDispatch(sessionId, turn, true);
+      else if (isConfirmedUndispatched(turn, null, result.reason === 'provider-rejected-before-dispatch')) {
+        noteInputDispatch(sessionId, turn, false);
+      }
       if (!result.accepted) {
         turn.running = false;
         await settleUndispatchedMarker(sessionId, turn, null, result.reason === 'provider-rejected-before-dispatch');
