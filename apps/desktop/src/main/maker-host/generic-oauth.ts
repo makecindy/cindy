@@ -284,12 +284,13 @@ function githubForbiddenForOtherReason(response: Response, body: Record<string, 
     || /rate limit|SAML|single sign-on|not accessible by integration/i.test(message);
 }
 
-async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor, signal: AbortSignal): Promise<TokenResponse> {
+async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor, signal: AbortSignal, onResponse?: (response: Response) => void): Promise<TokenResponse> {
   const response = await io.fetchImpl(`https://api.${githubCopilotDomain(oauth) ?? 'github.com'}/copilot_internal/v2/token`, {
     headers: { accept: 'application/json', authorization: `Bearer ${githubToken}`,
       'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0',
       'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }, signal,
   });
+  onResponse?.(response);
   const body = await readJsonObject(response);
   if (response.status === 404 || (response.status === 403 && !githubForbiddenForOtherReason(response, body))) {
     throw new Error('copilot_not_entitled');
@@ -313,10 +314,10 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
     refreshBackoffs.set(providerId, backoff);
     backoff.recordFailure(refreshToken, response ? retryAfterDelayMs(response) : null);
   };
-  let res: Response;
+  let res: Response | undefined;
   try {
     if (providerOAuthContract(oauth) === 'copilot') {
-      const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
+      const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS), response => { res = response; });
       if (readBlob(providerId) === fresh) {
         const updated = blobFromTokenResponse(tok, fresh);
         writeBlob(providerId, updated);
@@ -341,7 +342,7 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
       providerId,
       err: err instanceof Error ? err.message : String(err),
     });
-    recordFailure();
+    recordFailure(res);
     return;
   }
   if (!res.ok) {
@@ -349,14 +350,12 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
     log.warn('generic oauth token 刷新失败', { providerId, status: res.status });
     return;
   }
-  let tok: TokenResponse;
+  let tok: TokenResponse | null = null;
   try {
     tok = normalizeProviderToken((await res.json()) as TokenResponse, oauth);
   } catch {
-    recordFailure(res);
-    return;
   }
-  if (!tok.access_token) {
+  if (!tok?.access_token) {
     recordFailure(res);
     return;
   }

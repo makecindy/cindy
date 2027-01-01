@@ -606,6 +606,23 @@ describe('临期刷新（单飞）', () => {
     );
   });
 
+  it.each([
+    ['an empty answer', undefined, () => new Response('null', { status: 200 }), 5_000],
+    ['a Copilot answer that asks for a longer wait', githubCopilotOAuth(), () => new Response('{}', { status: 429, headers: { 'retry-after': '60' } }), 60_000],
+  ] as const)('waits before refreshing again after %s', async (_answer, oauth, respond, waitMs) => {
+    seedBlob('acme', { access_token: 'fake-old', refresh_token: 'fake-refresh', expires_at: nowMs - 1 });
+    fetchResponder = respond;
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+    const read = () => expect(readGenericOAuthAccessToken('acme', oauth ?? OAUTH)).rejects.toThrow('provider_oauth_refresh_failed');
+    await read();
+    nowMs += waitMs - 1;
+    await read();
+    expect(fetchCalls).toHaveLength(1);
+    nowMs += 1;
+    await read();
+    expect(fetchCalls).toHaveLength(2);
+  });
+
   it('keeps a still-valid credential after a temporary refresh failure, but rejects it at expiry', async () => {
     seedBlob('acme', { access_token: 'fake-valid', refresh_token: 'fake-refresh', expires_at: nowMs + 1000 });
     fetchResponder = () => new Response('{}', { status: 503 });
