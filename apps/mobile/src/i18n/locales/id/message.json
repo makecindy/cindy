@@ -540,7 +540,20 @@
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
       "modelHost": "Model tetap disediakan oleh {{host}}. Pastikan komputer itu tetap menyala dan online.",
       "needsModel": "Tidak ada model untuk tugas ini di sini. Pilih model untuk melanjutkan.",
-      "anotherComputer": "komputer lain"
+      "anotherComputer": "komputer lain",
+      "left": "Tidak ikut terbawa: {{list}}. Agent akan melengkapi yang diperlukan dan memberi tahu Anda apa yang masih kurang.",
+      "leftParts": {
+        "rebuildable": "dependensi dan hasil build",
+        "files": "berkas proyek",
+        "history": "riwayat Git",
+        "entries_one": "{{count}} berkas atau folder",
+        "entries_other": "{{count}} berkas atau folder",
+        "images_one": "{{count}} gambar",
+        "images_other": "{{count}} gambar",
+        "queued_one": "{{count}} pesan dalam antrean",
+        "queued_other": "{{count}} pesan dalam antrean",
+        "separator": ", "
+      }
     }
   },
   "queuePresentation": {

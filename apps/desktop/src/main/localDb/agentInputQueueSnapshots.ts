@@ -65,6 +65,28 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
   return isRestorableQueuedMessage(value) ? withoutSnapshotMetadata(value) : undefined;
 }
 
+export function queuedSnapshotMessages(
+  payload: string,
+): { messages: Array<{ text: string; files: number }>; unreadable: number } {
+  let entries: unknown;
+  try {
+    entries = JSON.parse(payload);
+  } catch {
+    entries = null;
+  }
+  if (!Array.isArray(entries)) return { messages: [], unreadable: 1 };
+  const messages: Array<{ text: string; files: number }> = [];
+  let unreadable = 0;
+  for (const entry of entries) {
+    const item = readSnapshotItem(entry);
+    const files = item?.files ?? [];
+    const text = item && (item.text.trim() || files.map((file) => file.name).join(', '));
+    if (text) messages.push({ text, files: files.length });
+    else if (item || !SNAPSHOT_MARKER_TYPES.has((entry as { type?: unknown } | null)?.type)) unreadable += 1;
+  }
+  return { messages, unreadable };
+}
+
 export function hasRestorableQueueSnapshotItem(value: unknown): boolean {
   return !!readSnapshotItem(value);
 }
@@ -125,6 +147,11 @@ export function isQueueUserPausedSnapshotMarker(value: unknown): boolean {
     && (value as typeof QUEUE_USER_PAUSED).type === QUEUE_USER_PAUSED.type
     && (value as typeof QUEUE_USER_PAUSED).version === 1;
 }
+
+const SNAPSHOT_MARKER_TYPES: ReadonlySet<unknown> = new Set([
+  ATTACHMENT_RECEIPTS_TYPE, ACCEPTED_REPLAY_TYPE, LOCAL_TASK_ACTION_AUTH_TYPE, 'queue-edit-pending',
+  ORCA_REPORT_STOP.type, QUEUE_USER_PAUSED.type,
+]);
 
 const _writeChains = new Map<string, Promise<void>>();
 const _latestWriteResults = new Map<string, Promise<void>>();

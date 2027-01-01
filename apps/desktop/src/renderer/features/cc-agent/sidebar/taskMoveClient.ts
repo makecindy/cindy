@@ -7,6 +7,7 @@ import type {
 } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { Session } from '@/lib/ccAgent.types';
+import { MOVABLE_SESSION_SOURCES } from '../../../../shared/sessionSource';
 import { isDeviceLinkDirectoryStopped } from '@/features/device-link/deviceLinkDirectoryGuard';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 
@@ -109,7 +110,7 @@ export async function openMovedTask(
 
 export function canContinueElsewhere(session: Session): boolean {
   return (
-    ['desktop', 'shared'].includes(session.source ?? 'desktop') &&
+    MOVABLE_SESSION_SOURCES.includes(session.source ?? 'desktop') &&
     session.status === 'active' &&
     session.orcaRole !== 'worker' &&
     !session.orcaRemoteLead &&

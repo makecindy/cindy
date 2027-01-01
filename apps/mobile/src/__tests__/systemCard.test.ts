@@ -268,6 +268,17 @@ describe('formatMobileSystemCard — task moved between computers', () => {
     expect(formatMobileSystemCard('task-move', { needsModel: true }).handoffNotice)
       .toBe(i18n.t('message.systemCard.taskMove.needsModel'));
   });
+  it('says what did not come along, next to a model change, and ignores damaged values', () => {
+    const note = (left: unknown, extra = {}) => formatMobileSystemCard('task-move', { left, ...extra }).handoffNotice;
+    const list = (value: string) => i18n.t('message.systemCard.taskMove.left', { list: value });
+    expect(note({ files: 'rebuildable', history: true, entries: 1, images: 3, queued: 2 }))
+      .toBe(list('dependencies and build output, Git history, 1 file or folder, 3 images, 2 queued messages'));
+    expect(note({ files: 'all', history: true }, { modelHost: 'Laptop' })).toBe([
+      i18n.t('message.systemCard.taskMove.modelHost', { host: 'Laptop' }), list('project files'),
+    ].join('\n'));
+    for (const left of [null, 'all', {}, { files: 'x', entries: -1, images: '3', queued: 0.5 }])
+      expect(note(left)).toBeUndefined();
+  });
 });
 
 describe('formatMobileSystemCard — 中断自动重连状态', () => {

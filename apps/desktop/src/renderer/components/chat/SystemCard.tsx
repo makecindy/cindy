@@ -1,5 +1,6 @@
 import { formatTurnModelChange, type TurnModelProvider } from '@cindy/maker-shared/model-route';
 import { formatCompactionDuration, formatSessionDuration, formatShellDuration } from '@/lib/sessionDurationFormat';
+import { taskMoveLeftList } from '@/lib/taskMoveLeft';
 import { formatCompactTokens } from '@/lib/usageFormat';
 import { IMPORT_SOURCE_NAMES, ImportSourceMark } from '@/components/icons/ImportSourceMark';
 import { isImportSourceId } from '../../../shared/sessionImport';
@@ -1404,6 +1405,8 @@ function TaskMoveSeparator({ data }: { data?: Record<string, unknown> }) {
         : data?.needsModel === true
           ? t('taskMove.divider.needsModel')
           : '';
+  const left = taskMoveLeftList(t, data?.left);
+  const notes = [modelNote, left ? t('taskMove.divider.left', { list: left }) : ''].filter(Boolean);
   return (
     <div className="flex w-full select-none flex-col items-center gap-1 py-2" role="separator" aria-label={label}>
       <div className="flex w-full items-center gap-3">
@@ -1414,9 +1417,9 @@ function TaskMoveSeparator({ data }: { data?: Record<string, unknown> }) {
         </div>
         <div className="h-px flex-1 bg-[var(--msg-tool-card-border)]" />
       </div>
-      {modelNote && (
-        <span className="max-w-[78%] text-center text-11 text-[var(--text-tertiary)]">{modelNote}</span>
-      )}
+      {notes.map((note) => (
+        <span key={note} className="max-w-[78%] text-center text-11 text-[var(--text-tertiary)]">{note}</span>
+      ))}
     </div>
   );
 }

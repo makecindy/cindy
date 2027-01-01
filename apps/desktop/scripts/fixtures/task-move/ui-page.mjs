@@ -25,12 +25,14 @@ export default {
     queued: { about: 'A task with queued messages moves once they are done', data: { queued: true } },
     'waiting-for': { about: 'Waiting for queued messages, for another task in the folder, and checking an unclear arrival', data: { view: 'waiting-for' }, viewport: { width: 580, height: 420 } },
     'menu-asleep': { about: 'Move submenu with a sleeping computer that can be chosen', data: { view: 'menu', wakeable: true } },
-    'too-many-files': { about: 'A project over the file limit cannot start the move', data: { running: false, tooManyFiles: true } },
+    'queued-along': { about: 'An idle task takes its waiting messages along', data: { running: false, queued: true } },
+    'leaves-rebuildable': { about: 'A large project moves without dependencies and build output', data: { running: false, leaves: 'rebuildable' } },
+    'leaves-files': { about: 'Only the conversation moves when the project cannot be sent', data: { running: false, leaves: 'files' } },
     changes: { about: 'Dialog for a Git project: only the code changes go, into the same repository there', data: { running: false, changesOnly: true }, viewport: { width: 760, height: 1000 } },
-    banners: { about: 'Waiting, moving with progress, moved with paused bindings, failed with size detail, and both dividers', data: { view: 'banners' } },
+    banners: { about: 'Waiting, moving with progress, moved with paused bindings, failed with size detail, and moved without everything, and the dividers', data: { view: 'banners' }, viewport: { width: 760, height: 1040 } },
     'wait-failures': { about: 'Move interrupted after the turn by an offline peer, maintenance or revoked access', data: { view: 'wait-failures' }, viewport: { width: 580, height: 510 } },
     'cancel-refused': { about: 'Keep it here refused during maintenance or without a known reason', data: { view: 'cancel-refused' }, viewport: { width: 580, height: 390 } },
-    narrow: { about: 'Banners and dividers at 320px', data: { view: 'banners' }, viewport: { width: 320, height: 900 } },
+    narrow: { about: 'Banners and dividers at 320px', data: { view: 'banners' }, viewport: { width: 320, height: 1400 } },
     'narrow-dialog': { about: 'Dialog at 320px', viewport: { width: 320, height: 720 } },
     menu: { about: 'Move submenu: projects on this computer, then the other computers (offline one disabled)', data: { view: 'menu' } },
     'running-here': { about: 'Moving a running task to another project on the same computer: wait for this turn or stop it now', data: { view: 'running-here' } },
@@ -164,13 +166,18 @@ export default {
       return;
     }
     if (ui.data.view === 'banners') {
-      for (const kind of ['waiting', 'moving', 'moved', 'failed'])
-        assert.equal(await page.locator(`[data-task-move-banner="${kind}"]`).count(), 1, kind);
-      const moved = page.locator('[data-task-move-banner="moved"]');
+      for (const [kind, count] of Object.entries({ waiting: 1, moving: 1, moved: 2, failed: 1 }))
+        assert.equal(await page.locator(`[data-task-move-banner="${kind}"]`).count(), count, kind);
+      const moved = page.locator('[data-task-move-banner="moved"]').first();
+      const partialBanner = page.locator('[data-task-move-banner="moved"]').nth(1);
+      await partialBanner.locator('button[aria-expanded]').click();
+      const partial = await partialBanner.innerText();
+      for (const key of ['taskMove.left.rebuildable', 'taskMigration.skippedReasons.MIGRATION_FILE_UNREADABLE'])
+        assert.ok(partial.includes(await ui.t(key)), key);
       assert.match(await moved.innerText(), /Group report/);
       assert.ok(!(await moved.innerText()).includes(await ui.t('taskMove.bindingReasons.failed')));
       assert.equal(await page.getByRole('progressbar').getAttribute('aria-valuenow'), '42');
-      assert.equal(await page.getByRole('separator').count(), 4);
+      assert.equal(await page.getByRole('separator').count(), 5);
       return;
     }
     const dialog = page.getByRole('dialog');
@@ -179,15 +186,14 @@ export default {
     assert.equal(await dialog.getByRole('radio', { name: /iPhone|Chrome|Mac mini/ }).count(), 0);
     const wait = await ui.t('taskMove.dialog.whenRunning.wait');
     assert.equal(await dialog.getByRole('radio', { name: wait }).count(), ui.data.running === false || ui.data.queued ? 0 : 1);
-    if (ui.data.queued) await dialog.getByText(await ui.t('taskMove.dialog.queued'), { exact: true }).waitFor();
+    if (ui.data.queued)
+      await dialog.getByText(await ui.t('taskMove.dialog.' + (ui.data.running === false ? 'queuedAlong' : 'queued')), { exact: true }).waitFor();
     await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Nightly' }), { exact: true }).waitFor();
     await dialog.getByText(await ui.t('taskMove.bindings.scheduleNamed', { name: 'Group report' }), { exact: true }).waitFor();
     const start = dialog.getByRole('button', { name: await ui.t('taskMove.dialog.start', { name: 'Studio' }) });
-    assert.equal(await start.isEnabled(), !ui.data.tooManyFiles);
-    if (ui.data.tooManyFiles) {
-      assert.equal(await dialog.getByRole('alert').innerText(), await ui.t('taskMigration.estimateTooManyFiles', { limit: 500_000 }));
-      return;
-    }
+    assert.equal(await start.isEnabled(), true);
+    if (ui.data.leaves)
+      await dialog.getByText(await ui.t('taskMove.dialog.' + (ui.data.leaves === 'files' ? 'leavesFiles' : 'leavesRebuildable')), { exact: true }).waitFor();
     if (ui.data.refusal) {
       const alert = dialog.getByRole('alert');
       assert.equal(await alert.innerText(), await ui.t('taskMigration.errors.' + ui.data.refusal));

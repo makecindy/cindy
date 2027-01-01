@@ -8,6 +8,7 @@ import {
   type TaskMoveBinding,
 } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import { taskMoveLeftList } from '@/lib/taskMoveLeft';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -279,10 +280,12 @@ export function TaskMoveBanner({
         [...new Set(bindings.map((binding) => taskMoveBindingLabel(t, binding)))].join(
           t('taskMove.banner.listSeparator'),
         );
+      const left = taskMoveLeftList(t, { ...status?.left, entries: undefined });
       const moved = status?.movedBindings ?? [];
       const paused = status?.pausedBindings ?? [];
       description =
         [
+          left ? t('taskMove.banner.left', { list: left }) : null,
           moved.length
             ? t('taskMove.banner.movedBindings', { count: moved.length, list: list(moved), name })
             : null,

@@ -8,6 +8,7 @@ import {
 } from '../appSessionState';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
 import type { MigrationHandoff } from './handoff';
+import type { LeftBehind } from './leftBehindCore';
 import type { MovedModelNote } from './moveRouteCore';
 import type { RestoredBindings, TaskMoveBindingsBundle } from './moveBindingsBundle';
 
@@ -56,6 +57,7 @@ export interface IncomingMove extends MovedModelNote {
   changesOnly?: { branch: string | null; push?: { remote: string; branch: string } };
   bindings?: TaskMoveBindingsBundle;
   restored?: RestoredBindings;
+  left?: LeftBehind;
 }
 export type MigrationRecord = (MigrationHandoff & { kind: 'outgoing' }) | IncomingMigration;
 const validId = (value: string) => /^[a-zA-Z0-9_-]{1,128}$/.test(value);

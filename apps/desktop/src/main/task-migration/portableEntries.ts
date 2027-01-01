@@ -5,7 +5,9 @@ export type SkipCode =
   | 'MIGRATION_NONPORTABLE_PATH'
   | 'MIGRATION_PATH_COLLISION'
   | 'MIGRATION_EXTERNAL_LINK'
-  | 'MIGRATION_UNSUPPORTED_ENTRY';
+  | 'MIGRATION_UNSUPPORTED_ENTRY'
+  | 'MIGRATION_FILE_UNREADABLE'
+  | 'MIGRATION_FILE_CHANGED';
 export interface SkippedEntry {
   path: string;
   code: SkipCode;

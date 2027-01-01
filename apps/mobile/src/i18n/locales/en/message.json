@@ -540,7 +540,20 @@
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
       "modelHost": "The model still runs on {{host}}. Keep that computer on and online.",
       "needsModel": "No model for this session is available here. Choose a model to continue.",
-      "anotherComputer": "another computer"
+      "anotherComputer": "another computer",
+      "left": "Not brought along: {{list}}. The agent gets back what it needs and tells you what’s still missing.",
+      "leftParts": {
+        "rebuildable": "dependencies and build output",
+        "files": "project files",
+        "history": "Git history",
+        "entries_one": "{{count}} file or folder",
+        "entries_other": "{{count}} files or folders",
+        "images_one": "{{count}} image",
+        "images_other": "{{count}} images",
+        "queued_one": "{{count}} queued message",
+        "queued_other": "{{count}} queued messages",
+        "separator": ", "
+      }
     }
   },
   "queuePresentation": {

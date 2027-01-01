@@ -470,7 +470,20 @@
       "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
       "modelHost": "模型仍由 {{host}} 提供，请让它保持开机并联网。",
       "needsModel": "这里没有可用于此任务的模型，请先选择模型再继续。",
-      "anotherComputer": "另一台电脑"
+      "anotherComputer": "另一台电脑",
+      "left": "没带过来：{{list}}。Agent 会按需补上，补不了的会告诉你。",
+      "leftParts": {
+        "rebuildable": "依赖和构建产物",
+        "files": "项目文件",
+        "history": "Git 历史",
+        "entries_one": "{{count}} 个文件或文件夹",
+        "entries_other": "{{count}} 个文件或文件夹",
+        "images_one": "{{count}} 张图片",
+        "images_other": "{{count}} 张图片",
+        "queued_one": "{{count}} 条排队消息",
+        "queued_other": "{{count}} 条排队消息",
+        "separator": "、"
+      }
     },
     "pluginModelRoute": {
       "routed": "{{plugin}} 为这个任务选了 {{model}}",

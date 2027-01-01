@@ -457,7 +457,38 @@ it('shows offline computers at once when nothing else is there or one was picked
   expect(startButton().disabled).toBe(true);
 });
 
-it('stops a project over the file limit before the move starts', async () => {
+it.each([
+  ['rebuildable', 'taskMove.dialog.leavesRebuildable', true],
+  ['files', 'taskMove.dialog.leavesFiles', false],
+] as const)('moves a project that cannot go whole (%s) and says what stays', async (leaves, note, summary) => {
+  moveInfo = { running: false, bindings: [], anyModel: true };
+  caps.local = { taskMove: true, anyModel: true, agents: ['cc'] };
+  const answer = h.request.getMockImplementation()!;
+  h.request.mockImplementation(async (deviceId: string | null, command: { action: string }) =>
+    command.action === 'estimate'
+      ? { supported: true, deviceId, estimate: { fileCount: 3, bytes: 2048, leaves } }
+      : answer(deviceId, command),
+  );
+  mount();
+  await screen.findByText(note);
+  await waitFor(() => expect(radio('local').getAttribute('aria-checked')).toBe('true'));
+  expect(!!screen.queryByText(/taskMigration\.fileSummary/)).toBe(summary);
+  expect(radio('B').textContent).toContain('taskMove.dialog.unavailable.upgrade');
+  expect(startButton().disabled).toBe(false);
+});
+
+it('takes waiting messages along when nothing is running, to computers that understand it', async () => {
+  moveInfo = { running: false, bindings: [], anyModel: true, queued: true };
+  caps.local = { taskMove: true, anyModel: true, agents: ['cc'] };
+  mount();
+  await screen.findByText('taskMove.dialog.queuedAlong');
+  await waitFor(() => expect(radio('local').getAttribute('aria-checked')).toBe('true'));
+  expect(screen.queryByText('taskMove.dialog.queued')).toBeNull();
+  expect(radio('B').textContent).toContain('taskMove.dialog.unavailable.upgrade');
+  expect(startButton().disabled).toBe(false);
+});
+
+it('stops a project over the file limit before an older source computer starts the move', async () => {
   const answer = h.request.getMockImplementation()!;
   h.request.mockImplementation(async (deviceId: string | null, command: { action: string }) => {
     if (command.action === 'estimate') throw new Error('[PRECONDITION_FAILED] MIGRATION_TOO_MANY_FILES');
