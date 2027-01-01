@@ -811,7 +811,9 @@ describe('new task page reads the host project catalog', () => {
           })
           .mockRejectedValue(new Error('CINDY_UPSTREAM_DISCONNECTED'));
         const page = await mountRegisteredProjects(invoke, { availability: true });
-        await advance(30_750);
+        await advance(31_999);
+        expect(invoke).toHaveBeenCalledTimes(2);
+        await advance(1);
 
         expect(invoke).toHaveBeenCalledTimes(3);
         expect(page.incomplete).toBe(true);
@@ -819,7 +821,7 @@ describe('new task page reads the host project catalog', () => {
           code: 'SYNC_FAILED',
           meta: {
             source: 'new-session', phase: 'project-catalog', reason: 'SYNC_PEER_APP_DISCONNECTED',
-            durationMs: 30_750, retryCount: 1,
+            durationMs: 32_000, retryCount: 1,
           },
         }));
       } finally {
