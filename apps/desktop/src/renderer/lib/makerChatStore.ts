@@ -2980,6 +2980,7 @@ export type SessionChatLightState = Pick<
   | 'turnStoppedByUser'
 > & {
   historyWindowHasIsland: boolean;
+  activeTurnRecovery: boolean;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
   blockedQueueHeadClientId: string | null;
@@ -3242,6 +3243,7 @@ export const EMPTY_LIVE_TELEMETRY: SessionLiveTelemetry = Object.freeze({
 export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
   historyWindowHasIsland: false,
+  activeTurnRecovery: false,
   queueHeadRetry: false,
   inputNotDispatched: false,
   blockedQueueHeadClientId: null,
@@ -12294,6 +12296,7 @@ function selectLightState(state: SessionChatState, sessionId: string): SessionCh
     outputLimit: state.outputLimit,
     recoverableError: state.recoverableError,
     errorRetryText: state.errorRetryText,
+    activeTurnRecovery: state.inputRecovery?.kind === 'active-turn',
     inputNotDispatched: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId,
     blockedQueueHeadClientId: resolveWorkdirBlockedQueueHeadClientId({
@@ -12380,6 +12383,7 @@ function lightStateEqualsExceptAgentStatus(
     a.recoverableError === b.recoverableError &&
     a.errorRetryText === b.errorRetryText &&
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
+    a.activeTurnRecovery === b.activeTurnRecovery &&
     a.queueHeadRetry === b.queueHeadRetry &&
     a.inputNotDispatched === b.inputNotDispatched &&
     a.blockedQueueHeadClientId === b.blockedQueueHeadClientId &&

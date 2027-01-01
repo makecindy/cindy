@@ -184,6 +184,7 @@ interface UseCCAgentChatReturn {
   outputLimit: OutputLimitDetails | null;
   errorIsRecoverable: boolean;
   errorRetryText: string | null;
+  activeTurnRecovery: boolean;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
   blockedQueueHeadClientId: string | null;
@@ -963,6 +964,7 @@ export function useCCAgentChat(
     outputLimit: lightState.error ? (lightState.outputLimit ?? null) : null,
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
+    activeTurnRecovery: lightState.activeTurnRecovery,
     queueHeadRetry: lightState.queueHeadRetry,
     inputNotDispatched: lightState.inputNotDispatched,
     blockedQueueHeadClientId: lightState.blockedQueueHeadClientId,

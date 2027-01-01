@@ -36,21 +36,21 @@ let db: ReturnType<typeof drizzle>;
 vi.mock('../../../localDb/client/current', () => ({ getDbClient: () => ({ drizzle: db }) }));
 
 const { encodeFeishuLaneUserId, encodeWecomGroupLane } = await import('@cindy/im');
-const { sessions } = await import('../../../localDb/schema');
-const { parseImChatSettingsPatch } = await import('../../../../shared/imChatSettings');
+const { botProfiles, botSessionLinks, messages, sessions } = await import('../../../localDb/schema');
+const { IM_CHAT_COMPANION_MEMBER_GATE_INTRODUCED_AT, parseImChatSettingsPatch } = await import('../../../../shared/imChatSettings');
 const { imChatRouteOverride, withImChatOverrides } = await import('../chatOverrides');
 const { listImChatSettingsForUi, saveImChatSettings, resumeImChatMembers, ImChatSettingsError } =
   await import('../chatSettingsService');
 const { projectToken } = await import('../projectToken');
 const { writeImChatSettings, __testing: storeTesting } = await import('../chatSettingsStore');
 const { setImProjectPorts } = await import('../imProjectPorts');
-const { registerImChatSource } = await import('../chatSources');
+const { registerBotImChatSourceResolver, registerImChatSource } = await import('../chatSources');
 const { feishuBotGroups, cachedFeishuGroupAvatar, __testing } = await import('../../feishu/groupList');
 const { createPersonalGuestGate, __testing: gateTesting } = await import('../guestGate');
 const { writePersonalChannelChoice } = await import('../personalChannelStore');
 
-function createTableSql(): string {
-  const config = getTableConfig(sessions);
+function createTableSql(table: Parameters<typeof getTableConfig>[0]): string {
+  const config = getTableConfig(table);
   const cols = config.columns.map((col) => {
     const parts = [`"${col.name}"`, col.getSQLType()];
     if (col.primary) parts.push('PRIMARY KEY');
@@ -85,7 +85,7 @@ beforeEach(async () => {
   projectDir = path.join(h.root, 'project-a');
   h.projects = [{ workingDir: projectDir, displayName: 'project-a', latestActivityMs: 1 }];
   const raw = new Database(':memory:');
-  raw.exec(createTableSql());
+  raw.exec([botProfiles, sessions, botSessionLinks, messages].map(createTableSql).join(';'));
   db = drizzle(raw);
   __testing.resetCache();
   storeTesting.resetCache();
@@ -214,6 +214,38 @@ describe('im chat settings service', () => {
     ]);
     expect(groupsOf(list)[1]!.project).toMatchObject({ available: false, name: 'gone' });
     expect(JSON.stringify(list)).not.toContain(h.root);
+  });
+
+  it('shows members as allowed for groups each buddy already served, including delegated iMessage groups', async () => {
+    const at = IM_CHAT_COMPANION_MEMBER_GATE_INTRODUCED_AT - 1;
+    const chatIds = ['any;+;own', 'any;+;delegated', 'any;+;new'];
+    const buddyOf = (chatId: string) => chatId === 'any;+;delegated' ? 'buddy-b' : 'buddy-a';
+    const file = path.join(h.root, 'owners', 'owner-1', 'bot-im-connections.json');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ connections: { '0000000000c1': {
+      botId: 'buddy-a', channel: 'imessage', createdAt: at, botContextId: 'imsg_bot',
+      iMessageGroupRoutes: { 'any;+;delegated': {
+        botId: 'buddy-b', revision: '0000000000d1', authorization: 'a'.repeat(64), replyMode: 'mention',
+      } },
+    } } }));
+    for (const chatId of chatIds.slice(0, 2)) {
+      await db.insert(sessions).values({ id: chatId, title: chatId, source: 'bot', status: 'active', createdAt: at, updatedAt: at } as typeof sessions.$inferInsert);
+      await db.insert(botSessionLinks).values({
+        id: chatId, botId: buddyOf(chatId), sessionId: chatId, role: 'channel', routeKey: `im:imessage:imsg_bot:g:${chatId}`, createdAt: at,
+      });
+    }
+    const unregister = registerBotImChatSourceResolver(() => ({
+      botId: () => 'imsg_bot', connected: () => true, companionBotId: () => 'buddy-a', companionBotIdForChat: buddyOf,
+      known: async () => chatIds.map((chatId) => ({ chatId, name: null, avatarUrl: null, kind: 'group' as const })),
+    }));
+    try {
+      const listed = groupsOf(await listImChatSettingsForUi('imessage', { connectionId: '0000000000c1' }));
+      expect(listed.map((chat) => [chat.chatId, chat.members, chat.memberPermission])).toEqual([
+        ['any;+;own', true, 'default'], ['any;+;delegated', true, 'default'], ['any;+;new', false, 'default'],
+      ]);
+    } finally {
+      unregister();
+    }
   });
 
   it('企微列表保留群和设置，仅展示群来源提供的名称', async () => {
