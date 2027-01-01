@@ -1087,12 +1087,14 @@ export function useSyncedComposerDraft(
       scope.textEdit.observedRevision = Math.max(scope.textEdit.observedRevision, replay.record.revision);
     }
     if (presentHere && !supersededHandoff) {
-      clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey, confirmedClearRevision);
+      clearPendingRemoteDraftClear(targetDeviceId, targetSessionKey, confirmedClearRevision, clearedAt);
     } else {
       const record = replay?.record;
       writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
         ...cached,
         pendingClear: undefined,
+        localAttachmentClear: confirmedClearRevision && !replay
+          ? { revision: confirmedClearRevision, clearedAt } : undefined,
         dirtyText: supersededHandoff ? undefined : cached.dirtyText,
         text: cached.dirtyText && !supersededHandoff ? cached.text : (record?.text ?? cached.text),
         attachments: record?.attachments ?? cached.attachments,
@@ -1719,6 +1721,12 @@ export function useSyncedComposerDraft(
         if (!cached) return;
         revisionRef.current = Math.max(revisionRef.current, cached.revision);
         if (preserveDraft) return;
+        if (cached.localAttachmentClear) {
+          lastAppliedClearRevisionRef.current = Math.max(
+            lastAppliedClearRevisionRef.current, cached.localAttachmentClear.revision,
+          );
+          noteClearedAt(cached.localAttachmentClear.clearedAt);
+        }
         pendingRemovedIdsRef.current = new Set(cached.pendingRemovedAttachmentIds ?? []);
         const hasNewDraftContent =
           Boolean(cached.dirtyText) ||

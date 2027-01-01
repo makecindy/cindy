@@ -19,6 +19,11 @@ interface LocalComposerDraftAttachment {
   syncRejected?: true;
 }
 
+interface ConfirmedComposerDraftClear {
+  revision: number;
+  clearedAt?: number;
+}
+
 export interface PendingRemoteDraftClear {
   baseRevision?: number;
   clearedAt: number;
@@ -32,6 +37,7 @@ export interface SyncedComposerDraftCacheEntry {
   text: string;
   attachments: ComposerDraftAttachment[];
   localAttachments?: LocalComposerDraftAttachment[];
+  localAttachmentClear?: ConfirmedComposerDraftClear;
   revision: number;
   updatedAt: number;
   dirtyText?: boolean;
@@ -352,7 +358,7 @@ function flushEntryToStorage(
 ): void {
   if (clearStorageEpoch !== writeEpoch) return;
   const sKey = makeStorageKey(accountKey, deviceId, sessionKey);
-  const persisted = entry && { ...entry, localAttachments: undefined };
+  const persisted = entry && { ...entry, localAttachments: undefined, localAttachmentClear: undefined };
   if (!hasRetainedEntryState(persisted)) {
     enqueueEntryWrite(sKey, writeEpoch, () => AsyncStorage.removeItem(sKey));
     trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, false, writeEpoch);
@@ -464,12 +470,21 @@ export function writeSyncedComposerDraft(
   const accountKey = currentAccountKey();
   if (!accountKey || !deviceId || !sessionKey) return;
   const cKey = makeCacheKey(accountKey, deviceId, sessionKey);
-  const previousLocal = memoryCache.get(cKey)?.localAttachments;
+  const previous = memoryCache.get(cKey);
+  const previousLocal = previous?.localAttachments;
   if (entry) {
     const localAttachments = entry.localAttachments ?? previousLocal;
     if (localAttachments?.length) {
       const syncedIds = new Set(entry.attachments.map(attachment => attachment.id));
-      entry = { ...entry, localAttachments: localAttachments.filter(item => !syncedIds.has(item.attachment.id)) };
+      const retained = localAttachments.filter(item => !syncedIds.has(item.attachment.id));
+      const hasHostDraft = entry.attachments.length > 0 || (!entry.dirtyText && entry.text.trim().length > 0);
+      entry = {
+        ...entry,
+        localAttachments: retained,
+        localAttachmentClear: retained.length && !entry.pendingClear && !hasHostDraft
+          ? entry.localAttachmentClear ?? previous?.localAttachmentClear
+          : undefined,
+      };
     }
   }
   for (const item of previousLocal ?? []) {
@@ -762,13 +777,19 @@ export function preserveRecoveredLocalDraft(
   }, { immediate: true });
 }
 
-export function clearPendingRemoteDraftClear(deviceId: string, sessionKey: string, confirmedRevision = 0): void {
+export function clearPendingRemoteDraftClear(
+  deviceId: string,
+  sessionKey: string,
+  confirmedRevision = 0,
+  clearedAt?: number,
+): void {
   const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
   if (!prev?.pendingClear) return;
   const next: SyncedComposerDraftCacheEntry = {
     ...prev,
     revision: Math.max(prev.revision, confirmedRevision),
     pendingClear: undefined,
+    localAttachmentClear: confirmedRevision ? { revision: confirmedRevision, clearedAt } : undefined,
   };
   writeSyncedComposerDraft(
     deviceId,

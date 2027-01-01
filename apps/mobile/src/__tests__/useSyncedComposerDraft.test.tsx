@@ -1750,7 +1750,9 @@ describe('useSyncedComposerDraft', () => {
     expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
   });
 
-  it.each([false, true])('restores completed uploads across conversation switches (pending clear: %s)', async (pendingClear) => {
+  it.each(['active draft', 'offline clear then image', 'offline clear then large file'] as const)('restores completed uploads across conversation switches (%s)', async scenario => {
+    const pendingClear = scenario !== 'active draft';
+    const largeFileOnly = scenario === 'offline clear then large file';
     const sessionKey = 'attachment-draft';
     const deviceId = 'mac-mini';
     let visible: RemoteSerializedAttachment[] = [];
@@ -1807,21 +1809,21 @@ describe('useSyncedComposerDraft', () => {
       act(() => { hook.current.clearSyncedDraft(); });
       visible = [];
     }
-    const uploads = pendingClear ? [photo] : [largeFile, photo];
+    const uploads = largeFileOnly ? [largeFile] : pendingClear ? [photo] : [largeFile, photo];
     visible = [...visible, ...uploads];
     const expectedIds = visible.map(attachment => attachment.id).sort();
     await act(async () => {
       for (const attachment of uploads) hook.current.syncUploadedAttachment(attachment);
     });
 
-    const reopenDraft = async () => {
+    const reopenDraft = async (ids = expectedIds) => {
       visible = [];
       hook.rerender({ sessionKey: 'another-task' });
       await act(async () => {});
       expect(visible).toEqual([]);
       hook.rerender({ sessionKey });
       await act(async () => {});
-      expect(visible.map(attachment => attachment.id).sort()).toEqual(expectedIds);
+      expect(visible.map(attachment => attachment.id).sort()).toEqual(ids);
     };
     await reopenDraft();
     if (pendingClear) {
@@ -1830,8 +1832,17 @@ describe('useSyncedComposerDraft', () => {
       await act(async () => {});
     }
     await reopenDraft();
-    expect(hostAttachments.map(attachment => attachment.id)).toEqual(pendingClear ? [photo.id] : [existing.id, photo.id]);
-    expect(mutations).toEqual(pendingClear ? ['clear', 'addAttachment'] : ['addAttachment']);
+    const expectedHostIds = largeFileOnly ? [] : pendingClear ? [photo.id] : [existing.id, photo.id];
+    const expectedMutations = largeFileOnly ? ['clear'] : pendingClear ? ['clear', 'addAttachment'] : ['addAttachment'];
+    expect(hostAttachments.map(attachment => attachment.id)).toEqual(expectedHostIds);
+    expect(mutations).toEqual(expectedMutations);
+    if (largeFileOnly) {
+      revision += 1;
+      await reopenDraft();
+      revision += 1;
+      clearedAt = (clearedAt ?? 0) + 1;
+      await reopenDraft([]);
+    }
   });
 
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {

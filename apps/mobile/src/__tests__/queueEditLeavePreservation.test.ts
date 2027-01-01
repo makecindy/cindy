@@ -201,6 +201,9 @@ function mountScreen(opts: {
   deviceId?: string;
   stashedDocument?: ComposerDocument;
   stashedAttachments?: RemoteSerializedAttachment[];
+  readSyncedComposerDraftSync?: (deviceId: string, sessionId: string) => {
+    localAttachments: Array<{ attachment: RemoteSerializedAttachment }>;
+  } | undefined;
   lockCalls: Array<[string, boolean]>;
   deletedUploads: string[];
 }) {
@@ -321,6 +324,7 @@ function mountScreen(opts: {
     auth: { getAccessToken: async () => 'token' },
     releaseUploadedSources: noop,
     discardAllPendingUploads: noop,
+    readSyncedComposerDraftSync: opts.readSyncedComposerDraftSync ?? noop,
     discardMobileUploadedAttachment: (attachment: RemoteSerializedAttachment) => {
       opts.deletedUploads.push(attachment.id);
     },
@@ -525,6 +529,29 @@ afterEach(() => {
   authOwnerTesting.reset();
   revokedDevicesStore.clearAll();
   remoteSessionStore.clear();
+});
+
+it('keeps a completed upload referenced by the original task draft when leaving', () => {
+  setMobileAuthOwner('user-1');
+  const retained = image('retained');
+  const discarded = image('transient');
+  const deletedUploads: string[] = [];
+  const session = makeSession('task-1');
+  remoteSessionStore.setDeviceSessions('device-1', 'Mac', [session]);
+  const screen = mountScreen({
+    session,
+    lockCalls: [],
+    deletedUploads,
+    stashedAttachments: [retained, discarded],
+    readSyncedComposerDraftSync: (deviceId, sessionId) => deviceId === 'device-1' && sessionId === session.id
+      ? { localAttachments: [{ attachment: retained }] }
+      : undefined,
+  });
+
+  screen.leave('switch-drawer');
+
+  expect(screen.attachmentsRef.current).toEqual([]);
+  expect(deletedUploads).toEqual([discarded.id]);
 });
 
 describe('mobile queued message edit preservation across navigation', () => {

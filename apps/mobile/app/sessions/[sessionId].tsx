@@ -2025,8 +2025,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const messageFileIds = editing
       ? queueEditMessageFileIds(editing, remoteSessionStore.getInputProjection(sessionId))
       : null;
+    const retainedUploads = readSyncedComposerDraftSync(deviceId, sessionId)?.localAttachments;
     for (const attachment of attachmentsById.values()) {
       if (messageFileIds?.has(attachment.id)) continue;
+      if (retainedUploads?.some(item => item.attachment.path === attachment.path)) continue;
       discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
     }
   };
