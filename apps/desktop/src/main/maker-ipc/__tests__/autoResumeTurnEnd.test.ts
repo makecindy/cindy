@@ -48,4 +48,16 @@ describe('held auto-resume turn ending', () => {
     holds.reconcileHeldTurnEndForAutoResume('task');
     expect(marked).toHaveBeenCalledWith('task', expect.objectContaining({ type: 'done', data: { silentStop: true } }));
   });
+
+  it('gives a later turn its own held ending', () => {
+    const { holds, marked } = setup();
+    holds.noteTurnEndHeldForAutoResume('task', { ...identity, type: 'error', data: { message: 'first' } } as never);
+    holds.noteTurnEndHeldForAutoResume('task', {
+      sessionInstanceId: 'instance', sessionTurnGeneration: 3, type: 'done', data: { silentStop: true },
+    } as never);
+    holds.reconcileHeldTurnEndForAutoResume('task');
+    expect(marked).toHaveBeenCalledWith('task', expect.objectContaining({
+      sessionTurnGeneration: 3, type: 'done', data: { silentStop: true },
+    }));
+  });
 });

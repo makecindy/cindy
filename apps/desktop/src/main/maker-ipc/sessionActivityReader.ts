@@ -21,7 +21,14 @@ export interface SessionActivityReaderDeps {
 export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
   return async (sessionId: string): Promise<SessionActivitySnapshot> => {
     const live = deps.getLiveSnapshot(sessionId);
-    if (live) return live;
+    if (live) {
+      // A settled live snapshot only knows "done": say how the run really ended when it was not a normal finish.
+      if (live.phase !== 'completed' || live.currentTurnActive === true) return live;
+      const turnEnd = await deps.getLatestTurnEnd?.(sessionId, live.startedAtMs).catch(() => null);
+      return turnEnd && turnEnd.reason !== 'completed'
+        ? { ...live, currentActionSummary: summarizeTurnEnd(turnEnd) }
+        : live;
+    }
 
     const provisioning = deps.getProvisioningSnapshot?.(sessionId) ?? null;
     if (provisioning) {

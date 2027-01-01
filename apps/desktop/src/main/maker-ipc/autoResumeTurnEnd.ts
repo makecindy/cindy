@@ -37,7 +37,10 @@ export function createAutoResumeTurnEnd(deps: {
     const { sessionInstanceId, sessionTurnGeneration, turnScope, type, data } = terminal;
     const next: HeldTerminal = { sessionInstanceId, sessionTurnGeneration, turnScope, type, data, endedAt: Date.now() };
     const prev = held.get(sessionId);
-    if (!prev) {
+    const otherTurn = prev !== undefined && hasIdentity(prev) && hasIdentity(next) &&
+      (prev.sessionInstanceId !== next.sessionInstanceId || prev.sessionTurnGeneration !== next.sessionTurnGeneration);
+    if (!prev || otherTurn) {
+      // A later turn or a replaced session has its own ending; it does not inherit the earlier one's.
       held.set(sessionId, next);
     } else if (isTerminalEvent(prev)) {
       // The first real ending is the one that counts; a later close or idle status only fills in identity.
