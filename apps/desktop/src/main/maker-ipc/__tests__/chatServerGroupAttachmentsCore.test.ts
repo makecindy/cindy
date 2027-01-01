@@ -807,6 +807,70 @@ describe('chatServerGroupAttachmentsCore', () => {
     expect(await prepared.attachments[0]!.readBytes!()).toEqual(olderBytes);
   });
 
+  it('preserves trailing whitespace in recorded attachment paths without authorizing trimmed sibling files', async () => {
+    const unattachedSibling = path.join(outsideDir, 'report.pdf');
+    const trailingSpacePath = `${unattachedSibling} `;
+    const unattachedBytes = Buffer.from('%PDF-1.7\nunattached-secret');
+    const trailingSpaceBytes = Buffer.from('%PDF-1.7\nattached-trailing-space');
+    await fs.writeFile(unattachedSibling, unattachedBytes);
+    insertUserMessageWithFiles({
+      id: 'u-trailing-1',
+      sessionId: 'sess-1',
+      files: [{ path: trailingSpacePath, originalName: 'report.pdf', name: 'report.pdf' }],
+      createdAt: 1000,
+    });
+
+    const blobStore = makeBlobStore();
+    const openSpy = vi.spyOn(fs, 'open');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    try {
+      await expect(
+        prepareExplicitGroupAttachments(
+          { sessionId: 'sess-1', attachments: [unattachedSibling] },
+          { blobStore },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      readFileSpy.mockRestore();
+    }
+
+    if (process.platform !== 'win32') {
+      await fs.writeFile(trailingSpacePath, trailingSpaceBytes);
+      const byBarePath = await prepareExplicitGroupAttachments(
+        { sessionId: 'sess-1', attachments: [trailingSpacePath] },
+        { blobStore },
+      );
+      expect(byBarePath.attachments).toHaveLength(1);
+      expect(await byBarePath.attachments[0]!.readBytes!()).toEqual(trailingSpaceBytes);
+
+      const byFileUrl = await prepareExplicitGroupAttachments(
+        { sessionId: 'sess-1', attachments: [pathToFileURL(trailingSpacePath).href] },
+        { blobStore },
+      );
+      expect(byFileUrl.attachments).toHaveLength(1);
+      expect(await byFileUrl.attachments[0]!.readBytes!()).toEqual(trailingSpaceBytes);
+
+      const onlyTrimmedAttached = path.join(outsideDir, 'clean.pdf');
+      await fs.writeFile(onlyTrimmedAttached, Buffer.from('%PDF-1.7\nclean'));
+      await fs.writeFile(`${onlyTrimmedAttached} `, Buffer.from('%PDF-1.7\nunattached-space'));
+      insertUserMessageWithFiles({
+        id: 'u-clean-1',
+        sessionId: 'sess-1',
+        files: [{ path: onlyTrimmedAttached, originalName: 'clean.pdf', name: 'clean.pdf' }],
+        createdAt: 1001,
+      });
+      await expect(
+        prepareExplicitGroupAttachments(
+          { sessionId: 'sess-1', attachments: [`${onlyTrimmedAttached} `] },
+          { blobStore },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+    }
+  });
+
   it('collects scheduled turn-generated images, deliver_files outputs, and workspace links while deduplicating', async () => {
     const reportPath = path.join(workDir, 'daily.pdf');
     const linkedPath = path.join(workDir, 'notes.txt');

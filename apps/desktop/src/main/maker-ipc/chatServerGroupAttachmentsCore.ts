@@ -168,7 +168,7 @@ function extractUserMessageFileRecords(contentRaw: string, messageId: string): S
   for (const entry of parsed.files) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const record = entry as Record<string, unknown>;
-    const rawPath = typeof record.path === 'string' ? record.path.trim() : '';
+    const rawPath = typeof record.path === 'string' ? record.path : '';
     if (
       !rawPath
       || rawPath.length > 4096
@@ -621,8 +621,9 @@ export async function prepareExplicitGroupAttachments(
 
   for (const rawEntry of input.attachments) {
     await checkCurrent();
-    const raw = typeof rawEntry === 'string' ? rawEntry.trim() : '';
-    if (!raw || raw.length > 4096) {
+    const rawString = typeof rawEntry === 'string' ? rawEntry : '';
+    const raw = rawString.trim();
+    if (!raw || rawString.length > 4096) {
       throw new GroupAttachmentError('INVALID_ATTACHMENT', '附件路径或媒体地址无效。');
     }
 
@@ -693,11 +694,14 @@ export async function prepareExplicitGroupAttachments(
     if (scope.remoteHostId) {
       throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '当前任务没有可用的本地工作目录，无法附加本地文件。');
     }
+    const localInput = !SUPPORTED_LOCAL_SCHEME_RE.test(raw) && rawString.trimStart() === rawString
+      ? rawString
+      : raw;
     const hasWorkspace = Boolean(scope.workingDir && root && lexicalRoot);
     const decodedSource = hasWorkspace
-      ? resolveReplyLocalPath(raw, scope.workingDir!)
-      : resolveAbsoluteLocalPathWithoutWorkDir(raw);
-    const literalSource = resolveLiteralBareLocalPath(raw, hasWorkspace ? scope.workingDir! : null);
+      ? resolveReplyLocalPath(localInput, scope.workingDir!)
+      : resolveAbsoluteLocalPathWithoutWorkDir(localInput);
+    const literalSource = resolveLiteralBareLocalPath(localInput, hasWorkspace ? scope.workingDir! : null);
     const source = decodedSource ?? literalSource;
     if (!source) {
       if (!hasWorkspace) {
