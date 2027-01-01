@@ -4505,6 +4505,7 @@ function createHarness(opts?: {
   onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
   onStoppedTurnRelease?: AgentInputCoordinatorDeps['onStoppedTurnRelease'];
   restoreLocalTaskActionGuard?: AgentInputCoordinatorDeps['restoreLocalTaskActionGuard'];
+  verifyRestoredPeerQueueItems?: AgentInputCoordinatorDeps['verifyRestoredPeerQueueItems'];
   captureLiveQuotaRecovery?: ConstructorParameters<typeof AgentInputCoordinator>[1];
 }) {
   let running = false;
@@ -4686,6 +4687,7 @@ function createHarness(opts?: {
     ...(opts?.isAwaitingBackgroundTasks ? { isAwaitingBackgroundTasks: opts.isAwaitingBackgroundTasks } : {}),
     ...(opts?.hasPendingAgentSwitch ? { hasPendingAgentSwitch: opts.hasPendingAgentSwitch } : {}),
     ...(opts?.remoteStartupRecovery ? { remoteStartupRecovery: opts.remoteStartupRecovery } : {}),
+    ...(opts?.verifyRestoredPeerQueueItems ? { verifyRestoredPeerQueueItems: opts.verifyRestoredPeerQueueItems } : {}),
     isLiveTurnRunning: () => {
       if (liveRunningOverride === 'unknown') return undefined;
       return liveRunningOverride === null ? running : liveRunningOverride;
@@ -27485,6 +27487,44 @@ describe('usage-limit wait (ordinary tasks)', () => {
     }));
     await h.coordinator.ensureQueueRestored(sid);
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+  });
+
+  it('preserves unverified Codex retry guard when restored Orca peer item text is updated during verification', async () => {
+    const sid = 'restored-codex-retry-peer-updated';
+    let latestSnapshotItems: Array<AgentInputQueuedMessage & { codexAccountReadRetry?: boolean }> = [];
+    const h = createHarness({
+      verifyRestoredPeerQueueItems: async () => new Map([
+        ['peer-retry-1', { action: 'allow', updatedText: 'updated peer body' }],
+      ]),
+    });
+    h.persistQueueSnapshot.mockImplementation((_sid, items) => {
+      latestSnapshotItems = items as Array<AgentInputQueuedMessage & { codexAccountReadRetry?: boolean }>;
+    });
+    const peerItem = makeItem('peer-retry-1', 'old peer body', {
+      origin: { kind: 'orca', senderRole: 'worker', senderLabel: 'Worker A', displayText: 'old peer body' },
+      orcaPeerDelivery: { peerRole: 'peer', deliveryState: 'queued' },
+    }) as AgentInputQueuedMessage & { codexAccountReadRetry?: boolean };
+    peerItem.codexAccountReadRetry = true;
+    h.setLoadQueueSnapshot(async () => ({
+      items: [peerItem],
+      orcaReportsStopped: false,
+      queuePausedByUser: true,
+    }));
+
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(h.coordinator.getProjection(sid).pendingQueue[0]?.origin).toMatchObject({ displayText: 'updated peer body' });
+    expect(latestSnapshotItems[0]?.codexAccountReadRetry).toBe(true);
+
+    h.coordinator.resume(sid, { approveUnverifiedCodexRetry: false });
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0][1]).toMatchObject({ content: expect.stringContaining('updated peer body') });
   });
 
   it.each(['continue', 'stop', 'close', 'delete', 'other-error'] as const)('supplier restart continuation is once-only and respects %s', async action => {

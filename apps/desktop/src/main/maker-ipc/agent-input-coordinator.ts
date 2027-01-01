@@ -2864,7 +2864,7 @@ export class AgentInputCoordinator {
               && verdict.updatedText !== undefined
               && verdict.updatedText !== (entry.origin?.kind === 'orca' ? entry.origin.displayText : undefined)
             ) {
-              restoredQueue[i] = rebuildQueuedOrcaPeerMessage(entry, verdict.updatedText);
+              Object.assign(entry, rebuildQueuedOrcaPeerMessage(entry, verdict.updatedText));
               modified = true;
             }
           }
@@ -4098,7 +4098,9 @@ export class AgentInputCoordinator {
           verdict.updatedText !== undefined
           && verdict.updatedText !== (effectiveItem.origin?.kind === 'orca' ? effectiveItem.origin.displayText : undefined)
         ) {
-          effectiveItem = rebuildQueuedOrcaPeerMessage(effectiveItem, verdict.updatedText);
+          const rebuilt = rebuildQueuedOrcaPeerMessage(effectiveItem, verdict.updatedText);
+          this.preserveCodexAccountReadRetry(effectiveItem, rebuilt);
+          effectiveItem = rebuilt;
           if (fromQueue) {
             const latestState = this.getState(sessionId);
             const idx = latestState.pendingQueue.findIndex((queued) => queued.clientId === effectiveItem.clientId);
@@ -4531,7 +4533,9 @@ export class AgentInputCoordinator {
         verdict.updatedText !== undefined
         && verdict.updatedText !== (item.origin?.kind === 'orca' ? item.origin.displayText : undefined)
       ) {
-        item = rebuildQueuedOrcaPeerMessage(item, verdict.updatedText);
+        const rebuilt = rebuildQueuedOrcaPeerMessage(item, verdict.updatedText);
+        this.preserveCodexAccountReadRetry(item, rebuilt);
+        item = rebuilt;
         if (steersStoredQueueItem) {
           const latestState = this.getState(sessionId);
           const idx = latestState.pendingQueue.findIndex((queued) => queued.clientId === item.clientId);
@@ -7172,6 +7176,7 @@ export class AgentInputCoordinator {
           },
         };
         const rebuilt = rebuildQueuedOrcaPeerMessage(nextSurvivor, content);
+        for (const target of presentTargets) this.preserveCodexAccountReadRetry(target, rebuilt);
         if (lockHolder) {
           const holders = state.queueEditLocks.get(rebuilt.clientId) ?? new Set<string>();
           holders.add(lockHolder);
@@ -7237,6 +7242,7 @@ export class AgentInputCoordinator {
     if (idx < 0) return false;
     const current = state.pendingQueue[idx]!;
     const rebuilt = rebuildQueuedOrcaPeerMessage(current, text);
+    this.preserveCodexAccountReadRetry(current, rebuilt);
     if (revision !== undefined && rebuilt.orcaPeerDelivery) {
       rebuilt.orcaPeerDelivery = { ...rebuilt.orcaPeerDelivery, teamMessageRevision: revision };
     }
