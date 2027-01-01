@@ -125,6 +125,7 @@ export function parsePackageArgs(argv, defaults = {}) {
     skipSmoke: false,
     allowUnsigned: false,
     ciArtifact: false,
+    updateParts: false,
     noSign: false,
     vendors: null,
     stage: null,
@@ -163,11 +164,12 @@ export function parsePackageArgs(argv, defaults = {}) {
       case '--skip-smoke': out.skipSmoke = true; break;
       case '--ci-artifact': out.ciArtifact = true; break;
       case '--allow-unsigned': out.allowUnsigned = true; break;
+      case '--update-parts': out.updateParts = true; break;
       case '--no-sign': out.noSign = true; out.allowUnsigned = true; break;
       case '--vendors': out.vendors = takeValue(a, i); i++; break;
       case '--stage': out.stage = takeValue(a, i); i++; break;
       default:
-        throw new Error(`未知参数: ${a}(支持 --platform/--arch/--region/--version/--skip-smoke/--allow-unsigned/--no-sign/--vendors/--stage/--ci-artifact)`);
+        throw new Error(`未知参数: ${a}(支持 --platform/--arch/--region/--version/--skip-smoke/--allow-unsigned/--no-sign/--vendors/--stage/--ci-artifact/--update-parts)`);
     }
   }
 
@@ -230,6 +232,9 @@ export function parsePackageArgs(argv, defaults = {}) {
     if (!MANAGED_HOST_SWITCHES.includes(out.managedHostSwitch)) {
       throw new Error(`不支持的 --managed-host-switch: ${out.managedHostSwitch}(可选 ${MANAGED_HOST_SWITCHES.join('/')})`);
     }
+  }
+  if (out.updateParts && (out.platform !== 'darwin' || out.versionSpec === null || out.stage !== null || out.allowUnsigned)) {
+    throw new Error('--update-parts 只用于在本机完成签名和公证的 macOS 有版本打包');
   }
   if (out.skipSmoke && out.versionSpec !== null && !out.ciArtifact) throw new Error(SKIP_SMOKE_REJECTED);
   out.vendors ??= out.versionSpec !== null ? 'pinned' : null;
