@@ -111,7 +111,7 @@ export function createWaitingMoveSettlement<S extends WaitingScope>(ports: {
               return cancelled;
             }
             if (directoryBusy) {
-              scope.save({ ...record, waitingForTurn: Date.now(), waitingFor: 'directory' });
+              ports.publish(scope, { ...record, waitingForTurn: Date.now(), waitingFor: 'directory' });
               return;
             }
             if (members.some(ports.busy)) return;
