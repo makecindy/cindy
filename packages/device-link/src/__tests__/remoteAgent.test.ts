@@ -435,6 +435,31 @@ describe('remote agent channel', () => {
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true })).toMatchObject({ pluginEngines: true, agents: [{ kind: 'pi', available: true }] });
   });
 
+  it('parses optional personalFileDeltaCache capabilities and cache-miss error code', () => {
+    const caps = { version: 1, agents: [], maxRuns: 4, uploadChunkBytes: 1024, maxPayloadBytes: 4096 };
+    expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('personalFileDeltaCache');
+    expect(parseRemoteAgentCaps({ ...caps, personalFileDeltaCache: { version: 1, maxBytes: 1024 * 1024 } }).personalFileDeltaCache)
+      .toEqual({ version: 1, maxBytes: 1024 * 1024 });
+    expect(parseRemoteAgentCaps({
+      ...caps,
+      personalFileDeltaCache: { version: 1, bucketId: runId, evictionSeq: 3, maxBytes: 2048 },
+    }).personalFileDeltaCache).toEqual({ version: 1, bucketId: runId, evictionSeq: 3, maxBytes: 2048 });
+    for (const invalid of [
+      null,
+      'v1',
+      { version: 2, maxBytes: 1024 },
+      { version: 1, maxBytes: 0 },
+      { version: 1, maxBytes: -1 },
+      { version: 1, bucketId: runId, maxBytes: 1024 },
+      { version: 1, evictionSeq: 0, maxBytes: 1024 },
+      { version: 1, bucketId: '../bad', evictionSeq: 0, maxBytes: 1024 },
+      { version: 1, bucketId: runId, evictionSeq: -1, maxBytes: 1024 },
+    ]) {
+      expect(parseRemoteAgentCaps({ ...caps, personalFileDeltaCache: invalid })).not.toHaveProperty('personalFileDeltaCache');
+    }
+    expect(remoteAgentErrorCode('[REMOTE_AGENT_PERSONAL_CACHE_MISS] cache evicted')).toBe('REMOTE_AGENT_PERSONAL_CACHE_MISS');
+  });
+
   it('parses every op and drops unknown fields', () => {
     expect(parseRemoteAgentRequest({ op: 'caps', x: 1 })).toEqual({ op: 'caps' });
     expect(parseRemoteAgentRequest({ op: 'open', runId, agentKind: 'pi', payload: { json: { a: 1 } }, extra: 1 }))

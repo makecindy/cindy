@@ -301,6 +301,7 @@ export interface RemoteAgentHandler {
   revalidateModelAccess?(): Promise<void>;
   handle(controller: string, raw: unknown): Promise<unknown>;
   abortAll(reason: RemoteAgentTeardownReason): void;
+  evictPersonalFileCache?(match: (controller: string) => boolean): void;
   abortControllers?(match: (controller: string) => boolean): Promise<void>;
   abortSessions?(sessions: ReadonlyMap<string, ReadonlySet<string>>): Promise<void>;
   abortReshare?(match: (controller: string) => boolean, reshareKey: string): Promise<void>;
@@ -4083,6 +4084,11 @@ function dropControllersBeforeRevocation(
   minDeviceRevocationVersionFor?: (deviceId: string) => number,
   onlyDeviceIds?: ReadonlySet<string>,
 ): string[] {
+  remoteAgentHandler?.evictPersonalFileCache?.(
+    onlyDeviceIds
+      ? (controller) => onlyDeviceIds.has(controller)
+      : (controller) => isSameAccountController(controller),
+  );
   const dropped: string[] = [];
   for (const dst of getTrackedControllerIds()) {
     if (onlyDeviceIds && !onlyDeviceIds.has(dst)) continue;
@@ -4220,6 +4226,7 @@ function purgeRevokedController(
   cause: 'revoked' | 'disconnected by user' = 'revoked',
 ): void {
   stopFilePeers?.(deviceId);
+  remoteAgentHandler?.evictPersonalFileCache?.((controller) => controller === deviceId);
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
   remoteVoiceCall?.()?.controllerGone(deviceId);
   remoteTerminal?.()?.controllerGone(deviceId);

@@ -49,6 +49,7 @@ import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 
 import { cleanupStaleTmpFiles, writeAtomicJsonFile } from './atomicJsonFile.js';
+import { HostPersonalFileCache, type HostPersonalFileCacheOptions } from './personalFileCache.js';
 import { isRecoveryArchiveRunId, newRecoveryArchiveRunId } from '../archiveIdentity.js';
 
 import {
@@ -140,6 +141,7 @@ import {
   normalizeWireCompactionPolicy,
   parseManagedSkillCommand,
   type RemoteAgentOpenPayload,
+  type RemoteAgentPersonalFileCacheReceipt,
   type RemoteAgentWireFile,
   type RemoteAgentWireManagedSkill,
   type RemoteAgentWirePersonal,
@@ -430,6 +432,7 @@ export interface RemoteAgentHostDeps {
   runsRoot: string;
   archiveStartupId?: string;
   archiveGenerationLimit?: number;
+  personalFileCache?: Omit<HostPersonalFileCacheOptions, 'isOwnerCurrent' | 'isControllerAuthorized' | 'now'>;
   readMemory?: HostMemoryReader;
   idleResidentReclaim?: Partial<IdleResidentReclaimPolicy> | false;
   now?: () => number;
@@ -600,6 +603,7 @@ interface Run {
   imageDeliveryEpoch?: number;
   acceptsImageDeliveryReceipts?: boolean;
   acceptsNativeHistoryBackup?: boolean;
+  personalFileCacheReceipt?: RemoteAgentPersonalFileCacheReceipt;
   nativeHistoryCheckpoint?: { token: string; nativeId: string; assistantSha256: string };
   owner: unknown;
   kind: RemoteAgentEngineKind;
@@ -852,6 +856,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const archiveEpoch = deps.archiveStartupId ?? archiveProcessEpoch;
   const archiveGenerationLimit = deps.archiveGenerationLimit ?? 4096;
   const now = deps.now ?? Date.now;
+  const personalFileCache = new HostPersonalFileCache({
+    ...deps.personalFileCache,
+    now,
+    newId: deps.personalFileCache?.newId ?? randomUUID,
+    isOwnerCurrent: deps.isOwnerCurrent,
+    isControllerAuthorized: deps.isControllerAuthorized,
+  });
   function boundProvider(run: Run): string | null {
     return (run.hostSessionId ? deps.readHostedSessionProvider?.(run.hostSessionId) : null)
       ?? run.ownerRoute?.currentProvider() ?? run.providerId ?? null;
@@ -1842,6 +1853,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     for (const [uploadKey, upload] of uploads) {
       if (t - upload.touchedAt > UPLOAD_IDLE_MS) uploads.delete(uploadKey);
     }
+    personalFileCache.sweep();
     let reclaimMs = 0;
     try {
       reclaimMs = idleReclaimMinutes() * 60_000;
@@ -5916,6 +5928,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareConsent: true } : {}),
           ...(guest && deps.reshare && (deps.reshare.canUse?.(controller) ?? true) ? { reshareBatch: true } : {}),
           managedSkills: { digests: managedSkillDigests },
+          personalFileDeltaCache: personalFileCache.describeForCaps(controller),
           ...(cachedSkillDigests ? {
             personalFileCache: {
               digests: cachedSkillDigests.personal,
@@ -5947,7 +5960,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
             }
-            deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch);
+            if (deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch)) {
+              personalFileCache.evictControllers((id) => id === peer);
+            }
             return {};
           }
           if (record.controller !== peer || record.relay || record.directOwnerDeviceId !== controller
@@ -5957,6 +5972,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if ((record.cleanupEpoch ?? 0) > request.directGuest.cleanupEpoch) return {};
           if (record.lastDirectForgetId === request.directGuest.forgetId) return {};
           if (!deps.directGuestExecution.forget(controller, peer, request.directGuest.cleanupEpoch, true)) return {};
+          personalFileCache.evictControllers((id) => id === peer);
           await purgeGuests((run) => run.controller === peer && !run.relayKey,
             (item) => item.controller === peer && !item.relay && item.directOwnerDeviceId === controller,
             false, request.directGuest.forgetId, request.directGuest.cleanupEpoch);
@@ -5995,7 +6011,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const existing = runs.get(key(controller, request.runId));
         if (existing) {
           discardPayload(controller, request.payload);
-          return {};
+          return existing.personalFileCacheReceipt ? { personalFileCache: existing.personalFileCacheReceipt } : {};
         }
         const openTiming = receivedOpen ?? openTimingOf(controller, request.payload);
         const controllerTrust = trustOf(controller);
@@ -6093,6 +6109,21 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (controllerTrust === 'guest' && relayKey && deps.reshare && !deps.reshare.allows(controller, reshareKey)) {
           if (reshareKey) fail('REMOTE_AGENT_RESHARE_NOT_ALLOWED', 'the owner of this computer has not agreed to this user');
           failProviderNotAllowed();
+        }
+        let deltaPersonal: RemoteAgentWirePersonal | undefined;
+        if (payload.personal.fileCache) {
+          if (relayKey) fail('REMOTE_AGENT_INVALID', 'personal file cache is not supported on relayed runs');
+          if (pluginEngine && payload.options.localApplication) {
+            const { fileCache: _ignoredFileCache, ...restPersonal } = payload.personal;
+            payload = { ...payload, personal: restPersonal };
+          } else {
+            const resolvedCache = personalFileCache.resolve(controller, payload.personal);
+            if ('miss' in resolvedCache) {
+              fail('REMOTE_AGENT_PERSONAL_CACHE_MISS', 'cached personal files are no longer available');
+            }
+            deltaPersonal = resolvedCache.personal;
+            payload = { ...payload, personal: deltaPersonal };
+          }
         }
         const rawPersonalForCache = trust === 'owner' && !relayKey ? payload.personal : null;
         if (trust === 'guest') {
@@ -6269,7 +6300,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         if (runs.has(key(controller, request.runId))) {
           reserved?.release();
-          return {};
+          const existingRun = runs.get(key(controller, request.runId));
+          return existingRun?.personalFileCacheReceipt ? { personalFileCache: existingRun.personalFileCacheReceipt } : {};
         }
         const assertOpenAllowed = () => {
           assertRelayResumeCurrent?.();
@@ -6314,7 +6346,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
           assertOpenAllowed();
           await prepareRunCapacity(controller, trust, request.runId, payload, assertOpenAllowed, onDenied, signal);
-          if (runs.has(key(controller, request.runId))) { reserved?.release(); return {}; }
+          if (runs.has(key(controller, request.runId))) {
+            reserved?.release();
+            const existingRun = runs.get(key(controller, request.runId));
+            return existingRun?.personalFileCacheReceipt ? { personalFileCache: existingRun.personalFileCacheReceipt } : {};
+          }
           if (archiveMarker) {
             await fsp.mkdir(archiveMarker, { recursive: true, mode: 0o700 }).catch(error => {
               if (error.code !== 'ENOENT') throw error;
@@ -6323,7 +6359,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             if (runs.has(key(controller, request.runId))) {
               await clearArchiveMarker(archiveMarker);
               reserved?.release();
-              return {};
+              const existingRun = runs.get(key(controller, request.runId));
+              return existingRun?.personalFileCacheReceipt ? { personalFileCache: existingRun.personalFileCacheReceipt } : {};
             }
           }
           if (skillCachePersist) {
@@ -6441,6 +6478,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const starting = startRun(run, payload, assertRelayResumeCurrent).finally(() => { startingRuns.delete(run); });
           runStarts.set(run, starting);
           void starting;
+        }
+        if (deltaPersonal) {
+          const receipt = !blockedResumeMember && !disposed && deps.isOwnerCurrent(openOwner)
+            && deps.isControllerAuthorized(controller) && (!guestExecution || guestExecution.current())
+            ? personalFileCache.commit(controller, openOwner, deltaPersonal)
+            : { version: 1 as const, evictionSeq: 0, complete: false };
+          if (receipt) {
+            run.personalFileCacheReceipt = receipt;
+            return { personalFileCache: receipt };
+          }
         }
         return {};
       }
@@ -6580,6 +6627,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return null;
     },
     async abortAll(reason: RemoteAgentTeardownReason = 'navigation'): Promise<void> {
+      personalFileCache.clear();
       textJobs.cancel(() => true);
       await Promise.all([...runs.values()].map((run) => finishForHostStop(run, reason)));
     },
@@ -6592,7 +6640,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             && deps.providerAccess?.restricted?.(run.providerId, run.controller, run.sessionId)))
         .map(run => finishRun(run, 'access-revoked', 'navigation')));
     },
+    evictPersonalFileCache(match: (controller: string) => boolean): void {
+      personalFileCache.evictControllers(match);
+    },
     async abortControllers(match: (controller: string) => boolean): Promise<void> {
+      personalFileCache.evictControllers(match);
       textJobs.cancel(match);
       await Promise.all([...runs.values()]
         .filter((run) => match(run.controller))
@@ -6610,6 +6662,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     },
     async purgeControllers(match: (controller: string) => boolean, requireComplete = false, guard?: () => void): Promise<void> {
       textJobs.cancel(match);
+      personalFileCache.evictControllers(match);
       await purgeGuests((run) => match(run.controller), (record) => match(record.controller), true,
         undefined, undefined, requireComplete, guard);
     },
@@ -6665,6 +6718,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (sweepTimer) clearInterval(sweepTimer);
       sweepTimer = null;
       disposed = true;
+      personalFileCache.dispose();
       memoryReclaimInFlight.clear();
       memorySampler.dispose();
       textJobs.cancel(() => true);

@@ -12,10 +12,20 @@ export interface StartupExecServerStats {
   forwarded: number;
 }
 
+export interface StartupPersonalCacheStats {
+  mode: 'full' | 'incremental';
+  cachedFiles: number;
+  inlineFiles: number;
+  cachedBytes: number;
+  inlineBytes: number;
+  fallback?: true;
+}
+
 export interface StartupPayloadStats {
   uploadBytes?: number;
   chunks?: number;
   fieldBytes?: Record<string, number>;
+  personalCache?: StartupPersonalCacheStats;
 }
 
 const OPEN_PAYLOAD_SIZE_FIELDS = [
