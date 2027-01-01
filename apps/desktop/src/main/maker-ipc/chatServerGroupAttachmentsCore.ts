@@ -607,15 +607,13 @@ export async function prepareExplicitGroupAttachments(
     candidates: readonly string[],
   ): Promise<{ record: SessionUserAttachmentRecord; recordedParentReal: string | null } | null> => {
     for (const candidate of candidates) {
-      const hit = await matchInUserAttachmentRecords(scannedUserAttachments, candidate);
-      if (hit) return hit;
-    }
-    while (!userAttachmentScanExhausted) {
-      const added = await loadNextUserAttachmentPage();
-      if (!added.length) continue;
-      for (const candidate of candidates) {
-        const hit = await matchInUserAttachmentRecords(added, candidate);
-        if (hit) return hit;
+      const cachedHit = await matchInUserAttachmentRecords(scannedUserAttachments, candidate);
+      if (cachedHit) return cachedHit;
+      while (!userAttachmentScanExhausted) {
+        const added = await loadNextUserAttachmentPage();
+        if (!added.length) continue;
+        const pageHit = await matchInUserAttachmentRecords(added, candidate);
+        if (pageHit) return pageHit;
       }
     }
     return null;

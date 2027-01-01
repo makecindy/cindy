@@ -695,6 +695,59 @@ describe('chatServerGroupAttachmentsCore', () => {
       category: 'file',
       mimeType: 'application/octet-stream',
     });
+
+    insertSession('sess-percent-pages', workDir);
+    const literalPdf = path.join(outsideDir, 'Page%20Doc.pdf');
+    const decodedPdf = path.join(outsideDir, 'Page Doc.pdf');
+    const warmCachePdf = path.join(outsideDir, 'warm-cache.pdf');
+    const literalBytes = Buffer.from('%PDF-1.7\nliteral-A');
+    const decodedBytes = Buffer.from('%PDF-1.7\ndecoded-B');
+    const warmBytes = Buffer.from('%PDF-1.7\nwarm-C');
+    await fs.writeFile(literalPdf, literalBytes);
+    await fs.writeFile(decodedPdf, decodedBytes);
+    await fs.writeFile(warmCachePdf, warmBytes);
+
+    insertUserMessageWithFiles({
+      id: 'u-pp-literal',
+      sessionId: 'sess-percent-pages',
+      files: [{ path: literalPdf, originalName: 'Page%20Doc.pdf', name: 'Page%20Doc.pdf' }],
+      createdAt: 1000,
+    });
+    insertUserMessageWithFiles({
+      id: 'u-pp-decoded',
+      sessionId: 'sess-percent-pages',
+      files: [{ path: decodedPdf, originalName: 'Page Doc.pdf', name: 'Page Doc.pdf' }],
+      createdAt: 1001,
+    });
+    for (let i = 1; i <= 48; i += 1) {
+      insertUserMessageWithFiles({
+        id: `u-pp-filler-${i}`,
+        sessionId: 'sess-percent-pages',
+        files: [{ path: path.join(outsideDir, `filler-${i}.pdf`), name: `filler-${i}.pdf` }],
+        createdAt: 1001 + i,
+      });
+    }
+    insertUserMessageWithFiles({
+      id: 'u-pp-warm',
+      sessionId: 'sess-percent-pages',
+      files: [{ path: warmCachePdf, originalName: 'warm-cache.pdf', name: 'warm-cache.pdf' }],
+      createdAt: 1100,
+    });
+
+    const coldLiteral = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-percent-pages', attachments: [literalPdf] },
+      { blobStore },
+    );
+    expect(coldLiteral.attachments).toHaveLength(1);
+    expect(coldLiteral.attachments[0]?.name).toBe('Page%20Doc.pdf');
+    expect(await coldLiteral.attachments[0]!.readBytes!()).toEqual(literalBytes);
+
+    const warmThenLiteral = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-percent-pages', attachments: [warmCachePdf, literalPdf] },
+      { blobStore },
+    );
+    expect(warmThenLiteral.attachments.map(item => item.name)).toEqual(['warm-cache.pdf', 'Page%20Doc.pdf']);
+    expect(await warmThenLiteral.attachments[1]!.readBytes!()).toEqual(literalBytes);
   });
 
   it('finds earlier session attachments past 2000 plain-text messages with empty files arrays and 55 newer file messages', async () => {
