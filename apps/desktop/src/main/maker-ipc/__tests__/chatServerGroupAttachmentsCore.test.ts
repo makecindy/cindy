@@ -603,25 +603,147 @@ describe('chatServerGroupAttachmentsCore', () => {
     await expect(preparedRewound.attachments[0]!.readBytes!()).rejects.toMatchObject({
       message: 'ATTACHMENT_UNAVAILABLE',
     });
+
+    const inFlightAtt = path.join(outsideDir, 'in-flight-mutated.pdf');
+    await fs.writeFile(inFlightAtt, Buffer.from('%PDF-1.7\nin-flight-body-initial'));
+    insertUserMessageWithFiles({
+      id: 'u-sec-inflight',
+      sessionId: 'sess-1',
+      files: [{ path: inFlightAtt, name: 'in-flight-mutated.pdf' }],
+      createdAt: 1002,
+    });
+    const preparedInFlight = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [inFlightAtt] },
+      { blobStore },
+    );
+    const realInFlight = await fs.realpath(inFlightAtt);
+    const originalOpen = fs.open.bind(fs);
+    let mutatedDuringRead = false;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (targetPath, flags, mode) => {
+      const handle = await originalOpen(targetPath, flags, mode);
+      if (String(targetPath) !== realInFlight || mutatedDuringRead) return handle;
+      const originalRead = handle.read.bind(handle);
+      let releaseRead!: () => void;
+      const paused = new Promise<void>(resolve => { releaseRead = resolve; });
+      let hitRead = false;
+      handle.read = (async (...args: Parameters<typeof handle.read>) => {
+        const result = await originalRead(...args);
+        if (!hitRead) {
+          hitRead = true;
+          mutatedDuringRead = true;
+          await fs.appendFile(inFlightAtt, '\nmutated-mid-read');
+          releaseRead();
+          await paused;
+        }
+        return result;
+      }) as typeof handle.read;
+      return handle;
+    });
+    try {
+      await expect(preparedInFlight.attachments[0]!.readBytes!()).rejects.toMatchObject({
+        message: 'ATTACHMENT_UNAVAILABLE',
+      });
+      expect(mutatedDuringRead).toBe(true);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
-  it('paginates across more than 50 user messages with files to authorize earlier session attachments', async () => {
+  it('matches literal percent-encoded filenames by both bare path and file URL while preserving workspace symlink MIME behavior', async () => {
+    const percentPdf = path.join(outsideDir, 'Q1%20Report.pdf');
+    const percentBytes = Buffer.from('%PDF-1.7\npercent-literal');
+    await fs.writeFile(percentPdf, percentBytes);
+    insertUserMessageWithFiles({
+      id: 'u-percent-1',
+      sessionId: 'sess-1',
+      files: [{ path: percentPdf, originalName: 'Q1%20Report.pdf', name: 'Q1%20Report.pdf' }],
+      createdAt: 1000,
+    });
+
+    const targetWorkspacePdf = path.join(workDir, 'file.pdf');
+    const extensionlessLink = path.join(workDir, 'report');
+    await fs.writeFile(targetWorkspacePdf, Buffer.from('%PDF-1.7\nworkspace-target'));
+    await fs.symlink(targetWorkspacePdf, extensionlessLink);
+
+    const blobStore = makeBlobStore();
+    const byBarePath = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [percentPdf] },
+      { blobStore },
+    );
+    expect(byBarePath.attachments).toHaveLength(1);
+    expect(byBarePath.attachments[0]).toMatchObject({
+      name: 'Q1%20Report.pdf',
+      mimeType: 'application/pdf',
+      size: percentBytes.length,
+    });
+    expect(await byBarePath.attachments[0]!.readBytes!()).toEqual(percentBytes);
+
+    const byFileUrl = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [pathToFileURL(percentPdf).href] },
+      { blobStore },
+    );
+    expect(byFileUrl.attachments).toHaveLength(1);
+    expect(byFileUrl.attachments[0]?.name).toBe('Q1%20Report.pdf');
+
+    const workspacePrepared = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: ['report'] },
+      { blobStore },
+    );
+    expect(workspacePrepared.attachments).toHaveLength(1);
+    expect(workspacePrepared.attachments[0]).toMatchObject({
+      name: 'report',
+      category: 'file',
+      mimeType: 'application/octet-stream',
+    });
+  });
+
+  it('finds earlier session attachments past 2000 plain-text messages with empty files arrays and 55 newer file messages', async () => {
     const olderPdf = path.join(outsideDir, 'older-report.pdf');
-    await fs.writeFile(olderPdf, Buffer.from('%PDF-1.7\nolder'));
+    const olderBytes = Buffer.from('%PDF-1.7\nolder');
+    await fs.writeFile(olderPdf, olderBytes);
     insertUserMessageWithFiles({
       id: 'u-old-0',
       sessionId: 'sess-1',
       files: [{ path: olderPdf, originalName: '历史合同.pdf', name: 'older-report.pdf' }],
       createdAt: 1000,
     });
-    for (let i = 1; i <= 55; i += 1) {
-      insertUserMessageWithFiles({
-        id: `u-newer-${i}`,
-        sessionId: 'sess-1',
-        files: [{ path: path.join(outsideDir, `other-${i}.pdf`), name: `other-${i}.pdf` }],
-        createdAt: 1000 + i,
-      });
-    }
+    const insertMsg = sqlite.prepare(
+      'INSERT INTO messages (id, session_id, client_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const seedMany = sqlite.transaction(() => {
+      for (let i = 1; i <= 55; i += 1) {
+        insertMsg.run(
+          `u-newer-${i}`,
+          'sess-1',
+          `client-u-newer-${i}`,
+          'user',
+          JSON.stringify({
+            text: 'newer attachment',
+            images: [],
+            files: [{ path: path.join(outsideDir, `other-${i}.pdf`), name: `other-${i}.pdf` }],
+          }),
+          null,
+          null,
+          1000 + i,
+          null,
+        );
+      }
+      const emptyFilesEnvelope = JSON.stringify({ text: 'plain chat turn', images: [], files: [] });
+      for (let i = 1; i <= 2005; i += 1) {
+        insertMsg.run(
+          `u-plain-${i}`,
+          'sess-1',
+          `client-u-plain-${i}`,
+          'user',
+          emptyFilesEnvelope,
+          null,
+          null,
+          2000 + i,
+          null,
+        );
+      }
+    });
+    seedMany();
 
     const prepared = await prepareExplicitGroupAttachments(
       { sessionId: 'sess-1', attachments: [olderPdf] },
@@ -629,6 +751,7 @@ describe('chatServerGroupAttachmentsCore', () => {
     );
     expect(prepared.attachments).toHaveLength(1);
     expect(prepared.attachments[0]?.name).toBe('历史合同.pdf');
+    expect(await prepared.attachments[0]!.readBytes!()).toEqual(olderBytes);
   });
 
   it('collects scheduled turn-generated images, deliver_files outputs, and workspace links while deduplicating', async () => {

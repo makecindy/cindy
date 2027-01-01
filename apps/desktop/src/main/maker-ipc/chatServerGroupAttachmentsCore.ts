@@ -36,7 +36,6 @@ const UNKNOWN_URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const SUPPORTED_LOCAL_SCHEME_RE = /^(?:file|xdt-file|sandbox):/i;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 const USER_ATTACHMENT_SCAN_PAGE_SIZE = 50;
-const USER_ATTACHMENT_SCAN_MAX_PAGES = 40;
 const CASE_INSENSITIVE_PATHS = process.platform === 'darwin' || process.platform === 'win32';
 const UNSAFE_DISPLAY_NAME_RE = /[\\/\u0000-\u001f\u007f]/;
 const rowidColumn = sql<number>`rowid`;
@@ -104,6 +103,7 @@ function isExcludedToolResultRow(metaRaw: string | null): boolean {
 }
 
 interface SessionUserAttachmentRecord {
+  messageId: string;
   recordedPath: string;
   displayName: string;
 }
@@ -159,7 +159,7 @@ function resolveUserAttachmentDisplayName(entry: Record<string, unknown>, fallba
   return path.basename(fallbackPath);
 }
 
-function extractUserMessageFileRecords(contentRaw: string): SessionUserAttachmentRecord[] {
+function extractUserMessageFileRecords(contentRaw: string, messageId: string): SessionUserAttachmentRecord[] {
   const parsed = parseJsonRecord(contentRaw);
   if (!parsed || !isSerializedUserContentEnvelope(parsed) || !Array.isArray(parsed.files)) {
     return [];
@@ -181,11 +181,22 @@ function extractUserMessageFileRecords(contentRaw: string): SessionUserAttachmen
     }
     const recordedPath = path.resolve(rawPath);
     records.push({
+      messageId,
       recordedPath,
       displayName: resolveUserAttachmentDisplayName(record, recordedPath),
     });
   }
   return records;
+}
+
+function resolveLiteralBareLocalPath(raw: string, workingDir: string | null): string | null {
+  if (SUPPORTED_LOCAL_SCHEME_RE.test(raw)) return null;
+  if (isNetworkOrDevicePath(raw) || raw.includes('\0')) return null;
+  if (WINDOWS_DRIVE_RE.test(raw) && process.platform !== 'win32') return null;
+  if (workingDir) return path.resolve(workingDir, raw);
+  if (!path.isAbsolute(raw)) return null;
+  if (process.platform === 'win32' && !WINDOWS_DRIVE_RE.test(raw)) return null;
+  return path.resolve(raw);
 }
 
 function resolveAbsoluteLocalPathWithoutWorkDir(raw: string): string | null {
@@ -409,7 +420,12 @@ export async function prepareExplicitGroupAttachments(
   const summaryFiles: Array<{ name: string; size: number }> = [];
   const seen = new Set<string>();
   let totalBytes = 0;
-  let cachedUserAttachments: SessionUserAttachmentRecord[] | null = null;
+  const scannedUserAttachments: SessionUserAttachmentRecord[] = [];
+  const seenScannedPaths = new Set<string>();
+  let userAttachmentScanExhausted = false;
+  let userAttachmentCursorAt = 0;
+  let userAttachmentCursorRowid = 0;
+  let userAttachmentHasCursor = false;
   const parentRealCache = new Map<string, string | null>();
 
   const getParentReal = async (dirPath: string): Promise<string | null> => {
@@ -420,81 +436,124 @@ export async function prepareExplicitGroupAttachments(
     return resolved;
   };
 
-  const readSessionUserAttachments = async (
+  const queryUserAttachmentRows = async (
     clearedAt: number | null,
-    matchRecordedPath?: string,
-  ): Promise<SessionUserAttachmentRecord[]> => {
-    const records: SessionUserAttachmentRecord[] = [];
-    const seenRecorded = new Set<string>();
-    const hasClearBoundary = typeof clearedAt === 'number' && Number.isFinite(clearedAt);
-    let cursorAt = 0;
-    let cursorRowid = 0;
-    let hasCursor = false;
-
-    for (let page = 0; page < USER_ATTACHMENT_SCAN_MAX_PAGES; page += 1) {
-      const conditions = [
-        eq(messages.sessionId, input.sessionId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-        like(messages.content, '%"files"%'),
-      ];
-      if (hasClearBoundary) {
-        conditions.push(gt(messages.createdAt, clearedAt));
-      }
-      if (hasCursor) {
-        conditions.push(and(
-          lte(messages.createdAt, cursorAt),
-          or(
-            lt(messages.createdAt, cursorAt),
-            and(eq(messages.createdAt, cursorAt), lt(rowidColumn, cursorRowid)),
-          ),
-        )!);
-      }
-      const rows = await initialDb.drizzle
-        .select({
-          content: messages.content,
-          meta: messages.agentMeta,
-          at: messages.createdAt,
-          rowid: rowidColumn,
-        })
-        .from(messages)
-        .where(and(...conditions))
-        .orderBy(desc(messages.createdAt), desc(rowidColumn))
-        .limit(USER_ATTACHMENT_SCAN_PAGE_SIZE);
-      await checkCurrent();
-      for (const row of rows) {
-        if (isExcludedUserAttachmentRow(row.meta)) continue;
-        for (const item of extractUserMessageFileRecords(row.content)) {
-          if (matchRecordedPath !== undefined) {
-            if (item.recordedPath === matchRecordedPath) return [item];
-            continue;
-          }
-          if (!seenRecorded.has(item.recordedPath)) {
-            seenRecorded.add(item.recordedPath);
-            records.push(item);
-          }
-        }
-      }
-      if (rows.length < USER_ATTACHMENT_SCAN_PAGE_SIZE) break;
-      const tail = rows[rows.length - 1]!;
-      cursorAt = tail.at;
-      cursorRowid = tail.rowid;
-      hasCursor = true;
+    cursor: { at: number; rowid: number } | null,
+  ) => {
+    const conditions = [
+      eq(messages.sessionId, input.sessionId),
+      eq(messages.role, 'user'),
+      isNull(messages.rewindAt),
+      like(messages.content, '%"files"%'),
+      like(messages.content, '%"path"%'),
+    ];
+    if (typeof clearedAt === 'number' && Number.isFinite(clearedAt)) {
+      conditions.push(gt(messages.createdAt, clearedAt));
     }
-
-    return records;
+    if (cursor) {
+      conditions.push(and(
+        lte(messages.createdAt, cursor.at),
+        or(
+          lt(messages.createdAt, cursor.at),
+          and(eq(messages.createdAt, cursor.at), lt(rowidColumn, cursor.rowid)),
+        ),
+      )!);
+    }
+    const rows = await initialDb.drizzle
+      .select({
+        id: messages.id,
+        content: messages.content,
+        meta: messages.agentMeta,
+        at: messages.createdAt,
+        rowid: rowidColumn,
+      })
+      .from(messages)
+      .where(and(...conditions))
+      .orderBy(desc(messages.createdAt), desc(rowidColumn))
+      .limit(USER_ATTACHMENT_SCAN_PAGE_SIZE);
+    await checkCurrent();
+    return rows;
   };
 
-  const matchSessionUserAttachment = async (
+  const loadNextUserAttachmentPage = async (): Promise<SessionUserAttachmentRecord[]> => {
+    if (userAttachmentScanExhausted) return [];
+    const rows = await queryUserAttachmentRows(
+      scope.clearedAt,
+      userAttachmentHasCursor ? { at: userAttachmentCursorAt, rowid: userAttachmentCursorRowid } : null,
+    );
+    const added: SessionUserAttachmentRecord[] = [];
+    for (const row of rows) {
+      if (isExcludedUserAttachmentRow(row.meta)) continue;
+      for (const item of extractUserMessageFileRecords(row.content, row.id)) {
+        if (!seenScannedPaths.has(item.recordedPath)) {
+          seenScannedPaths.add(item.recordedPath);
+          scannedUserAttachments.push(item);
+          added.push(item);
+        }
+      }
+    }
+    if (rows.length < USER_ATTACHMENT_SCAN_PAGE_SIZE) {
+      userAttachmentScanExhausted = true;
+    } else {
+      const tail = rows[rows.length - 1]!;
+      userAttachmentCursorAt = tail.at;
+      userAttachmentCursorRowid = tail.rowid;
+      userAttachmentHasCursor = true;
+    }
+    return added;
+  };
+
+  const isSessionUserAttachmentStillActive = async (
+    clearedAt: number | null,
+    messageId: string,
+    recordedPath: string,
+  ): Promise<boolean> => {
+    const fastConditions = [
+      eq(messages.id, messageId),
+      eq(messages.sessionId, input.sessionId),
+      eq(messages.role, 'user'),
+      isNull(messages.rewindAt),
+    ];
+    if (typeof clearedAt === 'number' && Number.isFinite(clearedAt)) {
+      fastConditions.push(gt(messages.createdAt, clearedAt));
+    }
+    const [direct] = await initialDb.drizzle
+      .select({ content: messages.content, meta: messages.agentMeta })
+      .from(messages)
+      .where(and(...fastConditions))
+      .limit(1);
+    await checkCurrent();
+    if (
+      direct
+      && !isExcludedUserAttachmentRow(direct.meta)
+      && extractUserMessageFileRecords(direct.content, messageId).some(item => item.recordedPath === recordedPath)
+    ) {
+      return true;
+    }
+
+    let cursor: { at: number; rowid: number } | null = null;
+    while (true) {
+      const rows = await queryUserAttachmentRows(clearedAt, cursor);
+      for (const row of rows) {
+        if (isExcludedUserAttachmentRow(row.meta)) continue;
+        if (extractUserMessageFileRecords(row.content, row.id).some(item => item.recordedPath === recordedPath)) {
+          return true;
+        }
+      }
+      if (rows.length < USER_ATTACHMENT_SCAN_PAGE_SIZE) return false;
+      const tail = rows[rows.length - 1]!;
+      cursor = { at: tail.at, rowid: tail.rowid };
+    }
+  };
+
+  const matchInUserAttachmentRecords = async (
+    records: readonly SessionUserAttachmentRecord[],
     source: string,
   ): Promise<{ record: SessionUserAttachmentRecord; recordedParentReal: string | null } | null> => {
-    if (cachedUserAttachments === null) {
-      cachedUserAttachments = await readSessionUserAttachments(scope.clearedAt);
-    }
-    if (!cachedUserAttachments.length) return null;
+    if (!records.length) return null;
     const normalizedSource = path.resolve(source);
 
-    for (const record of cachedUserAttachments) {
+    for (const record of records) {
       if (record.recordedPath === normalizedSource) {
         const recordedParentReal = await getParentReal(path.dirname(record.recordedPath));
         return { record, recordedParentReal };
@@ -504,7 +563,7 @@ export async function prepareExplicitGroupAttachments(
     const sourceBase = path.basename(normalizedSource);
     const sourceDir = path.dirname(normalizedSource);
     let sourceParentReal: string | null | undefined;
-    for (const record of cachedUserAttachments) {
+    for (const record of records) {
       const recordedBase = path.basename(record.recordedPath);
       if (!sameLocalPath(recordedBase, sourceBase)) continue;
       const recordedParentReal = await getParentReal(path.dirname(record.recordedPath));
@@ -539,6 +598,24 @@ export async function prepareExplicitGroupAttachments(
         if (sourceReal && recordedReal && sourceReal === recordedReal) {
           return { record, recordedParentReal };
         }
+      }
+    }
+    return null;
+  };
+
+  const matchSessionUserAttachment = async (
+    candidates: readonly string[],
+  ): Promise<{ record: SessionUserAttachmentRecord; recordedParentReal: string | null } | null> => {
+    for (const candidate of candidates) {
+      const hit = await matchInUserAttachmentRecords(scannedUserAttachments, candidate);
+      if (hit) return hit;
+    }
+    while (!userAttachmentScanExhausted) {
+      const added = await loadNextUserAttachmentPage();
+      if (!added.length) continue;
+      for (const candidate of candidates) {
+        const hit = await matchInUserAttachmentRecords(added, candidate);
+        if (hit) return hit;
       }
     }
     return null;
@@ -619,9 +696,11 @@ export async function prepareExplicitGroupAttachments(
       throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '当前任务没有可用的本地工作目录，无法附加本地文件。');
     }
     const hasWorkspace = Boolean(scope.workingDir && root && lexicalRoot);
-    const source = hasWorkspace
+    const decodedSource = hasWorkspace
       ? resolveReplyLocalPath(raw, scope.workingDir!)
       : resolveAbsoluteLocalPathWithoutWorkDir(raw);
+    const literalSource = resolveLiteralBareLocalPath(raw, hasWorkspace ? scope.workingDir! : null);
+    const source = decodedSource ?? literalSource;
     if (!source) {
       if (!hasWorkspace) {
         throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '当前任务没有可用的本地工作目录，无法附加本地文件。');
@@ -630,16 +709,16 @@ export async function prepareExplicitGroupAttachments(
     }
 
     let workspaceCanonicalSource: string | null = null;
-    if (hasWorkspace && root && lexicalRoot) {
-      if (isPathWithin(lexicalRoot, source) || isPathWithin(root, source)) {
-        workspaceCanonicalSource = isPathWithin(root, source)
-          ? source
-          : path.resolve(root, path.relative(lexicalRoot, source));
+    if (decodedSource && hasWorkspace && root && lexicalRoot) {
+      if (isPathWithin(lexicalRoot, decodedSource) || isPathWithin(root, decodedSource)) {
+        workspaceCanonicalSource = isPathWithin(root, decodedSource)
+          ? decodedSource
+          : path.resolve(root, path.relative(lexicalRoot, decodedSource));
       } else if (
-        isPathWithin(lexicalRoot.toLowerCase(), source.toLowerCase())
-        || isPathWithin(root.toLowerCase(), source.toLowerCase())
+        isPathWithin(lexicalRoot.toLowerCase(), decodedSource.toLowerCase())
+        || isPathWithin(root.toLowerCase(), decodedSource.toLowerCase())
       ) {
-        const resolved = await fs.realpath(source).catch(missingReplyFile);
+        const resolved = await fs.realpath(decodedSource).catch(missingReplyFile);
         await checkCurrent();
         if (resolved && isPathWithin(root, resolved)) {
           workspaceCanonicalSource = resolved;
@@ -649,7 +728,11 @@ export async function prepareExplicitGroupAttachments(
 
     let matchedSessionAttachment: { record: SessionUserAttachmentRecord; recordedParentReal: string | null } | null = null;
     if (!workspaceCanonicalSource) {
-      matchedSessionAttachment = await matchSessionUserAttachment(source);
+      const lookupCandidates = [
+        ...(literalSource ? [literalSource] : []),
+        ...(decodedSource && decodedSource !== literalSource ? [decodedSource] : []),
+      ];
+      matchedSessionAttachment = await matchSessionUserAttachment(lookupCandidates);
       if (!matchedSessionAttachment) {
         if (!hasWorkspace) {
           throw new GroupAttachmentError('ATTACHMENT_UNAVAILABLE', '当前任务没有可用的本地工作目录，无法附加本地文件。');
@@ -756,7 +839,9 @@ export async function prepareExplicitGroupAttachments(
     await checkCurrent();
 
     const size = Number(sniffedStat.size);
-    const mimeLookupName = path.extname(fileName) ? fileName : path.basename(realSource);
+    const mimeLookupName = matchedSessionAttachment && !path.extname(fileName)
+      ? path.basename(realSource)
+      : fileName;
     const { mimeType, category } = resolveMimeAndCategory(mimeLookupName, head);
     let digest: string | undefined;
     const sessionAttachmentBinding = matchedSessionAttachment && matchedSessionAttachment.recordedParentReal
@@ -784,11 +869,12 @@ export async function prepareExplicitGroupAttachments(
         }
         let bytes: Buffer;
         if (sessionAttachmentBinding) {
-          const active = await readSessionUserAttachments(
+          const active = await isSessionUserAttachmentStillActive(
             current.clearedAt,
+            sessionAttachmentBinding.record.messageId,
             sessionAttachmentBinding.record.recordedPath,
           );
-          if (!active.length) throw new ReplyFileUnavailable();
+          if (!active) throw new ReplyFileUnavailable();
           const currentParentReal = await fs
             .realpath(path.dirname(sessionAttachmentBinding.record.recordedPath))
             .catch(missingReplyFile);
