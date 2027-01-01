@@ -183,15 +183,27 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     expect([...maker.closeCalls.map((call) => call.id)].sort()).toEqual(['cx-1', 'pi-1']);
   });
 
-  it('skips retiring a codex session when the marker write fails and reports it', async () => {
+  it('skips retiring a codex session when the marker write fails, reports it, and keeps the barrier unconfirmed until the retried marker clears', async () => {
     writeCodexMarker
       .mockRejectedValueOnce(new Error('marker write failed'))
-      .mockRejectedValueOnce(new Error('marker write failed again'));
+      .mockRejectedValueOnce(new Error('marker write failed again'))
+      .mockResolvedValueOnce(undefined);
     const maker = fakeMaker([fakeSession('cx-1', 'codex')]);
     const result = await invalidateLocalUserPromptRuntimes(maker);
     expect(maker.closeCalls.map((call) => call.id)).toEqual([]);
     expect(result.failedSessionIds).toEqual(['cx-1']);
-    expect(writeCodexMarker).toHaveBeenCalledTimes(2);
+    expect(result.coldSweepFailed).toBe(false);
+    expect(writeCodexMarker).toHaveBeenCalledTimes(3);
+    await expect(whenColdCodexMarkerSweepSettled()).resolves.toBeUndefined();
+  });
+
+  it('leaves the barrier unconfirmed when the retried live marker write keeps failing (Codex P2)', async () => {
+    writeCodexMarker.mockRejectedValue(new Error('marker write failed'));
+    const maker = fakeMaker([fakeSession('cx-1', 'codex')]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    expect(result.failedSessionIds).toEqual(['cx-1']);
+    expect(result.coldSweepFailed).toBe(true);
+    await expect(whenColdCodexMarkerSweepSettled()).rejects.toThrow('marker write failed');
   });
 
   it('retries a transient codex marker write failure and retires normally', async () => {

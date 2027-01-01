@@ -51,6 +51,7 @@ interface ColdCodexMarkerSweep {
   settled: Promise<void>;
   rerun: () => Promise<void>;
   outcome: () => ColdCodexMarkerSweepOutcome;
+  retryAfterLiveWriteFailure: (ids: readonly string[]) => Promise<void>;
 }
 
 interface ColdCodexMarkerSweepOutcome {
@@ -65,14 +66,16 @@ async function sweepColdCodexMarkers(
   maker: UserPromptInvalidationMaker,
   assertCurrent: AssertCurrent,
   liveIds: ReadonlySet<string>,
+  unconfirmedIds: readonly string[] = [],
 ): Promise<ColdCodexMarkerSweepOutcome> {
-  const markerCandidates = await listCodexSessionsWithProductPromptMarker();
+  const listed = await listCodexSessionsWithProductPromptMarker();
+  const markerCandidates = [...new Set([...listed, ...unconfirmedIds])];
   const failedIds: string[] = [];
   let firstError: unknown = null;
   let cleared = 0;
   for (const id of markerCandidates) {
     assertCurrent?.();
-    if (liveIds.has(id)) continue;
+    if (liveIds.has(id) && !unconfirmedIds.includes(id)) continue;
     let meta: Awaited<ReturnType<Maker['getSessionMeta']>>;
     try {
       meta = await maker.getSessionMeta(id);
@@ -102,10 +105,14 @@ function startColdCodexMarkerSweep(
 ): ColdCodexMarkerSweep {
   let lastOutcome: ColdCodexMarkerSweepOutcome = { cleared: 0, failedIds: [], error: null };
   let inFlight: Promise<void> | null = null;
+  let unconfirmedIds = new Set<string>();
   const run = (): Promise<void> => {
     const liveIds = new Set(maker.listActiveSessions().map((session) => session.id));
-    return sweepColdCodexMarkers(maker, assertCurrent, liveIds).then((outcome) => {
+    for (const id of unconfirmedIds) liveIds.delete(id);
+    const unconfirmed = [...unconfirmedIds];
+    return sweepColdCodexMarkers(maker, assertCurrent, liveIds, unconfirmed).then((outcome) => {
       lastOutcome = outcome;
+      unconfirmedIds = new Set(outcome.failedIds);
       if (outcome.error !== null) throw outcome.error;
     });
   };
@@ -119,7 +126,33 @@ function startColdCodexMarkerSweep(
     }
     return inFlight;
   };
-  const sweep: ColdCodexMarkerSweep = { settled: Promise.resolve(), rerun, outcome: () => lastOutcome };
+  const retryAfterLiveWriteFailure = (ids: readonly string[]): Promise<void> => {
+    if (ids.length === 0) return sweep.settled;
+    sweep.settled = sweep.settled.then(async () => {
+      const stillUnconfirmed: string[] = [];
+      for (const id of ids) {
+        assertCurrent?.();
+        try {
+          await clearCodexHistoryMarker(id, assertCurrent);
+          lastOutcome = { ...lastOutcome, cleared: lastOutcome.cleared + 1 };
+        } catch (error) {
+          stillUnconfirmed.push(id);
+          lastOutcome = { ...lastOutcome, failedIds: [...lastOutcome.failedIds, id] };
+          log.warn(`failed to confirm codex product-prompt marker for live session ${id}`, describeError(error));
+        }
+      }
+      unconfirmedIds = new Set(stillUnconfirmed);
+      if (stillUnconfirmed.length > 0) throw lastOutcome.error ?? new Error('codex product-prompt marker unconfirmed');
+    });
+    void sweep.settled.catch(() => undefined);
+    return sweep.settled;
+  };
+  const sweep: ColdCodexMarkerSweep = {
+    settled: Promise.resolve(),
+    rerun,
+    outcome: () => lastOutcome,
+    retryAfterLiveWriteFailure,
+  };
   rerun();
   return sweep;
 }
@@ -227,13 +260,15 @@ async function runUserPromptInvalidation(
       });
     }),
   );
-  const coldSweepFailed = !(await sweep.settled.then(
-    () => true,
-    (error: unknown) => {
-      log.warn('cold codex product-prompt marker sweep not confirmed', describeError(error));
-      return false;
-    },
-  ));
+  const coldSweepFailed = !(await sweep
+    .retryAfterLiveWriteFailure([...markerFailures])
+    .then(
+      () => true,
+      (error: unknown) => {
+        log.warn('cold codex product-prompt marker sweep not confirmed', describeError(error));
+        return false;
+      },
+    ));
   const coldOutcome = sweep.outcome();
   const failures = new Set([...markerFailures, ...metadataFailures, ...coldOutcome.failedIds]);
   outcomes.forEach((outcome, index) => {
