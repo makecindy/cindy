@@ -136,6 +136,7 @@
   "renderer": {
     "turnChanges": {
       "title": "File yang diubah ({{count}})",
+      "single": "{{name}} diubah",
       "partial": "Hanya perubahan yang tercatat dengan tepat yang ditampilkan"
     },
     "sourcePeer": "Dari Cindy milik {{name}}",
@@ -198,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "Menyalin",

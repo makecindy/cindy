@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { computeExcludedOldSideRemovals } from '../diff';
 
-const TEST_ROOT = '/tmp/xdt-learn-diff-test';
+const TEST_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-learn-diff-test-'));
 
 const canSymlink = (() => {
   const probe = path.join(os.tmpdir(), `xdt-symlink-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
@@ -17,6 +17,8 @@ const canSymlink = (() => {
     return false;
   }
 })();
+
+afterAll(() => fs.promises.rm(TEST_ROOT, { recursive: true, force: true }));
 
 beforeEach(async () => {
   await fs.promises.rm(TEST_ROOT, { recursive: true, force: true });

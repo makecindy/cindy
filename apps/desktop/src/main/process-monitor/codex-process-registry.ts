@@ -284,17 +284,19 @@ export interface RegisteredLocalAgentProcess {
   executablePath?: string;
 }
 
+function isExitedCodexChild(registration: Registration): boolean {
+  return Boolean(
+    registration.codexChild &&
+    (registration.codexChild.exitCode !== null || registration.codexChild.signalCode !== null),
+  );
+}
+
 export function listRegisteredLocalAgentProcesses(): RegisteredLocalAgentProcess[] {
   const rows: RegisteredLocalAgentProcess[] = [];
   for (const [pid, registration] of registrations) {
     if (registration.role === 'task-executor') continue;
     if (registration.kind !== 'claude' && registration.kind !== 'codex') continue;
-    if (
-      registration.codexChild &&
-      (registration.codexChild.exitCode !== null || registration.codexChild.signalCode !== null)
-    ) {
-      continue;
-    }
+    if (isExitedCodexChild(registration)) continue;
     rows.push({
       pid,
       kind: registration.kind,
@@ -308,6 +310,15 @@ export function listTaskExecutorProcesses(): Array<{ pid: number; kind: Monitore
   const rows: Array<{ pid: number; kind: MonitoredAgentKind }> = [];
   for (const [pid, registration] of registrations) {
     if (registration.role === 'task-executor') rows.push({ pid, kind: registration.kind });
+  }
+  return rows;
+}
+
+export function listRegisteredAgentProcessRoots(): Array<{ pid: number; kind: MonitoredAgentKind }> {
+  const rows: Array<{ pid: number; kind: MonitoredAgentKind }> = [];
+  for (const [pid, registration] of registrations) {
+    if (isExitedCodexChild(registration)) continue;
+    rows.push({ pid, kind: registration.kind });
   }
   return rows;
 }

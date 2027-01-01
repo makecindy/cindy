@@ -179,7 +179,7 @@ describe('companion task visibility refresh', () => {
     expect(h.router.replace).toHaveBeenCalledWith({ pathname: '/resources/[collectionId]/[resourceId]', params: {
       collectionId: 'teammates', resourceId: 'bot-1', resourceKind: 'bot', deviceId: 'mac', deviceName: 'My Mac',
     } });
-    expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
+    expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1', 'mac');
   });
   it.each(['NOT_FOUND', 'ACCESS_REVOKED'])('keeps the drill-down entry when resource access fails with %s', async (code) => {
     h.entry = { sessionEntry: 'drillDown' };

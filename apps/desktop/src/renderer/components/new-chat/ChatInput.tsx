@@ -157,6 +157,7 @@ import {
   clearDraft as clearComposerDraft,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
+  invalidateEditedComposerSuggestion,
   markComposerVoiceDictation,
   restoreRemoteOptimisticDraft,
   setComposerDraftImeComposing,
@@ -2733,6 +2734,7 @@ export function ChatInput({
         return;
       }
       if (transaction.docChanged && composerDocIsEmpty(ed.state.doc)) clearComposerVoiceDictation(sk);
+      if (transaction.docChanged) invalidateEditedComposerSuggestion(sk, transaction.before, ed.state.doc);
       const dataOwnerAtSchedule = editorDataOwnerRef.current;
       draftSaveSchedulerRef.current?.schedule(() => {
         if (storageKeyForDraftRef.current !== sk) return;
@@ -3206,6 +3208,11 @@ export function ChatInput({
       onStartFeedback: voiceInputSettings.playInteractionSound ? playVoiceInputStartCue : undefined,
     });
   }, [onBeforeVoiceInputStart, voiceInput.start, voiceInputSettings.playInteractionSound]);
+
+  const handleVoiceInputButtonStart = useCallback((): boolean => {
+    if (editor && !editor.isDestroyed && editor.isEditable && !editor.isFocused) editor.view.focus();
+    return handleVoiceInputStart();
+  }, [editor, handleVoiceInputStart]);
 
   const playVoiceInputEndCueNow = useCallback(() => {
     if (!voiceInputSettings.playInteractionSound) return;
@@ -10192,7 +10199,7 @@ export function ChatInput({
                         (voiceInput.isBusy && !voiceBusyOnCurrentComposer)
                       }
                       shortcutLabel={voiceInputShortcutLabel}
-                      onStart={handleVoiceInputStart}
+                      onStart={handleVoiceInputButtonStart}
                       onHoldChange={setVoiceButtonHolding}
                       emptyComposer={voiceHintEmpty}
                       onStop={handleVoiceInputPlainStop}

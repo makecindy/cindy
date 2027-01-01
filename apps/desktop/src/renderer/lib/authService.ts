@@ -10,6 +10,7 @@ import type {
   DesktopAccountDeletionConfirmInput,
   DesktopAccountDeletionConfirmResult,
   DesktopAccountDeletionStatusResult,
+  SharedExecutionConfirmation,
   DesktopAccountSwitcherSnapshot,
   DesktopLoginAction,
   DesktopLoginActionResult,
@@ -65,11 +66,11 @@ export interface AuthService extends AuthStateObserver {
   initialize(): Promise<AuthState>;
   getLoginState(): Promise<DesktopLoginActionResult>;
   dispatchLoginAction(action: DesktopLoginAction): Promise<DesktopLoginActionResult>;
-  logout(): Promise<void>;
+  logout(options?: SharedExecutionConfirmation): Promise<void>;
   listAccounts(): Promise<DesktopAccountSwitcherSnapshot>;
   syncAccounts(): Promise<DesktopAccountSwitcherSnapshot>;
-  switchAccount(accountKey: string, options?: { interruptConfirmed?: boolean }): Promise<void>;
-  beginAddAccount(): Promise<DesktopLoginActionResult>;
+  switchAccount(accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }): Promise<void>;
+  beginAddAccount(options?: SharedExecutionConfirmation): Promise<DesktopLoginActionResult>;
   cancelAddAccount(): Promise<void>;
   enterLocalMode(): Promise<AuthState>;
   exitLocalMode(): Promise<AuthState>;
@@ -180,8 +181,9 @@ export function createAuthService(): AuthService {
       return window.electronAPI.authDispatchLoginAction(action);
     },
 
-    async logout(): Promise<void> {
-      await window.electronAPI.authLogout();
+    async logout(options): Promise<void> {
+      if (options) await window.electronAPI.authLogout(options);
+      else await window.electronAPI.authLogout();
     },
 
     listAccounts() {
@@ -198,8 +200,8 @@ export function createAuthService(): AuthService {
         : window.electronAPI.authSwitchAccount(accountKey, options);
     },
 
-    beginAddAccount() {
-      return window.electronAPI.authBeginAddAccount();
+    beginAddAccount(options) {
+      return options ? window.electronAPI.authBeginAddAccount(options) : window.electronAPI.authBeginAddAccount();
     },
 
     cancelAddAccount() {

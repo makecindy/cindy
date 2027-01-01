@@ -1,6 +1,7 @@
 import { useCarPlayLaunchGate } from '@/carplay/useCarPlayLaunchGate';
 import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+import { VoiceKeyboardBridge } from '@/voice-keyboard/VoiceKeyboardBridge';
 import { OwnedSharedTasksProvider } from '@/session/OwnedSharedTasksProvider';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
@@ -532,6 +533,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
     <AuthProvider>
       <AuthHandoffBridge />
       <PushNotificationsBridge />
+      <VoiceKeyboardBridge />
       <DeviceLinkProvider>
         <NotificationActionBridge />
         <TaskBadgeBridge />
