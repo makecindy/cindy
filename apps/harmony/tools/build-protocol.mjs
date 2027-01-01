@@ -60,6 +60,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de',
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
     mcp: connectionSettings.mcp, voice: connectionSettings.voice, callSettings: message.voiceCall.settings, relay,
+    companionLog: { ...devices.companions, direct:devices.companionProfile.direct }, topic: group.thread, runActions: automations.actions,
     installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
     remoteGuide,
     searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection, connectionNotice,
@@ -241,7 +242,9 @@ const bundle = await build({
       export { isTeammateTask } from './apps/mobile/src/session/teammateTaskSource.ts';
       export { taskInboxSection, taskInboxWakeAt, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
       export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey, inboxAutoRuns } from './packages/maker-shared/src/sessionList.ts';
-      export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
+      export { readBotDirectMessageMeta } from './packages/maker-shared/src/botDirectMessage.ts';
+      export { normalizeBotGroupTopicTitle } from './packages/maker-shared/src/botGroupChat.ts';
+      export { normalizeScheduleList, normalizeScheduleRuns, summarizeRun } from './packages/maker-shared/src/scheduleModel.ts';
       export { historyAfter } from './packages/maker-shared/src/historyAfter.ts';
       export { HistoryViewController } from './packages/maker-shared/src/historyViewController.ts';
       export { historyDetailRevision, historyViewLeaves, isHistoryViewUnavailable } from './packages/maker-shared/src/historyView.ts';

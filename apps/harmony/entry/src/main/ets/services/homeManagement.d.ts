@@ -115,6 +115,7 @@ export class ManagementView {
   importSessions(hostId: string, keys: string[]): Promise<SessionImportResult>;
   schedule(id: string): Promise<ScheduleFields>;
   writeSchedule(id: string, fields: ScheduleFields): Promise<void>;
+  updateRuns(scheduleId: string, runId?: string): Promise<ManageRow[]>;
   scheduleAction(action: string, id: string): Promise<ManageRow[]>;
   plugin(action: string, id: string, confirm: (message: string) => Promise<boolean>): Promise<void>;
   pluginDetail(id: string): Promise<PluginDetailInfo>;

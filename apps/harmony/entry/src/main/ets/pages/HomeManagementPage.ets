@@ -83,6 +83,14 @@ export struct HomeManagementPage {
     this.rows=append?[...this.rows,...page.rows]:page.rows;this.cursor=page.cursor;this.layer='collection';
   }
   private async perform(s:ManagementView,r:ManageRow,action:string):Promise<void>{
+    if (this.kind==='schedules' && this.layer==='history') {
+      const parent=this.selected;
+      if (!parent || action!=='delete' || !r.run || !r.actions.includes('delete')) return;
+      if (await this.confirm(this.labels('delete'),parent.title+' · '+r.run.startedAt)) {
+        if(this.session===s && this.selected?.id===parent.id && this.layer==='history') this.rows=await s.updateRuns(parent.id,r.run.id);
+      }
+      return;
+    }
     this.selected=r;
     if(this.kind==='resources'){
       if(this.layer==='main'){this.collection=r;await this.loadCollection(s,false);}
@@ -103,7 +111,7 @@ export struct HomeManagementPage {
         this.zone=f?.zone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
         this.scheduleDir=f?.workingDir||'';this.scheduleModel=f?.model||'';
         this.layer='schedule';
-      }else if(action==='history'){this.rows=await s.scheduleAction(action,r.id);this.layer='history';}
+      }else if(action==='history'){this.rows=await s.scheduleAction(action,r.id);this.historyRead=false;this.layer='history';}
       else if(await this.confirm(this.labels(action),r.title)){await s.scheduleAction(action,r.id);this.rows=await s.list();}
       return;
     }
@@ -164,6 +172,7 @@ export struct HomeManagementPage {
   private act(row:ManageRow, action:string):void {
     this.run((s:ManagementView)=>this.perform(s,row,action));
   }
+  @State private historyRead:boolean=false;
   private menu(row:ManageRow):MenuElement[] {
     return row.actions.map((key:string):MenuElement=>({value:this.labels(key),action:()=>this.act(row,key)}));
   }
@@ -358,6 +367,13 @@ export struct HomeManagementPage {
         })})
       }.padding(16).width('100%')}.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
     }else{
+      if (this.kind==='schedules' && this.layer==='history' && this.selected && this.rows.length && !this.historyRead) {
+        PillAction({label:this.copy('runActions.markAllRead'), available:!this.busy,
+          onTap:()=>this.run(async(s:ManagementView)=>{
+            this.rows=await s.updateRuns(this.selected!.id);
+            this.historyRead=true;
+          })}).id('schedule-runs-read')
+      }
       if(this.layer==='collection'){
         ForEach(this.collectionActions,(a:ResourceAction)=>{PillAction({label:a.title,onTap:()=>{this.selected=undefined;this.action=a;this.values={};this.layer='fields';}})},(a:ResourceAction)=>a.id)
       }
