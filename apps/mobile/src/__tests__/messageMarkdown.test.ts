@@ -2966,4 +2966,20 @@ describe('streaming past a table', () => {
       { type: 'code', text: '">' },
     ]);
   });
+
+  it('preserves enclosing HTML tag context for marked spans inside attributes and scales linearly on many <br> tags', () => {
+    const attrBlocks = parseMobileMarkdown(
+      '| 属性 | 嵌套 |\n| --- | --- |\n| <span title="*a<br>b*">x</span> | <span title="**_a<br>b_**">y</span> |',
+    );
+    const attrTable = attrBlocks[0];
+    if (attrTable?.type !== 'table') throw new Error('missing table');
+    expect(attrTable.rows[0].cells[0].some((inline) => inline.type === 'break')).toBe(false);
+    expect(attrTable.rows[0].cells[1].some((inline) => inline.type === 'break')).toBe(false);
+
+    const repeatedCell = Array.from({ length: 4000 }, (_, i) => `r${i}`).join('<br>');
+    const bigBlocks = parseMobileMarkdown(`| col | b |\n| --- | --- |\n| ${repeatedCell} | ok |`);
+    const bigTable = bigBlocks[0];
+    if (bigTable?.type !== 'table') throw new Error('missing table');
+    expect(bigTable.rows[0].cells[0].filter((inline) => inline.type === 'break')).toHaveLength(3999);
+  });
 });
