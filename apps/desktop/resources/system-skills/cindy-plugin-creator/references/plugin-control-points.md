@@ -380,7 +380,7 @@ for (;;) {
   （单条过大时只保留前缀）。
 - 只有声明了产生该句柄的控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、
   且**当前任务仍选中该插件**时可读：畸形 token 或其它操作是 `INVALID_PARAMS`，未声明／未选中／批准失效是 `PERMISSION_DENIED`。
-- **批量摘要核验**：`cindy.host.call('lifecycle', 'verify', { checks: [{ token, sha256 }] })` 复用与 `original` 相同的权限和账号隔离边界，按请求顺序返回 `{ ok: true, results: [{ token, status, chars }] }`，不向插件回传任何原文摘要。`checks` 为 1–512 项，`sha256` 为全文 UTF-8 字节的 64 位小写十六进制 SHA-256；`status` 为 `match`、`mismatch`、`unavailable`（句柄不存在、跨账号或底层文件缺失/截断，`chars` 为 0）或 `deferred`（单次调用未缓存字节达到 32 MiB 上限，可继续分批调用或回退 `original`）。不支持该操作的旧宿主返回 `UNKNOWN_TOOL`。
+- **批量摘要核验**：`cindy.host.call('lifecycle', 'verify', { checks: [{ token, sha256 }] })` 复用与 `original` 相同的权限和账号隔离边界，按请求顺序返回 `{ ok: true, results: [{ token, status, chars }] }`，不向插件回传任何原文摘要。`checks` 为 1–512 项，`sha256` 为全文 UTF-8 字节的 64 位小写十六进制 SHA-256；`status` 为 `match`、`mismatch`、`unavailable`（句柄不存在、跨账号或底层文件缺失/截断，`chars` 为 0）或 `deferred`（单次调用未缓存字节达到 32 MiB 上限，可继续分批调用或回退 `original`）。单次调用不得混用来自多个伙伴交付／会话的别名（否则直接返回 `PERMISSION_DENIED`）。不支持该操作的旧宿主返回 `UNKNOWN_TOOL`。
 - 原文由宿主私有目录（`0o700` / `0o600`）或本机 Pi agent home 的 `tool-retention/<token>.txt`（UTF-16LE）保存：
   按会话隔离（并发会话互不挤出）：`will-model-request` 按每会话最近一次请求的外置集合留存、退出最近请求的旧条目随即连同文件删除，`did-tool-result` 每会话最多 256 条 FIFO 淘汰；全宿主共享 512 MiB 磁盘总上限，触顶时超额新条目在写盘前跳过、读回如实返回空页。崩溃残留一天后清理；不上传、不进日志，任务关闭、切号或宿主重启后失效。
   不向插件暴露任何宿主机文件路径。

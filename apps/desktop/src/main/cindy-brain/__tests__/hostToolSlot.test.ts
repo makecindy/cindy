@@ -1262,7 +1262,8 @@ describe('retained tool result readback', () => {
       ],
     }, 'verify', false))).toBe('PERMISSION_DENIED');
 
-    let firstDeliveryGrantActive = true;
+    let firstDeliveryCheckCount = 0;
+    let secondDeliveryCheckCount = 0;
     const MID_AWAIT_TOKEN_A = '1111222233334444';
     const MID_AWAIT_TOKEN_B = 'ffffffffffffffff';
     store.put(MID_AWAIT_TOKEN_A, {
@@ -1274,15 +1275,17 @@ describe('retained tool result readback', () => {
     const firstDeliveryAlias = store.bindCompanionReader(MID_AWAIT_TOKEN_A, {
       grant: 'grant-race-1',
       pluginId: 'dashboard',
-      isCurrent: async () => firstDeliveryGrantActive,
-      isGrantCurrent: () => firstDeliveryGrantActive,
+      isCurrent: async () => {
+        firstDeliveryCheckCount += 1;
+        return true;
+      },
+      isGrantCurrent: () => true,
     })!;
-    const slowSecondDeliveryAlias = store.bindCompanionReader(MID_AWAIT_TOKEN_B, {
+    const secondDeliveryAlias = store.bindCompanionReader(MID_AWAIT_TOKEN_B, {
       grant: 'grant-race-2',
       pluginId: 'dashboard',
       isCurrent: async () => {
-        await Promise.resolve();
-        firstDeliveryGrantActive = false;
+        secondDeliveryCheckCount += 1;
         return true;
       },
       isGrantCurrent: () => true,
@@ -1290,8 +1293,25 @@ describe('retained tool result readback', () => {
     expect(code(await lifecycleCall(f, store, {
       checks: [
         { token: firstDeliveryAlias, sha256: sha256('mid-await-a') },
-        { token: slowSecondDeliveryAlias, sha256: sha256('mid-await-b') },
+        { token: secondDeliveryAlias, sha256: sha256('mid-await-b') },
       ],
+    }, 'verify', false))).toBe('PERMISSION_DENIED');
+    expect(firstDeliveryCheckCount).toBe(0);
+    expect(secondDeliveryCheckCount).toBe(0);
+
+    let singleDeliveryGrant = true;
+    const singleGrantAlias = store.bindCompanionReader(MID_AWAIT_TOKEN_A, {
+      grant: 'grant-race-3',
+      pluginId: 'dashboard',
+      isCurrent: async () => {
+        await Promise.resolve();
+        singleDeliveryGrant = false;
+        return true;
+      },
+      isGrantCurrent: () => singleDeliveryGrant,
+    })!;
+    expect(code(await lifecycleCall(f, store, {
+      checks: [{ token: singleGrantAlias, sha256: sha256('mid-await-a') }],
     }, 'verify', false))).toBe('PERMISSION_DENIED');
 
     granted = false;

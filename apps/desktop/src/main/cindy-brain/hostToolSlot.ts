@@ -148,9 +148,11 @@ async function verifyRetainedOriginals(
       ownerScoped: meta.ownerId !== undefined,
     });
   }
-  if (companionChecks.size > 0) {
-    const outcomes = await Promise.all([...companionChecks].map((check) => check().catch(() => false)));
-    if (outcomes.some((ok) => !ok) || !current() || activeOwnerScopeKey() !== currentOwnerId) {
+  if (companionChecks.size > 1) return fail('PERMISSION_DENIED');
+  const [companionCheck] = companionChecks;
+  if (companionCheck) {
+    const ok = await companionCheck().catch(() => false);
+    if (!ok || !current() || activeOwnerScopeKey() !== currentOwnerId) {
       return fail('PERMISSION_DENIED');
     }
     for (const item of resolved) {
