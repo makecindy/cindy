@@ -134,6 +134,7 @@ export function createHostClaudeProxyRuntime(options: {
     endpoint: () => proxy.getClaudeEndpoint(),
     resolveAgentEndpoint: () => proxy.resolveClaudeAgentEndpoint(),
     piGatewayRequestAgent: proxy.piGatewayRequestAgent,
+    trackRequestSession: proxy.trackClaudeRequestSession,
     inboundSecret: () => runtimeSecret,
     gatewayInboundSecret: () => gatewaySecret,
     registerPiProxySession: ((...args: Parameters<typeof registerPiProxySession>) => {

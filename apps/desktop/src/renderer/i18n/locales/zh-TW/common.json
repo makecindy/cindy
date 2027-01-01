@@ -83,6 +83,8 @@
     "HANDOVER_PENDING": "設定檔切換尚未完成。請啟動相同或更新版本的 Cindy 背景服務以繼續切換。請勿降版或手動刪除檔案。",
     "ROUTINES_WAITING": "部分夥伴的舊版例行任務尚未轉成自動化，Cindy 暫未切換到背景服務，任務與資料都保留在原處。請重新開啟 Cindy 再試一次。若仍看到這則提示，請將下方的夥伴名單傳給支援團隊。",
     "SWITCH_POSTPONED": "這次沒能切換到背景服務，Cindy 會照常使用。下次開啟時會再試。",
+    "SWITCH_POSTPONED_UNSENT": "目前有尚未送出的內容，這次沒有切換到背景服務。處理完後重新開啟 Cindy 會再試。",
+    "SWITCH_POSTPONED_BUSY": "目前有任務正在執行，這次沒有切換到背景服務。等任務結束後重新開啟 Cindy 會再試。",
     "ENTRY_REFUSED": "Cindy 不認識資料目錄裡的這個檔案，為了保護你的資料，這次先沒有開啟：",
     "ENTRY_REFUSED_HELP": "請結束可能正在使用它的程式，把它移到別處，不要刪除，再重新開啟 Cindy。如果還是打不開，請重新啟動電腦後再試。",
     "ENTRY_LINKED": "資料目錄裡的這個檔案和別處的檔案連在一起，為了保護你的資料，這次先沒有開啟：",
@@ -90,7 +92,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能帶入原來的視窗資料（內嵌瀏覽器登入、介面設定、草稿與視窗位置等）。原目錄裡的資料完好無損。可以重試，或先不帶過去直接開啟 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重試",
     "WINDOW_DATA_COPY_SKIP": "先不帶過去",
-    "WINDOW_DATA_COPY_CANCEL": "結束"
+    "WINDOW_DATA_COPY_CANCEL": "結束",
+    "MAC_LOGIN_SESSION_BUSY": "你在登出 macOS 後重新開啟了 Cindy，但舊背景服務仍有任務在執行，暫未重啟背景服務。目前任務中可能暫時無法開啟網頁、檔案或系統提示窗；等任務結束後退出並重開 Cindy 即可恢復。"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
@@ -19790,6 +19793,7 @@
       "attachmentMissingNamed": "找不到附件「{{name}}」的檔案，可能已被移動或刪除。放回原處後可以重試。",
       "attachmentMissingList": "找不到這些附件的檔案：{{names}}。可能已被移動或刪除，放回原處後可以重試。",
       "attachmentMissingUnnamed": "找不到附件的檔案，可能已被移動或刪除。放回原處後可以重試。",
+      "attachmentMissingMayHaveArrived": "電腦可能已經收到這則訊息，重試時會先核對。",
       "invalidInput": "這則訊息包含無效內容，電腦未接收。",
       "maintenanceRetry": "Cindy 背景服務正在準備維護。草稿已保留，請稍後再試。",
       "profileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
@@ -20109,7 +20113,17 @@
       "ruleSeparator": "、",
       "submitting": "正在送出確認…",
       "submissionFailed": "未收到確認結果。請檢查連線，若確認框仍在，可重新點擊。",
-      "requestEnded": "這則權限請求已結束或已被處理，請以最新狀態為準。"
+      "requestEnded": "這則權限請求已結束或已被處理，請以最新狀態為準。",
+      "attachmentTargetLabel": "發往",
+      "attachmentExternalBadge": "外部群",
+      "attachmentExternalHint": "跨組織群組，送出後無法撤回，請核對目標與附件。",
+      "attachmentTopicLabel": "話題：",
+      "attachmentFilesHeaderOne": "附件 · 共 1 份",
+      "attachmentFilesHeader": "附件 · 共 {{count}} 份",
+      "attachmentTotalSize": "合計 {{size}}",
+      "attachmentMoreFilesOne": "還有 1 份",
+      "attachmentMoreFiles": "還有 {{count}} 份",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "裝置",
@@ -23977,6 +23991,12 @@
           "truncatedNotice": "僅顯示前 {{shownRows}} 列、前 {{shownCols}} 欄（共 {{totalRows}} 列、{{totalCols}} 欄）",
           "truncatedRowsNotice": "僅顯示前 {{shownRows}} 列（共 {{totalRows}} 列）",
           "truncatedColsNotice": "僅顯示前 {{shownCols}} 欄（共 {{totalCols}} 欄）"
+        },
+        "docx": {
+          "loading": "正在載入文件預覽…",
+          "empty": "文件內容為空",
+          "truncatedNotice": "文件內容較多，已截斷顯示部分內容 —— 在系統中開啟查看完整文件",
+          "numberingIncompleteNotice": "部分清單編號無法準確還原，未自動重排編號"
         },
         "outline": {
           "title": "大綱",

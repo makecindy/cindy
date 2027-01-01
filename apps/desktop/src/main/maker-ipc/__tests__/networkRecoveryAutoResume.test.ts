@@ -52,6 +52,16 @@ import {
 } from '../../../shared/agentInputQueue.js';
 
 describe('host outbound connectivity probe', () => {
+  it.each(['network-change', 'system-resume', 'device-link-connected'] as const)(
+    'lets unreachable Codex accounts be read again before tasks resume on %s', source => {
+      const { networkChanged, ports } = loadHostConnectivity();
+      networkChanged(source);
+      expect(ports.retryUnreachableSubscriptionAccounts).toHaveBeenCalledOnce();
+      expect(ports.networkRecoveryAutoResume.notifyNetworkChanged).toHaveBeenCalledExactlyOnceWith(source);
+      expect(ports.retryUnreachableSubscriptionAccounts.mock.invocationCallOrder[0])
+        .toBeLessThan(ports.networkRecoveryAutoResume.notifyNetworkChanged.mock.invocationCallOrder[0]);
+    });
+
   it.each([
     ['gateway-5xx', 503, false],
     ['timeout', null, false],

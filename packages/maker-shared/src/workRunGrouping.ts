@@ -70,6 +70,7 @@ export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
     boundary: number | null,
     state: WorkProcessFoldState,
   ): TItem;
+  joinsProcessFold?(item: TItem): boolean;
   foldAnswerTail?: boolean;
 }
 
@@ -221,7 +222,8 @@ function foldProcessPhases<TItem, TChild extends TItem>(
   while (end >= 0 && !groups.has(items[end]) && !adapter.isAnswer(items[end])) end--;
   for (; end >= 0 && !groups.has(items[end]) && adapter.isAnswer(items[end]); end--) answer.add(end);
   const folds = (index: number) =>
-    groups.has(items[index]) || (!answer.has(index) && adapter.isArchivable(items[index]));
+    groups.has(items[index]) || (!answer.has(index)
+      && (adapter.isArchivable(items[index]) || adapter.joinsProcessFold?.(items[index]) === true));
   let lastWork = -1;
   for (let index = items.length - 1; index >= 0 && lastWork < 0; index--) {
     if (folds(index)) lastWork = index;

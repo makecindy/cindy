@@ -1,4 +1,4 @@
-import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, displayedHistorySnapshot, historyLoadedItems, historyViewLeaves, historyViewLimit, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, displayedHistorySnapshot, hasSameHistoryContent, historyLoadedItems, historyViewLeaves, historyViewLimit, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryViewCache, writeHistoryDisk } from './remoteHistoryDiskCache';
@@ -6,6 +6,7 @@ import { estimateHistoryHeapBytes } from './historyDiskStore';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { clearMessageReadingPositions } from './messageReadingPosition';
 import { sessionOpenFor } from '@/debug/sessionOpen';
+import { timedStallWork } from '@/debug/stallWork';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 
@@ -13,6 +14,8 @@ const HISTORY_PERSIST_DEBOUNCE_MS = 1_200;
 export const HISTORY_PERSIST_MAX_WAIT_MS = 15_000;
 const HISTORY_PERSIST_STREAMING_MAX_WAIT_MS = 60_000;
 const MOBILE_MAX_COLLAPSED_DETAIL_CHARS = 512 * 1024;
+
+const isUnchanged = timedStallWork('history_compare', hasSameHistoryContent);
 
 function snapshotHasStreamingWork(snapshot: HistoryViewSnapshot<RemoteMessage>): boolean {
   for (const item of snapshot.items) {
@@ -191,6 +194,7 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
   if (existing) return existing;
   const entry: Entry = { deviceId, sessionId, reader, consumers: 0, resets: 0,
     view: new HistoryViewController<RemoteMessage>({
+      isUnchanged,
       refreshOnResume: false,
       maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
       maxCollapsedDetailChars: MOBILE_MAX_COLLAPSED_DETAIL_CHARS,
