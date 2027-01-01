@@ -24,7 +24,7 @@ export interface GhostCallUsageObserver {
 }
 
 export interface PipeDispatcherDeps {
-  records?(): PluginCallRecords;
+  records?(): Pick<PluginCallRecords, 'register'>;
   getGhost(id: string, namespace?: string | null): InstalledGhost | null;
   runtimeStateOf(id: string): GhostRuntimeState;
   spawn(ghost: InstalledGhost): Promise<{ ok: true } | { ok: false; reason: string }>;

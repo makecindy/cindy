@@ -2867,6 +2867,40 @@ test('host records authenticated plugin ack before result without treating trans
   assert.equal(JSON.stringify(row).includes('PRIVATE_'),false);
 });
 
+test('receipt writes stop at Desktop takeover and fresh calls work after resume', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const sessionId = 'sess-active';
+  const invoke = (callId: string) => f.runtime.dispatcher.callGhostTool({
+    ghostId: f.id, sessionId, callId, tool: 'echo', args: {}, record: { logicalGhostId: f.id },
+  });
+  const old = invoke('before-hold');
+  await waitFor(() => browser.delivered.some(item => item.callId === 'before-hold'), 'first delivery');
+  await page.send('send', { type: 'tool-ack', callId: 'before-hold', executionId: 'original' });
+  const store = currentCallStore();
+  const read = async () => (await store.list(sessionId, 0)).records;
+  const before = await read();
+  assert.equal(before[0].status, 'accepted');
+  f.setHeld(true);
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  const interrupted = await settleWithin(old, 5000);
+  assert.equal(interrupted.ok, false);
+  assert.deepEqual(await read(), before);
+  f.setHeld(false);
+  const nextPage = browser.waitForPage(2);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  const fresh = invoke('after-hold');
+  await waitFor(() => browser.delivered.some(item => item.callId === 'after-hold'), 'second delivery');
+  await (await nextPage).send('send', { type: 'tool-result', callId: 'after-hold', ok: true, result: 'done' });
+  assert.deepEqual(await fresh, { ok: true, result: 'done' });
+  const rows = await read();
+  assert.deepEqual(rows.find(row => row.callId === 'before-hold'), before[0]);
+  assert.equal(rows.find(row => row.callId === 'after-hold')?.status, 'succeeded');
+});
+
 test('receipt storage failures preserve legacy replies and allow later evidence', async t => {
   const browser = installSandboxSubstitute(t);
   const f = await createRuntimeFixture(t);

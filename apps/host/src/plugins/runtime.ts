@@ -1290,12 +1290,25 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return !result.ok && signal.aborted && current() ? unknownDelivery : result;
     }
   }
-  if (canWritePluginProjection() && getCurrentDbClientSnapshot()?.userId === options.ownerId) initializeCallStore();
+  function captureReceiptWriter() {
+    const signal = delivery.signal;
+    const check = () => {
+      if (signal.aborted || !canWritePluginProjection() || options.maintenance?.closed ||
+          getCurrentDbClientSnapshot()?.userId !== options.ownerId) throw new Error('PLUGIN_RECEIPT_WRITE_BLOCKED');
+      options.assertWritable?.();
+    };
+    return check;
+  }
+  if (canWritePluginProjection() && !options.maintenance?.closed && getCurrentDbClientSnapshot()?.userId === options.ownerId && isHostWritable()) {
+    initializeCallStore(captureReceiptWriter());
+  }
   const dispatcher: HostGhostPipeDispatcher = new HostGhostPipeDispatcher({ getGhost, runtimeStateOf: id => runtime.stateOf(id),
     records: () => {
-      if (!canWritePluginProjection() || getCurrentDbClientSnapshot()?.userId !== options.ownerId) throw new Error('OWNER_CHANGED');
-      initializeCallStore();
-      return currentCallStore();
+      const check = captureReceiptWriter();
+      check();
+      initializeCallStore(check);
+      const store = currentCallStore();
+      return { register: data => store.register(data, check) };
     },
     spawn: ghost => runtime.spawnForTool(ghost), ownerScope, onActivity: noteInteractiveActivity, log,
     prepareUsage: invocations.prepareTool,

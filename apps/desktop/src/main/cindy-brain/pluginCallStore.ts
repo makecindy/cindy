@@ -3,14 +3,14 @@ import { PluginCallRecords } from './pluginCallRecordsCore.js';
 
 const stores = new WeakMap<CurrentDbClientSnapshot, PluginCallRecords>();
 
-export function initializeCallStore() {
+export function initializeCallStore(recoveryGuard?: () => void) {
   const db = getCurrentDbClientSnapshot();
   if (db && !stores.has(db))
     stores.set(
       db,
       new PluginCallRecords(db.client, () => {
         if (getCurrentDbClientSnapshot() !== db) throw new Error('OWNER_CHANGED');
-      }),
+      }, recoveryGuard),
     );
 }
 

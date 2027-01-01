@@ -19,13 +19,15 @@ export class PluginCallRecords {
   constructor(
     private readonly db: Store,
     private readonly check: () => void,
+    recoveryGuard?: () => void,
   ) {
-    this.ready = this.write({ action: 'recover', boot: this.boot });
+    this.ready = this.write({ action: 'recover', boot: this.boot }, recoveryGuard);
     void this.ready.catch(() => console.warn('PLUGIN_CALL_RECOVERY_FAILED'));
   }
 
   private async write(body: PluginCallTx, guard?: () => void): Promise<CallDecision> {
     this.check();
+    guard?.();
     const result = await this.db.tx('pluginCall.execute', body, undefined, () => {
       this.check();
       guard?.();
@@ -48,7 +50,11 @@ export class PluginCallRecords {
     return result;
   }
 
-  async register(data: Registration) {
+  async register(data: Registration, guard?: () => void) {
+    const check = () => {
+      this.check();
+      guard?.();
+    };
     const { callId, sessionId } = data;
     let wake!: () => void;
     const stopped = new Promise<null>((resolve) => {
@@ -58,7 +64,7 @@ export class PluginCallRecords {
       if (this.waits.has(callId)) throw new Error('CALL_EXISTS');
       this.waits.set(callId, wake);
       try {
-        await this.write({ ...data, action: 'register', boot: this.boot });
+        await this.write({ ...data, action: 'register', boot: this.boot }, guard);
       } catch (error) {
         this.waits.delete(callId);
         throw error;
@@ -78,11 +84,11 @@ export class PluginCallRecords {
           boot: this.boot,
           receipt,
           executionId: id,
-        });
+        }, guard);
         if (id && row.executionId && id !== row.executionId) console.warn('PLUGIN_EXECUTION_ID_CONFLICT');
         return row;
       });
-    return { stopped, update, release: () => this.waits.delete(callId), check: this.check };
+    return { stopped, update, release: () => this.waits.delete(callId), check };
   }
 
   stop({ sessionId, callId }: CallKey, check = this.check) {
