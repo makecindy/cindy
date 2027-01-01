@@ -63,6 +63,12 @@ it('recognizes only the registered quota handoff code, including host error wrap
   expect(parseAgentErrorCode('[AUTO_REVIEW_UNAVAILABLE_UNKNOWN] diagnostic')).toBeNull();
 });
 
+it.each(['API Error: 403 ', 'Failed to authenticate. API Error: 403 '])('names the unavailable task account when Claude Code reports it as "%s…"', wrapper => {
+  const message = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The subscription account this task uses is unavailable';
+  expect(localizeSubscriptionAccountError(wrapper + message, key => key)).toBe('chat.subscriptionAccountError.unavailable');
+  expect(localizeSubscriptionAccountError(`${wrapper}the log said ${message}`, key => key)).toBeNull();
+});
+
 describe('provider group member cooling diagnostic localization', () => {
   beforeEach(() => { vi.spyOn(Date, 'now').mockReturnValue(1_899_999_999_000); });
   afterEach(() => { vi.restoreAllMocks(); });
