@@ -97,6 +97,7 @@ import {
 } from '../../../shared/subscriptionProviderName';
 import { EditableRouteTitle, ReservePercentRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
 
+import { patchSourceRouteSources, setSourceRouteReserve } from '@/features/model-groups/routeSettingsPatch';
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
@@ -950,16 +951,8 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
       void _was;
       return on ? rest : { ...rest, autoSwitch: false as const };
     }));
-  const setReservePercent = (reservePercent: number | undefined) => (route.auto
-    ? save((latest) => {
-      const rest = Object.fromEntries(Object.entries(latest.autoReservePercent ?? {}).filter(([id]) => id !== route.id));
-      return { ...latest, autoReservePercent: reservePercent !== undefined ? { ...rest, [route.id]: reservePercent } : rest };
-    })
-    : patchOwn((current) => {
-      const { reservePercent: _was, ...rest } = current;
-      void _was;
-      return reservePercent !== undefined ? { ...rest, reservePercent } : rest;
-    }));
+  const setReservePercent = (reservePercent: number | undefined) =>
+    save((latest) => setSourceRouteReserve(latest, route, reservePercent));
   const setHidden = (hidden: boolean) => void save((latest) => {
     const rest = (latest.hiddenAuto ?? []).filter((id) => id !== route.id);
     return { ...latest, hiddenAuto: hidden ? [...rest, route.id] : rest };
@@ -994,16 +987,8 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
   const setExceptions = (next: ModelGroupException[]) => save((latest) => (route.auto
     ? { ...latest, autoExceptions: { ...(latest.autoExceptions ?? {}), [route.id]: next } }
     : { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, exceptions: next } : item)) }));
-  const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[], rowEdit?: ModelGroupSourceRowEdit) => save((latest) => {
-    const current = (latest.sourceRoutes ?? []).find((item) => item.id === route.id)?.sources ?? route.sources;
-    if (!route.auto) {
-      return { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, sources: change(item.sources) } : item)) };
-    }
-    const next = change(current);
-    const shown = new Set(next.map(optionKey));
-    const away = (latest.autoSources?.[route.id] ?? []).filter((item) => !shown.has(optionKey(item)));
-    return { ...latest, autoSources: { ...(latest.autoSources ?? {}), [route.id]: [...next, ...away] } };
-  }, route.auto ? undefined : rowEdit);
+  const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[], rowEdit?: ModelGroupSourceRowEdit) =>
+    save((latest) => patchSourceRouteSources(latest, route, change), route.auto ? undefined : rowEdit);
   const patchSource = (key: string, field: 'off' | 'weight' | 'tier' | 'allowCredits', patch: (source: ModelGroupSource) => ModelGroupSource) =>
     setSources((sources) => sources.map((item) => (optionKey(item) === key ? patch(item) : item)), { id: route.id, change: 'setting', key, field });
   const optionOf = (source: ModelGroupSource) => options.find((item) => item.key === optionKey(source))

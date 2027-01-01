@@ -10,7 +10,7 @@ import { toast } from '@/lib/toast';
 import { SettingsRow } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { createLogger } from '@/lib/logger';
-import { chatEmbeddingFailureKey, refreshChatEmbeddingFromMain } from '@/lib/chatEmbeddingStore';
+import { chatEmbeddingFailureKey, saveChatEmbedding } from '@/lib/chatEmbeddingStore';
 import { useChatEmbedding } from '@/hooks/useChatEmbedding';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 
@@ -18,20 +18,14 @@ const log = createLogger('ChatEmbeddingCell');
 
 export function ChatEmbeddingCell() {
   const { t } = useTranslation();
-  const { enabled, configuredEnabled, available, isCustomized, beginMutation, completeMutation, rollbackMutation } =
-    useChatEmbedding();
+  const { enabled, configuredEnabled, available, isCustomized } = useChatEmbedding();
   const [pending, setPending] = useState(false);
 
   const handleToggle = useCallback(
     async (next: boolean) => {
-      const token = beginMutation(next);
       setPending(true);
       try {
-        const settings = await window.electronAPI.maker.chatEmbeddingSet(next, {
-          dataOwnerId: token.dataOwnerId,
-          ownerGeneration: token.ownerGeneration,
-        });
-        if (completeMutation(token, settings)) {
+        if (await saveChatEmbedding(next) === 'saved') {
           toast.success(
             t(
               next
@@ -42,37 +36,26 @@ export function ChatEmbeddingCell() {
         }
       } catch (err) {
         log.warn('chatEmbeddingSet failed', err);
-        if (rollbackMutation(token)) {
-          toast.error(t(chatEmbeddingFailureKey(err)));
-          void refreshChatEmbeddingFromMain();
-        }
+        toast.error(t(chatEmbeddingFailureKey(err)));
       } finally {
         setPending(false);
       }
     },
-    [beginMutation, completeMutation, rollbackMutation, t],
+    [t],
   );
 
   const handleReset = useCallback(async () => {
-    const token = beginMutation();
     setPending(true);
     try {
-      const next = await window.electronAPI.maker.chatEmbeddingReset({
-        dataOwnerId: token.dataOwnerId,
-        ownerGeneration: token.ownerGeneration,
-      });
-      if (completeMutation(token, next)) toast.success(t('settings.defaults.restored'));
+      if (await saveChatEmbedding(null) === 'saved') toast.success(t('settings.defaults.restored'));
     } catch (err) {
       log.warn('chatEmbeddingReset failed', err);
-      if (rollbackMutation(token)) {
-        const unclaimed = extractIpcError(err)?.code === 'CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED';
-        toast.error(t(unclaimed ? 'ipcError.CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED' : 'settings.defaults.restoreFailed'));
-        void refreshChatEmbeddingFromMain();
-      }
+      const unclaimed = extractIpcError(err)?.code === 'CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED';
+      toast.error(t(unclaimed ? 'ipcError.CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED' : 'settings.defaults.restoreFailed'));
     } finally {
       setPending(false);
     }
-  }, [beginMutation, completeMutation, rollbackMutation, t]);
+  }, [t]);
 
   return (
     <ChatEmbeddingCellView

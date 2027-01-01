@@ -8,6 +8,7 @@ import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { tapWindowBroadcast, getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap';
 import fs from 'node:fs';
 import { t } from '../i18n.desktop.js';
+import { takeConfirmedAppAction } from '../app-actions/confirmed.js';
 import { confirmInWindow } from '../mainConfirmation.js';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isCindyLearnSkillEnabledForListing, setCindySkillEnabled } from './activationPreferences';
@@ -1138,7 +1139,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       let confirmed: boolean;
       try {
         const title = t('skillhub.detail.uninstallDialog.title').replace('{{name}}', () => skill.name);
-        confirmed = await confirmInWindow(parent, {
+        confirmed = takeConfirmedAppAction('skills.delete', skill.id) || await confirmInWindow(parent, {
           title,
           message: title,
           detail: [

@@ -4,7 +4,7 @@ import { ArrowLeft, Check, Clock, FileText, Link2, Users, X } from 'lucide-react
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
-  parseSharedTaskPeer, sharedTaskHostPeer, sharedTaskAccountName, SHARED_TASK_HOST_CHANNEL,
+  parseSharedTaskPeer, sharedTaskHostPeer, sharedTaskAccountName,
   type SharedTaskDetail, type SharedTaskHostCommand,
   type SharedTaskHostState, type SharedTaskListItem, type SharedTaskOwnedItem,
 } from '@cindy/device-link';
@@ -20,7 +20,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
-import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
+import { bindSharedTaskPushOwner } from '@/lib/remoteDataOwnerPushFence';
 import { remoteProjectsStore, isRemoteDeviceMarkedDisconnected } from './remoteProjectsStore';
 import { OwnRelayCrossAccountNotice } from './OwnRelayCrossAccountNotice';
 import { SharedTaskGuestDelegationSetting } from './SharedTaskGuestDelegationSetting';
@@ -28,9 +28,9 @@ import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemote
 import { isSharedTaskVaultUnreadableError, SHARED_TASK_VAULT_UNREADABLE_RETRY_MS } from './sharedTaskVaultRetry';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { closeOwnedSharedTask } from './closeOwnedSharedTask';
-import { excludeClosedOwnedShares, filterVisibleSharedTasks, recordOwnedShareClosures, subscribeOwnedShareClosure } from './sharedTaskVisibility';
+import { disconnectSharedTaskPeer, excludeClosedOwnedShares, filterVisibleSharedTasks, recordOwnedShareClosures, subscribeOwnedShareClosure } from './sharedTaskVisibility';
 import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
-import { notifySharedTaskMembershipChanged } from './useSharedTaskTasks';
+import { announceSharedTasksChanged, joinSharedTask, leaveSharedTask, requestSharedTaskHost } from './sharedTaskMembership';
 import { retrySharedTaskHost } from './retrySharedTaskHost';
 
 type Tab = 'join' | 'joined' | 'owned';
@@ -42,11 +42,7 @@ type Confirmation =
 type Current = () => boolean;
 type Origin = { element: HTMLElement | null; scroll: number; taskId?: string } | null;
 
-function host(target: Target, command: SharedTaskHostCommand) {
-  return target.deviceId
-    ? window.electronAPI.deviceLink.invoke(target.deviceId, SHARED_TASK_HOST_CHANNEL, [command])
-    : window.electronAPI.sharedTask.host(command);
-}
+const host = (target: Target, command: SharedTaskHostCommand) => requestSharedTaskHost(target.deviceId, command);
 
 export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, initialInvitation, presentation = 'dialog' }: {
   open: boolean; onOpenChange(open: boolean): void; session?: Session; returnFocus?(): void; initialInvitation?: string; presentation?: 'dialog' | 'settings' | 'join';
@@ -304,7 +300,6 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     setTarget({ sessionId: item.sessionId, title: item.title, owned: item,
       deviceId: item.local ? undefined : item.hostDeviceId, connect: !item.local });
   };
-  const changed = () => window.dispatchEvent(new Event('cindy:shared-task-owned-changed'));
   const detail = state?.detail?.status === 'active' ? state.detail : null;
   const deviceName = (item: { local: boolean; hostDeviceId: string }) => item.local
     ? t('sharedTask.thisDevice') : remoteProjectsStore.getDeviceName(item.hostDeviceId) || t('sharedTask.otherDevice');
@@ -334,14 +329,10 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       if (!current()) return;
       setConfirm(null); await loadDetail(snapshot.target); restore(confirmationOrigin.current);
     } else {
-      await window.electronAPI.sharedTask.account({ action: 'leave', sharedTaskId: snapshot.item.sharedTaskId });
-      notifySharedTaskMembershipChanged();
+      await leaveSharedTask(snapshot.item.sharedTaskId);
       if (!current()) return;
-      const peer = sharedTaskHostPeer(snapshot.item.sharedTaskId, snapshot.item.hostDeviceId);
-      resetRemoteDataOwnerPushFence(peer);
-      void window.electronAPI.deviceLink.closeLink(peer).catch(() => undefined);
-      remoteProjectsStore.removeDevice(peer);
-      changed(); setConfirm(null); setSuccess(null); setTarget(null); setTab('joined');
+      disconnectSharedTaskPeer(sharedTaskHostPeer(snapshot.item.sharedTaskId, snapshot.item.hostDeviceId));
+      announceSharedTasksChanged(); setConfirm(null); setSuccess(null); setTarget(null); setTab('joined');
       setJoined(items => items?.filter(item => item.sharedTaskId !== snapshot.item.sharedTaskId) ?? null);
       void loadList('joined');
     }
@@ -352,19 +343,13 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     if (next.invitation) { codeInput.current?.focus(); return; }
     void run(async current => {
       try {
-        const result = await window.electronAPI.sharedTask.account({ action: 'join', invitation: invitation.trim(), displayName: sharedTaskAccountName(user?.name) }) as { sharedTaskId: string };
-        notifySharedTaskMembershipChanged();
-        if (!current()) return;
-        const joinedDetail = await window.electronAPI.sharedTask.account({ action: 'get', sharedTaskId: result.sharedTaskId }) as SharedTaskDetail;
-        if (!current()) return;
-        const visible = await filterVisibleSharedTasks([joinedDetail], current, {
-          bypassRemoteDisabledCooldown: true,
-        });
-        if (!current()) return;
-        if (!visible.length) { toast.error(t('sharedTask.invitationUnavailable')); return; }
-        setInvitation(''); setSuccess({ sharedTaskId: result.sharedTaskId, title: joinedDetail.title });
+        const joined = await joinSharedTask(invitation, sharedTaskAccountName(user?.name), current);
+        if (!joined) return;
+        const { sharedTaskId, title } = joined.detail;
+        if (!joined.visible) { toast.error(t('sharedTask.invitationUnavailable')); return; }
+        setInvitation(''); setSuccess({ sharedTaskId, title });
         invalidateLists(); void loadList('joined');
-        if (enter && current()) await enterTask(result.sharedTaskId, current);
+        if (enter && current()) await enterTask(sharedTaskId, current);
       } catch (error) { if (current()) toast.error(t(sharedTaskErrorKey(error, 'join'))); }
     });
   };
@@ -459,7 +444,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
         {notice(t('sharedTask.inviteNotice'))}<p className="mt-3 text-12 text-[var(--text-secondary)]">{t('sharedTask.offlineAutoClose')}</p>
         <Button variant="cta" size="lg" className="mt-6 w-full" loading={busy} onClick={() => void run(async current => {
           await host(target, { action: 'open', sessionId: target.sessionId }); if (!current()) return;
-          changed(); await loadDetail(target); invalidateLists(); void loadList('owned');
+          announceSharedTasksChanged(); await loadDetail(target); invalidateLists(); void loadList('owned');
         })}>{t('sharedTask.open')}</Button>
       </> : target.guestId ? <>
         {empty('sharedTask.joined', 'sharedTask.joinedBody')}<p className="mb-4 break-words text-14 font-medium">{detail.title}</p>

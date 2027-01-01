@@ -215,7 +215,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   qianfanQuotaConnection?(providerId: string, action: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult>;
   fetchModels(spec: ProviderModelsFetchSpec): Promise<ProviderModelsFetchResult>;
   selectProviderImportFile?(event: unknown): Promise<string | null>;
-  confirmLocalProviderDestination?(event: unknown, destination: string): Promise<boolean>;
+  confirmLocalProviderDestination?(event: unknown, destination: string, importId: unknown): Promise<boolean>;
   detectProvider?(spec: ProviderModelsFetchSpec, signal: AbortSignal): Promise<DeploymentDetectionResult>;
   refreshBuiltinModels: ProviderModelRefreshPorts['refreshBuiltinModels'];
   requestModelsAutoRefresh: ProviderModelRefreshPorts['requestModelsAutoRefresh'];
@@ -775,7 +775,7 @@ export function registerProviderHandlers(
           if (!destinationPromptReserved || !deps.confirmLocalProviderDestination)
             throwIpcError('MUTATION_CANCELLED', 'Saved credential confirmation is unavailable');
           const approve = deps.confirmLocalProviderDestination;
-          await imports.confirmDestination(importId, ownerAtIngress, () => approve(event, destinationToConfirm), () => {
+          await imports.confirmDestination(importId, ownerAtIngress, () => approve(event, destinationToConfirm, importId), () => {
             assertTrustedProviderMutationSender(event);
             assertProviderMutationOwner(ownerAtIngress);
           });

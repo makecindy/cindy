@@ -15,6 +15,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { DownloadMeter } from '@/components/ui/download-meter';
 import { Switch } from '@/components/ui/switch';
 import { useVoiceSpeakerFilterStatus } from '@/hooks/useVoiceSpeakerFilterStatus';
+import { voiceModelNeedsDownload } from '@/lib/voiceModels';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -62,7 +63,7 @@ export function VoiceSpeakerFilterCard({
 
   const toggle = (next: boolean): void => {
     onEnabledChange(next);
-    if (next && status && (status.modelState === 'missing' || status.modelState === 'failed')) {
+    if (next && voiceModelNeedsDownload(status)) {
       downloadModels();
     }
   };

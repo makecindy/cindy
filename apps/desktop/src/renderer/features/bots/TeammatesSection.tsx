@@ -139,10 +139,12 @@ import {
 } from './botRosterDisplay';
 import { botOpenRoute } from './botNavigation';
 import {
+  enableCollapsedTeammateAvatarsIfUnset,
   isCollapsedTeammateAvatarsStorageEvent,
   isHiddenRemoteBotsStorageEvent,
   isLocallyHiddenBotGroupsStorageEvent,
   isPinnedBotGroupsStorageEvent,
+  pinBotGroup,
   readCollapsedTeammateAvatars,
   readCollapsedTeammateAvatarsPreference,
   readHiddenRemoteBotKeys,
@@ -156,7 +158,6 @@ import {
   writeCollapsedTeammateAvatars,
   writeHiddenRemoteBotKeys,
   writeLocallyHiddenBotGroupIds,
-  writePinnedBotGroups,
   writeTeammatesSectionCollapsed,
   writeTeammatesViewMode,
 } from './teammatesSectionPrefs';
@@ -412,16 +413,6 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     setCollapsedAvatarsState({ ownerId: dataOwnerId, enabled });
     writeCollapsedTeammateAvatars(dataOwnerId, enabled);
   };
-  const enableCollapsedAvatarsIfUnset = (targetOwnerId: string | null) => {
-    if (!targetOwnerId) return;
-    if (readCollapsedTeammateAvatarsPreference(targetOwnerId) !== null) return;
-    if (!writeCollapsedTeammateAvatars(targetOwnerId, true)) return;
-    setCollapsedAvatarsState((current) => (
-      current.ownerId === targetOwnerId && current.enabled
-        ? current
-        : { ownerId: targetOwnerId, enabled: true }
-    ));
-  };
   const changeViewMode = (mode: TeammatesViewMode) => {
     setViewMode(mode);
     writeTeammatesViewMode(dataOwnerId, mode);
@@ -551,14 +542,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       if (!unpinBotGroup(dataOwnerId, groupId)) toast.error(t('bots.list.pinFailed'));
       return;
     }
-    const next = readPinnedBotGroups(dataOwnerId);
-    const maxPinnedAt = Math.max(0, ...Object.values(next), ...bots.map((bot) => bot.pinnedAt ?? 0), ...remoteBots.map((bot) => bot.pinnedAt ?? 0));
-    next[groupId] = Math.max(Date.now(), maxPinnedAt + 1);
-    if (!writePinnedBotGroups(dataOwnerId, next)) {
-      toast.error(t('bots.list.pinFailed'));
-      return;
-    }
-    enableCollapsedAvatarsIfUnset(dataOwnerId);
+    if (!pinBotGroup(dataOwnerId, groupId, [...bots, ...remoteBots].map((bot) => bot.pinnedAt))) toast.error(t('bots.list.pinFailed'));
   };
 
   const setLocalGroupHidden = (groupId: string, hidden: boolean) => {
@@ -1247,7 +1231,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
             rosterAction(
               setBotPinned(bot.id, nextPinned).then(() => {
                 if (nextPinned && isDataOwnerGenerationCurrent(owner)) {
-                  enableCollapsedAvatarsIfUnset(ownerId);
+                  enableCollapsedTeammateAvatarsIfUnset(ownerId);
                 }
               }),
               'bots.list.pinFailed',
@@ -2177,7 +2161,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                   rosterAction(
                     setRemoteBotPinned(menuRemoteBot.deviceId, menuRemoteBot.id, nextPinned).then(() => {
                       if (nextPinned && isDataOwnerGenerationCurrent(owner)) {
-                        enableCollapsedAvatarsIfUnset(ownerId);
+                        enableCollapsedTeammateAvatarsIfUnset(ownerId);
                       }
                     }),
                     'bots.list.pinFailed',

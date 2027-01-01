@@ -85,6 +85,20 @@ export async function readProjectsWithOwnModel(api: Api): Promise<string[]> {
   return projectsWithOwnModel([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(hook.workspaces)], prefs.prefs, entries);
 }
 
+export async function saveImProjectModel(api: Api, workspace: string, choice: ImModelChoice): Promise<void> {
+  await api.hookControl.setSharedProjectPrefs(workspace, {
+    agentKind: choice.agentKind, model: choice.model, effort: choice.effort,
+  });
+  await api.hookControl.setWorkspaceProviderSource({
+    channel: SHARED,
+    teamId: null,
+    workspace,
+    providerId: choice.providerId,
+    agentDeviceId: choice.agentDeviceId,
+    modelGroup: choice.modelGroup,
+  });
+}
+
 export async function changeAllImModels(
   api: Api,
   choice: ImModelChoice,
@@ -119,17 +133,7 @@ export async function changeAllImModels(
   await attempt(labels.chat, async () => { projects = await readProjectsWithOwnModel(api); });
   for (const workspace of projects) {
     await attempt(workspace === HOOK_CHAT_WORKSPACE_ALIAS ? labels.chat : workspace, async () => {
-      await api.hookControl.setSharedProjectPrefs(workspace, {
-        agentKind: choice.agentKind, model: choice.model, effort: choice.effort,
-      });
-      await api.hookControl.setWorkspaceProviderSource({
-        channel: SHARED,
-        teamId: null,
-        workspace,
-        providerId: choice.providerId,
-        agentDeviceId: choice.agentDeviceId,
-        modelGroup: choice.modelGroup,
-      });
+      await saveImProjectModel(api, workspace, choice);
     });
   }
   if (result.failed.length > 0) return result;

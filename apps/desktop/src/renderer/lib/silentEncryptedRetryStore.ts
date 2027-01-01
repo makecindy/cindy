@@ -33,6 +33,14 @@ export function subscribeSilentEncryptedRetryEnabled(cb: Subscriber): () => void
   };
 }
 
+export async function saveSilentEncryptedRetry(next: boolean | null) {
+  const settings = next === null
+    ? await window.electronAPI.maker.silentEncryptedRetryReset()
+    : await window.electronAPI.maker.silentEncryptedRetrySet(next);
+  setSilentEncryptedRetryEnabled(settings.enabled);
+  return settings;
+}
+
 export async function bootstrapSilentEncryptedRetryFromMain(): Promise<void> {
   try {
     const settings = await window.electronAPI.maker.silentEncryptedRetryGet();

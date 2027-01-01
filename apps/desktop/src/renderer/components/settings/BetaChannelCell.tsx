@@ -7,7 +7,7 @@ import { Switch } from '@/components/ui/switch';
 import { SettingsRow } from '@/components/ui/settings-rows';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { useBetaChannelSettings } from '@/hooks/useBetaChannelSettings';
+import { saveBetaChannel, useBetaChannelSettings } from '@/hooks/useBetaChannelSettings';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { useBetaRollback } from '@/components/beta-recovery/BetaRecovery';
 import { BetaRecoveryHistory } from '@/components/beta-recovery/BetaRecoveryHistory';
@@ -16,7 +16,7 @@ export function BetaChannelCell() {
   const setting = useSettingDefinition(additionalSettings.betaChannel);
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const { state, setEnableBeta } = useBetaChannelSettings();
+  const { state } = useBetaChannelSettings();
   const [pending, setPending] = useState(false);
   const { status, preview, entry, dialog, busy } = useBetaRollback(pending || state.loading);
 
@@ -24,14 +24,10 @@ export function BetaChannelCell() {
     async (next: boolean) => {
       setPending(true);
       try {
-        if (next) {
-          const { available } = await window.electronAPI.probeBetaChannel();
-          if (!available) {
-            toast.error(t('settings.betaChannel.unavailable'));
-            return;
-          }
+        if (await saveBetaChannel(next) === 'unavailable') {
+          toast.error(t('settings.betaChannel.unavailable'));
+          return;
         }
-        await setEnableBeta(next);
         if (next) {
           const restart = await confirm({
             title: t('settings.betaChannel.restartTitle'),
@@ -76,7 +72,7 @@ export function BetaChannelCell() {
         setPending(false);
       }
     },
-    [confirm, setEnableBeta, t, status?.available, preview],
+    [confirm, t, status?.available, preview],
   );
 
   return (

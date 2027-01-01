@@ -7,10 +7,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { refresh } from '../hooks/useSkillhub';
-import { keepIdleSkills } from '../lib/idleSkillReminder';
-import { showUninstallCleanup } from '../lib/uninstallCleanupNotifications';
+import { setLocalSkillEnabled, uninstallLocalSkill } from '../lib/localSkillActions';
 import { useSkillhubTarget } from '../SkillhubTargetContext';
 
 export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
@@ -41,12 +38,11 @@ export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
         const result = await target.mutate(value ? 'enable' : 'disable', skill);
         if (!target.current() || result.phase === 'receiptLost') return;
         if (result.phase !== 'succeeded') throw new Error('UNAVAILABLE');
+        await target.refresh();
+        if (!target.current()) return;
       } else {
-        await window.electronAPI.skillhub.setEnabled({ absolutePath: skill.absolutePath, skillId: skill.id, enabled: value });
-        if (value) keepIdleSkills(getDataOwnerGeneration().dataOwnerId, [skill.absolutePath]);
+        await setLocalSkillEnabled(skill, value);
       }
-      await (target?.refresh ?? refresh)();
-      if (target && !target.current()) return;
       toast.success(t(value ? 'skillhub.management.enabledToast' : 'skillhub.management.disabledToast', { name: skill.name }));
     } catch (error) { reportError(error, 'toggleFailed'); }
     finally {
@@ -69,19 +65,11 @@ export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
         if (target.current()) onUninstalled?.();
         return;
       }
-      const result = await window.electronAPI.skillhub.uninstall(skill.absolutePath, skill.id);
-      if (!result.success) {
-        if (result.errorCode === 'CANCELLED') return;
-        toast.error(t('skillhub.management.uninstallFailed'));
-        return;
-      }
-      if (result.cleanupToken) {
-        showUninstallCleanup(result.cleanupToken, skill.name, refresh);
-      } else {
-        toast.success(t('skillhub.detail.uninstalledToast', { name: skill.name }));
-      }
-      onUninstalled?.();
-      await refresh();
+      const outcome = await uninstallLocalSkill(skill, (cleanupPending) => {
+        if (!cleanupPending) toast.success(t('skillhub.detail.uninstalledToast', { name: skill.name }));
+        onUninstalled?.();
+      });
+      if (outcome === 'failed') toast.error(t('skillhub.management.uninstallFailed'));
     } catch (error) { reportError(error, 'uninstallFailed'); }
     finally { busyRef.current = false; setBusy(false); }
   };

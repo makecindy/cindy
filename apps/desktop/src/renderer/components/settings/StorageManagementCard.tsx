@@ -16,7 +16,6 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
-import { getAllDraftAttachmentUrls } from '@/lib/composerDraftStore';
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -34,7 +33,8 @@ import { BuddyWorkspaceDirectorySection } from './BuddyWorkspaceDirectorySection
 import { ProjectsRootSection } from './ProjectsRootSection';
 import { TaskExportDirectorySection } from './TaskExportDirectorySection';
 import { TaskManagementSection } from './TaskManagementSection';
-import { cleanupStorageInBatches } from './storageCleanupBatches';
+import { awaitSlimmingRestart, isSlimmingSpaceInsufficient } from '@/lib/databaseSlimming';
+import { cleanableMediaBytes, cleanScannedMedia, isLocalProtectionUnavailable, scanMediaStorage } from '@/lib/mediaStorageCleanup';
 import {
   DB_SLIMMING_ARCHIVE_AGE_OPTIONS,
   DB_SLIMMING_DEFAULT_ARCHIVE_AGE,
@@ -105,10 +105,6 @@ type CleanPhase =
   | { kind: 'idle' }
   | { kind: 'scanned'; scan: ScanResult }
   | { kind: 'result'; result: CleanupResult };
-
-function isLocalProtectionUnavailable(scan: ScanResult) {
-  return scan.protectionComplete === false && window.electronAPI.hostClientMode !== true;
-}
 
 function cleanupSummary(result: CleanupResult) {
   return {
@@ -499,8 +495,7 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
-      const api = window.electronAPI.cindyMediaStorage;
-      const scan = await api.scan({ draftUrls: getAllDraftAttachmentUrls(), scope: 'remote-media' });
+      const scan = await scanMediaStorage('remote-media');
       if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       if (!scan.success) throw new Error('scan failed');
       if (isLocalProtectionUnavailable(scan)) {
@@ -514,12 +509,7 @@ export function StorageManagementCard() {
         confirmText: t('settings.about.storage.remoteMediaClearButton'),
         cancelText: t('settings.about.storage.cancelButton'),
       })) return;
-      const result = await cleanupStorageInBatches((params) => api.cleanup(params), {
-        scope: 'remote-media', readDraftUrls: getAllDraftAttachmentUrls,
-        isCurrent: () => isDataOwnerGenerationCurrent(dataOwner),
-        evictCacheHashes: scan.cache.evictable.map((entry) => entry.hash),
-        zeroRefHashes: [], deadDirNames: [], cleanTmpFiles: false,
-      });
+      const result = await cleanScannedMedia(scan, () => isDataOwnerGenerationCurrent(dataOwner), 'remote-media');
       if (isDataOwnerGenerationCurrent(dataOwner)) notifyCleanup(result);
     } catch {
       if (!isDataOwnerGenerationCurrent(dataOwner)) return;
@@ -534,9 +524,7 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
-      const scan = await window.electronAPI.cindyMediaStorage.scan({
-        draftUrls: getAllDraftAttachmentUrls(),
-      });
+      const scan = await scanMediaStorage();
       if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       if (!scan.success) {
         setPhase({ kind: 'idle' });
@@ -557,14 +545,7 @@ export function StorageManagementCard() {
     if (cleanupBusyRef.current || isLocalProtectionUnavailable(scan) || !isDataOwnerGenerationCurrent(dataOwner)) return;
     cleanupBusyRef.current = true;
     try {
-      const result = await cleanupStorageInBatches((params) => window.electronAPI.cindyMediaStorage.cleanup(params), {
-        readDraftUrls: getAllDraftAttachmentUrls,
-        isCurrent: () => isDataOwnerGenerationCurrent(dataOwner),
-        zeroRefHashes: scan.zeroRef.hashes,
-        evictCacheHashes: scan.cache.evictable.map((e) => e.hash),
-        deadDirNames: scan.deadDirs.filter((d) => d.eligible).map((d) => d.name),
-        cleanTmpFiles: scan.tmpFileCount > 0,
-      });
+      const result = await cleanScannedMedia(scan, () => isDataOwnerGenerationCurrent(dataOwner));
       if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       setPhase({ kind: 'result', result });
       notifyCleanup(result);
@@ -593,11 +574,6 @@ export function StorageManagementCard() {
       reconcileBusyRef.current = false;
     }
   };
-
-  const cleanableBytes = (scan: ScanResult): number =>
-    scan.zeroRef.bytes +
-    scan.cache.evictable.reduce((sum, e) => sum + e.bytes, 0) +
-    scan.deadDirs.filter((d) => d.eligible).reduce((sum, d) => sum + d.bytes, 0);
 
   const scanBlocked = phase.kind === 'scanned' && isLocalProtectionUnavailable(phase.scan);
   const hasCleanable = (scan: ScanResult): boolean =>
@@ -825,9 +801,9 @@ export function StorageManagementCard() {
                       disabled={scanBlocked}
                       onClick={() => handleCleanup(phase.scan)}
                     >
-                      {!scanBlocked && cleanableBytes(phase.scan) > 0
+                      {!scanBlocked && cleanableMediaBytes(phase.scan) > 0
                         ? t('settings.about.storage.confirmCleanup', {
-                            size: formatBytes(cleanableBytes(phase.scan)),
+                            size: formatBytes(cleanableMediaBytes(phase.scan)),
                           })
                         : t('settings.about.storage.confirmCleanupNoSize')}
                     </Button>
@@ -1173,19 +1149,7 @@ function DatabaseSlimmingSection({
     }
   };
 
-  const awaitRestartOutcome = async (attempt: string) => {
-    for (;;) {
-      if (!restartWaitAliveRef.current) return null;
-      try {
-        const reply = await window.electronAPI.localDb.maintenance.restartOutcome(attempt);
-        return restartWaitAliveRef.current ? reply.outcome : null;
-      } catch (error) {
-        const code = extractIpcError(error)?.code;
-        if (code === 'OWNER_CHANGED') return restartWaitAliveRef.current ? 'owner-changed' : null;
-        if (code !== 'RESULT_UNKNOWN' && code !== 'CONNECTION_TIMEOUT') return null;
-      }
-    }
-  };
+  const awaitRestartOutcome = (attempt: string) => awaitSlimmingRestart(attempt, () => restartWaitAliveRef.current);
 
   const reloadLastResult = async () => {
     try {
@@ -1267,11 +1231,7 @@ function DatabaseSlimmingSection({
   };
 
   const scanned = phase.kind === 'scanned' ? phase.scan : null;
-  const insufficientSpace = Boolean(
-    scanned &&
-      scanned.databaseVolumeFreeBytes !== null &&
-      scanned.databaseVolumeFreeBytes < scanned.temporaryBytesRequired,
-  );
+  const insufficientSpace = Boolean(scanned && isSlimmingSpaceInsufficient(scanned));
 
   return (
     <>

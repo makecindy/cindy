@@ -17,6 +17,7 @@ import {
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { voiceInputSettings } from './VoiceInputSection.settings-search';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { resetGlobalVoiceCallPreference } from '@/lib/globalVoiceCallPreference';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -539,19 +540,7 @@ export function VoiceConversationGlobalSettingsCard() {
 
   const handleResetAll = useCallback(() => {
     void preview.stop();
-    void runWrite(async () => {
-      await api.setGlobalMode!(null);
-      if (api.setGlobalRealtimeTier) {
-        await api.setGlobalRealtimeTier(null);
-      } else {
-        await api.setGlobalRealtimePreference!(null);
-      }
-      const updated = await api.setGlobalSpeechPreference!(null, null);
-      if (api.setGlobalOpeningGreeting) {
-        return api.setGlobalOpeningGreeting(null);
-      }
-      return updated;
-    }, { clearSpeechDraft: true, showResetToast: true });
+    void runWrite(() => resetGlobalVoiceCallPreference(api), { clearSpeechDraft: true, showResetToast: true });
   }, [api, preview, runWrite]);
 
   if (!api?.globalPreference || !api?.setGlobalMode) return null;

@@ -4,13 +4,11 @@ import type { SharedTaskOwnedItem } from '@cindy/device-link';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import { toast } from '@/lib/toast';
-import { remoteProjectsStore } from './remoteProjectsStore';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { closeOwnedSharedTask } from './closeOwnedSharedTask';
-import { recordOwnedShareClosures } from './sharedTaskVisibility';
-import { notifySharedTaskMembershipChanged } from './useSharedTaskTasks';
+import { announceSharedTasksChanged, leaveSharedTask } from './sharedTaskMembership';
+import { disconnectSharedTaskPeer, recordOwnedShareClosures } from './sharedTaskVisibility';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 export type SharedTaskExitTarget =
@@ -43,8 +41,7 @@ export function SharedTaskExitDialog({ target, onDismiss, onComplete }: {
     pending.current = true; setBusy(true);
     try {
       if (target.kind === 'leave') {
-        await window.electronAPI.sharedTask.account({ action: 'leave', sharedTaskId: target.sharedTaskId });
-        notifySharedTaskMembershipChanged();
+        await leaveSharedTask(target.sharedTaskId);
       } else {
         const closed = await closeOwnedSharedTask(target.sharedTaskId, target.hostDeviceId, current);
         if (!current()) return;
@@ -55,13 +52,9 @@ export function SharedTaskExitDialog({ target, onDismiss, onComplete }: {
       }
       if (!current()) return;
       if (target.kind === 'close' && target.owned) recordOwnedShareClosures([target.owned]);
-      window.dispatchEvent(new Event('cindy:shared-task-owned-changed'));
+      announceSharedTasksChanged();
       onComplete();
-      if (target.kind === 'leave') {
-        resetRemoteDataOwnerPushFence(target.peer);
-        void window.electronAPI.deviceLink.closeLink(target.peer).catch(() => undefined);
-        remoteProjectsStore.removeDevice(target.peer);
-      }
+      if (target.kind === 'leave') disconnectSharedTaskPeer(target.peer);
     } catch (error) {
       if (current()) toast.error(t(sharedTaskErrorKey(error)));
     } finally {

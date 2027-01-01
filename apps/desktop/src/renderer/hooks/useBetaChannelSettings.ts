@@ -35,6 +35,16 @@ function publishState(payload: BetaChannelSettingsPayload): void {
   }
 }
 
+async function writeBetaChannel(enabled: boolean): Promise<void> {
+  publishState(await window.electronAPI.setUpdateChannelSettings({ enableBeta: enabled }));
+}
+
+export async function saveBetaChannel(enabled: boolean): Promise<'saved' | 'unavailable'> {
+  if (enabled && !(await window.electronAPI.probeBetaChannel()).available) return 'unavailable';
+  await writeBetaChannel(enabled);
+  return 'saved';
+}
+
 export function useBetaChannelSettings(): {
   state: BetaChannelSettingsState;
   setEnableBeta: (enabled: boolean) => Promise<void>;
@@ -69,12 +79,7 @@ export function useBetaChannelSettings(): {
     };
   }, []);
 
-  const setEnableBeta = useCallback(async (enabled: boolean) => {
-    const payload = await window.electronAPI.setUpdateChannelSettings({
-      enableBeta: enabled,
-    });
-    publishState(payload);
-  }, []);
+  const setEnableBeta = useCallback((enabled: boolean) => writeBetaChannel(enabled), []);
 
   const reset = useCallback(async () => {
     const payload = await window.electronAPI.resetUpdateChannelSettings();

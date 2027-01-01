@@ -24,11 +24,6 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import {
-  isDeviceLinkDirectoryStopped,
-  isDeviceLinkPermissionDeniedError,
-} from '@/features/device-link/deviceLinkDirectoryGuard';
-import {
-  canHoldTasks,
   formatTaskMoveBytes,
   readTaskMoveAutoContinue,
   requestTaskMove,
@@ -36,8 +31,13 @@ import {
   taskMoveErrorCode,
   writeTaskMoveAutoContinue,
 } from './taskMoveClient';
-import { pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../../shared/pluginEngines';
-import { moveTaskNow } from './taskMoveDispatch';
+import {
+  checkTaskMoveTarget,
+  listTaskMoveTargets,
+  startTaskMove,
+  taskMoveModelBlock,
+  type TaskMoveTarget,
+} from './taskMoveTargets';
 import { readWakeableComputers, wakeComputer, wakeFailureText } from './taskMoveWake';
 
 const actionButton = {
@@ -48,66 +48,6 @@ const actionButton = {
 } as const;
 
 const MOVE_INFO_REFRESH_MS = 2000;
-
-type Unavailable =
-  | 'offline'
-  | 'asleep'
-  | 'remoteControl'
-  | 'upgrade'
-  | 'model'
-  | 'sourceUpgrade'
-  | 'unreachable'
-  | 'checking'
-  | 'MIGRATION_PEER_REJECTED'
-  | 'MIGRATION_NO_SPACE'
-  | 'MIGRATION_RELAY_BLOCKED'
-  | 'MIGRATION_HOST_NOT_READY';
-
-function unavailableReason(error: unknown): Unavailable {
-  const code = taskMoveErrorCode(error);
-  switch (code) {
-    case 'MIGRATION_UNSUPPORTED':
-      return 'upgrade';
-    case 'MIGRATION_TARGET_UNREACHABLE':
-      return 'offline';
-    case 'MIGRATION_PEER_REJECTED':
-    case 'MIGRATION_NO_SPACE':
-    case 'MIGRATION_RELAY_BLOCKED':
-    case 'MIGRATION_HOST_NOT_READY':
-      return code;
-    default:
-      return 'unreachable';
-  }
-}
-interface Candidate {
-  device: DeviceLinkDeviceView;
-  unavailable: Unavailable | null;
-  projects: string[];
-  gitMove: boolean;
-  hasEngine: boolean;
-  anyModel: boolean;
-}
-
-const noCaps = { projects: [], gitMove: false, hasEngine: false, anyModel: false };
-
-function offersEngine(session: Session, caps: TaskMigrationView): boolean {
-  if (session.agentKind && !caps.agents?.includes(session.agentKind)) return false;
-  const engine = pluginEngineKeyFromProviderId(session.providerId);
-  return !engine || !!caps.acpProviders?.includes(pluginEngineProviderId(engine));
-}
-
-function modelBlock(
-  candidate: Candidate,
-  source: TaskMigrationView['moveInfo'] | null,
-  sourceIsHost: boolean,
-  remoteAgent: boolean,
-): Unavailable | null {
-  if (candidate.hasEngine && !remoteAgent) return null;
-  if (!candidate.anyModel) return candidate.device.app === 'cindy-host' ? 'model' : 'upgrade';
-  if (!source) return 'checking';
-  if (source.anyModel) return null;
-  return sourceIsHost ? 'model' : 'sourceUpgrade';
-}
 
 const checkedEstimate = (value: TaskMigrationView['estimate']) => {
   if (
@@ -124,44 +64,8 @@ const checkedEstimate = (value: TaskMigrationView['estimate']) => {
 export const moveDefaultLabelKey = (session: Pick<Session, 'workspaceKind'>) =>
   session.workspaceKind === 'dialogue' ? 'taskMigration.dialogue' : 'taskMigration.newProject';
 
-const listOrder = ({ unavailable }: Candidate) =>
+const listOrder = ({ unavailable }: TaskMoveTarget) =>
   unavailable === 'remoteControl' ? 2 : unavailable === 'asleep' ? 1 : 0;
-
-function candidateFor(device: DeviceLinkDeviceView): Candidate {
-  return {
-    device,
-    unavailable: !device.online
-      ? 'offline'
-      : !device.remoteControlEnabled || !device.controlEnabled
-        ? 'remoteControl'
-        : 'checking',
-    ...noCaps,
-  };
-}
-
-async function inspectCandidate(session: Session, device: DeviceLinkDeviceView): Promise<Candidate> {
-  const listed = candidateFor(device);
-  if (listed.unavailable !== 'checking') return listed;
-  try {
-    const caps = await window.electronAPI.deviceLink.taskMigration(
-      device.isSelf ? null : device.deviceId,
-      { action: 'caps' },
-    );
-    return {
-      device,
-      unavailable:
-        caps.taskMove !== true || (session.orcaRole === 'lead' && caps.teamMigration !== true)
-          ? 'upgrade'
-          : null,
-      projects: caps.projects ?? [],
-      gitMove: caps.gitMove === true,
-      hasEngine: offersEngine(session, caps),
-      anyModel: caps.anyModel === true,
-    };
-  } catch (error) {
-    return { ...listed, unavailable: unavailableReason(error) };
-  }
-}
 
 export function TaskMoveDialog({
   session,
@@ -177,7 +81,7 @@ export function TaskMoveDialog({
   const live = useRef(true);
   const panel = useRef<HTMLDivElement>(null);
   const current = () => live.current && isDataOwnerGenerationCurrent(owner);
-  const [found, setFound] = useState<Candidate[] | null>(null);
+  const [found, setFound] = useState<TaskMoveTarget[] | null>(null);
   const [modelHost, setModelHost] = useState('');
   const [sourceIsHost, setSourceIsHost] = useState(false);
   const [offlineOpen, setOfflineOpen] = useState<boolean | null>(null);
@@ -204,38 +108,18 @@ export function TaskMoveDialog({
     const alive = () => !disposed && current();
     void (async () => {
       try {
-        if (await isDeviceLinkDirectoryStopped()) {
-          if (alive()) setFound([]);
-          return;
-        }
-        if (!alive()) return;
-        const [list, source] = await Promise.all([
-          window.electronAPI.deviceLink.listDevices().catch((err: unknown) => {
-            if (isDeviceLinkPermissionDeniedError(err)) {
-              return { devices: [] as DeviceLinkDeviceView[] };
-            }
-            throw err;
-          }),
-          requestTaskMove(session, { action: 'caps' }),
-        ]);
-        if (!alive()) return;
-        if (source.taskMove !== true) throw new Error('MIGRATION_SOURCE_UNSUPPORTED');
-        const devices = list.devices.filter(
-          (d) => d.deviceId !== source.deviceId && canHoldTasks(d),
-        );
-        const host = session.agentDeviceId ?? source.deviceId;
-        setModelHost(list.devices.find((d) => d.deviceId === host)?.name ?? '');
-        setSourceIsHost(
-          list.devices.some((d) => d.deviceId === source.deviceId && d.app === 'cindy-host'),
-        );
-        const base = devices.map(candidateFor);
+        const listed = await listTaskMoveTargets(session, alive);
+        if (!listed) return;
+        const base = listed.targets;
+        setModelHost(listed.modelHost);
+        setSourceIsHost(listed.sourceIsHost);
         setFound(base);
-        void readWakeableComputers(devices).then((ids) => {
+        void readWakeableComputers(base.map(({ device }) => device)).then((ids) => {
           if (alive()) setWakeable(ids);
         });
         base.forEach((candidate, index) => {
           if (candidate.unavailable !== 'checking') return;
-          void inspectCandidate(session, candidate.device).then((next) => {
+          void checkTaskMoveTarget(session, candidate.device).then((next) => {
             if (alive()) setFound((prev) => prev && prev.map((c, i) => (i === index ? next : c)));
           });
         });
@@ -308,11 +192,11 @@ export function TaskMoveDialog({
   }, [session.id, session.deviceLinkDeviceId]);
   const candidates = useMemo(
     () =>
-      found?.map((candidate): Candidate => {
+      found?.map((candidate): TaskMoveTarget => {
         if (candidate.unavailable === 'offline' && wakeable.has(candidate.device.deviceId))
           return { ...candidate, unavailable: 'asleep' };
         return candidate.unavailable === null
-          ? { ...candidate, unavailable: modelBlock(candidate, info, sourceIsHost, !!session.agentDeviceId) }
+          ? { ...candidate, unavailable: taskMoveModelBlock(candidate, info, sourceIsHost, !!session.agentDeviceId) }
           : candidate;
       }) ?? null,
     [found, wakeable, info, sourceIsHost, session.agentDeviceId],
@@ -360,12 +244,12 @@ export function TaskMoveDialog({
       }
       const { devices } = await window.electronAPI.deviceLink.listDevices();
       const listed = devices.find((entry) => entry.deviceId === device.deviceId);
-      const next = await inspectCandidate(session, { ...(listed ?? device), online: true });
+      const next = await checkTaskMoveTarget(session, { ...(listed ?? device), online: true });
       if (!current()) return false;
       setFound((prev) => prev && prev.map((c) => (c.device.deviceId === device.deviceId ? next : c)));
       return (
         next.unavailable === null &&
-        modelBlock(next, info, sourceIsHost, !!session.agentDeviceId) === null
+        taskMoveModelBlock(next, info, sourceIsHost, !!session.agentDeviceId) === null
       );
     } finally {
       waking.current = null;
@@ -380,16 +264,13 @@ export function TaskMoveDialog({
     writeTaskMoveAutoContinue(autoContinue);
     try {
       if (!selected && !(await wake(chosenDevice))) return;
-      await moveTaskNow(session.id, session.deviceLinkDeviceId, async () => {
-        if (!current()) return;
-        await requestTaskMove(session, {
-          action: 'start',
-          sessionId: session.id,
-          targetDeviceId: chosenDevice.deviceId,
-          targetProject: project || null,
-          move: { autoContinue, ...(info?.running ? { whenRunning: info.queued ? 'wait' : whenRunning } : {}) },
-        });
-      });
+      await startTaskMove(
+        session,
+        chosenDevice.deviceId,
+        project || null,
+        { autoContinue, ...(info?.running ? { whenRunning: info.queued ? 'wait' : whenRunning } : {}) },
+        current,
+      );
       if (current()) onDismiss();
     } catch (e) {
       if (current()) setError(taskMoveErrorCode(e));
@@ -430,7 +311,7 @@ export function TaskMoveDialog({
     (offlineOpen ?? offline.some((c) => c.device.deviceId === initialDeviceId));
   const movingBindings = info?.bindings.filter((binding) => binding.moves) ?? [];
   const stayingBindings = info?.bindings.filter((binding) => !binding.moves) ?? [];
-  const deviceRow = ({ device, unavailable }: Candidate) => {
+  const deviceRow = ({ device, unavailable }: TaskMoveTarget) => {
     const selectable = unavailable === null || unavailable === 'asleep';
     const checked = device.deviceId === target && selectable;
     const muted = !selectable && unavailable !== 'checking';

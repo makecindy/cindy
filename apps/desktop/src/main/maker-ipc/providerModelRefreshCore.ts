@@ -15,13 +15,16 @@ import {
 export interface ProviderModelRefreshPorts {
   refreshBuiltinModels(providerId: BuiltinRefreshableProviderId): Promise<void>;
   requestModelsAutoRefresh(trigger: ProviderModelAutoRefreshRendererTrigger): Promise<void>;
-  rediscoverModels(providerId: string): Promise<ProviderModelDiscoveryFailure | null>;
+  rediscoverModels(providerId: string): Promise<ProviderModelDiscoveryFailure | 'unsupported' | null>;
 }
 
 export function createSubscriptionModelRediscovery(deps: {
   resolvePoolProvider(providerId: string): { kind: 'anthropic' | 'openai' } | null;
   isCodexAccountProvider(providerId: string): boolean;
   codexAccountState(providerId: string): { authenticated: boolean };
+  isXaiAccountProvider(providerId: string): boolean;
+  xaiAccountState(providerId: string): { authenticated: boolean };
+  refreshXaiAccountModels(providerId: string): Promise<boolean>;
   getScopeKey(): unknown;
   refreshAgentLocalModels(agent: 'claude-code' | 'codex', options: {
     providerId: string;
@@ -32,8 +35,20 @@ export function createSubscriptionModelRediscovery(deps: {
   return async (providerId) => {
     const ref = deps.resolvePoolProvider(providerId);
     let assertCurrent: (() => void) | undefined;
+    if (!ref && deps.isXaiAccountProvider(providerId)) {
+      if (!deps.xaiAccountState(providerId).authenticated) {
+        return { kind: 'unauthorized', at: new Date().toISOString() };
+      }
+      const scope = deps.getScopeKey();
+      const applied = await deps.refreshXaiAccountModels(providerId);
+      if (scope !== deps.getScopeKey() || !deps.isXaiAccountProvider(providerId)) {
+        throw new Error('Account changed during model discovery');
+      }
+      if (!applied) throw new Error('Subscription model discovery did not produce a current snapshot');
+      return null;
+    }
     if (!ref) {
-      if (!deps.isCodexAccountProvider(providerId)) return null;
+      if (!deps.isCodexAccountProvider(providerId)) return 'unsupported';
       if (!deps.codexAccountState(providerId).authenticated) {
         return { kind: 'unauthorized', at: new Date().toISOString() };
       }
@@ -104,7 +119,7 @@ export function createProviderModelRefreshCore(deps: ProviderModelRefreshPorts, 
   async function rediscover(input: unknown) {
     if (typeof input !== 'string' || !input) throwIpcError('INVALID_PARAMS', 'providerId required');
     const providerId = input;
-    let failure: ProviderModelDiscoveryFailure | null;
+    let failure: ProviderModelDiscoveryFailure | 'unsupported' | null;
     try {
       if (isBuiltinRefreshableProviderId(providerId)) {
         await deps.refreshBuiltinModels(providerId);
@@ -119,6 +134,7 @@ export function createProviderModelRefreshCore(deps: ProviderModelRefreshPorts, 
       throwIpcError('INTERNAL', 'rediscover models failed');
     }
     if (!failure) return { ok: true };
+    if (failure === 'unsupported') return { ok: false, unsupported: true };
     const failureView = { ...failure };
     delete failureView.detail;
     return { ok: false, failure: failureView };

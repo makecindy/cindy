@@ -1459,6 +1459,10 @@ function writeProjectWorktreePreference(key: string, enabled: boolean | null, mo
   emit();
 }
 
+export function getNewChatDefaultPermissionMode(): 'auto' | 'bypassPermissions' | null {
+  return currentDraft.newChatDefaultPermissionMode ?? null;
+}
+
 export function setNewChatDefaultPermissionMode(mode: PermissionMode | null): void {
   if (mode !== null && mode !== 'auto' && mode !== 'bypassPermissions') return;
   rebaseStoredDefaultTuplePreference();

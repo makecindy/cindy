@@ -42,7 +42,7 @@ import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
 import { chatErrorKey } from './chatError';
 import { buildBotGroupSlowmodeOptions } from './botGroupSlowmode';
 import { refreshBotGroups } from './botGroupStore';
-import { unpinBotGroup } from './teammatesSectionPrefs';
+import { groupMemberCloudActor, groupMemberRemoteDeviceId, joinScopeChange, manageChatGroup, topicModeChange } from './chatGroupActions';
 import { toast } from '@/lib/toast';
 import { chatGroupMembership } from '@cindy/maker-shared/botGroupPresentation';
 import { BOT_GROUP_SETTINGS_PAGE_PARAM, BOT_GROUP_SETTINGS_PARAM, botGroupPathBasename } from './botGroupPresentation';
@@ -92,21 +92,14 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const selfDeviceId = cloud.selfDeviceId ?? group.assistantSelfDeviceId ?? authDeviceId;
   const profileForMember = useCallback((member: BotGroupMemberView) =>
     !member.homeDeviceId || member.homeDeviceId === selfDeviceId ? localProfiles.get(member.botId) : undefined, [localProfiles, selfDeviceId]);
-  const cloudActorForMember = useCallback((member: BotGroupMemberView) => {
-    if (!cloud.enabled) return undefined;
-    return cloud.actors.find(candidate =>
-      (member.actorId && candidate.id === member.actorId) || candidate.externalId === member.botId,
-    );
-  }, [cloud.actors, cloud.enabled]);
+  const cloudActorForMember = useCallback((member: BotGroupMemberView) =>
+    groupMemberCloudActor({ enabled: cloud.enabled, actors: cloud.actors }, member), [cloud.actors, cloud.enabled]);
   const remoteBotIdForMember = useCallback((member: BotGroupMemberView): string =>
     cloudActorForMember(member)?.externalId || member.botId, [cloudActorForMember]);
   const remoteDeviceIdForMember = useCallback((member: BotGroupMemberView): string | null => {
     if (profileForMember(member)) return null;
-    if (member.homeDeviceId && member.homeDeviceId !== selfDeviceId) return member.homeDeviceId;
-    const actor = cloudActorForMember(member);
-    if (actor?.homeDeviceId && actor.homeDeviceId !== selfDeviceId) return actor.homeDeviceId;
-    return null;
-  }, [cloudActorForMember, profileForMember, selfDeviceId]);
+    return groupMemberRemoteDeviceId({ enabled: cloud.enabled, actors: cloud.actors }, member, selfDeviceId);
+  }, [cloud.actors, cloud.enabled, profileForMember, selfDeviceId]);
   const remoteDeviceMeta = useCallback((member: BotGroupMemberView, deviceId: string) => {
     const live = devices?.find(device => device.deviceId === deviceId);
     const actor = cloudActorForMember(member);
@@ -298,21 +291,12 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     busyRef.current = true; setBusy(true); setError(''); setProjectNotice('');
     const owner = getDataOwnerGeneration();
     try {
-      const result = await api().manage({ groupId: group.id, action });
-      if (!isDataOwnerGenerationCurrent(owner)) return false;
-      if (result.ok && (
-        (action.type === 'archive' && action.archived)
-        || action.type === 'dissolve'
-        || action.type === 'hide'
-        || (action.type === 'member' && action.action === 'leave' && action.actorId === me?.actorId)
-      )) {
-        if (!unpinBotGroup(owner.dataOwnerId, group.id) && action.type === 'archive') {
-          toast.error(t('bots.list.pinFailed'));
-        }
-      }
+      const managed = await manageChatGroup(group.id, action, me?.actorId);
+      if (!managed.current) return false;
+      const { result, unpinned } = managed;
+      if (!unpinned && action.type === 'archive') toast.error(t('bots.list.pinFailed'));
       if (!mounted.current) return false;
-      if (!result.ok) { setError(t(chatErrorKey(result.errorCode))); if (result.errorCode === 'REVISION_CONFLICT' && action.type !== 'hide') refreshBotGroups(); return false; }
-      refreshBotGroups();
+      if (!result.ok) { setError(t(chatErrorKey(result.errorCode))); return false; }
       if (exit) navigate('/bots');
       return true;
     } catch { if (mounted.current && isDataOwnerGenerationCurrent(owner)) setError(t(chatErrorKey('REQUEST_FAILED'))); return false; }
@@ -369,7 +353,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   }
   async function changeJoinScope(nextScope: BotGroupJoinScope) {
     if (busyRef.current || group.revision === undefined || nextScope === joinScope) return;
-    const nextVerification = nextScope === 'org_only' && joinVerification === 'external_approval' ? 'open' : undefined;
+    const change = joinScopeChange(nextScope, { joinVerification, publicAddress: group.publicAddress });
     if (nextScope === 'org_only') {
       const externalCount = group.members.filter(member => member.actorKind === 'human' && member.external === true).length;
       const hasPublicAddress = Boolean(group.publicAddress);
@@ -386,18 +370,9 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
           cancelText: t('bots.cancel'),
         });
         if (!accepted || !mounted.current || !isDataOwnerGenerationCurrent(ownerGen)) return;
-        await saveRules({
-          joinScope: nextScope,
-          ...(nextVerification ? { joinVerification: nextVerification } : {}),
-          ...(hasPublicAddress ? { disablePublicAddress: true } : {}),
-        });
-        return;
       }
     }
-    await saveRules({
-      joinScope: nextScope,
-      ...(nextVerification ? { joinVerification: nextVerification } : {}),
-    });
+    await saveRules(change);
   }
   async function toggleTopicMode(on: boolean) {
     if (busyRef.current || group.revision === undefined) return;
@@ -410,10 +385,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
         cancelText: t('bots.cancel'),
       });
       if (!accepted || !mounted.current || !isDataOwnerGenerationCurrent(ownerGen)) return;
-      await saveRules({ chatMode: 'topic', replyMode: 'mentioned' });
-      return;
     }
-    await saveRules({ chatMode: on ? 'topic' : 'standard' });
+    await saveRules(topicModeChange(on, replyMode));
   }
   async function saveSwitch(name: GroupSwitch, on: boolean) {
     if (busyRef.current || group.revision === undefined) return;

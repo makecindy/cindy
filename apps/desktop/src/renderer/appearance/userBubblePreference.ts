@@ -76,6 +76,10 @@ function updatePreference(next: UserBubblePreference) {
   for (const listener of listeners) listener();
 }
 
+export function readDesktopUserBubblePreference(): UserBubblePreference {
+  return getPreference();
+}
+
 export function syncDesktopUserBubblePreferenceFromStorage() {
   updatePreference(readPreference());
 }

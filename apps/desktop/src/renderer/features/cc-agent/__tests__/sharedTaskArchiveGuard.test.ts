@@ -314,7 +314,10 @@ describe('sidebar inbox Done with a bound automation', () => {
 });
 
 describe('explicit read of a remote automation result', () => {
-  const readCallback = callbacksFromSessionModule('hooks/useMarkSessionsRead.ts');
+  const loadRead = callbacksFromSessionModule('hooks/useMarkSessionsRead.ts');
+  const readCallback = (bindings: Record<string, unknown>) => loadRead('markSessionsRead', {
+    ...bindings, markSessionsReadAndSync: loadRead('markSessionsReadAndSync', bindings),
+  });
   it('keeps a newer account generation’s reminder when an earlier local acknowledgement arrives', async () => {
     const waiting = deferred<{ processed: string[]; failed: string[] }>();
     const dismissPendingAlerts = vi.fn(() => waiting.promise);
@@ -323,7 +326,7 @@ describe('explicit read of a remote automation result', () => {
     const invalidateSessionScrollBookmark = vi.fn();
     const original = { dataOwnerId: 'alice', generation: 1 };
     let current = original;
-    const read = readCallback('markSessionsRead', {
+    const read = readCallback({
       getDataOwnerGeneration: () => current,
       isDataOwnerGenerationCurrent: (stamp: typeof original) => stamp.generation === current.generation
         && stamp.dataOwnerId === current.dataOwnerId,
@@ -362,7 +365,7 @@ describe('explicit read of a remote automation result', () => {
     const invalidateSessionScrollBookmark = vi.fn();
     const toast = { error: vi.fn(), success: vi.fn() };
     const log = { warn: vi.fn() };
-    const read = readCallback('markSessionsRead', {
+    const read = readCallback({
       clearSessionAttentionMany: vi.fn(),
       invalidateSessionScrollBookmark,
       readAndSyncRemoteScheduleIndex,

@@ -56,6 +56,11 @@ export function isCollapsedTeammateAvatarsStorageEvent(event: StorageEvent, owne
   return Boolean(ownerId) && (event.key === null || event.key === sidebarOwnerStorageKey(COLLAPSED_AVATARS_KEY, ownerId!));
 }
 
+export function enableCollapsedTeammateAvatarsIfUnset(ownerId: string | null): void {
+  if (!ownerId || readCollapsedTeammateAvatarsPreference(ownerId) !== null || !writeCollapsedTeammateAvatars(ownerId, true)) return;
+  window.dispatchEvent(new StorageEvent('storage', { key: sidebarOwnerStorageKey(COLLAPSED_AVATARS_KEY, ownerId) }));
+}
+
 const HIDDEN_REMOTE_BOTS_KEY = 'sidebar.hiddenRemoteBots.v1';
 
 export function readHiddenRemoteBotKeys(ownerId: string | null): string[] {
@@ -133,6 +138,15 @@ export function writePinnedBotGroups(
 ): boolean {
   if (!ownerId || !writeSidebarOwnerStorage(PINNED_BOT_GROUPS_KEY, ownerId, JSON.stringify(normalizePinnedGroups(pinnedById)))) return false;
   window.dispatchEvent(new StorageEvent('storage', { key: sidebarOwnerStorageKey(PINNED_BOT_GROUPS_KEY, ownerId) }));
+  return true;
+}
+
+export function pinBotGroup(ownerId: string | null, groupId: string, otherPinnedAt: readonly (number | null | undefined)[]): boolean {
+  const pins = readPinnedBotGroups(ownerId);
+  const latest = Math.max(0, ...Object.values(pins), ...otherPinnedAt.map((at) => at ?? 0));
+  pins[groupId] = Math.max(Date.now(), latest + 1);
+  if (!writePinnedBotGroups(ownerId, pins)) return false;
+  enableCollapsedTeammateAvatarsIfUnset(ownerId);
   return true;
 }
 

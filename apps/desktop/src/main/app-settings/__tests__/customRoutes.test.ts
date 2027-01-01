@@ -113,6 +113,19 @@ describe('manageAppModels customRoutes', () => {
     expect(broadcastChanged).toHaveBeenCalledTimes(2);
   });
 
+  it('shows and keeps an existing source that may spend credits when its list is saved again', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'app-models-routes-')), 'model-groups.json');
+    writeModelGroupsConfig({ routes: [{ id: 'worker', name: 'Worker', strategy: 'order',
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4-mini', allowCredits: true }] }] });
+    configureModelSettingsActions({ owner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      list: async () => ({ providers: [] }), broadcastChanged: vi.fn() } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+    const read = await manageAppModels({ operation: 'customRoutes', change: { action: 'get', routeId: 'worker' } }, async () => {});
+    expect(JSON.stringify(read)).toContain('"allowCredits":true');
+    await manageAppModels({ operation: 'customRoutes', change: { action: 'update', routeId: 'worker',
+      candidates: [{ agent: 'codex', providerId: 'openai', model: 'gpt-5.4-mini', weight: 2 }] } }, async () => {});
+    expect(readModelGroupsConfig().routes[0]!.candidates[0]).toMatchObject({ allowCredits: true, weight: 2 });
+  });
+
   it('preserves both route notes when two tasks save concurrently', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'app-models-routes-')), 'model-groups.json');
     writeModelGroupsConfig({ routes: [

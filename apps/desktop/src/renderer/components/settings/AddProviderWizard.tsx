@@ -20,6 +20,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { connectLocalOllama } from '@/lib/localOllama';
 import { Spinner } from '@/components/ui/spinner';
 import { customProviderPartialSaveMessage, providerViewToCustomProviderConfig, type RuntimeKeys } from '@/lib/customProviders';
 import { GEMINI_API_PRESET_ID, newGeminiConnectionId } from '../../../shared/geminiApiConnection';
@@ -762,10 +763,7 @@ export function AddProviderWizard({
     savingRef.current = true;
     setSaving(true);
     try {
-      let status = await window.electronAPI.maker.localModelStatus();
-      if (status.kind === 'stopped' && status.appInstalled) {
-        status = await window.electronAPI.maker.localModelStart();
-      }
+      const status = await connectLocalOllama(window.electronAPI.maker);
       if (status.kind === 'absent') {
         setOllamaCanInstall(
           offersManagedOllamaInstall(window.electronAPI.platform, status.canInstallRuntime),
@@ -784,7 +782,6 @@ export function AddProviderWizard({
         if (entry?.kind === 'ollama') onEntryUnavailable?.('connection-failed');
         return;
       }
-      await window.electronAPI.maker.localModelEnsure();
       await onDone(MANAGED_OLLAMA_PROVIDER_ID);
     } catch (error) {
       const code = extractIpcError(error)?.code;

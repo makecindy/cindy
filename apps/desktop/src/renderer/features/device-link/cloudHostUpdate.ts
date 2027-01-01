@@ -7,6 +7,7 @@ import {
   type CloudHostUpdateStatus,
   type CloudHostUpdateStatusResult,
 } from '../../../shared/cloudComputer';
+import { createOperationId } from '@/features/cloud-computers/operationId';
 import { extractIpcError } from '@/utils/ipcError';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 
@@ -85,12 +86,6 @@ export function describeCloudHostUpdate(
 export type CloudHostUpdateRequestOutcome =
   | { ok: true }
   | { ok: false; code: 'UNAVAILABLE' | 'RESULT_UNKNOWN' | 'FAILED' };
-
-function createOperationId(): string {
-  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
-  const hex = () => Math.floor(Math.random() * 0x10000).toString(16).padStart(4, '0');
-  return `${hex()}${hex()}-${hex()}-4${hex().slice(1)}-a${hex().slice(1)}-${hex()}${hex()}${hex()}`;
-}
 
 export function useCloudHostUpdate(options: { open: boolean; computerId: string | null | undefined }) {
   const { open, computerId } = options;

@@ -1,5 +1,6 @@
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
+import { appActionPolicy } from '../../shared/appActions/index.js';
 import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import { normalizeRunStep, RUN_STEPS_ALLOWED_TOOLS } from '@cindy/mcps/computer-steps';
 import {
@@ -377,7 +378,8 @@ export function getDesktopMcpToolApprovalPolicy(
       ].includes(action)
     )
       return 'prompt-each-time';
-    if (action && TASK_ACTION_TOOLS.has(action)) return 'prompt-each-time';
+    const hostDecides = action === 'run_app_action' && appActionPolicy(args) !== 'change';
+    if (action && TASK_ACTION_TOOLS.has(action) && !hostDecides) return 'prompt-each-time';
     if (toolName === 'call_tool' && (!innerName || !args)) return 'prompt-each-time';
     if (action === 'schedule_set_pre_run_hook') return 'prompt-each-time';
     if (action === 'move_session' || action === 'publish_skill' || action === 'create_task_worktree') {

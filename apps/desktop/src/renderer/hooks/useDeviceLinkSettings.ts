@@ -12,16 +12,12 @@ import {
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { deleteLinkedDevice, renameLinkedDevice } from '@/features/device-link/deviceMutations';
 import {
   isDeviceLinkDirectoryStopped,
   isDeviceLinkPermissionDeniedError,
 } from '@/features/device-link/deviceLinkDirectoryGuard';
-import {
-  getCachedDeviceLinkDeviceList,
-  renameDeviceLinkDevice,
-  removeDeviceLinkDevice,
-} from '@/features/device-link/useDeviceLinkDeviceList';
+import { getCachedDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 
 const log = createLogger('useDeviceLinkSettings');
 
@@ -435,6 +431,10 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
       latestEnabled = p.remoteControlEnabled;
       writeCachedStatePatch(api, owner, { enabled: p.remoteControlEnabled });
       setEnabledState(p.remoteControlEnabled);
+      if (p.revokedControllers) {
+        writeCachedStatePatch(api, owner, { revokedControllers: p.revokedControllers });
+        setRevokedControllers(p.revokedControllers);
+      }
     });
     const offControlled = window.electronAPI.deviceLink.onControlledState((p) => {
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
@@ -603,9 +603,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
       const nextName = typeof name === 'string' ? name.trim() : null;
       if (typeof name === 'string' && !nextName) return;
       try {
-        const result = await window.electronAPI.deviceLink.renameDevice(deviceId, nextName);
-        remoteProjectsStore.renameDevice(deviceId, result.name);
-        renameDeviceLinkDevice(deviceId, result.name);
+        await renameLinkedDevice(deviceId, nextName);
         void refresh();
       } catch (err) {
         log.warn('renameDevice failed', err);
@@ -619,8 +617,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
   const remove = useCallback(
     async (deviceId: string): Promise<boolean> => {
       try {
-        const result = await window.electronAPI.deviceLink.deleteDevice(deviceId);
-        if (!result.deleted || result.deviceId !== deviceId) {
+        if (!await deleteLinkedDevice(deviceId)) {
           toast.error(t('settings.devices.toast.deleteFailed'));
           return false;
         }
@@ -635,8 +632,6 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
           }
           return next;
         });
-        remoteProjectsStore.removeDevice(deviceId);
-        removeDeviceLinkDevice(deviceId);
         void refresh();
         toast.success(t('settings.devices.toast.deleted'));
         return true;

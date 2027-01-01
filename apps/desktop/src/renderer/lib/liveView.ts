@@ -59,16 +59,25 @@ function toggle() {
   }
 }
 
+export function isLiveViewAvailable(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.electronAPI) && !isSecondaryWindow() && !isSidebarWindow();
+}
+
+export function setLiveViewOpen(open: boolean): boolean {
+  if (open !== Boolean(active)) toggle();
+  return Boolean(active) === open;
+}
+
+export function isLiveViewOpen(): boolean {
+  return Boolean(active);
+}
+
 export function useLiveView() {
   const enabled = useSyncExternalStore(
     subscribe,
     () => Boolean(active),
     () => false,
   );
-  const available =
-    typeof window !== 'undefined' &&
-    Boolean(window.electronAPI) &&
-    !isSecondaryWindow() &&
-    !isSidebarWindow();
+  const available = isLiveViewAvailable();
   return { enabled, available, toggle };
 }

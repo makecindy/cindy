@@ -102,7 +102,6 @@ import {
   DeviceIconEditorDialog,
   type DeviceIconEditorTarget,
 } from './DeviceIconEditorDialog';
-import { forgetDeviceCustomIcon } from './deviceIconStore';
 import { RouteChoicePanel } from '@/features/remote-connection-v2/RouteChoicePanel';
 import { peerUpdateStore } from '@/features/remote-connection-v2/peerAppUpdate';
 import { derivePeerNode, type TopologyNode } from '@/features/remote-connection-v2/topologyModel';
@@ -376,7 +375,6 @@ export function DeviceManagementCards({
     async (deviceId: string) => {
       const removed = await s.remove(deviceId);
       if (removed) {
-        forgetDeviceCustomIcon(deviceId);
         onDeviceRemoved?.(deviceId);
         setSelectedId((prev) => (prev === deviceId ? null : prev));
       }

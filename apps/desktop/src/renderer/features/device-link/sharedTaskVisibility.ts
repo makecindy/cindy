@@ -181,14 +181,17 @@ export function isSameAccountHostUncontrollable(
   return !device.online || !device.remoteControlEnabled || !device.controlEnabled;
 }
 
+export function disconnectSharedTaskPeer(peer: string): void {
+  resetRemoteDataOwnerPushFence(peer);
+  void window.electronAPI.deviceLink.closeLink(peer).catch(() => undefined);
+  remoteProjectsStore.removeDevice(peer);
+}
+
 export async function leaveHiddenSharedTask(task: SharedTaskListItem, isCurrent: () => boolean) {
   if (!isCurrent()) return;
   await window.electronAPI.sharedTask.account({ action: 'leave', sharedTaskId: task.sharedTaskId });
   if (!isCurrent()) return;
-  const peer = sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId);
-  resetRemoteDataOwnerPushFence(peer);
-  void window.electronAPI.deviceLink.closeLink(peer).catch(() => undefined);
-  remoteProjectsStore.removeDevice(peer);
+  disconnectSharedTaskPeer(sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId));
 }
 
 export function filterVisibleSharedTasks<Task extends SharedTaskListItem & { local?: boolean }>(

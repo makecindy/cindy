@@ -9,6 +9,7 @@ import {
   onAppSessionInvalidated,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
+import { takeConfirmedAppAction } from '../app-actions/confirmed.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { createLogger } from '../logger.js';
 import { t } from '../i18n.desktop.js';
@@ -260,7 +261,7 @@ export const {
   installation: () => installation, revision: () => boundaryRevision,
   current: () => current, startupFailure: () => startupFailure, owner: activeOwnerScopeKey,
   boundaryPending: isAppSessionBoundaryPending,
-  confirm: copy => confirmLocalAgent(copy).then(isLocalAgentConfirmationApproved),
+  confirm: async (copy, connectionId) => takeConfirmedAppAction('local-app.revoke', connectionId ?? null) || isLocalAgentConfirmationApproved(await confirmLocalAgent(copy)),
   operation: settingsOperation, t,
 });
 

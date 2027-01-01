@@ -15,7 +15,7 @@ export interface LocalAgentSettingsPorts {
   startupFailure(): unknown;
   owner(): string;
   boundaryPending(): boolean;
-  confirm(copy: Omit<LocalAgentConfirmation, 'requestId'>): Promise<boolean>;
+  confirm(copy: Omit<LocalAgentConfirmation, 'requestId'>, connectionId?: string): Promise<boolean>;
   operation<T>(action: () => Promise<T>): Promise<T>;
   t(key: string): string;
 }
@@ -116,7 +116,7 @@ export function createLocalAgentSettingsCore(ports: LocalAgentSettingsPorts) {
         detail: selected ? ports.t('localAgent.revokeOneDetail') : ports.t('localAgent.revokeDetail'),
         cancelText: ports.t('localAgent.cancel'),
         confirmText: ports.t('localAgent.revoke'),
-      });
+      }, selected?.id);
       assertCaller();
       if (
         !approved || !current() ||

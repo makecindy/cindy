@@ -6,7 +6,7 @@ import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/s
 const TASK_ONLY_SETTINGS = new Set([
   'list_model_providers', 'get_model_configuration', 'manage_media_guide', 'set_model_configuration',
   'configure_model_provider', 'configure_model_connection', 'manage_custom_routes',
-  'get_pi_runtime', 'update_pi_runtime', 'import_theme_package',
+  'get_pi_runtime', 'update_pi_runtime', 'import_theme_package', 'list_app_actions', 'run_app_action',
 ]);
 const CURRENT_TASK_ONLY = new Set([
   'set_current_session_title', 'create_task_worktree', 'list_worktree_sparse_profiles', 'hibernate_task_worktree', 'get_shared_task_state', 'create_shared_task_invitation',

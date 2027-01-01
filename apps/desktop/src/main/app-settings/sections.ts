@@ -14,19 +14,9 @@ import { createAppSettingsService, type AppSettingsSection } from './service.js'
 import { taskManagementStore } from '../task-management/store.js';
 import { taskArchiveEngine, updateTaskArchiveSettings } from '../task-management/service.js';
 import { DEFAULT_TASK_ARCHIVE_SETTINGS } from '../../shared/taskManagement.js';
-import { getInstanceConfig } from '../instance-runtime/config.js';
+import { readCustomWallpaperUrl } from '../custom-wallpaper-settings.js';
 
 const numberIn = (range: { min: number; max: number }) => z.number().min(range.min).max(range.max);
-
-const CLOUD_INSTANCE_PREFERENCES = {
-  sidebarPinned: true, sidebarTasks: true, feishuNotifications: true, swallowActivationClick: true, networkDebug: true,
-} as const;
-const desktopPreferenceSchema = appPreferenceSchema.omit(CLOUD_INSTANCE_PREFERENCES);
-const isManagedCloudInstance = () => getInstanceConfig() !== null;
-function withoutCloudOnlyPreferences<T extends { value?: Record<string, unknown> }>(state: T): T {
-  if (isManagedCloudInstance() || !state.value) return state;
-  return { ...state, value: Object.fromEntries(Object.entries(state.value).filter(([key]) => !Object.hasOwn(CLOUD_INSTANCE_PREFERENCES, key))) };
-}
 
 export const appSettingsSections: AppSettingsSection[] = [{
   id: 'task-management', title: '存储空间与自动归档',
@@ -37,17 +27,13 @@ export const appSettingsSections: AppSettingsSection[] = [{
   reset: async () => { await updateTaskArchiveSettings(null); },
 }, {
   id: 'preferences', title: '语言、主题与使用偏好',
-  get description() {
-    return isManagedCloudInstance()
-      ? '界面语言、明暗主题、主题家族、通知与飞书提醒、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页、侧栏显示样式、切回窗口防误触、网络诊断日志，回到旧任务时是否显示上次进展回顾（sessionRecap），以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。'
-      : '界面语言、明暗主题、主题家族、通知、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页偏好，回到旧任务时是否显示上次进展回顾（sessionRecap），以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。';
-  },
+  description: '界面语言、明暗主题、主题家族、通知与飞书提醒、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页、侧栏显示样式、切回窗口防误触、网络诊断日志，回到旧任务时是否显示上次进展回顾（sessionRecap），以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。',
   effective: 'immediate',
-  get schema() { return isManagedCloudInstance() ? appPreferenceSchema : desktopPreferenceSchema; },
-  read: async () => withoutCloudOnlyPreferences(await manageAppPreferences('get')),
-  update: async (patch, guard) => withoutCloudOnlyPreferences(await (guard?.expected
+  schema: appPreferenceSchema,
+  read: async () => manageAppPreferences('get'),
+  update: async (patch, guard) => guard?.expected
     ? manageAppPreferences('update', patch, undefined, { expected: guard.expected })
-    : manageAppPreferences('update', patch))),
+    : manageAppPreferences('update', patch),
 }, {
   id: 'appearance', title: '外观、字体与壁纸',
   description: '界面、代码、终端字体和字号，窗口缩放，壁纸及动态效果，macOS Dock 图标。', effective: 'immediate',
@@ -58,6 +44,7 @@ export const appSettingsSections: AppSettingsSection[] = [{
     windowZoom: numberIn(APPEARANCE_LIMITS.windowZoom).optional(), wallpaperId: z.enum(WALLPAPER_IDS).optional(),
     wallpaperOverlay: numberIn(APPEARANCE_LIMITS.wallpaperOverlay).optional(),
     wallpaperVisibility: numberIn(APPEARANCE_LIMITS.wallpaperVisibility).nullable().optional(),
+    desktopVisibility: numberIn(APPEARANCE_LIMITS.wallpaperVisibility).nullable().optional(),
     wallpaperBlur: numberIn(APPEARANCE_LIMITS.wallpaperBlur).nullable().optional(),
     wallpaperMotion: z.enum(['static', 'dynamic']).optional(),
     appIcon: z.enum(APP_ICONS).optional(),
@@ -71,7 +58,13 @@ export const appSettingsSections: AppSettingsSection[] = [{
     delete defaults.customWallpaperUrl;
     return { ...state, value, defaults };
   },
-  update: async (patch, guard) => { await updateAppearanceFromSettings(patch, guard ? { assertCurrent: () => guard.assertUnchanged() } : undefined); },
+  update: async (patch, guard) => {
+    if (patch.wallpaperId === 'custom' && !readCustomWallpaperUrl()) return { ok: false, errorCode: 'CUSTOM_WALLPAPER_MISSING',
+      message: '还没有自定义壁纸；请先用 run_app_action 的 wallpaper.import 导入图片，导入后会自动启用。未做任何修改。' };
+    if (patch.appIcon !== undefined && process.platform !== 'darwin') return { ok: false, errorCode: 'NOT_SUPPORTED_ON_PLATFORM',
+      message: '应用图标只能在 macOS 上更换。未做任何修改。' };
+    await updateAppearanceFromSettings(patch, guard ? { assertCurrent: () => guard.assertUnchanged() } : undefined);
+  },
   reset: async () => { await resetAppearanceFromSettings(); },
 }, {
   id: 'git-safety', title: 'Git 安全快照', description: '关闭、仅现有 Git 项目或所有项目自动快照。', effective: 'next-turn',

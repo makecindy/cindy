@@ -16,7 +16,7 @@ export function createTaskActionConfirmation(deps: {
     const input = structuredClone(args) as Record<string, unknown>;
     const attachmentSummary = getConfirmationAttachments(args);
     const request: Extract<InteractionRequest, { kind: 'permission' }> = {
-      kind: 'permission', requestId: randomUUID(), title: deps.t('taskActionConfirmation.title'),
+      kind: 'permission', requestId: randomUUID(), title: context?.label ? `${deps.t('taskActionConfirmation.title')} · ${context.label}` : deps.t('taskActionConfirmation.title'),
       description: deps.t('taskActionConfirmation.once'),
       toolName: `mcp__${context?.server ?? 'cindy_helper'}__${tool}`, input,
       metadata: { hostOwnedConfirmation: 'task_action', ...(attachmentSummary ? { attachmentSummary } : {}) },

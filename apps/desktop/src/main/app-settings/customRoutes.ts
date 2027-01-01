@@ -224,7 +224,8 @@ function resolveCandidate(item: CandidateInput, index: number, existing: readonl
     ...(item.accountId ? { accountId: item.accountId } : {}),
   };
   const key = modelGroupCandidateKey(identity);
-  if (existing.some((candidate) => !candidate.merged && modelGroupCandidateKey(candidate) === key)) return identity;
+  const kept = existing.find((candidate) => !candidate.merged && modelGroupCandidateKey(candidate) === key);
+  if (kept) return { ...identity, ...(kept.allowCredits ? { allowCredits: true as const } : {}) };
   if (item.accountId) {
     throw new RouteEditError('ACCOUNT_NOT_SUPPORTED', `${label}：设置页添加来源时不指定账号槽位；新加入的来源请省略 accountId。`);
   }
@@ -332,6 +333,7 @@ function customRouteDetail(route: ModelGroupRoute, config: ModelGroupsConfig, ct
         ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}),
         ...(candidate.accountId ? { accountId: candidate.accountId } : {}),
         ...knobs,
+        ...(candidate.allowCredits ? { allowCredits: true } : {}),
         ...(available === false ? { available: false } : {}),
       };
     }),

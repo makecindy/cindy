@@ -120,6 +120,15 @@ describe('client-owned custom wallpaper lifecycle', () => {
     await expect(readClientWallpaperFile(video.key)).rejects.toThrow();
   });
 
+  it('imports the named file without opening the picker, and rejects one it cannot use', async () => {
+    await selectImage('blue');
+    h.picker.mockClear();
+    await expect(importCustomWallpaper(parent, path.join(h.dir, 'missing.png'))).rejects.toThrow('INVALID_PARAMS');
+    expect(readCustomWallpaperUrl()).toBe('');
+    await expect(importCustomWallpaper(parent, path.join(h.dir, 'blue.png'))).resolves.toBe(true);
+    await expect(readClientWallpaperFile(readCustomWallpaperUrl())).resolves.toBeDefined();
+    expect(h.picker).not.toHaveBeenCalled();
+  });
   it('keeps the previous playlist after a later file in a batch fails', async () => {
     await changeWallpaperPlaylist({ type: 'add', id: 'dune-dawn' });
     await selectImage('blue');

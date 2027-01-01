@@ -20,6 +20,7 @@ import { soleLoginMethod } from '@cindy/auth-client';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { clearWorkersCache } from '@/features/cc-agent/hooks/useWorkers';
+import { registerAccountActions } from './accountActions';
 import { setSelectedMachineOwner } from '@/features/device-link/selectedMachineStore';
 import { setCurrentAuthDeviceId, useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { createLogger } from '@/lib/logger';
@@ -698,6 +699,11 @@ export function AuthProvider({
           : authServiceRef.current!.switchAccount(accountKey, options),
       ),
     [runDataOwnerBoundary],
+  );
+
+  useEffect(
+    () => registerAccountActions({ mode, user, listAccounts, logout, switchAccount }),
+    [mode, user, listAccounts, logout, switchAccount],
   );
 
   const prepareAddAccount = useCallback(async (options: SharedExecutionConfirmation) => {

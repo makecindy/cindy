@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { createLogger } from '@/lib/logger';
+import { saveAndroidAdbPath, setAndroidAutomationEnabled } from '@/lib/androidAutomation';
 import { BrowserBackendSubsection } from './BrowserBackendSubsection';
 import { useAutomationSettingsRead } from './useAutomationSettingsRead';
 import { ComputerPermissionList, ComputerPermissionRow } from './ComputerPermissionRow';
@@ -1097,14 +1098,12 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     const nextAdbPath = androidAdbPathDraft.trim();
     setAndroidAdbPathPending(true);
     try {
-      const config = await window.electronAPI.maker.android.setAdbPath(nextAdbPath);
-      setAndroidConfig(config);
-      setAndroidAdbPathDraft(config.value.adbPathOverride ?? nextAdbPath);
-      setAndroidAdbPathEdited(false);
-      if (androidEnabled) {
-        setAndroidPreparePending(true);
-        await window.electronAPI.maker.android.prepareAdb();
-      }
+      await saveAndroidAdbPath(nextAdbPath, androidEnabled, (config) => {
+        setAndroidConfig(config);
+        setAndroidAdbPathDraft(config.value.adbPathOverride ?? nextAdbPath);
+        setAndroidAdbPathEdited(false);
+        if (androidEnabled) setAndroidPreparePending(true);
+      });
       await handleRefreshAndroidStatus(false);
     } catch (err) {
       log.warn('android.setAdbPath failed', err);
@@ -1118,11 +1117,9 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   const handleUseDefaultAndroidAdbPath = useCallback(async () => {
     setAndroidAdbPathPending(true);
     try {
-      const config = await window.electronAPI.maker.android.setAdbPath(null);
-      if (androidEnabled) {
-        setAndroidPreparePending(true);
-        await window.electronAPI.maker.android.prepareAdb();
-      }
+      const config = await saveAndroidAdbPath(null, androidEnabled, () => {
+        if (androidEnabled) setAndroidPreparePending(true);
+      });
       await handleRefreshAndroidStatus(false);
       setAndroidConfig(config);
       setAndroidAdbPathEdited(false);
@@ -1139,11 +1136,11 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     async (next: boolean) => {
       setAndroidTogglePending(true);
       try {
-        const result = await window.electronAPI.maker.plugins.setEnabled(ANDROID_PLUGIN_ID, next);
-        setAndroidEnabled(next);
+        const result = await setAndroidAutomationEnabled(next, () => {
+          setAndroidEnabled(next);
+          if (next) setAndroidPreparePending(true);
+        });
         if (next) {
-          setAndroidPreparePending(true);
-          await window.electronAPI.maker.android.prepareAdb();
           await handleRefreshAndroidStatus(false);
         } else {
           setAndroidStatus(null);

@@ -10,6 +10,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { extractIpcError } from '@/utils/ipcError';
 import type { MarketSourceSummary } from '../../../shared/pluginMarket';
 
+import { looksLikeLocalPath } from './lib/marketSourceInput';
 import { marketplaceSourceErrorKey } from './lib/pluginMarketErrorKey';
 import { MarketplaceDiscoveryNotice } from './MarketplaceDiscoveryNotice';
 import { MarketplaceGuideDialog } from './MarketplaceGuideDialog';
@@ -19,20 +20,6 @@ export interface AddMarketplaceDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSourcesChanged: () => void;
-}
-
-function looksLikeLocalPath(input: string): boolean {
-  const trimmed = input.trim();
-  return (
-    trimmed.startsWith('~') ||
-    trimmed.startsWith('/') ||
-    trimmed.startsWith('\\') ||
-    /^[A-Za-z]:[\\/]/.test(trimmed) ||
-    trimmed.startsWith('./') ||
-    trimmed.startsWith('../') ||
-    trimmed.startsWith('.\\') ||
-    trimmed.startsWith('..\\')
-  );
 }
 
 export function AddMarketplaceDialog({

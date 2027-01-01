@@ -84,6 +84,15 @@ if (typeof window !== 'undefined' && window.electronAPI?.modelAccess) {
   window.electronAPI.modelAccess.onStatusChange(handleModelAccessStatusForApiKey);
 }
 
+export async function clearSavedApiKey(): Promise<boolean> {
+  const result = await window.electronAPI.safeStorageRemove(XD_STORAGE_KEY);
+  if (!result.success) return false;
+  invalidateReconcileCache();
+  log.info(TAG, 'clearKey.local.remove.ok');
+  broadcastApiKeyChange(null);
+  return true;
+}
+
 export interface UseApiKeyReturn {
   key: string;
   hasSavedKey: boolean;
@@ -126,13 +135,9 @@ export function useApiKey(): UseApiKeyReturn {
     if (isClearingRef.current) return false;
     isClearingRef.current = true;
     try {
-      const result = await window.electronAPI.safeStorageRemove(XD_STORAGE_KEY);
-      if (!result.success) return false;
-      invalidateReconcileCache();
-      log.info(TAG, 'clearKey.local.remove.ok');
+      if (!await clearSavedApiKey()) return false;
       setKeyState('');
       setHasSavedKey(false);
-      broadcastApiKeyChange(null);
       return true;
     } catch (err) {
       log.error('clearKey failed', err);
