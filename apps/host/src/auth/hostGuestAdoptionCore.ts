@@ -116,9 +116,9 @@ export function wrapMigrationFs(
     },
     ...(base.pruneDatabase
       ? {
-          pruneDatabase: async (file, selection, onProgress) => {
+          pruneDatabase: async (file, selection, onProgress, workspaces, guestPartnerRoot) => {
             assertWritable();
-            await base.pruneDatabase!(file, selection, onProgress);
+            await base.pruneDatabase!(file, selection, onProgress, workspaces, guestPartnerRoot);
             assertWritable();
           },
         }
@@ -206,6 +206,12 @@ export function createHostGuestAdoptionDeps(options: HostGuestAdoptionDepsOption
     },
     adoptDatabase: async (ownerId, adoptOptions) => {
       assertWritable();
+      if (adoptOptions.confirmSelection) {
+        return adoptLocalProfileDatabase(ownerId, migrationDeps, {
+          ...adoptOptions,
+          grantProviderKeysOnClaim: adoptOptions.selection?.customProviders !== false,
+        });
+      }
       const sourceDb = localProfileDatabasePath(migrationDeps, LOCAL_PROFILE_DATA_OWNER_ID);
       const claim = readLocalProfileDataOwner(migrationDeps);
       if (fs.existsSync(sourceDb) && claim.status === 'unclaimed' && adoptOptions.selection?.customProviders !== false) {

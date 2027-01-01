@@ -141,4 +141,15 @@ describe('commit failure handoff', () => {
     );
     expect(getDraft(DRAFT_KEY)?.attachments).toBe(attachments);
   });
+
+  it('names the selected repository when repoPath is provided', () => {
+    const tWithParams = ((key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key) as unknown as TFunction;
+
+    const withRepo = buildCommitFailurePrompt(tWithParams, 'lint error', 'services/billing-api');
+    const withoutRepo = buildCommitFailurePrompt(tWithParams, 'lint error');
+
+    expect(withRepo).toContain('rightSidebar.review.commit.agentPromptRepo:{"repoPath":"services/billing-api"}');
+    expect(withoutRepo).not.toContain('agentPromptRepo');
+  });
 });

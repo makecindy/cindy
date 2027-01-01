@@ -39,7 +39,7 @@ import {
 
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, anthropicCatalogModelIds, isAnthropicWireModel } from './claude-gateway-config.js';
 import { getActiveCatalog } from './active-catalog.js';
-import { providerModelRecord, modelWithInterface, type Provider, type ProviderModelRecord } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, providerModelRecord, modelWithInterface, type Provider, type ProviderModelRecord } from '@cindy/model-providers';
 import { invocationModelRecord, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { createClaudeProviderBridge } from './claude-provider-bridge.js';
 import { withCopilotModelForwardHeaders } from './copilot-account-url.js';
@@ -185,6 +185,7 @@ let _stopPromise: Promise<void> | null = null;
 let _disposeGeneration = 0;
 const requestSizeProviders = new WeakMap<Readonly<Record<string, string>>, string>();
 const claudeRequestDispatchedAt = new WeakMap<Readonly<Record<string, string>>, number>();
+const claudeModelSwitchProbes = new WeakSet<RequestTransformCtx['headers']>();
 
 let _readGatewayKey: () => string | null = () => null;
 
@@ -300,6 +301,37 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function isClaudeModelSwitchProbe(body: unknown, ctx: RequestTransformCtx): boolean {
+  if (!isPlainObject(body) || body.max_tokens !== 1) return false;
+  if (ctx.method !== 'POST' || ctx.url.split('?', 1)[0] !== '/v1/messages') return false;
+  if (ctx.headers['x-claude-code-agent-id'] !== undefined) return false;
+
+  const { model, system, messages, metadata } = body;
+  if (typeof model !== 'string' || !model.trim() || Object.keys(body).length !== 5) return false;
+  if (!isPlainObject(metadata) || Object.keys(metadata).length !== 1
+    || typeof metadata.user_id !== 'string' || !metadata.user_id.trim()) return false;
+
+  if (!Array.isArray(system) || (system.length !== 1 && system.length !== 2)) return false;
+  if (system.length === 2) {
+    const [attribution] = system;
+    if (!isPlainObject(attribution) || attribution.type !== 'text' || Object.keys(attribution).length !== 2
+      || typeof attribution.text !== 'string' || !attribution.text.startsWith('x-anthropic-billing-header: cc_version=')
+      || attribution.text.includes('cc_is_subagent')) return false;
+  }
+  const identity = system.at(-1);
+  if (!isPlainObject(identity) || identity.type !== 'text' || Object.keys(identity).length !== 2
+    || identity.text !== "You are Claude Code, Anthropic's official CLI for Claude.") return false;
+
+  if (!Array.isArray(messages) || messages.length !== 1) return false;
+  const [message] = messages;
+  if (!isPlainObject(message) || message.role !== 'user' || Object.keys(message).length !== 2) return false;
+  if (!Array.isArray(message.content) || message.content.length !== 1) return false;
+  const [part] = message.content;
+  return isPlainObject(part) && part.type === 'text' && part.text === 'Hi'
+    && isPlainObject(part.cache_control) && part.cache_control.type === 'ephemeral'
+    && Object.keys(part).length === 3;
+}
+
 function refuseExclusiveXaiDefaultGateway(wireModel: string): RoutingDecision {
   return {
     localHandler: async ({ res }) => {
@@ -355,6 +387,10 @@ function refuseGuestProviderRoute(status: 401 | 403, code: string, message: stri
       res.end(payload);
     },
   };
+}
+
+function isRemovedProvider(providerId: string): boolean {
+  return ![...getActiveCatalog().providers, ...BUNDLED_CATALOG.providers].some(provider => provider.id === providerId);
 }
 
 function refuseGuestForeignRoute(wireModel: string): RoutingDecision {
@@ -783,10 +819,11 @@ function createModelRoutingTransform(): RoutingTransform {
     }
     const sessionId = piSessionId ?? (guest ? guest.sessionId : ccSessionId);
     if (sdkSessionId && !isClaudeContextUsageProbeUrl(ctx.url)) {
-      recordClaudeApiActivity(
-        sdkSessionId,
-        ccSessionId,
-      );
+      if (!piSessionId && !guest && isClaudeModelSwitchProbe(body, ctx)) {
+        claudeModelSwitchProbes.add(ctx.headers);
+      } else {
+        recordClaudeApiActivity(sdkSessionId, ccSessionId);
+      }
     }
     if (ccSessionId) noteClaudeSessionRequest(ccSessionId, ctx.reqId);
     if (!isPlainObject(body)) return null;
@@ -833,6 +870,10 @@ function createModelRoutingTransform(): RoutingTransform {
     ) {
       if (guest && !isOpenAiSubscriptionProviderId(selectedProviderId) && !isXaiSubscriptionProviderId(selectedProviderId)) {
         return refuseGuestProviderRoute(403, 'shared_provider_only', SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE);
+      }
+      if (explicitCustomProvider && isRemovedProvider(selectedProviderId) && !getSessionSubscriptionAccount(sessionId)) {
+        log.warn('the subscription account chosen for this task is no longer in the list; refusing the main account', { wireModel });
+        return refuseGuestProviderRoute(403, 'subscription_account_unavailable', '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The subscription account this task uses is unavailable');
       }
       const bridgeProviderId = isExclusiveXaiModelId(wireModel)
         ? (isXaiSubscriptionProviderId(selectedProviderId) ? selectedProviderId : 'xai')
@@ -1196,6 +1237,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         'id',
       );
     };
+    const observeClaudeSessionActivity = createClaudeSessionActivityResponseObserver(observeCcSessionId);
     const handle = await createAnthropicCompatProxy({
       upstream: () => claudeUpstreamEndpoint(),
       ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
@@ -1241,7 +1283,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
         createClaudeFastModeResponseObserver(log),
         createClaudeRateLimitHeadersObserver(),
         createClaudeGatewayErrorObserver(),
-        createClaudeSessionActivityResponseObserver(observeCcSessionId),
+        ctx => claudeModelSwitchProbes.has(ctx.requestHeaders) ? null : observeClaudeSessionActivity(ctx),
         createClaudeAutoClassifierFailureObserver(
           observeCcSessionId,
           { logger: log },

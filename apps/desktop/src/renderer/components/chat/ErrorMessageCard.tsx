@@ -129,7 +129,7 @@ export function ErrorMessageCard({
     && remoteKey === 'chat.remoteError.DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteGuidance = localizeUnavailableModelGroup(message, t)
     ?? (remoteKey && i18n.exists(remoteKey) ? t(remoteKey) : undefined);
-  const i18nKey = errorReasonI18nKey(reason, decoded);
+  const i18nKey = errorReasonI18nKey(reason, decoded, sessionSource);
   const isProviderSafetyRefusal = isProviderSafetyRefusalError(decoded, reason);
   const isStreamInterrupted = !isProviderSafetyRefusal && isStreamInterruptedErrorMessage(message, reason);
   const isOverloadError = !isProviderSafetyRefusal && isOverloadErrorMessage(decoded, undefined, reason);
@@ -218,7 +218,7 @@ export function ErrorMessageCard({
     explain = buildChatErrorExplain('streamInterrupted', t, { providerName: externalProviderName });
   } else if (isGatewayProxyTokenInvalid) {
     fallbackText = t('chat.errorBanner.gatewayProxyTokenInvalidNoRetry');
-  } else if (parsedRemoteKey?.startsWith('sharedTaskRecovery.') && remoteGuidance) {
+  } else if ((parsedRemoteKey?.startsWith('sharedTaskRecovery.') || parsedRemoteKey === 'ccAgent.remoteSession.agentAppNotRunning') && remoteGuidance) {
     fallbackText = remoteGuidance;
   } else if (piRetryHistoryKey) {
     fallbackText = t(piRetryHistoryKey);

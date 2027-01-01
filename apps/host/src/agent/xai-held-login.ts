@@ -59,6 +59,10 @@ export function createHeldGrokLogins(ports: {
     getGrokOAuthCredentialGeneration: settled(service.getGrokOAuthCredentialGeneration),
     peekGrokAccessToken: settled(service.peekGrokAccessToken),
     grokAccountIdentity: settled(service.grokAccountIdentity),
+    isGrokRenewalPending(providerId, accessToken) {
+      cache.settle(providerId);
+      return service.isGrokRenewalPending(providerId, accessToken);
+    },
     resetGrokOAuthMemoryCache(providerId) {
       if (providerId) cache.drop(providerId);
       else cache.clear();

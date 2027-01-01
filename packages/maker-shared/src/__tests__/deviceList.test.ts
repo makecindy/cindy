@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { deviceShareGuestPeer, deviceShareHostPeer } from '../../../device-link/src/deviceSharePeer.js';
+import { providerShareGuestPeer, providerShareHostPeer } from '../../../device-link/src/providerSharePeer.js';
+import { sharedTaskGuestPeer, sharedTaskHostPeer } from '../../../device-link/src/sharedTaskPeer.js';
 import {
   buildDeviceListPresentation,
   cloudComputerEntry,
@@ -42,6 +45,46 @@ describe('shared device list presentation model', () => {
     expect(isControllableDevice(device({ isSelf: true }))).toBe(false);
     expect(isControllableDevice(device({ platform: 'ios' }))).toBe(false);
     expect(isControllableDevice(device({ platform: 'android' }))).toBe(false);
+  });
+
+  it.each([
+    sharedTaskHostPeer('task', 'dev'), sharedTaskGuestPeer('task', 'member', 'dev'),
+    deviceShareHostPeer('share', 'dev'), deviceShareGuestPeer('share', 'member', 'dev'),
+    providerShareHostPeer('share', 'dev'), providerShareGuestPeer('share', 'member', 'dev'),
+  ])('never opens scoped peer %# as a full Host', deviceId => {
+    const peer = device({ deviceId });
+    expect(isControllableDevice(peer)).toBe(false);
+    expect(toDeviceListItem(peer).canOpen).toBe(false);
+    expect(toDeviceListItems([peer, { ...peer, online: false }])).toEqual([]);
+  });
+
+  it('accepts a full-length Host ID but rejects blank or oversized IDs', () => {
+    expect(isControllableDevice(device({ deviceId: 'a'.repeat(128) }))).toBe(true);
+    for (const deviceId of ['', ' ', 'a'.repeat(129)]) {
+      expect(isControllableDevice(device({ deviceId }))).toBe(false);
+      expect(toDeviceListItems([device({ deviceId })])).toEqual([]);
+    }
+  });
+
+  it('applies the same access checks to official cloud Hosts', () => {
+    const deviceId = 'cloud-device-0123456789abcdef01234567';
+    const cloud = device({ deviceId, busy: true });
+    expect(isControllableDevice(cloud)).toBe(true);
+    expect(toDeviceListItem(cloud, 0, new Set([deviceId]))).toMatchObject({ state: 'access_revoked', canOpen: false });
+    expect(isControllableDevice({ ...cloud, online: false })).toBe(false);
+  });
+
+  it('does not repair invalid IDs into an existing Host in a mixed roster', () => {
+    const valid = device({ deviceId: 'device/1' });
+    const offline = device({ deviceId: 'desk:cn', online: false });
+    const invalid = [' device/1', 'device/1 ', 'desk cn', 'de\0sk', 'de\u007fsk', 'de\u009fsk']
+      .map(deviceId => device({ deviceId }));
+    for (const peer of invalid) {
+      expect(isControllableDevice(peer)).toBe(false);
+      expect(toDeviceListItem(peer).canOpen).toBe(false);
+    }
+    const rows = toDeviceListItems([offline, ...invalid, valid]);
+    expect(rows.map(row => [row.device.deviceId, row.canOpen])).toEqual([['device/1', true], ['desk:cn', false]]);
   });
 
   it('uses user-facing platform labels', () => {

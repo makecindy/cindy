@@ -66,6 +66,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { SubagentsBody } from '../SubagentsBody';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
+import { resetPendingStopsForTest } from '@/lib/pendingStops';
 import { toast } from '@/lib/toast';
 
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
@@ -201,6 +202,7 @@ describe('SubagentsBody', () => {
 
   afterEach(() => {
     cleanup();
+    resetPendingStopsForTest();
     dataOwnerTesting.reset();
     Reflect.deleteProperty(window, 'electronAPI');
   });
@@ -2524,6 +2526,7 @@ describe('SubagentsBody', () => {
 
     afterEach(() => {
       cleanup();
+      resetPendingStopsForTest();
       vi.restoreAllMocks();
       vi.useRealTimers();
       unresponsiveDevicesStore.clearAll();

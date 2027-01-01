@@ -9620,6 +9620,7 @@ function renderInline(
     ctx.keyPrefix ? `${ctx.keyPrefix}:${suffix}` : suffix;
   switch (inline.type) {
     case 'text':
+    case 'break':
       return !ctx.SpanText && !ctx.baseStyle
         ? inline.text
         : <StaticSpan maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER} key={spanKey(`text:${index}`)} style={ctx.baseStyle}>{inline.text}</StaticSpan>;
