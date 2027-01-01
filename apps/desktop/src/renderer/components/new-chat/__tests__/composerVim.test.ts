@@ -444,7 +444,80 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     expect(editor.state.selection.head).toBe(4);
   });
 
-  it('enters, highlights, and deletes a Visual selection with Chinese IME composing events', () => {
+  it('keeps an IME v out of Visual and ignores its non-cancelable preedit text', async () => {
+    const editor = track(createTestEditor('<p>中文</p>'));
+    setCursor(editor, 3);
+    pressKey(editor, 'Escape');
+    const dom = editor.view.dom;
+    const key = new KeyboardEvent('keydown', {
+      key: 'v', code: 'KeyV', bubbles: true, cancelable: true,
+    });
+    Object.defineProperty(key, 'keyCode', { value: 229 });
+    dom.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(true);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+    expect(pressKey(editor, 'v', { isComposing: true }).consumed).toBe(true);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+
+    dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    dom.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'v', bubbles: true }));
+    dom.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertCompositionText', data: 'v', isComposing: true, bubbles: true,
+    }));
+    const cursor = dom.querySelector('.vim-normal-cursor');
+    expect(cursor).not.toBeNull();
+    cursor?.before('v');
+    await Promise.resolve();
+    expect(docPlainText(editor)).toBe('中文');
+    expect(dom.textContent).toBe('中文');
+    expect(editor.view.composing).toBe(false);
+    expect(editor.state.selection.head).toBe(2);
+    expect(pressKey(editor, 'v').consumed).toBe(true);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('visual');
+    expect(pressKey(editor, 'Process', { code: 'KeyV', isComposing: true }).consumed).toBe(true);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('visual');
+  });
+
+  it('discards preedit from the command that enters Insert and accepts the next composition', async () => {
+    const editor = track(createTestEditor('<p>中文</p>'));
+    setCursor(editor, 3);
+    pressKey(editor, 'Escape');
+    const dom = editor.view.dom;
+    dom.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Process', code: 'KeyI', bubbles: true, cancelable: true,
+    }));
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('insert');
+    dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    expect(editor.view.composing).toBe(false);
+    dom.querySelector('p')!.textContent = '中i文';
+    await Promise.resolve();
+    expect(docPlainText(editor)).toBe('中文');
+    dom.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyI', bubbles: true }));
+    dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    expect(editor.view.composing).toBe(true);
+    dom.querySelector('p')!.textContent = '中拼文';
+    await Promise.resolve();
+    dom.dispatchEvent(new CompositionEvent('compositionend', { data: '拼', bubbles: true }));
+    expect(docPlainText(editor)).toBe('中拼文');
+    expect(editor.view.composing).toBe(false);
+  });
+
+  it('leaves Chinese input in Insert to the IME, including the letter v', () => {
+    const editor = track(createTestEditor('<p>中文</p>'));
+    const dom = editor.view.dom;
+    dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    expect(editor.view.composing).toBe(true);
+    const key = new KeyboardEvent('keydown', {
+      key: 'v', code: 'KeyV', isComposing: true, bubbles: true, cancelable: true,
+    });
+    dom.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(false);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('insert');
+    dom.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    expect(editor.view.composing).toBe(false);
+  });
+
+  it('extends and deletes a Visual selection with Chinese IME composing events after plain v', () => {
     const editor = track(createTestEditor('<p>你好世界</p>', true));
     setCursor(editor, 1);
     pressKey(editor, 'Escape');
@@ -461,8 +534,9 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
       return event;
     };
 
-    const enterVisual = dispatchImeKey('KeyV');
-    expect(enterVisual.defaultPrevented).toBe(true);
+    expect(dispatchImeKey('KeyV').defaultPrevented).toBe(true);
+    expect(getComposerVimSnapshot(editor.state).mode).toBe('normal');
+    expect(pressKey(editor, 'v').defaultPrevented).toBe(true);
     expect(getComposerVimSnapshot(editor.state).mode).toBe('visual');
 
     const extend = dispatchImeKey('KeyL');

@@ -1002,6 +1002,10 @@ export function handleComposerVimKeyDown(
   }
 
   if (['Shift', 'Meta', 'Control', 'Alt', 'CapsLock'].includes(key)) return false;
+  if (imeLike && key === 'v') {
+    event.preventDefault();
+    return true;
+  }
 
   const count = resolveEffectiveCount(pluginState);
   const { pendingOperator, pendingPrefix } = pluginState;
@@ -1759,6 +1763,11 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
     const getEditor = this.options.getEditor;
     const onBoundaryVerticalScroll = this.options.onBoundaryVerticalScroll;
     const shouldConsumeKey = this.options.shouldConsumeKey;
+    let consumedImeKey = false;
+    const blocksNativeText = (view: EditorView) => {
+      const current = composerVimPluginKey.getState(view.state);
+      return view.editable && !!current?.enabled && (current.mode !== 'insert' || consumedImeKey);
+    };
 
     return [
       new Plugin<ComposerVimPluginState>({
@@ -1805,6 +1814,7 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
           },
         },
         props: {
+          handleTextInput: blocksNativeText,
           attributes(state): Record<string, string> {
             const pluginState = composerVimPluginKey.getState(state);
             if (!pluginState || !pluginState.enabled) return {};
@@ -1843,7 +1853,11 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             );
           });
 
+          const clearImeKey = () => {
+            consumedImeKey = false;
+          };
           const handleImeKeyDown = (event: KeyboardEvent) => {
+            clearImeKey();
             if (event.defaultPrevented) return;
             if (!isComposerVimImeKeyEvent(event)) return;
             if (!editorView.editable) return;
@@ -1861,18 +1875,12 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
               event.stopImmediatePropagation();
               return;
             }
-            const synthetic = new KeyboardEvent('keydown', {
-              key: resolvedKey,
-              code: event.code,
-              shiftKey: event.shiftKey,
-              bubbles: true,
-              cancelable: true,
-            });
-            const handled = handleComposerVimKeyDown(editorView, synthetic, {
+            const handled = handleComposerVimKeyDown(editorView, event, {
               editor: getEditor?.() ?? null,
               onBoundaryVerticalScroll,
             });
             if (handled) {
+              consumedImeKey = true;
               event.preventDefault();
               event.stopImmediatePropagation();
             }
@@ -1892,16 +1900,21 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             if (range) applyVisualRangeAsSelection(editorView, range);
           };
 
+          const blockCommandComposition = (event: CompositionEvent) => {
+            if (!blocksNativeText(editorView)) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          };
+
           const handleCompositionInput = (event: Event) => {
             const inputEvent = event as InputEvent;
-            const current = composerVimPluginKey.getState(editorView.state);
-            if (!current?.enabled || current.mode === 'insert') return;
+            if (!blocksNativeText(editorView)) return;
             if (
               inputEvent.inputType === 'insertText' ||
               inputEvent.inputType === 'insertCompositionText' ||
               inputEvent.inputType === 'insertFromComposition' ||
               inputEvent.inputType === 'deleteCompositionText' ||
-              (current.mode === 'visual' &&
+              (composerVimPluginKey.getState(editorView.state)?.mode === 'visual' &&
                 typeof inputEvent.inputType === 'string' &&
                 inputEvent.inputType.startsWith('delete'))
             ) {
@@ -1910,6 +1923,10 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
           };
 
           editorView.dom.addEventListener('keydown', handleImeKeyDown, true);
+          editorView.dom.addEventListener('keyup', clearImeKey, true);
+          editorView.dom.addEventListener('blur', clearImeKey, true);
+          editorView.dom.addEventListener('compositionstart', blockCommandComposition, true);
+          editorView.dom.addEventListener('compositionupdate', blockCommandComposition, true);
           editorView.dom.addEventListener('keydown', handleVisualTabKeyDown, true);
           editorView.dom.addEventListener('beforeinput', handleCompositionInput, true);
 
@@ -1929,6 +1946,10 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             },
             destroy() {
               editorView.dom.removeEventListener('keydown', handleImeKeyDown, true);
+              editorView.dom.removeEventListener('keyup', clearImeKey, true);
+              editorView.dom.removeEventListener('blur', clearImeKey, true);
+              editorView.dom.removeEventListener('compositionstart', blockCommandComposition, true);
+              editorView.dom.removeEventListener('compositionupdate', blockCommandComposition, true);
               editorView.dom.removeEventListener('keydown', handleVisualTabKeyDown, true);
               editorView.dom.removeEventListener('beforeinput', handleCompositionInput, true);
               unregisterPendingClearer();
