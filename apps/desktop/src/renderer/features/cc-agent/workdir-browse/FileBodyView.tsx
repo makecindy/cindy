@@ -56,6 +56,7 @@ import { DrawioPreview } from './DrawioPreview';
 import { ImagePreview } from './ImagePreview';
 import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 import { DocSearchBar } from './DocSearchBar';
+import { isProjectSearchEscape } from './search/projectSearchEscape';
 import { getActiveFileBodyHandle, setActiveFileBodyHandle } from './lib/activeFileBodyHandle';
 import { loadFileScroll, saveFileScroll } from './lib/fileScrollStore';
 import { isVideoPath } from './lib/videoExt';
@@ -856,7 +857,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useEffect(() => {
     if (!ownsDocumentFind || !barVisible) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || getTextPreviewHost()) return;
+      if (!isProjectSearchEscape(e) || getTextPreviewHost()) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
