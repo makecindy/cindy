@@ -65,6 +65,7 @@
       "shareCrossRegion": "Ainda indisponível no modo de serviço em segundo plano: modelos compartilhados de outra região",
       "ssh": "Ainda indisponível no modo de serviço em segundo plano: projetos remotos SSH"
     },
+    "shareOut": "Ainda indisponível no modo de serviço em segundo plano: compartilhar modelos com outras pessoas. Os compartilhamentos existentes ficam pausados até que uma versão futura ofereça suporte.",
     "providerGroup": "Ainda indisponível no modo de serviço em segundo plano: grupos de computadores"
   },
   "profileHandover": {
@@ -83,6 +84,9 @@
     "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente.",
     "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automações, por isso o Cindy não mudou para o serviço em segundo plano. Suas rotinas e seus dados continuam intactos. Abra o Cindy novamente para tentar outra vez. Se a mensagem voltar a aparecer, envie ao suporte os nomes dos Amigos abaixo.",
     "SWITCH_POSTPONED": "Desta vez não foi possível mudar para o serviço em segundo plano. Você pode continuar usando o Cindy normalmente. Uma nova tentativa será feita na próxima vez que você o abrir.",
+    "SWITCH_POSTPONED_UNSENT": "Há conteúdo não enviado, então o Cindy não mudou para o serviço em segundo plano desta vez. Abra o Cindy novamente quando terminar para tentar de novo.",
+    "SWITCH_POSTPONED_BUSY": "Há tarefas em andamento, então o Cindy não mudou para o serviço em segundo plano desta vez. Abra o Cindy novamente quando terminarem para tentar de novo.",
+    "SWITCH_POSTPONED_SHARING": "Este computador está compartilhando modelos com outras pessoas, e o serviço em segundo plano ainda não consegue assumir o compartilhamento. Por isso, a mudança não foi feita desta vez. Revogue os compartilhamentos e abra o Cindy novamente ou aguarde uma versão futura.",
     "ENTRY_REFUSED": "O Cindy não reconhece este arquivo na pasta de dados. Para proteger seus dados, ele não foi aberto desta vez:",
     "ENTRY_REFUSED_HELP": "Feche os programas que possam estar usando o arquivo, mova-o para outro lugar sem excluí-lo e abra o Cindy novamente. Se ele ainda não abrir, reinicie o computador e tente de novo.",
     "ENTRY_LINKED": "Este arquivo na pasta de dados do Cindy está vinculado a um arquivo em outro lugar. Para proteger seus dados, ele não foi aberto desta vez:",
@@ -90,7 +94,8 @@
     "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (logins do navegador integrado, ajustes da interface, rascunhos e posições de janela). Os arquivos originais continuam intactos. Você pode tentar novamente ou abrir a Cindy sem copiá-los.",
     "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
     "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
-    "WINDOW_DATA_COPY_CANCEL": "Sair"
+    "WINDOW_DATA_COPY_CANCEL": "Sair",
+    "MAC_LOGIN_SESSION_BUSY": "Você encerrou a sessão do macOS e entrou novamente enquanto uma tarefa ainda estava em execução, por isso o serviço em segundo plano anterior foi mantido. Abrir links, arquivos ou avisos do sistema pode não funcionar até a tarefa terminar e você sair e reabrir o Cindy."
   },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
@@ -20124,6 +20129,10 @@
       "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está sendo limpa. A mensagem continua salva neste dispositivo.",
       "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin vindas do computador do Lead.",
+      "attachmentMissingNamed": "O arquivo do anexo “{{name}}” não foi encontrado. Ele pode ter sido movido ou excluído. Coloque-o de volta no lugar e tente novamente.",
+      "attachmentMissingList": "Os arquivos destes anexos não foram encontrados: {{names}}. Eles podem ter sido movidos ou excluídos. Coloque-os de volta no lugar e tente novamente.",
+      "attachmentMissingUnnamed": "O arquivo de um anexo não foi encontrado. Ele pode ter sido movido ou excluído. Coloque-o de volta no lugar e tente novamente.",
+      "attachmentMissingMayHaveArrived": "O computador pode já ter recebido esta mensagem. Ao tentar novamente, isso é verificado primeiro.",
       "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
       "maintenanceRetry": "O host está se preparando para manutenção. Seu rascunho foi mantido. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
@@ -20444,7 +20453,17 @@
       "ruleSeparator": ", ",
       "submitting": "Enviando sua decisão…",
       "submissionFailed": "Nenhuma confirmação foi recebida. Verifique sua conexão e tente novamente se a solicitação ainda estiver aberta.",
-      "requestEnded": "Esta solicitação de permissão terminou ou já foi processada. Verifique o status mais recente."
+      "requestEnded": "Esta solicitação de permissão terminou ou já foi processada. Verifique o status mais recente.",
+      "attachmentTargetLabel": "Enviar para",
+      "attachmentExternalBadge": "Grupo externo",
+      "attachmentExternalHint": "Grupo externo. Arquivos enviados não podem ser cancelados — confira o destino e os arquivos.",
+      "attachmentTopicLabel": "Tópico:",
+      "attachmentFilesHeaderOne": "Anexos · 1 arquivo",
+      "attachmentFilesHeader": "Anexos · {{count}} arquivos",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "Mais 1 arquivo",
+      "attachmentMoreFiles": "Mais {{count}} arquivos",
+      "attachmentMessageNote": "Mensagem: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Dispositivo",
@@ -21435,8 +21454,8 @@
       "piContextWindowBudget": "Após reduzir os resultados das ferramentas, a verificação local estima que esta solicitação precisa de {{estimatedInput, number}} tokens. A entrada pode usar até {{availableInput, number}} tokens ({{contextWindow, number}} no total, com {{outputReserve, number}} reservados para a saída). A solicitação não foi enviada ao modelo. Compacte o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
       "piOllamaContextNearLimit": "O contexto pode estar perto do limite de execução do modelo e o modelo local retornou um erro de modelo. Compacte o contexto e tente novamente, reduza o tamanho de um resultado de ferramenta ou crie uma nova tarefa com as informações necessárias para continuar.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo original; a mensagem não foi enviada.",
-      "attachmentSourceUnavailableNamed": "O anexo “{{name}}” não está mais disponível",
-      "attachmentSourceUnavailable": "Um anexo não está mais disponível",
+      "attachmentSourceUnavailableNamed": "O arquivo do anexo “{{name}}” não foi encontrado",
+      "attachmentSourceUnavailable": "O arquivo de um anexo não foi encontrado",
       "attachmentSourceUnavailableRecovery": "Remova o anexo ou adicione-o novamente antes de enviar a mensagem.",
       "workdirMissing": "O diretório de trabalho desta tarefa não existe mais, então sua mensagem não foi enviada.",
       "checkoutMissingObject": "O Git não consegue ler um objeto necessário para o checkout. Baixe os objetos ausentes no repositório local e tente novamente.",
@@ -24460,6 +24479,12 @@
           "truncatedNotice": "Exibindo as primeiras {{shownRows}} linhas e {{shownCols}} colunas de {{totalRows}} linhas e {{totalCols}} colunas",
           "truncatedRowsNotice": "Exibindo as primeiras {{shownRows}} de {{totalRows}} linhas",
           "truncatedColsNotice": "Exibindo as primeiras {{shownCols}} de {{totalCols}} colunas"
+        },
+        "docx": {
+          "loading": "Carregando visualização do documento…",
+          "empty": "Este documento está vazio",
+          "truncatedNotice": "O documento é grande; a visualização está truncada — abra-o em um aplicativo do sistema para ver o conteúdo completo",
+          "numberingIncompleteNotice": "Alguns números de lista não puderam ser restaurados com precisão e não foram renumerados automaticamente"
         },
         "outline": {
           "title": "Estrutura",

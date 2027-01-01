@@ -56,6 +56,48 @@ describe('sessionMessageDisplayText', () => {
     ).toBe('brief.pdf');
   });
 
+  it('appends attachment names in markdown while leaving display text unchanged', () => {
+    const msg = message({
+      content: {
+        text: 'Please review',
+        images: [{ url: 'xdt-image://img/1', mimeType: 'image/png', originalName: 'shot[1].png' }],
+        files: [{ name: 'report.pdf', path: '/private/report.pdf' }],
+      },
+    });
+    expect(sessionMessageDisplayText(msg)).toBe('Please review');
+    expect(sessionMessageDisplayText(msg, 'markdown')).toBe(
+      'Please review\n\nshot\\[1\\].png · report.pdf',
+    );
+  });
+
+  it('formats attachment-only markdown names and escapes markdown special characters', () => {
+    const msg = message({
+      content: {
+        text: '',
+        images: [],
+        files: [{ name: '`notes`[1].md\n# injected', path: '/private/notes' }],
+      },
+    });
+    expect(sessionMessageDisplayText(msg)).toBe('`notes`[1].md\n# injected');
+    expect(sessionMessageDisplayText(msg, 'markdown')).toBe(
+      '\\`notes\\`\\[1\\].md \\# injected',
+    );
+  });
+
+  it.each([
+    ['- report.pdf', '\\- report.pdf', 'Please review'],
+    ['+ plus.txt', '\\+ plus.txt', ''],
+    ['1. intro.md', '1\\. intro.md', ''],
+  ])('keeps leading list markers literal in markdown attachment names: %s', (name, expected, text) => {
+    const msg = message({
+      content: { text, images: [], files: [{ name, path: '/private/notes' }] },
+    });
+    expect(sessionMessageDisplayText(msg, 'markdown')).toBe(
+      [text, expected].filter(Boolean).join('\n\n'),
+    );
+    expect(sessionMessageDisplayText(msg)).toBe(text || name);
+  });
+
   it('reads assistant prose but never stringifies structured tool rows', () => {
     expect(sessionMessageDisplayText(message({ role: 'assistant', content: '  answer  ' }))).toBe(
       'answer',

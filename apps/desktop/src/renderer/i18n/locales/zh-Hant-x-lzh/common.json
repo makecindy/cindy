@@ -65,6 +65,7 @@
       "shareCrossRegion": "後臺服務之時，暫不可用跨區共享之模型",
       "ssh": "後臺服務之時，暫不可用 SSH 遠端專案"
     },
+    "shareOut": "後臺服務之時，暫不可以模型分享於人，舊日分享亦暫不可用。請待後續版本。",
     "providerGroup": "後臺服務之時，暫不可用電腦組"
   },
   "profileHandover": {
@@ -83,6 +84,9 @@
     "HANDOVER_PENDING": "配置交接未竟。請啟同版或新版 Cindy 背景服務以續之。勿退舊版，勿自行刪檔。",
     "ROUTINES_WAITING": "有同伴之舊常務未轉為自運，Cindy 故未移至背景服務，諸務與資料皆存原處。請重開 Cindy 再試。若仍見此示，請將下列同伴之名送交支援。",
     "SWITCH_POSTPONED": "此次未能移至背景服務，Cindy 照常可用。下次開啟時當再試。",
+    "SWITCH_POSTPONED_UNSENT": "今有未發之稿，此次未移至背景服務。畢後再啟 Cindy，當復試之。",
+    "SWITCH_POSTPONED_BUSY": "今有差事方行，此次未移至背景服務。待其畢後再啟 Cindy，當復試之。",
+    "SWITCH_POSTPONED_SHARING": "此電腦方以模型分享於人，背景服務尚不能承其事，故此次未移。可先撤分享，再啟 Cindy；亦可待後續版本。",
     "ENTRY_REFUSED": "Cindy 不識資料目錄中此檔，為護資料，此次未啟：",
     "ENTRY_REFUSED_HELP": "請先退或正用此檔之程式，移之他處，勿刪，再重開 Cindy。若仍不能開，請重啟電腦再試。",
     "ENTRY_LINKED": "資料目錄中此檔與他處之檔相連，為護資料，此次未啟：",
@@ -90,7 +94,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能攜入舊窗資料（內嵌瀏覽器登入、介面設定、草稿與窗位等）。原處資料無損。可重試，或暫不攜入而徑啟 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重試",
     "WINDOW_DATA_COPY_SKIP": "暫不攜入",
-    "WINDOW_DATA_COPY_CANCEL": "退"
+    "WINDOW_DATA_COPY_CANCEL": "退",
+    "MAC_LOGIN_SESSION_BUSY": "既出 macOS 登入而復啟 Cindy，舊背景尚有任事未畢，暫不重啟。今任中或暫不能啟網頁、檔案或系統彈窗，俟任畢退而重開 Cindy 即復。"
   },
   "antigravityVerification": {
     "title": "驗 Google 帳戶",
@@ -19787,6 +19792,10 @@
       "inputNotSupported": "此機尚不能向此差事傳此類之訊。",
       "taskClearedBeforeSend": "差事已清或方清，訊猶存於此機。",
       "pluginEngineLeadOnly": "彼機唯受 Lead 所在之機傳於此法器引擎差事之訊。",
+      "attachmentMissingNamed": "附件「{{name}}」之卷未見，或已移去，或已刪除。歸於原處，可再試之。",
+      "attachmentMissingList": "此諸附件之卷未見：{{names}}。或已移去，或已刪除，歸於原處，可再試之。",
+      "attachmentMissingUnnamed": "附件之卷未見，或已移去，或已刪除。歸於原處，可再試之。",
+      "attachmentMissingMayHaveArrived": "彼機或已收此訊，再試必先核之。",
       "invalidInput": "此訊有誤，此機未收。",
       "maintenanceRetry": "Cindy 背景服務將修，稿已留存，請稍後再試。",
       "profileInUseByDesktop": "此資料為獨行之 Cindy 電腦端所用。先退其程，再傳訊。",
@@ -20106,7 +20115,17 @@
       "ruleSeparator": "、",
       "submitting": "方呈確認…",
       "submissionFailed": "未收確認之果。請查連線，若確認框仍在，可再點之。",
-      "requestEnded": "此權柄請求已終或已處理，請以最新之狀為準。"
+      "requestEnded": "此權柄請求已終或已處理，請以最新之狀為準。",
+      "attachmentTargetLabel": "致",
+      "attachmentExternalBadge": "外群",
+      "attachmentExternalHint": "此乃外邦群議，發則不可追，審核所往與附件。",
+      "attachmentTopicLabel": "話題：",
+      "attachmentFilesHeaderOne": "附件 · 凡 1 冊",
+      "attachmentFilesHeader": "附件 · 凡 {{count}} 冊",
+      "attachmentTotalSize": "共計 {{size}}",
+      "attachmentMoreFilesOne": "餘 1 冊",
+      "attachmentMoreFiles": "餘 {{count}} 冊",
+      "attachmentMessageNote": "附言：{{text}}"
     },
     "deviceSwitcher": {
       "label": "機",
@@ -21089,8 +21108,8 @@
       "piContextWindowBudget": "本機估之，雖節工具所得，此請尚需約 {{estimatedInput, number}} tokens，可納輸入至多 {{availableInput, number}} tokens（上下文容 {{contextWindow, number}}，留 {{outputReserve, number}} 以供輸出）。故此請未發。可先壓縮上下文再試，或另立任務，略述其要。",
       "piOllamaContextNearLimit": "上下文恐近其限，本機模型報模板之誤。可先壓縮上下文再試，或縮小單次工具所出，必要時另立任務，述繼續所需。",
       "attachmentAccessDeniedTitle": "Cindy 不能讀來源附件，訊未遣出。",
-      "attachmentSourceUnavailableNamed": "附件「{{name}}」已不可用",
-      "attachmentSourceUnavailable": "有附件已不可用",
+      "attachmentSourceUnavailableNamed": "附件「{{name}}」之卷未見",
+      "attachmentSourceUnavailable": "有附件之卷未見",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而後遣訊。",
       "workdirMissing": "此差事之工作目錄已亡，此信未發。",
       "checkoutMissingObject": "Git 未能讀取簽出所需之物件，請補全本機儲存庫後再試",
@@ -23974,6 +23993,12 @@
           "truncatedNotice": "僅呈前 {{shownRows}} 列、前 {{shownCols}} 欄（凡 {{totalRows}} 列、{{totalCols}} 欄）",
           "truncatedRowsNotice": "僅呈前 {{shownRows}} 列（凡 {{totalRows}} 列）",
           "truncatedColsNotice": "僅呈前 {{shownCols}} 欄（凡 {{totalCols}} 欄）"
+        },
+        "docx": {
+          "loading": "方載文卷預覽…",
+          "empty": "此文卷為空",
+          "truncatedNotice": "文卷頗繁，已截短僅呈其要 —— 於系統中啟之，以覽全文",
+          "numberingIncompleteNotice": "部分條列序號未能詳復，未敢妄自重排"
         },
         "outline": {
           "title": "綱目",

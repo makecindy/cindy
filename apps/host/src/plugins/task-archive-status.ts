@@ -5,11 +5,20 @@ import { listTaskArchiveCards } from '../../../desktop/src/main/cindy-brain/card
 import { readTaskPrRefSnapshot } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { optedInArchiveStatus } from '../../../desktop/src/main/git-context/taskArchivePrStatusCore.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { readTaskArchiveHumanRevision } from '../../../desktop/src/main/localDb/historyChangeCheck.js';
+import { readTaskArchiveHumanState } from '../../../desktop/src/main/localDb/historyChangeCheck.js';
 import { imBindings } from '../../../desktop/src/main/localDb/schema.js';
+import { taskManagementStore } from '../../../desktop/src/main/task-management/store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { assembledPullRequestReader } from '../assembly/git-github.js';
 import type { HostAssemblyContext } from '../assembly/context.js';
+
+function readTaskRestoredAt(sessionId: string): number | null | undefined {
+  try {
+    return taskManagementStore.restoredAtFor(sessionId);
+  } catch {
+    return null;
+  }
+}
 
 export function readArchiveStatus(ctx: HostAssemblyContext, caller: HostIpcHandlerContext, id: string) {
   const account = getCurrentDbClientSnapshot();
@@ -27,7 +36,8 @@ export function readArchiveStatus(ctx: HostAssemblyContext, caller: HostIpcHandl
   return readArchiveStatusForTask(id, {
     eligible: () => current() && unbound(),
     cards: session => listTaskArchiveCards(session, db),
-    revision: session => readTaskArchiveHumanRevision(session, account.client),
+    restoredAt: readTaskRestoredAt,
+    revision: session => readTaskArchiveHumanState(session, account.client),
     async status(session, keys) {
       const refs = readTaskPrRefSnapshot(session, account.client);
       const signature = JSON.stringify(refs);
@@ -35,7 +45,7 @@ export function readArchiveStatus(ctx: HostAssemblyContext, caller: HostIpcHandl
       if (!current() || !unbound()) return { status: 'disabled' };
       caller.registerReplyCheck?.(check);
       const result = await optedInArchiveStatus(refs, keys, batch =>
-        assembledPullRequestReader(ctx).statuses(caller, batch, undefined, false));
+        assembledPullRequestReader(ctx).archiveStatuses(caller, batch));
       return check() ? result : { status: 'disabled' };
     },
   });

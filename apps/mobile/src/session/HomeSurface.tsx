@@ -3446,7 +3446,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => applyHomeContentFilters(sharedGroup.home, contentFilters, filterTick || Date.now()),
     [contentFilters, filterTick, sharedGroup.home],
   );
-  const teammatesSectionVisible = indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived';
+  const teammatesSectionVisible = displayedStatus !== 'archived'
+    && (indexedSearch.activeFilterCount === 0 || !shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status));
   const hideTeammatesEmptyState =
     teammatesSectionVisible &&
     !searchQuery.trim() &&
