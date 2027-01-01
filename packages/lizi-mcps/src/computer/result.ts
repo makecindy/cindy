@@ -195,8 +195,23 @@ export function refusalAdvice(
   return undefined;
 }
 
+const CLI_SESSION_ADVICE_PREFIX = /Snapshots belong to the session that read them, and an unnamed one-shot CLI call/gi;
+
 export function withoutCliSessionAdvice(text: string): string {
-  return text.replace(/Snapshots belong to the session that read them, and an unnamed one-shot CLI call[^.]*\./gi, '').trimEnd();
+  // Literal prefix match plus indexOf, instead of a `[^.]*` regex, so repeated prefixes cannot cause polynomial backtracking.
+  const prefix = new RegExp(CLI_SESSION_ADVICE_PREFIX.source, 'gi');
+  let out = '';
+  let from = 0;
+  for (;;) {
+    prefix.lastIndex = from;
+    const match = prefix.exec(text);
+    if (!match) break;
+    const end = text.indexOf('.', match.index + match[0].length);
+    if (end < 0) break;
+    out += text.slice(from, match.index);
+    from = end + 1;
+  }
+  return (out + text.slice(from)).trimEnd();
 }
 
 export function normalizeScreenshotFailure(data: unknown): unknown {
