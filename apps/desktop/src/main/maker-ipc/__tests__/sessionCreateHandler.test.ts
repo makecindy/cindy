@@ -1,8 +1,10 @@
 import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
 import { describe, expect, it, vi } from 'vitest';
+import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, sharedTaskGuestPeer } from '@cindy/device-link';
 
 import { MAKER_INVOKE } from '../channels';
 import { registerMakerSessionCreateHandler } from '../sessionCreateHandler';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { IpcHarness } from './helpers/ipcHarness';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 
@@ -47,6 +49,47 @@ function createDeps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('maker session CREATE_SESSION IPC handler', () => {
+  it.each([
+    { name: 'direct creation', expected: true },
+    { name: 'create and enqueue', channel: CREATE_SESSION_AND_ENQUEUE_CHANNEL, expected: true },
+    { name: 'local renderer', controllerDeviceId: null, expected: false },
+    { name: 'shared controller', controllerDeviceId: sharedTaskGuestPeer('share-id', 'member-id', 'guest-device'), expected: false },
+    { name: 'local agent', patch: { agentDeviceId: undefined }, expected: false },
+    { name: 'shared model provider', patch: { agentDeviceId: 'share:provider' }, expected: false },
+    { name: 'no registered project', patch: { projectDir: null }, expected: false },
+    { name: 'explicit refusal', patch: { makerMemoryEnabled: false }, expected: false },
+    { name: 'external memory snapshot', patch: { makerMemoryIndexSnapshot: 'synthetic' }, expected: false },
+    { name: 'review', patch: { reviewMode: true }, expected: false },
+    { name: 'read-only task', patch: { readOnlyTools: true }, expected: false },
+    { name: 'native resume', patch: { resumeSessionId: 'native-id' }, expected: false },
+    { name: 'existing session', persisted: true, expected: false },
+    { name: 'unavailable session storage', storageError: true, expected: false },
+  ])('limits host proof of a new ordinary project session to trusted creation: $name', async ({
+    controllerDeviceId = 'controller', channel = MAKER_INVOKE.CREATE_SESSION, expected, patch, persisted, storageError,
+  }) => {
+    const harness = new IpcHarness();
+    const owner = {};
+    const isUnpersistedTask = vi.fn(async () => {
+      if (storageError) throw new Error('storage unavailable');
+      return !persisted;
+    });
+    const deps = createDeps({ creationOwner: () => owner, isUnpersistedTask });
+    const callerProbe = vi.fn(async () => true);
+    deps.bootstrapSession.mockImplementationOnce(async (opts) => {
+      expect(await opts.isNewMakerTask?.() === true).toBe(expected);
+      if (patch && 'makerMemoryEnabled' in patch) expect(opts.makerMemoryEnabled).toBe(false);
+      return { session: createSessionStub(), didCreateSessionRow: true };
+    });
+    registerMakerSessionCreateHandler(harness, deps);
+    const invoke = () => harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'session-1', agentKind: 'codex', model: 'm', workingDir: '/project', projectDir: '/project',
+      workspaceKind: 'project', agentDeviceId: 'agent-computer', isNewMakerTask: callerProbe, ...patch,
+    });
+    await (controllerDeviceId ? runDeviceLinkInvokeContext({ controllerDeviceId, channel }, invoke) : invoke());
+    expect(callerProbe).not.toHaveBeenCalled();
+    expect(isUnpersistedTask).toHaveBeenCalledTimes(expected || persisted || storageError ? 1 : 0);
+  });
+
   it.each([false, true])('notifies plugins once for a remote ACP dialogue retried with the same id (defer=%s)', async deferRuntimeStart => {
     const harness = new IpcHarness();
     const deps = createDeps({ prepareSession: vi.fn() });

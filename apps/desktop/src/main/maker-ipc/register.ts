@@ -145,7 +145,7 @@ import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, 
 import type { WorkerWorktreeRequest } from '../../shared/orca-worker-project';
 import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader, type CapturedAgentRequest, type DelegationTarget } from './forwardedRequest.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
-import { sharedNativeSessionNeedsAccountIndexScrub } from '../im/shared/channelSessionLanes.js';
+import { isSharedChannelSession, sharedNativeSessionNeedsAccountIndexScrub } from '../im/shared/channelSessionLanes.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
@@ -1606,6 +1606,9 @@ import {
 } from './orcaManualInterrupt.js';
 import { tryInjectProjectContext } from './projectContextInject.js';
 import { buildCreateSessionLogFields, registerMakerSessionCreateHandler } from './sessionCreateHandler.js';
+import { createOrderedTurnEndSaver, createTurnEndRecorder, readTurnStopNote, type EndedTurnEvent } from './turnEndRecorder.js';
+import { saveTurnEndRecord } from '../localDb/turnEndRecords.js';
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { confirmSessionStop, receiveExplicitStop, observeExplicitAbort, type StopDiagnostic } from './explicitStopDiagnostics.js';
 import { createSessionStartTimer, logSessionStartTiming, type SessionStartOutcome } from './sessionStartTiming.js';
 import {
@@ -4694,6 +4697,7 @@ const {
   getCoordinator: () => agentInputCoordinatorHolder,
   hasPendingProviderGroupContinuation: (sessionId) => hasPendingProviderGroupContinuation(sessionId),
   markTurnEndedAfterPersistDrain,
+  recordClosedTurnEnd: (sessionId, ending) => turnEndRecorder.recordEnd(sessionId, ending, drainPersistQueue()),
 });
 
 function settleDeferredProductTurnFailure(sessionId: string): void {
@@ -4876,7 +4880,7 @@ export function noteSilentStopSessionReset(sessionId: string): void {
   resetAutomaticRecoveryForExplicitStop(sessionId);
 }
 
-type ExplicitStopOptions = { keepQueue?: boolean; stillOwned?: () => boolean };
+type ExplicitStopOptions = { keepQueue?: boolean; stillOwned?: () => boolean; trigger?: TurnStopTrigger };
 let explicitStopImpl: ((sessionId: string, options?: ExplicitStopOptions) => Promise<void>) | null = null;
 
 export async function stopSessionTurnExplicitly(sessionId: string, options?: ExplicitStopOptions): Promise<void> {
@@ -4885,6 +4889,7 @@ export async function stopSessionTurnExplicitly(sessionId: string, options?: Exp
     return;
   }
   if (options?.stillOwned && !options.stillOwned()) return;
+  turnEndRecorder.noteStop(sessionId, { trigger: options?.trigger ?? 'unspecified' });
   resetAutomaticRecoveryForExplicitStop(sessionId);
   const goalPause = pauseGoalBeforeExplicitStop(sessionId);
   await Promise.all([goalPause, getMaker().getSession(sessionId)?.abort()]);
@@ -5041,11 +5046,24 @@ export function broadcastSessionCreated(
   emitSessionCreated(sessionId, options);
 }
 
+const turnEndLog = createLogger('turn-end');
+const turnEndRecorder = createTurnEndRecorder({
+  getSession: (sessionId) => getMaker().getSession(sessionId),
+  save: createOrderedTurnEndSaver(
+    () => getDbClient(),
+    (client, sessionId, record, anchorAt) => saveTurnEndRecord(client, sessionId, record, anchorAt),
+    () => turnEndLog.warn('Could not save how the turn ended'),
+  ),
+  log: (message) => turnEndLog.info(message),
+});
+
 function markTurnEndedAfterPersistDrain(
   sessionId: string,
-  event?: Parameters<typeof markSessionTurnEndedAfterBarrier>[2],
+  event?: Parameters<typeof markSessionTurnEndedAfterBarrier>[2] & Pick<EndedTurnEvent, 'type' | 'data' | 'endedAt'>,
 ): void {
-  markSessionTurnEndedAfterBarrier(sessionId, drainPersistQueue(), event);
+  const barrier = drainPersistQueue();
+  turnEndRecorder.recordEnd(sessionId, event, barrier);
+  markSessionTurnEndedAfterBarrier(sessionId, barrier, event);
 }
 
 type SendToSessionCreateDefaults = {
@@ -13334,6 +13352,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     creationOwner: getDbClient,
+    isUnpersistedTask: async (id) => !isAppSessionBoundaryPending()
+      && await getSessionRowSnapshotStrict(id) === null
+      && !isAppSessionBoundaryPending() && !isSessionSharedTaskActive(id) && !isSharedChannelSession(id),
     closeCancelledSession: async session => { await maker.closeSessionIfCurrent(session); },
     bootstrapSession: async (co) => {
       assertSessionCreationCurrent();
@@ -14586,12 +14607,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       agentHandoffPending.set(sessionId, handoff, expectedGeneration, replay, opts),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     rememberThinkingIntent: createRememberThinkingIntent({ broadcastToAllWindows }),
+    prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId, preflightOpts) =>
+      checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, {
+        suppressMissingBroadcast: true,
+        allowMissingRecovery: true,
+        ...(preflightOpts?.preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
+        ...(preflightOpts?.assertWritable ? { assertWritable: preflightOpts.assertWritable } : {}),
+      }),
     bootstrapSwitchedSession: createSwitchedSessionBootstrap({
       getActiveAppSession, buildCreateOptsWithStderr, resolveSwitchedSessionVendorOptions,
       synthesizeOrcaVendorOptionsFromDb, readSessionExtraDirsFromDb, directoryGrantsForRuntime,
       readSessionWritableDirsFromDb,
-      prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId) =>
-        checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, { suppressMissingBroadcast: true }),
+      prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId, preflightOpts) =>
+        checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, {
+          suppressMissingBroadcast: true,
+          allowMissingRecovery: true,
+          ...(preflightOpts?.preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
+          ...(preflightOpts?.assertWritable ? { assertWritable: preflightOpts.assertWritable } : {}),
+        }),
       ensureRemoteReadyForSessionStart, bootstrapSession, broadcastSessionCreated, log,
     }),
     withCloseSuppressed: withRehydrateCloseSuppressed,
@@ -18504,7 +18537,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }, groupAssistantTask ? 'group-assistant' : 'group'),
     prepareAttachments: botGroupAttachments.prepare,
     abortLane: async (sessionId, inputClientId) => {
-      if (!inputClientId) return stopSessionTurnExplicitly(sessionId);
+      if (!inputClientId) return stopSessionTurnExplicitly(sessionId, { trigger: 'group-chat' });
       const scope = captureDataOwnerBroadcastScope();
       await stopOwnedSessionInput({ sessionId,
         owns: id => isDataOwnerBroadcastScopeCurrent(scope) && id === inputClientId,
@@ -18519,7 +18552,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         activeInput: () => inputCoordinator.getAcceptedInputProvenance(sessionId),
         withSessionLock: withSessionRestartLock,
         flush: awaitAgentInputQueueSnapshotPersistence,
-        stopTurn: stillOwned => stopSessionTurnExplicitly(sessionId, { keepQueue: true, stillOwned }),
+        stopTurn: stillOwned => stopSessionTurnExplicitly(sessionId, { keepQueue: true, stillOwned, trigger: 'group-chat' }),
       });
     },
     closeLanes: async (sessionIds) => {
@@ -23432,6 +23465,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             applyNow: true,
             modelChoiceCommit,
             skipBootstrap,
+            ...(options.scheduled ? { preferFallbackOnMissing: true } : {}),
             configStaged: true,
             preserveModelGroupBinding: true,
             routeChangeAttribution,
@@ -23775,6 +23809,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const readLiveContextTokens = (sessionId: string) => maker.getSession(sessionId)?.getUsageSnapshot?.().contextTokens;
   const sessionControlService = createSessionControlService({
     readQueueBlock,
+    noteStopRequested: (sessionId) => turnEndRecorder.noteStop(sessionId, { trigger: 'agent-request' }),
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
       interactions: sessionExecutionInteractions,
@@ -27914,8 +27949,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
 
   explicitStopImpl = async (sessionId, options) => {
-    await inputCoordinator.ensureQueueRestored(sessionId);
-    if (options?.stillOwned && !options.stillOwned()) return;
+    const withdrawStopNote = turnEndRecorder.noteStop(sessionId, { trigger: options?.trigger ?? 'unspecified' });
+    try {
+      await inputCoordinator.ensureQueueRestored(sessionId);
+    } catch (error) {
+      withdrawStopNote();
+      throw error;
+    }
+    if (options?.stillOwned && !options.stillOwned()) {
+      withdrawStopNote();
+      return;
+    }
     resetAutomaticRecoveryForExplicitStop(sessionId);
     contextOverflowRolloverHolder?.cancelRecovery(sessionId);
     const goalPause = pauseGoalBeforeExplicitStop(sessionId);
@@ -29233,6 +29277,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const makeInterrupted = interruptUpstreamMergeTurn(sid).catch(() =>
       log.warn('Could not interrupt merge task after explicit stop'),
     );
+    turnEndRecorder.noteStop(sid, readTurnStopNote(opts, readDeviceLinkInvokeSourceDevice()));
     if (!remote) reviewRunControl.noteReviewerStopRequested(sid);
     notePromptPredictionSessionStopped(sid);
     getGhostPipeDispatcher().cancelSessionCalls(sid);
@@ -29753,6 +29798,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.ABORT_SESSION, async (_e, sessionId: unknown) => {
     if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'sessionId required');
     markWorkerManualInterruptIfKnown(sessionId, 'abort_session');
+    turnEndRecorder.noteStop(sessionId, {
+      ...readTurnStopNote(undefined, readDeviceLinkInvokeSourceDevice()),
+      trigger: 'direct-abort',
+    });
     resetAutomaticRecoveryForExplicitStop(sessionId);
     const goalPause = pauseGoalBeforeExplicitStop(sessionId);
     const sess = getStableSessionForTurnBoundary(sessionId);

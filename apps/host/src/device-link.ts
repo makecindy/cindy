@@ -2941,7 +2941,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let canStartOnSession: (peer: string) => boolean = () => false;
   let primaryEncrypted = () => false;
   let compatibilityIssue: string | null = null;
-  const compatibility: { watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null } = { watch: null };
+  const compatibility: {
+    watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null;
+    watchStatus: ((cb: (carriedBy: (id: string) => boolean, status: string) => void) => () => void) | null;
+  } = { watch: null, watchStatus: null };
   const client: PeerLinks = agentNet ? agentNetClient(agentNet) : new DeviceLinkClient(relayOptions);
   const linkedShareBinding = Object.freeze({
     onPresenceChanged: (listener: (snap: { deviceId: string; online: boolean }) => void) =>
@@ -2978,7 +2981,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (socket) { encrypted = true; return socket as unknown as WebSocket; }
         return relayOptions.createWebSocket!(url, headers);
       },
-    }, undefined, {
+    }, {
+      active: () => node.active(),
+      useLegacyConnection: () => true,
+      options: relayOptions,
+    }, {
       active: () => node.active(),
       useForPeer: node.shouldUseLegacyPeer,
       probeForPeer: node.shouldProbeLegacyPeer,
@@ -2988,11 +2995,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void }): Promise<LinkAcceptPayload> =>
         sessionLinks.openAttested(peer, payload, timeoutMs, primary, options),
       options: { ...relayOptions, transportCapabilities: () => (node.active() ? ['agent-net-node-v2'] : []),
-        transportAttestation: node.transportAttestation, verifyTransportAttestation: node.verifyTransportAttestation,
+        transportAttestation: (peer, requestId) => (isScopedPeer(peer) ? undefined : node.transportAttestation(peer, requestId)),
+        verifyTransportAttestation: node.verifyTransportAttestation,
         getToken: () => readRelayToken(compatibilityIssue) },
     });
     routedClient = routed;
     compatibility.watch = (cb) => routed.onLegacyConnectionIssue(cb);
+    compatibility.watchStatus = (cb) => routed.onScopedConnectionStatus((connection, status) => {
+      if (connection === routed) return;
+      cb((id) => isScopedPeer(id) && (
+        routed.connectionFor(id) === connection
+        || (status === 'stopped' && routed.connectionFor(id) === routed && routed.getStatus() !== 'online')
+      ), status);
+    });
     let facade: PeerLinks | null = null;
     const sessionLinks = new AgentNetSessionLinks({
       session: node.session,
@@ -3296,6 +3311,25 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     pluginSync?.changed();
     publishHostDeviceLinkStatusChanged();
+  });
+  const offCompatibilityStatus = compatibility.watchStatus?.((carriedBy, status) => {
+    if (status !== 'online') {
+      for (const id of onlinePeers.keys()) {
+        if (carriedBy(id)) {
+          onlinePeers.delete(id);
+          presenceDisabledPeers.delete(id);
+          remoteControlEnabledPeers.delete(id);
+        }
+      }
+      for (const id of offlineControllers.keys()) {
+        if (carriedBy(id)) offlineControllers.delete(id);
+      }
+      clearControllerPlatformsExcept((id) => !carriedBy(id));
+      dispatch.deactivateAllControllers('cross-account-relay-disconnected', 'cross-account', (id) => !carriedBy(id));
+    } else {
+      dispatch.flushMakerEventBatchesOnReconnect();
+      dispatch.flushRemoteInvokeResultOutboxOnReconnect();
+    }
   });
   let authRecovery: Promise<void> | null = null;
   const offIssue = client.onConnectionIssue(value => {
@@ -5003,7 +5037,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       taskCopyPeerAttachments?.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offEvents(); offPresence(); offPeerRoute(); offPeerPath(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); remotePluginDirectTargets.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
+      clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offEvents(); offPresence(); offPeerRoute(); offPeerPath(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); remotePluginDirectTargets.clear(); offIssue(); offCompatibilityIssue?.(); offCompatibilityStatus?.(); offStatus(); unbind(); historyQuery.dispose();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.setDeviceShareDispatchHost(null);

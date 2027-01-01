@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
@@ -158,7 +159,7 @@ interface UseCCAgentChatReturn {
     },
   ) => Promise<boolean>;
   steerQueuedMessage: (clientId: string) => Promise<boolean>;
-  stopSession: () => void;
+  stopSession: (trigger: TurnStopTrigger) => void;
   clearSession: () => void;
   clearError: () => Promise<boolean>;
   cancelUsageLimitWait: () => void;
@@ -565,9 +566,9 @@ export function useCCAgentChat(
     [sessionId],
   );
 
-  const stopSession = useCallback(() => {
+  const stopSession = useCallback((trigger: TurnStopTrigger) => {
     if (!sessionId) return;
-    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: trigger });
   }, [sessionId]);
 
   const clearSession = useCallback(() => {

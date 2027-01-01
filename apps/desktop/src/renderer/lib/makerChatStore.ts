@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { LocalHistoryPageRead } from './localHistoryPageRead';
 import {
@@ -18860,6 +18861,7 @@ function stopSession(
     keepQueue?: boolean;
     pauseQueue?: boolean;
     expectedClearBoundaryMs?: number | null;
+    stopTrigger?: TurnStopTrigger;
   },
 ): void {
   if (!sessionId) return;

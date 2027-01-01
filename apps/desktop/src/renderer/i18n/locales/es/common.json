@@ -388,12 +388,12 @@
   "taskMove": {
     "sourceProjects": "Proyectos en la computadora de la tarea",
     "offline": "Sin conexión",
+    "wakes": "Se activará",
     "loading": "Cargando…",
     "retry": "No se pudo cargar. Reintentar",
     "moved": "Tarea movida",
     "failed": "No se pudo mover la tarea. Detenla, verifica el directorio de destino y vuelve a intentarlo.",
     "otherComputers": "Continuar en otra computadora",
-    "remoteAgentUnavailable": "El Agent se ejecuta en otra computadora, así que aún no se puede mover la tarea completa.",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "Mover cuando termine este turno",
@@ -408,13 +408,20 @@
         "remoteControl": "El control remoto está desactivado",
         "upgrade": "Requiere actualizar Cindy",
         "model": "No hay modelo para esta tarea",
+        "sourceUpgrade": "La computadora de la tarea requiere actualizar Cindy",
         "unreachable": "No se puede conectar"
       },
+      "offlineCount_one": "{{count}} computadora sin conexión",
+      "offlineCount_other": "{{count}} computadoras sin conexión",
+      "offlineCount_many": "{{count}} computadoras sin conexión",
+      "borrowsModel": "{{name}} no tiene un modelo para esta tarea, así que seguirá usando el de {{source}}. Mantén {{source}} encendida y conectada.",
       "sourceUpgrade": "Actualiza Cindy en la computadora donde está esta tarea para moverla.",
       "autoContinue": "Continuar automáticamente al llegar",
       "autoContinueOn": "La tarea retoma donde se quedó en cuanto llega.",
       "autoContinueOff": "La tarea espera tu próximo mensaje en esa computadora.",
       "running": "La tarea se está ejecutando",
+      "queued": "Aún hay mensajes en cola. La tarea se moverá sola cuando terminen.",
+      "waking": "Activando {{name}}…",
       "whenRunning": {
         "wait": "Mover cuando termine este turno (un mensaje nuevo la mantiene aquí)",
         "stop": "Detener ahora y mover"
@@ -422,7 +429,8 @@
       "bindings": "Esto se queda en esta computadora y se pausa cuando la tarea se mueve. Vuelve a configurarlo allí si lo necesitas:",
       "bindingsMove": "Esto se mueve con la tarea y sigue funcionando allí:",
       "leavesBehind": "No se incluye: nada fuera de la carpeta del proyecto, procesos y servidores en ejecución, ni los inicios de sesión y ajustes de esta computadora.",
-      "start": "Mover a {{name}}"
+      "start": "Mover a {{name}}",
+      "choose": "Elige una computadora"
     },
     "bindings": {
       "schedule": "Automatización",
@@ -441,12 +449,14 @@
     },
     "banner": {
       "waiting": "Esta tarea se moverá a {{name}} cuando termine este turno.",
+      "waitingQueue": "Esta tarea se moverá a {{name}} cuando terminen los mensajes en cola.",
+      "waitingDirectory": "Otra tarea está usando la misma carpeta. Esta se moverá sola a {{name}} cuando termine.",
       "keepHere": "Mantener aquí",
       "moving": "Moviendo a {{name}}…",
       "movingProgress": "Moviendo a {{name}}… {{percent}} %",
       "movingLocked": "No acepta mensajes nuevos hasta que termine el traslado.",
       "cancel": "Cancelar traslado",
-      "confirming": "No se pudo confirmar si {{name}} recibió esta tarea. Seguirá bloqueada aquí hasta aclararlo.",
+      "confirming": "Comprobando si {{name}} recibió esta tarea. Continuará sola en cuanto se aclare; hasta entonces, seguirá bloqueada aquí.",
       "interrupted": "Se interrumpió el traslado a {{name}}.",
       "retry": "Reintentar",
       "moved": "Esta tarea ahora continúa en {{name}}. Esta copia es de solo lectura.",
@@ -467,6 +477,8 @@
     "divider": {
       "moved": "Movida de {{from}} a {{to}}",
       "modelChanged": "{{from}} no está disponible aquí, así que continúa con {{to}}",
+      "modelHost": "El modelo sigue en {{host}}. Mantén esa computadora encendida y conectada.",
+      "needsModel": "Aquí no hay ningún modelo para esta tarea. Elige un modelo para continuar.",
       "anotherComputer": "otra computadora"
     },
     "headerChip": {
@@ -530,7 +542,6 @@
       "MIGRATION_PATH_COLLISION": "Se diferencia de otro archivo sólo en mayúsculas y minúsculas",
       "MIGRATION_UNSUPPORTED_ENTRY": "Archivo especial (como un socket o una tubería) que no se puede mover"
     },
-    "selectedComputer": "computadora seleccionada",
     "estimating": "Contando archivos y calculando el tamaño…",
     "fileSummary": "Archivos del proyecto: {{count}}, con un total de {{size}}",
     "changesSummary": "Solo se envían los cambios de código: {{count}} archivos, con un total de {{size}}. Las dependencias, la salida de compilación y otros archivos que Git ignora se quedan aquí, salvo los indicados en .worktreeinclude.",
@@ -21400,6 +21411,7 @@
       "acpInlineMediaLimit": "Las imágenes y otros archivos multimedia de esta conversación superan el límite de tamaño del motor.",
       "continueWithText": "Continuar solo con texto",
       "acpUnreadableMedia": "El motor no pudo leer un archivo o contenido multimedia de la conversación. Envía un mensaje de solo texto para continuar. Si el problema persiste, inicia una tarea nueva.",
+      "acpUnreadableMediaNewTask": "El motor no pudo leer un archivo o contenido multimedia de la conversación. Inicia una tarea nueva en {{appName}}.",
       "acpExecutorStepInterrupted": "El motor del complemento encontró un error interno de estado de ejecución e interrumpió esta respuesta. Vuelve a intentarlo o continúa en esta tarea para iniciar un nuevo proceso del motor.",
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
