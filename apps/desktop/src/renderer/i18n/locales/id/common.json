@@ -22827,6 +22827,8 @@
       "syncing": "Menyinkronkan tugas…",
       "suspectStall": "Giliran ini lama tanpa pembaruan, alirannya mungkin terputus",
       "syncHalted": "Tidak dapat menyinkronkan tugas ini — percobaan ulang otomatis dijeda",
+      "appNotRunning": "{{appName}} tidak berjalan di komputer itu. Buka di komputer tersebut.",
+      "agentAppNotRunning": "{{appName}} tidak berjalan di komputer yang menjalankan Agent. Buka di komputer tersebut.",
       "finalizeStuck": "Akhiri giliran",
       "issue": {
         "auth-failed": "Login sudah kedaluwarsa, masuk lagi untuk memulihkan koneksi jarak jauh",

@@ -22731,6 +22731,8 @@
       "syncing": "正在同步任务…",
       "suspectStall": "本轮长时间无更新，可能已断流",
       "syncHalted": "暂时无法同步该任务，已暂停自动重试",
+      "appNotRunning": "这台电脑上的 {{appName}} 没有运行，请在那台电脑上打开。",
+      "agentAppNotRunning": "运行 Agent 的电脑上的 {{appName}} 没有运行，请在那台电脑上打开。",
       "finalizeStuck": "结束本轮",
       "issue": {
         "auth-failed": "登录已失效，重新登录后才能恢复远程连接",

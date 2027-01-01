@@ -22884,6 +22884,8 @@
       "syncing": "Aufgabe wird synchronisiert…",
       "suspectStall": "Diese Runde wurde länger nicht aktualisiert — der Stream wurde möglicherweise unterbrochen",
       "syncHalted": "Diese Aufgabe konnte nicht synchronisiert werden — automatische Wiederholung pausiert",
+      "appNotRunning": "{{appName}} läuft auf dem anderen Computer nicht. Öffne die App dort.",
+      "agentAppNotRunning": "{{appName}} läuft auf dem Computer, auf dem der Agent ausgeführt wird, nicht. Öffne die App dort.",
       "finalizeStuck": "Runde beenden",
       "issue": {
         "auth-failed": "Die Anmeldung ist abgelaufen — melde dich erneut an, um die Remoteverbindung wiederherzustellen",
