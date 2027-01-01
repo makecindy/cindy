@@ -26,7 +26,7 @@ import {
   stageIncomingShareBatch,
 } from '@/session/incomingShare';
 import { buildOutboxItem } from '@/session/sessionOutbox';
-import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+import { peekRemoteCollectionReplies, readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 import { dedupeMigratedTeammateRows } from '@/session/companionHomeResolution';
 import { teammateResourceRoute, teammateSessionPreview } from '@/session/teammateNavigation';
 import { buildQueuedTextMessage, EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
@@ -777,7 +777,12 @@ describe('side chat task lifecycle', () => {
     expect(state.replaceParams).not.toHaveBeenCalled();
   });
 
-  it.each([[100, false], [300, false], [300, true]] as const)('keeps the responding host with cached activity %i and a prior roster %s', async (timestamp, priorRoster) => {
+  it.each([
+    { timestamp: 100, priorRoster: false, share: false },
+    { timestamp: 300, priorRoster: false, share: false },
+    { timestamp: 300, priorRoster: true, share: false },
+    { timestamp: 300, priorRoster: true, share: true },
+  ])('keeps the responding host with cache $timestamp, previous roster $priorRoster and share $share', async ({ timestamp, priorRoster, share }) => {
     const { remoteSessionStore: store } = await vi.importActual<typeof import('../session/remoteSessionStore')>('../session/remoteSessionStore');
     const { remoteSessionStore: layoutStore } = await import('../session/remoteSessionStore');
     const owner = 'share-owner:1';
@@ -811,6 +816,10 @@ describe('side chat task lifecycle', () => {
       list = useRemoteResourceList('teammates', previousList ? [old.host] : [old.host, live.host]);
       return null;
     }
+    function ShareFallback({ enabled }: { enabled: boolean }) {
+      useRemoteResourceList('teammates', enabled ? [old.host] : [], enabled);
+      return null;
+    }
     const lookup = vi.mocked(layoutStore.getCompanionHomeTarget);
     lookup.mockImplementation(store.getCompanionHomeTarget.bind(store));
     let maker!: ReturnType<typeof createMobileMakerTransport>;
@@ -833,6 +842,16 @@ describe('side chat task lifecycle', () => {
       expect(route.params.deviceId).toBe('new-mini');
       const cached = readRemoteCollectionCache(owner, 'teammates');
       writeRemoteCollectionCache(owner, 'teammates', [chosen, ...cached.filter(row => row.key !== chosen.key)], list.replyEpochs);
+      if (share) {
+        const requests = state.link.invoke.mock.calls.length;
+        await act(async () => root.render(<ShareFallback enabled={false} />));
+        expect(state.link.invoke).toHaveBeenCalledTimes(requests);
+        expect(peekRemoteCollectionReplies(owner, 'teammates')?.get(chosen)).toBe(4);
+        state.link.invoke.mockImplementationOnce(() => new Promise(() => {}));
+        await act(async () => root.render(<ShareFallback enabled />));
+        expect(state.link.invoke).toHaveBeenCalledTimes(requests + 1);
+        expect(peekRemoteCollectionReplies(owner, 'teammates')?.get(chosen)).toBe(4);
+      }
       state.route = route.params as Record<string, string>;
       state.source = 'bot';
       await act(async () => root.render(
