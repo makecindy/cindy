@@ -80,7 +80,10 @@ interface LagSample {
   spawnMs: number | undefined;
   processQueryMs: number | undefined;
   gc: GcTotals | undefined;
+  failedDiagnostics: LagDiagnostic[];
 }
+
+type LagDiagnostic = 'gc' | 'spawn' | 'processQuery' | 'memory';
 
 interface MainLoopWait {
   ms: number;
@@ -133,7 +136,7 @@ export function measureProcessQuery<T>(
   }
 }
 
-function watchSpawnWait(monotonicNow: () => number): () => void {
+function watchSpawnWait(monotonicNow: () => number): { failed: boolean; stop: () => void } {
   let startedAt: number | undefined;
   const onStart = () => {
     startedAt = readClock(monotonicNow);
@@ -158,10 +161,11 @@ function watchSpawnWait(monotonicNow: () => number): () => void {
   };
   try {
     for (const [name, listener] of subscriptions) channel(name).subscribe(listener);
+    return { failed: false, stop };
   } catch {
     stop();
+    return { failed: true, stop };
   }
-  return stop;
 }
 
 export function createPerformanceGcSource(Observer: typeof PerformanceObserver = PerformanceObserver): GcSource {
@@ -275,7 +279,7 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
   } catch {
     gcSource = null;
   }
-  const stopSpawnWatch = watchSpawnWait(monotonicNow);
+  const spawnWatch = watchSpawnWait(monotonicNow);
 
   let histogram: Pick<IntervalHistogram, 'enable' | 'disable' | 'reset' | 'max' | 'percentile'> | null = null;
   try {
@@ -303,12 +307,22 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
   let lastLagMs = 0;
   let lastLagAt: number | null = null;
 
+  const readMemory = (): { rssMb: number; heapUsedMb: number } | undefined => {
+    try {
+      const { rss, heapUsed } = memoryFn();
+      return { rssMb: toMb(rss), heapUsedMb: toMb(heapUsed) };
+    } catch {
+      return undefined;
+    }
+  };
+
   const flushReport = (nowMs: number) => {
     if (!peak) return;
     const { lagMs, driftMs, histogramMaxMs, p99Ms, recentTags } = peak;
     const severe = lagMs >= severeThresholdMs;
+    const memory = readMemory();
+    if (!memory) peak.failedDiagnostics.push('memory');
     try {
-      const mem = memoryFn();
       options.logger.warn('main process event loop lag detected', {
         severity: severe ? 'severe' : 'warn',
         lagMs: Math.round(lagMs),
@@ -326,13 +340,13 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
         maxLagInWindowMs: Math.round(lagMs),
         windowMs: Math.max(0, Math.round(nowMs - windowStartAt)),
         platform,
-        rssMb: toMb(mem.rss),
-        heapUsedMb: toMb(mem.heapUsed),
+        ...memory,
         ...(recentTags.length > 0 ? { recentTags } : {}),
+        ...(peak.failedDiagnostics.length > 0 ? { failedDiagnostics: [...peak.failedDiagnostics] } : {}),
       });
+      if (awaitingGc?.sample === peak) awaitingGc.logged = true;
     } catch {
     }
-    if (awaitingGc?.sample === peak) awaitingGc.logged = true;
     lastReportAt = nowMs;
     windowStartAt = nowMs;
     windowLagEvents = 0;
@@ -351,15 +365,19 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
   const settleGc = (pauses: GcPause[] | undefined) => {
     const pending = awaitingGc;
     awaitingGc = null;
-    if (!pending || !pauses || !carriedGc) return;
+    if (!pending) return;
     const { sample } = pending;
-    sample.gc = totalGcWithin([...carriedGc, ...pauses], pending.startAt, pending.endAt);
+    if (pauses && carriedGc) {
+      sample.gc = totalGcWithin([...carriedGc, ...pauses], pending.startAt, pending.endAt);
+    } else {
+      sample.failedDiagnostics.push('gc');
+    }
     if (!pending.logged) return;
     try {
       options.logger.info('main process event loop lag gc detail', {
         sampleEndAtMs: sample.sampleEndAtMs,
         lagMs: Math.round(sample.lagMs),
-        ...sample.gc,
+        ...(sample.gc ?? { failedDiagnostics: ['gc'] }),
       });
     } catch {
     }
@@ -395,16 +413,25 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
         const recentTags = readTags(Math.max(15_000, lagMs + sampleIntervalMs));
         const mainThreadCpuMs = lastCpuUs !== undefined && previousCpuUs !== undefined
           ? Math.round((lastCpuUs - previousCpuUs) / 1000) : undefined;
+        const spawnMs = waitMsBetween(previousWaits.spawn, lastWaits.spawn);
+        const processQueryMs = waitMsBetween(previousWaits.processQuery, lastWaits.processQuery);
+        const failedDiagnostics: LagDiagnostic[] = [];
+        if (spawnWatch.failed || spawnMs === undefined) failedDiagnostics.push('spawn');
+        if (processQueryMs === undefined) failedDiagnostics.push('processQuery');
         peak = {
           lagMs, driftMs, histogramMaxMs, p99Ms, recentTags,
           sampleEndAtMs: nowMs, sampleElapsedMs: elapsedMs, mainThreadCpuMs,
-          spawnMs: spawnTimingAvailable ? waitMsBetween(previousWaits.spawn, lastWaits.spawn) : undefined,
-          processQueryMs: waitMsBetween(previousWaits.processQuery, lastWaits.processQuery),
+          spawnMs: spawnTimingAvailable ? spawnMs : undefined,
+          processQueryMs,
           gc: undefined,
+          failedDiagnostics,
         };
-        awaitingGc = previousMonotonicAt !== undefined && monotonicAt !== undefined
-          ? { sample: peak, startAt: previousMonotonicAt, endAt: monotonicAt, logged: false }
-          : null;
+        if (previousMonotonicAt !== undefined && monotonicAt !== undefined) {
+          awaitingGc = { sample: peak, startAt: previousMonotonicAt, endAt: monotonicAt, logged: false };
+        } else {
+          awaitingGc = null;
+          failedDiagnostics.push('gc');
+        }
       }
       lastLagMs = lagMs;
       lastLagAt = nowMs;
@@ -435,7 +462,7 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
         gcSource?.stop();
       } catch {
       }
-      stopSpawnWatch();
+      spawnWatch.stop();
     },
     snapshot(): EventLoopLagSnapshot {
       return {

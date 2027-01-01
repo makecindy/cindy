@@ -439,7 +439,9 @@ describe('eventLoopLagMonitorCore', () => {
         ]);
         for (const [, meta] of logger.warn.mock.calls) expect(meta).not.toHaveProperty('gcMs');
         if ('monotonicNow' in overrides) expect(logger.warn.mock.calls[1]![1]).not.toHaveProperty('spawnMs');
-        expect(logger.info).not.toHaveBeenCalled();
+        const reported = [...logger.warn.mock.calls, ...logger.info.mock.calls]
+          .flatMap(([, meta]) => (meta as { failedDiagnostics?: string[] }).failedDiagnostics ?? []);
+        expect(reported).toContain('gc');
         expect(() => monitor.stop()).not.toThrow();
         expect(vi.getTimerCount()).toBe(0);
       },
@@ -508,6 +510,64 @@ describe('eventLoopLagMonitorCore', () => {
       expect(source.drain()).toEqual([]);
     });
 
+    it('still warns without memory figures when reading memory fails', () => {
+      const { logger, monitor, tick } = startMonitor({
+        memoryUsage: () => { throw new Error('memory'); },
+      });
+      try {
+        tick(7_000);
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+        const meta = logger.warn.mock.calls[0]![1];
+        expect(meta).toMatchObject({ severity: 'severe', lagMs: 6_500, failedDiagnostics: ['memory'] });
+        expect(meta).not.toHaveProperty('rssMb');
+        expect(meta).not.toHaveProperty('heapUsedMb');
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('does not mention failures when every diagnostic worked', () => {
+      const { logger, monitor, tick } = startMonitor();
+      try {
+        tick(7_000);
+        tick(500);
+        expect(logger.warn.mock.calls[0]![1]).not.toHaveProperty('failedDiagnostics');
+        expect(logger.info.mock.calls[0]![1]).not.toHaveProperty('failedDiagnostics');
+      } finally {
+        monitor.stop();
+      }
+    });
+
+    it('times a spawn that fails and recovers after a spawn that could not be timed', () => {
+      const clock = { now: 10_000, broken: false };
+      const { logger, monitor, tick } = startMonitor({
+        reportCooldownMs: 500,
+        now: () => clock.now,
+        monotonicNow: () => {
+          if (clock.broken) throw new Error('clock');
+          return clock.now;
+        },
+      });
+      const spawn = (elapsedMs: number, outcome: 'end' | 'error') => {
+        channel('tracing:child_process.spawn:start').publish({});
+        clock.now += elapsedMs;
+        channel(`tracing:child_process.spawn:${outcome}`).publish({});
+      };
+      try {
+        clock.broken = true;
+        spawn(2_000, 'end');
+        clock.broken = false;
+        tick(0);
+        spawn(3_000, 'error');
+        tick(0);
+        expect(logger.warn.mock.calls[0]![1]).not.toHaveProperty('spawnMs');
+        expect(logger.warn.mock.calls[0]![1]).toMatchObject({ failedDiagnostics: ['spawn'] });
+        expect(logger.warn.mock.calls[1]![1]).toMatchObject({ spawnMs: 3_000 });
+      } finally {
+        monitor.stop();
+      }
+    });
+
     it('starts a fresh report window when writing a warning fails', () => {
       const logger = {
         info: vi.fn(),
@@ -517,6 +577,7 @@ describe('eventLoopLagMonitorCore', () => {
       try {
         expect(() => tick(7_000)).not.toThrow();
         tick(4_000);
+        expect(logger.info).not.toHaveBeenCalled();
         expect(logger.warn.mock.calls[1]![1]).toMatchObject({ lagMs: 3_500, lagEventsInWindow: 1 });
       } finally {
         monitor.stop();
