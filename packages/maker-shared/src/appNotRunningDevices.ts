@@ -1,4 +1,5 @@
 export const APP_NOT_RUNNING_CONFIRM_MS = 4_000;
+export const APP_NOT_RUNNING_MAX_GAP_MS = 30_000;
 
 export interface AppNotRunningDevices {
   noteNotRunning(deviceId: string): void;
@@ -9,7 +10,7 @@ export interface AppNotRunningDevices {
 }
 
 export function createAppNotRunningDevices(now: () => number = () => Date.now()): AppNotRunningDevices {
-  const failingSince = new Map<string, number>();
+  const failing = new Map<string, { since: number; last: number }>();
   const listeners = new Set<() => void>();
   let confirmed: ReadonlySet<string> = new Set();
 
@@ -22,19 +23,20 @@ export function createAppNotRunningDevices(now: () => number = () => Date.now())
     noteNotRunning(deviceId) {
       if (!deviceId || confirmed.has(deviceId)) return;
       const at = now();
-      const since = failingSince.get(deviceId);
-      if (since === undefined || at < since) {
-        failingSince.set(deviceId, at);
+      const run = failing.get(deviceId);
+      if (!run || at < run.last || at - run.last > APP_NOT_RUNNING_MAX_GAP_MS) {
+        failing.set(deviceId, { since: at, last: at });
         return;
       }
-      if (at - since >= APP_NOT_RUNNING_CONFIRM_MS) publish(new Set([...confirmed, deviceId]));
+      run.last = at;
+      if (at - run.since >= APP_NOT_RUNNING_CONFIRM_MS) publish(new Set([...confirmed, deviceId]));
     },
     clear(deviceId) {
-      failingSince.delete(deviceId);
+      failing.delete(deviceId);
       if (confirmed.has(deviceId)) publish(new Set([...confirmed].filter((id) => id !== deviceId)));
     },
     clearAll() {
-      failingSince.clear();
+      failing.clear();
       if (confirmed.size > 0) publish(new Set());
     },
     getSnapshot: () => confirmed,

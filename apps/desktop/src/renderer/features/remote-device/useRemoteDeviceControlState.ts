@@ -9,8 +9,11 @@ import {
   REMOTE_DESKTOP_CHANNEL,
   type RemoteDesktopActiveSession,
 } from '@cindy/device-link';
+import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
+import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
+import { capturePeerUpstreamAttempt, noteAppReplyFailure } from '@/features/device-link/remoteChannelBackoff';
 import { toast } from '@/lib/toast';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import { isUnsupportedControlError, remoteControlErrorMessage } from './remoteControlErrors';
@@ -43,6 +46,7 @@ export function useRemoteDeviceControlState(
   const unsupportedSessionPeerRef = useRef<Map<string, string>>(new Map());
   const probeEpochRef = useRef<Map<string, number>>(new Map());
   const inflightEpochRef = useRef<Map<string, number>>(new Map());
+  const confirmTimersRef = useRef<Map<string, number>>(new Map());
   const lastFocusRefreshRef = useRef(0);
   const prevLocalViewerIdsRef = useRef<Set<string>>(new Set());
 
@@ -118,6 +122,8 @@ export function useRemoteDeviceControlState(
     });
   }, [bumpProbeEpoch, probeTargetKey]);
 
+  const confirmAppNotRunningRef = useRef<(deviceId: string) => void>(() => {});
+
   const probeDevice = useCallback(
     async (
       target: { deviceId: string; appVersion: string; remoteDesktopEnabled: boolean },
@@ -163,14 +169,21 @@ export function useRemoteDeviceControlState(
                     return unsupported ? { kind: 'unsupported' as const } : { kind: 'error' as const };
                   });
 
+        const attempt = capturePeerUpstreamAttempt(deviceId);
         const statusPromise: Promise<{ ok: true; runningTasks: number | null } | { ok: false }> = invoke(
           deviceId,
           MACHINE_STATUS_CHANNEL,
           [],
           { background: true },
         )
-          .then((raw) => ({ ok: true as const, runningTasks: parseMachineStatus(raw)?.runningTasks ?? null }))
-          .catch(() => ({ ok: false as const }));
+          .then((raw) => {
+            appNotRunningDevicesStore.clear(deviceId);
+            return { ok: true as const, runningTasks: parseMachineStatus(raw)?.runningTasks ?? null };
+          })
+          .catch((error) => {
+            if (noteAppReplyFailure(deviceId, error, attempt)) confirmAppNotRunningRef.current(deviceId);
+            return { ok: false as const };
+          });
 
         const [sessionsResult, statusResult] = await Promise.all([
           sessionsPromise,
@@ -235,6 +248,24 @@ export function useRemoteDeviceControlState(
     },
     [],
   );
+
+  confirmAppNotRunningRef.current = (deviceId) => {
+    const timers = confirmTimersRef.current;
+    if (!mountedRef.current || timers.has(deviceId) || appNotRunningDevicesStore.getSnapshot().has(deviceId)) return;
+    timers.set(deviceId, window.setTimeout(() => {
+      timers.delete(deviceId);
+      const target = probeTargetsRef.current.find((item) => item.deviceId === deviceId);
+      if (target) void probeDevice(target, true);
+    }, APP_NOT_RUNNING_CONFIRM_MS));
+  };
+
+  useEffect(() => {
+    const timers = confirmTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -330,9 +361,11 @@ export function useRemoteDeviceControlState(
   }, [hasProbeTargets, probeAll]);
 
   const refreshActive = useCallback(() => {
+    const appNotRunning = appNotRunningDevicesStore.getSnapshot();
     for (const target of probeTargetsRef.current) {
       const known = activityRef.current[target.deviceId];
-      if (known && (known.sessions.length > 0 || (known.runningTasks ?? 0) > 0)) void probeDevice(target);
+      const active = known && (known.sessions.length > 0 || (known.runningTasks ?? 0) > 0);
+      if (active || appNotRunning.has(target.deviceId)) void probeDevice(target);
     }
   }, [probeDevice]);
 

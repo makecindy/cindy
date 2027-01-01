@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { APP_NOT_RUNNING_CONFIRM_MS, createAppNotRunningDevices } from '../appNotRunningDevices';
+import { APP_NOT_RUNNING_CONFIRM_MS, APP_NOT_RUNNING_MAX_GAP_MS, createAppNotRunningDevices } from '../appNotRunningDevices';
 
 function harness() {
   let at = 1_000_000;
@@ -62,4 +62,15 @@ it('keeps computers apart and ignores a clock that moved back', () => {
   expect(h.marked()).toEqual(['mini']);
   h.devices.clearAll();
   expect(h.marked()).toEqual([]);
+});
+
+it('confirms again when nothing was asked for a long time', () => {
+  const h = harness();
+  h.devices.noteNotRunning('mac');
+  h.advance(APP_NOT_RUNNING_MAX_GAP_MS + 1);
+  h.devices.noteNotRunning('mac');
+  expect(h.marked()).toEqual([]);
+  h.advance(APP_NOT_RUNNING_CONFIRM_MS);
+  h.devices.noteNotRunning('mac');
+  expect(h.marked()).toEqual(['mac']);
 });

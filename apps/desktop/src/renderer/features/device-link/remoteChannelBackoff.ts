@@ -1,5 +1,5 @@
 import { PEER_NOT_REACHED_MESSAGE, isScopedPeer } from '@cindy/device-link';
-import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
+import { appNotRunningTarget } from '@cindy/maker-shared/device-link-contract';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -99,6 +99,23 @@ export function capturePeerUpstreamAttempt(deviceId: string): PeerUpstreamAttemp
   };
 }
 
+function isPeerUpstreamAttemptCurrent(deviceId: string, fence: PeerUpstreamAttemptFence): boolean {
+  return isDataOwnerGenerationCurrent(fence.owner)
+    && remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) === fence.lifecycleEpoch
+    && currentPeerUpstreamGeneration(deviceId) === fence.generation;
+}
+
+export function noteAppReplyFailure(deviceId: string, error: unknown, fence: PeerUpstreamAttemptFence): boolean {
+  if (!isPeerUpstreamAttemptCurrent(deviceId, fence)) return false;
+  const target = appNotRunningTarget(error);
+  if (target === 'peer') {
+    appNotRunningDevicesStore.noteNotRunning(deviceId);
+    return true;
+  }
+  if (target === 'agent' || isPeerUpgradingError(error)) appNotRunningDevicesStore.clear(deviceId);
+  return false;
+}
+
 export function recordPeerUpstreamDisconnected(
   deviceId: string,
   error: unknown,
@@ -109,15 +126,13 @@ export function recordPeerUpstreamDisconnected(
     isPeerSteadilyUnavailableError(deviceId, error)
     || (options?.includeUpgrading === true && isPeerUpgradingError(error));
   if (!matches) return false;
-  if (!isDataOwnerGenerationCurrent(fence.owner)) return false;
-  if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== fence.lifecycleEpoch) return false;
-  if (currentPeerUpstreamGeneration(deviceId) !== fence.generation) return false;
+  if (!isPeerUpstreamAttemptCurrent(deviceId, fence)) return false;
   peerUpstreamDisconnectedByDevice.set(deviceId, {
     owner: fence.owner,
     lifecycleEpoch: fence.lifecycleEpoch,
     generation: fence.generation,
   });
-  if (isPeerAppNotRunningError(error)) appNotRunningDevicesStore.noteNotRunning(deviceId);
+  if (appNotRunningTarget(error) === 'peer') appNotRunningDevicesStore.noteNotRunning(deviceId);
   else appNotRunningDevicesStore.clear(deviceId);
   return true;
 }

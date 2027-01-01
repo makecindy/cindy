@@ -3403,7 +3403,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             check();
             if (clientRef.current !== client) throw new DeviceLinkError('NOT_CONNECTED', 'link changed');
             if (result) {
-              return withAccessRevokedHandling(deviceId, async () => unwrapInvoke<T>(result, requestChannel));
+              return withAccessRevokedHandling(deviceId, async () => unwrapAppReply(deviceId, requestChannel, () => unwrapInvoke<T>(result, requestChannel)));
             }
           }
           if (isBestEffortTeardownInvoke(requestChannel, requestArgs)) {
@@ -4574,7 +4574,7 @@ async function sendUnsubscribe(
   if (isInvokeResultReachabilityEvidence(result)) {
     markRemoteResponseEvidence(deviceId);
   }
-  unwrapInvoke(result);
+  unwrapAppReply(deviceId, DL_UNSUBSCRIBE_CHANNEL, () => unwrapInvoke(result));
 }
 
 function unwrapInvoke<T = unknown>(result: InvokeResultPayload, channel?: string): T {

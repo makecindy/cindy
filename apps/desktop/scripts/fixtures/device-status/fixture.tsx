@@ -1,10 +1,8 @@
 import { useTranslation } from 'react-i18next';
-import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import type { PeerAppUpdateRequest, PeerAppUpdateStatus } from '@cindy/device-link';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { revokedDevicesStore } from '../../../src/renderer/features/device-link/revokedDevicesStore';
-import { appNotRunningDevicesStore } from '../../../src/renderer/features/device-link/appNotRunningDevicesStore';
 import { unresponsiveDevicesStore } from '../../../src/renderer/features/device-link/unresponsiveDevicesStore';
 import { untrustedTransportDevicesStore } from '../../../src/renderer/features/device-link/untrustedTransportDevicesStore';
 import { UpdateQueueMount } from '../../../src/renderer/features/remote-connection-v2/updateAll/UpdateQueueMount';
@@ -43,10 +41,6 @@ if (scene.queue) changeUpdateQueue(() => scene.queue!);
 for (const id of fleet.untrusted) untrustedTransportDevicesStore.apply(id, true);
 for (const id of fleet.peerRevoked) revokedDevicesStore.markRevoked(id);
 unresponsiveDevicesStore.replaceAll(fleet.unresponsive);
-for (const id of fleet.appClosed) {
-  appNotRunningDevicesStore.noteNotRunning(id);
-  setTimeout(() => appNotRunningDevicesStore.noteNotRunning(id), APP_NOT_RUNNING_CONFIRM_MS);
-}
 
 function patchDevice(deviceId: string, patch: Partial<Device>): void {
   fleet.devices = fleet.devices.map((device) => (device.deviceId === deviceId ? { ...device, ...patch } : device));
@@ -140,6 +134,7 @@ const autoUpdate = () => {
 
 async function invoke(deviceId: string, channel: string, args: unknown[]): Promise<unknown> {
   if (channel === 'maker:machine:status') {
+    if (fleet.appClosed.includes(deviceId)) throw new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED');
     return {
       capturedAt: new Date().toISOString(), cpu: { logicalCores: 10, busyPercent: 12, loadAverage1m: 1 }, memory: { totalBytes: 32 * 2 ** 30, availableBytes: 2 ** 34 },
       disk: null, idleSeconds: fleet.idleSeconds.get(deviceId) ?? null, onBattery: false, runningTasks: fleet.tasks.get(deviceId) ?? 0,

@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, RELAY_AUTH_CHANNEL, REMOTE_DESKTOP_CHANNEL, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer, type DeviceLinkFrameAuth, type Envelope, type LinkAcceptPayload } from '@cindy/device-link';
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, RELAY_AUTH_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, REMOTE_DESKTOP_CHANNEL, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer, type DeviceLinkFrameAuth, type Envelope, type LinkAcceptPayload } from '@cindy/device-link';
 
 const net = vi.hoisted(() => ({
   dials: [] as Array<(connected: boolean) => void>,
@@ -109,6 +109,7 @@ import { getItemAsync } from 'expo-secure-store';
 import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '../auth/authOwnerGeneration';
 import * as responsiveness from '../device-link/unresponsiveDevicesStore';
 import { appNotRunningDevicesStore } from '../device-link/appNotRunningDevicesStore';
+import { installPeerInvoke } from '../device-link/peerFileRegistry';
 import { setMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from '../device-link/agentNetPreferences';
 import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
@@ -1189,6 +1190,27 @@ describe('a sessions subscription on a computer whose Cindy is closed', () => {
     failure = null;
     await waitUntil(() => outcomes.mock.lastCall?.[1] === 'acknowledged');
     expect(marked()).toEqual([]);
+  });
+
+  it.each(['a cancelled subscription', 'a file connection'])('clears the mark when %s is answered', async (kind) => {
+    const marked = () => [...appNotRunningDevicesStore.getSnapshot()];
+    await subscribe('task', 'session:task');
+    failure = 'CINDY_UPSTREAM_DISCONNECTED';
+    await subscribe('home', 'sessions');
+    await waitUntil(() => marked().length > 0);
+    const answerRead = wire.answerInvoke!;
+    wire.answerInvoke = env => channelOf(env) === DL_UNSUBSCRIBE_CHANNEL
+      ? { v: 1, kind: 'invoke-result', id: env.id, src: env.dst, dst: 'mobile', payload: { ok: true, result: null } }
+      : answerRead(env);
+    const uninstall = installPeerInvoke(async () => ({ ok: true, result: [] }));
+    try {
+      await start(() => kind === 'a file connection'
+        ? context.invoke('host', 'fs:list-dir', [{}])
+        : context.unsubscribe('task', 'host', ['session:task']));
+      await waitUntil(() => marked().length === 0);
+    } finally {
+      uninstall();
+    }
   });
 
   it('reports it as running again once the computer confirms, even if the task content then times out', async () => {
