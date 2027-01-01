@@ -124,13 +124,15 @@ afterEach(() => {
 });
 
 describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_, i) => i + 1))('maker wiring round %i', () => {
-  it('publishes the persisted archive for a completed group task without closing a live runtime', async () => {
+  it('publishes the persisted archive for a completed group task without an open runtime', async () => {
     const tx = vi.fn().mockResolvedValue({ archivedSessionIds: ['completed-task'] });
     const where = vi.fn().mockResolvedValue([{ id: 'completed-task' }]);
     vi.mocked(db.getDbClient).mockReturnValue({
       tx, drizzle: { select: () => ({ from: () => ({ where }) }) },
     } as unknown as ReturnType<typeof db.getDbClient>);
-    const broadcast = vi.spyOn(broadcastTap, 'tapWindowBroadcast').mockImplementation(() => undefined);
+    const ownerStamp = { dataOwnerId: 'alice', ownerGeneration: 1 };
+    vi.spyOn(state, 'getActiveDataOwnerPushStamp').mockReturnValue(ownerStamp);
+    const broadcast = vi.spyOn(broadcastTap, 'tapWindowBroadcast').mockReturnValue(true);
     const closeSession = vi.fn(async () => undefined);
 
     await archiveDesktopGroupLanes(roomId, () => true, closeSession);
@@ -143,7 +145,7 @@ describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_
     });
     expect(broadcast).toHaveBeenCalledExactlyOnceWith('local-db:sessions:patched', {
       sessionId: 'completed-task', patch: { status: 'archived' },
-    }, expect.anything());
+    }, ownerStamp);
     expect(closeSession).toHaveBeenCalledExactlyOnceWith('completed-task');
   });
 
