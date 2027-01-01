@@ -4,6 +4,7 @@ import {
   isPeerAppNotRunningError,
   isTransientRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
+import type { HomeDeviceConnectionState } from '@/session/homeDeviceSync';
 import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
 
 export function isBlockingConnectionIssue(
@@ -78,17 +79,23 @@ export function resolveHomeConnectionFeedback(
   const failures = error === null ? [] : typeof error === 'string'
     ? [{ deviceId: '', deviceName: '', error }] : Array.isArray(error) ? error : [error];
   const manualFailures = failures.filter((failure) => !recoveringDeviceIds.has(failure.deviceId)
-    && isVisibleConnectionError(failure.error));
-  const shown = manualFailures.slice(0, 2);
-  const appNotRunning = shown.some((failure) => isPeerAppNotRunningError(failure.error));
+    && !isOptimisticConnectionError(failure.error));
   return {
-    ...(appNotRunning ? { appNotRunning } : {}),
-    error: shown.map((failure) => {
+    error: manualFailures.slice(0, 2).map((failure) => {
       const message = describe(failure.error);
       return failure.deviceName ? `${failure.deviceName}: ${message}` : message;
-    }).join(appNotRunning ? '\n' : '；') || null,
+    }).join('；') || null,
     deviceRecovery: recoveringDeviceIds.size > 0 && manualFailures.length === 0,
   };
+}
+
+export function resolveHomeAppNotRunningDeviceId(
+  deviceIds: readonly string[],
+  connectionStates: Readonly<Record<string, HomeDeviceConnectionState>>,
+  recoveringDeviceIds: ReadonlySet<string>,
+): string | null {
+  const allClosed = deviceIds.every((id) => connectionStates[id] === 'appNotRunning' && !recoveringDeviceIds.has(id));
+  return allClosed ? deviceIds[0] ?? null : null;
 }
 
 export function resolveEffectiveConnectionError(

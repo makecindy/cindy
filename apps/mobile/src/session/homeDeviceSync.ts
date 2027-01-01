@@ -54,6 +54,12 @@ export class HomeDeviceSyncLimiter {
   }
 }
 
+export type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed' | 'appNotRunning';
+
+export function isHomeDeviceSyncFailed(state: HomeDeviceConnectionState | undefined): boolean {
+  return state === 'failed' || state === 'appNotRunning';
+}
+
 export function resolveHomeDeviceSyncIds(
   devices: readonly HomeDeviceSyncCandidate[],
   selectedDeviceId: string | null,

@@ -290,7 +290,7 @@ import { ConnectionRecoveryProgress, ConnectionRejoinButton } from '@/components
 import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
 import { useMobileDeviceRejoin } from '@/device-link/deviceRejoin';
 import { ConnectionNoticeOverlay, useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
-import { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
+import { isBlockingConnectionIssue, isOptimisticConnectionError, resolveConnectionBannerVisibility, resolveConnectionBannerSyncActionVisibility, resolveHomeAppNotRunningDeviceId, resolveHomeConnectionFeedback, resolveHomeDeviceDisconnected, type HomeConnectionError, type HomeDeviceFailure } from '@/components/connectionBannerVisibility';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
 import { revokedDevicesStore, useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -412,10 +412,13 @@ import {
   createHomeHydrateRerunTracker,
   diffHomeDeviceSyncScope,
   HomeDeviceSyncLimiter,
+  isHomeDeviceSyncFailed,
   readHomeSessionList,
   resolveHomeDeviceSyncIds,
   runHomeDeviceSyncBatch,
+  type HomeDeviceConnectionState,
 } from '@/session/homeDeviceSync';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
 import { releaseYieldingHome, useYieldToOpeningBody } from '@/session/homeYield';
 import { createHomeListFreshness, planHomeListFocusReturn } from '@/session/homeListFreshness';
 import { serializeNewSessionDeviceOptions } from '@/session/newSession';
@@ -598,7 +601,6 @@ function estimateHomeProjectChildHeight(
 
 type RemoteListStatusFilter = Extract<RemoteSessionStatusFilter, 'active' | 'archived' | 'all'>;
 type HomeSyncRequest = { visible?: boolean; merged?: boolean; afterStale?: boolean };
-type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed';
 const EMPTY_INBOX_COLLAPSED: ReadonlySet<string> = new Set();
 
 type ProjectHeaderLayout = { height: number; key: string; y: number };
@@ -1697,7 +1699,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const offline = isDeviceOfflineError(err);
       homeListFreshnessRef.current.invalidate(device.deviceId);
       if (offline) markDeviceOffline(device.deviceId);
-      updateDeviceConnectionState(device.deviceId, 'failed');
+      updateDeviceConnectionState(device.deviceId, isPeerAppNotRunningError(err) ? 'appNotRunning' : 'failed');
       return {
         failure: { deviceId: device.deviceId, deviceName: device.name, error: formatRemoteError(err) },
         offline,
@@ -3615,7 +3617,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const homeRecoveringDeviceIds = new Set(homeSyncDeviceIds.filter((id) => unresponsiveDevices.has(id)
     || recoveringDeviceIds.has(id) || rawDeviceConnectionStates[id] === 'syncing'));
   const homeDeviceUnresponsive = homeSyncDeviceIds.some((id) => unresponsiveDevices.has(id));
-  const { error: connectionError, deviceRecovery: homeDeviceRecovery, appNotRunning: homeAppNotRunning = false } = resolveHomeConnectionFeedback(error, homeRecoveringDeviceIds, describeRemoteError);
+  const { error: homeError, deviceRecovery: homeDeviceRecovery } = resolveHomeConnectionFeedback(error, homeRecoveringDeviceIds, describeRemoteError);
+  const appNotRunningDeviceId = resolveHomeAppNotRunningDeviceId(homeSyncDeviceIds, rawDeviceConnectionStates, homeRecoveringDeviceIds);
+  const appNotRunningName = appNotRunningDeviceId && !selectedDeviceId ? homeDeviceNameMap.get(appNotRunningDeviceId) : null;
+  const appNotRunningCopy = appNotRunningDeviceId
+    ? `${appNotRunningName ? `${appNotRunningName}: ` : ''}${t('deviceLink.remoteError.appNotRunning')}` : null;
+  const connectionError = homeError ?? appNotRunningCopy;
   const initialHomeSettled = deviceIdentityCacheReady && lastSyncedAt !== null;
   const restoreListPosition = useCallback(() => {
     if (scrollRestored.current || !homeListCacheHydrated || !listViewportHeight.current) return;
@@ -3709,7 +3716,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const connectionTitle = healthCopy?.title ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncing')
     : connectionError ? t('devices.list.syncFailed') : homeConnectionTitle(status, t));
   const connectionCopy = healthCopy?.hint ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncingHint') : connectionError);
-  const connectionAppNotRunning = homeAppNotRunning && connectionCopy === connectionError;
+  const connectionAppNotRunning = appNotRunningCopy !== null && connectionCopy === appNotRunningCopy;
   const emptyStateTitle = initialHomeError ? t('devices.list.syncFailed') : home.emptyTitle;
   const emptyStateCopy = initialHomeError ? (connectionError ?? t('devices.list.requestFailed')) : home.emptyCopy;
   const homeListItemCount = sharedRows.length + sections.reduce((count, section) => count + section.data.length, 0);
@@ -3741,7 +3748,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       && deviceModels.some((device) => device.canOpen
         && !recoveringDeviceIds.has(device.deviceId)
         && !unresponsiveDevices.has(device.deviceId)
-        && rawDeviceConnectionStates[device.deviceId] !== 'failed'
+        && !isHomeDeviceSyncFailed(rawDeviceConnectionStates[device.deviceId])
         && device.deviceId === taskSuggestionsDeviceId),
   });
   const newSessionDeviceOptions = useMemo(
@@ -5417,7 +5424,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           testID="connection.banner"
         >
           <StatusDot tone={connectionTone} pulsing={!networkUnavailable && !activeConnectionIssue && status === 'connecting'} />
-          <Text ellipsizeMode="tail" numberOfLines={connectionAppNotRunning ? 6 : 1} style={styles.connectionText} testID="connection.title">
+          <Text ellipsizeMode="tail" numberOfLines={connectionAppNotRunning ? 2 : 1} style={styles.connectionText} testID="connection.title">
             {connectionAppNotRunning ? connectionCopy : connectionCopy ? `${connectionTitle} · ${connectionCopy}` : connectionTitle}
           </Text>
           {homeRejoin.visible ? (
