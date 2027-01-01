@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js';
+import { DeviceShareHost } from '../../desktop/src/main/device-link/deviceShareCore.js';
 import { createHostGuestAdoptionCoordinator } from './auth/hostGuestAdoptionCore.ts';
 import { createStartupRetry } from './auth/startup-retry.ts';
 import { createHostRelaunchActivity, isSettledWithoutAgentGraph } from './relaunch-activity.ts';
@@ -21,6 +26,75 @@ function makeSources(overrides = {}) {
   };
 }
 
+test('replacement counts only executing shared commands and keeps local turns and schedules independent', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'host-shared-activity-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const done = Promise.withResolvers();
+  const share = new DeviceShareHost(root, {
+    open: async cwd => ({ cwd }),
+    run: () => done.promise,
+  }, () => true);
+  share.update('share', { directories: [root], worktree: 'optional', maxPermissionMode: 'ask' });
+  const guest = { shareId: 'share', memberId: 'member', memberVersion: 1, guestSubject: 'user', isCurrent: () => true };
+  let local = false;
+  let scheduled = false;
+  const activity = createHostRelaunchActivity({
+    hasSharedExecution: () => share.hasSharedExecution(),
+    resolveSources: () => makeSources({
+      anySessionInTurn: () => local,
+      anySchedulerRunRunning: async () => scheduled,
+    }),
+    listInTurnSessionIds: () => local ? ['local'] : [],
+  });
+  const preparing = share.handle(guest, {
+    op: 'prepare', shareId: 'share', clientId: randomUUID(), workingDir: root, projectRoot: root,
+    useWorktree: false, permissionMode: 'ask',
+  });
+  assert.deepEqual(await activity.blockingActivity(), { busy: false });
+  const { workspaceId } = await preparing;
+  const context = share.handle(guest, { op: 'context', workspaceId });
+  assert.deepEqual(await activity.blockingActivity(), { busy: false });
+  await context;
+  const running = share.handle(guest, {
+    op: 'execute', workspaceId, requestId: randomUUID(), approved: true, action: { kind: 'shell', command: 'pwd' },
+  });
+  try {
+    assert.equal(share.hasSharedExecution(), true);
+    assert.deepEqual(await activity.blockingActivity(), { busy: true });
+    assert.deepEqual(await activity.blockingActivity({ excludeTurns: true }), { busy: false });
+    assert.deepEqual(await activity.blockingActivity({ silent: true }), { busy: false });
+    assert.deepEqual(await activity.status(), { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false });
+    local = true;
+    scheduled = true;
+    assert.deepEqual(await activity.blockingActivity(), { busy: true });
+  } finally {
+    done.resolve({ text: 'done' });
+    await running;
+  }
+  assert.deepEqual(await activity.blockingActivity(), { busy: true });
+  local = false;
+  assert.deepEqual(await activity.blockingActivity(), { busy: true });
+  scheduled = false;
+  const releasing = share.handle(guest, { op: 'release', workspaceId });
+  assert.deepEqual(await activity.blockingActivity(), { busy: false });
+  assert.deepEqual(await releasing, { released: true });
+});
+
+test('replacement rechecks shared execution after the asynchronous scheduler probe', async () => {
+  let shared = false;
+  const activity = createHostRelaunchActivity({
+    hasSharedExecution: () => shared,
+    resolveSources: () => makeSources({
+      anySchedulerRunRunning: async () => {
+        shared = true;
+        return false;
+      },
+    }),
+    listInTurnSessionIds: () => [],
+  });
+  assert.deepEqual(await activity.blockingActivity(), { busy: true });
+});
+
 test('createHostRelaunchActivity preserves busy/silent/excludeTurns/summary/status parity with Desktop', async () => {
   const logs = [];
   let inTurn = false;
@@ -30,6 +104,7 @@ test('createHostRelaunchActivity preserves busy/silent/excludeTurns/summary/stat
   let inTurnIds = [];
 
   const svc = createHostRelaunchActivity({
+    hasSharedExecution: () => false,
     resolveSources: () => makeSources({
       anySessionInTurn: () => inTurn,
       anyBackgroundBashRunning: () => bash,
@@ -100,6 +175,7 @@ test('/api/relaunch/* admits only trusted native clients, works while profile is
   let held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: desktop holds profile';
 
   const relaunchActivity = createHostRelaunchActivity({
+    hasSharedExecution: () => false,
     resolveSources: () => makeSources({ anyBackgroundBashRunning: () => true }),
     listInTurnSessionIds: () => [],
   });
@@ -184,6 +260,7 @@ test('/api/relaunch/* authoritatively returns 200 idle ONLY when cleanly signed-
   let unavailableReason = null;
 
   const relaunchActivity = createHostRelaunchActivity({
+    hasSharedExecution: () => false,
     resolveSources: () => makeSources(),
     listInTurnSessionIds: () => [],
   });
@@ -359,6 +436,7 @@ test('settled non-ready Host without agentGraph allows unlessBusy stop while sti
   let stopStarts = 0;
 
   const relaunchActivity = createHostRelaunchActivity({
+    hasSharedExecution: () => false,
     resolveSources: () => makeSources({
       anyBackgroundBashRunning: () => !isSettledWithoutAgentGraph(state),
       anyGhostSessionBusy: () => ghostBusy,
@@ -493,6 +571,7 @@ test('in-flight login startupRetry blocks unlessBusy stop while waiting between 
   t.after(() => retry.stop());
 
   const relaunchActivity = createHostRelaunchActivity({
+    hasSharedExecution: () => false,
     resolveSources: () => makeSources({
       anyBackgroundBashRunning: () => !isSettledWithoutAgentGraph({
         startupSettled: true,

@@ -11,6 +11,7 @@ import {
 } from '../../desktop/src/shared/relaunchActivitySummary.js';
 
 export interface HostRelaunchActivityDeps {
+  readonly hasSharedExecution: () => boolean;
   readonly resolveSources: () => RelaunchBusyActivitySources;
   readonly listInTurnSessionIds: () => readonly string[];
   readonly describeTurns?: () => Promise<RelaunchTurnFacts | null>;
@@ -96,11 +97,12 @@ export function createHostRelaunchActivity(deps: HostRelaunchActivityDeps) {
       return { busy: result.busy };
     }
 
+    if (!silent && deps.hasSharedExecution()) return { busy: true };
     const result = await evaluateRelaunchBusyActivity(deps.resolveSources());
     if (result.busy && !silent) {
       deps.logInfo?.('manual relaunch has live activity', { reasons: result.reasons });
     }
-    return { busy: result.busy };
+    return { busy: result.busy || (!silent && deps.hasSharedExecution()) };
   }
 
   async function blockingSummary(): Promise<HostRelaunchBlockingSummary> {

@@ -5307,6 +5307,7 @@ const listHostInTurnSessionIds = (): string[] => {
 };
 
 const hostRelaunchActivity = createHostRelaunchActivity({
+  hasSharedExecution,
   resolveSources: () => ({
     anySessionInTurn: hostSessionStop.anySessionInTurn,
     listClaudeBackgroundSessions: () => listActiveClaudeBackgroundActivitySessions(),

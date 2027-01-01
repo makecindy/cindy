@@ -10,6 +10,7 @@ import { requestControlledHostStop } from '../../../desktop/src/main/hostAttachC
 import { HostStopDrainError, remoteEdgeHandoffAllowed, type HostStopOwner } from '../agent/hostStopCore.ts';
 import { createOwnerBoundaryStop } from '../agent/owner-boundary.ts';
 import { finishHostShutdown, MAC_SHUTDOWN_CUT_REQUESTS_MS } from '../finish-host-shutdown.ts';
+import { createHostRelaunchActivity } from '../relaunch-activity.ts';
 import { createHostServer } from '../server.mjs';
 import { assembleHostStop, finishHostStop } from './host-stop.ts';
 import {
@@ -208,6 +209,61 @@ async function businessInFlight(t: TestContext, deps: Record<string, unknown> = 
   await entered.promise;
   return { ...host, release: release.resolve, business };
 }
+
+test('a shared command arriving after preflight or during request drain prevents only guarded stops', { timeout: 5000 }, async t => {
+  let shared = false;
+  const activity = createHostRelaunchActivity({
+    hasSharedExecution: () => shared,
+    resolveSources: () => ({
+      anySessionInTurn: () => false,
+      listClaudeBackgroundSessions: () => [],
+      anyGhostSessionBusy: () => false,
+      anyBackgroundBashRunning: () => false,
+      anyCindySlotJobRunning: () => false,
+      anyPiSubagentRunning: () => false,
+      anySchedulerRunRunning: async () => false,
+    }),
+    listInTurnSessionIds: () => [],
+  });
+  const checked = Promise.withResolvers<void>();
+  const host = await businessInFlight(t, {
+    relaunchActivity: {
+      async blockingActivity() {
+        const result = await activity.blockingActivity();
+        checked.resolve();
+        return result;
+      },
+    },
+  });
+  const guarded = { reason: 'user', whenIdle: true, unlessBusy: true };
+  const refused = { status: 409, body: { error: 'host_tasks_running' } };
+  const stopping = host.stop(guarded);
+  await checked.promise;
+  shared = true;
+  host.release();
+  assert.equal((await host.business).status, 200);
+  assert.deepEqual(await stopping, refused);
+  assert.equal(host.owners.length, 0);
+  shared = false;
+  const preflight = async () => {
+    const reply = await fetch(host.origin + '/api/relaunch/blocking-activity', {
+      method: 'POST', headers: { ...headers, 'x-cindy-host-instance': instanceId }, body: '{}',
+    });
+    assert.equal(reply.status, 200);
+    return reply.json();
+  };
+  assert.deepEqual(await preflight(), { busy: false });
+  shared = true;
+  assert.deepEqual(await host.stop(guarded), refused);
+  assert.deepEqual(await preflight(), { busy: true });
+  assert.equal(host.owners.length, 0);
+  const forced = await receiver(t, { relaunchActivity: activity });
+  assert.equal((await forced.stop({ reason: 'user', whenIdle: true })).status, 202);
+  assert.deepEqual(await forced.started, { source: 'control', intent: 'user', handoff: false });
+  shared = false;
+  assert.equal((await host.stop(guarded)).status, 202);
+  assert.deepEqual(await host.started, { source: 'control', intent: 'user', handoff: false });
+});
 
 test('real HTTP requestControlledHostStop with idleWaitMs < requestTimeoutMs receives requests_active during a 10s request', { timeout: 15_000 }, async t => {
   const realInstanceId = randomUUID();
