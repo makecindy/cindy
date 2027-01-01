@@ -65,6 +65,8 @@
       "shareCrossRegion": "Ainda indisponível no modo de serviço em segundo plano: modelos partilhados de outra região",
       "ssh": "Ainda indisponível no modo de serviço em segundo plano: projetos remotos SSH"
     },
+    "shareOut": "Ainda indisponível no modo de serviço em segundo plano: partilhar modelos com outras pessoas. As partilhas existentes ficam em pausa até que uma versão futura o suporte.",
+    "selfHostedRelay": "Ainda indisponível no modo de serviço em segundo plano: relay próprio. Aguarde uma versão futura.",
     "providerGroup": "Ainda indisponível no modo de serviço em segundo plano: grupos de computadores"
   },
   "profileHandover": {
@@ -83,6 +85,10 @@
     "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente.",
     "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo.",
     "SWITCH_POSTPONED": "Desta vez não foi possível mudar para o serviço em segundo plano. Podes continuar a usar o Cindy normalmente. Será feita uma nova tentativa da próxima vez que o abrires.",
+    "SWITCH_POSTPONED_UNSENT": "Existe conteúdo por enviar, pelo que o Cindy não mudou para o serviço em segundo plano desta vez. Volta a abrir o Cindy quando terminares para tentar novamente.",
+    "SWITCH_POSTPONED_BUSY": "Existem tarefas em curso, pelo que o Cindy não mudou para o serviço em segundo plano desta vez. Volta a abrir o Cindy quando terminarem para tentar novamente.",
+    "SWITCH_POSTPONED_SHARING": "Este computador está a partilhar modelos com outras pessoas e o serviço em segundo plano ainda não consegue assumir a partilha. Por isso, a mudança não foi feita desta vez. Revoga as partilhas e volta a abrir o Cindy, ou aguarda uma versão futura.",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Depois da mudança para o serviço em segundo plano, os relays próprios ainda não são suportados. Por isso, a mudança não é feita por agora.",
     "ENTRY_REFUSED": "O Cindy não reconhece este ficheiro na pasta de dados. Para proteger os teus dados, não foi aberto desta vez:",
     "ENTRY_REFUSED_HELP": "Fecha os programas que possam estar a usar o ficheiro, move-o para outro local sem o apagar e volta a abrir o Cindy. Se continuar a não abrir, reinicia o computador e tenta novamente.",
     "ENTRY_LINKED": "Este ficheiro na pasta de dados do Cindy está ligado a um ficheiro noutro local. Para proteger os teus dados, não foi aberto desta vez:",
@@ -90,7 +96,8 @@
     "WINDOW_DATA_COPY_FAILED": "Não foi possível copiar os dados anteriores da janela (sessões do navegador integrado, definições da interface, rascunhos e posições de janela). Os ficheiros originais continuam intactos. Podes tentar novamente ou abrir a Cindy sem os copiar.",
     "WINDOW_DATA_COPY_RETRY": "Tentar novamente",
     "WINDOW_DATA_COPY_SKIP": "Continuar sem copiar",
-    "WINDOW_DATA_COPY_CANCEL": "Sair"
+    "WINDOW_DATA_COPY_CANCEL": "Sair",
+    "MAC_LOGIN_SESSION_BUSY": "Terminaste a sessão no macOS e voltaste a iniciá-la enquanto uma tarefa ainda decorria, pelo que o serviço em segundo plano anterior foi mantido. Abrir ligações, ficheiros ou pedidos do sistema pode não funcionar até a tarefa terminar e fechares e voltares a abrir o Cindy."
   },
   "antigravityVerification": {
     "title": "Valide a sua Conta Google",
@@ -705,6 +712,12 @@
       "progress": "Últimos 30 dias: {{used}} / {{limit}} (sem cache)",
       "progressUnavailable": "Limite {{limit}} · dados indisponíveis",
       "paused": "Este fornecedor partilhado atingiu o limite de utilização de 30 dias definido por quem partilhou. Mude para outro fornecedor ou peça para ajustar o limite."
+    },
+    "accountPick": {
+      "title": "Conta para uso remoto e partilhado",
+      "description": "As novas tarefas vindas de partilhas ou dos seus outros computadores escolhem a conta desta forma. As tarefas no computador do fornecedor que não usam roteamento inteligente também.",
+      "saveFailed": "Não foi possível guardar esta opção. Tente novamente.",
+      "unsupported": "O computador do fornecedor ainda não permite alterar isto aqui."
     },
     "modelAccess": {
       "title": "Modelos permitidos para utilização remota",
@@ -6928,6 +6941,54 @@
             "notReady": "A Cindy ainda não estava pronta. Tente novamente dentro de momentos.",
             "noModel": "Não havia nenhum modelo disponível. Verifique as definições dos modelos e tente novamente.",
             "failed": "A organização não foi concluída. Tente mais tarde."
+          },
+          "viewChanges": "Ver alterações ({{count}})",
+          "undo": "Anular",
+          "undoing": "A anular…",
+          "undoneBadge": "Anulado",
+          "loadingChanges": "A carregar registo de alterações…",
+          "changesUnavailable": "Sem registo de alterações disponível",
+          "concurrentActivityReason": "Este amigo esteve ativo durante a organização; não é possível separar as alterações nem anular",
+          "incompleteRecordReason": "Algumas alterações não foram registadas por completo, pelo que este Amigo não pode ser anulado",
+          "fileTooLarge": "Demasiado grande para registar; não é possível anular",
+          "fileUnrecorded": "Conteúdo não registado (binário, não UTF-8, ficheiro oculto ou ligação simbólica); não é possível anular",
+          "fileStatus": {
+            "added": "Adicionado",
+            "modified": "Modificado",
+            "deleted": "Eliminado"
+          },
+          "undoConfirm": {
+            "title": "Anular esta organização?",
+            "description": "Os ficheiros de memória e Skill de cada Amigo são restaurados em conjunto apenas se nenhum tiver mudado depois; caso contrário, esse Amigo é ignorado para não perder conteúdo movido.",
+            "confirm": "Anular organização",
+            "cancel": "Cancelar"
+          },
+          "undoResult": {
+            "allRestored": "{{restored}} ficheiro(s) restaurado(s)",
+            "partial": "{{restored}} ficheiro(s) restaurado(s), {{skipped}} ignorado(s)",
+            "noneRestored": "Nenhum ficheiro restaurado; {{skipped}} ignorado(s)",
+            "alreadyUndone": "Esta execução já foi anulada",
+            "botMissing": "O amigo foi eliminado; operação interrompida",
+            "workspaceMissing": "A pasta do projeto do amigo falta ou foi movida; operação interrompida",
+            "tidyRunning": "A organização está a decorrer; aguarde que termine antes de anular",
+            "undoRunning": "Já está outra anulação em curso",
+            "notUndoable": "As alterações desta execução não podem ser anuladas",
+            "notFound": "Registo de alterações não encontrado para esta execução",
+            "failed": "Falha ao anular a organização"
+          },
+          "skipReasons": {
+            "modifiedAfterTidy": "Editado após a organização",
+            "missingAfterTidy": "Removido após a organização",
+            "existsAfterDelete": "Recriado após eliminação",
+            "symlink": "Ligação simbólica ignorada",
+            "invalidPath": "Caminho fora das pastas permitidas",
+            "tooLarge": "Demasiado grande para registar",
+            "unrecorded": "Conteúdo original não registado",
+            "concurrentActivity": "Amigo ativo durante a organização",
+            "botMissing": "Amigo eliminado",
+            "workspaceMissing": "Pasta do projeto em falta ou movida",
+            "writeFailed": "Falha ao restaurar o ficheiro",
+            "rollbackPreserved": "Ficheiro restaurado mantido após falha na reversão"
           }
         }
       }
@@ -7052,7 +7113,7 @@
         "quota": "Verifique o saldo e a quota junto do fornecedor."
       },
       "chain": {
-        "cindyHy3": "Hy3",
+        "cindyHy4Flash": "Hy4 Flash",
         "cindyDeepseekV4Flash": "DeepSeek v4 flash",
         "cindyQwen38Flash": "Qwen 3.8 Flash"
       },
@@ -7355,32 +7416,42 @@
     "agentResource": {
       "saveFailed": "Não foi possível guardar. Tente novamente.",
       "title": "Utilização de recursos do Agent",
-      "description": "Limite os recursos do sistema que o trabalho de linha de comandos dos Agents pode usar, para que testes ou compilações em paralelo não tornem o computador lento. A predefinição é a velocidade máxima e aplica-se apenas a Agents locais, não a máquinas remotas (SSH).",
+      "description": "Limite os recursos do sistema que o trabalho de linha de comandos dos Agents pode usar, para que testes ou compilações em paralelo não tornem o computador lento. A predefinição é Automático e aplica-se apenas a Agents locais, não a máquinas remotas (SSH).",
       "preset": "Perfil",
       "presets": {
         "full": "Velocidade máxima",
-        "balanced": "Equilibrado",
-        "background": "Segundo plano"
+        "balanced": "Automático",
+        "background": "Baixo impacto"
       },
       "presetHints": {
-        "full": "Sem limites (predefinição). Os Agents usam a máquina à velocidade máxima; ao regressar de outro perfil, os Agents já em execução só recuperam totalmente após reiniciarem.",
-        "balanced": "Fila de comandos + prioridade inferior + limites de threads das ferramentas: os Agents continuam a trabalhar, mas as aplicações em primeiro plano têm sempre prioridade.",
+        "full": "Sem limites. Os Agents usam a máquina à velocidade máxima; ao regressar de outro perfil, os Agents já em execução só recuperam totalmente após reiniciarem.",
+        "balanced": "Predefinição. Com o computador livre, os comandos são executados normalmente. Se ficar lento ou faltar memória, são iniciados menos comandos pesados novos e o limite recupera aos poucos.",
         "background": "Prioridade mínima (núcleos de eficiência no macOS) + limite rigoroso de simultaneidade: discreto e responsivo, mas os Agents funcionam visivelmente mais devagar.",
         "custom": "Combinação personalizada. Ajuste diretamente os campos abaixo."
       },
       "maxConcurrent": "Limite de comandos simultâneos",
-      "maxConcurrentHint": "Número máximo de comandos que o motor Claude Code pode executar em simultâneo; os restantes aguardam numa fila. 0 significa ilimitado. Os comandos Codex são executados na sua própria sandbox sem um hook por comando, ficando abrangidos pelas camadas de prioridade e de limite de threads.",
+      "maxConcurrentHint": "Partilhado por todas as tarefas neste computador. Os comandos pesados, como testes e compilações, incluindo em segundo plano, aguardam numa fila ao atingir o limite. 0 significa ilimitado. O Pi e os motores de plugins não entram na fila e seguem os limites de prioridade e de threads.",
       "priority": "Prioridade dos processos",
-      "priorityHint": "Reduza-a para que os Agents usem apenas a capacidade livre e as aplicações em primeiro plano continuem responsivas. A redução chega aos Agents em execução em cerca de 15 segundos; voltar a aumentar para Normal aplica-se apenas a Agents iniciados depois.",
+      "priorityHint": "Reduza-a para que os Agents e os respetivos comandos cedam recursos às aplicações em primeiro plano. Os comandos em execução ajustam-se em cerca de 15 segundos. No Mac, Baixa só atua quando o computador está lento e a velocidade volta de imediato; noutros sistemas, alguns Agents só recuperam totalmente depois de reiniciarem.",
       "priorityOptions": {
         "normal": "Normal",
         "low": "Baixa",
         "lowest": "Mínima"
       },
       "capThreads": "Limitar paralelismo das ferramentas",
-      "capThreadsHint": "Injeta variáveis de ambiente como VITEST_MAX_FORKS e MAKEFLAGS para impedir que um único comando de teste ou compilação ocupe todos os núcleos da CPU. Aplica-se apenas a Agents iniciados depois; as variáveis definidas por si nunca são substituídas.",
+      "capThreadsHint": "Injeta variáveis de ambiente como CARGO_BUILD_JOBS e GOMAXPROCS para impedir que um único comando de teste ou compilação ocupe todos os núcleos da CPU. Aplica-se apenas a Agents iniciados depois; as variáveis definidas por si nunca são substituídas.",
       "delegationDepth": "Limite de profundidade de delegação",
-      "delegationDepthHint": "Número máximo de delegações aninhadas de tarefas ao longo da cadeia de origem. Predefinição 4; 0 desativa a verificação de profundidade (os limites de concorrência e frequência continuam a aplicar-se). As alterações entram em vigor de imediato."
+      "delegationDepthHint": "Número máximo de delegações aninhadas de tarefas ao longo da cadeia de origem. Predefinição 4; 0 desativa a verificação de profundidade (os limites de concorrência e frequência continuam a aplicar-se). As alterações entram em vigor de imediato.",
+      "powerSaving": "Poupar energia quando esta escasseia",
+      "powerSavingHint": "No Mac, quando a bateria desce para 20%, continua a descarregar ligada à corrente ou o Modo de baixo consumo está ativo, são executados no máximo 2 comandos pesados em simultâneo e os Agents passam para a prioridade mínima. As suas definições não mudam e voltam a aplicar-se quando a energia recupera.",
+      "powerNotice": {
+        "lowBattery": "A bateria está fraca. Os Agents estão mais lentos para poupar energia.",
+        "losingCharge": "A bateria está a descarregar ligada à corrente. Os Agents estão mais lentos para poupar energia.",
+        "lowPowerMode": "O Modo de baixo consumo está ativo. Os Agents estão mais lentos para poupar energia.",
+        "resume": "Retomar velocidade",
+        "dismiss": "Fechar",
+        "resumeFailed": "Não foi possível retomar a velocidade. Tente novamente."
+      }
     },
     "piPackages": {
       "title": "Extensões Pi",
@@ -8726,6 +8797,45 @@
             "copied": "Código de associação copiado",
             "hint": "Envie este código ao bot {{appName}} da sua organização por mensagem direta no DingTalk ou envie /bind seguido do código."
           }
+        },
+        "taptap": {
+          "description": "Associe a sua conta TapTap e mencione @Cindy na comunidade TapTap para executar tarefas no seu computador.",
+          "disabledHint": "Ative o interruptor e escolha «Associar TapTap»: publique o código de associação mencionando @Cindy com a sua conta TapTap e volte aqui para confirmar a conta.",
+          "toggleAria": "Alternar ligação ao TapTap",
+          "connect": "Associar TapTap",
+          "cancel": "Cancelar associação",
+          "retry": "Tentar associar novamente",
+          "unlink": "Desassociar TapTap",
+          "unlinkConfirmTitle": "Desassociar TapTap?",
+          "unlinkConfirmDescription": "O TapTap deixará de encaminhar tarefas para este dispositivo. Os seus projetos locais e os outros canais não são afetados.",
+          "linkedHint": "Mencione @Cindy na comunidade e indique o que precisa: a tarefa é executada neste computador. A comunidade recebe apenas um aviso breve; os resultados e as perguntas para si ficam no Cindy.",
+          "status": {
+            "checking": "A verificar o suporte do servidor…",
+            "unavailable": "Não disponível neste servidor",
+            "disabled": "Desativado",
+            "none": "Não associado",
+            "pending": "Mencione @Cindy na comunidade TapTap com o código",
+            "awaiting_confirmation": "Código recebido. Verifique se a conta é sua.",
+            "confirmed": "Associado como {{user}}",
+            "denied": "A associação foi recusada",
+            "expired": "Código de associação expirado",
+            "failed": "Falha na associação",
+            "revoked": "Associação removida",
+            "superseded": "Associado a outro dispositivo",
+            "codeContested": "Mais do que uma conta TapTap publicou este código, pelo que deixou de ser válido. Associe a conta novamente."
+          },
+          "bindCode": {
+            "label": "Código de associação",
+            "copy": "Copiar código",
+            "copied": "Código de associação copiado",
+            "hint": "Mencione @Cindy numa publicação ou num comentário do TapTap, inclua este código e volte aqui para confirmar a conta. O código é público, mas só tem efeito depois de o confirmar neste computador. Não publique um código que outra pessoa lhe deu."
+          },
+          "account": {
+            "label": "Conta TapTap que publicou o código",
+            "id": "ID TapTap",
+            "hint": "Depois de associada, as menções a @Cindy desta conta são executadas neste computador, e o computador associado anteriormente perde a ligação. Não é a sua conta? Escolha «Cancelar associação».",
+            "confirm": "Associar esta conta"
+          }
         }
       },
       "summary": {
@@ -9230,6 +9340,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (organização)",
         "providerDingtalk": "DingTalk (organização)",
+        "providerTaptap": "TapTap",
         "requireConnected": "Editável assim que {{provider}} estiver ligado (ative o respetivo interruptor acima e aguarde a ligação).",
         "offlineLocal": "{{provider}} está offline. As alterações são guardadas neste computador e sincronizadas com o cartão de modelo da conversa quando voltar a ligar-se.",
         "requireBinding": "Conclua primeiro a associação da conta {{provider}}.",
@@ -9583,6 +9694,7 @@
           "both": "Bot oficial ou um bot criado por si",
           "slack": "Use o bot oficial da Cindy. Basta iniciar sessão no Slack",
           "x": "Use a conta oficial da Cindy. Autorize-a para lhe responder no X",
+          "taptap": "Use o bot oficial da Cindy. Mencione @Cindy na comunidade TapTap para enviar tarefas",
           "wechat": "Ligue o seu WeChat pessoal com um código QR",
           "personal": "Use um bot criado por si"
         },
@@ -9597,7 +9709,8 @@
         "wechat": "WeChat",
         "feishu": "Feishu / Lark",
         "wecom": "WeCom",
-        "dingtalk": "DingTalk"
+        "dingtalk": "DingTalk",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Bot oficial da Cindy",
@@ -9709,7 +9822,8 @@
           "hintProjectUnavailable": "O modelo definido para «{{project}}» em Projetos e modelos não está disponível de momento. Escolha outro lá ou um para este grupo aqui.",
           "hintFixed": "Este grupo tem um modelo próprio. As tarefas deste grupo cujo modelo não foi alterado mudam na mensagem seguinte; as novas tarefas utilizam este modelo.",
           "followDefault": "Seguir a configuração de novas conversas",
-          "followProject": "Seguir o projeto “{{project}}”"
+          "followProject": "Seguir o projeto “{{project}}”",
+          "followCompanion": "Seguir o amigo"
         },
         "permission": {
           "label": "Permissões",
@@ -9769,16 +9883,46 @@
           "resume": "Retomar",
           "chip": "Membros podem perguntar",
           "pausedChip": "Membros em pausa",
-          "resumeFailed": "Não foi possível retomar. Tente mais tarde."
+          "resumeFailed": "Não foi possível retomar. Tente mais tarde.",
+          "enabledHint": "Quando ativo, outros membros que mencionem o bot com @ também recebem respostas com o projeto e o modelo deste grupo.",
+          "allChip": "Membros com permissões do grupo",
+          "permission": {
+            "label": "Permissões dos membros",
+            "default": {
+              "title": "Revisão automática no máximo",
+              "hint": "Os pedidos deles não contam como sua aprovação, pelo que alterações externas ou sensíveis pedem confirmação primeiro. As suas perguntas continuam a usar as permissões deste grupo."
+            },
+            "all": {
+              "title": "Mesmas permissões deste grupo (como eu)",
+              "hint": "Os membros executam diretamente com as permissões deste grupo. A edição da memória pessoal e o controlo entre tarefas continuam protegidos."
+            },
+            "allConfirm": {
+              "title": "Permitir que todos os membros de {{name}} usem as permissões do grupo?",
+              "description": "Os membros deixam de estar limitados à Revisão automática e usam a permissão atual deste grupo ({{mode}}). Se mais tarde mudar este grupo para Acesso total, também passam a ter Acesso total. A memória pessoal e o controlo entre tarefas continuam protegidos.",
+              "bypassTitle": "Permitir que todos os membros de {{name}} usem Acesso total?",
+              "bypassDescription": "Este grupo usa atualmente Acesso total. Qualquer pessoa no grupo que mencione o bot com @ poderá ler ou escrever ficheiros e executar comandos neste computador sem confirmação, e as mensagens do grupo podem influenciar as ações. A memória pessoal e o controlo entre tarefas continuam protegidos. Ative apenas em grupos em que confia totalmente.",
+              "confirm": "Permitir",
+              "cancel": "Cancelar"
+            },
+            "allBypassWarning": "Acesso total ativo: qualquer pessoa no grupo que mencione o bot com @ pode ler ou escrever ficheiros e executar comandos sem confirmação."
+          }
         },
         "statusCustom": "Definições próprias",
         "shownHint": "A mostrar {{shown}} de {{total}}. Escreva um nome para filtrar.",
-        "fieldsNote": "As alterações de projeto, modelo e permissões aplicam-se à próxima tarefa criada neste grupo; as tarefas em curso não são movidas.",
+        "fieldsNote": "As alterações de modelo e permissões aplicam-se a partir da mensagem seguinte. As alterações de projeto aplicam-se quando começar a tarefa seguinte; as tarefas em curso não são movidas.",
         "channelCount_many": "{{count}} canais",
         "membersCount_many": "{{count}} abertos a membros",
         "dm": {
           "name": "Mensagens diretas",
           "kind": "Todas as mensagens diretas"
+        },
+        "dmNote": "As alterações de modelo e permissões aplicam-se a partir da mensagem seguinte.",
+        "groupActivation": {
+          "label": "Quando responder",
+          "hint": "“Todas as mensagens” lê todas as mensagens do grupo e consome mais chamadas ao modelo.",
+          "mention": "Apenas com @menção",
+          "always": "Todas as mensagens",
+          "alwaysChip": "Todas as mensagens"
         }
       },
       "companionBots": {
@@ -9792,7 +9936,8 @@
         "chats": "Grupos e mensagens diretas",
         "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
         "more": "Mais configurações",
-        "connection": "Ligação"
+        "connection": "Ligação",
+        "chatsHintCompanion": "Abra uma linha para definir projeto, modelo e permissões próprios. O que não for definido segue a predefinição do amigo."
       },
       "bots": {
         "title": "Bots",
@@ -10298,6 +10443,10 @@
         "right-tab-next": {
           "label": "Separador seguinte da barra lateral direita",
           "description": "Mudar para o separador seguinte da barra lateral direita"
+        },
+        "reopen-closed-tab": {
+          "label": "Reabrir separador fechado",
+          "description": "Reabrir o último separador fechado na barra lateral direita"
         },
         "find-in-page": {
           "label": "Localizar na página",
@@ -13903,8 +14052,7 @@
           "action": "Se usou recentemente uma versão mais recente da Cindy, atualize primeiro a Cindy neste computador para a versão mais recente, reinicie o serviço em segundo plano da Cindy e volte a abrir a Cindy. Caso contrário, execute cindy-host status para ver o motivo."
         },
         "HOST_SIGN_IN_SERVICE_UNREACHABLE": {
-          "body": "O serviço em segundo plano da Cindy não conseguiu aceder ao serviço de início de sessão ao arrancar.",
-          "action": "Verifique a sua rede, reinicie o serviço em segundo plano da Cindy e volte a abrir a Cindy."
+          "body": "Não foi possível aceder ao serviço de início de sessão. Verifique a sua rede."
         },
         "HOST_START_FAILED": {
           "body": "O serviço em segundo plano da Cindy encontrou um erro ao arrancar.",
@@ -15544,6 +15692,7 @@
       "syncing": "A verificar o estado da sessão…",
       "syncFailed": "Não foi possível atualizar o estado de algumas contas",
       "switchFailed": "Não foi possível mudar de conta. Inicie sessão nessa conta novamente",
+      "sharedExecution": "Este computador está a executar tarefas para outras pessoas através da partilha de dispositivos. Se continuar, essas tarefas serão interrompidas.",
       "runningTaskTitle": "Parar as tarefas em execução e mudar de conta?",
       "runningTaskDescription": "Há tarefas em execução. Mudar de conta irá pará-las primeiro e o trabalho inacabado não continuará.",
       "runningTaskConfirm": "Parar tarefas e mudar",
@@ -20031,6 +20180,10 @@
       "inputNotSupported": "Este computador não permite enviar este tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está a ser limpa. A mensagem continua guardada neste dispositivo.",
       "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin enviadas a partir do computador do Lead.",
+      "attachmentMissingNamed": "O ficheiro do anexo «{{name}}» não foi encontrado. Pode ter sido movido ou eliminado. Volte a colocá-lo no lugar e tente novamente.",
+      "attachmentMissingList": "Os ficheiros destes anexos não foram encontrados: {{names}}. Podem ter sido movidos ou eliminados. Volte a colocá-los no lugar e tente novamente.",
+      "attachmentMissingUnnamed": "O ficheiro de um anexo não foi encontrado. Pode ter sido movido ou eliminado. Volte a colocá-lo no lugar e tente novamente.",
+      "attachmentMissingMayHaveArrived": "O computador pode já ter recebido esta mensagem. Ao tentar novamente, isso é verificado primeiro.",
       "invalidInput": "O computador rejeitou a mensagem porque o conteúdo é inválido.",
       "maintenanceRetry": "O anfitrião está a preparar a manutenção. O rascunho foi guardado. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha. Fecha-a e envia novamente.",
@@ -20351,7 +20504,17 @@
       "ruleSeparator": ", ",
       "submitting": "A enviar a sua decisão…",
       "submissionFailed": "Não foi recebida qualquer confirmação. Verifique a ligação e tente novamente se o pedido ainda estiver aberto.",
-      "requestEnded": "Este pedido de permissão terminou ou já foi tratado. Verifique o estado mais recente."
+      "requestEnded": "Este pedido de permissão terminou ou já foi tratado. Verifique o estado mais recente.",
+      "attachmentTargetLabel": "Enviar para",
+      "attachmentExternalBadge": "Grupo externo",
+      "attachmentExternalHint": "Grupo externo. Os ficheiros enviados não podem ser anulados — verifique o destino e os ficheiros.",
+      "attachmentTopicLabel": "Tópico:",
+      "attachmentFilesHeaderOne": "Anexos · 1 ficheiro",
+      "attachmentFilesHeader": "Anexos · {{count}} ficheiros",
+      "attachmentTotalSize": "Total {{size}}",
+      "attachmentMoreFilesOne": "Mais 1 ficheiro",
+      "attachmentMoreFiles": "Mais {{count}} ficheiros",
+      "attachmentMessageNote": "Mensagem: {{text}}"
     },
     "deviceSwitcher": {
       "label": "Dispositivo",
@@ -21342,8 +21505,8 @@
       "piContextWindowBudget": "Após reduzir os resultados das ferramentas, a verificação local estima que este pedido precisa de {{estimatedInput, number}} tokens. A entrada pode usar até {{availableInput, number}} tokens ({{contextWindow, number}} no total, com {{outputReserve, number}} reservados para a saída). O pedido não foi enviado ao modelo. Comprima o contexto e tente novamente ou inicie uma nova tarefa com menos conteúdo.",
       "piOllamaContextNearLimit": "O contexto pode estar perto do limite de execução do modelo e o modelo local devolveu um erro de modelo. Compacte o contexto e tente novamente, reduza o tamanho de um resultado de ferramenta ou crie uma nova tarefa com as informações necessárias para continuar.",
       "attachmentAccessDeniedTitle": "O Cindy não consegue ler o anexo de origem; a mensagem não foi enviada.",
-      "attachmentSourceUnavailableNamed": "O anexo «{{name}}» já não está disponível",
-      "attachmentSourceUnavailable": "Um anexo já não está disponível",
+      "attachmentSourceUnavailableNamed": "O ficheiro do anexo «{{name}}» não foi encontrado",
+      "attachmentSourceUnavailable": "O ficheiro de um anexo não foi encontrado",
       "attachmentSourceUnavailableRecovery": "Remova o anexo ou volte a adicioná-lo antes de enviar a mensagem.",
       "workdirMissing": "O diretório de trabalho desta tarefa já não existe, pelo que a tua mensagem não foi enviada.",
       "checkoutMissingObject": "O Git não consegue ler um objeto necessário para o checkout. Transfira os objetos em falta para o repositório local e tente novamente.",
@@ -24368,6 +24531,12 @@
           "truncatedRowsNotice": "A mostrar as primeiras {{shownRows}} de {{totalRows}} linhas",
           "truncatedColsNotice": "A mostrar as primeiras {{shownCols}} de {{totalCols}} colunas"
         },
+        "docx": {
+          "loading": "A carregar pré-visualização do documento…",
+          "empty": "Este documento está vazio",
+          "truncatedNotice": "O documento é grande; a pré-visualização está truncada — abra-o numa aplicação do sistema para ver o conteúdo completo",
+          "numberingIncompleteNotice": "Não foi possível restaurar com precisão alguns números de lista e não foram renumerados automaticamente"
+        },
         "outline": {
           "title": "Estrutura",
           "ariaLabel": "Estrutura do documento",
@@ -27098,6 +27267,7 @@
     },
     "confirm": {
       "logoutTitle": "Terminar sessão",
+      "logoutLocalInterruption": "Se sair da conta, as tarefas em curso neste dispositivo serão interrompidas.",
       "logoutDescription": "Terminar sessão na conta atual?",
       "logoutScheduleDescription_one": "{{count}} tarefa agendada será pausada e continuará quando iniciar sessão de novo.",
       "logoutScheduleDescription_other": "{{count}} tarefas agendadas serão pausadas e continuarão quando iniciar sessão de novo.",
@@ -29688,6 +29858,9 @@
     "playVideo": "Reproduzir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
+    "viewSource": "Ver código deste bloco",
+    "copySource": "Copiar código",
+    "copySourceFailed": "Não foi possível copiar. Selecione o texto e copie-o manualmente.",
     "incomplete": "Não foi possível apresentar algum conteúdo.",
     "run": "Executar",
     "callDone": "Enviado",
@@ -30840,8 +31013,18 @@
       "refused": "O modelo recusou o pedido",
       "location": "Esta tarefa não pode utilizar esta localização"
     },
-    "cooldownKind": {"connection": "Falha de ligação", "billing": "Falha de faturação", "model": "Falha do modelo", "device": "Falha do dispositivo"},
-    "cooldownScope": {"device": "Dispositivo", "provider": "Fornecedor", "account": "Conta", "model": "Modelo"},
+    "cooldownKind": {
+      "connection": "Falha de ligação",
+      "billing": "Falha de faturação",
+      "model": "Falha do modelo",
+      "device": "Falha do dispositivo"
+    },
+    "cooldownScope": {
+      "device": "Dispositivo",
+      "provider": "Fornecedor",
+      "account": "Conta",
+      "model": "Modelo"
+    },
     "why": {
       "cooldownUntil": "Ignorado temporariamente após uma falha recente; o tempo de espera é partilhado entre tarefas. Na seleção, faltavam cerca de {{seconds}} segundos para tentar novamente.",
       "expiringQuota": "Restam {{left}}% da quota, que é reposta {{reset}}, por isso vai primeiro",

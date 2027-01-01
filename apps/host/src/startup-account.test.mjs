@@ -1,4 +1,7 @@
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.ts';
+import { ACCOUNT_BOUNDARY_REFRESH_GRACE_MS, createAuthRefreshAbortControl, settleAuthRefreshFlightForBoundary } from './auth/refresh-shutdown.ts';
+import { HostRefreshCommitError } from './auth/refresh.mjs';
+import { createShutdownDrainRegistry } from './agent/shutdownDrainCore.ts';
 import { createHostProfile } from './ipc-bindings/profile.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -60,7 +63,7 @@ test('owner storage closes only after retained auxiliary usage has settled', asy
   } finally { release(); await closing; }
   assert.deepEqual(events, ['clear', 'usage-settled', 'dispose']);
 });
-const accountReadFunctions = ['resolveAccountUser', 'adoptAuthenticatedAccount', 'adoptAccountRead'];
+const accountReadFunctions = ['readTrackedAccountUser', 'resolveAccountUser', 'adoptAuthenticatedAccount', 'adoptAccountRead'];
 const functions = [];
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && ['openHostOwnerDatabase', 'ensureRuntime', ...accountReadFunctions].includes(node.name?.text)) {
@@ -105,6 +108,8 @@ function setup(overrides = {}) {
     configureHostOwner: ({ ownerId }) => { steps.push(`owner:${ownerId}`); },
     observeSkillProjectionBoundary: (ownerId) => { steps.push(`boundary:${ownerId}`); return 'stable'; },
     startupSettled: false, shuttingDown: false, migrationProgress: createMigrationProgress(),
+    authRefreshControl: createAuthRefreshAbortControl({ isClosed: () => false }),
+    ownerBackgroundDrain: createShutdownDrainRegistry(),
     getActiveDataOwnerPushStamp: () => ({ ownerGeneration: 0 }), isAppSessionBoundaryPending: () => false,
     LOCAL_PROFILE_DATA_OWNER_ID: 'local-v1',
     isHostRuntimeLivenessOpen,
@@ -294,7 +299,11 @@ test('an adopted cross-region personal session stays signed out; an organization
 
 test('a desktop that opens the profile refuses the start: lease released, blocked, nothing read or opened', async t => {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-coexistence-start-'));
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
+  const child = spawn(
+    process.execPath,
+    ['-e', 'process.stdin.resume(); process.stdin.once("end", () => process.exit(0)); setTimeout(() => process.exit(0), 60_000);'],
+    { stdio: ['pipe', 'ignore', 'ignore'] },
+  );
   await once(child, 'spawn');
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) { const exited = once(child, 'exit'); child.kill(); await exited; }
@@ -494,6 +503,11 @@ function renewalHarness(t, server) {
   const invalidated = [];
   const deps = {
     waitForRetainedDbClient,
+    shuttingDown: false,
+    ACCOUNT_BOUNDARY_REFRESH_GRACE_MS,
+    settleAuthRefreshFlightForBoundary,
+    HostRefreshCommitError,
+    authRefreshControl: createAuthRefreshAbortControl({ isClosed: () => false }),
     syncHostRemoteDaemonEdgeConfig: async () => {},
     refreshByokOwner: () => {},
     resolveHostDataDir: () => 'isolated-test-profile', resolveHostRegion: () => 'global', hostPackageRegion: () => 'global',
@@ -648,7 +662,7 @@ async function authStateAfter(t, error) {
 
 const failedStart = (overrides, owner = 'account-b') => setup(overrides).start(owner).then(() => null, error => error);
 
-for (const [reason, start] of [
+for (const [reason, start, cause] of [
   ['HOST_ACCOUNT_MISMATCH', () => failedStart({}, 'account-a')],
   ['HOST_PROFILE_IN_USE_BY_DESKTOP', () => failedStart({ createDesktopScanner: () => async () => [4242] })],
   ['HOST_DATABASE_LOCKED', () => failedStart({ acquireHostRuntimeLease: () => ({ held: false, reason: SENTINEL }) })],
@@ -663,8 +677,27 @@ for (const [reason, start] of [
     throw new HostRefreshDeferredError('the network of the vault lock is busy', { networkFailure: false });
   } })],
   ['HOST_START_FAILED', () => failedStart({ openOwnerDatabase: async () => { throw new Error(SENTINEL); } })],
+  ...[429, 502, 503, 504, 520, 521, 522, 523, 524].flatMap(status => [
+    ['HOST_SIGN_IN_SERVICE_UNREACHABLE', () => failedStart({ refreshHostSession: async () => {
+      throw new HostRefreshDeferredError(`the renewal failed for now: ${SENTINEL}`, { status });
+    } }), `the renewal gets ${status}`],
+    ['HOST_SIGN_IN_SERVICE_UNREACHABLE', () => failedStart({
+      CindyAuthClient: class { async getMe() { throw new AuthApiError('INVALID_RESPONSE', status, SENTINEL); } },
+    }), `the account read gets ${status}`],
+  ]),
+  ...[400, 403, 404, 500, 501].flatMap(status => [
+    ['HOST_START_FAILED', () => failedStart({ refreshHostSession: async () => {
+      throw new HostRefreshDeferredError(`the renewal failed for now: ${SENTINEL}`, { status });
+    } }), `the renewal gets ${status}`],
+    ['HOST_START_FAILED', () => failedStart({
+      CindyAuthClient: class { async getMe() { throw new AuthApiError('AUTH_REQUEST_FAILED', status, SENTINEL); } },
+    }), `the account read gets ${status}`],
+  ]),
+  ['HOST_START_FAILED', () => failedStart({ refreshHostSession: async () => {
+    throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, SENTINEL);
+  } }), 'this computer cannot read its saved sign-in'],
 ]) {
-  test(`a start that fails as ${reason} tells the windows that code and nothing of its text`, async t => {
+  test(`a start that fails as ${reason}${cause ? ` (${cause})` : ''} tells the windows that code and nothing of its text`, async t => {
     const error = await start();
     assert.ok(error, 'the start failed');
     const response = await authStateAfter(t, error);
@@ -678,6 +711,9 @@ for (const [reason, start] of [
 for (const [name, start] of [
   ['no saved session', () => failedStart({ readAdoptedSessionState: async () => ({ authenticated: false, realm: 'global' }) })],
   ['the saved session is gone', () => failedStart({ refreshHostSession: async () => { throw new HostSessionMissingError(); } })],
+  ['the server rejected the session with a gateway status', () => failedStart({ refreshHostSession: async () => {
+    throw new AuthApiError('INVALID_REFRESH_TOKEN', 503, SENTINEL);
+  } })],
   ['the server rejected the session', () => failedStart({ refreshHostSession: async () => {
     throw new AuthApiError('INVALID_REFRESH_TOKEN', 401, SENTINEL);
   } })],

@@ -135,7 +135,7 @@ export const __testing = { OPTIONAL_REGIONS, normalizeRegionTarget, assertRegion
 
 export function mobileLogUploadConfigRequired(env = process.env) {
   return env.CINDY_REQUIRE_LOG_UPLOAD_CONFIG === '1'
-    || /^(?:production|testflight)(?:-global)?$|^store-(?:cn|global)-base$/.test(env.EAS_BUILD_PROFILE ?? '');
+    || /^(?:production|testflight)(?:-global)?(?:-(?:watch|carplay|voice-keyboard))?$|^store-(?:cn|global)-base$/.test(env.EAS_BUILD_PROFILE ?? '');
 }
 
 export function mobileLogUploadBuildEnv(options = {}) {

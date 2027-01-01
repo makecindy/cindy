@@ -476,8 +476,10 @@ export default {
       for (const row of await rows.all()) assert.equal(Math.round((await row.boundingBox()).height), 59);
       await section.getByRole('button', { name: await ui.t('bots.title'), exact: true }).hover();
       await section.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
-      const compact = page.getByRole('menuitem', { name: await ui.t('bots.list.viewCompact'), exact: true });
+      const compact = page.getByRole('menuitemradio', { name: await ui.t('bots.list.viewCompact'), exact: true });
       assert.equal(await compact.count(), 1);
+      assert.equal(await compact.getAttribute('aria-checked'), 'false');
+      assert.equal(await page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.viewStyleListWide'), exact: true }).getAttribute('aria-checked'), 'true');
       await ui.capture('menu');
       await compact.click();
       for (const size of [14, 18, 24, 12]) {
@@ -491,7 +493,8 @@ export default {
         assert.equal(await picker.count(), 1);
         const [content, height] = await picker.evaluate(node => [node.scrollHeight, node.clientHeight]);
         assert.ok(content <= height, `device picker content ${content}px exceeds ${height}px at ${size}px`);
-        assert.equal(await section.locator('[data-teammate-status="unread"]').count(), 1);
+        assert.equal(await section.locator('[data-teammate-status="unread"]').count(), 0);
+        assert.deepEqual((await section.locator('[data-teammate-unread-count]').allInnerTexts()).map(text => text.trim()), ['1', '2']);
         for (const preview of ['日程已更新', '草稿已完成', '已校对', '周五发布']) assert.ok((await section.innerText()).includes(preview));
         for (const row of await rows.all()) {
           const box = await row.boundingBox();
@@ -545,7 +548,7 @@ export default {
       const chooseSort = async key => {
         await subject.getByRole('button', { name: await ui.t('ccAgent.sidebar.pinned'), exact: true }).hover();
         await subject.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
-        await page.getByRole('menuitem', { name: await ui.t(key), exact: true }).click();
+        await page.getByRole('menuitemradio', { name: await ui.t(key), exact: true }).click();
       };
       await chooseSort('ccAgent.sidebar.filterSortBy.activity');
       await row('pinned-2').dragTo(row('pinned-0'));
@@ -570,7 +573,7 @@ export default {
       const changeView = async (key) => {
         await header.hover();
         await section.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
-        await page.getByRole('menuitem', { name: await ui.t(key), exact: true }).click();
+        await page.getByRole('menuitemradio', { name: await ui.t(key), exact: true }).click();
       };
       await changeView('bots.list.viewIcons');
       await retry.waitFor({ state: 'visible' });
@@ -591,14 +594,22 @@ export default {
       const titles = () => page.locator('[data-sortable-id]')
         .evaluateAll(rows => rows.map(row => row.getAttribute('data-sortable-id')));
       assert.deepEqual(await titles(), ['pinned-0', 'pinned-1', 'pinned-2']);
+      const expectSort = async (current) => assert.deepEqual(
+        await Promise.all(['manual', 'activity'].map(async key => page
+          .getByRole('menuitemradio', { name: await ui.t(`ccAgent.sidebar.filterSortBy.${key}`), exact: true })
+          .getAttribute('aria-checked'))),
+        ['manual', 'activity'].map(key => String(key === current)),
+      );
       await openMenu();
+      await expectSort('manual');
       await ui.capture('sorting-menu');
-      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.filterSortBy.activity'), exact: true }).click();
+      await page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.filterSortBy.activity'), exact: true }).click();
       assert.deepEqual(await titles(), ['pinned-2', 'pinned-1', 'pinned-0']);
       assert.equal(await page.evaluate(() => localStorage.getItem('cc-agent.sidebar.pinnedSortBy')), 'recency');
       await ui.capture('recent-first');
       await openMenu();
-      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.filterSortBy.manual'), exact: true }).click();
+      await expectSort('activity');
+      await page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.filterSortBy.manual'), exact: true }).click();
       assert.deepEqual(await titles(), ['pinned-0', 'pinned-1', 'pinned-2']);
       await ui.capture('manual-restored');
       await openMenu();
@@ -608,11 +619,9 @@ export default {
       const row = page.locator('[data-bot-group-id="topic-unread"]');
       await row.getByText('Cindy Plugin For VSCode', { exact: true }).waitFor();
       assert.equal((await row.locator('[data-teammate-unread-count]').innerText()).trim(), '1');
-      const [previewRight, badgeLeft] = await row.evaluate(el => {
-        const badge = el.querySelector('[data-teammate-unread-count]').getBoundingClientRect();
-        const preview = el.querySelector('button[title]').getBoundingClientRect();
-        return [preview.right, badge.left];
-      });
+      const preview = await row.getByTitle('评价一下这个插件的安装步骤').boundingBox();
+      const previewRight = preview.x + preview.width;
+      const badgeLeft = (await row.locator('[data-teammate-unread-count]').boundingBox()).x;
       assert.ok(previewRight <= badgeLeft, `preview ends at ${previewRight}, badge starts at ${badgeLeft}`);
       await ui.capture('topic-reply-unread');
       return;
@@ -621,7 +630,8 @@ export default {
       const section = page.locator('[data-sidebar-section="teammates"]');
       await section.getByRole('button', { name: await ui.t('bots.title'), exact: true }).hover();
       await section.getByRole('button', { name: await ui.t('ccAgent.sidebar.viewStyle'), exact: true }).click();
-      await page.getByRole('menuitem', { name: await ui.t('bots.list.viewIcons') }).click();
+      await page.getByRole('menuitemradio', { name: await ui.t('bots.list.viewIcons') }).click();
+      await section.locator('[data-teammate-timestamp]').first().waitFor({ state: 'detached' });
     };
     if (ui.case === 'pinned-collapsed-avatars') {
       const section = page.locator('[data-sidebar-section="teammates"]');
@@ -695,12 +705,12 @@ export default {
       await ui.capture('collapsed-icons');
       await openDisplayMenu();
       assert.equal(await avatarsOption.count(), 0);
-      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide'), exact: true }).click();
+      await page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.viewStyleListWide'), exact: true }).click();
       await header.click();
       await showIcons();
       await ui.capture('expanded-icons');
       await openDisplayMenu();
-      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide'), exact: true }).click();
+      await page.getByRole('menuitemradio', { name: await ui.t('ccAgent.sidebar.viewStyleListWide'), exact: true }).click();
       await header.click();
       await openDisplayMenu();
       await avatarsOption.click();
@@ -759,10 +769,9 @@ export default {
         if (count === 4) await ui.capture('four-selected', { locator: row });
       }
       await showIcons();
-      await page.locator('[data-bot-group-id]').first().waitFor({ state: 'hidden' });
       const section = page.locator('[data-sidebar-section="teammates"]');
       await page.waitForFunction(() => [...document.querySelectorAll('[data-sidebar-section="teammates"] img')].every(image => image.complete && image.naturalWidth > 0));
-      for (const [count, diameter] of [[2, 26], [3, 17.6], [4, 15.8], [5, 14]]) {
+      for (const [count, diameter] of [[2, 26], [3, 17.6], [4, 15.8], [5, 16]]) {
         const name = count === 4 ? 'Agent群聊' : `Group ${count}`;
         const button = section.getByRole('button', { name, exact: true });
         const frame = button.locator(':scope > span > span').first();
@@ -964,7 +973,6 @@ export default {
       const expandedTypeMarks = await section.locator('[data-bot-group-id] svg.lucide-users').count();
       await ui.capture('expanded-group-private');
       await showIcons();
-      await section.locator('[data-bot-group-id]').first().waitFor({ state: 'hidden' });
       assert.equal(await section.locator('[data-teammate-mention]:visible').count(), 2);
       await ui.capture('collapsed-group-private');
       assert.equal(expandedTypeMarks, 0, 'expanded groups keep main without extra type icons');

@@ -1,4 +1,5 @@
 import type { StartupDiagnostic } from './profileStartupDiagnostics.js';
+import type { HostSwitchPostponeReason } from '../shared/windowSlashCommands.js';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -40,6 +41,7 @@ import { isWindowsUpdateRunning } from './windowsUpdateLock.js';
 import { CREDENTIAL_KEY_FD, receiveCredentialKey, sendCredentialKey } from './managedCredentialKey.js';
 import type { DesktopCredentialKey } from './desktopCredentialKey.js';
 import { managedHostEnvironment } from './managedHostEnvironment.js';
+import { isMacLoginSessionStale, readMacLoginSessionId } from './macLoginSessionCore.js';
 import {
   checkNotCompleted, describeProfileCheck, formatProfileCheck, parseProfileCheck, MAX_PROFILE_ANSWER, type ProfileCheck,
 } from './managedProfileCheckCore.js';
@@ -107,6 +109,8 @@ const SWITCH_CHECK_LIMIT_MS = 45_000;
 const GUIDANCE_CHECK_LIMIT_MS = 20_000;
 const FIRST_READ_LIMIT_MS = 180_000;
 const REOPEN_START_LIMIT_MS = 30_000;
+const STALE_STOP_IDLE_WAIT_MS = 3_000;
+const STALE_STOP_REQUEST_TIMEOUT_MS = 6_000;
 const REOPEN_READY_LIMIT_MS = 120_000;
 function requireMatch(ok: unknown): asserts ok {
   if (!ok) throw new Error('HANDOVER_UNVERIFIED');
@@ -183,7 +187,8 @@ function readEndpoint(profile: string): CutoverEndpoint {
   requireMatch(
     (raw.version === undefined || (typeof raw.version === 'string' && raw.version.length <= 128)) &&
     (raw.commit === undefined || (typeof raw.commit === 'string' && raw.commit.length <= 128)) &&
-    (raw.region === undefined || (typeof raw.region === 'string' && raw.region.length <= 32)),
+    (raw.region === undefined || (typeof raw.region === 'string' && raw.region.length <= 32)) &&
+    (raw.loginSession === undefined || (typeof raw.loginSession === 'string' && raw.loginSession.length <= 128)),
   );
   const endpoint: CutoverEndpoint = {
     pid: raw.pid as number,
@@ -192,6 +197,7 @@ function readEndpoint(profile: string): CutoverEndpoint {
     ...(raw.version !== undefined ? { version: raw.version as string } : {}),
     ...(raw.commit !== undefined ? { commit: raw.commit as string } : {}),
     ...(raw.region !== undefined ? { region: raw.region as string } : {}),
+    ...(typeof raw.loginSession === 'string' && raw.loginSession ? { loginSession: raw.loginSession } : {}),
   };
   const url = new URL(endpoint.baseUrl);
   requireMatch(url.origin === endpoint.baseUrl && url.port && Number(url.port) > 0);
@@ -204,7 +210,8 @@ function sameEndpoint(a: CutoverEndpoint, b: CutoverEndpoint) {
     && a.baseUrl === b.baseUrl
     && a.version === b.version
     && a.commit === b.commit
-    && a.region === b.region;
+    && a.region === b.region
+    && a.loginSession === b.loginSession;
 }
 
 function endpointMatches(profile: string, expected: CutoverEndpoint) {
@@ -464,6 +471,37 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
                 return { stage: rollback === 'reboot' ? 'awaiting_system_reboot' : 'endpoint' };
               }
               stage = 'startup';
+              if (error.kind === 'exit-reboot' && platform !== 'linux') {
+                const snap = ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+                const expectedBinding = binding();
+                const decision = evaluateAdoptedReboot({
+                  platform,
+                  adopted: isHostProfileAdopted(target),
+                  hostState: ports.hostState(plan),
+                  ledgerStage: recoveryStage(unavailableHost(target)),
+                  exitCode: error.exitCode ?? null,
+                  signalCode: null,
+                  currentBoot: boot,
+                  machine,
+                  expectedScope: profileWitnessScope(source, platform),
+                  expectedBinding,
+                  transport: snap.transport,
+                  witness: snap.reboot,
+                  existingCheckpoint: checkpoint,
+                });
+                if (decision.allow) {
+                  verify(false);
+                  const next = Object.freeze({ ...checkpoint, started: true, recovery: decision.recovery });
+                  await publish(next);
+                  verify(false);
+                  const rechecked = ports.readMacReceipt(join(source, 'handover-reboot.sqlite'));
+                  requireMatch(rechecked.reboot && rechecked.reboot.boot === decision.recovery.boot &&
+                    rechecked.reboot.fingerprint === decision.recovery.fingerprint &&
+                    (platform !== 'win32' || rechecked.reboot.clean === null) &&
+                    ports.hostState(plan) === 'absent' && !present(endpointFile) && isHostProfileAdopted(target));
+                  return { stage: 'awaiting_system_reboot' };
+                }
+              }
             }
             throw error;
           }
@@ -558,7 +596,13 @@ function verifyLinuxTarget(paths: LinuxPaths, allowPending: boolean): 'sealed' |
   }
 }
 
-export async function managedRoute(input: Installation, result?: string, diagnostic?: StartupDiagnostic) {
+export async function managedRoute(
+  input: Installation,
+  result?: string,
+  diagnostic?: StartupDiagnostic,
+  readLoginSession: () => Promise<string | null> = readMacLoginSessionId,
+) {
+  staleMacLoginSession = false;
   const { paths, source, target, file } = locations(input);
   if (result && result !== 'CLIENT') {
     if (result === 'REBOOT') {
@@ -603,7 +647,16 @@ export async function managedRoute(input: Installation, result?: string, diagnos
   if (isHostProfileAdopted(target, diagnostic)) {
     if (input.platform === 'linux' && verifyLinuxTarget(paths, !result) === 'pending') return 'coordinate';
     const probe = await probeHostEndpoint(target, expectedReleaseFor(input));
-    if (probe.status === 'live') return 'attach';
+    if (probe.status === 'live') {
+      if (input.platform === 'darwin' && probe.endpoint.loginSession) {
+        const currentSession = await readLoginSession().catch(() => null);
+        if (isMacLoginSessionStale(probe.endpoint.loginSession, currentSession)) {
+          if (!result) return 'coordinate';
+          staleMacLoginSession = true;
+        }
+      }
+      return 'attach';
+    }
     if (probe.status === 'incompatible') {
       if (result) throw recoveryFailure('BUSY');
       return 'coordinate';
@@ -686,11 +739,21 @@ let retirement: {
   input: Installation; resources: string; scope: string; owner?: Owner; check: () => void;
   credential?: DesktopCredentialKey; key?: Buffer; keyRefused?: boolean; checking?: Promise<ProfileCheck>;
 } | undefined;
-let postponed = false;
+let postponed: HostSwitchPostponeReason | false = false;
+let staleMacLoginSession = false;
 export function hasManagedRetirement() { return !!retirement; }
-export function managedSwitchPostponed() { return postponed; }
-export function postponeManagedSwitch() {
-  postponed = true;
+export function managedSwitchPostponed() { return postponed !== false; }
+export function managedSwitchPostponedReason(): HostSwitchPostponeReason | undefined {
+  return postponed === false ? undefined : postponed;
+}
+export function hasStaleMacLoginSessionNotice() { return staleMacLoginSession; }
+export function consumeStaleMacLoginSessionNotice() {
+  const pending = staleMacLoginSession;
+  staleMacLoginSession = false;
+  return pending;
+}
+export function postponeManagedSwitch(reason: HostSwitchPostponeReason = 'check') {
+  postponed = reason;
   retirement = undefined;
 }
 export async function checkManagedRetirement(limitMs = SWITCH_CHECK_LIMIT_MS): Promise<ProfileCheck | undefined> {
@@ -883,10 +946,24 @@ async function waitUntilReady<T>(action: (signal: AbortSignal) => Promise<T>) {
   finally { clearTimeout(timer); }
 }
 
+const STALE_STOP_NOT_STARTED_REASONS = new Set([
+  'tasks_running',
+  'requests_active',
+  'stop_rejected',
+  'stop_unauthorized',
+  'instance_changed',
+]);
+
 type ChildPorts = {
   preflight(signal: AbortSignal): Promise<number | null>;
   start(): Promise<Pick<ReturnType<typeof spawn>, 'pid' | 'exitCode' | 'signalCode'>>;
   stopHost?(endpoint: CutoverEndpoint, signal: AbortSignal): Promise<ControlledHostStopResult>;
+  stopStaleSessionHost?(
+    endpoint: CutoverEndpoint,
+    signal: AbortSignal,
+    options?: { readonly timeoutMs: number; readonly requestTimeoutMs: number; readonly idleWaitMs: number },
+  ): Promise<ControlledHostStopResult>;
+  readLoginSession?(): Promise<string | null>;
 };
 
 export async function runManagedCoordinator(input: Context, pid: number, binding: string, processes: ChildPorts) {
@@ -992,7 +1069,46 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
     if (isHostProfileAdopted(target)) {
       const plan = { ...input, source: windows ? target : input.source, target, sourceScope: physical(input.source, input.platform), argument: '--handover-to-host' } as const;
       if (input.platform === 'linux') verifyLinuxTarget(paths, probe.status === 'absent');
-      if (probe.status === 'live') {
+      const staleLoginSession = probe.status === 'live' && input.platform === 'darwin'
+        && Boolean(probe.endpoint.loginSession)
+        && isMacLoginSessionStale(
+          probe.endpoint.loginSession,
+          await (processes.readLoginSession ?? readMacLoginSessionId)().catch(() => null),
+        );
+      let keepLiveStaleSession = probe.status === 'live' && !staleLoginSession;
+      if (!keepLiveStaleSession && staleLoginSession && probe.status === 'live') {
+        const stopSignal = AbortSignal.timeout(REOPEN_START_LIMIT_MS);
+        const staleStopTiming = {
+          timeoutMs: REOPEN_START_LIMIT_MS,
+          requestTimeoutMs: STALE_STOP_REQUEST_TIMEOUT_MS,
+          idleWaitMs: STALE_STOP_IDLE_WAIT_MS,
+        };
+        const stopped = await (processes.stopStaleSessionHost
+          ? processes.stopStaleSessionHost(probe.endpoint, stopSignal, staleStopTiming)
+          : requestControlledHostStop(target, probe.endpoint, {
+              upgrade: false,
+              whenIdle: true,
+              unlessBusy: true,
+              ...staleStopTiming,
+              signal: stopSignal,
+            }));
+        if (stopped.status === 'stopped') {
+          const afterStop = await probeHostEndpoint(target, expectedRelease);
+          if (afterStop.status !== 'absent') throw recoveryFailure('VERIFY');
+        } else if (stopped.status === 'timeout') {
+          throw recoveryFailure('BUSY');
+        } else if (STALE_STOP_NOT_STARTED_REASONS.has(stopped.reason)) {
+          const afterStop = await probeHostEndpoint(target, expectedRelease);
+          if (afterStop.status === 'live' && sameEndpoint(afterStop.endpoint, probe.endpoint)) {
+            keepLiveStaleSession = true;
+          } else {
+            throw recoveryFailure('BUSY');
+          }
+        } else {
+          throw recoveryFailure('BUSY');
+        }
+      }
+      if (keepLiveStaleSession) {
         check();
         result = 'CLIENT';
       } else {
@@ -1007,12 +1123,12 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
           if (afterStop.status !== 'absent') throw recoveryFailure('VERIFY');
         }
         try {
-          let endpoint = probe.status !== 'incompatible' && hostStarting()
+          let endpoint = probe.status !== 'incompatible' && !staleLoginSession && hostStarting()
             ? await waitUntilReady(limit => ports.waitForAdmission(plan, limit).catch(ignoreAbandonedStart)) : undefined;
           if (!endpoint) {
             const left = input.platform === 'linux' ? undefined : readManagedReceipt(file, windows);
             if (left?.reboot?.boot === input.boot && !left.cleanExit) throw exitRebootError();
-            await ports.start(plan, probe.status === 'incompatible' ? signal : AbortSignal.timeout(REOPEN_START_LIMIT_MS));
+            await ports.start(plan, probe.status === 'incompatible' || staleLoginSession ? signal : AbortSignal.timeout(REOPEN_START_LIMIT_MS));
             endpoint = await waitUntilReady(limit => ports.waitForAdmission(plan, limit));
           }
           await authenticateCutoverClient(target, endpoint, expectedRelease);

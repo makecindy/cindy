@@ -69,6 +69,7 @@ import { setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import { aroundClientId, updateContent as updateMessageContent } from '@/lib/messageService';
 import { makerChatStore, type AskUserQuestionItem } from '@/lib/makerChatStore';
 import { toast } from '@/lib/toast';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { i18n } from '@/i18n';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -356,6 +357,24 @@ describe('ask_user 与 done 的时序', () => {
     } finally {
       for (const id of others) makerChatStore.purgeSession(id);
     }
+  });
+
+  it.each([
+    ['typed text', { customInput: 'Half an ans' }],
+    ['a chosen option', { selectedLabels: ['A'] }],
+    ['an answered page', { answers: { 'First?': 'yes' } }],
+    ['a picture', { attachments: [{ id: 'shot' } as AttachedFile] }],
+  ])('reports a half-filled question with %s until it is gone', async (_name, filled) => {
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    const empty = { requestId: 'async-1', currentIndex: 0, answers: {}, started: true, customInput: '' };
+    makerChatStore.setAskUserDraft(SESSION_ID, empty);
+    expect(await collectUnsentWork()).toEqual([]);
+    makerChatStore.setAskUserDraft(SESSION_ID, { ...empty, ...filled });
+    expect(await collectUnsentWork()).toEqual(['question']);
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
+    expect(await collectUnsentWork()).toEqual(['question']);
+    makerChatStore.purgeSession(SESSION_ID);
+    expect(await collectUnsentWork()).toEqual([]);
   });
 
   it('does not protect untouched cards or synchronous drafts', () => {

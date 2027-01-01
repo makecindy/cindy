@@ -14,10 +14,12 @@ import {
   patchCodexModelMaxContextWindow, prepareCodexGuestModelCatalog,
 } from '../../../desktop/src/main/maker-host/codex-custom-context-catalog.js';
 import { CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/codex-gateway-config.js';
+import { parseCodexAccountIdentity } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.js';
@@ -96,7 +98,7 @@ import type { createHostClaudeProxyRuntime } from './claude-proxy-runtime.js';
 import { createHostModelContext } from './model-context.js';
 import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.js';
 import type { createHostCompanionStart } from './companion-start.js';
-import { createHostStartOptions } from './start-options.js';
+import { createHostStartOptions, type HostStartOptionsPorts } from './start-options.js';
 import type { createHostSessionReader } from './companion-assembly.js';
 import { consumeHostReviewerStart } from './create-runtime-session.js';
 import { readNativeRewindPoint } from './m10/nativeRewindPoint.js';
@@ -105,9 +107,7 @@ import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/s
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
 import { createDesktopInputShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/desktop-input-shell-guard-hook.js';
 import { createMacosHeadlessChromeShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.js';
-import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
-import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
-import { heavyCommandLimit } from '../../../desktop/src/main/maker-host/cpu-pressure.js';
+import { sharedCodexCommandGate, sharedCommandGate } from '../../../desktop/src/main/maker-host/shared-command-gate.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
 import { isCurrentCodexImport, readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
@@ -118,6 +118,7 @@ import { createClaudeAutoPermissionFallbackCoordinator, setClaudeAutoClassifierU
 import { registerAgentProcess, registerCodexProcessRole } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
 import { resolveSessionCcDebugFile, trackSessionCcDebugFile } from '../../../desktop/src/main/logger.js';
 import { readCodexCompactionState } from '../../../desktop/src/main/maker-host/compaction-settings-store.js';
+import { derivePersistedSessionRetentionTokenSecretHex } from '../../../desktop/src/main/maker-ipc/retentionTokenSecretCore.js';
 import { explicitPorts } from './explicit-ports.js';
 import {
   PORTS_ONLY_CLAUDE_AND_CODEX_READ, PORTS_ONLY_CLAUDE_AND_PI_READ, PORTS_ONLY_CLAUDE_READS, PORTS_ONLY_CODEX_READS,
@@ -151,6 +152,7 @@ export interface HostAgentGraphOptions {
   providerGroupDevices?: Pick<import('./wave4/providerGroup/deviceDispatchCore.js').ProviderGroupDeviceDispatch, 'admitsDevice' | 'guardStarter'>;
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
+  fastPolicies?: HostStartOptionsPorts['fastPolicies'];
   sshCodex?: ReturnType<typeof createHostSshCodex>;
   claudeProxy?: ReturnType<typeof createHostClaudeProxyRuntime> | null;
   storage: MakerDeps['storage'];
@@ -409,6 +411,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
     afterLogout?: () => Promise<void>;
     systemLogin?: ReturnType<typeof createHostCodexSystemLogin>;
     isProfileHeld?: () => boolean;
+    profileHoldGeneration?: () => number;
     assertNativeLoginUsable?: () => void;
   }) {
   const invalidate = native?.invalidate;
@@ -514,16 +517,18 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
       }
       return gatewayState;
     },
-    async triggerLogin(options?: AuthLoginOptions) {
+    async triggerLogin(options?: AuthLoginOptions & { signal?: AbortSignal }) {
       if (!accounts) throw new Error('Codex account service is unavailable');
       if (logoutOperation) await logoutOperation.catch(() => undefined);
       const logoutsAtStart = logoutsStarted;
+      const holdGeneration = native?.profileHoldGeneration?.();
+      const writable = () => current() && !isProfileHeld() && holdGeneration === native?.profileHoldGeneration?.();
       loginOperationsInFlight += 1;
       try {
-        const result = await accounts.loginCodexAccount('openai', current, undefined, {
-          mode: options?.mode === 'device-code' ? 'device-code' : 'browser', onProgress: options?.onProgress,
+        const result = await accounts.loginCodexAccount('openai', writable, undefined, {
+          mode: options?.mode === 'device-code' ? 'device-code' : 'browser', onProgress: options?.onProgress, signal: options?.signal,
         });
-        if (!result.ok || !current()) return { authenticated: false, errorReason: result.reason ?? 'owner_changed' };
+        if (!result.ok || !writable()) return { authenticated: false, errorReason: result.reason ?? 'owner_changed' };
         if (logoutsStarted !== logoutsAtStart) return { authenticated: false, errorReason: 'login_cancelled' };
         const invalidated = readHostCodexInvalidation(codexHome, systemAuthPath);
         if (invalidated) {
@@ -590,6 +595,12 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
     },
   });
   return Object.assign(adapter, {
+    async getSignedInAccountKey(opts?: AuthAdapterOptions): Promise<string | undefined> {
+      const home = (await adapter.getAuthEnv(opts?.providerId === 'openai' ? { ...opts, providerId: null } : opts)).CODEX_HOME;
+      const login = await readFile(path.join(home, 'auth.json'), 'utf8').catch(() => '');
+      try { JSON.parse(login); } catch { return undefined; }
+      return JSON.stringify([home, parseCodexAccountIdentity(login)?.principal ?? createHash('sha256').update(login).digest('hex')]);
+    },
     verifyRecoveryWithAccountRpc: <T>(read: () => Promise<T>) => recoveryVerifier.verifyRecoveryWithAccountRpc(read),
   });
 }
@@ -704,7 +715,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         await options.codexRuntime!.authBoundary.afterLogout();
       },
       systemLogin: options.codexRuntime!.systemLogin,
-      isProfileHeld: options.isProfileHeld,
+      isProfileHeld: options.isProfileHeld, profileHoldGeneration: options.profileHoldGeneration,
       assertNativeLoginUsable: () => options.codexRuntime!.assertNativeLoginUsable(),
     } : { isProfileHeld: options.isProfileHeld });
   options.codexRuntime?.setLocalHostRetirement(async (reason, preserveSubscriptionAccounts) => {
@@ -743,7 +754,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const startOptions = createHostStartOptions({
     onWorktreeChanged: options.onWorktreeChanged,
     assertWritable: options.assertWritable, profileHoldGeneration: options.profileHoldGeneration,
-    modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
+    modelContext, companion: options.companion, fastPolicies: options.fastPolicies ?? null, logger: LOGGER,
     personalizationChanged: options.personalizationChanged,
     ensureProviderCatalog: options.ensureProviderCatalog,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
@@ -797,13 +808,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getCodexHome: () => path.join(options.userDataDir, 'codex-home'), getCodexBinaryPath: resolveCodexBinaryPath,
   }) : null;
   const piModelResolvers = createPiModelResolvers({ getCatalog: modelContext.getSelectableCatalog, resolveContextProviderId: modelContext.resolveContextProviderId });
-  const commandConcurrencyGate = createCommandConcurrencyGate({
-    readMaxConcurrent: () => {
-      const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
-      return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
-    },
-    log: LOGGER.child('command-gate'),
-  });
+  const commandConcurrencyGate = sharedCommandGate();
   const claudeCommandGate: ClaudeCommandGateAdapter = {
     bindQuery: (queryScope) => ({
       hooks: mergeClaudeHooks(
@@ -818,6 +823,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       ),
       releaseTool: (toolUseId, reason) =>
         commandConcurrencyGate.release(toolUseId, reason, queryScope.scopeId),
+      releaseLaunchedTool: (toolUseId, reason) =>
+        commandConcurrencyGate.releaseForeground(toolUseId, reason, queryScope.scopeId),
+      moveToolToBackground: (toolUseId, reason) =>
+        commandConcurrencyGate.moveToBackground(toolUseId, reason, queryScope.scopeId),
       releaseScope: (reason, options) =>
         commandConcurrencyGate.releaseSession(queryScope.scopeId, reason, options),
     }),
@@ -843,6 +852,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),
     reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
     toolLoopReviewer: autoReview.toolLoopReviewer,
+    trackClaudeRequestSession: claudeProxy?.trackRequestSession,
     registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),
     getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),
     resolveClaudeSubagentModelAccess: createHostClaudeSubagentModelAccess({
@@ -914,6 +924,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           return resolveCodexBinaryPath();
         },
         logger: LOGGER,
+        codexCommandGate: sharedCodexCommandGate(),
         registerLocalCodexAppServerProcess: ({ pid, role, child }) => registerCodexProcessRole(pid, role, child),
         getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
         getMcpToolApprovalEvidence: undefined,
@@ -1072,6 +1083,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           },
         }),
         derivePiProxySessionToken: undefined,
+        derivePiModelRequestRetentionSecret: (sessionId) => derivePersistedSessionRetentionTokenSecretHex(sessionId),
         getRemoteAgentFileOps: undefined,
         getRemotePiAgentProxyEnv: undefined,
         getRemotePiFileOps: undefined,
@@ -1085,7 +1097,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       }))
     : null;
   const { subscriptionAccounts } = config;
-  subscriptionAccounts?.attachCodex(codex);
+  subscriptionAccounts?.attachCodex(codex, codexAuth);
   const onAccounts = <T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T => subscriptionAccounts?.wrap(agent, {
     readProviderGroupBinding: options.readProviderGroupBinding, routedAccount: readModelGroupRoutedAccount, ...routing,
   }) ?? agent;

@@ -3,6 +3,7 @@ import { ProviderShareCustodySection } from './ProviderShareCustodySection';
 import { ProviderShareVisibilitySection } from './ProviderShareVisibilitySection';
 import { SubscriptionFastSetting } from './SubscriptionFastSetting';
 import { RemoteModelAccessSection, RemoteModelAccessDialog } from './RemoteModelAccessSection';
+import { ShareAccountStrategySection } from './ShareAccountStrategySection';
 import { RemoteAgentLimitsSection, type RemoteAgentLimitsDraftsState } from './RemoteAgentLimitsSection';
 import { ProviderSharePaneHeader } from './ProviderSharePaneHeader';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -16,7 +17,9 @@ import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDev
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { usePluginEngines, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { isSubscriptionProvider } from '../../../shared/subscriptionAccounts';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { ProviderGroupSection } from '@/features/provider-group/ProviderGroupSection';
@@ -204,13 +207,11 @@ export function ProviderShareManagePage({
 
   useEffect(() => {
     if (!deviceId) return;
-    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 5_000);
-    return () => window.clearInterval(timer);
+    return startUnlockedInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 5_000);
   }, [deviceId, load]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void loadHistory(); }, 60_000);
-    return () => window.clearInterval(timer);
+    return startUnlockedInterval(() => { if (document.visibilityState !== 'hidden') void loadHistory(); }, 60_000);
   }, [loadHistory]);
 
   const { members, requests, reshares, unusedLinks, linksSupported } = useMemo(() => {
@@ -392,6 +393,9 @@ export function ProviderShareManagePage({
     ? undefined
     : (deviceId ? remoteCatalog.providers : providers).find((provider) => provider.id === providerId);
   const sharesClaudeEmail = !isPluginEngine && sharesClaudeLoginEmail(providerForApproval);
+  const accountPoolKind = isPluginEngine || providerForApproval?.subscriptionPoolAlias ? undefined
+    : isSubscriptionProvider(providerId) ? providerId
+      : providerForApproval?.subscriptionAccountPool ?? providerForApproval?.subscriptionPool;
   const providerClassificationReady = isPluginEngine
     ? (deviceId
         ? remotePluginEngines.engines !== null && remotePluginEngines.engines.some((engine) => engine.providerId === providerId)
@@ -472,13 +476,15 @@ export function ProviderShareManagePage({
           role="status"
           className="mt-4 shrink-0 rounded-lg bg-[var(--surface-chip)] px-3 py-2.5 text-12 leading-[1.5] text-[var(--text-secondary)]"
         >
-          {gate === 'remote-off'
-            ? t('providerShare.manage.gateRemoteControl')
-            : gate === 'invocation-off'
-              ? t('providerShare.manage.gateInvocation')
-              : loadFailed
-                ? t(deviceId && loadErrorKey ? loadErrorKey : 'providerShare.manage.loadFailed')
-                : t('providerShare.manage.notReady')}
+          {state?.unsupported
+            ? t('hostClient.shareOut')
+            : gate === 'remote-off'
+              ? t('providerShare.manage.gateRemoteControl')
+              : gate === 'invocation-off'
+                ? t('providerShare.manage.gateInvocation')
+                : loadFailed
+                  ? t(deviceId && loadErrorKey ? loadErrorKey : 'providerShare.manage.loadFailed')
+                  : t('providerShare.manage.notReady')}
         </p>
       )}
 
@@ -664,6 +670,10 @@ export function ProviderShareManagePage({
       <RemoteModelAccessSection key={`models:${deviceId ?? 'local'}:${providerId}`} providerId={providerId} deviceId={deviceId}
         {...(providerForApproval?.subscriptionPoolAlias ? { poolName: (deviceId ? remoteCatalog.providers : providers)
           .find(entry => entry.id === (providerForApproval.subscriptionPoolTarget ?? 'openai'))?.name ?? 'OpenAI' } : {})} />
+      {(isPluginEngine || accountPoolKind) && (
+        <ShareAccountStrategySection key={`accounts:${deviceId ?? 'local'}:${providerId}`}
+          providerId={providerId} poolKind={accountPoolKind} deviceId={deviceId} />
+      )}
 
       {!isPluginEngine && (
         <ProviderGroupSection

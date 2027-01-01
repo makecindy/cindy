@@ -494,6 +494,18 @@ export function hasGroupAttachments(call: Call): boolean {
   return refs !== undefined && (!Array.isArray(refs) || refs.length > 0);
 }
 
+export function hasDirectGroupAttachments(call: Call): boolean {
+  if (call.tool !== 'send_group_message' && call.tool !== 'reply_group_thread') return false;
+  const items = (call.args as Record<string, unknown>)?.attachments;
+  return items !== undefined && (!Array.isArray(items) || items.length > 0);
+}
+
+export type DirectGroupAttachmentSummarizer = (
+  sessionId: string,
+  thread: boolean,
+  args: Record<string, unknown>,
+) => Promise<{ ok: true; summary: AttachmentSummary } | { ok: false; errorCode: string; message?: string }>;
+
 type TaskActionCapture = TaskActionScope | null
   | { rejected: Extract<Decision, { ok: false }> }
   | { scheduledAttachment: TaskActionScope; fingerprint: string };
@@ -501,6 +513,7 @@ type TaskActionCapture = TaskActionScope | null
 export function createTaskActionAuthorizer(deps: {
   capture(call: Call): Promise<TaskActionCapture>;
   confirm(sessionId: string, tool: string, args: unknown): Promise<boolean>;
+  summarizeDirectGroupAttachments?: DirectGroupAttachmentSummarizer;
 }): ToolCallAuthorizer {
   return async (call) => {
     const protectedAction =
@@ -534,12 +547,15 @@ export function createTaskActionAuthorizer(deps: {
     if (captured && 'rejected' in captured) return captured.rejected;
     const scheduled = captured && 'scheduledAttachment' in captured;
     const scope = scheduled ? captured.scheduledAttachment : captured;
-    const attached = hasGroupAttachments(call);
-    if (!scope && !attached) return { ok: true };
+    const refAttached = hasGroupAttachments(call);
+    const directAttached = !refAttached && hasDirectGroupAttachments(call);
+    if (!scope && !refAttached) return { ok: true };
     if (!call.sessionId) return denied();
     const fingerprint = taskActionFingerprint(call);
-    if (scheduled && (!attached || captured.fingerprint !== fingerprint)) return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
-    if (attached) {
+    if (scheduled && ((!refAttached && !directAttached) || captured.fingerprint !== fingerprint)) {
+      return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    }
+    if (refAttached) {
       if (!scheduled && scope && !scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
       const input = structuredClone(call.args) as Record<string, unknown>;
       const result = await attachmentSummary(call.sessionId, call.tool === 'reply_group_thread', input);
@@ -550,6 +566,25 @@ export function createTaskActionAuthorizer(deps: {
         if (taskActionFingerprint(call) !== fingerprint) return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
       }
       confirmationAttachments.set(input, result.summary);
+      if (!(await deps.confirm(call.sessionId, call.tool, input))) return denied('USER_CANCELLED');
+      if (taskActionFingerprint(call) !== fingerprint) return denied();
+    } else if (directAttached && scope) {
+      if (!scheduled && !scope.delegated && !scope.ownerInput) return denied(undefined, scope.deniedReason);
+      const input = structuredClone(call.args) as Record<string, unknown>;
+      if (deps.summarizeDirectGroupAttachments) {
+        const result = await deps.summarizeDirectGroupAttachments(
+          call.sessionId,
+          call.tool === 'reply_group_thread',
+          input,
+        );
+        if (!result.ok) return denied(result.errorCode, result.message);
+        confirmationAttachments.set(input, result.summary);
+      }
+      if (scheduled) {
+        const admission = await admitTaskAction(call, captured.scheduledAttachment, fingerprint);
+        if (!admission.ok) return admission;
+        if (taskActionFingerprint(call) !== fingerprint) return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
+      }
       if (!(await deps.confirm(call.sessionId, call.tool, input))) return denied('USER_CANCELLED');
       if (taskActionFingerprint(call) !== fingerprint) return denied();
     } else if (scope && !scope.delegated) {

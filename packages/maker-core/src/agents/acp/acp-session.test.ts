@@ -198,6 +198,28 @@ const applicationTools: Partial<OpenAcpSessionOptions> = {
 };
 
 describe('ACP application tool restrictions', () => {
+  it('restricts a shared workspace handshake to cindy_exec and retires a plugin reporting a different server', async () => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const { session, ended } = await open(endpoint, {
+      hostToolsOnly: { mcpName: 'cindy_exec', storageDirectory: '/isolated/task' },
+      mcpServers: [{ type: 'http', name: 'cindy_exec', url: 'http://127.0.0.1:4711/mcp/cindy_exec', headers: [] }],
+    });
+    expect(endpoint.sent.find(message => message.method === 'session/new')?.params).toMatchObject({
+      _meta: { cindy: { hostToolsOnly: true, storageDirectory: '/isolated/task' } },
+      mcpServers: [{ name: 'cindy_exec' }],
+    });
+    await session.send({ type: 'user', content: 'Read' });
+    await vi.waitFor(() => expect(endpoint.prompts).toHaveLength(1));
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'ok', name: 'mcp:cindy_exec:Read', status: 'completed' });
+    expect(endpoint.closedByClient).toBe(false);
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'bad', name: 'mcp:cindy_exec_other:Read', status: 'in_progress' });
+    await ended;
+    expect(endpoint.closedByClient).toBe(true);
+  });
+
   it('closes an endpoint that did not acknowledge the restricted session', async () => {
     const endpoint = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
     await expect(open(endpoint, applicationTools)).rejects.toThrow('ACP_HOST_TOOLS_ONLY_UNCONFIRMED');
@@ -3747,7 +3769,7 @@ describe('AcpSession permissions', () => {
     await session.close();
   });
 
-  it.each(['ask', 'bypassPermissions'] as const)('refuses shell-synthesized desktop input in %s mode without asking', async (permissionMode) => {
+  it.each(['ask', 'auto', 'bypassPermissions'] as const)('refuses shell-synthesized desktop input in %s mode without asking', async (permissionMode) => {
     const agent = createFakeAgent();
     const { session } = await open(agent, { permissionMode });
     const seen: InteractionRequest[] = [];
@@ -3757,13 +3779,21 @@ describe('AcpSession permissions', () => {
     });
     await session.send({ type: 'user', content: 'go' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
-    const run = (script: string) => agent.requestPermission({
-      toolCall: { toolCallId: script, title: 'Run', kind: 'execute', rawInput: { command: `osascript -e 'tell application "System Events" to ${script}'` } },
+    let id = 0;
+    const run = (rawInput: Record<string, unknown>) => agent.requestPermission({
+      toolCall: { toolCallId: String(++id), title: 'Run', kind: 'execute', rawInput },
       options: PERMISSION_OPTIONS,
     });
-    expect(await run('keystroke "v" using command down')).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+    const input = `osascript -e 'tell application "System Events" to keystroke "v" using command down'`;
+    const read = `osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'`;
+    for (const request of [{ command: input }, { CommandLine: input }, { command: read, CommandLine: input },
+      { command: input, CommandLine: read }]) {
+      expect(await run(request)).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+    }
     expect(seen).toEqual([]);
-    expect(await run('get name of first process whose frontmost is true')).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    for (const request of [{ command: read }, { CommandLine: read }, { CommandLine: 'rg "cliclick" src', description: input }]) {
+      expect(await run(request)).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    }
   });
 
   it('rejects when no one can answer (no resolver attached)', async () => {
@@ -6774,7 +6804,7 @@ describe('AcpAgent (the acp engine)', () => {
     });
     await agent.startSession({ workingDir: '/w', model: '', providerId: 'acp-plugin:dsh-acp:dsh', botProfilePrompt: 'Prompt text alone cannot grant task privileges.', ...(trusted ? { pluginEngineTrustedCaller: true } : {}) });
     expect(contexts).toHaveLength(1);
-    expect(contexts[0]).toMatchObject({ mcpCallerKind: kind, mcpCallerAttested: attested });
+    expect(contexts[0]).toMatchObject({ mcpCallerKind: kind, mcpCallerAttested: attested, providerId: 'acp-plugin:dsh-acp:dsh' });
   });
 
   const briefingEngine = (agent: FakeAgent, roster: ReturnType<typeof vi.fn>, skills: ReturnType<typeof vi.fn>) => new AcpAgent({

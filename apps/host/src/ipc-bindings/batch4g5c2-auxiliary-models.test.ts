@@ -142,7 +142,7 @@ async function createHarness(t: TestContext, options: {
     { id: 'fixture/first', name: 'Fixture First', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
     { id: 'fixture/second', name: 'Fixture Second', contextWindow: 128_000, agents: ['claude-code', 'codex', 'pi'] },
   ]);
-  cleanups.push(() => setXdGatewayModels([]));
+  cleanups.push(() => { setXdGatewayModels([]); });
   const gateway = await mockGateway(cleanup => { cleanups.push(cleanup); });
   getModelAccessCredentialsStore().setServerCredentials(gateway.url);
 
