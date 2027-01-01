@@ -1,6 +1,6 @@
 import audio from '@ohos.multimedia.audio';
-import access from '@ohos.abilityAccessCtrl';
 import util from '@ohos.util';
+import { isAudioInterruption, requestMicrophonePermission } from './audioAccess';
 
 const PLAYBACK_LEVEL_INTERVAL_MS = 50;
 const PCM16_MONO_BYTES_PER_SAMPLE = 2;
@@ -32,15 +32,15 @@ function playbackLevel(buffer, byteOffset, byteLength) {
   return Math.min(1, (3.5 / 32768) * Math.sqrt(energy / samples.length));
 }
 
-export async function callPermission(context) {
-  const result = await access.createAtManager().requestPermissionsFromUser(context, ['ohos.permission.MICROPHONE']);
-  return result.authResults?.[0] === 0 ? 'granted' : 'denied';
+export function callPermission(context, shouldContinue) {
+  return requestMicrophonePermission(context, shouldContinue);
 }
 
 export async function callAudio(options) {
   let microphone,
     speaker,
     closed = false,
+    interrupted = false,
     muted = false,
     buffered = 0,
     playId = null,
@@ -65,8 +65,16 @@ export async function callAudio(options) {
     queue.length = 0;
     buffered = 0;
     await Promise.all(
-      [microphone, speaker].map(async (device) => {
+      [
+        [microphone, ['readData', 'audioInterrupt']],
+        [speaker, ['writeData', 'audioInterrupt']],
+      ].map(async ([device, events]) => {
         if (!device) return;
+        for (const event of events) {
+          try {
+            device.off?.(event);
+          } catch {}
+        }
         try {
           await device.stop();
         } catch {
@@ -109,10 +117,13 @@ export async function callAudio(options) {
         timestampSource: 'delivery',
       });
     });
-    microphone.on('audioInterrupt', (event) => {
-      if (!closed && event.eventType === audio.InterruptType.INTERRUPT_TYPE_BEGIN)
-        options.onError(Error('AUDIO_INTERRUPTED'));
-    });
+    const handleInterrupt = (event) => {
+      if (closed || interrupted || !isAudioInterruption(audio, event)) return;
+      interrupted = true;
+      options.onError(Error('AUDIO_INTERRUPTED'));
+    };
+    microphone.on('audioInterrupt', handleInterrupt);
+    speaker.on('audioInterrupt', handleInterrupt);
     speaker.on('writeData', (buffer) => {
       const dest = new Uint8Array(buffer);
       dest.fill(0);

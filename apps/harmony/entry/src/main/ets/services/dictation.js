@@ -1,17 +1,19 @@
 import audio from '@ohos.multimedia.audio';
-import access from '@ohos.abilityAccessCtrl';
 import util from '@ohos.util';
 import speechRecognizer from '@hms.ai.speechRecognizer';
+import { isAudioInterruption, requestMicrophonePermission } from './audioAccess';
 
 export function dictation(ctx, update, complete) {
   const id = util.generateRandomUUID(true);
   let engine, mic, ended = false, finishing = false, partial = '', finalText = '';
   let remainder = new Uint8Array(0), timer;
+  const recognizedText = () => (finalText + partial).trim();
   async function releaseMic() {
     const captured = mic;
     mic = null;
     if (captured) {
-      try { captured.off('readData'); } catch {}
+      try { captured.off?.('audioInterrupt'); } catch {}
+      try { captured.off?.('readData'); } catch {}
       try { await captured.stop(); } catch {}
       try { await captured.release(); } catch {}
     }
@@ -36,19 +38,19 @@ export function dictation(ctx, update, complete) {
     update('正在转写');
     try {
       engine.finish(id);
-      if (!ended) timer = setTimeout(() => end('', '语音识别超时，请重试'), 8000);
-    } catch { end('', '无法完成语音识别'); }
+      if (!ended) timer = setTimeout(() => end(recognizedText(), '语音识别超时，请重试'), 8000);
+    } catch { end(recognizedText(), '无法完成语音识别'); }
   }
   async function start() {
-    const result = await access.createAtManager().requestPermissionsFromUser(ctx, ['ohos.permission.MICROPHONE']);
+    const permission = await requestMicrophonePermission(ctx, () => !ended);
     if (ended) return;
-    if (result.authResults[0] !== 0) throw new Error('请在系统设置中允许 Cindy 使用麦克风');
+    if (permission !== 'granted') throw new Error('请在系统设置中允许 Cindy 使用麦克风');
     timer = setTimeout(() => end('', '设备未能启动离线语音识别'), 15000);
     const created = await speechRecognizer.createEngine({ language: 'zh-CN', online: 1 });
     if (ended) { created.shutdown(); return; }
     engine = created;
     engine.setListener({
-      onStart: () => { if (!ended && !finishing) beginCapture().catch(() => end('', '麦克风无法录音')); },
+      onStart: () => { if (!ended && !finishing) beginCapture().catch(() => end(recognizedText(), '麦克风无法录音')); },
       onEvent() {},
       onResult: (sid, result) => {
         if (sid !== id || ended) return;
@@ -57,7 +59,7 @@ export function dictation(ctx, update, complete) {
         update(finishing ? '正在转写' : '录音中', finalText + partial);
       },
       onComplete: sid => { if (sid === id) end(finalText + partial, finalText || partial ? '' : '没有识别到语音'); },
-      onError: (sid, code) => { if (sid === id) end('', '语音识别不可用（' + code + '）'); }
+      onError: (sid, code) => { if (sid === id) end(recognizedText(), '语音识别不可用（' + code + '）'); }
     });
     engine.startListening({ sessionId: id, audioInfo: { audioType: 'pcm', sampleRate: 16000, soundChannel: 1, sampleBit: 16 } });
   }
@@ -67,20 +69,22 @@ export function dictation(ctx, update, complete) {
       capturerInfo: { source: audio.SourceType.SOURCE_TYPE_VOICE_RECOGNITION, capturerFlags: 0 } });
     if (ended || finishing) { await source.release(); return; }
     mic = source;
-    source.on('audioInterrupt', event => { if (event.eventType === audio.InterruptType.INTERRUPT_TYPE_BEGIN) end('', '录音已中断'); });
+    source.on('audioInterrupt', event => {
+      if (!ended && !finishing && isAudioInterruption(audio, event)) end(recognizedText(), '录音已中断');
+    });
     source.on('readData', buffer => {
       if (ended || finishing) return;
       const bytes = new Uint8Array(remainder.length + buffer.byteLength);
       bytes.set(remainder); bytes.set(new Uint8Array(buffer), remainder.length);
       let i = 0;
       try { for (; i + 640 <= bytes.length; i += 640) engine.writeAudio(id, bytes.slice(i,i+640)); }
-      catch { end('', '录音已中断'); return; }
+      catch { end(recognizedText(), '录音已中断'); return; }
       remainder = bytes.slice(i);
     });
     await source.start();
     if (ended || finishing) return;
     update('录音中'); clearTimeout(timer); timer = setTimeout(finish, 58000);
   }
-  start().catch(error => end('', typeof error?.code === 'number' ? '设备离线语音不可用（' + error.code + '）' : error.message || '设备离线语音不可用'));
+  start().catch(error => end(recognizedText(), typeof error?.code === 'number' ? '设备离线语音不可用（' + error.code + '）' : error.message || '设备离线语音不可用'));
   return { cancel: () => end('',''), finish };
 }
