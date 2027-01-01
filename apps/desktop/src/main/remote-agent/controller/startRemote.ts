@@ -1065,7 +1065,8 @@ async function prepareAndStartRemoteAgentSession(
     let startupSwitchToken: string | undefined;
     let reopenOfferReceivedAt: number | undefined;
     let offeredTrace: RelaySwitchTrace | undefined;
-    const offerTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
+    const { groupSwitchToken } = payload;
+    const offerTrace = groupSwitchToken ? deps.groupSwitch?.trace : undefined;
     const replacementTrace = offerTrace?.forOpen(runId);
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
@@ -1362,7 +1363,7 @@ async function prepareAndStartRemoteAgentSession(
           deps.onStartupOpenRequest?.();
           offerTrace.handoffTo(replacementTrace);
         } : deps.onStartupOpenRequest, !!assertOffer,
-        assertOffer ? { signal, assertCurrent: () => assertOffer(payload.groupSwitchToken) } : undefined);
+        assertOffer ? { signal, assertCurrent: () => assertOffer(groupSwitchToken) } : undefined);
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
@@ -1740,15 +1741,16 @@ async function prepareAndStartRemoteAgentSession(
       let retriedCacheMiss = false;
       let runId = firstRun;
       for (;;) {
+        const attemptPayload = payload;
         try {
           openDispatched = true;
           const client = await timing.measure('remote-open', () =>
-            openRun(payload, reconnect, onOpened, reporting, runId),
+            openRun(attemptPayload, reconnect, onOpened, reporting, runId),
           );
           status = 'ok';
           return client;
         } catch (error) {
-          if (payload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
+          if (attemptPayload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
             retriedCacheMiss = true;
             requireOpen();
             deps.log?.warn('remote agent: retrying open with full personal and managed skills after cache miss', {
