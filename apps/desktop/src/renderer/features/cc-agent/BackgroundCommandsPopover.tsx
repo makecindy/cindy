@@ -174,7 +174,22 @@ function BackgroundCommandsList({
           onClick={() => {
             const focusTaskId =
               single && inputs.taskUpdates.get(single)?.taskType === 'local_bash' ? single : undefined;
-            void settleUserSidebarOpen(openBackgroundTasksTab(sessionId, focusTaskId ? { focusTaskId } : undefined));
+            const singleEntry = focusTaskId
+              ? entries.find((entry) => entry.taskId === focusTaskId)
+              : undefined;
+            void settleUserSidebarOpen(
+              openBackgroundTasksTab(
+                sessionId,
+                focusTaskId
+                  ? {
+                      focusTaskId,
+                      focusTaskKind: 'bash',
+                      ...(singleEntry?.title ? { focusTaskTitle: singleEntry.title } : {}),
+                      ...(singleEntry?.command ? { focusTaskCommand: singleEntry.command } : {}),
+                    }
+                  : undefined,
+              ),
+            );
             onNavigate();
           }}
           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"

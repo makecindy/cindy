@@ -23,6 +23,7 @@ import {
   hasOlderMessagesAfterReopen,
   shouldKeepOlderMessagesAffordance,
 } from '@/session/messagePaging';
+import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { HistoryViewController, historyViewEndMs, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
@@ -130,7 +131,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     leavingMissingSession, isExplicitRemoteNotFoundError, isRestoringSession, confirmRestoredSession: vi.fn(),
     returnFromMissingSession: vi.fn(() => { leavingMissingSession.current = isRestoringSession(); }),
     params: { resourceKind: '' }, readRouteParam: (value: string) => value, t: (key: string) => key,
-    mobileDebugLog: vi.fn(), sessionOpenFor, historyViewEndMs,
+    mobileDebugLog: vi.fn(), sessionOpenFor, historyViewEndMs, isTransientRemoteError,
     getMobileAuthOwner: () => ({ accountId: 'u1', accountKey: 'global:u1', generation: 1 }),
     buildRemoteHistoryFreshnessKey,
     remoteHistoryAvailable,
@@ -140,6 +141,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
+    watchHistorySession: undefined as undefined | ((peer: string, id: string, ready: () => void) => () => void),
     beginTaskSync: vi.fn((_device: string, _session: string): LatestReadHandle | undefined => undefined),
     reopenLink: async () => undefined, openLink: async () => undefined,
     subscribe: async () => undefined,
@@ -412,14 +414,27 @@ describe('production session recovery callbacks', () => {
   });
 
   it.each([
+    { signal: 'ready-loading', ack: false }, { signal: 'early-failure', ack: false }, { signal: 'peer-reset', ack: false },
+    { signal: 'ready-during-open', ack: false }, { signal: 'ready-during-open', ack: true },
+    { signal: 'slow-open', ack: false }, { signal: 'slow-open', ack: true },
     { signal: 'active', ack: true }, { signal: 'active', ack: false },
     { signal: 'sent', ack: true }, { signal: 'sent', ack: false },
     { signal: 'quick', ack: true }, { signal: 'same', ack: true }, { signal: 'invalid', ack: true }, { signal: 'metadata', ack: true },
-  ])('checks the cached page before ACK only when a newer message is indicated ($signal, ack=$ack)', async ({ signal, ack }) => {
+  ])('rechecks stale history during slow recovery or with evidence of a newer message ($signal, ack=$ack)', async ({ signal, ack }) => {
     vi.useFakeTimers();
     const f = fixture(true);
     const start = Date.parse(session.updatedAt) + 5000;
-    const early = signal === 'active' || signal === 'sent';
+    const loading = signal === 'ready-loading';
+    const failure = signal === 'early-failure' || signal === 'peer-reset';
+    const duringOpen = signal === 'ready-during-open' || loading || failure;
+    const slowOpen = signal === 'slow-open' || duringOpen;
+    const unsubscribe = vi.fn();
+    if (duringOpen) f.bindings.watchHistorySession = (_peer, _id, ready) => {
+      setTimeout(() => { ready(); ready(); }, 400);
+      return unsubscribe;
+    };
+    if (slowOpen) f.bindings.openLink = () => new Promise<undefined>(done => setTimeout(() => done(undefined), 25_000));
+    const early = signal === 'active' || signal === 'sent' || slowOpen;
     const sentTimes: Record<string, string> = {
       sent: new Date(start).toISOString(), quick: new Date(start).toISOString(), same: session.updatedAt, invalid: 'unknown',
     };
@@ -437,6 +452,18 @@ describe('production session recovery callbacks', () => {
         { id: 'old', clientId: 'old', role: 'user', content: 'old', createdAt: session.updatedAt },
       ], false),
     }));
+    if (failure) read.mockRejectedValueOnce(signal === 'peer-reset'
+      ? Object.assign(new Error('session closed'), { code: 'PEER_RESET' })
+      : new Error('[INVOKE_TIMEOUT] page'));
+    if (loading) {
+      const snapshot = view.getSnapshot;
+      let busy = true;
+      vi.spyOn(view, 'getSnapshot').mockImplementation(() => ({ ...snapshot(), loading: busy }));
+      vi.spyOn(view, 'subscribe').mockImplementation(listener => {
+        const timer = setTimeout(() => { busy = false; listener(); }, 250);
+        return () => clearTimeout(timer);
+      });
+    }
     f.bindings.historyView.view = view;
     let identity: number | null = null;
     f.bindings.waitForCachedSubscription = waitForCachedSubscription;
@@ -444,17 +471,29 @@ describe('production session recovery callbacks', () => {
     const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
     coordinator.setContext('d1:s1:open');
     const refresh = coordinator.request({ reason: 'passive-refresh' });
-    await vi.advanceTimersByTimeAsync(200);
-    expect(read).toHaveBeenCalledTimes(signal === 'active' ? 1 : 0);
+    if (duringOpen) {
+      await vi.advanceTimersByTimeAsync(400);
+      if (loading) {
+        expect(read).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(250);
+      }
+      expect(read).toHaveBeenCalledOnce();
+      if (failure) expect(view.getSnapshot().error).toBeTruthy();
+      else expect(historyViewEndMs(view.getSnapshot())).toBe(start);
+      expect(unsubscribe).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(duringOpen ? 24_800 : slowOpen ? 25_200 : 200);
+    if (duringOpen) expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(signal === 'active' || duringOpen ? 1 : 0);
     if (signal !== 'quick') await vi.advanceTimersByTimeAsync(500);
     expect(read).toHaveBeenCalledTimes(early ? 1 : 0);
-    expect(historyViewEndMs(view.getSnapshot())).toBe(early ? start : Date.parse(session.updatedAt));
+    expect(historyViewEndMs(view.getSnapshot())).toBe(early && !failure ? start : Date.parse(session.updatedAt));
     expect(f.maker.getSession).not.toHaveBeenCalled();
     expect(f.state.readAck).toBeNull();
     if (ack) identity = 12;
     await vi.advanceTimersByTimeAsync(2000);
     await refresh;
-    expect(read).toHaveBeenCalledTimes(early && ack ? 2 : 1);
+    expect(read).toHaveBeenCalledTimes((early && ack) || failure ? 2 : 1);
     expect(f.bindings.setContentSyncedKey).toHaveBeenCalledWith(ack ? JSON.stringify(['d1', 's1', 1, 12]) : null);
   });
 
@@ -1479,8 +1518,10 @@ describe('destructive remote history pushes', () => {
     const push = { channel: 'local-db:sessions:patched', payload: { sessionId: 's', patch: operation === 'clear'
       ? { clearedAt: '2026-09-08T01:00:00Z' } : { status: 'archived' } } };
     const compiled = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const route = new Function('push', 'env', 'findRemoteHistoryView', 'remoteSessionStore', 'SESSION_SYNC_CHANNEL', compiled);
-    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store, SESSION_SYNC_CHANNEL);
+    const route = new Function('push', 'env', 'findRemoteHistoryView', 'remoteSessionStore', 'remoteBotChangedListeners', 'SESSION_SYNC_CHANNEL', compiled);
+    const changed = vi.fn();
+    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store, [changed], SESSION_SYNC_CHANNEL);
+    expect(changed).toHaveBeenCalledExactlyOnceWith('device-a', push.channel, push.payload);
     expect(raw).toEqual([]);
     expect(view.getSnapshot().items).toEqual([]);
     expect(view.getSnapshot().details.size).toBe(0);

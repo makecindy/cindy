@@ -19,6 +19,7 @@ import {
 import { createSessionActivityReader } from '../sessionActivityReader.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
+import { sharedAccountSessionTool } from '../../remote-agent/__tests__/poolHarness.js';
 import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy.js';
 import { findErrorTailMessage } from '../../../renderer/lib/errorTailMessage.js';
@@ -13608,6 +13609,55 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'background command finished' });
     expect(surfaced()).toBe(false);
+  });
+
+  it.each([
+    { target: 'a shared model', agentDeviceId: 'share:fixture' },
+    { target: 'another own computer', agentDeviceId: 'own-device' },
+  ])('delivers a finished background command once to a task on $target', async ({ agentDeviceId }) => {
+    const h = createHarness();
+    const sid = `bg-wake-${agentDeviceId}`;
+    const clientId = 'remote-exec-bg:finished';
+    const session = { id: sid, agentKind: 'claude-code', agentDeviceId, remoteHostId: null,
+      getStatus: () => 'active', isTurnRunning: () => false, hasReclaimedSharedRun: () => false };
+    const sendTool = sharedAccountSessionTool(sid, {
+      maker: {
+        getSession: () => session,
+        getSessionMeta: async () => ({ id: sid, agentKind: 'claude-code', workDir: '/work', model: 'fixture-model' }),
+      },
+      getSessionRowSnapshot: async () => ({ id: sid, status: 'active', title: 'Task', userSendAt: null, agentDeviceId, remoteHostId: null }),
+      buildCreateOptsForQueuedSession: async () => makeItem('fixture', '').createOpts,
+      readAutoReviewHistory: async () => [],
+      inputCoordinator: h.coordinator,
+    });
+    const sendInternal = sendTool.sendInternal as unknown as (input: {
+      targetSessionId: string; message: string; clientId: string; forceQueue: boolean; assertDispatchCurrent?: () => void;
+    }) => Promise<{ ok: boolean }>;
+    const wakes = new BackgroundWakeDeferral({
+      settleMs: 0,
+      port: {
+        canStartNow: (id) => h.coordinator.canDispatchImmediately(id),
+        prepare: (id) => h.coordinator.ensureQueueRestored(id),
+        send: async ({ sessionId, clientId: id, message, assertDispatchCurrent }) => {
+          const sent = await sendInternal({ targetSessionId: sessionId, message, clientId: id, forceQueue: true, assertDispatchCurrent });
+          return { ok: sent.ok };
+        },
+      },
+    });
+
+    h.coordinator.setInteractionLock(sid, 'question', true);
+    await wakes.dispatch({ sessionId: sid, clientId, message: 'background command finished' });
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    h.coordinator.setInteractionLock(sid, 'question', false);
+    wakes.onSessionMaybeIdle(sid);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    wakes.onSessionMaybeIdle(sid);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(wakes.cancelQueued(sid, clientId)).toBe(false);
   });
 
   it('still surfaces a queued projection while the agent is busy', async () => {

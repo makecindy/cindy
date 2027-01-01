@@ -26,6 +26,7 @@ const links: Record<string, ProviderSetupLink> = {
   voight: key('https://dashboard.voight.xyz/keys'),
   martllm: key('https://martllm.com/dashboard/keys'),
   modelscope: key('https://modelscope.cn/my/myaccesstoken'),
+  quicksilverpro: key('https://quicksilverpro.io/dashboard/'),
   deepseek: key('https://platform.deepseek.com/api_keys'),
   stepfun: key('https://platform.stepfun.com/interface-key'),
   'stepfun-plan-cn': key('https://platform.stepfun.com/interface-key'),
