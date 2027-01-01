@@ -29,7 +29,7 @@ describe('floating connection notice', () => {
     expect(root).toContain('<ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>');
     const banner = readFileSync('src/components/ConnectionBanner.tsx', 'utf8');
     expect(banner).toContain('useDelayedConnectionNotice(deviceDisconnected || active)');
-    expect(banner).toContain('<ConnectionNoticeOverlay>');
+    expect(banner).toContain('<ConnectionNoticeOverlay announcement={[title, copy].filter(Boolean).join(\'. \')}>');
   });
   it('keeps immediate feedback visible through preview alignment until the active interval ends', () => {
     vi.useFakeTimers();
