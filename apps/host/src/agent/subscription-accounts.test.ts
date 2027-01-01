@@ -8,6 +8,7 @@ import test, { type TestContext } from 'node:test';
 
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
+import { bindHostProviderInfo, hostProviderInfo } from './pluginProviderInfoCore.ts';
 import { createHostProviderConfig } from './provider-config.ts';
 import { createHostAgentGraph } from './runtime.ts';
 import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.ts';
@@ -827,4 +828,12 @@ test('an account a task is answering with cannot be removed, and once it is gone
 
   assert.match(await chat.say('question') ?? '', /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
   assert.deepEqual([f.launchedAs(), f.calls('turn').length], [[SECOND], 1]);
+});
+
+test('a plugin question right after Host starts does not start Claude', unix, async t => {
+  const f = await fixture(t);
+  bindHostProviderInfo(() => ({ deviceId: () => 'self', listProviders: () => f.config.publicViewsReadOnly(), organizationQuota: () => null }));
+  t.after(() => bindHostProviderInfo(() => null));
+  await hostProviderInfo()!({ providerId: 'anthropic' });
+  assert.deepEqual(['status', 'other'].flatMap(f.calls), []);
 });

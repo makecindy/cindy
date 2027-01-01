@@ -12,6 +12,7 @@ import { createClaudeTaskLookup, createHostClaudeProxyRuntime } from './claude-p
 import { createHostCodexRuntime } from './codex-runtime.ts';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createHostModelAccess } from './model-access.ts';
+import { bindHostProviderInfo, hostProviderInfo } from './pluginProviderInfoCore.ts';
 import { createHostProviderConfig } from './provider-config.ts';
 import { createHostBuiltinRemoteHosting } from './remote-agent-builtin-hosting.ts';
 import { createHostAgentGraph } from './runtime.ts';
@@ -1652,4 +1653,12 @@ test('the main ChatGPT account\'s quota follows a hard-linked Codex login file t
   handOver(f, () => putLogin(f, shared, THIRD, 95, { replace: true }));
 
   assert.equal(await readQuota(), 95);
+});
+
+test('a plugin question right after Host starts does not start Codex', unix, async t => {
+  const f = await fixture(t);
+  bindHostProviderInfo(() => ({ deviceId: () => 'self', listProviders: () => f.config.publicViewsReadOnly(), organizationQuota: () => null }));
+  t.after(() => bindHostProviderInfo(() => null));
+  await hostProviderInfo()!({ providerId: 'openai' });
+  assert.deepEqual(['launch', 'models', 'other'].flatMap(f.calls), []);
 });
