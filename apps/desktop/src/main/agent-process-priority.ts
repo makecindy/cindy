@@ -190,10 +190,16 @@ export function buildWindowsScanScript(
   }
   if (includeProcessTree) {
     lines.push(
-      'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate |',
+      '$starts = @{}',
+      'foreach ($p in Get-Process) {',
+      '  try {',
+      '    $t = $p.StartTime.ToUniversalTime().Ticks.ToString()',
+      '    if (-not $p.HasExited) { $starts[[string]$p.Id] = $t }',
+      '  } catch {} finally { $p.Dispose() }',
+      '}',
+      'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name |',
       'ForEach-Object {',
-      '  $created = if ($null -eq $_.CreationDate) { "" } else { $_.CreationDate.ToUniversalTime().Ticks }',
-      '  Write-Output ("TREE|{0}|{1}|{2}|{3}" -f $_.ProcessId, $_.ParentProcessId, $_.Name, $created)',
+      '  Write-Output ("TREE|{0}|{1}|{2}|{3}" -f $_.ProcessId, $_.ParentProcessId, $_.Name, $starts[[string]$_.ProcessId])',
       '}',
     );
   }
@@ -211,7 +217,8 @@ export function parseWindowsProcessTreeNodes(stdout: string): ProcessTreeNode[] 
     const ppid = Number.parseInt(parts[2]?.trim() ?? '', 10);
     const name = (parts[3] ?? '').trim().toLowerCase();
     if (!Number.isFinite(pid) || !Number.isFinite(ppid) || name === 'conhost.exe') continue;
-    nodes.push({ pid, ppid, startIdentity: parts[4]?.trim() || null });
+    const rawIdentity = parts[4]?.trim() ?? '';
+    nodes.push({ pid, ppid, startIdentity: /^\d+$/.test(rawIdentity) ? rawIdentity : null });
   }
   return nodes;
 }

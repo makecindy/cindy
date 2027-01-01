@@ -744,6 +744,9 @@ describe('agent process discovery', () => {
 
     const argv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
     const script = String(argv[argv.indexOf('-Command') + 1] ?? '');
+    expect(script).toContain('Get-Process');
+    expect(script).toContain('$p.StartTime.ToUniversalTime().Ticks.ToString()');
+    expect(script).not.toContain('CreationDate');
     expect(script).toContain('TREE|{0}|{1}|{2}|{3}');
 
     win32ProbeMock.listWin32ProcessesNative.mockReturnValueOnce([
