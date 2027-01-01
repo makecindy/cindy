@@ -2265,19 +2265,32 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
     try {
       const file = path.join(root, 'notes.txt');
       await fs.writeFile(file, 'notes');
-      const env = buildPageEnv({ uploadRoot: root });
+      const allowed = path.join(root, 'allowed');
+      await fs.mkdir(allowed);
+      const env = buildPageEnv({ uploadRoot: allowed });
+      const denied = await env.backend.call({
+        action: 'upload', targetId: 't1', paths: [file], query: { label: 'Attachments' },
+      });
+      expect(denied).toMatchObject({
+        ok: false, errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST', data: { error: 'UPLOAD_PATH_NOT_ALLOWED' },
+        message: expect.stringContaining('任务工作目录'),
+      });
+      expect(JSON.stringify(denied)).not.toContain(file);
+      expect(env.sendCommand).not.toHaveBeenCalledWith('DOM.setFileInputFiles', expect.anything());
+      const inside = path.join(allowed, 'notes.txt');
+      await fs.rename(file, inside);
 
       const res = await env.backend.call({
         action: 'upload',
         targetId: 't1',
-        paths: [file],
+        paths: [inside],
         query: { label: 'Attachments' },
       });
 
       expect(res.ok).toBe(true);
       expect(res.data).toMatchObject({ tabId: 't1', uploadedFiles: 1 });
       expect(env.sendCommand).toHaveBeenCalledWith('DOM.setFileInputFiles', {
-        files: [realpathSync(file)],
+        files: [realpathSync(inside)],
         objectId: 'file-input',
       });
       await env.backend.dispose();

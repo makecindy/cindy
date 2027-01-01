@@ -723,6 +723,8 @@ export interface AgentDeps {
 
   derivePiProxySessionToken?: (sessionId: string) => string;
 
+  derivePiModelRequestRetentionSecret?: (sessionId: string) => string | undefined;
+
   resolvePiNativeProviders?: (
     ctx: {
       workingDir: string;
@@ -891,6 +893,8 @@ export interface AgentDeps {
   registerLocalAgentProcess?: (
     info: LocalAgentProcessRegistration,
   ) => void | (() => void);
+
+  trackClaudeRequestSession?: (sdkSessionId: string) => () => void;
 
   prepareCodexLocalCredentialModeSwitch?: (
     ctx: CodexLocalCredentialModeSwitchContext,

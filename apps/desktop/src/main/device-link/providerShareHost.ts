@@ -82,6 +82,7 @@ interface Runtime {
   retryAfterMs?: number;
   fetchedAt: number;
   complete: boolean;
+  completeFrom?: number;
   hotUntil: number;
   timer: ReturnType<typeof setTimeout> | null;
   timerDueAt: number | null;
@@ -281,9 +282,9 @@ export function getProviderShareHostLoadedSnapshot(): readonly ProviderShareOwne
   return rt.shares;
 }
 
-export function getProviderShareHostCompleteSnapshot(): readonly ProviderShareOwned[] | null {
+export function getProviderShareHostCompleteSnapshot(requestedSince = 0): readonly ProviderShareOwned[] | null {
   const rt = runtime;
-  return rt && rt.complete && rt.unavailable.size === 0 && rt.continuity.unavailable().size === 0
+  return rt && rt.complete && (rt.completeFrom ?? 0) >= requestedSince && rt.unavailable.size === 0 && rt.continuity.unavailable().size === 0
     ? getProviderShareHostLoadedSnapshot() : null;
 }
 
