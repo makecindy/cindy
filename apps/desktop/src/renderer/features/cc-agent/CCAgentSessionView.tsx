@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
@@ -5946,12 +5947,12 @@ function CCAgentSessionContent({
     });
   }, [sessionId, messageReadAloud.stopForVoiceMode, openVoiceSettings, t]);
 
-  const handleStopSession = useCallback(() => {
+  const handleStopSession = useCallback((trigger: TurnStopTrigger) => {
     if (remoteSessionUnavailable) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    stopSession();
+    stopSession(trigger);
   }, [remoteSessionUnavailable, stopSession, t]);
 
   useEffect(() => {

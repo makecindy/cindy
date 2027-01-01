@@ -9519,7 +9519,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : '[NOT_CONNECTED]');
       return;
     }
-    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true });
+    const requestStop = captureRemoteInputStop(maker.input, deviceId, sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
     if (isAndroid) androidStopInFlightRef.current = true;
     playHaptic('commit');
     setStopPending(true);
