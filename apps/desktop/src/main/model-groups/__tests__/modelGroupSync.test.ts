@@ -248,6 +248,23 @@ describe('smart routing follows the account', () => {
     expect(studio.config()).toEqual(laptop.config());
   });
 
+  it('points an automatic route exception at the renamed copy too', async () => {
+    const exception = (routeId: string) => ({ when: { type: 'hours', from: 1, to: 5 }, use: { type: 'route', routeId } });
+    const studio = createComputer(server, STUDIO, { routes: [route('b', 'Night')] });
+    const laptop = createComputer(server, LAPTOP, {
+      routes: [route('b', 'Night', [candidate('openai')])],
+      autoExceptions: { 'auto:anthropic': [exception('b')] },
+    });
+    studio.start();
+    await settle();
+    laptop.start();
+    await settle();
+    const mine = laptop.config().routes.find((item) => item.candidates[0]?.providerId === 'openai')!;
+    expect(mine.id).not.toBe('b');
+    expect(laptop.config().autoExceptions).toEqual({ 'auto:anthropic': [exception(mine.id)] });
+    expect(studio.config()).toEqual(laptop.config());
+  });
+
   it('does not duplicate routes that are identical on both computers', async () => {
     const same = { routes: [route('a', 'Code', undefined, { exceptions: [{ when: { type: 'hours', from: 1, to: 5 }, use: { type: 'route', routeId: 'b' } }] }), route('b', 'Night')] };
     const studio = createComputer(server, STUDIO, same);

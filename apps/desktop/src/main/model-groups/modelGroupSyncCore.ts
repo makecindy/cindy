@@ -421,7 +421,7 @@ export function createModelGroupSync(ports: ModelGroupSyncPorts): ModelGroupSync
       }
       if (renamed.size > 0) {
         for (const [ref, item] of next.units) {
-          if (!item.joining || item.sent || !item.unit || item.unit.kind === 'auto') continue;
+          if (!item.joining || item.sent || !item.unit) continue;
           const unit = remapModelGroupReferences(item.unit, renamed.get('route'), renamed.get('source'));
           if (unit !== item.unit) next.units.set(ref, { ...item, unit });
         }
