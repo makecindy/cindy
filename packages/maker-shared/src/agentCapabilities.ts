@@ -28,6 +28,7 @@ export interface MobileAgentCapabilities {
   supportsOrcaWorkerUpdate?: boolean;
   supportsOrcaWorkerAgentDevice?: boolean;
   supportsOrcaWorkerModelGroup?: boolean;
+  supportsModelRouteRequiresRouted?: boolean;
   supportsOrcaWorkerProject?: boolean;
   supportsOrcaWorkerDialogue?: boolean;
   supportsSideChatChildId?: boolean;
@@ -157,6 +158,7 @@ export function normalizeMobileAgentCapabilities(value: unknown): MobileAgentCap
     supportsOrcaWorkerUpdate: value.supportsOrcaWorkerUpdate === true,
     supportsOrcaWorkerAgentDevice: value.supportsOrcaWorkerAgentDevice === true,
     supportsOrcaWorkerModelGroup: value.supportsOrcaWorkerModelGroup === true,
+    supportsModelRouteRequiresRouted: value.supportsModelRouteRequiresRouted === true,
     supportsOrcaWorkerProject: value.supportsOrcaWorkerProject === true,
     supportsOrcaWorkerDialogue: value.supportsOrcaWorkerDialogue === true,
     supportsSideChatChildId: value.supportsSideChatChildId === true,

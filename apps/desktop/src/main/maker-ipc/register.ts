@@ -9903,6 +9903,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsDeferredOrcaUiAssignment: true,
       supportsOrcaWorkerAgentDevice: true,
       supportsOrcaWorkerModelGroup: true,
+      supportsModelRouteRequiresRouted: true,
       supportsOrcaWorkerProject: true,
       supportsOrcaWorkerDialogue: true,
       supportsSideChatChildId: true,

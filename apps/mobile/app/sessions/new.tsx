@@ -1097,6 +1097,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [pluginEngineChoice, selectedDeviceId, effectiveModelGroupId, sourcePinned, hostModelGroupsPayload, attachedSourceRouteChoice]);
   const recoveredPluginEngineRouteAvailable = Boolean(recoveredPluginEngineRoute);
   const recoveredPluginRouteId = pluginEnginePick || effectiveModelGroupId ? null : recoveredPluginEngineRoute?.id ?? null;
+  const recoveredPluginEffort = !pluginEnginePick && recoveredPluginEngineRoute
+    ? pluginEngineChoice?.selection.effort || null
+    : null;
   const activeDraftSourceRoute = useMemo(() => {
     if (effectiveModelGroupId || sourcePinned) return null;
     if (!pluginEnginePick && recoveredPluginEngineRoute) return recoveredPluginEngineRoute;
@@ -5241,6 +5244,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (!isCurrentOwner()) return;
       let effectiveDraft = applyPluginEnginePick(
         applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      if (recoveredPluginEffort) effectiveDraft = { ...effectiveDraft, effort: recoveredPluginEffort };
       effectiveDraft = { ...effectiveDraft, firstMessage: firstMessageRef.current };
       if (effectiveModelGroupId) {
         effectiveDraft = {
@@ -5331,7 +5335,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       });
       const explicitOrImplicitRouteId = effectiveModelGroupId ?? activeDraftSourceRouteId;
       const requiresRouted = explicitOrImplicitRouteId !== null && explicitOrImplicitRouteId === recoveredPluginRouteId;
-      if (!legacyPlan && !editingRecovery) {
+      const hostSupportsRequiresRouted = capabilities?.supportsModelRouteRequiresRouted === true;
+      if (!legacyPlan && !editingRecovery && !(requiresRouted && !hostSupportsRequiresRouted)) {
         const fastSessionId = createNewSessionId();
         const fastClientId = clientId ?? createOutboxClientId();
         const wantsDeferredWorktree =
@@ -6175,6 +6180,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     activeDraftSourceRouteId,
     activeDraftSourceRoute?.name,
     recoveredPluginRouteId,
+    recoveredPluginEffort,
+    capabilities,
     basePillModelSummary,
     remoteAgentCatalogs,
     remotePluginEngines.engines,
@@ -6301,7 +6308,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const goalRequiresRouted = !effectiveModelGroupId && Boolean(goalRouteId) && goalRouteId === recoveredPluginRouteId;
       const goalIsSourceRoute = !effectiveModelGroupId && Boolean(goalRouteId);
       const goalCustomRouteTaskEffort = effectiveModelGroupId && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
-      const goalSourceEffort = pluginEnginePick?.effort || remoteAgentPick?.effort || draft.effort;
+      const goalSourceEffort = pluginEnginePick?.effort || recoveredPluginEffort || remoteAgentPick?.effort || draft.effort;
       const goalSourceFastMode = pluginEnginePick ? false : (remoteAgentPick?.fastMode ?? draft.fastMode);
       const goalKeptModelName = basePillModelSummary;
       const resolveGoalModelGroup = (routeId: string) => resolveHostModelGroup(maker, routeId, {
@@ -6944,6 +6951,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     activeDraftSourceRouteId,
     activeDraftSourceRoute?.name,
     recoveredPluginRouteId,
+    recoveredPluginEffort,
+    capabilities,
     basePillModelSummary,
     remoteAgentCatalogs,
     remotePluginEngines.engines,
