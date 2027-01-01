@@ -65,6 +65,7 @@
       "shareCrossRegion": "Belum tersedia dalam mode layanan latar belakang: model bersama dari wilayah lain",
       "ssh": "Belum tersedia dalam mode layanan latar belakang: proyek jarak jauh SSH"
     },
+    "shareOut": "Belum tersedia dalam mode layanan latar belakang: membagikan model kepada orang lain. Pembagian yang ada dijeda sampai versi berikutnya mendukungnya.",
     "providerGroup": "Belum tersedia dalam mode layanan latar belakang: grup komputer"
   },
   "profileHandover": {
@@ -85,6 +86,7 @@
     "SWITCH_POSTPONED": "Kali ini Cindy belum berhasil beralih ke layanan latar belakang. Anda tetap dapat memakai Cindy seperti biasa. Cindy akan mencoba lagi saat dibuka berikutnya.",
     "SWITCH_POSTPONED_UNSENT": "Ada konten yang belum dikirim, jadi kali ini Cindy belum beralih ke layanan latar belakang. Buka kembali Cindy setelah selesai untuk mencoba lagi.",
     "SWITCH_POSTPONED_BUSY": "Ada tugas yang sedang berjalan, jadi kali ini Cindy belum beralih ke layanan latar belakang. Buka kembali Cindy setelah selesai untuk mencoba lagi.",
+    "SWITCH_POSTPONED_SHARING": "Komputer ini sedang membagikan model kepada orang lain, dan layanan latar belakang belum dapat mengambil alih pembagian, jadi kali ini Cindy tidak beralih. Cabut pembagian lalu buka kembali Cindy, atau tunggu versi berikutnya.",
     "ENTRY_REFUSED": "Cindy tidak mengenali berkas ini di folder datanya. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
     "ENTRY_REFUSED_HELP": "Tutup program yang mungkin sedang memakainya, pindahkan berkas itu ke tempat lain tanpa menghapusnya, lalu buka Cindy lagi. Jika Cindy masih tidak terbuka, mulai ulang komputer dan coba lagi.",
     "ENTRY_LINKED": "Berkas di folder data Cindy ini tertaut dengan berkas di tempat lain. Untuk melindungi data Anda, Cindy tidak dibuka kali ini:",
@@ -8681,6 +8683,45 @@
             "copied": "Kode tautan disalin",
             "hint": "Kirim kode ini ke bot {{appName}} organisasimu lewat pesan langsung DingTalk, atau kirim /bind diikuti kode tersebut."
           }
+        },
+        "taptap": {
+          "description": "Tautkan akun TapTap-mu dan sebut @Cindy di komunitas TapTap untuk menjalankan tugas di komputermu.",
+          "disabledHint": "Aktifkan sakelar, lalu pilih “Tautkan TapTap”: posting kode tautan sambil menyebut @Cindy dari akun TapTap-mu, lalu kembali ke sini untuk mengonfirmasi akunnya.",
+          "toggleAria": "Aktifkan atau matikan koneksi TapTap",
+          "connect": "Tautkan TapTap",
+          "cancel": "Batalkan Penautan",
+          "retry": "Coba Tautkan Lagi",
+          "unlink": "Putuskan TapTap",
+          "unlinkConfirmTitle": "Putuskan TapTap?",
+          "unlinkConfirmDescription": "TapTap tidak lagi mengirim tugas ke perangkat ini. Proyek lokal dan kanal lainmu tidak terpengaruh.",
+          "linkedHint": "Sebut @Cindy di komunitas dan tulis yang kamu perlukan, lalu tugasnya berjalan di komputer ini. Komunitas hanya menampilkan pemberitahuan singkat; hasil dan pertanyaan untukmu ada di Cindy.",
+          "status": {
+            "checking": "Memeriksa dukungan server…",
+            "unavailable": "Tidak tersedia di server ini",
+            "disabled": "Nonaktif",
+            "none": "Belum tertaut",
+            "pending": "Sebut @Cindy di komunitas TapTap dengan kode tautan",
+            "awaiting_confirmation": "Kode tautan diterima. Pastikan akunnya milikmu.",
+            "confirmed": "Tertaut sebagai {{user}}",
+            "denied": "Penautan ditolak",
+            "expired": "Kode tautan kedaluwarsa",
+            "failed": "Penautan gagal",
+            "revoked": "Tautan dihapus",
+            "superseded": "Tertaut ke perangkat lain",
+            "codeContested": "Lebih dari satu akun TapTap memposting kode ini, jadi kodenya tidak berlaku lagi. Tautkan ulang."
+          },
+          "bindCode": {
+            "label": "Kode tautan",
+            "copy": "Salin kode",
+            "copied": "Kode tautan disalin",
+            "hint": "Sebut @Cindy di postingan atau komentar TapTap dan sertakan kode ini, lalu kembali ke sini untuk mengonfirmasi akunnya. Kode ini bersifat publik, tetapi baru berlaku setelah kamu konfirmasi di komputer ini. Jangan posting kode yang diberikan orang lain."
+          },
+          "account": {
+            "label": "Akun TapTap yang memposting kode",
+            "id": "ID TapTap",
+            "hint": "Setelah ditautkan, sebutan @Cindy dari akun ini berjalan di komputer ini, dan komputer yang tertaut sebelumnya terputus. Bukan akunmu? Pilih “Batalkan Penautan”.",
+            "confirm": "Tautkan Akun Ini"
+          }
         }
       },
       "summary": {
@@ -9185,6 +9226,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (Organisasi)",
         "providerDingtalk": "DingTalk (Organisasi)",
+        "providerTaptap": "TapTap",
         "requireConnected": "Bisa diubah setelah {{provider}} terhubung (aktifkan dulu sakelarnya di atas dan tunggu koneksi berhasil).",
         "offlineLocal": "{{provider}} sementara tidak bisa dihubungi; perubahan disimpan di komputer ini dan disinkronkan ke kartu model di obrolan setelah tersambung.",
         "requireBinding": "Selesaikan dulu penautan akun {{provider}} agar bisa diedit.",
@@ -9535,6 +9577,7 @@
           "both": "Bot resmi, atau bot yang kamu buat",
           "slack": "Pakai bot resmi Cindy. Masuk ke Slack dan siap dipakai",
           "x": "Pakai akun resmi Cindy. Otorisasi agar bisa membalas di X",
+          "taptap": "Pakai bot resmi Cindy. Sebut @Cindy di komunitas TapTap untuk mengirim tugas",
           "wechat": "Pindai kode QR untuk menghubungkan WeChat-mu",
           "personal": "Pakai bot yang kamu buat"
         },
@@ -9549,7 +9592,8 @@
         "wechat": "WeChat",
         "feishu": "Feishu / Lark",
         "wecom": "WeCom",
-        "dingtalk": "DingTalk"
+        "dingtalk": "DingTalk",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Bot resmi Cindy",

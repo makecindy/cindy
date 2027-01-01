@@ -6658,6 +6658,41 @@ describe('native account assignment on the executing computer', () => {
     if (age) expect(limits).toBeNull();
     else expect(limits).toMatchObject({ rateLimits: { primary: null }, rateLimitsByLimitId: { spark: { primary: { usedPercent: 100 } } } });
   });
+  it.each([true, false])('does not probe implicit OpenAI accounts on configured-only reads (bound: %s)', async bound => {
+    h.bound = bound;
+    const read = () => runSubscriptionAccountCommand({ action: 'read', providerId: 'openai', configuredOnly: true });
+    await expect(read()).resolves.toMatchObject({ configured: false, accounts: [] });
+    h.pools.openai = { strategy: 'expiring', accounts: [] };
+    await expect(read()).resolves.toMatchObject({ configured: true, accounts: [] });
+    h.pools.openai.accounts.push(account('second'));
+    await expect(read()).resolves.toMatchObject({ accounts: [{ id: 'second', status: 'ready' }] });
+    await read();
+    expect(h.read).toHaveBeenCalledExactlyOnceWith('openai', 'openai/second');
+    expect(h.usage).toHaveBeenCalledTimes(1);
+    expect(h.legacyRead).not.toHaveBeenCalled();
+  });
+
+  it('shares a delayed OpenAI picker read, backs off after close and recovers the bound default', async () => {
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    const read = () => runSubscriptionAccountCommand({ action: 'read', providerId: 'openai', configuredOnly: true });
+    vi.useFakeTimers();
+    try {
+      let close!: (error: Error) => void;
+      h.read.mockImplementationOnce(() => new Promise((_, reject) => { close = reject; }));
+      const pending = Promise.all([read(), read()]);
+      close(new CodexAccountReadClosedError('codex_cli_exited'));
+      await pending;
+      await read();
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.usage).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3_001);
+      await expect(read()).resolves.toMatchObject({ accounts: [{ id: 'default', status: 'ready' }] });
+      await read();
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['anthropic', 'openai'] as const)(
     'previews an unbound %s login without authorizing it',
     async (providerId) => {

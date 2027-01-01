@@ -123,6 +123,7 @@ vi.mock('@/components/ui/slider', () => ({
     );
   },
 }));
+import { getActiveCatalog, setActiveCatalog, setXaiDiscoveredModels } from '../../../../main/maker-host/active-catalog';
 import { ModelAdvancedDrawer } from '../ModelAdvancedDrawer';
 import { buildUnionRows } from '../UnifiedModelList';
 import { setModelVisibility } from '@/state/modelVisibilityPrefs';
@@ -1572,6 +1573,27 @@ describe('model advanced editor', () => {
     for (const [agent, label] of [['Codex', 'supported'], ['Claude Code', 'unsupported'], ['Pi', 'undeclared']]) {
       expect(within(fast).getByText(agent).textContent).toContain(`settings.providers.models.advanced.${label}`);
     }
+  });
+
+  it.each([
+    ['missing', null, 'undeclared'],
+    ['empty', [], 'undeclared'],
+    ['without Fast', ['xai/grok-4.7'], 'unsupported'],
+    ['with Fast', ['xai/grok-4.7', 'xai/grok-4.7-build-fast'], 'supported'],
+  ] as const)('shows Grok 4.7 Fast from an account list that is %s', (_name, ids, label) => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    setXaiDiscoveredModels(ids && ids.map(id => ({ id, contextWindow: 500_000 })));
+    const xai = getActiveCatalog().providers.find(item => item.id === 'xai')!;
+    setXaiDiscoveredModels(null);
+    const agents: ProviderView['agents'] = ['claude-code', 'codex', 'pi'];
+    const byAgent = Object.fromEntries(agents.map(agent =>
+      [agent, xai.models[agent]!.find(item => item.id.replace('xai/', '') === 'grok-4.7')!]));
+    render(<ModelAdvancedDrawer provider={{ ...xai, connected: true }}
+      row={{ id: 'xai/grok-4.7', name: 'Grok 4.7', avail: agents, byAgent }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
+    expect(screen.getByText('Fast', { exact: true }).parentElement!.textContent)
+      .toBe(`Fastsettings.providers.models.advanced.${label}`);
   });
 
   const windowSource = (id: string) => ({ ...provider, id, source: 'user', agents: ['codex', 'pi'], routing: {} }) as ProviderView;

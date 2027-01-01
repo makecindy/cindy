@@ -153,7 +153,7 @@
 - `meta.channel=device-link:remote-desktop:v1`（主窗口里的远程桌面入口，不含远程桌面窗口自己的请求）另看两项，取值都来自固定清单，没有 `meta.kind` 的是旧版本：
   - `meta.kind` 是请求项。`capabilities`、`screens`、`sessions` 是后台探测，没打开远程桌面也会发；`forceStop`、`lockScreen` 是用户操作；`other` 是清单外。
   - `meta.code` 只在连接错误码是 `IPC_ERROR` 时按下列清单分类，认不出时沿用其他通道的取值，都不匹配为 `OTHER`：
-    - `HOST_NOT_SUPPORTED`：对方是没有远程桌面功能的 Host。它上线时会声明未开启，正常不会被探测。出现时先查发起方当时有没有拿到这个声明。
+    - `HOST_NOT_SUPPORTED`：对方是没有远程桌面功能的 Host（旧版本，或没有随正式桌面应用安装）。它上线时会声明未开启，正常不会被探测。出现时先查发起方当时有没有拿到这个声明。
     - `DESKTOP_DELEGATED_TO_DAEMON`：对方已把远程桌面交给后台服务，请求却送到了主程序。`REMOTE_DAEMON_NOT_CONNECTED`：对方主程序转交时，后台服务已断开。
     - `DESKTOP_UNAVAILABLE`、`DESKTOP_DISABLED`：对方没开远程控制或远程桌面，或不允许这台电脑。对方关着远程桌面时，`capabilities` 会正常返回未开启，不算失败。
     - `PEER_COMMAND_FAILED`、`PEER_COMMAND_MISSING`：对方处理请求时，要用的本机命令执行失败（含没有执行权限），或命令不存在。
@@ -177,7 +177,11 @@
 - `SYNC_PEER_APP_SWITCHING`：主程序被新的连接接替、后台服务正在停止，或刚接上还不能处理请求。
 - `SYNC_PEER_APP_TIMEOUT`：后台服务没有按时等到主程序的回复，不能确认主程序是否收到或执行过请求。手机收到它时不会像 `SYNC_INVOKE_TIMEOUT` 那样立即重发订阅。
 
+`SYNC_PEER_APP_DB_NOT_READY` 表示请求已到 Cindy 主程序，但当时没有打开的账号数据库，例如刚启动、正在换账号或已退出登录。`SYNC_IPC_ERROR` 表示收到了电脑返回的错误，但没有更细的分类。
+
 `SYNC_BAD_REQUEST` 表示中转服务或连接层认为请求格式不对。
+
+手机新建任务页的 `project catalog read failed` 用同一组 `reason`，没有 `reason` 的是旧版本。一次读取最多请求 3 次，只在全部失败后记一条：`reason` 是最后一次的原因，`durationMs` 是含重试等待的总时长，`retryCount` 是连续失败的读取次数，不是请求次数。所以约 30 秒的记录可能是先超时、再被立即拒绝，不能只凭 `reason` 排除超时。
 
 ### 排查 Android 进程退出
 

@@ -65,6 +65,7 @@
       "shareCrossRegion": "后台服务之时，暂不可用跨区共享之模型",
       "ssh": "后台服务之时，暂不可用 SSH 远程项目"
     },
+    "shareOut": "后台服务之时，暂不可以模型分享于人，旧日分享亦暂不可用。请待后续版本。",
     "providerGroup": "后台服务之时，暂不可用电脑组"
   },
   "profileHandover": {
@@ -85,6 +86,7 @@
     "SWITCH_POSTPONED": "此次未能移至后台服务，Cindy 照常可用。下次开启时当再试。",
     "SWITCH_POSTPONED_UNSENT": "今有未发之稿，此次未移至后台服务。毕后再启 Cindy，当复试之。",
     "SWITCH_POSTPONED_BUSY": "今有差事方行，此次未移至后台服务。待其毕后再启 Cindy，当复试之。",
+    "SWITCH_POSTPONED_SHARING": "此电脑方以模型分享于人，后台服务尚不能承其事，故此次未移。可先撤分享，再启 Cindy；亦可待后续版本。",
     "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
     "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",
@@ -8634,6 +8636,45 @@
             "copied": "关联码已录",
             "hint": "于钉钉中将关联码私遣予组织之 {{appName}} 机器人，或遣 /bind 并附关联码。"
           }
+        },
+        "taptap": {
+          "description": "关联 TapTap 名籍，于 TapTap 论坛 @Cindy，差事即行于汝之电脑。",
+          "disabledHint": "开此开关，点「关联 TapTap」：以汝之 TapTap 名籍于论坛 @Cindy 并附关联码，再返此处确认名籍。",
+          "toggleAria": "启闭 TapTap 连接",
+          "connect": "关联 TapTap",
+          "cancel": "罢关联",
+          "retry": "重关联",
+          "unlink": "解绑 TapTap",
+          "unlinkConfirmTitle": "解绑 TapTap 乎？",
+          "unlinkConfirmDescription": "解绑之后，TapTap 不能再向此台设备派差事；本地之案与他渠道不受影响。",
+          "linkedHint": "于论坛 @Cindy 并书所求，差事即行于此机。论坛唯回一语为告，其果与待汝答者皆在 Cindy 中。",
+          "status": {
+            "checking": "方察服务器支持…",
+            "unavailable": "此服务器尚未开放",
+            "disabled": "已停",
+            "none": "未绑",
+            "pending": "请于 TapTap 论坛 @Cindy 并附关联码",
+            "awaiting_confirmation": "关联码已至，请核是否汝之名籍",
+            "confirmed": "已关联 {{user}}",
+            "denied": "关联已拒",
+            "expired": "关联码已逾期",
+            "failed": "关联未成",
+            "revoked": "关联已解",
+            "superseded": "已关联至他台设备",
+            "codeContested": "数个 TapTap 名籍皆发此关联码，此码已废，请重关联"
+          },
+          "bindCode": {
+            "label": "关联码",
+            "copy": "录关联码",
+            "copied": "关联码已录",
+            "hint": "于 TapTap 帖或评中 @Cindy 并附此关联码，再返此处确认名籍。此码人皆可见，唯于此机确认后方生效；他人所予之码勿发。"
+          },
+          "account": {
+            "label": "发此关联码之 TapTap 名籍",
+            "id": "TapTap ID",
+            "hint": "确认之后，此名籍于论坛 @Cindy，差事即行于此机；先前所关联之机则断。若非汝之名籍，点「罢关联」。",
+            "confirm": "确认关联"
+          }
         }
       },
       "summary": {
@@ -9138,6 +9179,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "企业微信（组织）",
         "providerDingtalk": "钉钉（组织）",
+        "providerTaptap": "TapTap",
         "requireConnected": "连上 {{provider}} 后方可修（先于上方打开相应开关，候其连接成功）。",
         "offlineLocal": "{{provider}} 暂连不上，变更存于此机；连上后同步至言谈中之模型卡。",
         "requireBinding": "须先完成 {{provider}} 名籍关联，方可修。",
@@ -9488,6 +9530,7 @@
           "both": "官方机器人，或汝自建之机器人",
           "slack": "用 Cindy 官方机器人，登 Slack 即可",
           "x": "用 Cindy 官方之号，许之则于 X 上应汝",
+          "taptap": "用 Cindy 官方机器人，于 TapTap 论坛 @Cindy 即可派差事",
           "wechat": "扫码以连汝之微信",
           "personal": "用汝自建之机器人"
         },
@@ -9502,7 +9545,8 @@
         "wechat": "微信",
         "feishu": "飞书 / Lark",
         "wecom": "企业微信",
-        "dingtalk": "钉钉"
+        "dingtalk": "钉钉",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Cindy 官方机器人",
