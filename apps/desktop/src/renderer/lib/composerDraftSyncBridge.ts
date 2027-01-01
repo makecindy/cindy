@@ -5215,15 +5215,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     listed: ComposerDraftListResult,
     clearedAt: number | undefined,
   ): PersistedLocalClearBaseline | undefined {
-    if (!baseline?.revision || baseline.revision >= draft.revision || !isNonTextOnlyHostDraft(draft)) {
-      return undefined;
-    }
-    if (clearedAt !== undefined && clearedAt !== baseline.clearedAt) return undefined;
+    if (!baseline || !isNonTextOnlyHostDraft(draft)) return undefined;
     if (baseline.requestedAt !== undefined && (
       clearedAt === undefined ||
       clearedAt !== listed.clearedBySessionKey?.[sessionKey] ||
       listed.localClearRequestedAtBySessionKey?.[sessionKey] !== baseline.requestedAt
     )) return undefined;
+    if (baseline.revision === undefined) {
+      if (baseline.requestedAt === undefined || clearedAt === undefined) return undefined;
+      if (draft.revision <= 0 || draft.revision > listed.revision) return undefined;
+      return { ...baseline, revision: draft.revision, clearedAt };
+    }
+    if (baseline.revision >= draft.revision) return undefined;
+    if (clearedAt !== undefined && clearedAt !== baseline.clearedAt) return undefined;
     return baseline;
   }
 
@@ -5272,10 +5276,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         lastRevisionByKey.set(revKey, baselineRevision);
         localClearRevisionByKey.set(revKey, baselineRevision);
       }
-      const queuedOnOwnClear = record && listed && unreconciledTextSessionKeys?.has(sessionKey) &&
-        isQueuedClearSuccessor(key, text) &&
+      const unreconciledOnOwnClear = record && listed && unreconciledTextSessionKeys?.has(sessionKey) &&
+        (!isLocalClearPending(revKey) || isQueuedClearSuccessor(key, text)) &&
         verifiedNonTextClearBaseline(baseline, record, sessionKey, listed, listedClear);
-      const clearedAt = matchesBaseline || queuedOnOwnClear ? undefined : listedClear;
+      const clearedAt = matchesBaseline || unreconciledOnOwnClear ? undefined : listedClear;
       const synced = syncedTextByHostKey.get(revKey);
       const legacyOnly = failedLocalImports.get(key) === item;
       const plain = composerDocumentToPlainText(text);

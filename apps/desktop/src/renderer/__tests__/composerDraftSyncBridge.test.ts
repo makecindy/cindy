@@ -1605,7 +1605,7 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it.each(['before', 'same-ms', 'after', 'later-clear', 'peer-clear'] as const)('checks the queued body against the clear on reconnect with an attachment: %s', async (timing) => {
+  it.each(['before', 'same-ms', 'after', 'missed-push', 'later-clear', 'peer-clear'] as const)('checks the queued body against the clear on reconnect with an attachment: %s', async (timing) => {
     setDataOwnerGeneration(ownerId, 1);
     let notify!: (state: { status: string; connection: number }) => void;
     Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
@@ -1631,7 +1631,7 @@ describe('composerDraftSyncBridge', () => {
     activeText.set(sessionKey, next);
     bridge.stageLocalTextEdit(sessionKey, next);
     await bridge.pushText(sessionKey, next);
-    if (timing !== 'same-ms' && timing !== 'after') pushClear();
+    if (timing !== 'same-ms' && timing !== 'after' && timing !== 'missed-push') pushClear();
     clock.mockRestore();
     expect(localMutate).toHaveBeenCalledOnce();
     expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: next }]);
@@ -1755,6 +1755,65 @@ describe('composerDraftSyncBridge', () => {
         });
       }
       expect(activeText.get(sessionKey) ?? null).toEqual(mode === 'own-clear' || mode === 'matched-push' ? next : null);
+      expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([file.id]);
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+    },
+  );
+
+  it.each(['matched', 'peer', 'unknown', 'retry'] as const)(
+    'checks a request-only clear beside an attachment after restart: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = 'restart-missed-clear-push';
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      const clear = Promise.withResolvers<unknown>();
+      localMutate.mockReturnValueOnce(clear.promise);
+      const clearing = bridge.pushClear(sessionKey, 'sent');
+      const requestedAt = (localMutate.mock.calls[0]?.[0] as { updatedAt: number }).updatedAt;
+      const next = plainTextToComposerDocument('queued successor');
+      activeText.set(sessionKey, next);
+      bridge.stageLocalTextEdit(sessionKey, next);
+      await bridge.pushText(sessionKey, next);
+      expect(readMissingHostDrafts(ownerPrefix)[0]?.localClearBaseline).toEqual({ requestedAt });
+      bridge.resetForTest();
+      const clearedAt = Date.now() + 1000;
+      clear.resolve({ applied: true, revision: 2, draft: null, clearedAt });
+      await clearing;
+      activeText.clear();
+
+      const file = hostImage();
+      const record = { sessionKey, text: '', attachments: [file], revision: 4, updatedAt: clearedAt + 2 };
+      localList.mockResolvedValue({
+        drafts: [record],
+        revision: 5,
+        clearedBySessionKey: { [sessionKey]: clearedAt },
+        ...(mode === 'unknown' ? {} : {
+          localClearRequestedAtBySessionKey: { [sessionKey]: mode === 'peer' ? requestedAt + 1 : requestedAt },
+        }),
+      });
+      if (mode === 'retry') localMutate.mockRejectedValueOnce(new Error('disconnected'));
+      localMutate.mockResolvedValueOnce({
+        applied: true, revision: 6, draft: { ...record, revision: 6, text: 'queued successor' },
+      });
+      const restarted = createBridge({ isKnownLocalSession: () => true });
+      await restarted.hydrateOwner(ownerId, ownerPrefix);
+      if (mode === 'retry') {
+        expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: next }]);
+        restarted.resetForTest();
+        activeText.clear();
+        await createBridge({ isKnownLocalSession: () => true }).hydrateOwner(ownerId, ownerPrefix);
+      }
+      if (mode === 'peer' || mode === 'unknown') {
+        expect(localMutate).toHaveBeenCalledOnce();
+        expect(activeText.get(sessionKey) ?? null).toBeNull();
+      } else {
+        expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({
+          op: 'setText', sessionKey, text: 'queued successor', baseRevision: record.revision,
+        });
+        expect(activeText.get(sessionKey)).toEqual(next);
+      }
       expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([file.id]);
       expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
     },
