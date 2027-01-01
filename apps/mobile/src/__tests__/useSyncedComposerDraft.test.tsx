@@ -1845,6 +1845,52 @@ describe('useSyncedComposerDraft', () => {
     }
   });
 
+  it.each(['already observed', 'while away'] as const)('distinguishes a host clear %s around an empty draft', async kind => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'empty-draft';
+    const photo = {
+      id: 'photo', name: 'photo.png', ext: '.png', mimeType: 'image/png', category: 'image', size: 2048,
+      path: buildAttachmentOssRef({
+        ossKey: 'uploads/photo.png', mimeType: 'image/png', originalName: 'photo.png', size: 2048, sha256: 'f'.repeat(64),
+      }),
+    } satisfies RemoteSerializedAttachment;
+    let revision = kind === 'already observed' ? 1 : 0;
+    let clearedAt = kind === 'already observed' ? 1000 : undefined;
+    let visible: RemoteSerializedAttachment[] = [];
+    const add = Promise.withResolvers<{ applied: boolean; revision: number; draft: null }>();
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: args[0], revision, draft: null, ...(args[0] === sessionKey ? { clearedAt } : {}) };
+      }
+      return add.promise;
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => visible,
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { visible = []; },
+    });
+    await act(async () => {});
+    visible = [photo];
+    await act(async () => { hook.current.syncUploadedAttachment(photo); });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
+    visible = [];
+    hook.rerender({ sessionKey: 'other-draft' });
+    await act(async () => {
+      add.resolve({ applied: true, revision: 1, draft: null });
+      if (kind === 'while away') {
+        revision = 2;
+        clearedAt = 2000;
+      }
+    });
+    hook.rerender({ sessionKey });
+    await act(async () => {});
+    expect(visible).toEqual(kind === 'while away' ? [] : [photo]);
+    if (kind === 'while away') {
+      expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(1);
+    }
+  });
+
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {
     const text = 'check attachments';
     const attachments: RemoteSerializedAttachment[] = [];
@@ -1957,6 +2003,7 @@ describe('useSyncedComposerDraft', () => {
       'att-img',
       expect.objectContaining({ id: 'att-img', url: targetUrl, path: targetUrl }),
     );
+    expect(readSyncedComposerDraftSync('mac-mini', COMPOSER_DRAFT_NEW_SESSION_KEY)?.localAttachments).toBeUndefined();
   });
 
   it('records pendingClear when sending offline and flushes it before pulling on reconnect', async () => {

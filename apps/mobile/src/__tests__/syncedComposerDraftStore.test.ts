@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { accountVaultKey } from '@cindy/auth-client';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   invalidateMobileAuthOwnerForSwitch,
@@ -12,6 +14,7 @@ import {
   readSyncedComposerDraft,
   readSyncedComposerDraftSync,
   resetSyncedComposerDraftStoreForTest,
+  updateLocalComposerDraftAttachments,
   writeSyncedComposerDraft,
 } from '@/session/syncedComposerDraftStore';
 
@@ -57,6 +60,35 @@ describe('synced draft presence after a cold load', () => {
     resetSyncedComposerDraftStoreForTest();
     vi.clearAllMocks();
     vi.useRealTimers();
+  });
+
+  it.each(['revoked', 'archived', 'deleted'] as const)('releases only matching local attachment sources when %s', kind => {
+    const release = vi.fn();
+    const otherRelease = vi.fn();
+    const add = (deviceId: string, sessionKey: string, releaseSource: () => void) => {
+      const name = 'plan.pdf';
+      updateLocalComposerDraftAttachments(deviceId, sessionKey, () => [{
+        attachment: { id: 'a', name, category: 'file', ext: '.pdf', mimeType: 'application/pdf', size: 100, path: 'peer:plan' },
+        source: {
+          candidate: { name, kind: 'file', uri: 'file:///plan.pdf', size: 100 },
+          retain: () => releaseSource, release: releaseSource,
+        },
+      }]);
+    };
+    save('owned', 'phone');
+    add('phone', 'owned', release);
+    add('laptop', 'owned', otherRelease);
+    if (kind === 'revoked') {
+      revokedDevicesStore.markRevoked('phone');
+      revokedDevicesStore.clearRevoked('phone');
+    } else {
+      remoteSessionStore.applySessionPatch('phone', 'owned', { status: kind });
+    }
+    expect(release).toHaveBeenCalledOnce();
+    expect(otherRelease).not.toHaveBeenCalled();
+    expect(readSyncedComposerDraftSync('phone', 'owned')).toMatchObject({ text: 'draft' });
+    expect(readSyncedComposerDraftSync('phone', 'owned')?.localAttachments).toBeUndefined();
+    expect(readSyncedComposerDraftSync('laptop', 'owned')?.localAttachments).toHaveLength(1);
   });
 
   it('finds drafts from concurrent saves without first knowing the device', async () => {

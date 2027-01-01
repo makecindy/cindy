@@ -50,6 +50,7 @@ export interface UseMobileLocalAttachmentsOptions {
   attachmentScopeKey?: string;
   draftOwner?: SessionUploadScope['owner'];
   keepUploadsOnLeave?: () => boolean;
+  deferCompletedUploads?: () => boolean;
   deviceId?: string;
   getAccessToken: () => Promise<string | null>;
   getAttachmentCount: () => number;
@@ -103,6 +104,7 @@ export interface UseMobileLocalAttachmentsResult {
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
   getUploadedSource: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
   takeUploadedSource: (id: string) => StagedComposerAttachment | undefined;
+  deliverCompletedUploads: () => void;
   getUploadedAttachmentId: (localId: string) => string | undefined;
   releaseUploadedSources: (ids: readonly string[]) => void;
   pendingUploads: readonly PendingLocalAttachmentUpload[];
@@ -208,8 +210,11 @@ function createUploadBatch(upload: UseMobileLocalAttachmentsOptions['upload']) {
         size: attachment.size, resolve: undefined, skipPreprocess: true, cleanupLocalUris: undefined,
         onAbandoned: undefined, onConsumed: undefined,
       });
-      if (listener) listener.optionsRef.current.onUploaded(attachment, deliveredCandidate, localId);
-      else waiting.push([attachment, deliveredCandidate, localId]);
+      if (listener && !listener.optionsRef.current.deferCompletedUploads?.()) {
+        listener.optionsRef.current.onUploaded(attachment, deliveredCandidate, localId);
+      } else {
+        waiting.push([attachment, deliveredCandidate, localId]);
+      }
       if (candidate.cleanupLocalUris) {
         if (candidate.kind === 'file' || deliveredCandidate.uri !== candidate.uri) {
           void candidate.cleanupLocalUris(localUris).catch(() => undefined);
@@ -291,7 +296,7 @@ function createUploadBatch(upload: UseMobileLocalAttachmentsOptions['upload']) {
       listener = undefined;
     },
     deliverCompleted() {
-      if (!listener || !waiting.length) return;
+      if (!listener || !waiting.length || listener.optionsRef.current.deferCompletedUploads?.()) return;
       for (const args of waiting.splice(0)) listener.optionsRef.current.onUploaded(...args);
     },
   };
@@ -746,6 +751,7 @@ export function useMobileLocalAttachments(
         release,
       };
     },
+    deliverCompletedUploads: batch.deliverCompleted,
     getUploadedAttachmentId: (localId) => [...uploadedSources].find(([, source]) => source.localId === localId)?.[0],
     releaseUploadedSources: (ids) => {
       for (const id of ids) {

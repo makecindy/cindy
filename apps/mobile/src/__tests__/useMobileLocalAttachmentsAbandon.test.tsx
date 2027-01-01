@@ -107,7 +107,7 @@ afterEach(() => act(() => root.unmount()));
 function mount(
   scopeKey: string,
   upload?: UseMobileLocalAttachmentsOptions['upload'],
-  draft?: Pick<UseMobileLocalAttachmentsOptions, 'deviceId' | 'draftOwner' | 'keepUploadsOnLeave'>,
+  draft?: Pick<UseMobileLocalAttachmentsOptions, 'deviceId' | 'draftOwner' | 'keepUploadsOnLeave' | 'deferCompletedUploads'>,
 ) {
   const options: UseMobileLocalAttachmentsOptions = {
     ...draft,
@@ -1010,6 +1010,31 @@ describe('unsent uploads across conversation navigation', () => {
     expect(first.options.onUploaded).not.toHaveBeenCalled();
     expect(back.options.onUploaded).toHaveBeenCalledOnce();
     expect(back.latest().getUploadedSource('att-plan.pdf')?.uri).toBe('file:///stage/plan.pdf');
+  });
+
+  it('keeps completed uploads through another switch before the draft is ready', async () => {
+    const first = open();
+    await pick(first);
+    leave();
+    runtime.uploads[0].resolve();
+    await flush();
+
+    let ready = false;
+    const openBeforeDraft = () => mount('a', undefined, {
+      draftOwner: getMobileAuthOwner(), deviceId: 'desktop',
+      keepUploadsOnLeave: () => true, deferCompletedUploads: () => !ready,
+    });
+    const beforeDraft = openBeforeDraft();
+    expect(beforeDraft.options.onUploaded).not.toHaveBeenCalled();
+    leave();
+    const reopened = openBeforeDraft();
+    expect(reopened.options.onUploaded).not.toHaveBeenCalled();
+    ready = true;
+    act(() => { reopened.latest().deliverCompletedUploads(); });
+    act(() => { reopened.latest().deliverCompletedUploads(); });
+    expect(reopened.options.onUploaded).toHaveBeenCalledOnce();
+    expect(reopened.latest().getUploadedSource('att-plan.pdf')).toBeDefined();
+    expect(runtime.discarded).toEqual([]);
   });
 
   it('keeps a transferred draft source through navigation and an outbox copy', async () => {

@@ -316,6 +316,40 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(branch).toContain('handoff?.release(committed)');
   });
 
+  it('pins every staged attachment before an asynchronous copy can release another one', async () => {
+    const page = readSource(SCREEN);
+    const recordStart = page.indexOf("state: 'queued', uploads: [], clearBoundaryMs:");
+    const copyStart = page.indexOf('};', recordStart) + 2;
+    const copyEnd = page.indexOf('for (const { localId, source } of pendingSources)', copyStart);
+    const copy = page.slice(copyStart, copyEnd);
+    const readyAttachments = [{ id: 'a' }, { id: 'b' }];
+    const refs = new Map(readyAttachments.map(({ id }) => [id, 1]));
+    const getDraftAttachmentSource = (id: string) => refs.get(id) ? {
+      candidate: id,
+      retain: () => {
+        refs.set(id, refs.get(id)! + 1);
+        return () => refs.set(id, refs.get(id)! - 1);
+      },
+    } : undefined;
+    const firstCopy = Promise.withResolvers<string>();
+    const retainOutboxFile = vi.fn(async (_record: object, slot: number, candidate: string) => {
+      if (slot === 0) return firstCopy.promise;
+      expect(refs.get(candidate)).toBeGreaterThan(0);
+      return candidate;
+    });
+    const record = { uploads: [] as string[] };
+    const bindings = {
+      readyAttachments, record, item: { attachmentSlots: readyAttachments }, retainOutboxFile, getDraftAttachmentSource,
+      getActiveUploadedSource: () => undefined, outboxAttachmentNeedsLocalBytes: () => true, t: (key: string) => key,
+    };
+    const sending = new Function(...Object.keys(bindings), `return (async () => {${copy}})();`)(...Object.values(bindings));
+    refs.set('b', refs.get('b')! - 1);
+    firstCopy.resolve('a');
+    await sending;
+    expect(record.uploads).toEqual(['a', 'b']);
+    expect(refs.get('b')).toBe(0);
+  });
+
   it('carries follow-ups and a pending picker warning back when creation itself failed', async () => {
     const source = readSource(SCREEN);
     const backToEditStart = source.indexOf("useFailedCreationReturnToEdit({");
