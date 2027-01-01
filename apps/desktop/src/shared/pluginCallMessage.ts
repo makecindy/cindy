@@ -15,6 +15,7 @@ export function localCallInput(tool: unknown, raw: unknown, mcp?: unknown) {
   });
   if (!/^(?:mcp__cindy(?:_ghosts)?__|mcp:cindy(?:_ghosts)?:)?ghost_call$/.test(normalized.toolName)) return null;
   const input = object(normalized.input);
+  if (input.grant_only === true) return null;
   if (input.device != null && (typeof input.device !== 'string' || !['', 'local'].includes(input.device.trim()))) return null;
   const identifier = (v: unknown) =>
     typeof v === 'string' && /^[A-Za-z0-9_./:@-]{1,128}$/.test(v) ? v : undefined;

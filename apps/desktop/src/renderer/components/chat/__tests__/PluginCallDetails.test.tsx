@@ -122,3 +122,11 @@ it.each(['mcp:cindy:call_tool', 'mcp__cindy__call_tool'])('preserves normalized 
   expect(localCallInput('cindy_mcp_call_tool', { server: 'cindy', tool: 'ghost_call', args: local })).toEqual(local);
   expect(localCallInput('mcp:cindy:ghost_info', { ghost_id: 'art' }, wrapper)).toBeNull();
 });
+
+it('does not match attachment grants to a neighboring delivery', () => {
+  const grant = { ghost_id: 'art', tool: 'draw', grant_only: true, attachments: ['image'] };
+  expect(localCallInput('mcp:cindy:ghost_call', grant)).toBeNull();
+  expect(localCallInput('mcp:cindy:call_tool', { name: 'ghost_call', args: grant })).toBeNull();
+  expect(localCallInput('cindy_mcp_call_tool', { server: 'cindy', tool: 'ghost_call', args: grant })).toBeNull();
+  expect(localCallInput('ghost_call', { ...grant, grant_only: false, args: { grant_only: true } })).toEqual(input);
+});

@@ -14,15 +14,24 @@ export class PluginCallRecords {
   private readonly boot = randomUUID();
   private readonly queues = new Map<string, Promise<void>>();
   private readonly waits = new Map<string, () => void>();
-  private readonly ready: Promise<unknown>;
+  private ready?: Promise<CallDecision>;
 
   constructor(
     private readonly db: Store,
     private readonly check: () => void,
     recoveryGuard?: () => void,
   ) {
-    this.ready = this.write({ action: 'recover', boot: this.boot }, recoveryGuard);
-    void this.ready.catch(() => console.warn('PLUGIN_CALL_RECOVERY_FAILED'));
+    this.recover(recoveryGuard);
+  }
+
+  private recover(guard?: () => void) {
+    const attempt = this.write({ action: 'recover', boot: this.boot }, guard);
+    this.ready = attempt;
+    void attempt.catch(() => {
+      if (this.ready === attempt) this.ready = undefined;
+      console.warn('PLUGIN_CALL_RECOVERY_FAILED');
+    });
+    return attempt;
   }
 
   private async write(body: PluginCallTx, guard?: () => void): Promise<CallDecision> {
@@ -36,9 +45,9 @@ export class PluginCallRecords {
     return result;
   }
 
-  private enqueue<T>(id: string, operation: () => Promise<T>) {
+  private enqueue<T>(id: string, operation: () => Promise<T>, guard?: () => void) {
     const result = (this.queues.get(id) ?? Promise.resolve()).then(async () => {
-      await this.ready;
+      await (this.ready ?? this.recover(guard));
       this.check();
       return operation();
     });
@@ -69,7 +78,7 @@ export class PluginCallRecords {
         this.waits.delete(callId);
         throw error;
       }
-    });
+    }, guard);
     const update = (action: CallAction, receipt = false, executionId?: unknown) =>
       this.enqueue(callId, async () => {
         const id =
@@ -87,7 +96,7 @@ export class PluginCallRecords {
         }, guard);
         if (id && row.executionId && id !== row.executionId) console.warn('PLUGIN_EXECUTION_ID_CONFLICT');
         return row;
-      });
+      }, guard);
     return { stopped, update, release: () => this.waits.delete(callId), check };
   }
 
@@ -111,7 +120,7 @@ export class PluginCallRecords {
       }
       if (result.status === 'delivery_stopped') this.waits.get(callId)?.();
       return result;
-    });
+    }, check);
   }
 
   async list(
@@ -119,6 +128,7 @@ export class PluginCallRecords {
     offset: number,
     filters: { toolUseId?: string; ghostId?: string; toolName?: string } = {},
   ) {
+    if (!this.ready) throw new Error('PLUGIN_CALL_RECOVERY_FAILED');
     await this.ready;
     this.check();
     const rows = await this.db.query<PluginCallRow>(
