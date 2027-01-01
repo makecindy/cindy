@@ -7,7 +7,7 @@ import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clearQuotes, getQuotes, hydrateQuotes, resolveOrderedQuoteDraft } from '@/session/chatQuoteStore';
 import {
-  appendComposerNode, composerDocumentProjectedText, composerDocumentsEqual, emptyComposerDocument,
+  appendComposerNode, composerDocumentHasContent, composerDocumentProjectedText, composerDocumentsEqual, emptyComposerDocument,
   migrateLegacyComposerDraft, resolveComposerDraftSyncAction, textComposerDocument, type ComposerDocument,
 } from '@/session/composerDocument';
 import { createComposerDraftSource, type ComposerDraftSource } from '@/session/composerDraftSource';
@@ -85,12 +85,13 @@ async function mountSession(sessionId: string) {
     useCallback, useEffect, useRef, useState,
     Platform: { OS: 'ios' }, readRouteParam: () => null,
     clearQuotes, getQuotes, hydrateQuotes, resolveOrderedQuoteDraft,
-    appendComposerNode, composerDocumentProjectedText, composerDocumentsEqual,
+    appendComposerNode, composerDocumentHasContent, composerDocumentProjectedText, composerDocumentsEqual,
     migrateLegacyComposerDraft, resolveComposerDraftSyncAction, createComposerDraftSource,
     composerDraftEditedAt, flushComposerDraftWrites, readComposerDocumentDraft, readComposerDocumentDraftSync,
     readComposerDraft, readComposerDraftSync, saveComposerDocumentDraft, saveComposerDraft,
     composerInputRef: { current: { applyDocumentAndSetSelectionToEnd: applyToInput } },
     queueEditingRef, messageEditingRef,
+    recoveredCompanionSource: { current: null }, companionSendNeedsConfirmation: false,
     pendingSkillSelectionRef: { current: null },
     voiceDictionaryLearningTrackerRef: { current: null },
     voiceDictationMarks: { noteDraft: () => undefined },

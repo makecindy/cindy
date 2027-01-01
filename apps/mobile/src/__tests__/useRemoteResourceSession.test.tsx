@@ -402,6 +402,26 @@ it.each([false, true].flatMap(ready => [false, true].flatMap(cancelling =>
   expect(gates.outboxConnectionState.autoRecoveringError).toBe(!ready);
 });
 
+const ordinaryTaskSendScope = () => {
+  let gateSource: string | undefined;
+  const findGate = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(screen) === 'checkCompanionSendTarget'
+      && node.initializer && ts.isCallExpression(node.initializer)) {
+      gateSource = node.initializer.arguments[0]?.getText(screen);
+    }
+    ts.forEachChild(node, findGate);
+  };
+  findGate(screen);
+  if (!gateSource) throw new Error('Missing SessionScreen companion send gate');
+  const gate = ts.transpileModule(`return (${gateSource});`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  return {
+    queueEditingRef: { current: null }, recoveredCompanionSource: { current: null },
+    draftRef: { current: '' }, recoveryRecords: [], companionSendHomeBinding: undefined, companionRecovery: undefined,
+    getMobileAuthOwner: () => ({ accountKey: 'test-account' }),
+    checkCompanionSendTarget: new Function('canSubmitCompanionDraft', 'companionSendNeedsConfirmation', gate)(undefined, false),
+  };
+};
+
 it.each(['confirming', 'failed'])('keeps new input untouched when send races a restored %s cancellation', async state => {
   let sendNode: ts.FunctionDeclaration | undefined;
   const visit = (node: ts.Node) => {
@@ -415,6 +435,7 @@ it.each(['confirming', 'failed'])('keeps new input untouched when send races a r
   const record = { deviceId: 'host', item: { sessionId: 'task' }, state, cancelRequested: true, creation: {} };
   let records = [record];
   const scope = {
+    ...ordinaryTaskSendScope(),
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
     hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
@@ -442,6 +463,7 @@ it('keeps the composer document when cancellation begins during the native input
   let records: object[] = [];
   const release = vi.fn(), handoff = vi.fn(), setSending = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
+    ...ordinaryTaskSendScope(),
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
     hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     canUseComposer: true, currentSession: { id: 'task' }, status: 'online',
@@ -480,6 +502,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
   let records: object[] = [];
   const release = vi.fn(), applyComposerDocument = vi.fn(), add = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
+    ...ordinaryTaskSendScope(),
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
     hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },

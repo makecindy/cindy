@@ -276,6 +276,7 @@ function mountScreen(opts: {
     attachmentPreviewsRef,
     mediaAssetAttachmentsRef,
     messageEditingRef: { current: null },
+    recoveredCompanionSource: { current: null }, recoveryRecords: [], companionSendHomeBinding: undefined,
     queueEditingRef: { current: null },
     queueEditLockOwnerRef: { current: null },
     queueEditSaveOwnerRef: { current: null },
