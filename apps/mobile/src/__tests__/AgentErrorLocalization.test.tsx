@@ -199,6 +199,25 @@ it('recognizes wrapped and exhausted third-party quota errors and keeps the Gemi
   expect(host.textContent).toContain(i18n.t('session.tail.geminiSwitchSuggestion'));
 });
 
+it.each([
+  ['history', 'zh-CN', '引擎无法读取对话中的文件或媒体。请新建任务。'],
+  ['live', 'zh-CN', '引擎无法读取对话中的文件或媒体。请新建任务。'],
+  ['history', 'en', 'The engine couldn’t read a file or media in this conversation. Start a new session.'],
+  ['live', 'en', 'The engine couldn’t read a file or media in this conversation. Start a new session.'],
+])('explains unreadable ACP media recovery in the %s view in %s', async (kind, locale, summary) => {
+  await i18n.changeLanguage(locale);
+  const message = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+  if (kind === 'history') {
+    const [historical] = normalizeRemoteMessages([row(message)]);
+    expect(historical.body).toBe(summary);
+  } else {
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error: message, errorReason: 'acp-request-failed', errorRetryText: 'original' } as InputProjection}
+      onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+    expect(host.textContent).toContain(summary);
+  }
+});
+
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
   await i18n.changeLanguage('zh-CN');
   const message = 'Snapshot operation deadline exceeded';
@@ -630,10 +649,12 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(normalized.body).toBe(i18n.t(key));
     expect(normalized.body).not.toContain('technical fallback');
   });
-  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('recognizes wrapped %s errors from the remote computer', async reason => {
+  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT', 'MEMBER_RELAY_RATE'])('recognizes wrapped %s errors from the remote computer', async reason => {
     await i18n.changeLanguage(locale);
     const message = `LAZY_CREATE_FAILED: [REMOTE_AGENT_BUSY] [${reason}] upstream diagnostic`;
     const key = `session.remoteError.REMOTE_AGENT_${reason}`;
+    expect(i18n.exists(key)).toBe(true);
+    if (reason === 'MEMBER_RELAY_RATE') expect(remoteActionErrorI18nKey(message)).toBe(key);
     expect(unclassifiedAgentErrorI18nKey(message)).toBe(key);
     const [normalized] = normalizeRemoteMessages([row(message)]);
     expect(normalized.body).toBe(i18n.t(key));

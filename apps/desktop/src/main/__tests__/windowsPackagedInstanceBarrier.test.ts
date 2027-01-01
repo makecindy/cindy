@@ -1,21 +1,33 @@
+import { execFileSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 
-const helperFault = vi.hoisted(() => ({ scriptPrefix: '' }));
+const helperFault = vi.hoisted(() => ({
+  scriptPrefix: '',
+  onSpawn: null as ((child: ChildProcess) => void) | null,
+  spawnOverride: null as ((command: string, args: readonly string[], options: SpawnOptions) => ChildProcess) | null,
+}));
 vi.mock('node:child_process', async () => {
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
   return {
     ...actual,
-    spawn: (command: string, args: readonly string[], options: import('node:child_process').SpawnOptions) =>
-      actual.spawn(
+    spawn: (command: string, args: readonly string[], options: import('node:child_process').SpawnOptions) => {
+      if (helperFault.spawnOverride) {
+        return helperFault.spawnOverride(command, args, options);
+      }
+      const child = actual.spawn(
         command,
         helperFault.scriptPrefix
           ? [...args.slice(0, -1), `${helperFault.scriptPrefix}\n${args.at(-1)}`]
           : args,
         options,
-      ),
+      );
+      helperFault.onSpawn?.(child);
+      return child;
+    },
   };
 });
 
@@ -386,4 +398,116 @@ public static class CindyBarrierWindowFixture {
     await deadHolderTask;
     expect(deadObserved).toBe(false);
   });
+
+  it('absorbs async stdin EPIPE errors during release and acquire teardown without crashing', async () => {
+    const createSyntheticChild = (readyLine: string, failOn: 'write' | 'final') => {
+      const child = new EventEmitter() as EventEmitter & {
+        stdin: Writable;
+        stdout: PassThrough;
+        stderr: PassThrough;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+        kill: ReturnType<typeof vi.fn>;
+      };
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.kill = vi.fn(() => {
+        if (child.exitCode === null) {
+          child.exitCode = 1;
+          queueMicrotask(() => child.emit('exit', 1, null));
+        }
+        return true;
+      });
+      child.stdin = new Writable({
+        write(_chunk, _encoding, callback) {
+          if (failOn === 'write') {
+            callback(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+            return;
+          }
+          callback();
+        },
+        final(callback) {
+          if (failOn === 'final') {
+            callback(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+            return;
+          }
+          callback();
+        },
+      });
+      queueMicrotask(() => {
+        child.stdout.write(`${readyLine}\n`);
+      });
+      return child;
+    };
+
+    const releaseChild = createSyntheticChild('{"status":"acquired"}', 'write');
+    helperFault.spawnOverride = () => releaseChild as unknown as ChildProcess;
+    try {
+      const lease = await acquireWindowsPackagedInstanceBarrier({
+        userDataDir: 'C:\\Users\\Test\\CindyReleaseEpipe',
+        programName: 'CindyReleaseEpipe',
+      });
+      expect(lease.isHeld()).toBe(true);
+      await lease.release();
+      expect(lease.isHeld()).toBe(false);
+      expect(releaseChild.kill).toHaveBeenCalled();
+    } finally {
+      helperFault.spawnOverride = null;
+    }
+
+    const teardownChild = createSyntheticChild('{"status":"occupied","pid":4242}', 'final');
+    helperFault.spawnOverride = () => teardownChild as unknown as ChildProcess;
+    try {
+      await expect(
+        acquireWindowsPackagedInstanceBarrier({
+          userDataDir: 'C:\\Users\\Test\\CindyTeardownEpipe',
+          programName: 'CindyTeardownEpipe',
+          verifyClientOwner: async () => false,
+        }),
+      ).rejects.toThrow('legacy packaged instance 4242 is using shared userData');
+      expect(teardownChild.kill).toHaveBeenCalled();
+    } finally {
+      helperFault.spawnOverride = null;
+    }
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'releases cleanly without unhandled EPIPE when the Windows barrier helper is terminated early',
+    async () => {
+      const programName = `CindyBarrierEarlyExit${process.pid}`;
+      const userDataDir = path.join(os.tmpdir(), programName);
+      let spawnedPid: number | undefined;
+      helperFault.onSpawn = (child) => {
+        if (spawnedPid === undefined) {
+          spawnedPid = child.pid;
+        }
+      };
+      try {
+        const lease = await acquireWindowsPackagedInstanceBarrier({
+          userDataDir,
+          programName,
+          timeoutMs: 2_000,
+        });
+        expect(spawnedPid).toBeTypeOf('number');
+        execFileSync('taskkill', ['/PID', String(spawnedPid), '/F'], { stdio: 'ignore' });
+        await lease.release();
+        expect(lease.isHeld()).toBe(false);
+      } finally {
+        helperFault.onSpawn = null;
+      }
+
+      const retry = await acquireWindowsPackagedInstanceBarrier({
+        userDataDir,
+        programName,
+        timeoutMs: 2_000,
+      });
+      try {
+        expect(retry.isHeld()).toBe(true);
+      } finally {
+        await retry.release();
+      }
+    },
+  );
 });

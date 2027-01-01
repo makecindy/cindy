@@ -18,7 +18,12 @@ vi.mock('@/hooks/updateStatusSync', () => ({ requestUpdateStatusSync }));
 
 import { checkForUpdateWithToast } from '../checkForUpdateWithToast';
 
-type StatusListener = (payload: { status: string; version?: string; progress?: number }) => void;
+type StatusListener = (payload: {
+  status: string;
+  version?: string;
+  downloadingVersion?: string;
+  progress?: number;
+}) => void;
 
 const translate = (key: string, options?: { version?: string }) =>
   options?.version ? `${key}:${options.version}` : key;
@@ -50,7 +55,12 @@ describe('checkForUpdateWithToast', () => {
     Reflect.deleteProperty(window, 'electronAPI');
   });
 
-  const emitStatus = (payload: { status: string; version?: string; progress?: number }) => {
+  const emitStatus = (payload: {
+    status: string;
+    version?: string;
+    downloadingVersion?: string;
+    progress?: number;
+  }) => {
     listeners.forEach((cb) => cb(payload));
   };
 
@@ -229,5 +239,49 @@ describe('checkForUpdateWithToast', () => {
     expect(toast.success).not.toHaveBeenCalled();
     expect(requestUpdateBannerReveal).toHaveBeenCalledTimes(1);
     expect(requestUpdateStatusSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('announces the newer downloadingVersion during superseding and reports download failure on rollback', async () => {
+    let resolveCheck!: (value: { result: string }) => void;
+    checkForUpdate.mockImplementationOnce(
+      () => new Promise<{ result: string }>((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+
+    const onDownloading = vi.fn();
+    const pending = checkForUpdateWithToast(translate, { version: '0.1.216', onDownloading });
+
+    emitStatus({ status: 'superseding', version: '0.1.216', downloadingVersion: '0.1.217' });
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      'titleBar.updateCheckToast.downloadingVersion:0.1.217',
+      { duration: 4500 },
+    );
+    expect(onDownloading).toHaveBeenCalledExactlyOnceWith('0.1.217');
+
+    emitStatus({ status: 'ready', version: '0.1.217' });
+    resolveCheck({ result: 'ready' });
+    await pending;
+
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+      'titleBar.updateCheckToast.readyVersion:0.1.217',
+      { duration: 4500 },
+    );
+
+    vi.clearAllMocks();
+    checkForUpdate.mockImplementationOnce(
+      () => new Promise<{ result: string }>((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+    const rollbackPending = checkForUpdateWithToast(translate, { version: '0.1.216' });
+    emitStatus({ status: 'superseding', version: '0.1.216', downloadingVersion: '0.1.217' });
+    emitStatus({ status: 'ready', version: '0.1.216' });
+    resolveCheck({ result: 'ready' });
+    await rollbackPending;
+
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('titleBar.updateCheckToast.downloadFailed');
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(requestUpdateBannerReveal).toHaveBeenCalledTimes(2);
   });
 });

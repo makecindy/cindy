@@ -51,8 +51,9 @@ import type { makerChatStore } from '@/lib/makerChatStore';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
 import {
-  clearDraftAndNotify, flushDraft, getDraft as getComposerDraft, plainTextToTiptapDoc,
-  registerDraftFlush, saveDraft, trackPendingDraftAttachment, type BuiltInSkillDraftIntent,
+  clearDraftAndNotify, flushDraft, getDraft as getComposerDraft, getComposerSuggestionPrefixLength,
+  plainTextToTiptapDoc, registerDraftFlush, restoreRemoteOptimisticDraft, saveDraft,
+  setComposerSuggestionPrefix, trackPendingDraftAttachment, type BuiltInSkillDraftIntent,
 } from '@/lib/composerDraftStore';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import {
@@ -815,6 +816,7 @@ async function submit(options: {
     collabPolicy: options.collabPolicy ?? { enabled: true }, collabPolicyEligible: true,
     usesDeviceCatalog: !!options.agentDeviceId || !!options.deviceId, deviceLinkInitial: null,
     explicitDraftProviderId: null,
+    sharedDraft: null, sharedDevice: undefined,
     isDeviceLinkDraft: !!options.deviceId, isRemoteProjectDraft: !!options.remoteHostId,
     isAgentDeviceDraft: !!options.agentDeviceId, remoteModelListStatus: options.remoteModelListStatus ?? 'ready',
     remoteDraftState: {
@@ -1113,7 +1115,11 @@ describe('draft remote creation failures', () => {
     return renderToStaticMarkup(alert);
   }
 
-  it.each([false, true])('keeps the real preview after device removal during creation (ACP: %s)', async (acp) => {
+  it.each([
+    [false, true],
+    [true, true],
+    [false, false],
+  ])('recovers the draft after device removal (ACP: %s, suggestion inserted: %s)', async (acp, suggested) => {
     const { remoteProjectsStore: store } = await vi.importActual<typeof import('@/features/device-link/remoteProjectsStore')>(
       '@/features/device-link/remoteProjectsStore',
     );
@@ -1126,10 +1132,16 @@ describe('draft remote creation failures', () => {
         if (implementation) spy.mockImplementation((...args: unknown[]) => Reflect.apply(implementation, undefined, args));
       };
     });
+    const draftKey = 'draft-before-device-removal';
+    const recoveredKey = 'remote-create-draft-remote-created';
+    const message = 'Keep this unsent draft\nMy additional note';
+    const text = plainTextToTiptapDoc(message);
     try {
+      saveDraft(draftKey, { text, attachments: [] });
+      if (suggested) setComposerSuggestionPrefix(draftKey, text.content!.slice(0, 1));
       const navigate = vi.fn();
       const result = await submit({
-        deviceId: 'task-computer', navigate, message: 'Keep this unsent draft',
+        deviceId: 'task-computer', navigate, message, composerKey: draftKey,
         ...(acp ? { activePluginEngine: syntheticPluginEngine } : {}),
         createRemote: async () => {
           store.removeDevice('task-computer');
@@ -1139,7 +1151,7 @@ describe('draft remote creation failures', () => {
       const preview = store.getCreationPreview('remote-created');
       expect(preview?.editAfterFailure).toBeTypeOf('function');
       expect(preview?.failureMessage).toBe(accessGuidance);
-      expect(preview?.message.content).toBe('Keep this unsent draft');
+      expect(preview?.message.content).toBe(message);
       expect(store.wasDeviceExplicitlyRemoved('task-computer')).toBe(true);
       expect(store.getDeviceIds()).toEqual([]);
       expect(result.toastError).toHaveBeenCalledExactlyOnceWith(accessGuidance);
@@ -1149,14 +1161,19 @@ describe('draft remote creation failures', () => {
       const markup = renderFailureAlert({ ...preview!, editAfterFailure: preview!.editAfterFailure! });
       expect(markup).toContain(accessGuidance);
       expect(markup).toContain('>ccAgent.draft.directoryRecovery.edit</button>');
+      result.environment.restoreRemoteOptimisticDraft.mockImplementation(restoreRemoteOptimisticDraft);
       await preview!.editAfterFailure!();
       expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
-        'remote-create-draft-remote-created', expect.objectContaining({ clientId: expect.any(String) }),
+        recoveredKey, expect.objectContaining({ clientId: expect.any(String) }),
       );
+      expect(getComposerDraft(recoveredKey)?.text?.content?.slice(0, 2)).toEqual(text.content);
+      expect(getComposerSuggestionPrefixLength(recoveredKey)).toBe(suggested ? 1 : 0);
       expect(navigate).toHaveBeenLastCalledWith('/cc-agent/new', expect.objectContaining({ replace: true }));
       expect(store.getCreationPreview('remote-created')).toBeUndefined();
       expect(result.invokeRemote.mock.calls.filter(([, channel]) => channel === 'maker:create-session')).toHaveLength(1);
     } finally {
+      clearDraftAndNotify(draftKey);
+      clearDraftAndNotify(recoveredKey);
       store.clear();
       restore.forEach(reset => reset());
     }
@@ -7816,6 +7833,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
       const setRestoredWorkdirModel = vi.fn(workdirModelMemory.setRestoredWorkdirDraftState);
       const dataOwnerGeneration = ownerStamp.ownerGeneration;
       const render = (loaded = true, activePluginEngine: ActivePluginEngine | null = null) => runInNewContext(workdirCode, {
+        sharedDraft: null,
         ...workdirModelMemory, dataOwnerGeneration, savedDraft: draftStore.getDraft(), localAlternate: null,
         restoredWorkdirModel: workdirModelMemory.getRestoredWorkdirDraftState(dataOwnerGeneration, workingDir),
         applyAlternateDraftModel, newTaskTargetWorkingDir, isDeviceLinkDraft: false, effectiveAgentDeviceId: undefined,

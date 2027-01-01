@@ -3,7 +3,10 @@ import test from 'node:test';
 import { createHostShareAccess, type ScopedShareRuntime } from './providerShareAccessCore.ts';
 
 function fakeRuntime(tag: string) {
-  const state = { current: true, received: new Set<() => void>(), owned: new Set<() => void>(), captures: 0, reads: 0 };
+  const state = {
+    current: true, received: new Set<() => void>(), owned: new Set<() => void>(), captures: 0, reads: 0,
+    slow: null as PromiseWithResolvers<void> | null,
+  };
   const runtime = {
     current: () => state.current,
     receivedShares: {
@@ -26,6 +29,12 @@ function fakeRuntime(tag: string) {
       },
       async readCatalog(_shareId: string, _args: unknown[], guard: { assertCurrent(): void }) {
         state.reads++;
+        guard.assertCurrent();
+        return { ok: true } as never;
+      },
+      async readModelSource(_shareId: string, _channel: string, _args: unknown[], guard: { assertCurrent(): void }) {
+        state.reads++;
+        await state.slow?.promise;
         guard.assertCurrent();
         return { ok: true } as never;
       },
@@ -91,9 +100,16 @@ test('a scope that goes stale mid-read fails the read guard', async () => {
   const a = fakeRuntime('a');
   swap(a.runtime);
   const directory = access.shareDirectory()!;
+  const guard = { signal: new AbortController().signal, assertCurrent() {} };
+  a.state.slow = Promise.withResolvers<void>();
+  const inFlight = directory.readModelSource('s1', 'maker:get-capabilities', ['codex'], guard);
   a.state.current = false;
-  await assert.rejects(async () => directory.readCatalog('s1', [], { signal: new AbortController().signal, assertCurrent() {} }), expired);
-  assert.equal(a.state.reads, 0);
+  a.state.slow.resolve();
+  await assert.rejects(inFlight, expired);
+  assert.equal(a.state.reads, 1);
+  await assert.rejects(async () => directory.readCatalog('s1', [], guard), expired);
+  await assert.rejects(async () => directory.readModelSource('s1', 'maker:get-capabilities', ['codex'], guard), expired);
+  assert.equal(a.state.reads, 1);
 });
 
 test('change subscriptions follow the live scope and ignore the retired one', () => {

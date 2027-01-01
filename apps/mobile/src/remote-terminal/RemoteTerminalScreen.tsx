@@ -212,6 +212,9 @@ export default function RemoteTerminalScreen() {
   const inputEpochRef = useRef(0);
   const deviceIdRef = useRef(deviceId);
   deviceIdRef.current = deviceId;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const closeReasonRef = useRef<RemoteTerminalCloseReason | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const generationRef = useRef<string | null>(null);
   const lastSeqRef = useRef<number>(0);
@@ -277,6 +280,7 @@ export default function RemoteTerminalScreen() {
       sessionIdRef.current = null;
       generationRef.current = null;
       resetStreamSyncState();
+      closeReasonRef.current = reason;
       setCloseReason(reason);
       if (reason === 'disabled' || reason === 'revoked') {
         connectAttemptRef.current += 1;
@@ -528,8 +532,11 @@ export default function RemoteTerminalScreen() {
         }
       }
       if (explicit && mountedRef.current) {
+        closeReasonRef.current = 'closed';
         setCloseReason('closed');
         setPhase('disconnected');
+      } else {
+        closeReasonRef.current = null;
       }
     },
     [deviceId, invoke, resetStreamSyncState, retireRestart],
@@ -544,9 +551,11 @@ export default function RemoteTerminalScreen() {
         return;
       }
       const attempt = ++connectAttemptRef.current;
+      const hadSession = reattach && sessionIdRef.current !== null;
       resetStreamSyncState();
       setPhase('connecting');
       setErrorKind(null);
+      closeReasonRef.current = null;
       setCloseReason(null);
 
       try {
@@ -599,6 +608,12 @@ export default function RemoteTerminalScreen() {
         }
         const keepBuffer = opened.reattached && sessionIdRef.current === opened.sessionId
           && generationRef.current === opened.generation;
+        const replacedPrevious = Boolean(
+          !keepBuffer &&
+            !opened.reattached &&
+            ((existingId && sessionIdRef.current === existingId) ||
+              (hadSession && closeReasonRef.current === 'idle-timeout')),
+        );
         if (!keepBuffer) resetStreamSyncState();
         const prevCursor = lastSeqRef.current;
         const startCursor = keepBuffer ? prevCursor : 0;
@@ -613,13 +628,20 @@ export default function RemoteTerminalScreen() {
 
         sessionIdRef.current = opened.sessionId;
         generationRef.current = opened.generation;
+        closeReasonRef.current = null;
         setCloseReason(null);
         setShellLabel(opened.shellDisplayName);
         setCwdLabel(opened.cwd);
 
         if (keepBuffer) bufferRef.current.resetInputMode();
         if (!keepBuffer) {
-          bufferRef.current.resetAll();
+          if (replacedPrevious) {
+            bufferRef.current.resetSessionState();
+            const prefix = bufferRef.current.hasContent() ? '\r\n' : '';
+            bufferRef.current.append(`${prefix}— ${tRef.current('remoteTerminal.closedIdle')} —\r\n`);
+          } else {
+            bufferRef.current.resetAll();
+          }
           setHostTruncated(false);
           lastSeqRef.current = 0;
           flushSnapshot();

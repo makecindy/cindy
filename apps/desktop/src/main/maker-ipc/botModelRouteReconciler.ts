@@ -5,6 +5,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { isExpandedModelGroupId } from '../../shared/modelGroups.js';
+import type { IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { isReadOnlyGroupEngineUnsupported, READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE } from '../../shared/botGroupChat.js';
 
 interface RuntimeRoute {
@@ -154,6 +155,7 @@ export function createBotModelRouteReconciler(deps: {
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
+  isAwaitingCodexAccount?: IsAwaitingCodexAccount;
   applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
   pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean; context?: { effort: string; taskEffort?: true } }):
     Promise<BotModelGroupPick | null>;
@@ -271,7 +273,7 @@ export function createBotModelRouteReconciler(deps: {
           if (state.hasTaskChoice || previousKey === key) return;
           throwIpcError('PRECONDITION_FAILED', '请先选择已开启的伙伴模型');
         }
-        if (appliedRouteUnavailable) return;
+        if (appliedRouteUnavailable || deps.isAwaitingCodexAccount?.(sessionId, state.current)) return;
         let modelGroupPick: BotModelGroupPick | undefined;
         const resolved = await resolveConfiguredRoute(sessionId, state, previous, undefined, (pick) => { modelGroupPick = pick; });
         const route = resolved.route;

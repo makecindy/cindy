@@ -5,6 +5,8 @@ export interface ShareImageNativeButtonProps {
   disabled: boolean;
   onPress(): void;
   children: ReactNode;
+  variant?: "primary" | "secondary";
+  testID?: string;
 }
 
 export function ShareImageNativeButton({

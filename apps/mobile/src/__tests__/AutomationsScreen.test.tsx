@@ -2173,6 +2173,30 @@ describe('AutomationsScreen', () => {
     }));
   });
 
+  it.each([
+    { presses: 1, expected: { persistentSession: false, targetSessionId: null } },
+    { presses: 2, expected: { persistentSession: true, targetSessionId: 'persist-1' } },
+  ])('saves the reuse binding after $presses presses of the reuse row', async ({ presses, expected }) => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    await act(async () => root.render(
+      <AutomationFormSheet
+        visible
+        mode="edit"
+        initialDeviceId="mac-1"
+        initialSchedule={{ ...optionsSchedule, targetSessionId: 'persist-1' }}
+        targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />,
+    ));
+    await flush();
+    const row = container.querySelector('[data-testid="automations.form.persistent"]')!.parentElement!;
+    for (let press = 0; press < presses; press += 1) await act(async () => row.click());
+    await act(async () => (container.querySelector('[data-testid="automations.form.submit"]') as HTMLButtonElement).click());
+    await flush();
+    expect(onSubmit).toHaveBeenCalledWith('mac-1', expect.objectContaining(expected));
+  });
+
   it('disables autocorrect and auto-capitalisation on the automation search field', async () => {
     h.invoke.mockImplementation(async () => []);
     await act(async () => root.render(<AutomationsScreen />));

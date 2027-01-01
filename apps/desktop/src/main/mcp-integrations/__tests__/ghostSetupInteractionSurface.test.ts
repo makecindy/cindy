@@ -30,6 +30,7 @@ describe('ghostSetupInteractionSessionId', () => {
     'wecom-hook',
     'dingtalk',
     'dingtalk-hook',
+    'taptap-hook',
     'imessage',
   ])(
     'treats %s turns as non-interactive even when they have a business session id',

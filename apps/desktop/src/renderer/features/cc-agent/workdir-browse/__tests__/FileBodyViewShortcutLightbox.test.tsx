@@ -463,6 +463,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     { name: 'caret after a pipe following two backslashes', typed: 'a\\\\|b', escaped: 'a\\\\\\\\\\|b', rebuilt: 'a\\\\|b', from: 5, to: 5, expectedFrom: 5, expectedTo: 5 },
     { name: 'caret after a literal backslash before a pipe', typed: 'a\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\|b', from: 3, to: 3, expectedFrom: 3, expectedTo: 3 },
     { name: 'caret between a literal backslash and pipe', typed: 'a\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\|b', from: 2, to: 2, expectedFrom: 2, expectedTo: 2 },
+    { name: 'selection inside three literal backslashes', typed: 'a\\\\\\|b', escaped: 'a' + '\\'.repeat(7) + '|b', rebuilt: 'a\\\\\\|b', from: 2, to: 3, expectedFrom: 2, expectedTo: 3 },
     { name: 'caret immediately before a pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 1, to: 1, expectedFrom: 1, expectedTo: 1 },
   ])('maps the saved cell selection for $name', async ({ typed, escaped, rebuilt, from, to, expectedFrom, expectedTo }) => {
     await i18n.changeLanguage('en');
@@ -828,5 +829,20 @@ describe('markdown table pending edits in FileBodyView', () => {
     undoAll();
     await act(async () => {});
     expect(handleRef.current?.isDirty()).toBe(false);
+  });
+
+  it('keeps doc search bar on composing Escape, then closes after composition ends', async () => {
+    await i18n.changeLanguage('en');
+    const { view } = setupMarkdownFileBody('# Doc\n\napple banana\n');
+    await act(async () => { expect(dispatchForwardedAppShortcut('find-in-page')).toBe(true); await Promise.resolve(); });
+    const input = view.container.querySelector<HTMLInputElement>('[data-doc-search-bar] input')!;
+    const onWindowKeyDown = vi.fn(); window.addEventListener('keydown', onWindowKeyDown);
+    fireEvent.change(input, { target: { value: 'apple' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    window.removeEventListener('keydown', onWindowKeyDown);
+    expect(onWindowKeyDown).not.toHaveBeenCalled();
+    expect.soft(view.container.querySelector('[data-doc-search-bar] input')).toBe(input); expect.soft(input.value).toBe('apple');
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(view.container.querySelector('[data-doc-search-bar]')).toBeNull();
   });
 });

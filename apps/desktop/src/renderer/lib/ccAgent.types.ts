@@ -71,6 +71,8 @@ export interface TaskMoveDividerMeta {
   from: string;
   to: string;
   model?: { from: string; to: string };
+  modelHost?: string;
+  needsModel?: true;
 }
 
 export interface CcMeta {
@@ -184,6 +186,7 @@ export interface CcMeta {
   botGroupLane?: boolean;
   silentInput?: boolean;
   silentCompletion?: boolean;
+  turnSilenced?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
@@ -374,7 +377,7 @@ export interface Message {
   content: unknown;
   toolUseId: string | null;
   agentMeta: AgentMeta | null;
-  agentKind?: 'cc' | 'codex' | 'pi' | null;
+  agentKind?: AgentKind | 'acp' | null;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   createdAt: string;

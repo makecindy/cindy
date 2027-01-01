@@ -37,6 +37,10 @@ vi.mock('react-native', () => ({
       'data-border': flat.borderColor,
       'data-border-width': flat.borderWidth,
       'data-inset': flat.inset,
+      'data-height': flat.height,
+      'data-right': flat.right,
+      'data-bottom': flat.bottom,
+      'data-padding-x': flat.paddingHorizontal,
     }, children);
   },
   ScrollView: ({ children, testID, onLayout, onContentSizeChange }: any) => el('div', {
@@ -225,7 +229,7 @@ import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay'
 
 const item = { key: 'host:bot', host: { deviceId: 'host', deviceName: 'Mac' }, item: {
   ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, revision: '1', links: [], display: { title: 'Mimi' } } };
-const roster = { items: [item], createTargets: [], groupTargets: [], loading: false, refreshing: false, error: 'LIST_FAILED' as string | null,
+const roster = { items: [item], replyEpochs: new WeakMap(), createTargets: [], groupTargets: [], loading: false, refreshing: false, error: 'LIST_FAILED' as string | null,
   isOnline: () => true, connectionState: undefined, refresh: vi.fn(async () => {}) };
 const groups = { items: [] as any[], supported: true, refreshing: false, error: null, isOnline: () => true, refresh: vi.fn(async () => {}) };
 let root: Root; let node: HTMLDivElement;
@@ -331,6 +335,10 @@ it('shows minimal-ink numeric badges on collapsed group avatars with 99+ cap, mu
   const cell = () => byId('home.teammatesStrip.group.host.group');
   const ordinaryBadge = cell()?.querySelector('[data-testid="teammate.unreadCount"]');
   expect(ordinaryBadge?.textContent).toBe('1');
+  expect(ordinaryBadge?.getAttribute('data-height')).toBe('16');
+  expect(ordinaryBadge?.getAttribute('data-right')).toBe('-2');
+  expect(ordinaryBadge?.getAttribute('data-bottom')).toBe('-2');
+  expect(ordinaryBadge?.getAttribute('data-padding-x')).toBe('0');
   expect(ordinaryBadge?.firstElementChild?.getAttribute('data-inset')).toBe('0.75');
   expect(ordinaryBadge?.firstElementChild?.nextElementSibling?.getAttribute('data-border-width')).toBe('1.5');
   expect(ordinaryBadge?.querySelector('[data-fill]')?.getAttribute('data-fill')).toBe(palettes.light.botAvatarUnreadPillFallback);
@@ -350,9 +358,17 @@ it('shows minimal-ink numeric badges on collapsed group avatars with 99+ cap, mu
   expect(mutedDot?.querySelector('[data-border]')?.getAttribute('data-border')).toBe(palettes.light.surface);
   expect(byId('home.teammatesHeaderUnread')).toBeNull();
 
+  group.chatUnread = { count: 12, mentioned: false, threadCount: 0, threadMentioned: false };
+  await render(0, { onChangeViewMode });
+  const doubleBadge = cell()?.querySelector('[data-testid="teammate.unreadCount"]');
+  expect(doubleBadge?.textContent).toBe('12');
+  expect(doubleBadge?.getAttribute('data-padding-x')).toBe('5');
+
   group.chatUnread = { count: 120, mentioned: false, threadCount: 0, threadMentioned: false };
   await render(0, { onChangeViewMode });
-  expect(cell()?.querySelector('[data-testid="teammate.unreadCount"]')?.textContent).toBe('99+');
+  const overflowBadge = cell()?.querySelector('[data-testid="teammate.unreadCount"]');
+  expect(overflowBadge?.textContent).toBe('99+');
+  expect(overflowBadge?.getAttribute('data-padding-x')).toBe('4.5');
 
   group.chatUnread = { count: 0, mentioned: false, threadCount: 0, threadMentioned: false };
   await render(0, { onChangeViewMode });
@@ -618,7 +634,7 @@ it('keeps a 50-companion strip quiet through ten refreshes and updates only the 
   expect(h.avatarRenders).toEqual(['Bot 17']);
   expect(byId('avatar.Bot 17')?.textContent).toBe('🤖');
   await act(async () => byId('home.teammatesStrip.bot.host.bot17')!.click());
-  expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(latest[17], { onOpened: undefined, request: tapped('companion', 'bot17') });
+  expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(latest[17], { onOpened: undefined, request: tapped('companion', 'bot17'), replyEpochs: roster.replyEpochs });
 });
 
 it('keeps the expanded roster when the home presentation remounts', async () => {

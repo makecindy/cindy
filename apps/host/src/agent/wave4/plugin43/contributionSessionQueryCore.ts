@@ -1,5 +1,6 @@
 import { delistRequest } from '../../../../../desktop/src/shared/pluginContributionContract.js';
 import { z } from 'zod';
+import type { AuthorReply, AuthorReplyApproval, ReviewMarkReadInput, ReviewReadQuery } from '../../../../../desktop/src/main/plugin-contributions/apiCore.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostPluginContribRuntime } from '../pluginContribRuntime.js';
 import type { ContributionSessionCaller, ContributionSessionConfirmation } from './contributionSessionOriginCore.js';
@@ -46,6 +47,16 @@ export function createContributionSessionQueries(scoped: ContributionSessionScop
     submission(session: ContributionSessionCaller, pluginId: unknown, submissionId: unknown) {
       const input = parse(submission, { pluginId, submissionId });
       return scoped(session, (runtime, scope) => runtime.contributions.myPluginSubmission(input.pluginId, input.submissionId, scope));
+    },
+    readReviews(session: ContributionSessionCaller, query: ReviewReadQuery) {
+      return scoped(session, (runtime, scope) => runtime.contributions.readReviews(query, () => session.assert(), scope));
+    },
+    markReviewRead(session: ContributionSessionCaller, input: ReviewMarkReadInput) {
+      return scoped(session, (runtime, scope) => runtime.contributions.markReviewRead(input, () => session.assert(), scope), true);
+    },
+    replyToReview(session: ContributionSessionCaller, input: AuthorReply, approve: AuthorReplyApproval) {
+      return scoped(session, (runtime, scope) =>
+        runtime.contributions.replyToReview(input, approve, () => session.assert(), scope), true);
     },
     reviewTarget(session: ContributionSessionCaller, pluginId: unknown, releaseId: unknown) {
       const input = parse(target, { pluginId, releaseId });

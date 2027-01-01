@@ -32,6 +32,7 @@ import { markProfileHold, runHostRequest } from '../agent/profile-hold.ts';
 import { reconcileHostSkillProjectionOwner, withHostOwnerCommit } from '../agent/skill-projection-owner.ts';
 import { serializeHostSession } from './device-identity.mjs';
 import { createHostAccountSwitcher, RUNNING_TURNS_CONFIRMATION_REQUIRED } from './account-switch.ts';
+import { HostRefreshDeferredError } from './refresh.mjs';
 import { logoutHostSession } from './logout.mjs';
 import { resolveHostStartupOwner } from './startup-owner.ts';
 
@@ -118,6 +119,7 @@ async function createSwitchHarness(t, opts = {}) {
   let hasRunningTurns = opts.hasRunningTurns ?? false;
   let currentAccount = initialOwner ? { ownerId: initialOwner, realm: 'global' } : null;
   let errorState = null;
+  let errorRetryAt;
   const authChangedEvents = [];
   const authCalls = [];
   const ownerBoundary = createOwnerBoundaryStop({
@@ -186,12 +188,15 @@ async function createSwitchHarness(t, opts = {}) {
     isLoginCommitSealed: () => loginCommitSealed,
     hasActiveRuntime: () => hasActiveRuntime,
     hasRunningTurns: () => hasRunningTurns,
+    hasSharedExecution: () => opts.hasSharedExecution?.() ?? false,
     getCurrentAccount: () => currentAccount,
     readProjectionBoundaryState: () =>
       opts.readProjectionBoundaryState
         ? opts.readProjectionBoundaryState()
         : readGhostSkillProjectionBoundaryState(dir),
     runBoundary: async (steps) => {
+      opts.onBoundary?.();
+      steps.shouldRun?.();
       trace.push('runBoundary:enter');
       const releaseBoundary = beginAppSessionBoundary();
       try {
@@ -250,9 +255,10 @@ async function createSwitchHarness(t, opts = {}) {
     commitVolatileCloud: (ownerId) => {
       trace.push(`hook:commitVolatileCloud:${ownerId}`);
     },
-    enterErrorState: (reason) => {
+    enterErrorState: (reason, retryAt) => {
       trace.push(`hook:enterErrorState:${reason}`);
       errorState = reason;
+      errorRetryAt = retryAt;
       currentAccount = null;
       hasActiveRuntime = false;
     },
@@ -288,6 +294,7 @@ async function createSwitchHarness(t, opts = {}) {
     setLoginCommitSealed: (v) => { loginCommitSealed = v; },
     getCurrentAccount: () => currentAccount,
     getErrorState: () => errorState,
+    getErrorRetryAt: () => errorRetryAt,
     hasActiveRuntime: () => hasActiveRuntime,
   };
 }
@@ -443,6 +450,16 @@ test('Tier 3: B fails and reopening A also fails -> session stays A, runtime ent
   assert.deepEqual(h.authChangedEvents.at(-1), { owner: null, errorState: 'HOST_DATABASE_LOCKED' });
 });
 
+for (const withRuntime of [true, false]) {
+  test(`a switch that ends without an account keeps the wait the sign-in service asked for (${withRuntime ? 'an account was open' : 'none was open'})`, async (t) => {
+    const busy = () => { throw new HostRefreshDeferredError('the renewal failed for now', { status: 503, retryAt: 1_800_000_000_000 }); };
+    const h = await createSwitchHarness(t, { onActivateRuntime: busy, onReopenPreviousRuntime: busy, ...(withRuntime ? {} : { initialOwner: null }) });
+    await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB }));
+    assert.equal(h.getErrorState(), 'HOST_SIGN_IN_SERVICE_UNREACHABLE');
+    assert.equal(h.getErrorRetryAt(), 1_800_000_000_000);
+  });
+}
+
 test('desktop-held gate (⑥): refuses switch and sync with 0 auth calls & 0 writes; list reports mutationAllowed=false', async (t) => {
   const h = await createSwitchHarness(t, { held: true });
   const beforeRecords = new Map(h.records);
@@ -486,6 +503,39 @@ test('a switch that waited for the account service across a hold leaves the acti
   assert.equal(readAuthAccountVaultFromStore(h.store).resources[h.keyB].refreshToken, 'ref-b-1-next', 'the rotated credential is kept');
   assert.deepEqual(await runHostRequest(() => h.switcher.switchAccount({ accountKey: h.keyB })), { switched: true });
   assert.equal(h.getCurrentAccount().ownerId, 'owner-b');
+});
+
+test('rechecks both kinds of work after waiting for a local owner transition', async t => {
+  let shared = false;
+  const h = await createSwitchHarness(t, { hasSharedExecution: () => shared, onBoundary: () => { shared = true; } });
+  await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB, interruptConfirmed: true }),
+    error => error.code === RUNNING_TURNS_CONFIRMATION_REQUIRED);
+  assert.deepEqual(h.trace, []);
+  assert.equal(h.getCurrentAccount().ownerId, 'owner-a');
+  let checks = 0;
+  await h.switcher.switchAccount({ accountKey: h.keyB, checkSharedExecution: () => { checks++; } });
+  assert.ok(checks >= 2);
+  assert.equal(h.getCurrentAccount().ownerId, 'owner-b');
+});
+
+test('a shared execution acknowledgement alone cannot stop local work', async t => {
+  const h = await createSwitchHarness(t, { hasRunningTurns: true, hasSharedExecution: () => true });
+  await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB, checkSharedExecution: () => {} }),
+    error => error.code === RUNNING_TURNS_CONFIRMATION_REQUIRED);
+  assert.deepEqual(h.trace, []);
+});
+
+test('local confirmation cannot authorize a shared execution appearing during preflight', async t => {
+  let shared = false;
+  const h = await createSwitchHarness(t, { hasRunningTurns: true, hasSharedExecution: () => shared,
+    onRefresh: async () => {
+      shared = true;
+      return { accessToken: 'acc-b-2', refreshToken: 'ref-b-2', membership: makeMembership('owner-b') };
+    } });
+  await assert.rejects(h.switcher.switchAccount({ accountKey: h.keyB, interruptConfirmed: true }),
+    error => error.code === RUNNING_TURNS_CONFIRMATION_REQUIRED);
+  assert.equal(h.getCurrentAccount().ownerId, 'owner-a');
+  assert.deepEqual(h.trace, []);
 });
 
 test('running turns without interruptConfirmed are refused with fixed code; with interruptConfirmed switch proceeds', async (t) => {
