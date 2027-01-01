@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import {
   collectRestorableProjectKeys,
@@ -6,6 +7,7 @@ import {
   requestSidebarProjectRestore,
   restoreHiddenProjectIfPresent,
   restoreSelectedHiddenProject,
+  settleUnfulfilledSidebarProjectRestoreRequests,
 } from '@/features/cc-agent/lib/sidebarProjectRestore';
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -367,6 +369,26 @@ describe('restoreHiddenProjectIfPresent', () => {
 });
 
 describe('restoreSelectedHiddenProject', () => {
+  it('does not change the new owner’s filter when an earlier unhide finishes', async () => {
+    const owner = getDataOwnerGeneration();
+    const ensureProjectIncluded = vi.fn();
+    try {
+      const pending = restoreSelectedHiddenProject({
+        projectKey: PROJECT_KEY,
+        hiddenProjectKeys: new Set([PROJECT_KEY]),
+        setProjectHidden: async () => true,
+        getCurrentProjectKeys: () => new Set([PROJECT_KEY]),
+        ensureProjectIncluded,
+        localPlatform: 'win32',
+      });
+      setDataOwnerGeneration('other');
+      await expect(pending).resolves.toBe(false);
+      expect(ensureProjectIncluded).not.toHaveBeenCalled();
+    } finally {
+      setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+    }
+  });
+
   it('unhides a selected project and admits it to an explicit Project filter', async () => {
     const setProjectHidden = vi.fn().mockResolvedValue(true);
     const ensureProjectIncluded = vi.fn();
@@ -481,5 +503,14 @@ describe('sidebar project restore coordinator', () => {
     expect(currentHandler).toHaveBeenCalledOnce();
 
     unregisterCurrent();
+  });
+
+  it('ignores unfulfilled settle calls when no request is pending or a handler is mounted', async () => {
+    settleUnfulfilledSidebarProjectRestoreRequests();
+    const handler = vi.fn().mockResolvedValue(true);
+    const unregister = registerSidebarProjectRestoreHandler(handler);
+    settleUnfulfilledSidebarProjectRestoreRequests();
+    await expect(requestSidebarProjectRestore(PROJECT_KEY)).resolves.toBe(true);
+    unregister();
   });
 });

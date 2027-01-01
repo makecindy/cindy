@@ -228,6 +228,80 @@ describe("independent CIS session", () => {
     ]);
   });
 
+  describe("a failed early renewal", () => {
+    async function readySession() {
+      const test = fixture();
+      let time = now;
+      const session = new InstanceSession({
+        ...test.dependencies,
+        now: () => time,
+      });
+      const first = await session.rotate();
+      session.acknowledge(first);
+      return {
+        test,
+        session,
+        token: first.accessToken,
+        expire: () => {
+          time = now + 300_000;
+        },
+      };
+    }
+
+    it.each([
+      ["NETWORK_ERROR", 0],
+      ["REQUEST_TIMEOUT", 0],
+      ["RATE_LIMITED", 429],
+      ["AUTH_REQUEST_FAILED", 502],
+    ])(
+      "keeps the unexpired login after %s %i until the token expires",
+      async (code, status) => {
+        const { test, session, token, expire } = await readySession();
+        for (const attempt of [2, 3]) {
+          test.exchange.mockRejectedValueOnce(
+            new AuthApiError(code, status, "Unavailable"),
+          );
+          await expect(session.rotate()).rejects.toThrow("Unavailable");
+          expect(test.exchange).toHaveBeenCalledTimes(attempt);
+          expect(session.isReady(token)).toBe(true);
+        }
+        expire();
+        expect(session.isReady(token)).toBe(false);
+      },
+    );
+
+    it.each([
+      new AuthApiError("REJECTED", 401, "Failed"),
+      new AuthApiError("REJECTED", 403, "Failed"),
+      new AuthApiError("AUTH_REQUEST_FAILED", 400, "Failed"),
+      new AuthApiError("USER_CANCELLED", 0, "Failed"),
+      new Error("Failed"),
+    ])("does not keep the login after %o", async (error) => {
+      const { test, session, token } = await readySession();
+      test.exchange.mockRejectedValueOnce(error);
+      await expect(session.rotate()).rejects.toThrow("Failed");
+      expect(session.isReady(token)).toBe(false);
+    });
+
+    it.each(["preflight", "read", "write"] as const)(
+      "stays unavailable after store %s fails, even if the next renewal cannot connect",
+      async (operation) => {
+        const { test, session, token } = await readySession();
+        test.store[operation].mockImplementationOnce(() => {
+          throw new Error("EIO");
+        });
+        await expect(session.rotate()).rejects.toThrow("EIO");
+        expect(session.isReady(token)).toBe(false);
+        if (operation === "write") return;
+        test.exchange.mockRejectedValueOnce(
+          new AuthApiError("NETWORK_ERROR", 0, "Unavailable"),
+        );
+        await expect(session.rotate()).rejects.toThrow("Unavailable");
+        expect(session.isReady(token)).toBe(false);
+      },
+    );
+  });
+
   it("supports an absent bootstrap mount only when an encrypted record exists", async () => {
     const test = fixture();
     await test.session.rotate();
@@ -352,6 +426,31 @@ describe("CIS startup and health contract", () => {
     expect(() =>
       resolveInstanceConfig(["--cloud-instance", "--no-sandbox"], env, "linux"),
     ).toThrow();
+  });
+  it("refuses to start an instance that was also pointed at a Host API", () => {
+    for (const authProtocol of ["instance-v1", "resource-v1"]) {
+      for (const value of ["http://127.0.0.1:9", " http://127.0.0.1:9 "]) {
+        expect(() =>
+          resolveInstanceConfig(
+            ["--cloud-instance"],
+            { ...env, CINDY_POD_AUTH_PROTOCOL: authProtocol, CINDY_HOST_API: value },
+            "linux",
+          ),
+        ).toThrow("INSTANCE_OVERRIDE_FORBIDDEN");
+      }
+    }
+    for (const value of ["", "  ", undefined]) {
+      expect(
+        resolveInstanceConfig(
+          ["--cloud-instance"],
+          { ...env, CINDY_HOST_API: value },
+          "linux",
+        ),
+      ).toMatchObject(config);
+    }
+    expect(
+      resolveInstanceConfig([], { ...env, CINDY_HOST_API: "http://127.0.0.1:9" }, "linux"),
+    ).toBeNull();
   });
   it("allows explicitly migrated resource profiles without a bootstrap mount", () => {
     const migrated = {

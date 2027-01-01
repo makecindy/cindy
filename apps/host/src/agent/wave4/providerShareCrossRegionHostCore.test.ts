@@ -583,3 +583,51 @@ test('shared per-path marker write serializer serializes full read-modify-writes
   assert.deepEqual([...(parsed.accounts[A] ?? [])].sort(), ['cn', 'global']);
   assert.deepEqual(trace, ['read', 'write', 'rename', 'remove', 'read', 'write', 'rename', 'remove']);
 });
+
+test('host core rejects mixed or all foreign-region rows directly from readPeerList without clearing existing shares and recovers on next normal read', async t => {
+  const dir = tempDir(t);
+  const queue: Array<() => Promise<{ shares: ReturnType<typeof crossRegionParityShare>[]; credentialPresent: boolean }>> = [];
+  const cross = createHostCrossRegionReceived({
+    account: () => A,
+    epoch: () => 'e1',
+    peerRegion: () => 'global',
+    readPeerList: async () => queue.shift()!(),
+    markerFile: () => markerFile(dir),
+    changed: () => {},
+  });
+
+  queue.push(async () => ({ shares: [crossRegionParityShare('g1', 'global')], credentialPresent: true }));
+  await cross.refresh('global');
+  assert.equal(cross.status('global'), 'confirmed');
+  assert.deepEqual(cross.received().map(item => item.shareId), ['g1']);
+
+  queue.push(async () => ({
+    shares: [crossRegionParityShare('g1', 'global'), crossRegionParityShare('wrong-cn', 'cn')],
+    credentialPresent: true,
+  }));
+  await cross.refresh('global');
+  assert.equal(cross.status('global'), 'failed');
+  assert.deepEqual(cross.received().map(item => item.shareId), ['g1']);
+  assert.equal(cross.isShareListUnavailable('g1'), true);
+  assert.equal(cross.absenceConfirmed('global', 'g1'), false);
+  assert.deepEqual(normalizeCrossRegionParityMarker(bytes(dir)), { accounts: [['global']], emptyAccounts: [] });
+
+  queue.push(async () => ({
+    shares: [crossRegionParityShare('only-cn', 'cn')],
+    credentialPresent: true,
+  }));
+  await cross.refresh('global');
+  assert.equal(cross.status('global'), 'failed');
+  assert.deepEqual(cross.received().map(item => item.shareId), ['g1']);
+  assert.equal(cross.isShareListUnavailable('g1'), true);
+  assert.equal(cross.absenceConfirmed('global', 'g1'), false);
+
+  queue.push(async () => ({
+    shares: [crossRegionParityShare('g1', 'global'), crossRegionParityShare('g2', 'global')],
+    credentialPresent: true,
+  }));
+  await cross.refresh('global');
+  assert.equal(cross.status('global'), 'confirmed');
+  assert.deepEqual(cross.received().map(item => item.shareId), ['g1', 'g2']);
+  assert.equal(cross.isShareListUnavailable('g1'), false);
+});

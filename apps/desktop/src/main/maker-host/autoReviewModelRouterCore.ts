@@ -7,9 +7,11 @@ import {
   type DedicatedAutoReviewCandidate,
 } from '../utility-model/oneShotCandidatesCore.js';
 import { requestUtilityTextWithinTimeout } from '../utility-model/utilityTextTimeout.js';
+import { createUtilityTransportTrace, type UtilityTransportTrace } from '../utility-model/utilityTransportTrace.js';
 import { parseAutoPermissionReviewDecision, type AutoReviewTextFailure } from './auto-permission-reviewer.js';
 
 export const AUTO_REVIEW_CANDIDATE_TIMEOUT_MS = 12_000;
+export const AUTO_REVIEW_HANDOFF_TIMEOUT_MS = 6_000;
 export const AUTO_REVIEW_CHAIN_TIMEOUT_MS =
   DEDICATED_AUTO_REVIEW_CANDIDATES.length * AUTO_REVIEW_CANDIDATE_TIMEOUT_MS + 4_000;
 export const AUTO_REVIEW_AUXILIARY_TIMEOUT_MS = 40_000;
@@ -29,7 +31,7 @@ export interface AutoReviewModelRouterDeps {
   requestCandidate: (
     prompt: string,
     candidate: DedicatedAutoReviewCandidate,
-    opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string },
+    opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string; transportTrace?: UtilityTransportTrace },
   ) => Promise<UtilityTextResult>;
   createAuxiliaryFallback?: () => AutoReviewAuxiliaryFallback | undefined;
   parseDecision?: (text: string) => AutoReviewDecision | null;
@@ -180,11 +182,15 @@ export function createAutoReviewModelRouter(
           continue;
         }
         const attemptStartedAt = now();
+        const transportTrace = createUtilityTransportTrace();
         let result: UtilityTextResult;
         try {
-          const timeoutMs = Math.min(AUTO_REVIEW_CANDIDATE_TIMEOUT_MS, remainingMs);
+          const timeoutMs = Math.min(
+            queue.length > 0 ? AUTO_REVIEW_HANDOFF_TIMEOUT_MS : AUTO_REVIEW_CANDIDATE_TIMEOUT_MS,
+            remainingMs,
+          );
           result = await requestUtilityTextWithinTimeout(
-            (signal) => requestCandidate(prompt, candidate, { timeoutMs, signal, sessionId }),
+            (signal) => requestCandidate(prompt, candidate, { timeoutMs, signal, sessionId, transportTrace }),
             timeoutMs,
             controller.signal,
             () => candidateTimeoutFailure(candidate),
@@ -193,6 +199,7 @@ export function createAutoReviewModelRouter(
           result = candidateRequestFailure(candidate);
         }
         const durationMs = now() - attemptStartedAt;
+        const transport = transportTrace.fields();
         if (controller.signal.aborted) break;
 
         if (result.ok) {
@@ -235,11 +242,14 @@ export function createAutoReviewModelRouter(
         }
         recordFailure(result);
 
+        const failureReason = safeFailureReason(result);
         const pendingAttempts = queue.length;
         const retriable = attempt < AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS
           && transientCandidateFailure(result)
           && !controller.signal.aborted;
-        const retryInPlace = retriable && deadlineAt - now() >= (
+        const retryInPlace = retriable
+          && !(failureReason === 'timeout' && pendingAttempts > 0)
+          && deadlineAt - now() >= (
           AUTO_REVIEW_CANDIDATE_TIMEOUT_MS
           + AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS
           + pendingAttempts * AUTO_REVIEW_CANDIDATE_TIMEOUT_MS
@@ -250,9 +260,10 @@ export function createAutoReviewModelRouter(
           providerId: candidate.providerId,
           model: candidate.model,
           attempt,
-          reason: safeFailureReason(result),
+          reason: failureReason,
           retrying: retryInPlace ? 'in_place' : retryDeferred ? 'deferred' : false,
           durationMs,
+          ...(failureReason === 'timeout' ? transport : {}),
         });
         if (retryInPlace) {
           await sleep(AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS, controller.signal);
@@ -263,7 +274,9 @@ export function createAutoReviewModelRouter(
       }
 
       if (auxiliaryFallback && !controller.signal.aborted) {
-        const timeoutMs = Math.min(AUTO_REVIEW_AUXILIARY_TIMEOUT_MS, totalDeadlineAt - now());
+        const auxiliaryStartedAt = now();
+        const auxiliaryDeadlineAt = Math.min(auxiliaryStartedAt + AUTO_REVIEW_AUXILIARY_TIMEOUT_MS, totalDeadlineAt);
+        const timeoutMs = auxiliaryDeadlineAt - auxiliaryStartedAt;
         if (timeoutMs > 0) {
           try {
             const result = await requestUtilityTextWithinTimeout(
@@ -272,6 +285,17 @@ export function createAutoReviewModelRouter(
                 signal,
                 sessionId,
                 validateResponse: (text) => parseDecision(text) !== null,
+                retry: {
+                  shouldRetry: (result, attempt) => attempt < AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS
+                    && !result.attempts.some(item => item.quotaExhausted)
+                    && transientCandidateFailure(result),
+                  beforeRetry: async () => {
+                    if (signal.aborted || auxiliaryDeadlineAt - now() <
+                      AUTO_REVIEW_CANDIDATE_TIMEOUT_MS + AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS) return false;
+                    await sleep(AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS, signal);
+                    return !signal.aborted && auxiliaryDeadlineAt - now() >= AUTO_REVIEW_CANDIDATE_TIMEOUT_MS;
+                  },
+                },
               }),
               timeoutMs,
               controller.signal,

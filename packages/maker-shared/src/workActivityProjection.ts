@@ -287,7 +287,7 @@ export function getCollapsibleCollabWaitKey(
 ): string | null {
   const descriptor = describeToolUse(toolName, toolInput);
   if (descriptor.kind !== 'collab' || descriptor.action !== 'wait') return null;
-  if (toolResult && isToolResultFailureLike(descriptor, toolResult, toolResultIsError)) return null;
+  if (isToolResultFailureLike(descriptor, toolResult ?? '', toolResultIsError)) return null;
   if (descriptor.targets?.length) {
     const normalized = Array.from(
       new Set(descriptor.targets.map((target) => target.trim().toLowerCase()).filter(Boolean)),
@@ -465,7 +465,7 @@ export function projectWorkActivities<TMessage extends WorkActivityMessageLike>(
       const childActivities = child.toolCalls.flatMap((message) =>
         projectToolMessage(child, message, isStreaming));
       rawToolActivitiesByChildKey.set(child.key, childActivities);
-      rawActivities.push(...childActivities);
+      for (const activity of childActivities) rawActivities.push(activity);
       continue;
     }
     if (child.kind === 'thinking' && child.message) {
@@ -759,7 +759,7 @@ export function mergeWorkPhaseSummaries(phases: readonly WorkPhaseSummary[]): Wo
   };
   const editedPaths = new Set<string>();
   for (const phase of phases) {
-    total.beats.push(...phase.beats);
+    for (const beat of phase.beats) total.beats.push(beat);
     for (const level of [1, 2, 3, 4] as const) total.counts[level] += phase.counts[level];
     total.failedCount += phase.failedCount;
     total.firstFailure ??= phase.firstFailure;

@@ -3,11 +3,11 @@ import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as videoDownloads from '@/device-link/peerVideoDownload';
-import { VideoDownloadButton } from '@/session/VideoDownloadButton';
+import { VideoDownloadButton, type VideoDownloadState } from '@/session/VideoDownloadButton';
 const h = vi.hoisted(() => ({ download: vi.fn(), share: vi.fn(), alert: vi.fn(), generation: 0, focused: true }));
 vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
 vi.mock('react-native', () => ({
-  Pressable: ({ children, onPress, disabled }: any) => el('button', { onClick: onPress, disabled }, children),
+  Pressable: ({ children, onPress, disabled, accessibilityState }: any) => el('button', { onClick: onPress, disabled, 'aria-busy': !!accessibilityState?.busy }, children),
   ActivityIndicator: () => el('span', null, 'busy'), Alert: { alert: h.alert },
 }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: h.generation }) }));
@@ -135,4 +135,99 @@ it('uses the original video cache to fill a download while showing a preview', a
     expect(h.download).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
   } finally { lookup.mockRestore(); }
+});
+
+it('stops displaying transfer progress at native share handoff while keeping download disabled', async () => {
+  let finishDownload!: (uri: string) => void;
+  let finishShare!: () => void;
+  h.download.mockImplementationOnce(() => new Promise(resolve => { finishDownload = resolve; }));
+  h.share.mockImplementationOnce(() => new Promise<void>(resolve => { finishShare = resolve; }));
+  render();
+  await click();
+  const sample = h.download.mock.calls[0][4];
+  expect(container.querySelector('button')!.getAttribute('aria-busy')).toBe('true');
+  act(() => sample(50, 100));
+  expect(container.textContent).toContain('50%');
+  await act(async () => finishDownload('file:///share/video.mov'));
+  expect(h.share).toHaveBeenCalledOnce();
+  const button = container.querySelector('button')!;
+  expect(button.disabled).toBe(true);
+  expect(button.getAttribute('aria-busy')).toBe('false');
+  expect(button.textContent).toBe('message.richAnswer.downloadVideo');
+  act(() => sample(100, 100));
+  expect(button.textContent).toBe('message.richAnswer.downloadVideo');
+  await click();
+  expect(h.download).toHaveBeenCalledOnce();
+  await act(async () => finishShare());
+  expect(button.disabled).toBe(false);
+  await click();
+  expect(h.download).toHaveBeenCalledTimes(2);
+  expect(h.share).toHaveBeenCalledTimes(2);
+});
+
+it('exposes non-transferring disabled state to custom controls while native sharing is pending and recovers on rejection', async () => {
+  let finishDownload!: (uri: string) => void;
+  let failShare!: (error: Error) => void;
+  let state!: VideoDownloadState;
+  h.download.mockImplementationOnce(() => new Promise(resolve => { finishDownload = resolve; }));
+  h.share.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { failShare = reject; }));
+  act(() => root.render(el(VideoDownloadButton, { source: 'file:///clip.mov', render: (current: VideoDownloadState) => {
+    state = current;
+    return el('button', { disabled: current.disabled, onClick: () => void current.download() });
+  } })));
+  await click();
+  const sample = h.download.mock.calls[0][4];
+  act(() => sample(50, 100));
+  expect(state).toMatchObject({ busy: true, progress: '50%', disabled: true });
+  await act(async () => finishDownload('file:///share/video.mov'));
+  expect(h.share).toHaveBeenCalledOnce();
+  expect(state).toMatchObject({ busy: false, progress: '', disabled: true });
+  act(() => sample(70, 100));
+  expect(state).toMatchObject({ busy: false, progress: '', disabled: true });
+  await act(async () => failShare(new Error('synthetic native failure')));
+  expect(h.alert).toHaveBeenCalledExactlyOnceWith('files.preview.downloadFailed');
+  expect(state).toMatchObject({ busy: false, progress: '', disabled: false });
+});
+
+it('ignores transfer callbacks from a failed earlier download while a new download is preparing', async () => {
+  let fail!: (uri: null) => void;
+  let finish!: (uri: string) => void;
+  h.download.mockImplementationOnce(() => new Promise(resolve => { fail = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render();
+  await click();
+  const late = h.download.mock.calls[0][4];
+  await act(async () => fail(null));
+  expect(h.alert).toHaveBeenCalledOnce();
+  await click();
+  expect(container.textContent).toContain('message.renderer.loading');
+  act(() => late(90, 100));
+  expect(container.textContent).toContain('message.renderer.loading');
+  act(() => h.download.mock.calls[1][4](25, 100));
+  expect(container.textContent).toContain('25%');
+  await act(async () => finish('file:///share/video.mov'));
+  expect(h.share).toHaveBeenCalledOnce();
+});
+
+it('does not let an old native share completion clear a new download after source replacement', async () => {
+  let finishShare!: () => void;
+  let finishDownload!: (uri: string) => void;
+  h.share.mockImplementationOnce(() => new Promise<void>(resolve => { finishShare = resolve; }));
+  render();
+  await click();
+  expect(h.share).toHaveBeenCalledOnce();
+  const oldProgress = h.download.mock.calls[0][4];
+  const oldSignal = h.download.mock.calls[0][3];
+  render('file:///other.mp4');
+  expect(oldSignal.aborted).toBe(true);
+  h.download.mockImplementationOnce(() => new Promise(resolve => { finishDownload = resolve; }));
+  await click();
+  expect(container.textContent).toContain('message.renderer.loading');
+  act(() => oldProgress(100, 100));
+  await act(async () => finishShare());
+  expect(container.textContent).toContain('message.renderer.loading');
+  expect(container.querySelector('button')!.disabled).toBe(true);
+  await act(async () => finishDownload('file:///share/other.mp4'));
+  expect(container.querySelector('button')!.disabled).toBe(false);
+  expect(h.share).toHaveBeenCalledTimes(2);
 });

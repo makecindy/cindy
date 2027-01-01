@@ -48,6 +48,7 @@ export type GhostInstallConsentPrompt = ((
 ) => Promise<boolean>) & {
   uiCapabilityApproval?: boolean;
   composerPetApproval?: boolean;
+  messageActionApproval?: boolean;
   requestOutcome?: (
     request: Omit<GhostInstallConsentRequest, 'requestId'>,
     recheckSignal?: AbortSignal,
@@ -81,7 +82,7 @@ export type GhostInstallConsentPolicy = ByokDownloadUpdate & (
 type ByokDownloadUpdate = { retainByokDownloadConfirmation?: true };
 
 export type GhostInstallConsentDecision = ByokDownloadUpdate & (
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; composerPetUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true; grantForgeAlwaysAllow?: true }
+  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; composerPetUnsupported?: true; messageActionUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true; grantForgeAlwaysAllow?: true }
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' }
 );
@@ -327,6 +328,7 @@ export async function obtainGhostInstallConsent(
       ...updateDownloads,
       ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
       ...(policy.prompt.composerPetApproval === false ? { composerPetUnsupported: true as const } : {}),
+      ...(policy.prompt.messageActionApproval === false ? { messageActionUnsupported: true as const } : {}),
       ...(freshGrant ? { freshGrant: true as const } : {}),
       key: ghostInstallConsentKey(
         facts,
@@ -411,6 +413,7 @@ export async function obtainGhostInstallConsent(
     ...updateDownloads,
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
     ...(policy.prompt.composerPetApproval === false ? { composerPetUnsupported: true as const } : {}),
+    ...(policy.prompt.messageActionApproval === false ? { messageActionUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
     ...(freshGrant ? { freshGrant: true as const } : {}),
     ...(grantForgeAlwaysAllow ? { grantForgeAlwaysAllow: true as const } : {}),
@@ -492,6 +495,13 @@ function confirmedComposerPet(decision: GhostInstallConsentDecision, installed: 
   if (shown?.some(item => item.key === 'ui:host:composerPet')) return composerPetApproval(getPluginHostUi(next));
 }
 
+function confirmedMessageActions(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest) {
+  if (decision.mode !== 'confirmed' || decision.uiCapabilityUnsupported || decision.messageActionUnsupported) return;
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return shown?.find(item => item.key.startsWith('ui:host:messageAccess:'))?.detailArgs?.access;
+}
+
 export function verifyGhostPackageApproval(
   decision: GhostInstallConsentDecision,
   receiver: InstalledGhost | null | undefined,
@@ -518,6 +528,7 @@ export function verifyGhostPackageApproval(
     approvedByokModelRelay: confirmedByokModelRelay(decision, receiver, manifest),
     approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),
     approvedComposerPet: confirmedComposerPet(decision, receiver, manifest),
+    approvedMessageActions: confirmedMessageActions(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
     companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),

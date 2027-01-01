@@ -6,6 +6,7 @@ import {
   parseOrigin,
   type CspContext,
 } from '../csp';
+import { isLoadableImageSource } from '../../../shared/imageSourcePolicy';
 
 function parsePolicy(policy: string): Record<string, string[]> {
   const out: Record<string, string[]> = {};
@@ -257,5 +258,27 @@ describe('installContentSecurityPolicy', () => {
     installContentSecurityPolicy(s as never, PROD_CTX);
     const result = s.invoke({ resourceType: 'image', responseHeaders: { 'Content-Type': ['image/png'] } });
     expect(result.responseHeaders).toBeUndefined();
+  });
+});
+
+describe('image source policy', () => {
+  it('keeps the img-src list unchanged', () => {
+    expect(parsePolicy(buildContentSecurityPolicy(PROD_CTX))['img-src']).toEqual([
+      "'self'", 'data:', 'blob:', 'https:', 'http:',
+      'xdt-image:', 'xdt-file:', 'xdt-video:', 'xdt-model:', 'cindy-remote-media:', 'cindy-media:',
+    ]);
+  });
+
+  it('only treats images the policy allows as loadable', () => {
+    const allowed = parsePolicy(buildContentSecurityPolicy(PROD_CTX))['img-src'].filter((source) => source !== "'self'");
+    for (const scheme of allowed) expect(isLoadableImageSource(`${scheme}//host/a.png`)).toBe(true);
+    for (const scheme of ['cindy-oss-attach:', 'xdt-oss-attach:', 'cindy-peer-attach:', 'Cindy-OSS-Attach:']) {
+      expect(allowed).not.toContain(scheme);
+      expect(isLoadableImageSource(`${scheme}//m/a`)).toBe(false);
+    }
+    for (const src of ['sandbox:/a.png', 'cid:a', 'attachment:a.png', 'ftp://host/a.png', 'xdt-audio://local/a.mp3', 'C:\\a.png']) {
+      expect(isLoadableImageSource(src)).toBe(false);
+    }
+    for (const src of ['first.png', 'assets/logo.png', '']) expect(isLoadableImageSource(src)).toBe(true);
   });
 });

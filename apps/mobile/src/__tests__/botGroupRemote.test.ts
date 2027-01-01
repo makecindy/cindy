@@ -58,6 +58,17 @@ it('preserves the exact main read sequence received from the computer', () => {
 });
 
 describe('parseBotGroupChatData', () => {
+  it('preserves valid plugin cards on remote messages and requires explicit support for sending', () => {
+    const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { pluginId: 'c' + '1'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' };
+    const message = { id: 'card', sequence: 1, kind: 'message', authorKind: 'user', authorName: '', content: '', createdAt: 10 };
+    const parse = (card: unknown) => parseBotGroupChatData(chatData({ supportsPluginCards: true, messages: [{ ...message, pluginCard: card }] }));
+    expect(parse(pluginCard)?.messages[0]?.pluginCard).toEqual(pluginCard);
+    expect(parse(pluginCard)?.supportsPluginCards).toBe(true);
+    expect(parse({ ...pluginCard, namespace: 'other' })?.messages[0]?.pluginCard).toBeUndefined();
+    expect(parseBotGroupChatData(chatData({}))?.supportsPluginCards).not.toBe(true);
+  });
+
   it('accepts the cloud read-only primitive and keeps the explicit no-execution marker', () => {
     const parsed = botGroupChatDataFromResource({ blocks: [{ id: 'chat', primitive: BOT_GROUP_READ_ONLY_PRIMITIVE,
       fallbackMarkdown: 'History', data: chatData({ supportsGroupExecution: false }) }] });
@@ -197,6 +208,13 @@ describe('parseBotGroupChatData', () => {
     expect(legacy.messages[0].canLock).toBe(true);
     expect(legacy.supportsTopicLockManagement).toBeUndefined();
     expect(parseBotGroupChatData(chatData({ supportsTopicLockManagement: 'true' }))?.supportsTopicLockManagement).toBeUndefined();
+
+    const renamable = { id: 'root', sequence: 1, kind: 'message', authorKind: 'user', authorName: 'Leo', content: '话题', createdAt: 1, canRenameTopic: true };
+    const renameDeclared = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicRename: true, supportsTopicRenameManagement: true, messages: [renamable] }))!;
+    expect(renameDeclared).toMatchObject({ supportsTopicRename: true, supportsTopicRenameManagement: true, messages: [{ canRenameTopic: true }] });
+    const renameLegacy = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicRename: true, messages: [renamable] }))!;
+    expect(renameLegacy.supportsTopicRename).toBe(true);
+    expect(renameLegacy.supportsTopicRenameManagement).toBeUndefined();
   });
   it.each(['AUTH_REQUIRED', 'private diagnostic', undefined])('preserves only allowlisted runtime failure codes from the computer: %s', runtimeFailureCode => {
     const data = chatData({ messages: [{ id: 'failure', sequence: 1, kind: 'notice', authorKind: 'system',

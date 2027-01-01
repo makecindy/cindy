@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRoomScanFailureReporter, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, readRecentRoomMessages, searchCompanionRooms } from '../room.js';
+import { createRoomScanFailureReporter, ROOM_HISTORY_MAX_PAGES, readAllRoomMessages, readCompanionRoomHistory, readRecentRoomMessages, readRoomMessage, searchCompanionRooms } from '../room.js';
 import { deliverDirectRoomMessage } from '../directRoom.js';
 import { fakeApi } from './fakes.js';
 
@@ -126,6 +126,40 @@ describe('searching companion rooms', () => {
       attachments: [{ mediaId: 'm1', name: 'map.png' }],
     });
   });
+
+  it('checks clearedAt inside the per-room timeout budget, skips it for rooms with no hits, and drops hits from rooms that time out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { api } = fakeApi((route) => {
+        if (route.includes('room-a')) return [roomRow('old', 1_000), roomRow('new', 3_000)];
+        if (route.includes('room-b')) return [roomRow('leaked', 1_000)];
+        return [];
+      });
+      const clearedA = vi.fn(async () => 2_000);
+      const clearedB = vi.fn(() => new Promise<number | null>(() => {}));
+      const clearedC = vi.fn(async () => null);
+      const pending = searchCompanionRooms(
+        api,
+        [
+          { ...companion('a'), clearedAt: clearedA },
+          { ...companion('b'), clearedAt: clearedB },
+          { ...companion('c'), clearedAt: clearedC },
+        ],
+        'q',
+        {},
+        { timeoutMs: 50 },
+      );
+      await vi.advanceTimersByTimeAsync(50);
+      const result = await pending;
+      expect(result.hits.map(hit => hit.messageId)).toEqual(['new']);
+      expect(result.failed).toEqual([{ teammateId: 'bot_b', teammateName: 'b', code: 'TIMEOUT' }]);
+      expect(clearedA).toHaveBeenCalledTimes(1);
+      expect(clearedB).toHaveBeenCalledTimes(1);
+      expect(clearedC).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('reading companion room history for history tools', () => {
@@ -238,6 +272,52 @@ describe('reading companion room history for history tools', () => {
       vi.useRealTimers();
     }
   });
+
+  it('checks clearedAt inside timeoutMs, keeps snapshotBefore from all rows, skips it when empty, and fails closed on timeout or error', async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.fn();
+      const reportFailure = createRoomScanFailureReporter({ warn });
+      const { api } = fakeApi((route) => {
+        if (route.includes('room-a')) return [message(1, 1_000), message(2, 3_000)];
+        if (route.includes('room-b')) return [message(1, 1_000)];
+        if (route.includes('room-c')) return [];
+        if (route.includes('room-d')) return [message(1, 1_000)];
+        return [];
+      });
+
+      const clearedA = vi.fn(async () => 2_000);
+      const filtered = await readCompanionRoomHistory(api, { ...companion('a'), clearedAt: clearedA }, { timeoutMs: 50 });
+      expect(filtered).toMatchObject({ failed: null, snapshotBefore: '3' });
+      expect(filtered.messages.map(m => m.id)).toEqual(['m2']);
+      expect(clearedA).toHaveBeenCalledTimes(1);
+
+      const clearedC = vi.fn(async () => null);
+      const empty = await readCompanionRoomHistory(api, { ...companion('c'), clearedAt: clearedC }, { timeoutMs: 50 });
+      expect(empty).toMatchObject({ failed: null, snapshotBefore: '0', messages: [] });
+      expect(clearedC).not.toHaveBeenCalled();
+
+      const clearedB = vi.fn(() => new Promise<number | null>(() => {}));
+      const pending = readCompanionRoomHistory(api, { ...companion('b'), clearedAt: clearedB }, { timeoutMs: 50, reportFailure });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(await pending).toEqual({
+        messages: [],
+        incomplete: false,
+        failed: { teammateId: 'bot_b', teammateName: 'b', code: 'TIMEOUT' },
+      });
+      expect(warn).toHaveBeenCalledExactlyOnceWith('Companion room scan failed', { operation: 'read', code: 'TIMEOUT' });
+
+      const clearedD = vi.fn(async () => { throw new Error('REQUEST_TIMEOUT'); });
+      const errored = await readCompanionRoomHistory(api, { ...companion('d'), clearedAt: clearedD }, { timeoutMs: 50 });
+      expect(errored).toEqual({
+        messages: [],
+        incomplete: false,
+        failed: { teammateId: 'bot_d', teammateName: 'd', code: 'REQUEST_TIMEOUT' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('readRecentRoomMessages', () => {
@@ -294,8 +374,10 @@ describe('readRecentRoomMessages', () => {
     expect(complete.messages).toHaveLength(40);
   });
 
-  it('stops after crossing sinceCreatedAt in incremental mode and filters out older rows', async () => {
-    const rows = Array.from({ length: 250 }, (_, i) => message(250 - i, now - i * 60_000));
+  it('scans within maxPages without stopping early at out-of-order backfilled timestamps in incremental mode', async () => {
+    const backfilledPage1 = Array.from({ length: 100 }, (_, i) => message(200 - i, now - (90 + i) * dayMs));
+    const recentPage2 = Array.from({ length: 6 }, (_, i) => message(100 - i, now - i * 60_000));
+    const rows = [...backfilledPage1, ...recentPage2];
     const { api, calls } = fakeApi((route) => {
       const before = /before=(\d+)/.exec(route)?.[1];
       return rows.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
@@ -305,9 +387,40 @@ describe('readRecentRoomMessages', () => {
       sinceCreatedAt: now - 5 * 60_000,
       maxPages: 5,
     });
-    expect(calls).toHaveLength(1);
-    expect(result.hasMoreOlder).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(result.hasMoreOlder).toBe(false);
     expect(result.truncated).toBe(false);
-    expect(result.messages.map(m => m.seq)).toEqual(['245', '246', '247', '248', '249', '250']);
+    expect(result.messages.map(m => m.seq)).toEqual(['95', '96', '97', '98', '99', '100']);
+
+    const deepRows = Array.from({ length: 300 }, (_, i) => message(300 - i, now - (90 + i) * dayMs));
+    const { api: deepApi, calls: deepCalls } = fakeApi((route) => {
+      const before = /before=(\d+)/.exec(route)?.[1];
+      return deepRows.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+    });
+    const truncated = await readRecentRoomMessages(deepApi, 'room', 'bot', {
+      maxMessages: 200,
+      sinceCreatedAt: now - 5 * 60_000,
+      maxPages: 2,
+    });
+    expect(deepCalls).toHaveLength(2);
+    expect(truncated.hasMoreOlder).toBe(true);
+    expect(truncated.truncated).toBe(true);
+    expect(truncated.messages).toEqual([]);
+  });
+
+  it('readRoomMessage distinguishes found, missing, and gone responses and rethrows transient errors', async () => {
+    const target = message(42, now);
+    const { api } = fakeApi((route) => {
+      if (route === '/conversations/room/messages/m42') return target;
+      if (route === '/conversations/room/messages/mismatch') return { ...target, id: 'other' };
+      if (route === '/conversations/room/messages/missing') throw Object.assign(new Error('NOT_FOUND'), { status: 404 });
+      if (route === '/conversations/room/messages/gone') throw Object.assign(new Error('GONE'), { status: 410 });
+      throw Object.assign(new Error('SERVER_ERR'), { status: 503 });
+    });
+    expect(await readRoomMessage(api, 'room', 'm42')).toEqual({ status: 'found', message: target });
+    expect(await readRoomMessage(api, 'room', 'mismatch')).toEqual({ status: 'missing' });
+    expect(await readRoomMessage(api, 'room', 'missing')).toEqual({ status: 'missing' });
+    expect(await readRoomMessage(api, 'room', 'gone')).toEqual({ status: 'gone' });
+    await expect(readRoomMessage(api, 'room', 'err')).rejects.toThrow('SERVER_ERR');
   });
 });

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, useLayoutEffect, useState, type ReactElement } from 'react';
+import type { AccessibilityActionEvent, ViewProps } from 'react-native';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -28,6 +29,8 @@ const bridge = vi.hoisted(() => ({
   } as
     | {
       supported: boolean;
+      voiceKeyboardTrace?: boolean;
+      markVoiceKeyboard?: (round: string, stage: string) => void;
       externalOverlaySupported?: boolean;
       tapOverlaySupported?: boolean;
       tapOverlayMinimizeSupported?: boolean;
@@ -54,6 +57,7 @@ const bridge = vi.hoisted(() => ({
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: vi.fn(async () => null),
+    multiGet: vi.fn(async (keys: readonly string[]) => keys.map((key) => [key, null] as [string, string | null])),
     setItem: vi.fn(async () => undefined),
     removeItem: vi.fn(async () => undefined),
   },
@@ -151,14 +155,18 @@ async function mountHook(options: Partial<ComposerHoldToTalkOptions> = {}) {
   const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk.ios');
   const onAction = vi.fn();
   const state: { current: ComposerHoldToTalk | null } = { current: null };
-  function Probe({ attached = true }: { attached?: boolean }) {
-    state.current = useComposerHoldToTalk({ enabled: true, onAction, ...options });
+  function Probe({ attached = true, inputFocused = options.inputFocused }: { attached?: boolean; inputFocused?: boolean }) {
+    state.current = useComposerHoldToTalk({ enabled: true, onAction, ...options, inputFocused });
     return attached ? state.current.element as never : null;
   }
   const root = createRoot(document.createElement('div'));
   await act(async () => { root.render(createElement(Probe)); });
   cleanups.push(() => act(() => root.unmount()));
-  return { state, onAction, detach: () => root.render(createElement(Probe, { attached: false })) };
+  return {
+    state, onAction,
+    detach: () => root.render(createElement(Probe, { attached: false })),
+    setInputFocused: (inputFocused: boolean) => act(() => root.render(createElement(Probe, { inputFocused }))),
+  };
 }
 
 function emitOutcome(payload: unknown) {
@@ -226,6 +234,28 @@ it('hands the native view the theme, the speech locale and its strings', async (
     },
     palette: { dark: true, background: 0x121212, text: 0xEDEDED, onAccent: 0x121212 },
   });
+});
+
+it('yields the native hold gesture while editing and restores it after blur', async () => {
+  const start = vi.fn(async () => null);
+  const finish = vi.fn(async () => ({ kind: 'cancelled' as const }));
+  const cancel = vi.fn();
+  const { state, setInputFocused } = await mountHook({
+    hybridDriver: { start, finish, cancel },
+  });
+  expect(bridge.props?.enabled).toBe(true);
+  setInputFocused(true);
+  expect(state.current?.available).toBe(true);
+  expect(bridge.props?.enabled).toBe(false);
+  expect(state.current?.tapOverlayAvailable).toBe(true);
+  let opened = false;
+  act(() => { opened = state.current?.openTapOverlay({ startsMinimized: true }) ?? false; });
+  expect(opened).toBe(true);
+  expect(start).toHaveBeenCalledTimes(1);
+  await act(async () => { state.current?.minimized?.cancel(); });
+  expect(finish).toHaveBeenCalledWith('cancel');
+  setInputFocused(false);
+  expect(bridge.props?.enabled).toBe(true);
 });
 
 it('stays hidden on builds without the native module, on unsupported devices and during a voice call', async () => {
@@ -447,7 +477,7 @@ it('opens the native iOS tap overlay from the mic button and sends', async () =>
   expect(onAction).toHaveBeenCalledWith({ type: 'send', text: '点麦语音发送' });
 });
 
-it('falls back to the shared RN tap overlay on older iOS binaries without native tapOverlaySupported', async () => {
+it('collapses and reopens the RN tap overlay without native iOS tap support', async () => {
   bridge.module = {
     supported: true,
     externalOverlaySupported: false,
@@ -474,13 +504,20 @@ it('falls back to the shared RN tap overlay on older iOS binaries without native
   });
   const active = overlayStore.getMobileVoiceOverlaySnapshot();
   expect(active?.tapMode).toBe(true);
-  expect(active?.minimizeSupported).toBe(false);
-  act(() => overlayStore.chooseMobileVoiceOverlayAction(active!.sessionId, 'minimize'));
-  expect(overlayStore.getMobileVoiceOverlaySnapshot()?.sessionId).toBe(active?.sessionId);
   expect(active?.settled).toBe('回退浮层');
+  act(() => overlayStore.chooseMobileVoiceOverlayAction(active!.sessionId, 'minimize'));
+  expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
+  expect(state.current?.minimized?.settled).toBe('回退浮层');
+  expect(active?.strings.minimize).toBe('composer.holdToTalk.minimize');
+  expect(finish).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
 
+  act(() => state.current!.minimized!.expand());
+  const reopened = overlayStore.getMobileVoiceOverlaySnapshot();
+  expect(reopened?.settled).toBe('回退浮层');
+  expect(start).toHaveBeenCalledTimes(1);
   await act(async () => {
-    overlayStore.chooseMobileVoiceOverlayAction(active!.sessionId, 'edit');
+    overlayStore.chooseMobileVoiceOverlayAction(reopened!.sessionId, 'edit');
   });
   expect(finish).toHaveBeenCalledWith('edit');
   expect(onAction).toHaveBeenCalledWith({ type: 'edit', text: '回退浮层' });
@@ -515,6 +552,7 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
       onAction,
       onShortPress,
       hybridDriver: { start, finish, cancel },
+      accessibilityLabel: 'Message',
     });
     return state.current.element as never;
   }
@@ -532,6 +570,10 @@ it('supports Android hold-to-talk, short press focus, zone hit-testing and tap o
   });
   expect(onShortPress).toHaveBeenCalledTimes(1);
   expect(overlayStore.getMobileVoiceOverlaySnapshot()).toBeNull();
+  const { props } = state.current!.element as ReactElement<ViewProps>;
+  expect([props.accessible, props.accessibilityLabel, props.accessibilityActions]).toEqual([true, 'Message', [{ name: 'activate' }]]);
+  act(() => props.onAccessibilityAction!({ nativeEvent: { actionName: 'activate' } } as AccessibilityActionEvent));
+  expect(onShortPress).toHaveBeenCalledTimes(2);
 
   await act(async () => {
     bridge.panHandlers!.onPanResponderGrant({ nativeEvent: { pageX: 100, pageY: 700 } });
@@ -751,7 +793,7 @@ it.each(['send', 'edit'] as const)('shows the existing draft while recording and
   expect(state.current?.finishingEdit).toBe(false);
 });
 
-async function mountMinimizableTap(platform: 'ios' | 'android') {
+async function mountMinimizableTap(platform: 'ios' | 'android', markVoiceKeyboard?: (round: string, stage: string) => void) {
   bridge.platform = platform;
   const present = vi.fn(async (_id: string, _limit: number, _strings: object, _palette: object, _elapsed?: number) => true);
   const updateNative = vi.fn();
@@ -762,6 +804,8 @@ async function mountMinimizableTap(platform: 'ios' | 'android') {
       externalOverlaySupported: true,
       tapOverlaySupported: true,
       tapOverlayMinimizeSupported: true,
+      voiceKeyboardTrace: !!markVoiceKeyboard,
+      markVoiceKeyboard,
       availability: vi.fn(async () => 'ready'),
       presentExternalTapOverlay: present,
       updateExternalOverlay: updateNative,
@@ -914,7 +958,7 @@ it('returns to the minimized composer if a native overlay cannot reopen', async 
   expect(run.state.current?.minimized).toBeNull();
 });
 
-async function mountSessionVoice(capability: 'native' | 'fallback') {
+async function mountSessionVoice(capability: 'native' | 'fallback', markVoiceKeyboard?: (round: string, stage: string) => void) {
   bridge.platform = 'ios';
   const present = vi.fn(async () => true);
   const updateNative = vi.fn();
@@ -936,12 +980,14 @@ async function mountSessionVoice(capability: 'native' | 'fallback') {
     };
   } else {
     bridge.module = {
-      supported: true,
+      supported: false,
       externalOverlaySupported: false,
       tapOverlaySupported: false,
+      tapOverlayMinimizeSupported: false,
       availability: vi.fn(async () => 'ready'),
     };
   }
+  Object.assign(bridge.module!, { voiceKeyboardTrace: !!markVoiceKeyboard, markVoiceKeyboard });
   // reset-modules: native capability flags are read once at module load
   vi.resetModules();
   const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk.ios');
@@ -963,9 +1009,12 @@ async function mountSessionVoice(capability: 'native' | 'fallback') {
   const state: { current?: ComposerHoldToTalk } = {};
   let bottomHeight = 120;
   function Probe() {
+    const [voiceBubbleShown, setVoiceBubbleShown] = useState(false);
     state.current = useComposerHoldToTalk({
-      enabled: true, onAction, onHoldStart, hybridDriver: { start, finish, cancel },
+      enabled: true, tapEnabled: !voiceBubbleShown, onAction, onHoldStart, hybridDriver: { start, finish, cancel },
     });
+    const { pendingSend } = state.current;
+    useLayoutEffect(() => setVoiceBubbleShown(Boolean(pendingSend)), [pendingSend]);
     return createElement('div', { 'data-bottom-height': bottomHeight }, state.current.element);
   }
   const root = createRoot(document.createElement('div'));
@@ -1027,6 +1076,42 @@ it.each(['native', 'fallback'] as const)('opens the overlay for a session tap wi
     expect(run.present).not.toHaveBeenCalled();
     expect(run.store.getMobileVoiceOverlaySnapshot()).toMatchObject({ tapMode: true });
   }
+});
+
+it('continues iOS fallback dictation after collapsing the tap overlay and sends both sentences once', async () => {
+  const run = await mountSessionVoice('fallback');
+  await run.openOverlay();
+  await run.update({ settled: '第一句。', pending: '', level: 0.4, phase: 'listening' });
+  const overlay = run.store.getMobileVoiceOverlaySnapshot()!;
+  act(() => run.store.chooseMobileVoiceOverlayAction(overlay.sessionId, 'minimize'));
+  expect(run.state.current?.minimized?.settled).toBe('第一句。');
+  await run.update({ settled: '第一句。', pending: '第二句', level: 0.6, phase: 'listening' });
+  expect(run.state.current?.minimized).toMatchObject({ settled: '第一句。', pending: '第二句' });
+  expect(run.start).toHaveBeenCalledTimes(1);
+  expect(run.finish).not.toHaveBeenCalled();
+  expect(run.cancel).not.toHaveBeenCalled();
+  let resolve!: (outcome: Awaited<ReturnType<HoldToTalkHybridDriver['finish']>>) => void;
+  run.finish.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  act(() => run.state.current!.minimized!.send());
+  expect(run.state.current?.pendingSend).toBe('第一句。第二句');
+  expect(run.cancel).not.toHaveBeenCalled();
+  await act(async () => resolve({ kind: 'send', text: '第一句。第二句' }));
+  expect(run.finish).toHaveBeenCalledExactlyOnceWith('send');
+  expect(run.onAction).toHaveBeenCalledExactlyOnceWith({ type: 'send', text: '第一句。第二句' });
+});
+
+it('allows a pending iOS fallback send to finish when the session shows the sent bubble', async () => {
+  const run = await mountSessionVoice('fallback');
+  await run.openOverlay();
+  await run.update({ settled: '第一句。第二句', pending: '', level: 0.6, phase: 'listening' });
+  let resolve!: (outcome: Awaited<ReturnType<HoldToTalkHybridDriver['finish']>>) => void;
+  run.finish.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const overlay = run.store.getMobileVoiceOverlaySnapshot()!;
+  act(() => run.store.chooseMobileVoiceOverlayAction(overlay.sessionId, 'send'));
+  expect(run.cancel).not.toHaveBeenCalled();
+  expect(run.state.current?.pendingSend).toBe('第一句。第二句');
+  await act(async () => resolve({ kind: 'send', text: '第一句。第二句' }));
+  expect(run.onAction).toHaveBeenCalledExactlyOnceWith({ type: 'send', text: '第一句。第二句' });
 });
 
 it('sends two merged inline sentences exactly once', async () => {
@@ -1103,4 +1188,38 @@ it('dismisses only the late native window if recording stops during reopen', asy
   await act(async () => resolve(true));
   expect(run.dismissNative).toHaveBeenCalledExactlyOnceWith(reopenId);
   expect(run.state.current?.minimized).toBeNull();
+});
+
+it('keeps the native tap round across cleanup and sends only diagnostic markers', async () => {
+  const mark = vi.fn();
+  const run = await mountMinimizableTap('ios', mark);
+  const sessionId = run.sessionId();
+  await act(async () => {
+    bridge.overlayActionListeners.forEach(listener => listener({ sessionId, kind: 'edit' }));
+  });
+  const trace = run.onAction.mock.calls[0]![1];
+  expect(trace.round).toBe(sessionId);
+  trace.mark('edit');
+  expect(mark).toHaveBeenCalledExactlyOnceWith(sessionId, 'edit');
+});
+
+it.each(['native', 'fallback'] as const)('traces inline edit across keyboard dismissal and React commit with %s capability', async capability => {
+  const mark = vi.fn();
+  const run = await mountSessionVoice(capability, mark);
+  const { Keyboard } = await import('react-native');
+  vi.mocked(Keyboard.dismiss).mockClear();
+  await run.open();
+  expect(mark).toHaveBeenNthCalledWith(1, expect.stringMatching(/^ios-tap-\d+$/), 'beforeTap');
+  const round = mark.mock.calls[0]![0];
+  expect(mark.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(Keyboard.dismiss).mock.invocationCallOrder[0]!);
+  expect(mark.mock.invocationCallOrder[1]).toBeGreaterThan(vi.mocked(Keyboard.dismiss).mock.invocationCallOrder[0]!);
+  await run.update({ settled: '第一句。第二句', pending: '', level: 0.5, phase: 'listening' });
+  await act(async () => run.state.current!.minimized!.edit());
+  expect(run.present).not.toHaveBeenCalled();
+  expect(run.state.current?.minimized).toBeNull();
+  expect(run.onAction).toHaveBeenCalledExactlyOnceWith({ type: 'edit', text: '第一句。第二句' },
+    expect.objectContaining({ round }));
+  run.onAction.mock.calls[0]![1].mark('refocusRequested');
+  expect(mark.mock.calls).toEqual(['beforeTap', 'afterKeyboardDismiss', 'inlineDismissRequest',
+    'inlineDismissCommit', 'refocusRequested'].map(stage => [round, stage]));
 });

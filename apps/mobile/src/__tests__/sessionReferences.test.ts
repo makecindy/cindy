@@ -237,6 +237,20 @@ describe('mobile session-reference links', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('keeps a bare link on its own device beside an explicit link with the same session id (explicit first: %s)', async (explicitFirst) => {
+    const bare = 'cindy://session/same-id';
+    const explicit = `${bare}?device=other`;
+    const text = (explicitFirst ? [explicit, bare] : [bare, explicit]).join('\n');
+    const invoke = vi.fn();
+    expect(extractMobileSessionReferences(text, () => undefined)).toEqual([{ sessionId: 'same-id' }]);
+    await expect(
+      prepareMobileQueuedSessionReferences({ text }, asInvoke(invoke), () => undefined, 'target'),
+    ).resolves.toEqual({ text });
+    await expect(
+      prepareMobileQueuedSessionReferences({ text }, asInvoke(invoke), () => 'known', 'target'),
+    ).resolves.toEqual({ text, sessionRefDevices: { 'same-id': 'known' } });
+  });
+
   it('skips capability probe and history reads for plain session links and inlined message chips while preserving remote device origins', async () => {
     const invoke = vi.fn();
     const plainText = Array.from({ length: 10 }, (_, i) => `cindy://session/s-${i}`).join(' ');

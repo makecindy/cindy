@@ -192,6 +192,7 @@ test('catalog push module stays dormant: no production importer, channel or time
   const mine = [
     path.join('host', 'src', 'assembly', 'provider-share-catalog-push.ts'),
     path.join('host', 'src', 'agent', 'wave4', 'providerShareCatalogPushCore.ts'),
+    path.join('host', 'src', 'assembly', 'provider-share-guest-joint.ts'),
   ];
   const users = ['host', 'desktop'].flatMap(app => fs.readdirSync(path.join(apps, app, 'src'), { recursive: true }).map(String)
     .map(file => path.join(app, 'src', file))

@@ -287,12 +287,51 @@ describe('external kill of a secondary session window', () => {
     expectAlive();
   });
 
+  it.each(['abnormal-exit', 'launch-failed', 'integrity-failure', 'clean-exit'])(
+    'retires only the secondary window whose renderer ended with %s',
+    async (reason) => {
+      const { secondary, main, open, expectAlive } = await boot();
+      const target = open('synthetic-a');
+      const other = open('synthetic-b');
+      target.webContents.emit('render-process-gone', {}, {
+        reason,
+        exitCode: reason === 'clean-exit' ? 0 : 1,
+      });
+      await nextTurn();
+
+      expect(target.isDestroyed()).toBe(true);
+      expect(other.isDestroyed()).toBe(false);
+      expect(main.webContents.reload).not.toHaveBeenCalled();
+      expect(secondary.findSecondaryWindowForSession({ sessionId: 'synthetic-a' })).toBeNull();
+      expect(secondary.findSecondaryWindowForSession({ sessionId: 'synthetic-b' })?.window).toBe(other);
+      expect(state.log.error).toHaveBeenCalledWith(
+        expect.stringContaining(`render-process-gone: reason=${reason}`),
+      );
+      expectAlive();
+    },
+  );
+
   it('lets the spare pool retire and replenish a crashed prewarmed window without shutting down', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { secondary, expectAlive } = await boot();
     secondary.prewarmSecondaryWindow();
     const spare = lastWindow();
     gone(spare, 'crashed');
+    await nextTurn();
+    expect(spare.destroyCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const replacement = lastWindow();
+    expect(replacement).not.toBe(spare);
+    expect(secondary.isPrewarmedSecondaryWindow(replacement as unknown as BrowserWindow)).toBe(true);
+    expectAlive();
+  });
+
+  it('lets the spare pool retire and replenish a prewarmed window whose renderer ended abnormally', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { secondary, expectAlive } = await boot();
+    secondary.prewarmSecondaryWindow();
+    const spare = lastWindow();
+    gone(spare, 'abnormal-exit');
     await nextTurn();
     expect(spare.destroyCalls).toBe(1);
     await vi.advanceTimersByTimeAsync(2_000);

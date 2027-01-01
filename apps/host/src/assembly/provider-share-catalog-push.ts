@@ -53,13 +53,13 @@ export function createHostShareOwnerCatalogPush(deps: HostShareOwnerCatalogPushD
       const attachedTarget = target;
       const key = ownerKey(deps.ownerStamp());
       let pinned = attachedTarget?.lifecycle.runtimeKey() ?? null;
-      return (agentDeviceId: string): void => {
-        if (!key || !attachedTarget || target !== attachedTarget || !current() || ownerKey(deps.ownerStamp()) !== key) return;
+      return (agentDeviceId: string): boolean => {
+        if (!key || !attachedTarget || target !== attachedTarget || !current() || ownerKey(deps.ownerStamp()) !== key) return false;
         const runtimeKey = attachedTarget.lifecycle.runtimeKey();
-        if (!runtimeKey) return;
+        if (!runtimeKey) return false;
         if (pinned === null) pinned = runtimeKey;
-        else if (runtimeKey !== pinned) return;
-        push.notifyCatalogChanged(agentDeviceId);
+        else if (runtimeKey !== pinned) return false;
+        return push.notifyCatalogChanged(agentDeviceId);
       };
     },
     attach(next: HostShareCatalogPushTarget): () => void {

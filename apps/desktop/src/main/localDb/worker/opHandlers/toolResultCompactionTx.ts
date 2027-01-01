@@ -175,6 +175,7 @@ export function runCompactSessionToolResultsExtended(
   };
 
   return db.transaction((): CompactSessionToolResultsResult => {
+    let preservePresentation = input.allowActive;
     if (input.allowActive) {
       if (
         input.beforeCreatedAt === undefined
@@ -203,11 +204,12 @@ export function runCompactSessionToolResultsExtended(
       }
     } else {
       const session = db.prepare(
-        "SELECT id FROM sessions WHERE id = ? AND status IN ('archived', 'deleted') LIMIT 1",
-      ).get(input.sessionId) as { id: string } | undefined;
+        "SELECT id, status FROM sessions WHERE id = ? AND status IN ('archived', 'deleted') LIMIT 1",
+      ).get(input.sessionId) as { id: string; status: string } | undefined;
       if (!session) {
         return { compactedRows: 0, originalBytes: 0, deletedSubagentTranscriptRows: 0, hasMore: false };
       }
+      preservePresentation = session.status === 'archived';
     }
 
     const scanRows = (
@@ -265,7 +267,7 @@ export function runCompactSessionToolResultsExtended(
       const rowBytes = Buffer.byteLength(row.content, 'utf8');
       if (effectiveMinBytes > 0 && rowBytes < effectiveMinBytes) continue;
       const nextContent = compactStoredToolResult(
-        row.content, rowBytes, input.now, extractDiagnostics, input.allowActive, compactCardResult,
+        row.content, rowBytes, input.now, extractDiagnostics, preservePresentation, compactCardResult,
       );
       if (nextContent === null) continue;
       updateMessage.run(nextContent, row.rowid);
@@ -340,6 +342,7 @@ export interface OfflineBotSlimmingResult {
   compactedToolResultRows: number;
   compactedToolResultOriginalBytes: number;
   prunedSubagentTranscriptRows: number;
+  prunedBotTranscriptRows: number;
 }
 
 export function compactOfflineBotHistoryAndTranscripts(
@@ -362,7 +365,8 @@ export function compactOfflineBotHistoryAndTranscripts(
 
   let compactedToolResultRows = 0;
   let compactedToolResultOriginalBytes = 0;
-  let prunedSubagentTranscriptRows = 0;
+  let prunedTargetTranscriptRows = 0;
+  let prunedBotTranscriptRows = 0;
   let createdTempBoundaries = false;
 
   try {
@@ -377,7 +381,9 @@ export function compactOfflineBotHistoryAndTranscripts(
          SELECT session_id, boundary_at FROM bot_boundaries WHERE boundary_at IS NOT NULL`,
       );
       boundaries = db.prepare(
-        'SELECT session_id AS sessionId, boundary_at AS boundaryAt FROM temp.db_slimming_bot_boundaries ORDER BY session_id ASC',
+        `SELECT session_id AS sessionId, boundary_at AS boundaryAt FROM temp.db_slimming_bot_boundaries
+         ${options.includeTempTargets ? 'WHERE session_id NOT IN (SELECT id FROM temp.db_slimming_targets)' : ''}
+         ORDER BY session_id ASC`,
       ).all() as Array<{ sessionId: string; boundaryAt: number }>;
 
       if (boundaries.length > 0) {
@@ -430,19 +436,19 @@ export function compactOfflineBotHistoryAndTranscripts(
     }
 
     if (hasTable('subagent_transcript_entries') && hasTable('subagent_runs')) {
-      if (options.includeTempTargets) {
-        prunedSubagentTranscriptRows += db.prepare(
-          `DELETE FROM subagent_transcript_entries
-            WHERE run_id IN (SELECT r.id FROM subagent_runs r JOIN temp.db_slimming_targets t ON t.id = r.session_id)`,
-        ).run().changes;
-      }
-      if (createdTempBoundaries && boundaries.length > 0) {
-        prunedSubagentTranscriptRows += db.prepare(
+      if (createdTempBoundaries) {
+        prunedBotTranscriptRows = db.prepare(
           `DELETE FROM subagent_transcript_entries
             WHERE run_id IN (
               SELECT r.id FROM subagent_runs r JOIN temp.db_slimming_bot_boundaries b ON b.session_id = r.session_id
                WHERE r.status IN ('completed', 'failed', 'stopped') AND COALESCE(r.ended_at, r.updated_at) < b.boundary_at
             )`,
+        ).run().changes;
+      }
+      if (options.includeTempTargets) {
+        prunedTargetTranscriptRows = db.prepare(
+          `DELETE FROM subagent_transcript_entries
+            WHERE run_id IN (SELECT r.id FROM subagent_runs r JOIN temp.db_slimming_targets t ON t.id = r.session_id)`,
         ).run().changes;
       }
     }
@@ -452,5 +458,10 @@ export function compactOfflineBotHistoryAndTranscripts(
     }
   }
 
-  return { compactedToolResultRows, compactedToolResultOriginalBytes, prunedSubagentTranscriptRows };
+  return {
+    compactedToolResultRows,
+    compactedToolResultOriginalBytes,
+    prunedSubagentTranscriptRows: prunedTargetTranscriptRows + prunedBotTranscriptRows,
+    prunedBotTranscriptRows,
+  };
 }

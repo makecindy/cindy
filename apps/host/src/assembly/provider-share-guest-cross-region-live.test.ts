@@ -477,9 +477,21 @@ test('dormancy source contract: cross-region live module has zero production imp
       } else if (/\.(ts|tsx|mjs|js)$/.test(entry.name) && !/\.test\./.test(entry.name)) {
         const rel = path.relative(repoRoot, full).replaceAll('\\', '/');
         if (rel === 'apps/host/src/assembly/provider-share-guest-cross-region-live.ts'
+          || rel === 'apps/host/src/assembly/provider-share-guest-joint.ts'
+          || rel === 'apps/host/src/assembly/provider-share-cross-region-outbound-link.ts'
+          || rel === 'apps/host/src/assembly/provider-share-cross-region-executor-link.ts'
+          || rel === 'apps/host/src/assembly/provider-share-cross-region-insights.ts'
+          || rel === 'apps/host/src/agent/wave4/providerShareGuestJointCore.ts'
           || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionLiveCore.ts'
-          || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionInvokeCore.ts') continue;
-        if (pattern.test(fs.readFileSync(full, 'utf8'))) offenders.push(rel);
+          || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionInvokeCore.ts'
+          || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionOutboundLinkCore.ts'
+          || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionExecutorLinkCore.ts'
+          || rel === 'apps/host/src/agent/wave4/providerShareCrossRegionInsightsCore.ts') continue;
+        let text = fs.readFileSync(full, 'utf8');
+        if (/^apps\/host\/src\/assembly\/provider-share-(?:session-hooks|local-domain)\.ts$/.test(rel)) {
+          text = text.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '');
+        }
+        if (pattern.test(text)) offenders.push(rel);
       }
     }
   };

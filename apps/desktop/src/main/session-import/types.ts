@@ -1,3 +1,4 @@
+import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import type { ImportSourceId, ImportTargetHarness, NativeHarness } from '../../shared/sessionImport.js';
 
 export {
@@ -40,6 +41,8 @@ export interface ScanContext {
   cindyUserDataDir: string | null;
   peerEditionUserDataDirs?: readonly string[];
   signal?: AbortSignal;
+  probeDeadline?: number;
+  decodedProjects?: Map<string, string>;
 }
 
 export interface SourceListResult {
@@ -87,11 +90,13 @@ export type VerifyOutcome =
   | { ok: true }
   | { ok: false; reason: 'missing-dir' | 'native-unloadable'; detail?: string };
 
+export type PluginEngineMatcher = (engine: Pick<PluginEngineView, 'ghostId' | 'harnessId' | 'providerId' | 'name'>) => boolean;
+
 export interface SourceAdapter {
   id: ImportSourceId;
   label: string;
   native?: NativeHarness;
-  preferredPluginEngine?: 'antigravity' | 'deepseek';
+  preferredPluginEngine?: PluginEngineMatcher;
   list(ctx: ScanContext): Promise<SourceListResult>;
   read(session: SourceSession, ctx: ReadContext): AsyncIterable<NormalizedMessage>;
   materialize?(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization | null>;

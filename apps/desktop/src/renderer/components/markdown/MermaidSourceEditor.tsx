@@ -11,13 +11,12 @@ import { toast } from '@/lib/toast';
 
 import {
   MERMAID_EDIT_EVENT,
-  type MermaidEditApplyResult,
   type MermaidEditOpenDetail,
 } from './markdownMermaidLivePreview';
 
-interface OpenState {
-  source: string;
-  applyEdit: (newSource: string) => MermaidEditApplyResult;
+interface OpenState extends MermaidEditOpenDetail {
+  draft: string;
+  attempt: number;
 }
 
 export function MermaidSourceEditorHost() {
@@ -28,7 +27,7 @@ export function MermaidSourceEditorHost() {
     const onOpen = (ev: Event) => {
       const detail = (ev as CustomEvent<MermaidEditOpenDetail>).detail;
       if (!detail) return;
-      setState({ source: detail.source, applyEdit: detail.applyEdit });
+      setState({ ...detail, draft: detail.source, attempt: 0 });
     };
     window.addEventListener(MERMAID_EDIT_EVENT, onOpen);
     return () => window.removeEventListener(MERMAID_EDIT_EVENT, onOpen);
@@ -37,11 +36,15 @@ export function MermaidSourceEditorHost() {
   if (state == null) return null;
   return (
     <MermaidSourceEditor
+      key={state.attempt}
       initialSource={state.source}
+      initialDraft={state.draft}
       onSave={(next) => {
         const result = state.applyEdit(next);
         if (result === 'target-missing') {
           toast.error(t('ccAgent.workdirBrowse.mermaidEditor.targetMissing'));
+          setState({ ...state, draft: next, attempt: state.attempt + 1 });
+          return;
         }
         setState(null);
       }}
@@ -52,17 +55,19 @@ export function MermaidSourceEditorHost() {
 
 interface MermaidSourceEditorProps {
   initialSource: string;
+  initialDraft: string;
   onSave: (newSource: string) => void;
   onCancel: () => void;
 }
 
 function MermaidSourceEditor({
   initialSource,
+  initialDraft,
   onSave,
   onCancel,
 }: MermaidSourceEditorProps) {
   const { t } = useTranslation();
-  const [draft, setDraft] = useState(initialSource);
+  const [draft, setDraft] = useState(initialDraft);
   const dialog = useDialogExit();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 

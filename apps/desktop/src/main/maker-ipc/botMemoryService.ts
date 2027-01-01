@@ -20,7 +20,8 @@ import {
   type BotMemoryUpdateInput,
 } from '../../shared/botMemory.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
 const PREVIEW_CHARS = 240;
 const DESCRIPTION_MAX = 200;
@@ -126,6 +127,12 @@ function readFilename(value: unknown, allowFreeform = false): string {
     return value;
   }
   throwIpcError('INVALID_PARAMS', 'Invalid memory');
+}
+
+function cleanRestoreMetadataText(value: unknown, max: number): string {
+  return typeof value === 'string'
+    ? value.replace(/[\r\n]+/g, ' ').trim().slice(0, max).replace(/[\uD800-\uDBFF]$/u, '').trim()
+    : '';
 }
 
 function readRawFilename(value: unknown, allowFreeform = false) {
@@ -251,10 +258,12 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
             if (!unchanged) throw new MemoryError('version-conflict', '[PRECONDITION_FAILED] Imported memory was edited');
             return;
           }
-          await store.write({ type, name, title: title.slice(0, BOT_MEMORY_TITLE_MAX).replace(/[\uD800-\uDBFF]$/u, ''),
-            description: botMemoryDescriptionFromBody(body) || botMemoryDescriptionFromBody(title) || id, body, preserveBody: true });
-          const saved = await store.read(`${type}_${name}.md`);
-          if (saved.body !== body) throw new MemoryError('io-error', 'Imported content readback mismatch');
+          await trackManualTeammateWrite({ botId, workspace: owner.scopeKey }, async () => {
+            await store.write({ type, name, title: title.slice(0, BOT_MEMORY_TITLE_MAX).replace(/[\uD800-\uDBFF]$/u, ''),
+              description: botMemoryDescriptionFromBody(body) || botMemoryDescriptionFromBody(title) || id, body, preserveBody: true });
+            const saved = await store.read(`${type}_${name}.md`);
+            if (saved.body !== body) throw new MemoryError('io-error', 'Imported content readback mismatch');
+          });
           owner.assertCurrent?.();
         }); } catch (error) {
           if (error instanceof Error) Object.assign(error, { importProgress: { saved: index, total: chunks.length } });
@@ -324,10 +333,12 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           current.body === body
             ? current.frontmatter.description
             : botMemoryDescriptionFromBody(body) || title;
-        assertWriteAllowed?.();
-        const saved = toDetail(await store
-          .update(filename, expected, { title, description, body }, ...indexGuard(assertRefreshAllowed))
-          .catch(translateStoreError));
+        const saved = await trackManualTeammateWrite({ botId: input.botId, workspace: owner.scopeKey }, async () => {
+          assertWriteAllowed?.();
+          return toDetail(await store
+            .update(filename, expected, { title, description, body }, ...indexGuard(assertRefreshAllowed))
+            .catch(translateStoreError));
+        });
         scheduleRefresh(owner, filename, assertWriteAllowed, assertRefreshAllowed);
         return saved;
       });
@@ -338,12 +349,13 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       const allowFreeform = !!owner.scopeKey;
       const target = readRawFilename(rawFilename, allowFreeform);
       const { filename } = target;
-      if (allowFreeform && (target.freeform || filename === 'MEMORY.md' || Buffer.byteLength(raw, 'utf8') > BOT_MEMORY_BODY_MAX_BYTES)) {
+      if (allowFreeform) {
         if (!raw.trim()) throwIpcError('INVALID_PARAMS', 'Invalid memory content');
         const { store } = await storeForOwner(botId, owner);
         await serialized(`${botId}/${filename}`, async () => {
           owner.assertCurrent?.();
-          await store.writeRaw(filename, raw).catch(translateStoreError);
+          await trackManualTeammateWrite({ botId, workspace: owner.scopeKey }, () =>
+            store.writeRaw(filename, raw).catch(translateStoreError));
           owner.assertCurrent?.();
         });
         scheduleRefresh(owner, filename);
@@ -351,23 +363,37 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       }
       if (!target.parsed) throwIpcError('INVALID_PARAMS', 'Invalid memory');
       const { type, slug: name } = target.parsed;
-      const parsed = matter(raw);
-      const data = parsed.data as { title?: unknown; description?: unknown; bodyLength?: unknown };
-      const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, BOT_MEMORY_TITLE_MAX) : name;
-      const exact = Number.isSafeInteger(data.bodyLength) && parsed.content.length === (data.bodyLength as number) + 1 && parsed.content.endsWith('\n');
-      const body = exact ? parsed.content.slice(0, -1) : parsed.content.trim();
+      let data: { title?: unknown; description?: unknown; bodyLength?: unknown } = {};
+      let content = raw;
+      try {
+        const parsed = parseFrontmatterDocument(raw);
+        if (parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
+          data = parsed.data as { title?: unknown; description?: unknown; bodyLength?: unknown };
+        }
+        content = parsed.content;
+      } catch {
+        data = {};
+        content = raw;
+      }
+      const title = cleanRestoreMetadataText(data.title, BOT_MEMORY_TITLE_MAX) || name;
+      const exact = Number.isSafeInteger(data.bodyLength)
+        && (data.bodyLength as number) > 0
+        && content.length === (data.bodyLength as number) + 1
+        && content.endsWith('\n');
+      const body = exact ? content.slice(0, -1) : (content.trim() || raw.trim());
       if (!body) throwIpcError('INVALID_PARAMS', 'Invalid memory content');
-      const description = typeof data.description === 'string' && data.description.trim()
-        ? data.description.trim().slice(0, DESCRIPTION_MAX) : botMemoryDescriptionFromBody(body) || title;
+      const description = cleanRestoreMetadataText(data.description, DESCRIPTION_MAX) || botMemoryDescriptionFromBody(body) || title;
       const { store } = await storeForOwner(botId, owner);
       await serialized(`${botId}/${filename}`, async () => {
         owner.assertCurrent?.();
         const existing = await store.read(filename).catch((error: unknown) => {
           if (error instanceof MemoryError && error.code === 'not-found') return null;
-          throw error;
+          if (error instanceof MemoryError && error.code === 'invalid-frontmatter') return true;
+          return translateStoreError(error);
         });
-        await store.write({ type, name: filename, title, description, body,
-          mode: existing ? 'update' : 'create', preserveBody: exact }).catch(translateStoreError);
+        await trackManualTeammateWrite({ botId, workspace: owner.scopeKey }, () =>
+          store.write({ type, name: filename, title, description, body,
+            mode: existing ? 'update' : 'create', preserveBody: exact }).catch(translateStoreError));
         owner.assertCurrent?.();
       });
       scheduleRefresh(owner, filename);
@@ -378,10 +404,11 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       const { filename } = readRawFilename(rawFilename, !!owner.scopeKey);
       const { store } = await storeForOwner(botId, owner);
       await serialized(`${botId}/${filename}`, async () => {
-        await store.delete(filename).catch((error: unknown) => {
-          if (error instanceof MemoryError && error.code === 'not-found') return;
-          translateStoreError(error);
-        });
+        await trackManualTeammateWrite({ botId, workspace: owner.scopeKey }, () =>
+          store.delete(filename).catch((error: unknown) => {
+            if (error instanceof MemoryError && error.code === 'not-found') return;
+            translateStoreError(error);
+          }));
       });
       scheduleRefresh(owner, filename);
     },
@@ -393,8 +420,10 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       const { store } = await storeForOwner(input.botId, owner);
       await serialized(`${input.botId}/${filename}`, async () => {
         await readCurrent(store, filename, expected);
-        assertWriteAllowed?.();
-        await store.delete(filename, expected, ...indexGuard(assertRefreshAllowed)).catch(translateStoreError);
+        await trackManualTeammateWrite({ botId: input.botId, workspace: owner.scopeKey }, async () => {
+          assertWriteAllowed?.();
+          await store.delete(filename, expected, ...indexGuard(assertRefreshAllowed)).catch(translateStoreError);
+        });
       });
       scheduleRefresh(owner, filename, assertWriteAllowed, assertRefreshAllowed);
     },

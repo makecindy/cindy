@@ -15,6 +15,10 @@
     "recovered": "Dipulihkan",
     "syncingHint": "Memperbarui konten dari komputer."
   },
+  "slow": {
+    "title": "Koneksi lambat, mencoba lagi",
+    "hint": "Jaringan sedang lambat. Konten akan disinkronkan otomatis setelah tersambung."
+  },
   "syncFailed": "Sinkronisasi gagal",
   "resync": "Sinkronkan ulang",
   "resyncing": "Menyinkronkan ulang",

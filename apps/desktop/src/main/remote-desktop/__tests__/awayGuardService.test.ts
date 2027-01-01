@@ -246,7 +246,7 @@ function startService(overrides: Partial<AwayGuardServiceDeps> = {}) {
     notifyFailure,
     enabled: () => enabled,
     delaySeconds: () => 30,
-    appearance: () => appearance,
+    cover: () => ({ appearance, customImageDataUrl: null }),
     screenLocked: () => screenLocked,
     seedScreenLocked,
     msSinceOwnerInput: () => msSinceOwnerInput,
@@ -729,6 +729,7 @@ describe('awayGuardService macOS lock fallback and lowering', () => {
       },
       writeDelay: vi.fn(),
       writeAppearance: vi.fn(),
+      writeCustomImage: vi.fn(),
     });
     const preview = vi
       .mocked(ipcMain.handle)

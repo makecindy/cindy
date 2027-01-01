@@ -1773,10 +1773,40 @@ export async function stopOpenClawChrome(
       });
     }
 
+    let killed = false;
     try {
-      proc.kill("SIGKILL");
+      killed = proc.kill("SIGKILL") !== false;
     } catch {
-      // ignore
+      killed = false;
+    }
+    if (killed && proc.exitCode == null && proc.signalCode == null) {
+      const killWaitCapMs = 1_000;
+      const killStart = Date.now();
+      await new Promise<void>((resolve) => {
+        let done = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (timer !== undefined) clearTimeout(timer);
+          proc.off?.("exit", finish);
+          resolve();
+        };
+        const poll = () => {
+          if (proc.exitCode != null || proc.signalCode != null) {
+            finish();
+            return;
+          }
+          const remaining = killWaitCapMs - (Date.now() - killStart);
+          if (remaining <= 0) {
+            finish();
+            return;
+          }
+          timer = setTimeout(poll, Math.max(1, Math.min(50, remaining)));
+        };
+        proc.once?.("exit", finish);
+        poll();
+      });
     }
   } finally {
     // Release the managed-proxy bypass we registered at launch time. Wrapped

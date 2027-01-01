@@ -404,6 +404,13 @@ export function MobileComposerInputRow({
       >{collapsedOverflowText}</Text> : null}
     </>
   );
+  const inputLayerStyle = [styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine];
+  const submitInput = ComposerKeyboardScope ? (
+    <ComposerKeyboardScope
+      style={inputLayerStyle}
+      onHardwareSubmit={() => { if (editable) onHardwareSubmit?.(); }}
+    >{inputContent}</ComposerKeyboardScope>
+  ) : inputContent;
   const inputBody = (
     <>
       {showAccessoryAbove ? (
@@ -439,20 +446,15 @@ export function MobileComposerInputRow({
               shortcutEnabled={editable && keyboardVoiceEnabled === true}
               onVoiceShortcut={event => onKeyboardVoice(event.nativeEvent)}
               renderToHardwareTextureAndroid={rowSurface != null}
-              style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}>
-              {inputContent}
+              style={inputLayerStyle}>
+              {submitInput}
             </ComposerKeyboardView>
           ) : Platform.OS === 'android' ? (
             <View collapsable={false} renderToHardwareTextureAndroid={rowSurface != null}
-              style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}>
+              style={inputLayerStyle}>
               {inputContent}
             </View>
-          ) : ComposerKeyboardScope ? (
-            <ComposerKeyboardScope
-              style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}
-              onHardwareSubmit={() => { if (editable) onHardwareSubmit?.(); }}
-            >{inputContent}</ComposerKeyboardScope>
-          ) : inputContent}
+          ) : submitInput}
           {inputOverlay}
           {!cardLayout && (onCollapsedPress || collapsedPreview) ? (
             <Pressable accessible={previewOpensEditor} focusable={previewOpensEditor}

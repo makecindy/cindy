@@ -468,6 +468,14 @@ describe('one wake-up per room with several failed reads', () => {
     expect(io.filled).not.toHaveBeenCalled();
   });
 
+  it('keeps inline attachment links as plain labels in thread preview text', () => {
+    const attachmentId = '60000000-0000-4000-8000-000000000001';
+    const attached = reply('attached', rootA, {
+      content: [{ type: 'text', text: `已生成 [验收报告](cindy-attachment://${attachmentId})，请查收` }],
+    });
+    expect(threadPreviewText(attached)).toBe('已生成 验收报告，请查收');
+  });
+
   it('strips quote cards and Markdown link URLs from threadPreviewText', () => {
     const quoted = message({
       id: 'quoted-root',

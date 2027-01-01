@@ -21,6 +21,7 @@ import { ghostInstallApprovalToken, ghostRequiresCindyAccount, GHOST_INSTALL_MAN
 import { installedGhostMatchingMarketPlugin } from '../../../desktop/src/main/plugin-market/marketRemovalCore.js';
 import { customMarketReleaseId, marketSourceKey, parseCustomMarketPluginId, type PluginMarketSourceIdentity, type PluginMarketInstallProgress, type PluginMarketInstallResult } from '../../../desktop/src/shared/pluginMarket.js';
 import type { PluginMarketApi } from '../../../desktop/src/main/plugin-market/api.js';
+import { pendingUpdateForGhost } from '../../../desktop/src/main/plugin-market/pendingUpdateCore.js';
 import { marketInstallSelection } from '../../../desktop/src/main/plugin-market/marketLifecycleCore.js';
 import { assertReviewedMarketDownload, recordFrom } from '../../../desktop/src/main/plugin-market/marketReleaseCore.js';
 import { assertDetailMatchesSummary } from '../../../desktop/src/main/plugin-market/officialModelPageCore.js';
@@ -439,6 +440,15 @@ async function install(runtime: Runtime, owner: ActiveAppSession, admitted: () =
         runtime.marketUser()?.orgId !== detail.organizationId || (legacyOrg ? runtime.marketUser()?.orgSlug !== originalSlug : runtime.marketUser()?.orgSlug !== namespace))) changed();
   };
   checkSource();
+  check();
+  if (access.effects && !options.allowSourceReplacement && options.expectedInstalledApproval) {
+    const existing = installedGhostMatchingMarketPlugin(resolvedTarget, runtime.manager.listReadOnly());
+    const pending = existing && pendingUpdateForGhost(existing);
+    if (existing && pending?.pluginId === id && pending.releaseId === options.expectedReleaseId &&
+        ghostInstallApprovalToken(existing.approval) === options.expectedInstalledApproval) {
+      return { ghost: existing, deferred: true };
+    }
+  }
   const ticket = structuredClone(await access.api.download(id, options.expectedReleaseId));
   checkSource();
   check();

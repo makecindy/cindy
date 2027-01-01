@@ -60,7 +60,9 @@ export function BotPortraitPicker({
     crop: AvatarCrop;
     keepAnimation: boolean;
   } | null>(null);
-  const animation = allowAnimatedUpload ? cropSession?.source.animatedWebp : undefined;
+  const animation = allowAnimatedUpload
+    ? cropSession?.source.animatedWebp ?? cropSession?.source.animatedGif
+    : undefined;
   const animationTooLarge = !!animation && animation.byteLength > BOT_AVATAR_MAX_BYTES;
   const cropRef = useRef(cropSession);
   cropRef.current = cropSession;
@@ -167,7 +169,8 @@ export function BotPortraitPicker({
         return;
       }
       cropRef.current?.source.bitmap.close();
-      const keepAnimation = allowAnimatedUpload && !!source.animatedWebp && source.animatedWebp.byteLength <= BOT_AVATAR_MAX_BYTES;
+      const animated = source.animatedWebp ?? source.animatedGif;
+      const keepAnimation = allowAnimatedUpload && !!animated && animated.byteLength <= BOT_AVATAR_MAX_BYTES;
       const session = { source, crop: initialAvatarCrop(source.size), keepAnimation };
       cropRef.current = session;
       setCropSession(session);

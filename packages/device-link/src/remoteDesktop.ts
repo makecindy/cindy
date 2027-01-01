@@ -271,6 +271,8 @@ export interface RemoteDesktopCapabilities {
   windowDisplay?: boolean;
   clipboardSync?: boolean;
   clipboardInline?: boolean;
+  clipboardClear?: boolean;
+  clipboardEmptyIsCleared?: boolean;
   desktopFiles?: true;
   desktopFileStream?: true;
   desktopFileDirect?: true;

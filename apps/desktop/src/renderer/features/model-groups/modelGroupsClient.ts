@@ -18,7 +18,9 @@ import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDev
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
+import { isWindowShown, subscribeWindowShown } from '@/hooks/useWindowVisible';
 import { deviceDisplayName } from '@/lib/deviceName';
+import { extractIpcError } from '@/utils/ipcError';
 import { createLogger } from '@/lib/logger';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
@@ -182,7 +184,16 @@ function retainModelGroupsSubscription(): () => void {
         notifyPush();
       }
     });
-    const offShares = api?.providerShare?.onReceivedChanged?.(notifyPush);
+    let hiddenShareReadOwed = false;
+    const offShares = api?.providerShare?.onReceivedChanged?.(() => {
+      if (isWindowShown()) notifyPush();
+      else hiddenShareReadOwed = true;
+    });
+    const offShown = subscribeWindowShown((shown) => {
+      if (!shown || !hiddenShareReadOwed) return;
+      hiddenShareReadOwed = false;
+      notifyPush();
+    });
     const offShareCatalog = api?.deviceLink?.onRemotePush?.((push) => {
       if (push.channel === 'maker:provider:changed' && push.deviceId.startsWith('share:')) {
         notifyPush();
@@ -193,6 +204,7 @@ function retainModelGroupsSubscription(): () => void {
       if (typeof offEngines === 'function') offEngines();
       if (typeof offAccounts === 'function') offAccounts();
       if (typeof offShares === 'function') offShares();
+      offShown();
       if (typeof offShareCatalog === 'function') offShareCatalog();
     };
   }
@@ -241,7 +253,14 @@ export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGrou
     const previous = cached.config;
     const next = change(previous);
     if (next === previous) return previous;
-    const saved = await window.electronAPI.modelGroups.set({ ...next, sourceRouteEdits: sourceRouteEdits(previous, next, rowEdit) });
+    const saved = await window.electronAPI.modelGroups.set({
+      ...next, localRevision: previous.localRevision, sourceRouteEdits: sourceRouteEdits(previous, next, rowEdit),
+    }).catch(async error => {
+      if (extractIpcError(error)?.code === 'REVISION_CONFLICT' && isDataOwnerGenerationCurrent({ dataOwnerId: owner, generation })) {
+        publish(owner, generation, await window.electronAPI.modelGroups.get());
+      }
+      throw error;
+    });
     publish(owner, generation, saved);
     return saved;
   });

@@ -324,6 +324,25 @@ it('classifies new model codenames from the model families delivered with the ca
   expect(resolveModelFamily('private-route', 'other', undefined, catalog, 'my-private-org')).toBe('other');
 });
 
+it.each([
+  { owners: ['x-ai-prod'], family: 'xai' },
+  { owners: ['z-ai-cn'], family: 'glm' },
+  { owners: [' X-AI-GROK.prod_eu ', 'x-ai-prod'], family: 'xai' },
+  { owners: ['x-ai-prod', 'openai'], family: 'mixed' },
+  { owners: ['openai', 'z-ai-cn'], family: 'mixed' },
+  { owners: ['x-ai-prod', 'z-ai-cn'], family: 'mixed' },
+  { owners: ['team-x-ai-prod'], family: 'other' },
+  { owners: ['z-aicn'], family: 'other' },
+  { owners: ['anthropic-prod', 'unknown-prod'], family: 'anthropic' },
+])('classifies Magpie owners $owners as $family', ({ owners, family }) => {
+  expect(resolveModelFamily('deployment', 'other', owners)).toBe(family);
+});
+
+it('recognizes mixed Magpie owners on a known model', () => {
+  expect(resolveModelFamily('gpt-6.2-sol', 'openai/gpt-6.2-sol', ['openai', 'z-ai-cn'])).toBe('mixed');
+  expect(resolveModelFamily('gpt-6.2-sol', 'openai/gpt-6.2-sol', ['z-ai-cn'])).toBe('openai');
+});
+
 it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque choices without leaking private labels', async () => {
   const secret = '11'.repeat(32);
   const day = new Date().toISOString().slice(0, 10);

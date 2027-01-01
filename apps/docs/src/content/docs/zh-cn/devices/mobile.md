@@ -4,7 +4,11 @@ description: "扫码登录，在手机上找到电脑并继续任务。"
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/RelayServicePanel.tsx"
+  - "apps/desktop/src/main/device-link/selfHostedRelayRuntime.ts"
   - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
+  - "apps/harmony/entry/src/main/ets/pages/TaskContent.ets"
+  - "apps/harmony/entry/src/main/ets/services/homeManagement.js"
   - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
   - "apps/harmony/entry/src/main/ets/services/workspace.js"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
@@ -18,12 +22,17 @@ sources:
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-terminal/**"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
+  - "apps/mobile/src/session/agentErrorI18n.ts"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
+  - "apps/mobile/src/session/ShareSelectionBar.tsx"
+  - "apps/mobile/src/session/conversationShareMarkdown.ts"
+  - "apps/mobile/src/session/conversationShareMarkdownFile.ts"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ImageLightbox.tsx"
@@ -36,6 +45,9 @@ sources:
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
   - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
+  - "apps/mobile/src/session/ComposerAttachmentTray.tsx"
+  - "apps/mobile/src/session/mobileLocalAttachmentUpload.ts"
+  - "apps/mobile/src/session/useMobileLocalAttachments.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
@@ -45,12 +57,12 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-28
+verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
-2. 在手机上安装与电脑同一版本的 Cindy。电脑显示「用 Cindy App 扫码」时，在手机 Cindy 的登录页点 **继续** 下方的 **扫码登录**，扫描电脑上的二维码，再在电脑上核对设备名称并点 **允许**。码过期可点 **刷新**。如果显示的是下载码，安装后在手机上登录和电脑相同的账号。
+2. 在手机上安装与电脑同一版本的 Cindy。电脑显示「用 Cindy App 扫码」时，在手机 Cindy 的登录页点 **继续** 下方的 **扫码登录**，扫描电脑上的二维码，再在电脑上核对设备名称并点 **允许**。手机已登录时，用系统相机扫码或点开登录链接会先询问是否切换账号。码过期可点 **刷新**。如果显示的是下载码，安装后在手机上登录和电脑相同的账号。
 3. 在电脑弹窗底部查看 **允许同账号设备控制本机**。如果显示 **去开启**，点击进入远程连接设置，启用该权限。
 4. 保持电脑在线、Cindy 运行。在手机的设备列表选这台电脑，打开一个已有任务，发一条消息。电脑端同一任务中出现这条消息，即已连通。
 
@@ -59,6 +71,14 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 在远程终端粘贴多行文字
+
+在手机远程终端的快捷键栏点「粘贴」。如果终端已开启多行粘贴保护，文字会先放进输入行。否则，手机会先显示待发送的内容。点「取消」可保留原来的输入，点「发送」后命令可能立即执行。
+
+## Codex 反复压缩上下文后停止了怎么办
+
+点 **错误详情** 查看 Codex 上报的输入量。这个数字不能说明外部操作是否已提交。继续前先检查原任务的排队消息和最后一个有回执的步骤。如果任务涉及下单或付款，先到对应服务查看记录。状态不明时不要重复提交。
 
 ## 在 CarPlay 上继续语音对话
 
@@ -87,13 +107,21 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 
 ## 在手机上试玩电脑里的游戏
 
-保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。
+保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。网速慢时会一直下载，游戏名下面显示已下载的大小和速度；连接中断后恢复，会接着下载。
 
 支持演示的游戏会自动开始演示。点画面或 **开玩** 接手，游玩时点顶部 **推荐** 就能回到演示。没有演示的游戏从封面开始，点 **开玩** 进入游戏。
+
+想回对话里说句话，点右上角的向下箭头收起游戏。游戏会暂停，输入框上方出现 **继续玩**，发完消息点它就回到刚才的画面；不玩了就点旁边的 **×** 结束。联机房间收起后仍会继续。离开这个任务、切到别的 App 太久，或手机系统回收了游戏页面时，再打开会重新开始。
 
 随时点左上角 **×** 返回 Cindy 卡片。电脑上的代码改好后，在演示页点游戏名打开详情，再点 **重新加载网页**。
 
 预览只使用当前作品，点赞和关注不会同步到线上。无法加载 TapTap Play 界面时，手机会直接打开游戏，左上角 **×** 仍可返回卡片，右上角可刷新。
+
+## 给任务添加大视频
+
+在 Android 手机或 iPhone 上打开电脑里的任务。点输入框旁的 **＋**，选择**文件**，再选视频。准备期间可以继续输入。卡片在准备时显示的百分比表示已校验的文件比例。开始上传后，有传输进度时会另显示上传百分比。
+
+如果连续 30 秒没有进度更新，卡片会提示你继续等待。也可以在 **×** 可用时点它取消这份附件，输入的文字会保留。进度恢复后，提示会自动消失。
 
 ## 连续查看图片、视频和文稿
 
@@ -107,15 +135,23 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 
 ## 在手机上收取和分享文件
 
-在普通任务或伙伴对话里说「把这几份 PDF 发给我」。文件卡片会列在回复下方。图片会带缩略图。点文件名即可预览支持的格式。同组多份 PDF 可以左右滑动切换，放大后横拖可查看当前页的其他位置。
+在普通任务或伙伴对话里说「把这几份 PDF 发给我」。文件卡片会列在回复下方。图片会带缩略图，多数视频会带封面。点文件名即可预览支持的格式。同组多份 PDF 可以左右滑动切换，放大后横拖可查看当前页的其他位置。
 
-点文件右侧的分享按钮可单独保存或转发。要一起保存，点**全部分享 / 保存**，等下载完成后，在系统菜单里选择保存位置或目标应用。如果按钮标有 **ZIP**，收到的是压缩包，解压后可取得每份原件。
+手机和电脑默认显示前五份文件，展开可查看其余文件。文件卡片直接引用原件，超过 100 MB 的视频也能列出来。能否传输或预览还取决于连接方式和设备支持的格式。
+
+在同一台设备上，视频卡片和文件卡片会共用已缓存的原片。原件版本没变且缓存仍在时，完整看过的视频可以直接保存，已下载的视频也可以直接重播。只看了一部分时，支持分段读取的连接可以只补齐缺少的部分。
+
+点文件右侧的分享按钮可单独保存或转发。Android 上文件右侧还会显示**保存到手机**按钮，点它后通过系统「另存为」选择保存位置，原文件名和扩展名会保留。可以连着点几个文件，手机会依次下载，每个文件各自显示进度。点进度环可取消这一个；再点一次，会接着已下载的部分继续。下载途中可以切到其他任务。
+
+要一起保存，点**全部分享 / 保存**，等下载完成后，在系统菜单里选择保存位置或目标应用。如果按钮标有 **ZIP**，收到的是压缩包，解压后可取得每份原件。
 
 如果下载失败，确认运行任务的电脑在线且原文件还在，再点分享按钮重试。伙伴对话里已同步到云端的附件，在电脑离线时也可以打开。
 
+在任务里长按消息选择分享后，除了点**分享图片**生成长图，也可以点**分享文本**，把选中的消息生成 `.md` 文件并通过系统分享面板转发或保存。
+
 ## 在手机上保存群聊附件
 
-点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开。正文里的文件名可能只是普通文字。
+点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开；Android 上也可以点**保存到手机**直接选择保存位置。可预览的 PDF、文本、网页和图片在查看页也能**保存到手机**。正文里的文件名可能只是普通文字。
 
 如果下载失败，网络恢复后再点一次**导出 / 分享**。如果提示没有权限，请先确认当前账号仍能访问该群和附件。
 
@@ -134,3 +170,22 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 在与账号区域一致的 Host 上打开交互式终端，运行 `./cindy-host login --method=phone --no-open`。只有账号服务支持手机登录时才能使用。按提示输入手机号。如果需要人机验证，在手机浏览器打开终端显示的链接，完成后复制地址栏里的完整网址（包括 `#cindy-captcha=` 及其后内容），粘贴到终端的验证提示处。收到短信后输入验证码。输入不会显示，按 Ctrl+C 可取消。请勿分享验证网址或短信验证码。
 
 运行 `./cindy-host serve`，在另一终端运行 `./cindy-host remote status`，需要开启远程控制时运行 `./cindy-host remote enable`。用 `./cindy-host stop` 停止后，以同一系统用户和配置目录再次运行 `./cindy-host serve`。在手机上登录同一账号，刷新电脑列表，选择这台 Host，发送一项简单任务并确认收到结果。
+
+## 在已有 Device Link 中转旁接入 Agent-Net
+
+如果外部 Caddy 已占用 80 和 443，在原部署电脑用原账号打开中转管理，在目标服务器行点 **导出 Agent-Net 初始化文件**。保存 `agent-net-bootstrap.json`。导出无需 SSH，不会重新部署。文件包含网络和设备标识，请只交给该中转的管理员。
+
+让 Agent-Net 服务用 `--bootstrap agent-net-bootstrap.json` 读取文件，使用独立数据目录。在与 Caddy 共享的私有容器网络中，可用 `--host 0.0.0.0 --port 3348`，无需公开此端口。端口可自选，两处须一致。将示例中的域名和服务名替换为实际值，保留原 Device Link 上游及其他路由。用 `handle` 保留完整路径，Caddy 会转发 WebSocket 升级请求。
+
+```caddyfile
+relay.example.com {
+    handle /api/agent-net/* {
+        reverse_proxy agent-net:3348
+    }
+    handle {
+        reverse_proxy device-link:47820
+    }
+}
+```
+
+先确认原设备仍能通过 Device Link 通信。用已授权的客户端连接该中转并刷新设备列表，检查 `/api/agent-net/directory` 返回 200 且设备正确，`/api/agent-net/ws` 返回 101，随后在两台设备间发送任务。再用原 Device Link 客户端确认任务仍能送达。

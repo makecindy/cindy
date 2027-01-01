@@ -139,6 +139,51 @@ it.each(['html', 'markdown'])('reports %s renderer loss once to its retry owner 
   expect(onPageSwipe).not.toHaveBeenCalled();
 });
 
+it.each(['html', 'markdown'])('reports %s iOS content-process termination once and ignores events from replaced or closed readers', kind => {
+  state.platform.OS = 'ios';
+  const onFailure = vi.fn(), onPageSwipe = vi.fn();
+  const show = (value: string) => kind === 'markdown'
+    ? <MarkdownFileReader markdown={value} onPageSwipe={onPageSwipe} onFailure={onFailure} />
+    : <HtmlFileReader html={value} javaScriptEnabled={false} onFailure={onFailure} />;
+  const view = render(show('old'));
+  const old = state.web;
+  expect(typeof old.onContentProcessDidTerminate).toBe('function');
+  view.rerender(show('new'));
+  const current = state.web;
+  act(() => old.onContentProcessDidTerminate());
+  expect(onFailure).not.toHaveBeenCalled();
+
+  act(() => {
+    current.onContentProcessDidTerminate();
+    current.onContentProcessDidTerminate();
+    current.onRenderProcessGone({ nativeEvent: { didCrash: false } });
+    current.onMessage?.({ nativeEvent: { data: 'markdown-page:next' } });
+  });
+  expect(onFailure).toHaveBeenCalledTimes(1);
+  expect(onPageSwipe).not.toHaveBeenCalled();
+  view.unmount();
+
+  const reopened = render(show('new'));
+  const next = state.web;
+  act(() => {
+    current.onContentProcessDidTerminate();
+    old.onContentProcessDidTerminate();
+  });
+  expect(onFailure).toHaveBeenCalledTimes(1);
+  reopened.unmount();
+
+  const last = render(show('new'));
+  const latest = state.web;
+  act(() => next.onContentProcessDidTerminate());
+  expect(onFailure).toHaveBeenCalledTimes(1);
+  act(() => {
+    latest.onRenderProcessGone({ nativeEvent: { didCrash: false } });
+    latest.onContentProcessDidTerminate();
+  });
+  expect(onFailure).toHaveBeenCalledTimes(2);
+  last.unmount();
+});
+
 it('treats only the document HTTP error as fatal for a large HTML preview URL', () => {
   const onFailure = vi.fn();
   render(<HtmlFileReader html="" previewUrl="http://127.0.0.1:1234/index.html" onFailure={onFailure} />);

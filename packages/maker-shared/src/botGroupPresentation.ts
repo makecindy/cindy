@@ -19,6 +19,7 @@ import {
   readBotGroupRuntimeFailureReason,
   readBotGroupThreadShareCard,
   readImportedBotGroupRuntimeFailureCode,
+  stripBotGroupAttachmentLinks,
   type BotGroupAuthorKind,
   type BotGroupDetail,
   type BotGroupErrorCode,
@@ -164,6 +165,7 @@ export function canMentionBotGroupMember(
 
 export function botGroupRichAnswerMentions(input: {
   direct?: boolean;
+  assistantEnabled?: boolean;
   authorKind?: BotGroupAuthorKind;
   authorBotId?: string | null;
   members: readonly BotGroupMemberView[];
@@ -171,7 +173,8 @@ export function botGroupRichAnswerMentions(input: {
   const empty: BotGroupMention = { all: false, botIds: [] };
   if (input.direct || input.authorKind !== 'bot' || !input.authorBotId) return empty;
   const member = input.members.find(candidate => candidate.botId === input.authorBotId);
-  return member && isActiveBotGroupMember(member) ? { all: false, botIds: [input.authorBotId] } : empty;
+  return canMentionBotGroupMember(member, { direct: input.direct, assistantEnabled: input.assistantEnabled })
+    ? { all: false, botIds: [input.authorBotId] } : empty;
 }
 
 export function botGroupMentionMemberRoleBadge(
@@ -1075,7 +1078,9 @@ export type BotGroupErrorVariant =
   | 'messageDeleteForbidden'
   | 'slowmodeLimited'
   | 'topicLocked'
-  | 'topicLockForbidden';
+  | 'topicLockForbidden'
+  | 'topicRenameForbidden'
+  | 'topicTitleRequired';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -1110,6 +1115,8 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['SLOWMODE_LIMITED', 'slowmodeLimited'],
   ['TOPIC_LOCKED', 'topicLocked'],
   ['TOPIC_LOCK_FORBIDDEN', 'topicLockForbidden'],
+  ['TOPIC_RENAME_FORBIDDEN', 'topicRenameForbidden'],
+  ['TOPIC_TITLE_REQUIRED', 'topicTitleRequired'],
 ]);
 
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {
@@ -1300,7 +1307,7 @@ export function botGroupBodyParts(content: string, authorKind?: BotGroupMessageV
   const parts = splitRichAnswer(content);
   return parts.flatMap((part, index) => {
     const source = content.slice(part.key, parts[index + 1]?.key ?? content.length);
-    if (part.kind === 'markdown') return [{ kind: 'markdown' as const, content: source }];
+    if (part.kind !== 'rich') return [{ kind: 'markdown' as const, content: part.kind === 'draft' ? part.source : source }];
     const doc = new RichAnswerStream().update(part.source, true);
     if (doc.issues) return [{ kind: 'markdown' as const, content: source }];
     const values = richResolvedValues(doc);
@@ -1424,7 +1431,7 @@ export function includeRunningThreadRoots(
   for (const root of messages) {
     if (!missing.has(root.id) || !isBotGroupVisibleTimelineMessage(root)
       || root.kind !== 'message' || (root.replyCount ?? 0) > 0) continue;
-    const title = botGroupOwnWords(botGroupMessageHeadline(root)).trim();
+    const title = stripBotGroupAttachmentLinks(botGroupOwnWords(botGroupMessageHeadline(root)).trim());
     const file = root.attachments?.[0];
     pending.push({
       rootId: root.id, rootAuthorName: root.authorName, rootAuthorBotId: root.authorBotId,

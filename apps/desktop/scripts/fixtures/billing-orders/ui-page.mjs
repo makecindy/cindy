@@ -72,7 +72,7 @@ export default {
       assert.equal(await dialog.getByRole('button', { name: 'feedback@cindy.app', exact: true }).count(), 1);
       assert.equal(await dialog.getByText(ui.case === 'refund-stripe' ? 'pi_topup_fixture' : '2026110522001400000000123456', { exact: true }).count(), 1);
       assert.equal(await dialog.getByText(await ui.t('billing.orders.refund.fields.amount'), { exact: true }).count(), 1);
-      assert.equal(await dialog.getByText(await ui.t('billing.orders.invoice.personalInvoicePolicy'), { exact: true }).count(), 0);
+      assert.equal(await dialog.getByText(await ui.t('billing.orders.invoice.personalApplication'), { exact: true }).count(), 0);
       await ui.capture('refund-dialog');
     }
     if (ui.case.startsWith('invoice-')) {
@@ -83,6 +83,7 @@ export default {
       const transactionId = ui.case === 'invoice-missing' ? await ui.t('billing.orders.invoice.notAvailable')
         : ui.case === 'invoice-stripe' ? 'pi_topup_fixture' : '2026110522001400000000123456';
       assert.equal(await dialog.getByText(transactionId, { exact: true }).count(), 1);
+      await dialog.getByText(await ui.t('billing.orders.invoice.personalApplication'), { exact: true }).waitFor();
       await ui.capture('invoice-dialog');
     }
     if (ui.case === 'default' || ui.case === 'narrow' || ui.case.startsWith('refund-list')) {

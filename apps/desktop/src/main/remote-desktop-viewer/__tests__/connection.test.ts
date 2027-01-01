@@ -1054,7 +1054,8 @@ describe('requests carried by the viewer window’s media data channel', () => {
     expect(() => f.connection.channelReply(f.generation, 7, { kind: 'relay' })).toThrow(
       'INVALID_REQUEST',
     );
-    f.reply(0, { kind: 'relay' });
+    expect(f.reply(0, { kind: 'relay' })).toBe(true);
+    expect(f.reply(0, { kind: 'relay' })).toBe(false);
   });
 });
 

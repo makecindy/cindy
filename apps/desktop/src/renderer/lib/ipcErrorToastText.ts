@@ -1,3 +1,5 @@
+import { scheduleUnsupportedDetail } from '@cindy/maker-shared/schedule-errors';
+
 import { i18n } from '@/i18n';
 import { extractIpcError, mapIpcErrorToI18nKey } from '../utils/ipcError';
 
@@ -18,7 +20,7 @@ export function formatIpcErrorToastText(
   const translated = ipcError?.code.startsWith('DEVICE_LINK_')
     ? translate(mapIpcErrorToI18nKey(error))
     : null;
-  return before + (translated ?? rest);
+  return before + (translated ?? scheduleUnsupportedDetail(ipcError?.message ?? '') ?? rest);
 }
 
 export function installIpcErrorToastText(): void {

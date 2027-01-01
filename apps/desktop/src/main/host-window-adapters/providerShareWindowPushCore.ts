@@ -3,7 +3,7 @@ import { PROVIDER_SHARE_LINK_TTL_MS, parseProviderShareInvitationIntent, parsePr
 import { PROVIDER_SHARE_IPC } from '../../shared/providerShare.js';
 
 export const PROVIDER_SHARE_WINDOW_PUSH_NOTES = {
-  dormant: '7b 前置：客户端模式下 Host 分享事件进窗口的接收壳，不接 bootstrap、不注册通道；第 7 单切换时由 onPluginPush 分派到这里。',
+  wiring: '客户端模式下 Host 分享事件进窗口的接收壳，不注册通道；bootstrap 的 onPluginPush 经窗口分派的 route 交到这里，开关关闭时不认领。',
   owner: '每条推送先核 plugin_push 的属主戳与当前属主（边界期为 null 一律丢），逐窗发送前再核一次；换号即清去重状态。',
   envelope: 'Host 推送外包 { v, epoch, seq, event, notice? }，同 epoch 内 seq 只进不退，旧 epoch 一旦被新 epoch 取代就丢；窗口只收 event 本体，与独立桌面 emit 的载荷一致。',
   roles: '主窗类（preload.ts）收全部分享事件；侧栏只收 RECEIVED_CHANGED 和 NOTES_CHANGED（sidebarWindowPreload 只订这两个）；OPEN_JOIN、OPEN_MANAGE 只由本机深链或通知点击产生，只发给聚焦后的主窗，Host 推送不得携带。',
@@ -21,7 +21,9 @@ export type ProviderShareNotice =
   | { kind: 'request'; name: string; provider: string; providerId: string }
   | { kind: 'watched-request'; name: string; provider: string }
   | { kind: 'reshare'; owner: string; name: string; provider: string; providerId: string }
-  | { kind: 'approved' | 'rejected'; name: string; provider: string };
+  | { kind: 'approved' | 'rejected'; name: string; provider: string }
+  | { kind: 'invitation'; name: string; provider: string }
+  | { kind: 'invitation-multiple'; name: string; provider: string; count: number };
 
 export interface ProviderShareHostPush {
   v: 1;
@@ -52,6 +54,7 @@ export interface ProviderShareWindowPushPorts<W extends ProviderShareWindowTarge
   role(window: W): ProviderShareWindowRole | null;
   currentOwner(): HostIpcOwnerStamp | null;
   focusMain(): W | null;
+  openProviders?(): void;
   notify(title: string, body: string, onClick: () => void): void;
   translate(key: string, params: Readonly<Record<string, string>>): string;
   notesChanged(owner: unknown): boolean;
@@ -104,6 +107,13 @@ function validNotice(channel: string, raw: unknown, event: unknown): raw is Prov
     case 'reshare': return channel === PROVIDER_SHARE_IPC.RESHARE_REQUESTED && id(notice.providerId) && text(notice.owner);
     case 'approved':
     case 'rejected': return channel === PROVIDER_SHARE_IPC.SETTLED;
+    case 'invitation': return channel === PROVIDER_SHARE_IPC.RECEIVED_CHANGED;
+    case 'invitation-multiple':
+      return channel === PROVIDER_SHARE_IPC.RECEIVED_CHANGED
+        && typeof notice.count === 'number'
+        && Number.isSafeInteger(notice.count)
+        && notice.count >= 2
+        && notice.count <= 10_000;
     default: return false;
   }
 }
@@ -175,14 +185,25 @@ export function createProviderShareWindowPush<W extends ProviderShareWindowTarge
 
   function announce(notice: ProviderShareNotice, owner: HostIpcOwnerStamp): void {
     const key = (name: string) => `providerShare.notification.${name}`;
-    const [title, body, params] = notice.kind === 'request' || notice.kind === 'watched-request'
-      ? [key('requestTitle'), key('requestBody'), { name: notice.name, provider: notice.provider }]
-      : notice.kind === 'reshare'
-        ? [key('reshareTitle'), key('reshareBody'), { owner: notice.owner, name: notice.name, provider: notice.provider }]
-        : [key(`${notice.kind}Title`), key(`${notice.kind}Body`), { name: notice.name, provider: notice.provider }];
+    const [title, titleParams, body, bodyParams]: [string, Record<string, string>, string, Record<string, string>] =
+      notice.kind === 'request' || notice.kind === 'watched-request'
+        ? [key('requestTitle'), {}, key('requestBody'), { name: notice.name, provider: notice.provider }]
+        : notice.kind === 'reshare'
+          ? [key('reshareTitle'), {}, key('reshareBody'), { owner: notice.owner, name: notice.name, provider: notice.provider }]
+          : notice.kind === 'invitation'
+            ? [key('invitationTitle'), { name: notice.name, provider: notice.provider }, key('invitationBody'), {}]
+            : notice.kind === 'invitation-multiple'
+              ? [key('invitationMultipleTitle'), { count: String(notice.count) }, key('invitationBody'), {}]
+              : [key(`${notice.kind}Title`), {}, key(`${notice.kind}Body`), { name: notice.name, provider: notice.provider }];
     const target = notice.kind === 'request' || notice.kind === 'reshare' ? notice.providerId : null;
-    ports.notify(ports.translate(title, {}), ports.translate(body, params), () => {
-      if (target !== null && liveOwner(owner)) openManage(target);
+    const opensProviders = notice.kind === 'invitation' || notice.kind === 'invitation-multiple';
+    ports.notify(ports.translate(title, titleParams), ports.translate(body, bodyParams), () => {
+      if (!liveOwner(owner)) return;
+      if (opensProviders) {
+        ports.openProviders?.();
+        return;
+      }
+      if (target !== null) openManage(target);
     });
   }
 

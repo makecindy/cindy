@@ -7,8 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { IMCardActionEvent, IMHost, IMMessageEvent } from '../../types.js';
 import { TelegramApiError, type TelegramApiClient, type TgMessage, type TgUpdate } from '../api.js';
-import { encodeCallbackData, encodeMessageId } from '../codec.js';
+import { decodeMessageId, encodeCallbackData, encodeMessageId } from '../codec.js';
 import { TelegramIM, type TelegramBehaviorConfig, type TelegramGroupWindowEntry } from '../index.js';
+import { stripTelegramHtmlTags } from '../markdown.js';
 import { PROCESSING_REACTION_POOL } from '../reactionPool.js';
 import { setTransportTextResolver } from '../../transportText.js';
 
@@ -52,8 +53,13 @@ function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string } = {}): 
       nextCallFailure = { method, err };
     },
     fileUrl: (p) => `https://files.local/${p}`,
-    async callForm(method) {
-      api.calls.push({ method, params: {} });
+    async callForm(method, form) {
+      api.calls.push({ method, params: Object.fromEntries(form.entries()) });
+      if (nextCallFailure?.method === method) {
+        const { err } = nextCallFailure;
+        nextCallFailure = null;
+        throw err;
+      }
       sentSeq += 1;
       return { message_id: sentSeq, chat: { id: -100, type: 'supergroup' }, date: 1 } as never;
     },
@@ -220,6 +226,108 @@ async function connect(): Promise<void> {
   const handler = ctx.handlers.get('telegramBot:set-config')!;
   await handler({ token: '999:secret-token-abcdefghijk', ownerUserId: OWNER_ID });
 }
+
+describe('Telegram media acknowledgement', () => {
+  function media(id: number, forwarded = false): TgUpdate {
+    const update = privateMessage('', 111, id);
+    const message = update.message!;
+    delete message.text;
+    message.photo = [{ file_id: 'f' + id, file_unique_id: 'u' + id, width: 10, height: 10 }];
+    if (forwarded) {
+      message.forward_origin = {
+        type: 'channel', date: nowSec(), chat: { id: -100888, type: 'channel', title: 'Daily' }, message_id: id,
+      };
+    } else message.media_group_id = 'series';
+    return update;
+  }
+
+  function server(client: FakeApi, pending: TgUpdate[], botId = BOT.id) {
+    const offsets: number[] = [];
+    const call = client.call.bind(client);
+    client.call = (async (method, params = {}, signal) => {
+      if (method === 'getMe') return { ...BOT, id: botId };
+      if (method !== 'getUpdates') return call(method, params, signal);
+      const offset = Number(params.offset);
+      offsets.push(offset);
+      while (pending.length && pending[0]!.update_id < offset) pending.shift();
+      if (pending.length && offsets.length <= 40) return pending.slice(0, 100);
+      return call(method, params, signal);
+    }) as typeof client.call;
+    return offsets;
+  }
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(['online', 'restart', 'forward'])('retains media until flush and acknowledges it once: %s', async kind => {
+    const pending = [media(51, kind === 'forward')];
+    const offsets = server(api, pending);
+    const events: IMMessageEvent[] = [];
+    im.onMessage(e => events.push(e));
+    await connect();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(pending).toHaveLength(1);
+    expect(offsets.length).toBeLessThanOrEqual(5);
+    pending.push(media(52, kind === 'forward'));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(pending).toHaveLength(2);
+    expect(events).toHaveLength(0);
+    if (kind !== 'online') {
+      await im.dispose();
+      api = createFakeApi();
+      server(api, pending);
+      im = new TelegramIM(ctx.host, { apiFactory: () => api });
+      im.onMessage(e => events.push(e));
+      await im.init();
+    }
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.attachments.length + events[0]!.unsupported.length).toBe(2);
+    expect(pending).toHaveLength(0);
+    expect(ctx.secrets.get('telegram-updates-offset')).toBe('999:53');
+    await im.dispose();
+    api = createFakeApi();
+    const resumed = server(api, pending);
+    im = new TelegramIM(ctx.host, { apiFactory: () => api });
+    await im.init();
+    expect(resumed[0]).toBe(53);
+  });
+
+  it('dispatches another chat while an album is pending and isolates the next bot', async () => {
+    const pending = [media(61)];
+    server(api, pending);
+    stubImageStore(ctx.host);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const call = api.call.bind(api);
+    const downloading = vi.fn();
+    api.call = (async (method, params, signal) => {
+      if (method === 'getFile') {
+        downloading();
+        await gate;
+      }
+      return call(method, params, signal);
+    }) as typeof api.call;
+    const events: IMMessageEvent[] = [];
+    im.onMessage(e => events.push(e));
+    await connect();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(downloading).toHaveBeenCalledOnce();
+    pending.push(groupMessage({ text: 'other', fromId: 111, mentionBot: true, messageId: 62 }));
+    await vi.advanceTimersByTimeAsync(350);
+    expect(events.map(e => e.text)).toEqual(['other']);
+    expect(pending).toHaveLength(2);
+    api = createFakeApi();
+    const offsets = server(api, [privateMessage('new', 111, 3)], 888);
+    await im.setConfig({ token: '888:another-token-abcdefghijk', ownerUserId: OWNER_ID });
+    release();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(offsets[0]).toBe(0);
+    expect(ctx.secrets.get('telegram-updates-offset')).toBe('888:4');
+    expect(events.map(e => e.text)).toEqual(['other', 'new']);
+    expect(pending).toHaveLength(2);
+  });
+});
 
 describe('TelegramIM', () => {
   it('rejects a bot with an existing webhook instead of polling forever', async () => {
@@ -886,6 +994,135 @@ describe('TelegramIM', () => {
     expect(answer.params.reply_parameters).toEqual({
       message_id: 70,
       allow_sending_without_reply: true,
+    });
+  });
+
+  describe('授权卡片完整、原样显示命令', () => {
+    const cardSpec = (full: string) => {
+      const text = `${full.slice(0, 800)}…`;
+      return {
+        title: 'Approve',
+        body: `**Params**\n\`\`\`\n${text}\n\`\`\``,
+        buttons: [{ id: 'allow', label: 'Allow' }],
+        verbatim: { text, full },
+      };
+    };
+    const sends = () => api.calls.filter((c) => /^send(Message|Document)$/.test(c.method));
+    const connectQuietly = async () => {
+      await connect();
+      api.calls.length = 0;
+    };
+
+    it.each([
+      ['g/-100200/77', { deliverToOwnerDm: true, ownerDmNote: 'From group' }, { chat_id: OWNER_ID }],
+      ['g/-100200/77', undefined, { chat_id: '-100200', message_thread_id: 77 }],
+      [OWNER_ID, undefined, { chat_id: OWNER_ID }],
+    ])('先把完整命令发给卡片的收件人 %#', async (lane, opts, target) => {
+      await connectQuietly();
+      const full = `echo "\`\`\`" **a** ${'x'.repeat(1500)} <end>`;
+      const { messageId } = await im.sendInteractiveCard(lane, cardSpec(full), opts);
+      expect(sends()).toHaveLength(2);
+      const [complete, card] = sends();
+      expect(complete.params).toMatchObject(target);
+      expect(complete.params.reply_markup).toBeUndefined();
+      expect(stripTelegramHtmlTags(String(complete.params.text)).endsWith(`Params\n${full}`)).toBe(true);
+      expect(card.params).toMatchObject({ ...target, reply_markup: { inline_keyboard: [[{ text: 'Allow' }]] } });
+      expect(card.params.text).toContain('…');
+      expect(decodeMessageId(messageId).chatId).toBe(target.chat_id);
+    });
+
+    it('一条消息放不下时发文件', async () => {
+      await connectQuietly();
+      const full = `cat <<E\n${'**a** `b`\n'.repeat(900)}\`\`\`\nE`;
+      await im.sendInteractiveCard('g/-100200/77', cardSpec(full), { deliverToOwnerDm: true });
+      expect(sends().map((c) => [c.method, c.params.chat_id])).toEqual([
+        ['sendDocument', OWNER_ID], ['sendMessage', OWNER_ID],
+      ]);
+      expect(await (sends()[0].params.document as File).text()).toBe(full);
+    });
+
+    it.each([
+      ['call', 1500],
+      ['callForm', 9000],
+    ] as const)('两个超长授权交错发送时, 每张卡片都回复自己的完整命令 %s', async (method, length) => {
+      await connectQuietly();
+      const posted = new Map<number, Record<string, unknown>>();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      for (const name of ['call', 'callForm'] as const) {
+        const post = api[name].bind(api) as (...args: unknown[]) => Promise<TgMessage>;
+        vi.spyOn(api, name).mockImplementation((async (...args: unknown[]) => {
+          const sent = await post(...args);
+          if (!/^send(Message|Document)$/.test(String(args[0]))) return sent;
+          posted.set(sent.message_id, args[1] instanceof FormData ? Object.fromEntries(args[1].entries()) : args[1] as Record<string, unknown>);
+          if (name === method && posted.size === 1) await held;
+          return sent;
+        }) as never);
+      }
+      const send = (name: string) => im.sendInteractiveCard('g/-100200/77', {
+        ...cardSpec('x'.repeat(length) + name), title: name,
+      }, { deliverToOwnerDm: true });
+      const first = send('A');
+      await send('B');
+      release();
+      await first;
+      const cards = [...posted.values()].filter((params) => params.reply_markup);
+      expect(cards.map((params) => String(params.text).slice(0, 8))).toEqual(['<b>B</b>', '<b>A</b>']);
+      for (const [card, name] of [[cards[0], 'B'], [cards[1], 'A']] as const) {
+        const { message_id: id } = card.reply_parameters as { message_id: number };
+        const complete = posted.get(id)!;
+        const text = complete.document ? await (complete.document as File).text() : stripTelegramHtmlTags(String(complete.text));
+        expect(text.endsWith(`x${name}`)).toBe(true);
+      }
+    });
+
+    it('拿不到完整命令的消息编号时不发卡片', async () => {
+      await connectQuietly();
+      vi.spyOn(api, 'callForm').mockResolvedValueOnce({ chat: { id: 111 } } as never);
+      await expect(im.sendInteractiveCard(OWNER_ID, cardSpec('x'.repeat(9000)))).rejects.toThrow();
+      expect(sends()).toEqual([]);
+    });
+
+    it.each([
+      ['sendMessage', 1500],
+      ['sendDocument', 9000],
+    ])('%s 没发出去时不发卡片', async (method, length) => {
+      await connectQuietly();
+      api.failNextCall(method, new Error('send failed'));
+      await expect(im.sendInteractiveCard(OWNER_ID, cardSpec('x'.repeat(length)))).rejects.toThrow('send failed');
+      expect(sends()).toHaveLength(1);
+    });
+
+    it.each([
+      ['g/-100200/77', { deliverToOwnerDm: true }],
+      [OWNER_ID, undefined],
+    ])('准备发卡片时所属用户换了, 就不再发给原来的用户 %#', async (lane, opts) => {
+      await connectQuietly();
+      const sending = im.sendInteractiveCard(lane, {
+        ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
+      }, opts);
+      const rebound = im.setConfig({ ownerUserId: '200' });
+      await expect(sending).rejects.toMatchObject({ code: 'CALLER_CHANGED' });
+      await rebound;
+      expect(sends().filter((c) => c.params.reply_markup)).toEqual([]);
+    });
+
+    it('字符转义后卡片放不下时也发完整命令', async () => {
+      await connectQuietly();
+      const command = '&'.repeat(800);
+      await im.sendInteractiveCard(OWNER_ID, {
+        ...cardSpec(command), body: `\`\`\`\n${command}\n\`\`\``, verbatim: { text: command, full: command },
+      });
+      expect(await (sends()[0].params.document as File).text()).toBe(command);
+      expect(sends()).toHaveLength(2);
+    });
+
+    it('命令能完整显示时只发卡片', async () => {
+      await connectQuietly();
+      await im.sendInteractiveCard(OWNER_ID, {
+        ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
+      });
+      expect(sends()).toHaveLength(1);
     });
   });
 
@@ -4186,6 +4423,53 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     await expect(
       im.sendMedia('111', { kind: 'document', absPath: path.join(tmpDir, 'missing.bin') }),
     ).rejects.toThrow('NOT_FOUND');
+
+    const postSendFile = path.join(tmpDir, 'post-send.png');
+    fs.writeFileSync(postSendFile, 'png-bytes');
+    const callsBeforePostHold = api.calls.length;
+    const assertAfterSend = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
+      throw new Error('HOST_HOLD');
+    });
+    const delivered = await im.sendMedia('111', {
+      kind: 'photo',
+      absPath: postSendFile,
+      assertCurrent: assertAfterSend,
+    });
+    expect(delivered.messageId).toBeTruthy();
+    expect(api.calls.length).toBe(callsBeforePostHold + 1);
+
+    let revokedDuringBackoff = false;
+    let photoRetryAttempts = 0;
+    const originalCall = api.call.bind(api);
+    api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+      if (method === 'sendPhoto') {
+        photoRetryAttempts += 1;
+        if (photoRetryAttempts === 1) {
+          throw new TelegramApiError('sendPhoto', 429, 'Too Many Requests: retry after 5', 5);
+        }
+      }
+      return originalCall(method, params, signal);
+    }) as FakeApi['call'];
+    vi.useFakeTimers();
+    try {
+      const pending = im.sendMedia('111', {
+        kind: 'photo',
+        url: 'https://example.com/pic.png',
+        assertCurrent: () => {
+          if (revokedDuringBackoff) throw new Error('HOST_HOLD');
+        },
+      });
+      const rejected = expect(pending).rejects.toThrow('HOST_HOLD');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(photoRetryAttempts).toBe(1);
+      revokedDuringBackoff = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      await rejected;
+      expect(photoRetryAttempts).toBe(1);
+    } finally {
+      api.call = originalCall;
+      vi.useRealTimers();
+    }
   });
 
   it('downloadFile: getFile + 直链下载落盘, 同名自动加序号, 超限拒绝', async () => {
@@ -4213,6 +4497,57 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
       expect(path.dirname(named.absPath)).toBe(dest);
       expect(named.fileName).toBe('x.txt');
       await expect(im.downloadFile('big', dest)).rejects.toThrow('TOO_LARGE');
+
+      const workRoot = path.join(tmpDir, 'work-root');
+      const outside = path.join(tmpDir, 'outside-escape');
+      fs.mkdirSync(workRoot, { recursive: true });
+      fs.mkdirSync(outside, { recursive: true });
+      const racedDest = path.join(workRoot, 'telegram-downloads');
+      vi.stubGlobal('fetch', async () => {
+        fs.symlinkSync(outside, racedDest, process.platform === 'win32' ? 'junction' : 'dir');
+        return new Response(Buffer.from('escaped-bytes'));
+      });
+      await expect(
+        im.downloadFile('f1', racedDest, 'escape.txt', { allowedRootDir: workRoot }),
+      ).rejects.toThrow('PERMISSION_DENIED');
+      expect(fs.readdirSync(outside)).toEqual([]);
+
+      const swapRoot = path.join(tmpDir, 'swap-root');
+      const swapOutside = path.join(tmpDir, 'swap-outside');
+      const swapBackup = path.join(tmpDir, 'swap-backup');
+      fs.mkdirSync(swapRoot, { recursive: true });
+      fs.mkdirSync(swapOutside, { recursive: true });
+      const victimFile = path.join(swapOutside, 'victim.txt');
+      fs.writeFileSync(victimFile, 'keep-me');
+      const swapDest = path.join(swapRoot, 'telegram-downloads');
+      vi.stubGlobal('fetch', async () => new Response(Buffer.from('payload')));
+      let guardCalls = 0;
+      let winRenameErrorCode: string | undefined;
+      await expect(
+        im.downloadFile('f1', swapDest, 'victim.txt', {
+          allowedRootDir: swapRoot,
+          assertCurrent: () => {
+            guardCalls += 1;
+            if (guardCalls === 5) {
+              if (process.platform === 'win32') {
+                try {
+                  fs.renameSync(swapDest, swapBackup);
+                } catch (err) {
+                  winRenameErrorCode = (err as NodeJS.ErrnoException).code;
+                }
+                throw new Error('HOST_HOLD');
+              }
+              fs.renameSync(swapDest, swapBackup);
+              fs.symlinkSync(swapOutside, swapDest, 'dir');
+              throw new Error('HOST_HOLD');
+            }
+          },
+        }),
+      ).rejects.toThrow('HOST_HOLD');
+      if (process.platform === 'win32') {
+        expect(['EPERM', 'EACCES', 'EBUSY']).toContain(winRenameErrorCode);
+      }
+      expect(fs.readFileSync(victimFile, 'utf8')).toBe('keep-me');
     } finally {
       vi.unstubAllGlobals();
     }

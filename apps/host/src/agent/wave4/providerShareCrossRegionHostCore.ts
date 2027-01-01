@@ -20,6 +20,7 @@ import {
   type CrossRegionMarkerStore,
   type CrossRegionMarkerStorePorts,
 } from '../../../../desktop/src/main/device-link/providerShareCrossRegionCore.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 
 export type HostCrossRegionStatus = 'confirmed' | 'failed' | 'unconfirmed';
 export type HostCrossRegionMarkerWriteSerializer = (file: string, work: () => Promise<void>) => Promise<void>;
@@ -178,6 +179,9 @@ export function createHostCrossRegionReceived(ports: HostCrossRegionPorts) {
       try {
         const result = await ports.readPeerList(region, { signal: rt.abort.signal, isCurrent });
         if (!isCurrent()) return;
+        if (result.shares.some(share => share.owner.region !== region)) {
+          throwIpcError('INTERNAL', 'Cross-region share list contained mismatched owner region');
+        }
         applyCrossRegionListSuccess(target, result.shares);
         target.confirmedRevision = revision;
         target.outcome = 'success';

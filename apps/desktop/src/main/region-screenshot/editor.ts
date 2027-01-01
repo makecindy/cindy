@@ -8,7 +8,7 @@ import type { SupportedLocale } from '../../shared/locale';
 import { onScreenshotTranslationPreferenceChanged, readScreenshotTranslationPreference, writeScreenshotTranslationPreference } from './translationPreferences';
 import { isScreenshotTranslationLanguage, resolveScreenshotTranslationLanguage } from '../../shared/screenshotTranslation';
 import { createScreenshotPageWindow } from './pageWindow';
-import { REGION_SCREENSHOT_EDITOR_CHANNEL as C, isRegionScreenshotAction, validateRegionBitmap, type RegionRect, type RegionScreenshotBitmap, type RegionScreenshotBegin, type RegionScreenshotComposeTarget } from '../../shared/regionScreenshot';
+import { REGION_SCREENSHOT_EDITOR_CHANNEL as C, isRegionScreenshotAction, validateRegionBitmap, type RegionRect, type RegionScreenshotAction, type RegionScreenshotBitmap, type RegionScreenshotBegin, type RegionScreenshotComposeTarget } from '../../shared/regionScreenshot';
 import type { RegionScreenshotResult } from './session';
 
 interface EditorDocument {
@@ -26,7 +26,14 @@ export class ScreenshotEditor {
   private readonly controller: ResourceUsageWindowController;
   private readonly releaseTranslationPreference: () => void;
 
-  constructor(private readonly onResult: (result: RegionScreenshotResult) => void) {
+  constructor(
+    private readonly onResult: (result: RegionScreenshotResult) => void,
+    private readonly onBeforeResultClose?: (
+      action: RegionScreenshotAction,
+      ownerScope: string,
+      composerTarget: RegionScreenshotComposeTarget | null,
+    ) => void,
+  ) {
     this.controller = new ResourceUsageWindowController({
       createWindow: () => {
         this.ready = false;
@@ -151,6 +158,7 @@ export class ScreenshotEditor {
       if (image.isEmpty()) return false;
       const target = action === 'translate'
         ? resolveScreenshotTranslationLanguage(readScreenshotTranslationPreference(), getResolvedMainLocale()) : undefined;
+      this.onBeforeResultClose?.(action, doc.ownerScope, doc.composerTarget);
       this.close();
       this.onResult({ action, image, display: doc.display, selection: doc.selection, ownerScope: doc.ownerScope, composerTarget: doc.composerTarget, ...(target ? { translationLanguage: target } : {}) });
       return true;

@@ -2,12 +2,13 @@
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-const routeBalances = vi.hoisted(() => ({ current: new Map<string, unknown>() }));
+const routeBalances = vi.hoisted(() => ({ ready: true, current: new Map<string, unknown>() }));
 
 vi.mock('@/features/model-groups/relationGraph', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/features/model-groups/relationGraph')>();
-  return { ...actual, useRouteBalances: () => routeBalances.current };
+  return { ...actual, useRouteBalancesState: () => ({ balances: routeBalances.current, ready: routeBalances.ready }) };
 });
+vi.mock('@/hooks/usePluginEngines', () => ({ usePluginEnginesSettled: () => true }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 import { MixedBalanceProvider, useMixedBalanceLookup } from '../MixedBalance';
@@ -17,6 +18,7 @@ import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
 
 afterEach(() => {
   cleanup();
+  routeBalances.ready = true;
   setDataOwnerGeneration(null);
 });
 
@@ -73,4 +75,58 @@ it('stops offering the previous config\'s mixed balance on the first frame after
   act(() => { view.rerender(withConfig(configB)); });
   expect(seen.length).toBeGreaterThan(0);
   expect(seen.every(left => left === null)).toBe(true);
+});
+
+it('clears the cached mixed balance when live balances become empty for the same owner and config', () => {
+  const seen: Array<number | null> = [];
+  function Probe() {
+    const lookup = useMixedBalanceLookup();
+    seen.push(lookup('provider-1')?.left ?? null);
+    return null;
+  }
+  const tree = () => (
+    <MixedBalanceProvider config={config} enabled>
+      <Probe />
+    </MixedBalanceProvider>
+  );
+
+  setDataOwnerGeneration('mixed-balance-empty-transition');
+  routeBalances.current = new Map([[standaloneBalanceKey('provider-1'), { left: 40 }]]);
+  const view = render(tree());
+  expect(seen.at(-1)).toBe(40);
+
+  routeBalances.current = new Map();
+  act(() => { view.rerender(tree()); });
+  expect(seen.at(-1)).toBeNull();
+
+  view.unmount();
+  seen.length = 0;
+  render(tree());
+  expect(seen.every(left => left === null)).toBe(true);
+});
+
+it('keeps the cached mixed balance while a remounted reader starts with empty balances', () => {
+  const seen: Array<number | null> = [];
+  function Probe() {
+    const lookup = useMixedBalanceLookup();
+    seen.push(lookup('provider-1')?.left ?? null);
+    return null;
+  }
+  const tree = () => (
+    <MixedBalanceProvider config={config} enabled>
+      <Probe />
+    </MixedBalanceProvider>
+  );
+
+  setDataOwnerGeneration('mixed-balance-warm-start');
+  routeBalances.current = new Map([[standaloneBalanceKey('provider-1'), { left: 40 }]]);
+  const first = render(tree());
+  expect(seen.at(-1)).toBe(40);
+  first.unmount();
+  routeBalances.ready = false;
+
+  routeBalances.current = new Map();
+  seen.length = 0;
+  render(tree());
+  expect(seen.at(-1)).toBe(40);
 });

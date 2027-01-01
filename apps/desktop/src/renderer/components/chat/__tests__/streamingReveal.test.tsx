@@ -21,6 +21,7 @@ import {
   __resetComposerTypingActivityForTest,
   markComposerTypingActivity,
 } from '@/lib/composerTypingActivity';
+import { POWER_SAVING_ATTR } from '@/lib/powerSavingMotion';
 
 const FRAME_MS = 1000 / 60;
 const PROSE =
@@ -235,6 +236,26 @@ describe('MarkdownRenderer 流式放出', () => {
     view.rerender(reply(`Intro. ${PROSE}`, true));
     advanceFrames(3);
     expect(visibleText(view.container)).toBe(`Intro. ${PROSE}`);
+  });
+
+  it('供电不足时约每 50ms 刷新一次，仍持续放出并完整显示', () => {
+    document.documentElement.setAttribute(POWER_SAVING_ATTR, 'true');
+    try {
+      const head = 'Intro sentence.';
+      const view = render(reply(head, true));
+      const full = `${head} ${PROSE}`;
+      view.rerender(reply(full, true));
+      const samples: number[] = [head.length];
+      advanceFrames(90, () => samples.push(visibleText(view.container).length));
+      const updates = increments(samples).flatMap((step, frame) => step > 0 ? [frame] : []);
+      expect(updates.length).toBeGreaterThanOrEqual(3);
+      const averageGap = ((updates.at(-1)! - updates[0]!) * FRAME_MS) / (updates.length - 1);
+      expect(averageGap).toBeGreaterThanOrEqual(45);
+      expect(averageGap).toBeLessThanOrEqual(70);
+      expect(samples.at(-1)).toBe(full.length);
+    } finally {
+      document.documentElement.removeAttribute(POWER_SAVING_ATTR);
+    }
   });
 
   it('输入框打字期间放慢发布节奏，但仍持续放出（typing-first）', () => {

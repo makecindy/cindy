@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { companionHomes } from '../../companion-cloud/homes.js';
 import { loadImProjectCatalog } from '../projectCatalog.js';
+import { withoutRemovedProjects } from '../projectCatalogCore.js';
 
 const f = vi.hoisted(() => {
   const root = process.platform === 'win32' ? 'C:/profile/owners/current' : '/profile/owners/current';
@@ -35,4 +36,16 @@ it('keeps a moved teammate’s registered project available under the same name'
   } finally {
     companionHomes.reset();
   }
+});
+
+it('leaves projects removed from IM out of the IM catalog only', async () => {
+  const catalog = (await loadImProjectCatalog())!;
+  const im = withoutRemovedProjects(catalog, { 'Buddy 葫芦': f.path('local') });
+  expect(im.projects.map(({ path }) => path)).toEqual(['/work']);
+  expect(im.isRemoved(f.path('local'))).toBe(true);
+  expect(im.isRemoved(f.path('hidden'))).toBe(true);
+  expect(im.isRemoved('/work')).toBe(false);
+  expect(catalog.isRemoved(f.path('local'))).toBe(false);
+  expect(catalog.isRegistered(f.path('hidden'))).toBe(true);
+  expect(catalog.isRegistered('/gone')).toBe(false);
 });

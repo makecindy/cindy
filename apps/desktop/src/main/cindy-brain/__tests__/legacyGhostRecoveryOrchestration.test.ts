@@ -51,6 +51,7 @@ function legacyAccountsFixture(id: string) {
     readLegacyJson: () => ({ status: 'available', value: { email: 'fake@example.com',
       accounts: [{ id: 'account', email: 'fake@example.com', credentialProfileId: 'filoCurrent', updatedAt: 1 }] } }),
     readGhostSecret: vault.read, storeGhostSecret: vault.store, removeGhostSecret: vault.remove,
+    legacyPluginAccountRecord: () => ({ isHandled: () => false, markHandled: () => true }),
     migrateAtlassianAccountsWithResult,
     XD_ATLASSIAN_GHOST_ID, XD_ATLASSIAN_SECRET_KEY, FILO_GOOGLE_GHOST_ID, FILO_GOOGLE_SECRET_KEY,
     LEGACY_JIRA_RT_FILE: 'jira_refresh_token.enc', LEGACY_JIRA_CONNECTION_FILE: 'jira_connection.json',

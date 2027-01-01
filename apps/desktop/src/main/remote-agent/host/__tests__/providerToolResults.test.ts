@@ -77,6 +77,22 @@ describe('createProviderToolResultsInterceptor', () => {
     expect(body.result.content[0].text).not.toContain('line-four');
   });
 
+  it('reads results through an engine directory whose projects folder links to the login directory', async () => {
+    const root = await makeTempDir();
+    const shadowDir = path.join(root, 'task');
+    const loginDir = path.join(root, 'login');
+    const engineDir = path.join(root, 'engine');
+    await Promise.all([shadowDir, path.join(loginDir, 'projects'), engineDir].map((dir) => fs.mkdir(dir, { recursive: true })));
+    await fs.symlink(path.join(loginDir, 'projects'), path.join(engineDir, 'projects'), 'junction');
+    const file = path.join(engineDir, 'projects', sanitizeClaudeProjectKey(await fs.realpath(shadowDir)), 'sid', 'tool-results', 'big.txt');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, 'saved result', 'utf8');
+    const intercept = createProviderToolResultsInterceptor({
+      shadowDir, getClaudeConfigDirs: () => [engineDir], isAuthorized: () => true,
+    });
+    expect((await intercept(mcpCallRequest('Read', { file_path: file })))?.body?.toString('utf8')).toContain('saved result');
+  });
+
   it('reads results saved under either directory layout of the same task, never those of another task', async () => {
     const root = await makeTempDir();
     const controllerKey = '0123456789abcdef';

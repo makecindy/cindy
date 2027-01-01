@@ -11,11 +11,16 @@ if (!lease.held) {
 }
 const removeEndpoint = mode === 'lock-only' ? () => {} : publishHostEndpoint(profile, 'http://127.0.0.1:4321', instanceId);
 process.stdout.write(`${JSON.stringify({ held: true, instanceId, pid: process.pid })}\n`);
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', chunk => {
-  if (!String(chunk).includes('stop')) return;
+const shutdown = () => {
   removeEndpoint();
   lease.release();
   process.exit(0);
+};
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => {
+  if (!String(chunk).includes('stop')) return;
+  shutdown();
 });
-setInterval(() => {}, 1 << 30);
+process.stdin.once('end', shutdown);
+process.stdin.once('close', shutdown);
+setTimeout(shutdown, 60_000);

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   ACTION_INVOKE_TIMEOUTS_MS,
   canCoalesceRemoteListing,
+  CONTROLLER_COALESCIBLE_LISTING_CHANNELS,
+  DEVICE_SHARE_CHANNEL,
   DL_REMOTE_TERMINAL_CHANNEL,
   DL_SESSION_HANDOFF_CHANNEL,
   DL_VOICE_CALL_CHANNEL,
@@ -92,6 +94,26 @@ describe('remote invoke policy boundaries', () => {
     expect(resolveRemoteInvokeTimeoutMs('maker:create-session', [{}], 'desktop')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('maker:create-session', [{}], 'mobile')).toBe(120_000);
     expect(isPeerResetRetryableReadChannel('maker:create-session')).toBe(false);
+  });
+  it('waits for slow Orca team enable and worker creation on desktop while mobile keeps its 65s budget', () => {
+    for (const channel of ['maker:session:enable-orca', 'maker:worker:create']) {
+      expect(resolveRemoteInvokeTimeoutMs(channel, [], 'desktop')).toBe(120_000);
+      expect(resolveRemoteInvokeTimeoutMs(channel, [], 'mobile')).toBe(65_000);
+    }
+  });
+
+  it.each(['desktop', 'mobile'] as const)('budgets device-share execute and control operations on %s without throwing on incomplete args', (platform) => {
+    expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, [{ op: 'execute' }], platform)).toBe(16 * 60_000);
+    expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, [{ op: 'prepare' }], platform)).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, [{ op: 'describe' }], platform)).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, [{ op: 'cancel' }], platform)).toBe(120_000);
+    for (const malformed of [undefined, [], [undefined], [null], [{}], [123], ['execute'], [['execute']]]) {
+      expect(resolveRemoteInvokeTimeoutMs(DEVICE_SHARE_CHANNEL, malformed as unknown[] | undefined, platform)).toBe(120_000);
+    }
+    expect(ACTION_INVOKE_TIMEOUTS_MS).toContain(16 * 60_000);
+    expect(ACTION_INVOKE_TIMEOUTS_MS).toContain(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('maker:list-active', [], platform)).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('maker:compact-session', [], platform)).toBe(11 * 60_000);
   });
   it.each(['local-db:sessions:list', 'local-db:sessions:get', 'local-db:sessions:get-many', 'local-db:sessions:interrupted-pending', 'maker:list-active'])(
     'explicitly permits retrying completed %s reads', (channel) => {
@@ -446,6 +468,7 @@ describe('remote invoke policy boundaries', () => {
 
 describe('properties from fix history', () => {
   const SPECIAL_CHANNELS = [
+    DEVICE_SHARE_CHANNEL,
     TASK_MIGRATION_CHANNEL,
     REMOTE_AGENT_CHANNEL,
     DL_VOICE_CALL_CHANNEL,
@@ -480,7 +503,8 @@ describe('properties from fix history', () => {
       {
         op: fc.oneof(
           fc.constantFrom('poll', 'call', 'reply', 'close', 'open', 'push', 'upload', 'start', 'audio', 'ping',
-            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted', 'screens', 'capabilities'),
+            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted', 'screens', 'capabilities',
+            'execute', 'prepare', 'describe', 'cancel'),
           weird,
         ),
         action: fc.oneof(
@@ -671,6 +695,35 @@ describe('properties from fix history', () => {
       ),
       { seed: 0x6c04, numRuns: 600 },
     );
+  });
+
+  it('classifies subscription-accounts read as background and normalizes session-switch coalescible reads safely', () => {
+    expect(isBackgroundInvoke('maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }])).toBe(true);
+    expect(isBackgroundInvoke('maker:subscription-accounts', [{ action: 'switch', providerId: 'openai' }])).toBe(false);
+    expect(isBackgroundInvoke('maker:subscription-accounts', [])).toBe(false);
+
+    expect(isControllerCoalescibleListingChannel('maker:subscription-accounts')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:composer-draft:get')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:get-pending-interactions')).toBe(true);
+
+    const opts = { allowedChannels: CONTROLLER_COALESCIBLE_LISTING_CHANNELS };
+    expect(
+      normalizeRemoteListingArgsKey('maker:subscription-accounts', [{ providerId: 'openai', action: 'read' }], opts),
+    ).toEqual(
+      normalizeRemoteListingArgsKey('maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }], opts),
+    );
+    expect(
+      normalizeRemoteListingArgsKey('maker:subscription-accounts', [{ action: 'remove', providerId: 'openai' }], opts),
+    ).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:composer-draft:get', ['session-1'], opts),
+    ).toEqual({ key: 'maker:composer-draft:get\u0000["session-1"]', fresh: false });
+    expect(normalizeRemoteListingArgsKey('maker:composer-draft:get', [''], opts)).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:composer-draft:get', [], opts)).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:get-pending-interactions', ['session-1'], opts),
+    ).toEqual({ key: 'maker:get-pending-interactions\u0000["session-1"]', fresh: false });
+    expect(normalizeRemoteListingArgsKey('maker:get-pending-interactions', [123], opts)).toBeNull();
   });
 
   it('classifies remote desktop sessions probe as background while keeping forceStop and lockScreen foreground', () => {

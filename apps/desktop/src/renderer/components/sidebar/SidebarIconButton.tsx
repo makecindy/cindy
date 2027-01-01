@@ -26,6 +26,8 @@ export interface SidebarIconButtonProps
   showDot?: boolean;
   dotTone?: DotTone;
   badge?: ReactNode;
+  panelOpen?: boolean;
+  running?: boolean;
 }
 
 export function SidebarIconButton({
@@ -38,6 +40,8 @@ export function SidebarIconButton({
   className,
   disabled,
   title,
+  panelOpen = false,
+  running = false,
   ...rest
 }: SidebarIconButtonProps) {
   const button = (
@@ -49,20 +53,25 @@ export function SidebarIconButton({
         BTN_BASE,
         badge && 'relative',
         RAIL_GEOMETRY,
-        active ? ACTIVE : IDLE,
+        active || panelOpen ? ACTIVE : IDLE,
         className,
       )}
       {...rest}
       aria-hidden={disabled ? true : undefined}
     >
-      <Icon size={18} />
+      <Icon size={18} className={running ? 'text-[var(--status-bar-accent)] session-status-breathing' : undefined} />
       {badge && <span className="absolute -right-1 -top-1">{badge}</span>}
       {showDot && <AttentionDot size={6} tone={dotTone} className="absolute right-1.5 top-1.5" />}
     </button>
   );
 
   return (
-    <Tip text={title ?? label} side="right">
+    <Tip
+      text={title ?? label}
+      side="right"
+      controlledOpen={panelOpen ? false : undefined}
+      resetHoverOnControlChange
+    >
       {disabled ? (
         <span
           role="button"

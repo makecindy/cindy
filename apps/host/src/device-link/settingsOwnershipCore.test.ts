@@ -51,6 +51,25 @@ test('without an observation Host keeps writing exactly as before', async () => 
   assert.equal(ownership.state(), 'host');
 });
 
+test('Host account activation respects Desktop settings ownership at commit', async () => {
+  const { ownership } = owned();
+  const slow = gate();
+  const store = {
+    async activateRemoteControlAccount(assertWritable = () => {}) {
+      await slow.opened;
+      assertWritable();
+    },
+  };
+  const guarded = guardHostSettingWrites(store as never, ownership);
+  const activation = guarded.activateRemoteControlAccount();
+  const handover = ownership.begin({ pid: DESKTOP });
+  slow.open();
+  await assert.rejects(activation, /PRECONDITION_FAILED/);
+  await handover.drained;
+  handover.confirm();
+  await assert.rejects(guarded.activateRemoteControlAccount(), /PRECONDITION_FAILED/);
+});
+
 test('a handover refuses new Host writes, aborts in-flight ones at their commit point and confirms only after they drain', async () => {
   const { ownership } = owned();
   const { file, store } = fileStore();

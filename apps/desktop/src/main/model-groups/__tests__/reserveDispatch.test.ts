@@ -24,6 +24,7 @@ import {
   readModelGroupReserveForDispatch,
   readModelGroupReservePolicyForDispatch,
 } from '../sessionBindings.js';
+import { pluginEngineFamily } from '../sourceRoutes.js';
 import {
   readModelGroupsConfig,
   setModelGroupSourceCatalog,
@@ -152,5 +153,55 @@ describe('readModelGroupReservePolicyForDispatch with dynamic same-account remot
       .toBeUndefined();
     expect(await readModelGroupReservePolicyForDispatch('sess-outer', 'openai', 'gpt-6.2-sol', 'company-studio'))
       .toEqual({ percent: 20, autoSwitch: true });
+  });
+
+  it('applies each family auto reserve to tasks that picked its model directly on this computer', async () => {
+    const claude = { ...codexView('anthropic', 'Claude', ['claude-one']), agents: ['claude-code'], logoKind: undefined } as unknown as ProviderView;
+    setModelGroupSourceCatalog({
+      views: [claude, codexView('openai', 'OpenAI', ['acct'])], agents: ['claude-code', 'codex'], available: () => true,
+      localAccounts: new Map(), remote: new Map(),
+    });
+    writeModelGroupsConfig({ routes: [], autoReservePercent: { 'auto:anthropic': 5, 'auto:openai': 15 } });
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'anthropic', 'claude-sonnet-5')).toEqual({ percent: 5, autoSwitch: true });
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'anthropic', 'claude-sonnet-5', 'studio')).toBeUndefined();
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'openai', 'gpt-6.2-sol')).toEqual({ percent: 15, autoSwitch: true });
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'openai', 'gpt-6.2-sol', 'studio')).toBeUndefined();
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'my-api-key', 'gpt-6.2-sol')).toBeUndefined();
+    writeModelGroupsConfig({ routes: [], autoReservePercent: { 'auto:openai': 15 } });
+    expect(await readModelGroupReservePolicyForDispatch('direct', 'anthropic', 'claude-sonnet-5')).toBeUndefined();
+  });
+
+  it('applies the auto reserve of a plugin subscription model picked directly on this computer', async () => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    setModelGroupSourceCatalog({
+      views: [], agents: ['acp'], available: () => true, localAccounts: new Map(), remote: new Map(),
+      pluginEngines: [{ key: 'antigravity:agy', providerId, ghostId: 'antigravity', harnessId: 'agy', name: 'Antigravity',
+        availability: { state: 'available' }, models: [{ id: 'gemini-3-pro' }] }],
+    } as unknown as Parameters<typeof setModelGroupSourceCatalog>[0]);
+    const family = pluginEngineFamily({ providerId, ghostId: 'antigravity', name: 'Antigravity' });
+    writeModelGroupsConfig({ routes: [], autoReservePercent: { [`auto:${family}`]: 12 } });
+    expect(await readModelGroupReservePolicyForDispatch('direct', providerId, 'gemini-3-pro')).toEqual({ percent: 12, autoSwitch: true });
+    expect(await readModelGroupReservePolicyForDispatch('direct', providerId, 'gemini-3-pro', 'studio')).toBeUndefined();
+    writeModelGroupsConfig({ routes: [], autoReservePercent: {} });
+    expect(await readModelGroupReservePolicyForDispatch('direct', providerId, 'gemini-3-pro')).toBeUndefined();
+  });
+
+  it.each([
+    ['off', undefined, undefined],
+    ['1%', 1, { percent: 1, autoSwitch: true }],
+  ] as const)('keeps the reserve of a chosen route (%s) instead of the Claude auto reserve', async (_name, reservePercent, expected) => {
+    const model = 'claude-sonnet-5';
+    const claude = { ...codexView('anthropic', 'Claude', ['claude-one'], [model]), agents: ['claude-code'], logoKind: undefined } as unknown as ProviderView;
+    setModelGroupSourceCatalog({
+      views: [claude], agents: ['claude-code'], available: () => true, localAccounts: new Map(), remote: new Map(),
+    });
+    const candidate: ModelGroupCandidate = { agentKind: 'cc', providerId: 'anthropic', model };
+    writeModelGroupsConfig({
+      routes: [{ id: 'mine', name: 'Mine', strategy: 'order', candidates: [candidate], ...(reservePercent ? { reservePercent } : {}) }],
+      autoReservePercent: { 'auto:anthropic': 20 },
+    });
+    bindModelGroupSession('routed', { type: 'route', id: 'mine' }, modelGroupCandidateKey(candidate));
+    expect(await readModelGroupReservePolicyForDispatch('routed', 'anthropic', model)).toEqual(expected);
+    expect(await readModelGroupReservePolicyForDispatch('routed', 'anthropic', 'claude-opus-5-6')).toEqual({ percent: 20, autoSwitch: true });
   });
 });
