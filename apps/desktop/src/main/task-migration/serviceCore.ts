@@ -1267,21 +1267,18 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       .finally(() => {
         running.delete(key);
         const at = Date.now();
-        const checks = checksFor(scope, record)?.count ?? 0;
-        if (attempted) moveChecks.set(key, { at, count: check ? checks + 1 : 0, moveId: record.id });
-        else if (check) moveChecks.set(key, { at, count: checks, moveId: record.id });
+        const earlier = moveChecks.get(key);
+        const checks = earlier?.moveId === record.id ? earlier.count : 0;
+        if (attempted) moveChecks.set(key, { moveId: record.id, at, count: check ? checks + 1 : 0 });
+        else if (check) moveChecks.set(key, { moveId: record.id, at, count: checks });
         else stalledSince.set(`${scope.root}:${record.id}`, at);
         notifyMove(record);
         if (resumed) void waitingMoves.settle(resumed);
       });
   }
-  function checksFor(scope: Scope, record: MigrationHandoff): MoveChecks | undefined {
-    const checks = moveChecks.get(`${scope.root}:${record.sessionId}`);
-    return checks?.moveId === record.id ? checks : undefined;
-  }
   function interruptedBeforeSending(scope: Scope, record: MigrationHandoff): boolean {
     if (record.stage !== 'preparing' || record.waitingForTurn) return false;
-    if (checksFor(scope, record)) return false;
+    if (moveChecks.get(`${scope.root}:${record.sessionId}`)?.moveId === record.id) return false;
     const key = `${scope.root}:${record.id}`;
     const since = stalledSince.get(key) ?? Date.now();
     stalledSince.set(key, since);
@@ -1289,7 +1286,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   }
   function dueMoveCheck(scope: Scope, record: MigrationHandoff): MoveCheck | null {
     if (record.stage !== 'transferring' || (record.error && !record.confirming)) return null;
-    return nextMoveCheck(checksFor(scope, record), Date.now());
+    const checks = moveChecks.get(`${scope.root}:${record.sessionId}`);
+    return nextMoveCheck(checks?.moveId === record.id ? checks : undefined, Date.now());
   }
 
   async function finalizeMove(scope: Scope, id: string, sessionId: string): Promise<void> {
@@ -1814,6 +1812,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                 workers.push({ ...worker, ...(arrived?.note ? { note: arrived.note } : {}) });
               }
               if (record.workers) record = { ...record, workers };
+              if (workers.some((worker) => worker.note?.needsModel) && record.move?.autoContinue)
+                record = { ...record, move: { ...record.move, autoContinue: false } };
               scope.save(record);
             }
             const note =

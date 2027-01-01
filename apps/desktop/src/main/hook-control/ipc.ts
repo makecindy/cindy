@@ -802,7 +802,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         }
         await session.abort();
       },
-      stopSessionExplicitly: (sessionId) => stopSessionTurnExplicitly(sessionId),
+      stopSessionExplicitly: (sessionId) => stopSessionTurnExplicitly(sessionId, { trigger: 'chat-command' }),
       archiveSessionRow: async (sessionId) => {
         await patchSessionMetaInDb(sessionId, { status: 'archived' }, {
           isBusyForArchive: isTaskBusyForArchive,

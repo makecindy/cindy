@@ -13,9 +13,9 @@ const CONNECTION_LOST = new Set(['DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_OFFLINE',
 
 export type MoveCheck = 'receipt' | 'resend';
 export interface MoveChecks {
+  moveId?: string;
   at: number;
   count: number;
-  moveId?: string;
 }
 
 export function nextMoveCheck(checks: MoveChecks | undefined, now: number): MoveCheck | null {
