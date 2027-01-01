@@ -642,3 +642,11 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 
 - TapTap 没有私信，关联码只能公开发在论坛里，所以由电脑确认账号。服务端推送 `awaiting_confirmation`，带发码用户的 `principalId`、`principalName`，`actions` 含新值 `confirm`；桌面端用新增的 `provider.bind.confirm`（`{requestId, provider, attemptId, principalId}`）确认，服务端回 `confirmed` 或 `expired`。其他渠道的关联流程不变。
 - 双方都声明 `provider:taptap` 才使用；`actions` 不含 `confirm` 时桌面端不发送。旧桌面端没有入口，也不会连接。服务端没有开启时 `/taptap` 返回 404，桌面端只显示连接失败。
+
+## 审查面板多仓库选择（`git-review:repos` 与 `:v2` / `:v3` 通道）
+
+- 本机 Host 保持全部既有 `git-review:*` 通道（含 `git-review:discard-all:v2`、`git-review:discard-file:v2`）的请求结构与合同指纹不变，旧通道遇到 `repoPath` 时显式拒绝，不会悄悄忽略并落回默认仓库。
+- 发现候选仓库走 `git-review:repos`；携带可选 `repoPath` 的读取与写入分别走对应的 `:v2`（9 个读取/打开目标通道、7 个暂存/取消暂存/提交通道、`discard-hunk:v2`、`push:v2`）与 `:v3`（`discard-all:v3`、`discard-file:v3`）通道。
+- Desktop 代理仅在用户实际选中具体仓库（`repoPath` 非空）时切换到对应 `:v2` / `:v3` 通道；未选仓库或沿用自动解析仓库时照旧走既有通道。
+- Desktop 仅在连接的 Host 同时声明指纹一致的 `git-review:repos` 与全部 20 个多仓库 `:v2` / `:v3` 通道时才透传 `git-review:repos` 并显示仓库选择框；旧 Host 缺少任一匹配指纹时直接返回 `eligible: false` 隐藏选择框，且若收到带 `repoPath` 的调用则以 `UNSUPPORTED_CAPABILITY` 拒绝，绝不丢弃 `repoPath`。
+- SSH 远程任务、设备互联与共享任务一律拒绝 `repoPath`。
