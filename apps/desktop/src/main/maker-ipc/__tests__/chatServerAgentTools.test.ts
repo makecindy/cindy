@@ -18,7 +18,7 @@ import {
   type ChatServerAgentToolsPorts,
   type GroupPluginMarket,
 } from '../chatServerAgentTools.js';
-import { createChatMediaCore } from '../chatServerMediaCore.js';
+import { CHAT_MEDIA_MAX_BYTES, createChatMediaCore } from '../chatServerMediaCore.js';
 import { createChatReplyImagePreparer } from '../chatServerReplyImagesCore.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
@@ -2447,7 +2447,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     }
   });
 
-  it('does not retain partial upload cache after permanent 4xx upload failures or write-guard revocation', async () => {
+  it('does not retain partial upload cache after permanent preparation or upload failures or write-guard revocation', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-agent-partial-discard-'));
     const workDir = path.join(tmpDir, 'work');
     await fs.mkdir(workDir, { recursive: true });
@@ -2870,6 +2870,34 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
           { media_id: 'timeout-c.pdf-7', name: 'c.pdf' },
         ],
       });
+
+      for (const failure of ['missing', 'empty', 'oversized']) {
+        const send = () => timeoutHarness.callbacks.sendMessage({
+          callerSessionId: 'bot-private',
+          groupId: ROOM_ALPHA,
+          text: '修复附件后重新上传',
+          attachments: ['a.pdf', 'b.pdf', 'c.pdf'],
+          asTeammate: true,
+          idempotencyKey: 'idem-prepare-' + failure,
+        });
+        failBTimeout = true;
+        timeoutUploadedNames.length = 0;
+        expect((await send()).ok).toBe(false);
+        expect([...timeoutUploadedNames].sort()).toEqual(['a.pdf', 'b.pdf', 'c.pdf']);
+
+        if (failure === 'missing') await fs.unlink(bPath);
+        else await fs.truncate(bPath, failure === 'empty' ? 0 : CHAT_MEDIA_MAX_BYTES + 1);
+        timeoutUploadedNames.length = 0;
+        expect(await send()).toMatchObject({
+          ok: false,
+          errorCode: failure === 'oversized' ? 'ATTACHMENT_TOO_LARGE' : 'ATTACHMENT_UNAVAILABLE',
+        });
+        expect(timeoutUploadedNames).toHaveLength(0);
+
+        await fs.writeFile(bPath, Buffer.from('%PDF-1.7\nrepaired-' + failure));
+        expect(await send()).toMatchObject({ ok: true });
+        expect([...timeoutUploadedNames].sort()).toEqual(['a.pdf', 'b.pdf', 'c.pdf']);
+      }
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

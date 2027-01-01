@@ -402,6 +402,9 @@ function shouldDiscardSentMessageCache(error: unknown): boolean {
 }
 
 function shouldDiscardPartialUploadCache(error: unknown): boolean {
+  if (error instanceof GroupAttachmentError) {
+    return ['ATTACHMENT_UNAVAILABLE', 'ATTACHMENT_TOO_LARGE', 'INVALID_ATTACHMENT', 'PERMISSION_DENIED'].includes(error.errorCode);
+  }
   if (shouldDiscardSentMessageCache(error)) {
     return !(error instanceof ChatResponseError && error.status === 408);
   }
