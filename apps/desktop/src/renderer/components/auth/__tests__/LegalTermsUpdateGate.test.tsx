@@ -24,6 +24,10 @@ const auth = vi.hoisted(() => ({
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map() },
+}));
+
 import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 
 import { useLegalTermsGateBlocking } from '../legalTermsGateState';
@@ -81,6 +85,21 @@ describe('LegalTermsUpdateGate', () => {
     expect(electronAPI.acceptLegalTermsUpdate).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('legal-terms-update-dialog')).toBeNull();
     expect(auth.logout).not.toHaveBeenCalled();
+  });
+
+  it('keeps the blocking gate on cancellation and confirms an interrupted share inside it', async () => {
+    const snapshot = { hasSharedExecution: true, sharedExecutionReceipt: 'single-use' };
+    Object.assign(window, { electronAPI: { ...electronAPI, authListAccounts: async () => snapshot } });
+    render(<LegalTermsUpdateGate />);
+    fireEvent.click(await screen.findByText('legalTermsUpdate.disagree'));
+    fireEvent.click(await screen.findByText('logic.confirm.cancel'));
+    await act(async () => {});
+    expect(auth.logout).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText('legalTermsUpdate.disagree'));
+    fireEvent.click(await screen.findByText('logic.confirm.logoutConfirm'));
+    await act(async () => {});
+    expect(auth.logout).toHaveBeenCalledExactlyOnceWith({ sharedExecutionConfirmed: true, sharedExecutionReceipt: 'single-use' });
+    expect(electronAPI.acceptLegalTermsUpdate).not.toHaveBeenCalled();
   });
 
   it('logs out when the user does not agree', async () => {

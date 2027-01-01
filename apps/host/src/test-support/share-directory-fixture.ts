@@ -104,6 +104,7 @@ type LinkHook = Partial<Pick<Parameters<typeof createHostDeviceLink>[0], 'settin
 async function startShareHost(t: TestContext, url: string, shareId: string, hostDeviceId: string, invoked: string[]) {
   const peerId = providerShareHostPeer(shareId, hostDeviceId);
   const held: Envelope[] = [];
+  const asked: Array<[channel: string, args: unknown[]]> = [];
   let linkOpens = 0;
   const state = { acceptLinks: true, behaviour: 'catalog' as ShareHostBehaviour, refusal: { ok: false, error: { code: 'ACCESS_REVOKED', message: 'share revoked' } } as InvokeResultPayload };
   const remote = {
@@ -142,7 +143,8 @@ async function startShareHost(t: TestContext, url: string, shareId: string, host
       } else void respond();
       return;
     }
-    invoked.push(`${shareId}@${hostDeviceId} ${(frame.payload as InvokePayload).channel}`);
+    asked.push([payload.channel, payload.args]);
+    invoked.push(`${shareId}@${hostDeviceId} ${payload.channel}`);
     if (state.behaviour === 'hold') held.push(frame);
     else answer(frame, state.behaviour === 'refuse' ? state.refusal : { ok: true, result: SHARE_CATALOG });
   });
@@ -152,6 +154,7 @@ async function startShareHost(t: TestContext, url: string, shareId: string, host
   return {
     state,
     remote,
+    asked,
     held: () => held.length,
     linkOpens: () => linkOpens,
     finish(result: InvokeResultPayload = { ok: true, result: SHARE_CATALOG }) { answer(held.shift()!, result); },
