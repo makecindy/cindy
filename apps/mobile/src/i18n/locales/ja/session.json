@@ -457,6 +457,7 @@
     "shareNoLocalImage": "ローカルの画像ファイルを取得できませんでした",
     "shareFailedTitle": "共有に失敗しました",
     "shareImageFailed": "共有画像を生成または開けませんでした。もう一度お試しください。",
+    "shareMarkdownFailed": "共有用の Markdown ファイルを生成または開けませんでした。もう一度お試しください。",
     "shareUnsupported": "このバージョンはまだ共有に対応していません。最新版に更新してから再試行してください。",
     "downloadFailed": "ダウンロードに失敗しました",
     "voiceNoRemoteDevice": "リモートデバイスがないため、音声入力を開始できません。",
@@ -541,6 +542,7 @@
     "clearAll": "選択を解除",
     "cancel": "共有をキャンセル",
     "share": "画像を共有",
+    "shareMarkdown": "テキストを共有",
     "generating": "準備中…",
     "checkboxLabel": "共有するメッセージを選択",
     "shareMessage": "このメッセージを共有"

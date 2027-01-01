@@ -14,6 +14,7 @@ export function openProfileScanPool(root: string, hostOwned: boolean, file: stri
   const workers: Worker[] = [];
   const idle: Worker[] = [];
   let failure: Error | undefined;
+  let changedAt = 0n;
   const fail = (error: Error) => {
     failure ??= error;
     for (const folder of folders.values()) folder.reject(failure);
@@ -38,7 +39,9 @@ export function openProfileScanPool(root: string, hostOwned: boolean, file: stri
       const worker = new Worker(file, { workerData: { profileScan: { root, hostOwned } }, execArgv: [] });
       workers.push(worker);
       idle.push(worker);
-      worker.on('message', ({ path, parts }: { path: string; parts: ScanPart[] }) => {
+      worker.on('message', (reply: { path: string; parts: ScanPart[]; changedAt: bigint }) => {
+        const { path, parts } = reply;
+        if (reply.changedAt > changedAt) changedAt = reply.changedAt;
         idle.push(worker);
         for (const part of parts) if ('folder' in part) void scan(part.folder);
         send();
@@ -54,6 +57,7 @@ export function openProfileScanPool(root: string, hostOwned: boolean, file: stri
   return {
     scan,
     failed: () => failure !== undefined,
+    changedAt: () => changedAt,
     close: () => Promise.all(workers.map(worker => {
       worker.removeAllListeners('exit');
       return worker.terminate();

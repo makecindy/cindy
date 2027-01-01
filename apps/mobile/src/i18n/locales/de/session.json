@@ -455,6 +455,7 @@
     "shareNoLocalImage": "Die lokale Bilddatei konnte nicht geladen werden",
     "shareFailedTitle": "Teilen fehlgeschlagen",
     "shareImageFailed": "Das Bild zum Teilen konnte nicht erstellt oder geöffnet werden. Versuch es erneut.",
+    "shareMarkdownFailed": "Die Markdown-Datei zum Teilen konnte nicht erstellt oder geöffnet werden. Versuch es erneut.",
     "shareUnsupported": "Diese App-Version unterstützt das Teilen noch nicht. Aktualisiere auf die neueste Version und versuch es erneut.",
     "downloadFailed": "Download fehlgeschlagen",
     "voiceNoRemoteDevice": "Kein Remote-Gerät verfügbar. Spracheingabe kann nicht gestartet werden.",
@@ -541,6 +542,7 @@
     "clearAll": "Auswahl aufheben",
     "cancel": "Teilen abbrechen",
     "share": "Bild teilen",
+    "shareMarkdown": "Text teilen",
     "generating": "Wird vorbereitet…",
     "checkboxLabel": "Diese Nachricht zum Teilen auswählen",
     "shareMessage": "Diese Nachricht teilen"

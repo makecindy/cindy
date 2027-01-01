@@ -23,6 +23,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
+  - "apps/desktop/src/main/maker-ipc/agent-input-coordinator.ts"
+  - "apps/desktop/src/main/maker-ipc/makerSendTransaction.ts"
   - "apps/desktop/src/main/plugin-engine-accounts/runtime.ts"
   - "apps/desktop/src/main/plugin-engine-accounts/agent.ts"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
@@ -42,8 +44,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-25
-verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
+verified: 2026-12-31
+verifiedRevision: 2bb40f5e5674cda18a1cfd6fa954832faaeeef2d
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -112,6 +114,14 @@ verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 在执行任务的电脑上打开 **设置 → 模型供应商 → Antigravity**。如果账号旁有 **重试**，点它重新读取登录状态。查询超时或读不到邮箱时，先检查网络，无需先退出 Google 账号。
 
 如果任务已在等待网络恢复，Cindy 会在恢复时复查需要核对的账号。确认是原账号后，任务才能继续。如果任务已停下，回到任务点 **重试**。若显示的邮箱与原账号不同，请先核对绑定，再决定是否切换。
+
+## Codex 断线后，怎样继续发送排队中的消息？
+
+如果只是暂时连不上账号服务，已有任务中正在等待重试的消息会留在原来的来源，恢复连接后自动发出，不会自动换到其他来源。
+
+如果 Cindy 无法确认原来的 Codex 订阅账号，消息会留在队列中。要沿用这个账号，请在执行任务的电脑上打开 **设置 → 模型供应商 → OpenAI**，确认原账号已登录，再回到任务点 **重试**。
+
+要换个来源继续，请在原任务中选择其他供应商、供应电脑或引擎，再点 **重试**。切换生效后，Cindy 会用新来源发送你排队的消息。只调整同一来源的模型或推理强度，仍需核对原账号。无需重复发送同一条消息。
 
 ## 在本机连接 OpenAI 订阅时遇到问题
 

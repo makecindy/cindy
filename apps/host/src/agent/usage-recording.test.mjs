@@ -51,6 +51,7 @@ mock.timers.enable({ apis: ['setTimeout'] });
 let failPush = false;
 let todaySpendReads = 0;
 const todaySpendPushes = [];
+const partyUsage = [];
 const usage = createHostUsageRecording({
   pricing: { getGatewayModelPricing: async () => { todaySpendReads += 1; await pricingGate?.promise; return gatewayPricing; }, getGatewayModelPricingForModel: async () => gatewayPricing,
     getGatewayAccountCurrency: () => 'USD' },
@@ -58,6 +59,7 @@ const usage = createHostUsageRecording({
   readGatewayKey: () => 'fixture-gateway-key',
   codexProxyAuthInjection: () => 'env-key',
   isProfileHeld: () => profileHeld,
+  recordPartyUsage: (session, event) => { partyUsage.push([session.id, event.type]); },
   onUsagePush: (channel, payload, ownerStamp) => {
     if (channel !== 'usage:today-spend-changed') return;
     todaySpendPushes.push({ payload, ownerStamp });
@@ -331,6 +333,26 @@ test('usage-recording: an old turn\'s usage never reaches the next account\'s da
   useOwner(ownerA);
   assert.deepEqual(globalTotals(ownerB), before);
   for (const h of [first, second]) assert.equal(h.added(ownerB).task.amount, 0);
+});
+
+test('usage-recording: a task\'s events are offered to the usage-per-computer record once each, for the current account only', async () => {
+  const h = harness();
+  const own = () => partyUsage.filter(([id, type]) => id === h.id && type === 'done').length;
+  await h.begin();
+  h.emit({ type: 'status', source: 'claude-code', data: { isRunning: true } });
+  h.reply('reply');
+  h.emit(claudeDone(2));
+  await h.settled();
+  assert.equal(own(), 1);
+  useOwner(ownerB);
+  try {
+    h.nextGeneration();
+    h.emit(claudeDone(3));
+    await h.settled();
+    assert.equal(own(), 1);
+  } finally {
+    useOwner(ownerA);
+  }
 });
 
 test('usage-recording: a write port called outside a task context is dropped', async () => {

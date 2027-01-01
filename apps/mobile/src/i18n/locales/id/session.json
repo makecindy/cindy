@@ -457,6 +457,7 @@
     "shareNoLocalImage": "Tidak bisa mengambil berkas gambar lokal",
     "shareFailedTitle": "Gagal berbagi",
     "shareImageFailed": "Tidak bisa membuat atau membuka gambar untuk dibagikan. Coba lagi.",
+    "shareMarkdownFailed": "Tidak bisa membuat atau membuka file Markdown untuk dibagikan. Coba lagi.",
     "shareUnsupported": "Versi aplikasi ini belum mendukung berbagi; perbarui ke versi terbaru lalu coba lagi.",
     "downloadFailed": "Unduhan gagal",
     "voiceNoRemoteDevice": "Tidak ada perangkat jarak jauh; input suara tidak bisa dimulai.",
@@ -541,6 +542,7 @@
     "clearAll": "Batalkan pilihan semua",
     "cancel": "Batalkan berbagi",
     "share": "Bagikan gambar",
+    "shareMarkdown": "Bagikan teks",
     "generating": "Menyiapkan…",
     "checkboxLabel": "Pilih pesan ini untuk dibagikan",
     "shareMessage": "Bagikan pesan ini"
