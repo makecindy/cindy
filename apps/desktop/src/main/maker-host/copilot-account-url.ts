@@ -1,4 +1,4 @@
-import { copilotModelsUrl, PROVIDER_MODEL_CATALOG, type RoutingDescriptor } from '@cindy/model-providers';
+import { copilotModelsUrl, PROVIDER_MODEL_CATALOG, type DiscoveredModel, type RoutingDescriptor } from '@cindy/model-providers';
 import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-compat-proxy';
 
 let cachedCopilotInferenceHeaders: Record<string, string> | undefined | null = null;
@@ -56,6 +56,35 @@ export function copilotModelsRequest(value: string): { url: string; headers: Rec
     PROVIDER_MODEL_CATALOG.providers['github-copilot']?.[0]?.execution.pi.headers ?? {},
   ).map(([key, value]) => [key.toLowerCase(), value]));
   return { url: url.toString(), headers };
+}
+
+export function copilotAutoCandidates(value: unknown): Record<string, unknown>[] {
+  if (!value || typeof value !== 'object' || !('data' in value) || !Array.isArray(value.data)) return [];
+  return value.data.filter((model): model is Record<string, unknown> =>
+    model && typeof model === 'object' && typeof model.id === 'string' && model.id !== 'auto' &&
+    model.policy?.state !== 'disabled' && model.capabilities?.type === 'chat' &&
+    (model.auto === true || typeof model.billing?.auto_discount === 'number'));
+}
+
+export function withCopilotAutoModel(models: DiscoveredModel[], payload: unknown): DiscoveredModel[] {
+  const candidates = copilotAutoCandidates(payload);
+  const fixed = models.filter(model => model.id !== 'auto');
+  if (!candidates.length) return fixed;
+  const pool = fixed.filter(model => candidates.some(candidate => candidate.id === model.id));
+  const windows = pool.map(model => model.contextWindow).filter((value): value is number => value !== undefined);
+  const outputs = pool.map(model => model.discoveredMetadata?.maxOutputTokens)
+    .filter((value): value is number => value !== undefined);
+  return [...fixed, {
+    id: 'auto',
+    name: 'Auto',
+    ...(windows.length === candidates.length ? { contextWindow: Math.min(...windows) } : {}),
+    discoveredMetadata: {
+      mode: 'chat',
+      nativeApi: 'openai-responses',
+      ...(windows.length === candidates.length ? { contextWindow: Math.min(...windows) } : {}),
+      ...(outputs.length === candidates.length ? { maxOutputTokens: Math.min(...outputs) } : {}),
+    },
+  }];
 }
 
 export function resolveCopilotAccountUrl(value: string, token: string): string {
