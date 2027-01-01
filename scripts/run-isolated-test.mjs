@@ -986,7 +986,7 @@ function runSandbox(options, baseEnv) {
         throw err;
       }
     }
-    if (receiptInsideSandbox && !cleanupBlocked && options.cleanup === "none") {
+    if (receiptInsideSandbox && !cleanupBlocked) {
       try {
         assertOwnedSandboxDirectory(sandboxRoot, sandboxIdentity);
       } catch (err) {
