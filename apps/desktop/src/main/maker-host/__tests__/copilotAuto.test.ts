@@ -5,6 +5,7 @@ import type { RequestTransformCtx } from '@cindy/anthropic-compat-proxy';
 import { parseModelsListResponse } from '@cindy/model-providers';
 import { withCopilotAutoModel } from '../copilot-account-url.js';
 import { copilotAutoDecision } from '../copilot-auto.js';
+import { OwnerBoundaryPendingError } from '../owner-boundary-error.js';
 
 const origin = 'https://api.business.githubcopilot.com';
 const models = {
@@ -27,17 +28,23 @@ const stream = [
   { id: 'fixture-reply', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 2, completion_tokens: 1 } },
 ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n';
 
-async function runDecision(fetchImpl: OutboundFetch, options: { host?: string; active?: () => boolean } = {}) {
+async function runDecision(fetchImpl: OutboundFetch, options: {
+  host?: string;
+  active?: () => boolean;
+  assertOwnerCurrent?: () => void;
+  headers?: Record<string, string>;
+  stream?: boolean;
+} = {}) {
   const res = Object.assign(new EventEmitter(), {
     destroyed: false, headersSent: false, writeHead: vi.fn(), end: vi.fn(),
   });
   const decision = copilotAutoDecision({
-    upstreamOverride: options.host ?? origin, headerOverride: { authorization: 'Bearer fixture-account' },
+    upstreamOverride: options.host ?? origin, headerOverride: { authorization: 'Bearer fixture-account', ...options.headers },
     dispatchGenerationValid: options.active,
-  }, fetchImpl);
+  }, fetchImpl, options.assertOwnerCurrent);
   await decision.localHandler!({
     rawBody: Buffer.alloc(0),
-    parsedBody: { model: 'auto', input: [{ role: 'user', content: [
+    parsedBody: { model: 'auto', stream: options.stream, input: [{ role: 'user', content: [
       { type: 'input_text', text: 'route this' },
     ] }] },
     ctx: {} as RequestTransformCtx,
@@ -60,6 +67,9 @@ describe('Copilot Auto', () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
       expect(init?.redirect).toBe('error');
       const headers = new Headers(init?.headers);
+      expect(headers.get('editor-version')).toBe('test-editor');
+      expect(headers.get('copilot-integration-id')).toBe('test-integration');
+      expect(headers.get('cookie')).toBeNull();
       if (String(input) === `${origin}/models`) {
         expect(headers.get('copilot-session-token')).toBeNull();
         return Response.json(models);
@@ -76,11 +86,48 @@ describe('Copilot Auto', () => {
       expect(JSON.parse(String(init?.body)).model).toBe('fixture-chat');
       return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
     });
-    const res = await runDecision(fetchImpl);
+    const res = await runDecision(fetchImpl, {
+      headers: { 'Editor-Version': 'test-editor', 'CopILot-Integration-Id': 'test-integration',
+        'Copilot-Session-Token': 'untrusted-token', Cookie: 'untrusted-cookie' },
+    });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
     expect(res.writeHead.mock.calls[0]?.[0]).toBe(200);
     expect(res.end.mock.calls[0]?.[0]).toContain('ok');
     expect(res.end.mock.calls[0]?.[0]).not.toContain(testToken);
+  });
+
+  it.each([false, true])('surfaces the owner boundary before inference headers (stream: %s)', async stream => {
+    let dispatches = 0;
+    let current = true;
+    const request = runDecision(async (input, _init, admit) => {
+      if (String(input).endsWith('/chat/completions')) current = false;
+      admit?.();
+      dispatches++;
+      return Response.json(dispatches === 1 ? models : pick());
+    }, { stream, assertOwnerCurrent: () => {
+      if (!current) throw new OwnerBoundaryPendingError();
+    } });
+    await expect(request).rejects.toBeInstanceOf(OwnerBoundaryPendingError);
+    expect(dispatches).toBe(2);
+  });
+
+  it.each([
+    ['fixture-chat', ['/chat/completions', '/v1/messages'], '/v1/messages'],
+    ['claude-fable-5', undefined, '/v1/messages'],
+    ['fixture-chat', ['/unsupported'], undefined],
+  ] as const)('selects a supported fallback for %s from %j', async (id, endpoints, path) => {
+    const requested: string[] = [];
+    const fetchImpl: OutboundFetch = async input => {
+      const pathname = new URL(String(input)).pathname;
+      requested.push(pathname);
+      if (pathname === '/models') return Response.json({ data: [{
+        ...models.data[0], id, supported_endpoints: endpoints,
+      }] });
+      if (pathname === '/auto') return Response.json({ ...pick(), selected_model: { id } });
+      return new Response(null, { status: 400 });
+    };
+    await runDecision(fetchImpl);
+    expect(requested).toEqual(['/models', '/auto', ...(path ? [path] : [])]);
   });
 
   it('fails closed if the account changes while resolving Auto', async () => {

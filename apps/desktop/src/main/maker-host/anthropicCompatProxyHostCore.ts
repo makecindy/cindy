@@ -46,6 +46,7 @@ import { withCopilotModelForwardHeaders } from './copilot-account-url.js';
 import { copilotAutoDecision } from './copilot-auto.js';
 import {
   OWNER_BOUNDARY_PENDING_ERROR,
+  OwnerBoundaryPendingError,
   isOwnerBoundaryPendingError,
 } from './owner-boundary-error.js';
 import { getSessionEffort, getSessionFastMode } from './session-effort-store.js';
@@ -189,7 +190,9 @@ function piModelForward(
   if (route && !route.localHandler && model === 'auto' && routing?.catalogPresetId === 'github-copilot' &&
     routing.authStrategy === 'oauth-token' && !routing.requestPath && ctx.method === 'POST' &&
     /\/(?:v1\/)?responses\/?$/.test(ctx.url.split('?')[0])) {
-    return copilotAutoDecision(route, outboundFetch);
+    return copilotAutoDecision(route, outboundFetch, () => {
+      if (ownerBoundDispatchUnsafe(ctx)) throw new OwnerBoundaryPendingError();
+    });
   }
   return withCopilotModelForwardHeaders(route, routing, ctx);
 }
