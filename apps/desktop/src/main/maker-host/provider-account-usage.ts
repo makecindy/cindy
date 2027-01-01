@@ -43,6 +43,7 @@ import {
 } from '../../shared/mimoTokenPlanUsage.js';
 import { MINIMAX_PLAN_ORIGINS, isMiniMaxPlanProvider, minimaxPlanUsageEndpoint, parseMiniMaxPlanUsage } from '../../shared/minimaxPlanUsage.js';
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
+import { isSub2apiUsageRoute, parseSub2apiUsage, sub2apiUsageEndpoint } from '../../shared/sub2apiUsage.js';
 import { STEP_FUN_ORIGIN, STEP_FUN_PLAN_USAGE_ENDPOINT, isStepFunPlanProvider, parseStepFunPlanUsage, stepFunPlanUsageEndpoint } from '../../shared/stepFunPlanUsage.js';
 import { VERCEL_GATEWAY_CREDITS_ENDPOINT, isVercelGatewayCreditsSnapshot, isVercelGatewayProvider, parseVercelGatewayCredits } from '../../shared/vercelGatewayUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
@@ -87,6 +88,7 @@ const INTEGRATIONS = {
     origins: ['https://api.deepseek.com'],
     endpoint: 'https://api.deepseek.com/user/balance',
   },
+  'sub2api-usage-v1': { kind: 'sub2api-usage', origins: [] },
   'zhipu-coding-plan-quota-v1': {
     kind: 'zhipu-coding-plan-quota',
     origins: ZHIPU_CODING_PLAN_ORIGINS,
@@ -612,7 +614,8 @@ export function resolveProviderAccountUsage(
   const onlyMiniMax = !onlyStepFun && !onlyMimo && isMiniMaxPlanProvider(provider, agent);
   const agents = agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
   for (const agent of agents) {
-    const upstream = provider.routing[agent]?.upstream;
+    const route = provider.routing[agent];
+    const upstream = route?.upstream;
     if (!upstream || provider.routing[agent]?.disabled) continue;
     let url: URL;
     try {
@@ -621,6 +624,12 @@ export function resolveProviderAccountUsage(
       continue;
     }
     if (url.protocol !== 'https:') continue;
+    if (isSub2apiUsageRoute(route)) {
+      const endpoint = sub2apiUsageEndpoint(upstream);
+      const key = api(providerId, agent)?.trim();
+      if (endpoint && key) return { integrationId: 'sub2api-usage-v1', endpoint, agent, key };
+      continue;
+    }
     const origin = url.origin;
     for (const [integrationId, integration] of Object.entries(INTEGRATIONS) as [
       ProviderAccountUsageIntegrationId,
@@ -658,7 +667,9 @@ export function providerAccountUsageSupported(providerId: string): boolean {
   if (isKimiCodingProvider(provider) || isCopilotUsageProvider(provider) || isVercelGatewayProvider(provider)) return true;
   if (!provider || provider.auth.method !== 'apiKey') return false;
   return PROVIDER_ACCOUNT_USAGE_AGENTS.some((agent) => {
-    const upstream = provider.routing[agent]?.upstream;
+    const route = provider.routing[agent];
+    if (isSub2apiUsageRoute(route)) return true;
+    const upstream = route?.upstream;
     if (!upstream) return false;
     return matchesAnyIntegration(upstream);
   });
@@ -828,6 +839,7 @@ async function fetchAccountJson<T>(
       resolution.integrationId === 'copilot-quota-v1'
       || resolution.integrationId === 'vercel-gateway-credits-v1'
       || resolution.integrationId === 'stepfun-plan-quota-v1'
+      || resolution.integrationId === 'sub2api-usage-v1'
       || resolution.integrationId === 'opencode-go-quota-v1'
       || resolution.integrationId === 'command-code-quota-v1'
       || resolution.integrationId === 'mimo-token-plan-quota-v1'
@@ -1098,6 +1110,7 @@ async function readResolvedAccountUsage(
     || resolution.integrationId === 'mimo-token-plan-quota-v1'
     || resolution.integrationId === 'minimax-plan-quota-v1'
     || resolution.integrationId === 'copilot-quota-v1'
+    || resolution.integrationId === 'sub2api-usage-v1'
     || resolution.integrationId === 'vercel-gateway-credits-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   const deepSeek = resolution.integrationId === 'deepseek-balance-v1';
@@ -1158,6 +1171,8 @@ async function readResolvedAccountUsage(
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseMimoTokenPlanUsage)
         : resolution.integrationId === 'minimax-plan-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseMiniMaxPlanUsage)
+        : resolution.integrationId === 'sub2api-usage-v1'
+        ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseSub2apiUsage)
         : await fetchDeepSeekBalance(resolution);
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const fetchedAt = accountUsageNow();

@@ -20,6 +20,7 @@ import type {
   ZhipuCodingPlanQuotaSnapshot,
 } from '../../../shared/providerAccountUsage';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
+import type { Sub2apiUsageSnapshot } from '../../../shared/sub2apiUsage';
 import type { VercelGatewayCreditsSnapshot } from '../../../shared/vercelGatewayUsage';
 import {
   isXaiWeeklyUsageCurrent,
@@ -199,6 +200,39 @@ export function buildDeepSeekUsageCard(
     windows: [],
     details,
     updatedAt: snapshot.fetchedAt,
+  };
+}
+
+export function buildSub2apiUsageCard(
+  snapshot: Sub2apiUsageSnapshot | null,
+  t: TFunction,
+  locale?: string,
+): UsageCardAccount {
+  const title = 'Sub2API';
+  if (!snapshot) return { title, windows: [], emptyText: t('quotaCard.waiting') };
+  const formatAmount = new Intl.NumberFormat(locale, { maximumFractionDigits: 8 });
+  const details: string[] = [];
+  if (snapshot.remaining !== null) {
+    const value = snapshot.quota
+      ? `${formatAmount.format(snapshot.remaining)} / ${formatAmount.format(snapshot.quota.limit)}`
+      : formatAmount.format(snapshot.remaining);
+    details.push(t('providerAccountUsage.copilot.remaining', { value, unit: snapshot.unit }));
+  }
+  if (snapshot.quota) {
+    details.push(t('providerAccountUsage.copilot.used', {
+      value: formatAmount.format(snapshot.quota.used),
+      unit: snapshot.unit,
+    }));
+  } else if (snapshot.mode === 'unrestricted' && snapshot.remaining === null) {
+    details.push(t('providerAccountUsage.copilot.unlimited'));
+  }
+  return {
+    title,
+    planLabel: snapshot.planName,
+    windows: [],
+    details,
+    updatedAt: snapshot.fetchedAt,
+    emptyText: details.length || snapshot.planName ? undefined : t('quotaCard.noWindows'),
   };
 }
 

@@ -9,6 +9,7 @@ import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../shared/kimiCodingUsage';
 import { isStepFunPlanProvider } from '../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView } from '../../shared/opencodeGoUsage';
+import { isSub2apiUsageRoute } from '../../shared/sub2apiUsage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
@@ -134,13 +135,16 @@ export function useProviderAccountUsage(
   const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
   const minimax = !reader && !deviceId && isMiniMaxPlanProvider(provider, agent);
   const vercel = !reader && !deviceId && isVercelGatewayProvider(provider, agent);
+  const sub2api = provider?.auth?.method === 'apiKey' && (agent
+    ? isSub2apiUsageRoute(provider.routing[agent])
+    : PROVIDER_ACCOUNT_USAGE_AGENTS.some(runtime => isSub2apiUsageRoute(provider.routing[runtime])));
   const windowShown = useWindowShown(minimax);
   const observing = active && (!minimax || windowShown);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (copilot || structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || minimax || vercel || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || minimax || vercel || deepSeek || sub2api || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -175,7 +179,7 @@ export function useProviderAccountUsage(
   const watchDeepSeek = supported && !deviceId && !reader
     && (usageKind === undefined || usageKind === 'deepseek-balance')
     && (!agent || !provider?.routing[agent]?.disabled) && hasDeepSeekOfficialRouteView(provider, agent);
-  const watchProviderChanges = copilot || minimax || vercel || structuredQuota || stepFun || mimo || bailian || qianfan
+  const watchProviderChanges = copilot || minimax || vercel || sub2api || structuredQuota || stepFun || mimo || bailian || qianfan
     || (commandCode && !deviceId) || watchDeepSeek;
   const requestId = useRef(0);
   const lifecycle = useMemo(() => ({

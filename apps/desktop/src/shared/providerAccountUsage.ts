@@ -13,6 +13,7 @@ import {
   type MimoTokenPlanUsageSnapshot,
 } from './mimoTokenPlanUsage';
 import type { OpenCodeGoUsageSnapshot } from './opencodeGoUsage';
+import type { Sub2apiUsageSnapshot } from './sub2apiUsage';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
@@ -64,6 +65,7 @@ export type ProviderAccountUsageSnapshot =
   | MimoTokenPlanUsageSnapshot
   | MiniMaxPlanUsageSnapshot
   | VercelGatewayCreditsSnapshot
+  | Sub2apiUsageSnapshot
   | CopilotUsageSnapshot;
 
 export interface ZhipuCodingPlanWindow {

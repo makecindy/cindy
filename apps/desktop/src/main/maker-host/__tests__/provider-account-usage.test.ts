@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { githubCopilotOAuth, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
 import { PROVIDER_QUOTA_REF } from '../../../shared/providerAccountUsage.js';
+import { parseSub2apiUsage, sub2apiUsageEndpoint } from '../../../shared/sub2apiUsage.js';
 import { COPILOT_USAGE_ENDPOINT, currentCopilotUsage, parseCopilotUsage } from '../../../shared/copilotUsage.js';
 
 import {
@@ -18,6 +19,7 @@ import {
   readOpenCodeGoAccountUsage,
   readZhipuCodingPlanAccountUsage,
   isZhipuCodingPlanProvider,
+  providerAccountUsageSupported,
   parseDeepSeekAccountUsage,
   peekMeteredProviderAccountUsage,
   parseZhipuCodingPlanQuota,
@@ -417,6 +419,45 @@ describe('parseZhipuCodingPlanQuota', () => {
   });
 });
 
+describe('Sub2API usage parsing', () => {
+  it('parses key quota fields and derives remaining when the response only includes limit and used', () => {
+    expect(parseSub2apiUsage({
+      mode: 'quota_limited',
+      isValid: true,
+      planName: 'Team',
+      unit: 'requests',
+      quota: { limit: 100, used: 37 },
+    }, 42)).toEqual({
+      kind: 'sub2api-usage',
+      mode: 'quota_limited',
+      planName: 'Team',
+      remaining: 63,
+      unit: 'requests',
+      quota: { limit: 100, used: 37, remaining: 63 },
+      fetchedAt: 42,
+    });
+  });
+
+  it('reads wallet balance for unrestricted keys and keeps the reported unit', () => {
+    expect(parseSub2apiUsage({ mode: 'unrestricted', isValid: true, balance: 12.5, unit: 'CNY' }, 7)).toMatchObject({
+      kind: 'sub2api-usage',
+      mode: 'unrestricted',
+      remaining: 12.5,
+      unit: 'CNY',
+      quota: null,
+      fetchedAt: 7,
+    });
+  });
+
+  it('rejects invalid payloads and normalizes provider base URL paths', () => {
+    expect(() => parseSub2apiUsage({ mode: 'unknown' }, 1)).toThrow(/invalid/);
+    expect(() => parseSub2apiUsage({ mode: 'quota_limited', isValid: false }, 1)).toThrow(/invalid/);
+    expect(sub2apiUsageEndpoint('https://relay.example/team/v1/')).toBe('https://relay.example/team/v1/usage');
+    expect(sub2apiUsageEndpoint('https://relay.example/team')).toBe('https://relay.example/team/v1/usage');
+    expect(sub2apiUsageEndpoint('http://relay.example/v1')).toBeNull();
+  });
+});
+
 describe('resolveProviderAccountUsage', () => {
   beforeEach(() => {
     resetProviderAccountUsageForTest();
@@ -502,6 +543,36 @@ describe('resolveProviderAccountUsage', () => {
     setAccountUsageKeyReader(() => 'sk-test');
     expect(resolveProviderAccountUsage('deepseek')).toBeNull();
   });
+
+  it('resolves custom Sub2API routes from their preset marker and keeps the route prefix', () => {
+    setAccountUsageProviderReader(() => mkProvider({
+      id: 'sub2api',
+      routing: { codex: {
+        upstream: 'https://relay.example/team/v1/',
+        authStrategy: 'api-key-header',
+        catalogPresetId: 'sub2api',
+      } },
+    }));
+    setAccountUsageKeyReader(() => null);
+    expect(providerAccountUsageSupported('sub2api')).toBe(true);
+    setAccountUsageKeyReader(() => 'sub2api-fixture-key');
+    expect(resolveProviderAccountUsage('sub2api', 'codex')).toMatchObject({
+      integrationId: 'sub2api-usage-v1',
+      endpoint: 'https://relay.example/team/v1/usage',
+      agent: 'codex',
+      key: 'sub2api-fixture-key',
+    });
+  });
+
+  it('does not treat an unmarked custom provider as Sub2API', () => {
+    setAccountUsageProviderReader(() => mkProvider({
+      id: 'custom-relay',
+      routing: { codex: { upstream: 'https://relay.example/v1', authStrategy: 'api-key-header' } },
+    }));
+    setAccountUsageKeyReader(() => 'custom-fixture-key');
+    expect(resolveProviderAccountUsage('custom-relay', 'codex')).toBeNull();
+    expect(providerAccountUsageSupported('custom-relay')).toBe(false);
+  });
 });
 
 describe('isZhipuCodingPlanProvider', () => {
@@ -566,6 +637,48 @@ describe('readProviderAccountUsage', () => {
         ? { status: 'ready', agent, snapshot: { kind } }
         : { status: 'unavailable', usageKind: kind, error: 'auth' });
     }
+  });
+
+  it('reads Sub2API balance using the provider API key and account usage cache', async () => {
+    setAccountUsageProviderReader(() => mkProvider({
+      id: 'sub2api',
+      name: 'Sub2API Relay',
+      routing: { codex: {
+        upstream: 'https://relay.example/team/v1',
+        authStrategy: 'api-key-header',
+        catalogPresetId: 'sub2api',
+      } },
+    }));
+    setAccountUsageKeyReader((_providerId, agent) => agent === 'codex' ? 'sub2api-fixture-key' : null);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonRes({
+      mode: 'quota_limited',
+      isValid: true,
+      planName: 'Team',
+      remaining: 63,
+      unit: 'USD',
+      quota: { limit: 100, used: 37, remaining: 63 },
+    }));
+    setAccountUsageFetch(fetcher);
+
+    const result = await readProviderAccountUsage({ providerId: 'sub2api', agent: 'codex' });
+
+    expect(result).toMatchObject({
+      status: 'ready',
+      agent: 'codex',
+      snapshot: {
+        kind: 'sub2api-usage',
+        mode: 'quota_limited',
+        planName: 'Team',
+        remaining: 63,
+        unit: 'USD',
+        quota: { limit: 100, used: 37, remaining: 63 },
+      },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0]?.[0]).toBe('https://relay.example/team/v1/usage');
+    const headers = new Headers(fetcher.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('Authorization')).toBe('Bearer sub2api-fixture-key');
+    expect(headers.get('Accept')).toBe('application/json');
   });
 
   it('delivers reverse-order provider refresh replies to their original accounts', async () => {
