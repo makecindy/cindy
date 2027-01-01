@@ -88,7 +88,7 @@ import {
 import {
   getProviderSecretStore,
   providerSecretSavedForSetup,
-  readCustomMcpToken,
+  readCustomMcpTokenCommitted,
   readCustomProviderKey,
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -353,7 +353,7 @@ async function collectSetupSecrets(request: SetupTransferSecretsRequest): Promis
         id: server.id,
         url: server.url,
         headers: { ...server.headers },
-        token: readCustomMcpToken(server.id),
+        token: readCustomMcpTokenCommitted(server.id),
       });
     }
   }
@@ -839,7 +839,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           .filter((server) => !server.headersUnreadable)
           .map((server) => ({
             ...server,
-            hasToken: readCustomMcpToken(server.id) !== null,
+            hasToken: readCustomMcpTokenCommitted(server.id) !== null,
           })),
       readProviders: async () =>
         (await listCustomProviders()).map((config) => ({ ...config }) as SourceProviderFact),
