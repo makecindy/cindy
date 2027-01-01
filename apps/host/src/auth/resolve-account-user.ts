@@ -22,6 +22,8 @@ export async function resolveAccountUser(options: {
   expectedOwner: string | null;
   profile: () => string;
   packageRegion: () => HostRegion;
+  adoptedDesktopIdentity?: () => boolean;
+  assertWritable?: () => void;
   stale: () => boolean;
   dispatchProfile: () => number;
   clearAccount: () => void;
@@ -29,8 +31,11 @@ export async function resolveAccountUser(options: {
   setToken: (token: string) => void;
   setDevice: (id: string, canRegister: () => boolean) => void;
   fetch: typeof hostAuthFetch;
+  signal?: AbortSignal;
+  inFlightSignal?: AbortSignal;
 }, runtime = accountRuntime) {
   const { realm, profile, packageRegion, stale } = options;
+  if (stale()) return null;
   let sequence = 0;
   const onProfileDispatch = () => {
     if (stale()) throw new Error('Active account changed before reading its profile');
@@ -42,16 +47,24 @@ export async function resolveAccountUser(options: {
   });
   const machineId = runtime.machineId();
   const physical = () => resolveRuntimeDeviceId(machineId, '', profile());
-  const deviceId = resolveSessionDevice(store.read(AUTH_SESSION_KEY), physical);
+  options.assertWritable?.();
+  const adopted = options.adoptedDesktopIdentity?.() === true;
+  const deviceId = resolveSessionDevice(store.read(AUTH_SESSION_KEY), physical, undefined, { adopted });
   const client = new runtime.CindyAuthClient({
     baseUrl: options.baseUrl, region: realm, deviceId, clientType: 'desktop',
     fetch: (input, init) => options.fetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),
   });
+  if (stale()) return null;
   const { sessionToken } = await runtime.refreshHostSession({
-    store, refresh: token => client.refresh(token), withVaultLock: runtime.hostAccountVaultLock(profile()), buildRegion: packageRegion(),
+    store,
+    refresh: token => client.refresh(token, { signal: options.inFlightSignal ?? options.signal }),
+    withVaultLock: runtime.hostAccountVaultLock(profile()),
+    buildRegion: packageRegion(),
+    assertWritable: options.assertWritable,
+    signal: options.signal,
   });
   if (stale()) return null;
-  const me = await client.getMe(sessionToken);
+  const me = await client.getMe(sessionToken, { signal: options.signal });
   if (stale()) return null;
   const membership = me?.membership;
   if (!membership || typeof membership.id !== 'string' || !membership.id) return null;
@@ -65,6 +78,11 @@ export async function resolveAccountUser(options: {
   if (options.expectedOwner && options.expectedOwner !== membership.id) throw options.mismatch();
   if (stale()) return null;
   options.setToken(sessionToken);
-  options.setDevice(deviceId, () => canRegisterHostDevice(store.read(AUTH_SESSION_KEY), physical));
+  options.setDevice(deviceId, () => canRegisterHostDevice(
+    store.read(AUTH_SESSION_KEY),
+    physical,
+    undefined,
+    { adopted },
+  ));
   return { ...mapMembershipToAuthUser(membership, me.passportId), orgSlug: decodeAccessTokenOrgSlug(sessionToken), authEpoch: options.epoch, sequence };
 }

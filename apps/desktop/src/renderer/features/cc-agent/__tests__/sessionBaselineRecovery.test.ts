@@ -413,7 +413,9 @@ it.each([
 
 it.each([
   ['DEVICE_LINK_DEVICE_OFFLINE', 'queue', true],
+  ['DEVICE_LINK_NOT_CONNECTED', 'queue', true],
   ['DEVICE_LINK_DEVICE_OFFLINE', 'steer', false],
+  ['DEVICE_LINK_NOT_CONNECTED', 'steer', false],
   ['PERMISSION_DENIED', 'queue', false],
 ] as const)('handles an assigned remote Codex probe failure (%s, %s)', async (code, deliveryMode, proceeds) => {
   const invoke = vi.fn(async () => { throw new Error(`[${code}] probe failed`); });

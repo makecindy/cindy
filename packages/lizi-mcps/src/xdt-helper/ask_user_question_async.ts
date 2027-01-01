@@ -1,3 +1,4 @@
+import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT } from '@cindy/maker-shared/session-identity';
 import type { Session } from '@cindy/maker-core';
 import { z } from 'zod';
 import type { LiziMcpSessionContext } from '../types.js';
@@ -23,7 +24,7 @@ export function registerManageUserQuestionsTool(
   registry.register({
     name: 'manage_user_questions', category: 'cindy',
     description: 'List or withdraw your current task’s unanswered asynchronous questions, including native Codex questions. '
-      + 'Before finishing, review pending questions: keep those whose answers still help; withdraw only questions made obsolete by completed work, new evidence or changed scope. '
+      + 'Review pending questions before finishing and when the user answers one in ordinary chat. Keep questions whose answers still help. Withdraw a question if the user clearly answered it in chat or if completed work, new evidence or changed scope made it obsolete. '
       + 'Execution ending or elapsed time alone does not make a question obsolete. Use the per-question request_ids from the ask receipt, or list to obtain them (including native Codex questions), then withdraw with a short user-facing reason in the user’s language. '
       + 'Withdrawal leaves history, preserves drafts for optional supplemental sending, and never assumes an answer or starts work. Answers already being submitted take priority. Not for permissions, approvals or synchronous questions.',
     inputShape: {
@@ -34,7 +35,17 @@ export function registerManageUserQuestionsTool(
     handler: async ({ action, request_ids, reason }) => {
       const context = getContext();
       if (!context?.sessionId || !context.sessionInstanceId) return errorPayload('NO_SESSION_CONTEXT', 'No current task instance.');
+      if (isOrcaWorkerVendorOptions(context.vendorOptions)) {
+        return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+      }
       const surface = await getSurface();
+      const current = getContext();
+      if (current?.sessionId !== context.sessionId || current?.sessionInstanceId !== context.sessionInstanceId) {
+        return errorPayload('NO_SESSION_CONTEXT', 'The current task instance is no longer active.');
+      }
+      if (isOrcaWorkerVendorOptions(current.vendorOptions)) {
+        return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+      }
       if (!['codex', 'claude-code', 'pi'].includes(context.agentKind ?? '') || (surface && !surface.has('cindy'))) {
         return errorPayload('CAPABILITY_NOT_AVAILABLE', 'Question management is unavailable in this task.');
       }
@@ -85,10 +96,20 @@ export function registerAsyncQuestionTool(
       if (!context?.sessionId || !context.sessionInstanceId) {
         return errorPayload('NO_SESSION_CONTEXT', 'No current task instance for this question.');
       }
+      if (isOrcaWorkerVendorOptions(context.vendorOptions)) {
+        return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+      }
       if (!supportsAsyncQuestionTool(context)) {
         return errorPayload('CAPABILITY_NOT_AVAILABLE', 'Use your native question tool.');
       }
       const surface = await getSurface();
+      const current = getContext();
+      if (current?.sessionId !== context.sessionId || current?.sessionInstanceId !== context.sessionInstanceId) {
+        return errorPayload('NO_SESSION_CONTEXT', 'The current task instance is no longer active.');
+      }
+      if (isOrcaWorkerVendorOptions(current.vendorOptions)) {
+        return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+      }
       if (surface && !surface.has('cindy')) {
         return errorPayload('CAPABILITY_NOT_AVAILABLE', 'Async questions are not available in this task.');
       }

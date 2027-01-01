@@ -23,6 +23,7 @@ import {
 import { resolveClipboardImageBytes } from '@/lib/clipboardImage';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
+import { holdUnsentWork } from '@/lib/unsentWork';
 
 const log = createLogger('QuestionImageAttachments');
 
@@ -455,6 +456,9 @@ export function useQuestionImageAttachments({
     });
   }, []);
 
+  const addImageFilesHeld = useCallback((...a: Parameters<typeof addImageFiles>) => holdUnsentWork('attachment', () => addImageFiles(...a)), [addImageFiles]);
+  const addClipboardImageHeld = useCallback((...a: Parameters<typeof addClipboardImage>) => holdUnsentWork('attachment', () => addClipboardImage(...a)), [addClipboardImage]);
+
   const updateAttachment = useCallback((id: string, patch: Partial<AttachedFile>) => {
     setAttachments((prev) => {
       const next = prev.map((file) => (file.id === id ? { ...file, ...patch } : file));
@@ -478,8 +482,8 @@ export function useQuestionImageAttachments({
     rejections,
     dismissRejection,
     clearRejections,
-    addImageFiles,
-    addClipboardImage,
+    addImageFiles: addImageFilesHeld,
+    addClipboardImage: addClipboardImageHeld,
     removeAttachment,
     updateAttachment,
     discardAttachments,

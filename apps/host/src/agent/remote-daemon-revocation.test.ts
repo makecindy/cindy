@@ -15,6 +15,7 @@ import { readGhostSkillProjectionBoundaryState } from '../../../desktop/src/main
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
 import { writeResourceSessionToVault } from '../../../desktop/src/main/authRefreshCommit.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { DaemonApiChannel } from '../../../remote-daemon/src/bridgeAuth.js';
 import { RemoteDaemonServer } from '../../../remote-daemon/src/edge/daemonServer.js';
 import { RemoteDaemonEdgeManager, type RevocableEdgeCredentialStore } from '../../../remote-daemon/src/edge/edgeManager.js';
 import { createHostAccountSwitcher } from '../auth/account-switch.js';
@@ -208,18 +209,20 @@ test('cleanup retry requires the same Host boundary and same physical intent at 
 for (const timeout of [false, true]) {
   test('lost revoke response with timeout=' + timeout + ' retries only the same request', async t => {
     const f = await fixture(t);
-    const request = globalThis.fetch;
+    const channel = DaemonApiChannel.prototype;
+    const { request, settle } = channel;
     let calls = 0;
     const started = Date.now();
-    globalThis.fetch = async (input, init) => {
-      const response = await request(input, init);
-      if (!String(input).endsWith('/api/edge/revoke') || ++calls !== 1) return response;
-      await response.arrayBuffer();
-      if (timeout && !init?.signal?.aborted) await once(init!.signal!, 'abort');
+    channel.request = async function (route, options) {
+      const lost = route === '/api/edge/revoke' && ++calls === 1;
+      const response = request.call(this, route, options);
+      if (!lost) return response;
+      if (timeout) channel.settle = () => { channel.settle = settle; };
+      await response;
       throw new Error('response unavailable');
     };
     try { assert.equal((await f.retire()).status, 'pending_reconcile'); }
-    finally { globalThis.fetch = request; }
+    finally { Object.assign(channel, { request, settle }); }
     if (timeout) assert(Date.now() - started >= 1900);
     assert.equal(calls, 2);
     assert.equal(f.clears, 1);
@@ -246,9 +249,9 @@ test('same-owner upgrade preserves the edge, account changes require a receipt',
 const mainSource = ts.createSourceFile('main.ts', fs.readFileSync(new URL('../main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const extractedMainWiring = (() => {
   const variableNames = new Set([
-    'remoteDaemonBridge', 'edgeRetirement', 'daemonEpoch', 'daemonOwner', 'attachingDaemon', 'retiringDaemon', 'accountSwitcher',
+    'ensureRuntimeInFlight', 'remoteDaemonBridge', 'edgeRetirement', 'daemonEpoch', 'daemonOwner', 'attachingDaemon', 'retiringDaemon', 'accountSwitcher',
   ]);
-  const functionNames = new Set(['retireRemoteDaemon', 'syncHostRemoteDaemonEdgeConfig', 'maybeAttachHostRemoteDaemon']);
+  const functionNames = new Set(['runEnsureRuntime', 'retireRemoteDaemon', 'syncHostRemoteDaemonEdgeConfig', 'maybeAttachHostRemoteDaemon']);
   const snippets: string[] = [];
   function visit(node: ts.Node) {
     if (ts.isVariableStatement(node)) {
@@ -293,6 +296,7 @@ async function createAccountSwitchDaemonHarness(
   t: TestContext,
   options: { initialOwner: 'owner-a' | null; failEnsureOwner?: string; holdAttach?: boolean },
 ) {
+  const desktopRevocations: Array<{ owner: string | null; opened: number }> = [];
   const f = await fixture(t);
   f.bridge.dispose();
   const appDataDir = path.join(f.dir, 'appData');
@@ -422,6 +426,19 @@ async function createAccountSwitchDaemonHarness(
     resolveHostDataDir: () => f.dir,
     hostPackageRegion: () => 'global',
     getOrCreateHostDeviceId: () => 'same-device',
+    hostDeviceIdentity: {
+      isAdoptedDesktopProfile: false,
+      isAdoptedDesktopIdentityCurrent: () => false,
+      assertAdoptedWritable() {},
+      setResolvedDevice(canRegister: () => boolean) { remoteIdentityReady = canRegister(); },
+      clearRemoteIdentity() { remoteIdentityReady = false; },
+      isRemoteIdentityReady: () => remoteIdentityReady,
+      syncIfAdopted() {},
+      resolveProfileDeviceId: () => 'same-device',
+      resolveSessionDeviceId: () => 'same-device',
+      activateAccountDevice: () => { remoteIdentityReady = true; return 'same-device'; },
+      isAuthHeldByAdoptionLoss: () => false,
+    },
     createCredentialStore: async () => store,
     process,
     hostAccountVaultLock: () => async <T>(task: () => Promise<T>) => task(),
@@ -437,10 +454,13 @@ async function createAccountSwitchDaemonHarness(
     checkHostProfileHeldForAuth: () => false,
     logoutInFlight: false,
     loginFlow: { isCommitSealed: () => false },
-    inputQueue: { hasRunningTurns: () => false },
+    inputQueue: { hasRunningTurns: () => false, isHeldForDesktop: () => false },
+    hasSharedExecution: () => false,
     configureUserDataDir,
     readGhostSkillProjectionBoundaryState,
     server: { freezeOwnerRequests: () => {}, pauseOwnerRequests: async () => {}, resumeOwnerRequests: () => {} },
+    cloudGuestCommands: { stop: () => {} },
+    startCloudGuestCommands: () => {},
     endAuthRefreshes: () => {},
     beginHostOwnerHandoff: async () => beginAppSessionBoundary(),
     runOwnerBoundary,
@@ -459,6 +479,7 @@ async function createAccountSwitchDaemonHarness(
     interactionBroker: { dispose: () => {} },
     pluginGateway: null,
     authRefreshFlight: null,
+    waitAuthRefreshFlightForBoundary: async () => undefined,
     deletionFlight: undefined,
     invalidation: null,
     disposeOwnerRuntime: async () => {
@@ -483,10 +504,16 @@ async function createAccountSwitchDaemonHarness(
     console,
     scheduleAuthRefresh: () => {},
     commitVolatileAppSession: () => {},
+    persistHostSessionMode: () => {},
+    localAdmission: null,
+    assertHostIpcWritable: () => {},
+    HostProfileInUseError: Error,
     eventHub: { clear: () => {}, publish: () => {} },
     projectAuthState: () => ({}),
     hostBotGroupOutbox: { recoverReceipts: async () => {} },
     maintenanceLifecycle,
+    startupSettled: true,
+    hostRemoteDesktop: { revoke: async () => { desktopRevocations.push({ owner: activeOwner, opened: ensureSnapshots.length }); } },
   };
   const stateDecls = `
 let activeOwner = __state.getActiveOwner();
@@ -545,6 +572,7 @@ adoptAuthenticatedAccount = (...args) => { __origAdopt(...args); account = __sta
     wired,
     attachCalls,
     ensureSnapshots,
+    desktopRevocations,
     delegatedStates,
     syncedOwners,
     waitFor,
@@ -571,6 +599,7 @@ test('account switch via activateRuntime reattaches the daemon and reconciles pe
     h.syncedOwners.includes('owner-b'),
   );
   assert.deepEqual(h.ensureSnapshots, [{ owner: 'owner-b', intentExists: true, clears: 0 }]);
+  assert.deepEqual(h.desktopRevocations, [{ owner: 'owner-a', opened: 0 }]);
   assert.equal(h.getAppSessionBoundaryCalls(), 0);
   assert.equal(h.attachCalls.length, beforeSwitchAttachCount + 1);
   assert(h.attachCalls.every(call => call.boundaryPending === false));

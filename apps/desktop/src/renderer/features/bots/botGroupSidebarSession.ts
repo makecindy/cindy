@@ -12,6 +12,8 @@ import {
 } from '@cindy/maker-shared/botGroupPresentation';
 import {
   botGroupOwnWords,
+  groupPluginSummary,
+  stripBotGroupAttachmentLinks,
   type BotGroupMemberView,
   type BotGroupMessageView,
   type BotGroupThreadRootKind,
@@ -19,23 +21,19 @@ import {
 } from '../../../shared/botGroupChat';
 import { botGroupMemberBaseName, botGroupMemberDisplayName } from './BotGroupTimelineModel';
 
-export const BOT_GROUP_SIDEBAR_SESSION_PREFIX = 'bot-group:';
+import {
+  BOT_GROUP_SIDEBAR_SESSION_PREFIX,
+  botGroupSidebarSessionId,
+  groupIdFromBotGroupSidebarSessionId,
+  isBotGroupSidebarSessionId,
+} from './botGroupSidebarSessionId';
 
-export function botGroupSidebarSessionId(groupId: string): string {
-  return `${BOT_GROUP_SIDEBAR_SESSION_PREFIX}${groupId}`;
-}
-
-export function isBotGroupSidebarSessionId(sessionId: string | null | undefined): boolean {
-  return typeof sessionId === 'string' && sessionId.startsWith(BOT_GROUP_SIDEBAR_SESSION_PREFIX);
-}
-
-export function groupIdFromBotGroupSidebarSessionId(
-  sessionId: string | null | undefined,
-): string | null {
-  if (!isBotGroupSidebarSessionId(sessionId)) return null;
-  const id = sessionId!.slice(BOT_GROUP_SIDEBAR_SESSION_PREFIX.length);
-  return id || null;
-}
+export {
+  BOT_GROUP_SIDEBAR_SESSION_PREFIX,
+  botGroupSidebarSessionId,
+  groupIdFromBotGroupSidebarSessionId,
+  isBotGroupSidebarSessionId,
+};
 
 export interface GroupThreadTabState {
   groupId: string;
@@ -44,6 +42,7 @@ export interface GroupThreadTabState {
   focusMessageId?: string;
   focusNonce?: number;
   focusMentionNonce?: number;
+  consumedFocusNonce?: number;
 }
 
 export interface GroupThreadListTabState {
@@ -76,6 +75,9 @@ export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
       : {}),
     ...(typeof obj.focusNonce === 'number' && Number.isFinite(obj.focusNonce)
       ? { focusNonce: obj.focusNonce }
+      : {}),
+    ...(typeof obj.consumedFocusNonce === 'number' && obj.consumedFocusNonce === obj.focusNonce
+      ? { consumedFocusNonce: obj.consumedFocusNonce }
       : {}),
     ...(typeof obj.focusMentionNonce === 'number' && Number.isFinite(obj.focusMentionNonce) ? { focusMentionNonce: obj.focusMentionNonce } : {}),
   };
@@ -184,19 +186,13 @@ function clipAuthorName(raw: string, maxWeight = AUTHOR_WEIGHT_LIMIT): string {
 
 function cleanTopicTitleText(text: string | undefined): string {
   if (!text) return '';
-  return text
+  return stripBotGroupAttachmentLinks(text)
     .replace(MARKDOWN_LINK_RE, '$1')
     .replace(INLINE_BOLD_RE, '$1')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(LEADING_MARKDOWN_BLOCK_RE, '')
     .trim();
-}
-
-export function formatTopicTabTitle(text: string | undefined): string | undefined {
-  const line = cleanTopicTitleText(text);
-  if (!line) return undefined;
-  return clipText(line, TITLE_LIMIT);
 }
 
 function translatedOrEmpty(t: TFunction | undefined, key: string, params?: Record<string, unknown>): string {
@@ -346,6 +342,7 @@ export function formatGroupThreadTabTitle({
 
   if (!body) return undefined;
 
+  body = groupPluginSummary(body, translatedOrEmpty(t, 'settings.tabs.ghosts') || 'Plugin');
   const author = resolveGroupThreadAuthorName(root, summary, members, t);
   if (!author) return clipText(body, TITLE_LIMIT);
 

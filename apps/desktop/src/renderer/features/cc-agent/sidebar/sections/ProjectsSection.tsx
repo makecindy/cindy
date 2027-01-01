@@ -158,6 +158,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from '../sessionMoveTarget';
 import { resolveCollapsedProjectAttentionTone } from '../projectCollapsedAttention';
+import { useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '../SidebarScrollAnchor';
 
 const CindyMakeCreateDialog = lazy(() =>
@@ -703,6 +704,7 @@ export function ProjectsSection({
     viewedPriorityHold.recentlyViewedAtMs = priorityHold.recentlyViewedAtMs;
   }, [hasPairedPriority, priorityHold]);
 
+  useRestoredAwaitingQuestions();
   const lampAgg = (list: readonly Session[]): SessionLampAggregate =>
     aggregateSessionLamps(list, {
       runningSessionIds, notifications, attentionKinds, urgentSessionIds: urgentSet,
@@ -814,7 +816,7 @@ export function ProjectsSection({
   );
   const heldKeys = useProjectOrderHold(holdEntries, JSON.stringify([
     selectedMachineId, filter.status, filter.projects, filter.vendor, filter.creators,
-    filter.lastActivity, filter.hideAutomations, filter.hideIm, filter.hideTaskCreated,
+    filter.lastActivity, filter.hideAutomations, filter.hideIm, filter.hideTaskCreated, filter.hideGroupChat,
     filter.pluginSources, filter.groupBy, filter.groupDialogue, filter.groupAutomation,
     filter.groupIm, filter.groupPlugin, filter.groupDevice, filter.sortBy,
     displayedProjectOrder.projectOrder, displayedProjectOrder.manualProjectOrder,

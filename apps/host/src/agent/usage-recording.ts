@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { AgentEvent, Session } from '@cindy/maker-core';
+import { acpHostProviderIdFromProviderId, type AgentEvent, type Session } from '@cindy/maker-core';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { bindUsageBroadcastPorts } from '../../../desktop/src/main/usageBroadcastPorts.ts';
 import { bindTurnUsagePorts } from '../../../desktop/src/main/maker-ipc/turnUsagePorts.ts';
@@ -44,6 +44,8 @@ import { ProductTurnUsageTargetTracker, ProductTurnWallClockTracker } from '../.
 import { readSessionModelForUsage, unpricedSubscriptionValueMarker } from '../../../desktop/src/main/maker-ipc/turnUsageSessionDefaults.ts';
 import { ClaudeOutputLagTimingGuard, type ModelUsageCumulative } from '../../../desktop/src/main/usage/modelUsageDelta.ts';
 import { getModelPriceQuote } from '../../../desktop/src/main/usage/modelPricingCore.ts';
+import { beginCompanyTurn } from '../../../desktop/src/main/usage/companyTokenFacts.ts';
+import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { readPriorUserRoundCost } from '../../../desktop/src/main/localDb/ipc/localHistoryViewReader.ts';
 import { patchMessageAgentMetaWithResultRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -51,6 +53,7 @@ import { applyScheduleRunCostMetaChange, recordScheduleRunCostDirect } from '../
 import { onUsagePricingChanged } from '../../../desktop/src/main/usage/pricingChanges.ts';
 import type { CodexProxyAuthInjection } from '../../../desktop/src/main/maker-host/codex-proxy-host.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
+import { settleHostCodexAccountUsage } from './codexAccountUsageCore.ts';
 import { notifyHostScheduleChanged } from './schedule-changed.ts';
 import type { HostUsagePricing } from './usage-pricing.ts';
 
@@ -84,6 +87,7 @@ export interface HostUsageRecordingOptions {
   codexProxyAuthInjection(): CodexProxyAuthInjection;
   isProfileHeld(): boolean;
   getOwner?: () => CurrentDbClientSnapshot | null;
+  recordPartyUsage?: (session: Session, event: AgentEvent) => void;
   onUsagePush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
 }
 
@@ -240,14 +244,14 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     unpricedSubscriptionValueMarker,
   };
 
-  function retryPending(): Promise<void> {
-    if (!accepting) return Promise.resolve();
+  function retryPending(signal?: AbortSignal): Promise<void> {
+    if (!accepting || signal?.aborted) return Promise.resolve();
     if (options.isProfileHeld()) {
       retryDeferred = true;
       return Promise.resolve();
     }
     retryDeferred = false;
-    return retryPendingPiUsageReceipts();
+    return retryPendingPiUsageReceipts(signal);
   }
   const stopPricingRecovery = onUsagePricingChanged(() => { void retryPending(); });
 
@@ -267,12 +271,17 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         && !turnModelPromiseBySession.has(session.id)) {
         turnModelPromiseBySession.set(session.id, readSessionModelForUsage(session.id));
       }
+      if (accepting && session.agentKind === 'acp' && !wasInTurn && !session.remoteHostId && !session.agentDeviceId
+        && !acpHostProviderIdFromProviderId(getSessionProvider(session.id))?.startsWith('byok-')) {
+        beginCompanyTurn(session, getSessionProvider(session.id), 'acp', event.sessionTurnGeneration ?? session.getTurnGeneration());
+      }
       if ((event.source === 'pi' || event.source === 'codex' || event.source === 'claude-code')
         && (!wasInTurn || !turnUsageContextBySession.has(session.id))) {
-        turnUsageContextBySession.set(
-          session.id,
-          captureTurnUsageContext(session.id, undefined, event.source, session.model),
-        );
+        const turnContext = captureTurnUsageContext(session.id, undefined, event.source, session.model);
+        if (accepting && !session.remoteHostId && !session.agentDeviceId) {
+          beginCompanyTurn(turnContext, turnContext.providerId, event.source);
+        }
+        turnUsageContextBySession.set(session.id, turnContext);
       }
     },
 
@@ -314,6 +323,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         recordSessionPiTurnUsage(recorderDeps, session, event, persistId);
         recordSessionAcpTurnUsage(session, event, persistId);
       });
+      options.recordPartyUsage?.(session, event);
     },
 
     clear(sessionId: string): void {
@@ -330,7 +340,10 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     bindQuotaRefreshers(next: HostUsageQuotaRefreshers): void { quotaRefreshers = next; },
 
     retryPending,
-    onProfileReleased(): void { if (retryDeferred) void retryPending(); },
+    onProfileReleased(): void {
+      if (retryDeferred) void retryPending();
+      void settleHostCodexAccountUsage();
+    },
 
     async drain(): Promise<void> {
       accepting = false;

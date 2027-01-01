@@ -156,7 +156,7 @@ function world(options: WorldOptions = {}) {
     router: { async pick(input: { onPicked?: (key: string) => void }) { input.onPicked?.('exec'); return { kind: 'member', member: DEVICE, label: 'Executor' }; } },
     externalLoad, isCurrent: () => true,
   } as unknown as ProviderGroupOwnerScope;
-  const inbound = createProviderGroupInbound({
+  const inbound = createProviderGroupInbound({ readLocalReservePercent: () => 0, 
     lifetime: new AbortController().signal,
     localDeviceId: () => 'host-1',
     sameAccount: () => true,

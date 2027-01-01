@@ -47,6 +47,7 @@ export interface SidebarRightStatusInput {
   isUrgentFromContext: boolean;
   isRunning: boolean;
   hasAttentionNotification: boolean;
+  restoredAwaitingQuestion?: boolean;
 }
 
 export function projectSidebarSessionActivity({
@@ -60,6 +61,7 @@ export function projectSidebarSessionActivity({
   isUrgentFromContext,
   isRunning,
   hasAttentionNotification,
+  restoredAwaitingQuestion,
 }: SidebarRightStatusInput): SessionActivitySnapshot {
   const pluginPageHasActivePhase = liveActivity?.source === 'plugin-page' &&
     (liveActivity.phase === 'running' || liveActivity.phase === 'needs-interaction');
@@ -78,7 +80,7 @@ export function projectSidebarSessionActivity({
     source: liveActivity?.source ?? 'fallback',
     livePhase: liveActivity?.phase ?? null,
     running: isRunning || liveActivity?.currentTurnActive === true,
-    waitingForUser: awaitingAttention || pendingIssueConfirm === true || awaitingAnswer,
+    waitingForUser: awaitingAttention || pendingIssueConfirm === true || awaitingAnswer || restoredAwaitingQuestion === true,
     terminal: errorAttention ? 'error' : doneAttention ? 'completed' : null,
     startedAtMs: liveActivity?.startedAtMs,
     lastActivityAtMs: liveActivity?.lastActivityAtMs,

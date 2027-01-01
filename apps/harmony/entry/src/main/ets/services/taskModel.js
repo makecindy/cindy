@@ -2,6 +2,7 @@ import { isSteerUserRow, isContinuationMessage, isOwnUserBubble, sharedTaskAutho
   AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD, AUTOMATION_USER_MESSAGE_COLLAPSED_LINES,
   LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD, LONG_USER_MESSAGE_COLLAPSED_LINES, shouldAutoCollapseUserMessageContent } from './protocol.generated';
 import { toolLabels } from './taskWork';
+import { feedbackText } from './interfaceFeedback';
 import { editSource } from './messageEdit';
 import { readChatReplyQuote, normalizeAskQuestions, normalizeAskSkippedKeys, classifyAskUserCard, isAsyncQuestionReplyClientId,
   asyncQuestionReplyDisplayText, questionToolImageRefs, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
@@ -104,15 +105,35 @@ function questionReceipt(content) {
 }
 
 function callTranscript(record) {
-  const handoffs = new Map(record.handoffs.map(task => [task.inputId, task]));
+  const handoffsByInput = new Map();
+  for (const task of record.handoffs) {
+    const list = handoffsByInput.get(task.inputId);
+    if (list) {
+      const idx = list.findIndex(item => item.id === task.id);
+      if (idx >= 0) list[idx] = task;
+      else list.push(task);
+    } else {
+      handoffsByInput.set(task.inputId, [task]);
+    }
+  }
   const lines = [];
   for (const turn of record.turns) {
-    const handoff = handoffs.get(turn.id);
-    const status = handoff?.state || (turn.role === 'user' && turn.failed ? 'send-failed' : undefined);
-    if (turn.text.trim() || handoff) lines.push({ role: turn.role, text: turn.text, status });
-    handoffs.delete(turn.id);
+    const turnHandoffs = handoffsByInput.get(turn.id) || [];
+    handoffsByInput.delete(turn.id);
+    if (turnHandoffs.length <= 1) {
+      const handoff = turnHandoffs[0];
+      const status = handoff?.state || (turn.role === 'user' && turn.failed ? 'send-failed' : undefined);
+      if (turn.text.trim() || handoff) lines.push({ role: turn.role, text: turn.text, status });
+    } else {
+      if (turn.text.trim()) lines.push({ role: turn.role, text: turn.text, status: undefined });
+      for (const task of turnHandoffs) {
+        lines.push({ role: turn.role, text: task.text || turn.text, status: task.state });
+      }
+    }
   }
-  for (const task of handoffs.values()) lines.push({ role: 'user', text: task.text, status: task.state });
+  for (const list of handoffsByInput.values()) {
+    for (const task of list) lines.push({ role: 'user', text: task.text, status: task.state });
+  }
   if (!lines.length) return undefined;
   return { startedAt: record.startedAt, endedAt: record.endedAt, lines };
 }
@@ -123,11 +144,15 @@ export function messageTimestamp(value) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
+function isTurnBoundary(row) {
+  return row.role === 'user' && !row.agentMeta?.parentUuid;
+}
+
 function messageMetadata(row, content, text, hasMedia) {
   if (row.role !== 'user' && row.role !== 'assistant') return {};
   const meta = row.agentMeta || {};
   const assistant = row.role === 'assistant';
-  const boundary = !assistant && !meta.parentUuid;
+  const boundary = isTurnBoundary(row);
   const eligible = !row.systemCardType && !meta.parentUuid && !meta.autoResume && !meta.failedSamplingAttempt && !isAnsweredAsyncQuestionClientId(row.clientId) &&
     !meta.isStreaming && !meta.streaming && !content?.isStreaming && !content?.streaming &&
     (assistant ? !!text.trim() : (!!text.trim() || hasMedia) && !isSyntheticTriggerText(text));
@@ -155,8 +180,15 @@ function messageMetadata(row, content, text, hasMedia) {
 }
 
 export function messageActionRows(history, running, forkAllowed, editAllowed = false, pendingQuestions, originId) {
-  const rows = history.filter(row => hasMessageContent(row) && (row.id === originId || !row.questionHistory?.pending ||
-    (pendingQuestions && !pendingQuestions.has(row.questionHistory.requestId))));
+  const rows = [];
+  for (const row of history) {
+    if (!hasMessageContent(row) || (row.id !== originId && row.questionHistory?.pending &&
+        (!pendingQuestions || pendingQuestions.has(row.questionHistory.requestId)))) continue;
+    if (row.role === 'auto-resume' && rows.at(-1)?.role === 'auto-resume') {
+      const previous = rows.pop();
+      rows.push(previous.boundary && !row.boundary ? { ...row, boundary: true } : row);
+    } else rows.push(row);
+  }
   const finals = new Set();
   let last, latestUser, sealed = false;
   for (const row of rows) {
@@ -195,6 +227,13 @@ export function taskPage(rows, task, viewer = {}) {
   for (const row of rows) {
     if (!row?.id || row.sessionId !== task || seen.has(row.id)) continue;
     seen.add(row.id);
+    if (row.role === 'user' && row.agentMeta?.autoResume === true) {
+      const outcome = row.agentMeta.autoResumeOutcome;
+      const title = feedbackText(outcome === 'failed' ? 'resume_failed' : outcome === 'succeeded' ? 'resume_succeeded' : 'resume_neutral');
+      page.push({ id: row.id, clientId: row.clientId || '', role: 'auto-resume', title,
+        boundary: isTurnBoundary(row), realUser: false, createdAt: messageTimestamp(row.createdAt) });
+      continue;
+    }
     const call = row.role === 'assistant' && readVoiceCallRecord(row.agentMeta?.voiceCall);
     if (call) {
       const voiceCall = callTranscript(call);
@@ -272,6 +311,7 @@ export function taskPage(rows, task, viewer = {}) {
       ...(row.role === 'tool_use' ? { workInput: row.toolInput ?? content?.input, workLabels: toolLabels(row, content, title) } : {}),
       ...(questionImages?.length ? { questionImages } : {}),
       ...(row.role === 'tool_result' && (content?.isError === true || content?.is_error === true || compactedToolResult?.diagnostics?.isError === true || content?.diagnostics?.isError === true) ? { toolFailed: true } : {}),
+      ...(row.role === 'tool_result' && row.agentMeta?.toolResultIsError === false ? { toolSucceeded: true } : {}),
       ...(['tool_use','tool_result'].includes(row.role) ? { toolKey } : {}),
       ...(planSource ? { planSource } : {}),
       ...(row.role === 'user' && !isPlanUserBoundary(row) ? { planBoundary: false } : {}),

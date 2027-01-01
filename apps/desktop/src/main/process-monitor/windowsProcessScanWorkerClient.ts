@@ -45,6 +45,7 @@ interface PersistentWindowsProcessScanSlot {
 const activeWorkerSlots = new Set<PersistentWindowsProcessScanSlot>();
 let cachedWorkerSlot: PersistentWindowsProcessScanSlot | null = null;
 let activeScanChain: Promise<void> | null = null;
+let scanGeneration = 0;
 
 function createDefaultWindowsProcessScanWorker(): WindowsProcessScanWorkerHandle {
   return new Worker(path.join(__dirname, 'windowsProcessScanWorker.js'));
@@ -59,8 +60,12 @@ export function runWindowsProcessScanWorker(
     ?? options.terminateProcessTree
     ?? terminateWindowsProcessTreeSync;
   const timeoutMs = options.timeoutMs ?? WINDOWS_PROCESS_SCAN_WORKER_TIMEOUT_MS;
+  const generation = scanGeneration;
 
   const start = (): Promise<string> => {
+    if (generation !== scanGeneration) {
+      throw workerError('Windows process scan canceled on disposal', 'ECANCELED');
+    }
     const slot = acquireWorkerSlot(createWorker, terminateProcessTree, terminateProcessTreeSync);
     return executeScanOnSlot(slot, timeoutMs);
   };
@@ -78,6 +83,7 @@ export function runWindowsProcessScanWorker(
 }
 
 export function disposeWindowsProcessScanWorkers(): void {
+  scanGeneration++;
   cachedWorkerSlot = null;
   for (const slot of [...activeWorkerSlots]) {
     void disposeWorkerSlot(slot, undefined, true);

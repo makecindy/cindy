@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkClient, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, type DeviceLinkClientOptions, type WsLike } from '../client.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
-import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, providerShareGuestPeer, sharedTaskHostPeer, type Envelope } from '../protocol.js';
+import { DEVICE_SHARE_CHANNEL, DEVICE_SHARE_RELAY_CAPABILITY, deviceShareHostPeer, PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, providerShareGuestPeer, sharedTaskHostPeer, type Envelope } from '../protocol.js';
 import { RELAY_AUTH_CHANNEL } from '../selfHostedRelayAuth.js';
 import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES } from '../transport.js';
 
@@ -75,6 +75,42 @@ async function onlineSelfHosted() {
 describe('RoutedDeviceLinkClient', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+  it('requires device share pins and never routes device channels through another scope', async () => {
+    const h = harness({ value: false });
+    const peer = deviceShareHostPeer('workspace', 'host');
+    h.client.start();
+    await h.tick();
+    const socket = h.socketTo(OFFICIAL);
+    socket.ack([DEVICE_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY]);
+    try {
+      expect(h.client.connectionFor(peer)).not.toBe(h.client);
+      const retire = h.client.registerScopedConnection({ kind: 'device-share', resourceId: 'workspace' }, 'primary');
+      expect(h.client.connectionFor(peer)).toBe(h.client);
+      for (const dest of ['ordinary', SHARED_PEER]) {
+        await expect(h.client.invoke(dest, { channel: DEVICE_SHARE_CHANNEL, args: [] })).rejects.toThrow('Invalid device share channel');
+      }
+      await expect(h.client.invoke(peer, { channel: 'maker:provider:list', args: [] })).rejects.toThrow('Invalid device share channel');
+      expect(socket.sent.some(frame => frame.kind === 'invoke')).toBe(false);
+      const incoming: Envelope[] = [];
+      h.client.onFrame(frame => { incoming.push(frame); });
+      const message: Envelope = {
+        v: PROTOCOL_VERSION, kind: 'invoke', id: 'first', src: 'guest-device', dst: 'dev-self',
+        deviceShare: { shareId: 'workspace', source: { role: 'guest', memberId: 'member' }, target: { role: 'host' } },
+        payload: { channel: DEVICE_SHARE_CHANNEL, args: [{ op: 'describe' }] },
+      };
+      socket.push({ ...message, deviceShare: undefined });
+      socket.push({ ...message, payload: { channel: DEVICE_SHARE_CHANNEL, args: { 0: {}, length: 1 } } });
+      socket.push({ ...message, payload: { channel: 'maker:provider:list', args: [] } });
+      expect(incoming).toHaveLength(0);
+      socket.push(message);
+      expect(incoming).toHaveLength(1);
+      expect(incoming[0].payload).toEqual(message.payload);
+      retire();
+      socket.push({ ...message, id: 'after-revoke' });
+      expect(incoming).toHaveLength(1);
+      expect(h.client.connectionFor(peer)).not.toBe(h.client);
+    } finally { h.client.stop(); }
+  });
   it('observes hold expiry for both active relay connections even when the observer fails', async () => {
     const h = await onlineSelfHosted();
     const onHoldExpired = vi.fn(() => { throw new Error('diagnostics unavailable'); });
@@ -89,6 +125,53 @@ describe('RoutedDeviceLinkClient', () => {
       expect(h.sockets.length).toBe(connected + 2);
     } finally {
       h.client.stop();
+    }
+  });
+  it('ends the sleep hold on every active relay connection', async () => {
+    const h = await onlineSelfHosted();
+    try {
+      const connected = h.sockets.length;
+      h.client.suspendConnectionsForSystemSleep('system-suspend', undefined, async () => true);
+      h.client.endSystemSleepHold('user-active');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sockets.length).toBe(connected + 2);
+    } finally {
+      h.client.stop();
+    }
+  });
+  it('applies the sustained wake check to every relay connection', async () => {
+    const sockets: FakeWs[] = [];
+    const options = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url, getToken: async () => 'unit-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => { const socket = new FakeWs(address, headers); sockets.push(socket); return socket; },
+    });
+    const client = new RoutedDeviceLinkClient(options(RELAY), { active: () => true, options: options(OFFICIAL) },
+      { active: () => true, useForPeer: peer => peer === 'old-device', options: options('ws://legacy') });
+    client.registerScopedConnection({ kind: 'shared-task', resourceId: 'pinned' }, options('ws://pinned'));
+    const urls = [RELAY, OFFICIAL, 'ws://legacy', 'ws://pinned'].sort();
+    let slept = 0;
+    const now = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + slept);
+    try {
+      client.start(); await vi.advanceTimersByTimeAsync(1);
+      for (const socket of sockets) socket.ack([SHARED_TASK_RELAY_CAPABILITY]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets.map(socket => socket.url).sort()).toEqual(urls);
+      const onHoldExpired = vi.fn();
+      const requiresSustainedWake = vi.fn(async () => true);
+      client.suspendConnectionsForSystemSleep('system-suspend', onHoldExpired, requiresSustainedWake);
+      slept = 16 * 60_000;
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(requiresSustainedWake).toHaveBeenCalledTimes(urls.length);
+      expect(onHoldExpired).not.toHaveBeenCalled();
+      expect(sockets).toHaveLength(urls.length);
+      client.endSystemSleepHold('user-active');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets.slice(urls.length).map(socket => socket.url).sort()).toEqual(urls);
+    } finally {
+      client.stop();
+      clock.mockRestore();
     }
   });
   it('forwards inbound releases from every connection and disposes late subscriptions', async () => {

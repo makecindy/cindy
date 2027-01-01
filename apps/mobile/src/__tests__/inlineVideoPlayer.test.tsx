@@ -3,6 +3,7 @@ import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { InlinePreviewCovered } from '@/session/messageHistoryActivity';
+import { VideoPrefetchDeferred } from '@/session/videoPrefetch';
 import { InlineVideoPlayer } from '@/session/InlineVideoPlayer';
 const h = vi.hoisted(() => ({ platform: '', focused: true, state: null as null | ((value: string) => void), player: null as any, download: null as any }));
 vi.mock('@/session/VideoDownloadButton', () => ({ VideoDownloadButton: (props: any) => { h.download = props; return null; } }));
@@ -137,6 +138,19 @@ it.each(['video/webm', 'video/quicktime'])('passes %s to the inline download act
   expect(h.download).toMatchObject({ source: 'http://127.0.0.1:10000/opaque', mimeType });
 });
 
+it('keeps a deferred preview playable in place without automatically starting a full transfer', async () => {
+  const resolve = vi.fn().mockRejectedValueOnce(new VideoPrefetchDeferred()).mockResolvedValue(result);
+  await act(async () => render(resolve));
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain('loading');
+  expect(h.player).toBeNull();
+  await click();
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(resolve).toHaveBeenCalledTimes(2);
+  expect(resolve.mock.calls[1][1]).toMatchObject({ front: true, prefetch: false });
+  expect(h.player).toMatchObject({ autoPlay: true, url: result.url });
+});
+
 it('promotes a pending preview on play without repeating the resolution', async () => {
   const promote = vi.fn();
   const resolve = vi.fn((_media, opts) => {
@@ -195,7 +209,7 @@ it.each(['swap', 'caught up', 'left', 'unavailable'])('moves a stalled start to 
     .mockImplementationOnce(() => new Promise(done => { deliver = done; })).mockResolvedValue(result);
   await act(async () => render(resolve));
   await click();
-  const slow = { needed: () => mode !== 'caught up', playRequested: () => true };
+  const slow = { needed: () => mode !== 'caught up', playRequested: () => true, startAt: () => 41.5 };
   act(() => { h.player.onSlowStart(slow); h.player.onSlowStart(slow); });
   expect(resolve).toHaveBeenCalledTimes(2);
   expect(resolve.mock.calls[1][0]).toMatchObject({ url, adaptivePlayback: 'stalled' });
@@ -209,14 +223,38 @@ it.each(['swap', 'caught up', 'left', 'unavailable'])('moves a stalled start to 
     expect(original).toBeNull();
     expect(closeUnusedStream).toHaveBeenCalledOnce();
     expect(release).not.toHaveBeenCalled();
+    if (mode === 'left') return;
+    await act(async () => { await h.player.onSlowStart({ ...slow, needed: () => true }); });
+    expect(resolve).toHaveBeenCalledTimes(mode === 'caught up' ? 3 : 2);
     return;
   }
-  expect(h.player).toMatchObject({ url: 'http://127.0.0.1/small', autoPlay: true });
+  expect(h.player).toMatchObject({ url: 'http://127.0.0.1/small', autoPlay: true, startAt: 41.5 });
   expect(release).toHaveBeenCalledOnce();
   await act(async () => original!.click());
-  expect(h.player).toMatchObject({ url: result.url, autoPlay: true });
+  expect(h.player).toMatchObject({ url: result.url, autoPlay: true, startAt: 0 });
   act(() => h.player.onSlowStart(slow));
   expect(resolve).toHaveBeenCalledTimes(3);
+});
+
+it('uses a preview that finishes preparing after a mid-play stall replaces the earlier startup wait', async () => {
+  h.platform = 'ios';
+  const closeUnusedStream = vi.fn();
+  let deliver!: (value: unknown) => void;
+  const resolve = vi.fn().mockResolvedValueOnce(result)
+    .mockImplementationOnce(() => new Promise(done => { deliver = done; }));
+  await act(async () => render(resolve));
+  await click();
+  let waitingAtStart = true;
+  const startupWait = { needed: () => waitingAtStart, playRequested: () => true, startAt: () => 0 };
+  act(() => { h.player.onSlowStart(startupWait); });
+  expect(resolve).toHaveBeenCalledTimes(2);
+  waitingAtStart = false;
+  const stalledMidPlay = { needed: () => true, playRequested: () => true, startAt: () => 41.5 };
+  act(() => { h.player.onSlowStart(stalledMidPlay); });
+  expect(resolve).toHaveBeenCalledTimes(2);
+  await act(async () => deliver({ ...result, url: 'http://127.0.0.1/small', playbackPreview: 'mobile', closeUnusedStream }));
+  expect(h.player).toMatchObject({ url: 'http://127.0.0.1/small', autoPlay: true, startAt: 41.5 });
+  expect(closeUnusedStream).not.toHaveBeenCalled();
 });
 
 it.each(['focus', 'background'])('keeps a started stream paused across %s changes', async mode => {

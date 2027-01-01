@@ -3,8 +3,9 @@ import test from 'node:test';
 import type { PluginResolveTarget } from '@cindy/plugin-protocol';
 import type { GhostInstallConsentPrompt } from '../../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { GhostSetupAssessment, InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
+import type { GhostManifest, GhostSetupAssessment, InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../../desktop/src/shared/pluginIdentity.js';
+import { customMarketPluginId, customMarketReleaseId } from '../../../../desktop/src/shared/pluginMarket.js';
 import { createSetupPluginWriter, setupPluginCatalog } from './setupPluginsCore.js';
 import { hostSetupPluginPorts, type SetupTransferPluginSources } from './setupTransferPluginsCore.js';
 
@@ -12,7 +13,7 @@ const alphaId = 'c' + 'a'.repeat(24);
 const betaId = 'c' + 'b'.repeat(24);
 const betaReplacement = 'c' + 'd'.repeat(24);
 const releaseId = 'c' + '1'.repeat(24);
-const manifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: 'alpha', name: 'Alpha', kind: 'chip', version: '1.0.0',
+const manifest: GhostManifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: 'alpha', name: 'Alpha', kind: 'chip', version: '1.0.0',
   entry: 'main.js', tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }] };
 const summary = (id: string, ghostId: string) => ({ id, ghostId, scope: 'public', namespace: null, organizationId: null,
   defaultInstall: false, currentRelease: { id: releaseId, version: '1.0.0', manifest, sizeBytes: 1, sha256: 'a'.repeat(64) } });
@@ -39,6 +40,7 @@ function fixture(overrides: Partial<SetupTransferPluginSources> = {}) {
       };
     },
     detail: async id => summary(id, 'alpha') as never,
+    async custom() { return []; },
     roster: () => [ghost],
     sourceNames: () => [],
     addSource: async () => assert.fail('No source is added'),
@@ -89,4 +91,73 @@ test('setupMissing reports labels only from unsatisfied groups, deduplicated, li
   ] } as unknown as GhostSetupAssessment;
   assert.deepEqual(fixture({ assess: () => assessment }).ports.setupMissing('alpha'), ['API key', 'Region']);
   assert.equal(fixture({ assess: () => ({ state: 'ready', revision: 1, groups: [] }) }).ports.setupMissing('alpha'), null);
+});
+
+function customMarketFixture() {
+  const customId = customMarketPluginId('team-market', 'alpha');
+  const customRelease = customMarketReleaseId('team-market', 'alpha', '1.0.0');
+  const officialDetails: string[] = [];
+  const officialTargets: PluginResolveTarget[][] = [];
+  const customRequests: string[][] = [];
+  const { calls, ports } = fixture({
+    roster: () => [],
+    async resolve(targets) {
+      officialTargets.push(targets);
+      return { currentOrganization: null, results: targets.map(target => ({ key: target.key, status: 'unavailable' as const })) };
+    },
+    async detail(pluginId) {
+      officialDetails.push(pluginId);
+      throwIpcError('NOT_FOUND', 'Plugin not found');
+    },
+    async custom(pluginIds) {
+      customRequests.push([...pluginIds]);
+      return pluginIds.filter(id => id === customId)
+        .map(id => ({ pluginId: id, releaseId: customRelease, version: '1.0.0', manifest }));
+    },
+  });
+  return { calls, ports, customId, customRelease, officialDetails, officialTargets, customRequests };
+}
+
+test('catalog includes a custom market plugin from an added source', async () => {
+  const { ports, customId, customRelease, officialDetails, officialTargets } = customMarketFixture();
+  const catalog = await setupPluginCatalog(ports, [snapshot('alpha', customId)], () => {});
+  assert.deepEqual([...catalog.keys()], [customId]);
+  assert.equal(catalog.get(customId)?.releaseId, customRelease);
+  assert.equal(catalog.get(customId)?.version, '1.0.0');
+  assert.deepEqual(officialDetails, []);
+  assert.equal(officialTargets.flat().some(target => 'pluginId' in target && target.pluginId === customId), false);
+});
+
+test('visible keeps a healthy custom market plugin when another custom market source fails in the same batch', async () => {
+  const healthyId = customMarketPluginId('healthy-market', 'alpha');
+  const failingId = customMarketPluginId('failing-market', 'beta');
+  const warnings: string[] = [];
+  const { ports } = fixture({
+    roster: () => [],
+    async resolve() { return { currentOrganization: null, results: [] }; },
+    async detail() { throwIpcError('NOT_FOUND', 'Plugin not found'); },
+    async custom(pluginIds) {
+      if (pluginIds.some(id => id === failingId)) throwIpcError('PRECONDITION_FAILED', 'Market source changed');
+      return pluginIds.filter(id => id === healthyId).map(id => ({
+        pluginId: id, releaseId: customMarketReleaseId('healthy-market', 'alpha', '1.0.0'), version: '1.0.0', manifest,
+      }));
+    },
+    warn(message) { warnings.push(message); },
+  });
+  assert.deepEqual(await ports.visible([healthyId, failingId]), [healthyId]);
+  assert.deepEqual(warnings, ['setup plugin lookup unavailable']);
+});
+
+test('plugin detail and install resolve a custom market plugin release from the custom source', async () => {
+  const { calls, ports, customId, customRelease, customRequests } = customMarketFixture();
+  const writer = createSetupPluginWriter(ports, () => {});
+  const detail = await writer.pluginDetail(customId);
+  assert.equal(detail.releaseId, customRelease);
+  assert.equal((detail.manifest as { id?: string }).id, 'alpha');
+  await writer.installPlugin(customId, { expectedReleaseId: customRelease, expectedManifest: manifest }, async () => true);
+  assert.ok(customRequests.some(ids => ids.includes(customId)));
+  assert.equal(calls.install.length, 1);
+  assert.equal(calls.install[0]![0], customId);
+  assert.deepEqual(calls.install[0]![1], { expectedReleaseId: customRelease, expectedManifest: manifest,
+    allowSourceReplacement: false });
 });

@@ -75,6 +75,13 @@ describe('buildHelpPrompt', () => {
     { role: 'user', content: 'not import, archive' },
   ];
 
+  it('explains the Worker restriction on guest messages in sharing help', () => {
+    const docs = HELP_KNOWLEDGE.filter(doc => doc.id === 'shared-tasks');
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain('Guest messages cannot trigger Worker assignments');
+    expect(prompt).toContain('the permission mode you selected for the task, including **Full access**');
+  });
+
   it('injects the locale name', () => {
     expect(buildHelpPrompt(history, 'zh-CN', 'claude-code', [])).toContain('Simplified Chinese');
     expect(buildHelpPrompt(history, 'ja', 'claude-code', [])).toContain('Japanese');
@@ -144,6 +151,16 @@ describe('buildHelpPrompt', () => {
     expect(prompt).toContain('You can still follow the task in Cindy');
     expect(prompt).toContain('Questions and approval requests still arrive');
     expect(prompt).not.toContain('receive the result in a new message when the task finishes');
+  });
+
+  it('explains silent run delivery and failure behavior consistently with the automation form', () => {
+    const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'scheduler');
+    expect(docs).toHaveLength(1);
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain("don't notify or auto-post to Feishu, WeCom, or groups by default");
+    expect(prompt).toContain('failures still follow your notification settings');
+    expect(prompt).toContain('the same error may not notify again until it recovers');
+    expect(prompt).not.toContain('failures still notify');
   });
 
   it.each(['claude-code', 'codex'] as const)(

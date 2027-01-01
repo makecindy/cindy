@@ -1,3 +1,4 @@
+import { isScopedPeer } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { VoiceExitDecision } from '../../shared/voiceConversation.js';
 import type { AgentKind } from '@cindy/maker-core';
@@ -13,7 +14,7 @@ import {
 
 const log = createLogger('voice-conversation');
 const TIMEOUT_MS = 2_000;
-type Route = { providerId: string; agentKind: AgentKind; model: string };
+type Route = { agentDeviceId?: string; providerId: string; agentKind: AgentKind; model: string };
 export type VoiceExitClassification = {
   callId: string;
   botId?: string;
@@ -117,20 +118,22 @@ async function readVoiceCompanionBindingRow(
     row.botStatus === 'deleting' ||
     row.source !== 'bot' ||
     row.remoteHostId ||
-    row.agentDeviceId
+    isProviderShareAgentDeviceId(row.agentDeviceId) ||
+    isScopedPeer(row.agentDeviceId)
   )
     return null;
   return row;
 }
 
-export async function readVoiceCompanionBinding(
+export async function readVoiceCompanionCallBinding(
   botId: string,
   sessionId: string,
-): Promise<Route | 'realtime-only' | null> {
+  mode: 'speech' | 'realtime' = 'realtime',
+): Promise<Route | 'remote' | 'subscription' | 'acp' | null> {
   const row = await readVoiceCompanionBindingRow(botId, sessionId);
   const providerId = row?.providerId?.trim();
   if (!row || !providerId) return null;
-  if (row.agentKind === 'acp') return 'realtime-only';
+  if (row.agentKind === 'acp') return row.agentDeviceId ? 'remote' : 'acp';
   const model = row.model?.trim();
   const agentKind =
     row.agentKind === 'cc' || row.agentKind === 'claude-code'
@@ -138,7 +141,22 @@ export async function readVoiceCompanionBinding(
       : row.agentKind === 'codex' || row.agentKind === 'pi'
         ? row.agentKind
         : null;
-  return model && agentKind ? { providerId, model, agentKind } : null;
+  if (!model || !agentKind) return null;
+  if (!row.agentDeviceId) return { providerId, model, agentKind };
+  if (mode === 'realtime') return 'remote';
+  if (agentKind === 'claude-code' && (providerId === 'anthropic' || /^anthropic-sub-[a-f0-9]{8}$/.test(providerId))) {
+    return 'subscription';
+  }
+  return { providerId, model, agentKind, agentDeviceId: row.agentDeviceId };
+}
+
+export async function readVoiceCompanionBinding(
+  botId: string,
+  sessionId: string,
+  mode: 'speech' | 'realtime' = 'realtime',
+): Promise<Route | 'realtime-only' | null> {
+  const binding = await readVoiceCompanionCallBinding(botId, sessionId, mode);
+  return typeof binding === 'string' ? 'realtime-only' : binding;
 }
 
 export async function isVoiceCompanionBindingValid(
@@ -148,8 +166,12 @@ export async function isVoiceCompanionBindingValid(
   return (await readVoiceCompanionBinding(botId, sessionId)) !== null;
 }
 
-export async function readVoiceCompanionRoute(botId: string, sessionId: string): Promise<Route | null> {
-  const binding = await readVoiceCompanionBinding(botId, sessionId);
+export async function readVoiceCompanionRoute(
+  botId: string,
+  sessionId: string,
+  mode: 'speech' | 'realtime' = 'realtime',
+): Promise<Route | null> {
+  const binding = await readVoiceCompanionBinding(botId, sessionId, mode);
   return binding === 'realtime-only' ? null : binding;
 }
 

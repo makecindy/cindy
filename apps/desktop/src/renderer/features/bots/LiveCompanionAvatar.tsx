@@ -6,6 +6,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useBotProfiles, useBotUnreadCounts, type BotProfile } from './botStore';
+import { botTopicUnreadCount } from './botTopicUnread';
 import { withoutBotHiddenLanes } from './botGroupLane';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots } from './companionCloudPresentation';
@@ -14,7 +15,7 @@ import { useBotGroupList } from './botGroupStore';
 import { useCompanionNestedTasks } from './useCompanionNestedTasks';
 import { taskCreatorFilterKey } from './cindyDeviceRoster';
 import { usePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
-import { isRemoteBotUnread } from './remoteBotRoster';
+import { remoteBotUnread } from './remoteBotRoster';
 import { resolveCompanionCatState, type CompanionCatState } from './companionCatState';
 import { companionCatTaskStatus } from './companionCatTaskStatus';
 import {
@@ -90,7 +91,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
 
   if (bot.deviceId) {
     const directActivity = sessionId ? islandActivity.get(sessionId) : undefined;
-    const unread = remote ? isRemoteBotUnread(remote) : false;
+    const unread = remote ? remoteBotUnread(remote).unread : false;
     const status = remote
       ? resolveTeammateStatus({
           unread,
@@ -112,8 +113,8 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     });
   }
 
-  const unread = (unreadByBotId[bot.id] ?? 0) > 0;
   const sessions = localBot && Array.isArray(localBot.sessions) ? localBot.sessions : [];
+  const unread = (unreadByBotId[bot.id] ?? 0) + botTopicUnreadCount({ sessions }) > 0;
   const canonicalActivity = sessionId ? islandActivity.get(sessionId) : undefined;
   const status = localBot
     ? resolveTeammateStatus({

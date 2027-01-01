@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,22 @@ import { createTerminalToolExecutor } from '../terminalToolAccess';
 import type { InstalledGhost } from '../../../shared/ghost';
 
 const execFileAsync = promisify(execFile);
+
+async function runWindowsTerminalFixture(args: string[], timeout: number): Promise<void> {
+  try {
+    await execFileAsync(process.execPath, args, { encoding: 'utf8', timeout, windowsHide: true });
+  } catch (cause) {
+    const error = cause as ExecFileException;
+    const summarize = (output?: string) => output === undefined ? 'unavailable'
+      : JSON.stringify(output.length > 512 ? '...' + output.slice(-512) : output);
+    throw new Error(
+      `Windows terminal fixture failed (args=${JSON.stringify(args)}, code=${error.code ?? 'unavailable'}, ` +
+      `signal=${error.signal ?? 'none'}, killed=${error.killed ?? 'unavailable'}, ` +
+      `stderr=${summarize(error.stderr)}, stdout=${summarize(error.stdout)})`,
+      { cause },
+    );
+  }
+}
 
 interface FakePty extends IPty {
   __triggerData: (chunk: string) => void;
@@ -606,6 +622,16 @@ describe('PtyManager.resize', () => {
     mgr.resize('t1', 0, 24);
     mgr.resize('t1', NaN, 40);
     mgr.resize('t1', 100, -1);
+    expect(lastSpawn!.__resizes).toEqual([]);
+  });
+
+  it('停止后、进程退出前 resize 忽略', () => {
+    const mgr = makeManager();
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner });
+    mgr.stop('t1');
+    expect(lastSpawn!.__killed).toBe(true);
+    mgr.resize('t1', 100, 30);
     expect(lastSpawn!.__resizes).toEqual([]);
   });
 
@@ -1593,24 +1619,18 @@ describe('terminal resources after shell exit', () => {
   it.skipIf(process.platform !== 'win32')('lets Node exit naturally after cmd closes, early stop, or dispose', async () => {
     const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
     for (const args of [[], ['--dispose'], ['--early-dispose'], ['--early-stop'], ['--ready-dispose']]) {
-      await execFileAsync(process.execPath, ['--import', 'tsx', fixture, ...args], {
-        encoding: 'utf8', timeout: 10_000, windowsHide: true,
-      });
+      await runWindowsTerminalFixture(['--import', 'tsx', fixture, ...args], 10_000);
     }
   }, 55_000);
 
   it.skipIf(process.platform !== 'win32')('reports PowerShell exit with a same-console background child and lets the terminal restart', async () => {
     const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
-    await execFileAsync(process.execPath, ['--import', 'tsx', fixture, '--background-child'], {
-      encoding: 'utf8', timeout: 20_000, windowsHide: true,
-    });
+    await runWindowsTerminalFixture(['--import', 'tsx', fixture, '--background-child'], 20_000);
   }, 22_000);
 
   it.skipIf(process.platform !== 'win32')('keeps the host alive with single exits and a usable retained terminal under concurrent create and stop stress', async () => {
     const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
-    await execFileAsync(process.execPath, ['--import', 'tsx', fixture, '--concurrent-stress'], {
-      encoding: 'utf8', timeout: 60_000, windowsHide: true,
-    });
+    await runWindowsTerminalFixture(['--import', 'tsx', fixture, '--concurrent-stress'], 60_000);
   }, 65_000);
 });
 

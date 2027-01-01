@@ -6,7 +6,7 @@ import type { PluginGroupLocalPorts } from './pluginGroupRuntime.js';
 
 export function desktopPluginGroupPorts(): PluginGroupLocalPorts {
   return {
-    listEngines: () => listPluginEngineViewsForAdmission(),
+    listEngines: listPluginEngineViewsForAdmission,
     async readQuota(engine) {
       if (engine.accounts?.methods.length) {
         const pool = await readPluginEnginePoolView(engine.providerId);
@@ -19,7 +19,7 @@ export function desktopPluginGroupPorts(): PluginGroupLocalPorts {
       }
       if (!engine.reportsUsage) return null;
       const usage = await readPluginHarnessUsage(engine.key);
-      return [{ eligible: true, usage: usage ?? undefined }];
+      return [{ eligible: true, providerId: engine.providerId, usage: usage ?? undefined }];
     },
   };
 }

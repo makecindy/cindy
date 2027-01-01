@@ -34,9 +34,10 @@ test('official settings validate the manager view down to each binding and prese
     capabilityPending: false, binding: null, defaultWorkspace: null };
   const hook = { enabled: false, status: 'disabled', url: '', lastError: null, lifecycleAnnouncement: false,
     workspaces: { project: '/project' }, binding: null, bindings: [], pendingBind: null, serverMultiTeam: false,
-    telegram: lane, feishu: lane, discord: lane, x: lane, wecom: lane, dingtalk: lane };
+    telegram: lane, feishu: lane, discord: lane, x: lane, wecom: lane, dingtalk: lane, taptap: lane };
   const withoutWecom = Object.fromEntries(Object.entries(hook).filter(([key]) => key !== 'wecom'));
   const withoutDingtalk = Object.fromEntries(Object.entries(hook).filter(([key]) => key !== 'dingtalk'));
+  const withoutTaptap = Object.fromEntries(Object.entries(hook).filter(([key]) => key !== 'taptap'));
   const codeOnly = { provider: 'wecom', state: 'pending', attemptId: 'attempt', bindingId: null, principalId: null,
     principalName: null, scopeId: null, scopeName: null, connectUrl: null, bindCode: 'ABCD-EFGH', expiresAt: 1,
     reason: null, remediationUrl: null, actions: ['cancel'] };
@@ -50,6 +51,10 @@ test('official settings validate the manager view down to each binding and prese
       contract(channel, { hook: { ...hook, dingtalk: { ...lane, enabled: true, binding: { ...codeOnly, provider: 'dingtalk' } } } },
         { hook: withoutDingtalk },
         { hook: { ...hook, dingtalk: { ...lane, binding: { ...codeOnly, provider: 'dingding' } } } });
+      contract(channel, { hook: { ...hook, taptap: { ...lane, enabled: true, binding: { ...codeOnly, provider: 'taptap',
+        state: 'awaiting_confirmation', bindCode: null, principalId: '10001', scopeId: '9001', actions: ['confirm', 'cancel'] } } } },
+        { hook: withoutTaptap },
+        { hook: { ...hook, taptap: { ...lane, binding: { ...codeOnly, provider: 'tap' } } } });
     }
   }
 });
@@ -92,15 +97,79 @@ test('provider probes keep cancellation, partial listings, protocol attempts and
 
 test('draft results preserve arbitrary document nodes but reject malformed attachments and tombstones', () => {
   const attachment = { id: 'a', name: 'one', mimeType: 'text/plain', size: 1, ext: 'txt', category: 'text', addedAt: 1 };
+  const sharedAttachment = { ...attachment, cacheUrlShared: true, stagedPathShared: true };
+  const annotatedAttachment = {
+    ...attachment,
+    category: 'image',
+    mimeType: 'image/png',
+    ext: '.png',
+    annotationStrokes: [
+      { points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'crop', points: [{ x: 0.1, y: 0.1 }, { x: 0.8, y: 0.8 }] },
+    ],
+    annotationImageSize: { width: 800, height: 600 },
+  };
+  const browserComment = {
+    id: 'bc-1',
+    markerNumber: 1,
+    pageUrl: 'https://example.com',
+    target: {
+      kind: 'element',
+      point: { x: 10, y: 20 },
+      viewport: { width: 1280, height: 720 },
+      region: null,
+      selectedText: null,
+      immediate: false,
+      targetTag: 'button',
+      targetLabel: 'Save',
+      targetRole: 'button',
+      targetSelector: '#save',
+      targetPath: 'html > body > button',
+      nearbyText: null,
+      themeVariant: 'light',
+      designBaseline: { styles: { color: '#000' }, editableText: null, provenance: { color: '.btn' } },
+      markerNumber: 1,
+    },
+    comment: 'fix alignment',
+    screenshot: {
+      id: 'shot-1',
+      name: 'browser-comment-1.png',
+      mimeType: 'image/png',
+      size: 512,
+      ext: '.png',
+      category: 'image',
+      mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+      addedAt: 1,
+    },
+    styleChanges: [{ property: 'color', previousValue: '#000', value: '#fff' }],
+  };
   const record = { sessionKey: 's', text: '', attachments: [attachment], revision: 2, updatedAt: 1,
     richDoc: { content: [{ type: 'paragraph', attrs: { custom: true } }] } };
   const list = { drafts: [record], revision: 2 };
   contract('maker:composer-draft:list', list, { ...list, clearedBySessionKey: { s: null } },
     { ...list, drafts: [{ ...record, attachments: [{ ...attachment, extra: true }] }] });
+  contract('maker:composer-draft:list', { ...list, drafts: [{ ...record, attachments: [sharedAttachment] }] },
+    { ...list, drafts: [{ ...record, attachments: [{ ...attachment, cacheUrlShared: 'yes' }] }] },
+    { ...list, drafts: [{ ...record, attachments: [{ ...attachment, stagedPathShared: 1 }] }] });
+  contract('maker:composer-draft:list', { ...list, drafts: [{ ...record, attachments: [annotatedAttachment] }] },
+    { ...list, drafts: [{ ...record, attachments: [{ ...annotatedAttachment, annotationStrokes: [{ kind: 'bogus', points: [{ x: 0, y: 0 }] }] }] }] },
+    { ...list, drafts: [{ ...record, attachments: [{ ...annotatedAttachment, annotationImageSize: { width: '800', height: 600 } }] }] });
+  contract('maker:composer-draft:list', { ...list, drafts: [{ ...record, browserComments: [browserComment] }] },
+    { ...list, drafts: [{ ...record, browserComments: [{ ...browserComment, target: { ...browserComment.target, kind: 'bogus' } }] }] },
+    { ...list, drafts: [{ ...record, browserComments: [{ ...browserComment, screenshot: { ...browserComment.screenshot, category: 'pdf' } }] }] });
   const clear = { applied: false, draft: null, revision: 2 };
   contract('maker:composer-draft:mutate', clear, { ...clear, draft: undefined });
   contract('maker:composer-draft:mutate', { ...clear, applied: true, draft: { ...record, richDoc: null }, attachment },
     { ...clear, attachment: { ...attachment, category: 'other' } });
+  contract('maker:composer-draft:mutate',
+    { ...clear, applied: true, draft: { ...record, richDoc: null, attachments: [sharedAttachment] }, attachment: sharedAttachment },
+    { ...clear, attachment: { ...attachment, stagedPathShared: 'true' } });
+  contract('maker:composer-draft:mutate',
+    { ...clear, applied: true, draft: { ...record, richDoc: null, attachments: [annotatedAttachment] }, attachment: annotatedAttachment },
+    { ...clear, attachment: { ...annotatedAttachment, annotationStrokes: 'bad' } });
+  contract('maker:composer-draft:mutate',
+    { ...clear, applied: true, draft: { ...record, richDoc: null, browserComments: [browserComment] } },
+    { ...clear, applied: true, draft: { ...record, richDoc: null, browserComments: [{ ...browserComment, extra: true }] } });
 });
 
 test('plugin interaction results validate remote cards, pending snapshots, mail previews, task routing and answer calls', () => {

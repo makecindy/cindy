@@ -104,7 +104,7 @@ describe('useReviewSource', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  it('flags lastTurnOutsideWorkspace only when the last turn has no in-workspace paths', () => {
+  it('flags lastTurnOutsideWorkspace when outside-workspace changes leave no reviewable diffs', () => {
     mocks.useReviewGitState.mockReturnValue(loadState({
       scope: { repoRoot: '/repo' },
       diffs: { unstaged: [], staged: [] },
@@ -119,9 +119,26 @@ describe('useReviewSource', () => {
     expect(result.current.lastTurnOutsideWorkspace).toBe(true);
 
     mocks.useLastTurnFilter.mockReturnValue({
-      paths: new Set(['inside.ts']), loading: false, partial: false, outsideWorkspace: true, refresh: vi.fn(),
+      paths: new Set(['link/inside.ts']), loading: false, partial: false, outsideWorkspace: true, refresh: vi.fn(),
     });
     rerender();
+    expect(result.current.rawDiffCount).toBe(0);
+    expect(result.current.lastTurnOutsideWorkspace).toBe(true);
+  });
+
+  it('does not flag lastTurnOutsideWorkspace when the last turn has reviewable in-workspace diffs', () => {
+    mocks.useReviewGitState.mockReturnValue(loadState({
+      scope: { repoRoot: '/repo' },
+      diffs: { unstaged: [diff('inside.ts')], staged: [] },
+    }));
+    mocks.useLastTurnFilter.mockReturnValue({
+      paths: new Set(['inside.ts']), loading: false, partial: false, outsideWorkspace: true, refresh: vi.fn(),
+    });
+    const { result } = renderHook(() => useReviewSource(
+      { kind: 'last-turn' }, 'session-1',
+      { hideWhitespace: false, deviceLinkDeviceId: null, remoteHostId: null },
+    ));
+    expect(result.current.rawDiffCount).toBe(1);
     expect(result.current.lastTurnOutsideWorkspace).toBe(false);
   });
 
@@ -162,9 +179,9 @@ describe('useReviewSource', () => {
     ]));
     expect(result.current.isPartial).toBe(true);
     expect(result.current.partialReasons).toEqual(['outside-workspace']);
-    expect(mocks.useReviewGitState).toHaveBeenCalledWith(null, false, null, null);
-    expect(mocks.useReviewCommitDiff).toHaveBeenCalledWith(null, null, false, null, null);
-    expect(mocks.useReviewBranchDiff).toHaveBeenCalledWith(null, null, false, false, null, null);
+    expect(mocks.useReviewGitState).toHaveBeenCalledWith(null, false, null, null, true, null);
+    expect(mocks.useReviewCommitDiff).toHaveBeenCalledWith(null, null, false, null, null, true, null);
+    expect(mocks.useReviewBranchDiff).toHaveBeenCalledWith(null, null, false, false, null, null, null);
   });
 
   it('fails closed for remote historical snapshots without calling the local IPC', async () => {

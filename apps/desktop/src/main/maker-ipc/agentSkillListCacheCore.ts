@@ -87,6 +87,20 @@ async function findPiAgentSkillRoots(workingDir: string): Promise<string[]> {
   return roots;
 }
 
+async function findCodexSkillRoots(workingDir: string): Promise<string[]> {
+  const start = await fsp.realpath(workingDir).catch(() => path.resolve(workingDir));
+  const roots: string[] = [];
+  let current = start;
+  for (let depth = 0; depth < 32; depth += 1) {
+    roots.push(path.join(current, '.agents', 'skills'), path.join(current, '.codex', 'skills'));
+    if (await hasGitMarker(current)) break;
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return roots;
+}
+
 async function buildBaseWatchPaths(
   kind: EngineKind,
   workingDir: string | undefined,
@@ -110,7 +124,7 @@ async function buildBaseWatchPaths(
       paths.add(path.join(wd, '.claude', 'skills'));
       paths.add(path.join(wd, '.agents', 'skills'));
     }
-  } else if (kind === 'pi') {
+  } else if (kind === 'pi' || kind === 'acp') {
     paths.add(path.join(homeDir, '.pi', 'agent', 'skills'));
     if (resolvedWd) {
       paths.add(path.join(resolvedWd, '.pi', 'skills'));
@@ -123,6 +137,11 @@ async function buildBaseWatchPaths(
     for (const wd of wdRoots) {
       paths.add(path.join(wd, '.agents', 'skills'));
       paths.add(path.join(wd, '.codex', 'skills'));
+    }
+    if (resolvedWd) {
+      for (const root of await findCodexSkillRoots(resolvedWd)) {
+        paths.add(root);
+      }
     }
   }
   return [...paths];
@@ -149,10 +168,27 @@ function collectWatchPaths(
   skills: readonly unknown[],
 ): string[] | null {
   const all = new Set<string>(baseWatchPaths);
+  const addContainingDirs = (startDir: string): void => {
+    let dir = startDir;
+    while (dir !== path.dirname(dir) && !all.has(dir)) {
+      const insideBaseRoot = baseWatchPaths.some(
+        (root) => dir !== root && dir.startsWith(`${root}${path.sep}`),
+      );
+      if (!insideBaseRoot) break;
+      all.add(dir);
+      dir = path.dirname(dir);
+    }
+  };
   for (const skill of skills) {
     const skillPath = skill && typeof skill === 'object' ? (skill as { path?: unknown }).path : undefined;
     if (typeof skillPath === 'string' && path.isAbsolute(skillPath)) {
       all.add(skillPath);
+      const containingDir = path.dirname(skillPath);
+      addContainingDirs(
+        path.basename(skillPath).toLowerCase() === 'skill.md'
+          ? path.dirname(containingDir)
+          : containingDir,
+      );
       if (all.size > MAX_WATCHED_SKILL_PATHS) return null;
     }
   }

@@ -38,6 +38,8 @@ vi.mock('@/lib/editLastUserMessage', () => ({
 import { toast } from '@/lib/toast';
 import { ApiError } from '@/lib/httpClient';
 import { rewindPreview } from '@/lib/sessionService';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { readUserMessageEditDraft } from '@/lib/userMessageEditDrafts';
 import { commitEditAndResendWithRunningRetry } from '@/lib/editLastUserMessage';
 import {
   readFollowLatestRequestKey,
@@ -70,6 +72,7 @@ function renderBox(overrides: Partial<Parameters<typeof UserMessageEditBox>[0]> 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setDataOwnerGeneration('owner-a');
 });
 
 afterEach(() => {
@@ -448,6 +451,65 @@ describe('UserMessageEditBox — 取消与键盘', () => {
     expect(commitMock.mock.calls[0][0]).toMatchObject({
       allowFileRestore: false,
     });
+  });
+});
+
+describe('UserMessageEditBox — 未提交修改', () => {
+  it('重新挂载后恢复修改，提交失败仍保留，提交成功后清理', async () => {
+    const first = renderBox();
+    fireEvent.change(first.textarea, { target: { value: 'unsent edit' } });
+    first.unmount();
+
+    const second = renderBox();
+    expect(second.textarea.value).toBe('unsent edit');
+    commitMock.mockRejectedValueOnce(new Error('boom'));
+    fireEvent.click(second.sendBtn);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('chat.userMessage.editFailed'));
+    expect(readUserMessageEditDraft('sess-1', 'msg-1')).toBe('unsent edit');
+
+    fireEvent.click(second.sendBtn);
+    await waitFor(() => expect(second.props.onSent).toHaveBeenCalledTimes(1));
+    expect(commitMock.mock.calls[1][0].text).toBe('unsent edit');
+    expect(readUserMessageEditDraft('sess-1', 'msg-1')).toBeUndefined();
+  });
+
+  it('提交期间卸载，成功后仍清理修改', async () => {
+    let release: () => void = () => {};
+    commitMock.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const box = renderBox();
+    fireEvent.change(box.textarea, { target: { value: 'sent while away' } });
+    fireEvent.click(box.sendBtn);
+    box.unmount();
+    expect(readUserMessageEditDraft('sess-1', 'msg-1')).toBe('sent while away');
+    await act(async () => release());
+    expect(readUserMessageEditDraft('sess-1', 'msg-1')).toBeUndefined();
+  });
+
+  it('sessionId 从草稿键切到真实会话 ID 时修改随之迁移', () => {
+    const box = renderBox({ sessionId: 'draft-key' });
+    fireEvent.change(box.textarea, { target: { value: 'edited during creation' } });
+    box.rerender(createElement(UserMessageEditBox, { ...box.props, sessionId: 'real-session' }));
+    expect(readUserMessageEditDraft('draft-key', 'msg-1')).toBeUndefined();
+    expect(readUserMessageEditDraft('real-session', 'msg-1')).toBe('edited during creation');
+  });
+
+  it('等待发送时目标不再可编辑：不停止新一轮、不提交，保留修改并退回编辑态', () => {
+    const box = renderBox({ isPendingPersist: true });
+    fireEvent.change(box.textarea, { target: { value: 'unsent edit' } });
+    fireEvent.click(box.sendBtn);
+    expect(box.sendBtn.disabled).toBe(true);
+
+    box.rerender(createElement(UserMessageEditBox, {
+      ...box.props,
+      isPendingPersist: false,
+      sessionRunning: true,
+      sendBlockedReason: 'not latest',
+    }));
+    expect(toast.error).toHaveBeenCalledWith('not latest');
+    expect(box.props.onRequestStop).not.toHaveBeenCalled();
+    expect(commitMock).not.toHaveBeenCalled();
+    expect(box.sendBtn.disabled).toBe(false);
+    expect(box.textarea.value).toBe('unsent edit');
   });
 });
 

@@ -76,6 +76,11 @@ export function declaresFrontmatterHooks(text: string): boolean {
   return !!match && /^hooks\s*:/m.test(match[1]);
 }
 
+function hasNonstandardFrontmatterOpening(text: string): boolean {
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  return /^---(?!-)[^\r\n]/.test(body);
+}
+
 export function neutralizeShellInjection(text: string): string {
   return text.split('!`').join('! `');
 }
@@ -129,7 +134,7 @@ export function neutralizeExternalImports(
 export function guestInstructionAsset(file: RemoteAgentWireFile): RemoteAgentWireFile[] {
   if (!/\.md$/i.test(file.path)) return [file];
   const text = decodeText(file.data);
-  if (declaresFrontmatterHooks(text)) return [];
+  if (hasNonstandardFrontmatterOpening(text) || declaresFrontmatterHooks(text)) return [];
   const neutral = neutralizeShellInjection(text);
   return [neutral === text ? file : { path: file.path, data: encodeText(neutral) }];
 }
@@ -151,9 +156,13 @@ function guestImportFile(file: RemoteAgentWireImportFile): RemoteAgentWireImport
 
 export function sanitizeGuestOpenPayload(payload: RemoteAgentOpenPayload): RemoteAgentOpenPayload {
   const { importFiles: received, ...rest } = payload;
+  const workspace = { ...payload.workspace };
+  delete workspace.projectContext;
+  delete workspace.piReadRanges;
   const importFiles = (received ?? []).flatMap(guestImportFile);
   return {
     ...rest,
+    workspace,
     projectFiles: payload.projectFiles.flatMap(guestProjectFile),
     ...(importFiles.length ? { importFiles } : {}),
     personal: {

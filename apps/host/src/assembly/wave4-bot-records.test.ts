@@ -84,7 +84,7 @@ test('companion memory and collaboration settings require the original writer an
     heldReason: () => null, captureDocument: () => null, maker: () => null, orca: () => null });
   const assembly = testAssemblyContext({ profileDir: profile, admission, localDbAdmission,
     ...wireWave4BotRecords({ captureMaintenance: () => null, admission, agentGraph: { maker }, inputQueue: { refreshCompanionResources() {} },
-      hostLog: createLogger('bot-settings-test'), captureWave4: idle.capture, captureOfficialIm: () => null, sessionControlAdmission: undefined, telegram: null }) });
+      hostLog: createLogger('bot-settings-test'), captureWave4: idle.capture, eventHub: createEventHub(), servicePath: Promise.resolve(), companionAssembly: null, hostCompanionImCleanup: { assertCleanable: () => assert.fail('no companion is deleted here'), cleanupForBot: () => assert.fail('no companion is deleted here') } }) });
   const bindings = wave4BotRecordsFamily.bind(assembly);
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;
   const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: localDbAdmission.readOwnerStamp,
@@ -323,7 +323,7 @@ async function records(context: TestContext) {
   assert.ok(HOST_FAMILY_ASSEMBLY.includes(wave4BotRecordsFamily));
   const assembly = testAssemblyContext({ profileDir: profile, admission: lease, localDbAdmission: authority,
     ...wireWave4BotRecords({ captureMaintenance: () => null, admission: lease, agentGraph: null, inputQueue: { refreshCompanionResources() {} },
-      hostLog: createLogger('bot-records-test'), captureWave4: owners.capture, captureOfficialIm: () => null, sessionControlAdmission: undefined, telegram: null }) });
+      hostLog: createLogger('bot-records-test'), captureWave4: owners.capture, eventHub: createEventHub(), servicePath: Promise.resolve(), companionAssembly: null, hostCompanionImCleanup: { assertCleanable: () => assert.fail('no companion is deleted here'), cleanupForBot: () => assert.fail('no companion is deleted here') } }) });
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;
   const mismatches: string[] = [];
   t.after(() => assert.deepEqual(mismatches, []));

@@ -443,3 +443,24 @@ it('reuses the same effect nodes until the animation changes shape', async () =>
   display.advanceTo(150);
   expect(fx.childElementCount).toBe(0);
 });
+
+it.each(['before', 'after'])('clears completion effects when focus is lost %s settling to idle', async (blur) => {
+  const sdk = await loadCompanionPortraitSdk();
+  const raf = installManualRaf();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const host = document.body.appendChild(document.createElement('span'));
+  const avatar = acquireCompanionPortraitHub(sdk, 'surface:first').mount(host, 'cat');
+  const fx = sdk.PARTNER_MAP.cat.bindRig(host).fx!;
+  avatar.setState('done', { poke: false });
+  raf.step(16);
+  expect(fx.querySelector('path')).not.toBeNull();
+
+  if (blur === 'after') avatar.setState('idle');
+  focus.mockReturnValue(false);
+  window.dispatchEvent(new Event('blur'));
+  if (blur === 'before') avatar.setState('idle');
+  raf.step(32);
+  expect(fx.childElementCount).toBe(0);
+  expect(raf.pendingCount()).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});

@@ -105,7 +105,7 @@ export function createHostShareExecutorOutbound(deps: HostShareExecutorOutboundD
     sameRegion: deps.sameRegion,
     ...(deps.crossRegion ? { crossRegion: deps.crossRegion } : {}),
     ...(deps.restarting ? { restarting: deps.restarting } : {}),
-    wanted: sessionId => outbound?.active(sessionId) ?? false,
+    wanted: (sessionId, memberKey) => outbound?.active(sessionId, memberKey) ?? false,
     changes: deps.changes,
     ...(deps.setTimer ? { setTimer: deps.setTimer } : {}),
     ...(deps.now ? { now: deps.now } : {}),

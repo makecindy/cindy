@@ -115,7 +115,10 @@ function BotGroupProcessContent({ cacheKey, process, deviceId, onResult }: {
   const settledCached = attempt === 0 && Boolean(initialCached?.closed && !initialCached.result.failed);
   const revoked = useSyncExternalStore(revokedDevicesStore.subscribe,
     () => !!deviceId && !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId));
+  const wasRevokedRef = useRef(false);
   useEffect(() => {
+    const restoredFromRevocation = wasRevokedRef.current && !revoked;
+    wasRevokedRef.current = revoked;
     if (revoked) {
       const failedResult = { messages: [], failed: true };
       resultRef.current = failedResult;
@@ -124,7 +127,7 @@ function BotGroupProcessContent({ cacheKey, process, deviceId, onResult }: {
       setLoading(false);
       return;
     }
-    if (settledCached) {
+    if (settledCached && !restoredFromRevocation) {
       setLoading(false);
       return;
     }

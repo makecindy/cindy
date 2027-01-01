@@ -57,7 +57,7 @@ async function awaitHostHello(hello: Promise<void>) {
   }
 }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, options: { extraDesktops?: string[] } = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-plugin-sync-')));
   const profile = path.join(base, 'host');
   fs.mkdirSync(profile);
@@ -65,7 +65,7 @@ async function setup(t: TestContext) {
   configureHostOwner({ userDataDir: profile, ownerId: 'sync-owner' });
   const hostHello = Promise.withResolvers<void>();
   const relay = await startClassicDeviceLinkRelay({
-    devices: ['host', 'desktop', 'phone'],
+    devices: ['host', 'desktop', 'phone', ...(options.extraDesktops ?? [])],
     onHello: (id: string) => { if (id === 'host') hostHello.resolve(); },
   } as never);
   const state = { held: null as string | null, received: 0 };
@@ -81,6 +81,7 @@ async function setup(t: TestContext) {
   } as never);
   const keyFile = path.join(profile, 'owners', 'sync-owner', DEVICE_SYNC_KEY_FILE_NAME);
   const hostGhosts = [plugin('notes'), plugin('plain', false)];
+  const hostDelivered: Array<{ type: string; requestId: string; peer: string; data: unknown }> = [];
   const sync = createHostPluginDeviceSync({
     scope: () => 'sync-owner',
     active: () => !state.held,
@@ -88,7 +89,11 @@ async function setup(t: TestContext) {
     codec,
     getGhost: id => hostGhosts.find(ghost => ghost.instanceKey === id) ?? null,
     listGhosts: () => hostGhosts,
-    deliver: async (_ghost, _message, isCurrent) => isCurrent(),
+    deliver: async (_ghost, message, isCurrent) => {
+      if (!isCurrent()) return false;
+      hostDelivered.push(message as typeof hostDelivered[number]);
+      return true;
+    },
     log: { warn() {} },
   });
   const observed: HostPluginDeviceSync = {
@@ -108,47 +113,53 @@ async function setup(t: TestContext) {
     client.start();
     return client;
   };
-  const desktop = connect('desktop', 'darwin');
-  const desktopGhost = plugin('notes');
-  const delivered: Array<{ type: string; requestId: string; peer: string; data: unknown }> = [];
-  const desktopKeys = new DeviceSyncKeyStore({
-    filePath: () => path.join(base, 'desktop', DEVICE_SYNC_KEY_FILE_NAME),
-    isEncryptionAvailable: () => true,
-    encrypt: value => mask(Buffer.from(value, 'utf8')),
-    decrypt: bytes => mask(bytes).toString('utf8'),
-  });
-  const desktopSync = new PluginDeviceSync({
-    scope: () => 'desktop-owner',
-    keys: desktopKeys,
-    getGhost: id => (id === 'notes' ? desktopGhost : null),
-    listGhosts: () => [desktopGhost],
-    deliver: async (_ghost, message, isCurrent) => {
-      if (!isCurrent()) return false;
-      delivered.push(message as typeof delivered[number]);
-      return true;
-    },
-    log: { warn() {} },
-  });
-  const sendToHost = (peer: string, frame: unknown) => desktop.sendPush(peer, PLUGIN_SYNC_CHANNEL, frame);
-  const desktopAccess = new PluginSyncAccess({
-    eligible: peer => peer === 'host', revokedByRemote: () => false,
-    invalidate: peer => desktopSync.invalidatePeer(peer), send: sendToHost,
-  });
-  desktopSync.connect({
-    self: () => 'desktop', peers: () => [{ deviceId: 'host', deviceName: 'host' }],
-    allowed: peer => desktopAccess.allowed(peer), send: sendToHost,
-  });
-  desktopSync.setActive(true);
-  desktop.onFrame(env => {
-    const push = env.kind === 'push' ? env.payload as { channel?: unknown; payload?: unknown } : null;
-    if (!env.src || push?.channel !== PLUGIN_SYNC_CHANNEL) return;
-    if (!desktopAccess.receive(env.src, push.payload)) void desktopSync.receive(env.src, push.payload);
-  });
+  const desktopSyncs: PluginDeviceSync[] = [];
+  const createDesktopPeer = (id: string) => {
+    const peerClient = connect(id, 'darwin');
+    const peerGhost = plugin('notes');
+    const peerDelivered: Array<{ type: string; requestId: string; peer: string; data: unknown }> = [];
+    const peerKeys = new DeviceSyncKeyStore({
+      filePath: () => path.join(base, id, DEVICE_SYNC_KEY_FILE_NAME),
+      isEncryptionAvailable: () => true,
+      encrypt: value => mask(Buffer.from(value, 'utf8')),
+      decrypt: bytes => mask(bytes).toString('utf8'),
+    });
+    const peerSync = new PluginDeviceSync({
+      scope: () => `${id}-owner`,
+      keys: peerKeys,
+      getGhost: ghostId => (ghostId === 'notes' ? peerGhost : null),
+      listGhosts: () => [peerGhost],
+      deliver: async (_ghost, message, isCurrent) => {
+        if (!isCurrent()) return false;
+        peerDelivered.push(message as typeof peerDelivered[number]);
+        return true;
+      },
+      log: { warn() {} },
+    });
+    desktopSyncs.push(peerSync);
+    const sendToHost = (peer: string, frame: unknown) => peerClient.sendPush(peer, PLUGIN_SYNC_CHANNEL, frame);
+    const peerAccess = new PluginSyncAccess({
+      eligible: peer => peer === 'host', revokedByRemote: () => false,
+      invalidate: peer => peerSync.invalidatePeer(peer), send: sendToHost,
+    });
+    peerSync.connect({
+      self: () => id, peers: () => [{ deviceId: 'host', deviceName: 'host' }],
+      allowed: peer => peerAccess.allowed(peer), send: sendToHost,
+    });
+    peerSync.setActive(true);
+    peerClient.onFrame(env => {
+      const push = env.kind === 'push' ? env.payload as { channel?: unknown; payload?: unknown } : null;
+      if (!env.src || push?.channel !== PLUGIN_SYNC_CHANNEL) return;
+      if (!peerAccess.receive(env.src, push.payload)) void peerSync.receive(env.src, push.payload);
+    });
+    return { client: peerClient, keys: peerKeys, sync: peerSync, delivered: peerDelivered };
+  };
+  const { client: desktop, keys: desktopKeys, sync: desktopSync, delivered } = createDesktopPeer('desktop');
   const phone = connect('phone', 'ios');
 
   t.after(async () => {
     detach();
-    desktopSync.reset();
+    for (const peerSync of desktopSyncs) peerSync.reset();
     for (const client of clients) client.stop();
     await host.stop();
     await relay.close();
@@ -179,7 +190,10 @@ async function setup(t: TestContext) {
     await until(() => result !== undefined);
     return result;
   };
-  return { host, sync, state, keyFile, delivered, desktop, desktopSync, status, request, pinned, pair, settledPromptly };
+  return {
+    host, sync, state, keyFile, delivered, hostDelivered, desktop, desktopSync, createDesktopPeer,
+    status, request, pinned, pair, settledPromptly,
+  };
 }
 
 test('a Host plugin pairs with a desktop over the device link and completes a request with only an encrypted key on disk', async t => {
@@ -257,4 +271,54 @@ test('a desktop that revoked this Host must answer a fresh authorization before 
   await until(() => f.delivered.length === 2);
   assert.deepEqual(await f.desktopSync.handle('notes', { op: 'reply', requestId: f.delivered[1]!.requestId, data: 'ok' }), { ok: true });
   assert.deepEqual(await reply, { ok: true, data: 'ok' });
+});
+
+test('resuming after a profile hold reloads peer keys pinned by desktop on disk so paired peers can sync immediately', async t => {
+  const f = await setup(t, { extraDesktops: ['desktop-two'] });
+  const peerTwo = f.createDesktopPeer('desktop-two');
+  await until(() => peerTwo.client.getStatus() === 'online');
+  await f.pair();
+
+  f.state.held = HOLD_REASON;
+  f.sync.refresh();
+  assert.equal((await f.status()).online, false);
+
+  const localDesktopKeys = new DeviceSyncKeyStore({
+    filePath: () => f.keyFile,
+    isEncryptionAvailable: () => true,
+    encrypt: value => Buffer.from(codec.encrypt(value), 'base64'),
+    decrypt: bytes => codec.decrypt(bytes.toString('base64')),
+  });
+  await localDesktopKeys.prepare();
+  await peerTwo.keys.prepare();
+  await localDesktopKeys.pinPeerPublicKey('desktop-two', peerTwo.keys.getIdentity().publicKey);
+  await peerTwo.keys.pinPeerPublicKey('host', localDesktopKeys.getIdentity().publicKey);
+
+  f.state.held = null;
+  f.sync.refresh();
+  assert.equal((await f.status()).online, true);
+  let peerIds: string[] = [];
+  for (let turn = 0; turn < 200_000 && !peerIds.includes('desktop-two'); turn++) {
+    peerIds = (await f.status()).peers.map(peer => peer.deviceId);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.ok(peerIds.includes('desktop-two'));
+
+  const inbound = peerTwo.sync.handle('notes', { op: 'request', peer: 'host', data: { ask: 'from-peer-two' } });
+  await until(() => f.hostDelivered.length === 1);
+  const incoming = f.hostDelivered[0]!;
+  assert.deepEqual(
+    { type: incoming.type, peer: incoming.peer, data: incoming.data },
+    { type: 'device-sync-request', peer: 'desktop-two', data: { ask: 'from-peer-two' } },
+  );
+  assert.deepEqual(await f.sync.handle('notes', { op: 'reply', requestId: incoming.requestId, data: { notes: 3 } }), { ok: true });
+  assert.deepEqual(await inbound, { ok: true, data: { notes: 3 } });
+
+  const outbound = f.sync.handle('notes', { op: 'request', peer: 'desktop-two', data: { ask: 'from-host' } });
+  await until(() => peerTwo.delivered.length === 1);
+  assert.deepEqual(
+    await peerTwo.sync.handle('notes', { op: 'reply', requestId: peerTwo.delivered[0]!.requestId, data: { ok: 1 } }),
+    { ok: true },
+  );
+  assert.deepEqual(await outbound, { ok: true, data: { ok: 1 } });
 });

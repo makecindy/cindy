@@ -76,7 +76,7 @@ mountPage({
       );
     }
     return (
-      <div className="mx-auto max-w-[740px] p-6">
+      <div className="mx-auto h-screen max-w-[740px] overflow-y-auto p-6">
         <KeyboardShortcutsSection onSelectTab={noop} />
       </div>
     );

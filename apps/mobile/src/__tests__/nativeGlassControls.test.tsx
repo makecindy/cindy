@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { NativeChromeButton } from "../platform/chrome/NativeChromeButton.ios";
 import { LoginNativeButton } from "../components/LoginNativeButton.ios";
 import { ShareImageNativeButton } from "../session/ShareImageNativeButton.ios";
+import { CompanionThreadPinButton } from "../session/CompanionThreadPinButton.ios";
 import { useNativeGlassButtonStyle } from "../platform/chrome/nativeGlassButtonStyle.ios";
 import { NewTaskSelectionSheet } from "../session/NewTaskSelectionSheet.ios";
 import { ContextSheetFooterButton, ContextSheetInfoCard, ContextSheetRow } from "../session/ContextSheet.ios";
@@ -15,7 +16,7 @@ import { NativePreviewHeader } from "../session/PreviewNativeChrome.ios";
 import { buildHomeDisplayPullDownActions, homeDisplayActionPatch, type HomeDisplayMenuState } from "../session/homeChromeMenus";
 import type { NewTaskSelectionSheetProps } from "../session/NewTaskSelectionSheet";
 
-const state = vi.hoisted(() => ({ glass: true, mode: "light", toggleRenders: 0 }));
+const state = vi.hoisted(() => ({ glass: true, mode: "light", toggleRenders: 0, rail: false }));
 vi.mock("@/theme", () => ({
   navigationChrome: {
     target: 44,
@@ -65,7 +66,7 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("@/platform/chrome/SystemNavigationBack", () => ({
   SystemNavigationBack: () => null,
-  useSystemNavigationBack: () => false,
+  useSystemNavigationBack: () => state.rail,
 }));
 vi.mock("@/session/ComposerSheet", () => ({
   ComposerSheet: ({ children, footer }: any) => <div>{children}{footer}</div>,
@@ -83,8 +84,8 @@ vi.mock("@/session/ComposerNativeSection", () => ({
 vi.mock("@/session/newSessionMessages", () => ({ newSessionText: (key: string) => key }));
 vi.mock("@/components/AppText", () => ({ Text: ({ children }: any) => <span>{children}</span> }));
 vi.mock("react-native", () => ({
-  View: ({ children, style, pointerEvents }: any) => (
-    <div data-rn-style={JSON.stringify(style)} data-pointer-events={pointerEvents}>{children}</div>
+  View: ({ children, style, pointerEvents, onTouchStart }: any) => (
+    <div data-rn-style={JSON.stringify(style)} data-pointer-events={pointerEvents} onTouchStart={onTouchStart}>{children}</div>
   ),
   Image: () => null,
 }));
@@ -162,9 +163,10 @@ vi.mock("@expo/ui/swift-ui", async () => {
       <span data-label-style={JSON.stringify(modifiers)}>{title}</span>
     ),
     ProgressView: ({ modifiers }: any) => <span role="progressbar" data-progress-style={JSON.stringify(modifiers)} />,
-    Button: ({ children, label, onPress, testID, modifiers = [] }: any) => (
+    Button: ({ children, label, systemImage, onPress, testID, modifiers = [] }: any) => (
       <button
         data-testid={testID}
+        data-system-image={systemImage}
         data-button-style={JSON.stringify(modifiers)}
         disabled={modifiers.some((m: any) => m.name === "disabled" && m.value)}
         onClick={onPress}
@@ -229,6 +231,7 @@ afterEach(() => {
   state.glass = true;
   state.mode = "light";
   state.toggleRenders = 0;
+  state.rail = false;
 });
 function mount(children: ReactNode) {
   const host = document.createElement("div");
@@ -263,7 +266,7 @@ it.each(["clip.mp4", "Antigravity-English-UI-Cindy-Animated-Product-Walkthrough.
     const hostLayout = (node: Element) => JSON.parse(node.getAttribute("data-host-layout")!);
 
     expect(closeHost.nextElementSibling).toBe(titleSlot);
-    expect(titleSlot.nextElementSibling).toBe(menuHost);
+    expect(titleSlot.nextElementSibling).toBe(menuHost.parentElement);
     expect(JSON.parse(row.getAttribute("data-rn-style")!)).toMatchObject({ flexDirection: "row", gap: 8 });
     expect(titleSlot.getAttribute("data-pointer-events")).toBe("none");
     expect(JSON.parse(titleSlot.getAttribute("data-rn-style")!)).toMatchObject({
@@ -302,6 +305,77 @@ it("keeps the preview actions available when the title is omitted", () => {
   act(() => host.querySelector<HTMLButtonElement>('[data-testid="preview.more"] button')!.click());
   expect(close).toHaveBeenCalledOnce();
   expect(fileInfo).toHaveBeenCalledOnce();
+});
+
+it("lets the whole preview menu circle open the menu, not just the ellipsis", () => {
+  const host = mount(<NativePreviewHeader
+    name="photo.png"
+    onClose={vi.fn()}
+    closeLabel="Close"
+    closeDisabled={false}
+    closeTestID="preview.close"
+    moreLabel="More"
+    actions={[{ key: "fileInfo", label: "File info", onPress: vi.fn() }]}
+  />);
+  const icon = host.querySelector('[data-testid="preview.more"] [data-system-name="ellipsis"]')!;
+  expect(JSON.parse(icon.getAttribute("data-image-style")!)).toEqual([
+    { name: "frame", value: { width: 44, height: 44 } },
+    { name: "contentShape", value: "circle" },
+  ]);
+});
+
+it("lets the whole home display circle open the menu, not just the icon", () => {
+  const host = mount(<HomeDisplayMenu actions={[]} onAction={vi.fn()} accessibilityLabel="Display">
+    <span data-testid="home.displayIcon" />
+  </HomeDisplayMenu>);
+  const label = host.querySelector('[data-testid="home.displaySettingsButton"] [data-testid="home.displayIcon"]')!.parentElement!;
+  expect(JSON.parse(label.getAttribute("data-rn-style")!)).toEqual({
+    width: 44, height: 44, alignItems: "center", justifyContent: "center",
+  });
+});
+
+it("reports a touch on the preview menu but not on the other header controls", () => {
+  const onMenuTouch = vi.fn();
+  const host = mount(<NativePreviewHeader
+    name="clip.mp4"
+    onClose={vi.fn()}
+    closeLabel="Close"
+    closeDisabled={false}
+    closeTestID="preview.close"
+    moreLabel="More"
+    onMenuTouch={onMenuTouch}
+    actions={[{ key: "fileInfo", label: "File info", onPress: vi.fn() }]}
+  />);
+  const touch = (testID: string) => act(() => {
+    host.querySelector(`[data-testid="${testID}"]`)!.dispatchEvent(new Event("touchstart", { bubbles: true }));
+  });
+  touch("preview.close");
+  touch("preview.title");
+  expect(onMenuTouch).not.toHaveBeenCalled();
+  touch("preview.more");
+  expect(onMenuTouch).toHaveBeenCalledOnce();
+});
+
+it("holds the preview controls while the side-rail toolbar menu is mounted, since it cannot report touches", () => {
+  const onRailMenu = vi.fn();
+  const onMenuTouch = vi.fn();
+  const props = {
+    name: "clip.mp4", onClose: vi.fn(), closeLabel: "Close", closeDisabled: false, closeTestID: "preview.close",
+    moreLabel: "More", actions: [{ key: "fileInfo", label: "File info", onPress: vi.fn() }],
+  };
+  mount(<NativePreviewHeader {...props} standalone={false} onMenuTouch={onMenuTouch} onRailMenu={onRailMenu} />);
+  expect(onRailMenu).not.toHaveBeenCalled();
+  const root = roots.at(-1)!;
+  state.rail = true;
+  act(() => root.render(<NativePreviewHeader {...props} standalone={false} onMenuTouch={onMenuTouch} onRailMenu={onRailMenu} />));
+  expect(onRailMenu.mock.calls).toEqual([[true]]);
+  act(() => root.render(<NativePreviewHeader {...props} standalone={false} onMenuTouch={() => onMenuTouch()}
+    onRailMenu={active => onRailMenu(active)} />));
+  expect(onRailMenu.mock.calls).toEqual([[true]]);
+  act(() => root.unmount());
+  roots.splice(roots.indexOf(root), 1);
+  expect(onRailMenu.mock.calls).toEqual([[true], [false]]);
+  expect(onMenuTouch).not.toHaveBeenCalled();
 });
 
 it("keeps native choices idle on trigger updates and refreshes changed choices and callbacks", () => {
@@ -501,6 +575,24 @@ it("prevents disabled glass actions", () => {
   );
   expect(click).not.toHaveBeenCalled();
 });
+it("gives the topic pin its own name and changes it with the icon", () => {
+  const press = vi.fn();
+  const pin = (pinned: boolean, disabled = false) => (
+    <CompanionThreadPinButton pinned={pinned} label={pinned ? "Unpin" : "Pin"} disabled={disabled} onPress={press} />
+  );
+  const host = mount(pin(false));
+  const button = host.querySelector<HTMLButtonElement>('[data-testid="companion.thread.pin"]')!;
+  const shown = () => [button.textContent, button.getAttribute("data-system-image")];
+  expect(shown()).toEqual(["Pin", "pin"]);
+  act(() => button.click());
+  expect(press).toHaveBeenCalledOnce();
+  act(() => roots.at(-1)!.render(pin(true)));
+  expect(host.contains(button)).toBe(true);
+  expect(shown()).toEqual(["Unpin", "pin.fill"]);
+  act(() => roots.at(-1)!.render(pin(true, true)));
+  act(() => button.click());
+  expect(press).toHaveBeenCalledOnce();
+});
 it.each(["light", "dark"])(
   "pairs the share label with the CTA foreground and disables activation in %s",
   (mode) => {
@@ -523,6 +615,34 @@ it.each(["light", "dark"])(
     });
     act(() => host.querySelector("button")!.click());
     expect(click).not.toHaveBeenCalled();
+  },
+);
+it.each(["light", "dark"])(
+  "renders secondary share button with textPrimary foreground and custom testID in %s",
+  (mode) => {
+    state.mode = mode;
+    const click = vi.fn();
+    const host = mount(
+      <ShareImageNativeButton
+        label="Share text"
+        disabled={false}
+        onPress={click}
+        testID="session.shareImage.shareMarkdown"
+        variant="secondary"
+      >
+        <button>fallback</button>
+      </ShareImageNativeButton>,
+    );
+    const button = host.querySelector('[data-testid="session.shareImage.shareMarkdown"]') as HTMLButtonElement;
+    expect(button).not.toBeNull();
+    const label = host.querySelector("[data-label-style]")!;
+    expect(label.textContent).toBe("Share text");
+    expect(JSON.parse(label.getAttribute("data-label-style")!)).toContainEqual({
+      name: "foregroundStyle",
+      value: "primary",
+    });
+    act(() => button.click());
+    expect(click).toHaveBeenCalledTimes(1);
   },
 );
 it.each(["light", "dark"])(
