@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { buildBotGroupLiveTaskCard } from '@cindy/maker-shared/botGroupChat';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -83,6 +84,8 @@ test('apps/host direct group attachments enforce external-group refusal and forc
   const internalRoom = { ...baseRoom, id: internalGroupId, name: '研发内部群', external: false };
   const externalRoom = { ...baseRoom, id: externalGroupId, name: '客户外部群', external: true };
   const unmarkedRoom = { ...baseRoom, id: unmarkedGroupId, name: '未标记群' };
+  const otherInternalRoom = { ...internalRoom, id: randomUUID(), name: '其他内部群' };
+  const rooms = [internalRoom, otherInternalRoom, externalRoom, unmarkedRoom];
   const members = [
     {
       id: selfId,
@@ -162,10 +165,10 @@ test('apps/host direct group attachments enforce external-group refusal and forc
         ];
       }
       if (pathname === '/conversation-list-state') return [];
-      if (pathname === '/conversations') return [internalRoom, externalRoom, unmarkedRoom];
+      if (pathname === '/conversations') return rooms;
       const snapMatch = /^\/conversations\/([^/]+)\/snapshot$/.exec(pathname);
       if (snapMatch) {
-        const room = [internalRoom, externalRoom, unmarkedRoom].find(r => r.id === snapMatch[1]);
+        const room = rooms.find(r => r.id === snapMatch[1]);
         return { room, members, messages: snapMatch[1] === internalGroupId ? [rootMessage] : [], cursor: '10' };
       }
       const msgMatch = /^\/conversations\/([^/]+)\/messages\/([^/]+)$/.exec(pathname);
@@ -354,6 +357,39 @@ test('apps/host direct group attachments enforce external-group refusal and forc
   assert.equal(swapped.ok, false, JSON.stringify(swapped));
   assert.equal(swapped.errorCode, 'FILE_CHANGED', JSON.stringify(swapped));
   assert.equal(confirmRequests.length, 5);
+  assert.equal(mediaPrepares.length, 3);
+  assert.equal(postedMessages.length, 4);
+
+  onConfirmRequest = async () => { liveGroupId = otherInternalRoom.id; };
+  const changedGroup = await call('send_group_message', { attachments: ['direct-report.pdf'] });
+  onConfirmRequest = undefined;
+  assert.equal(changedGroup.errorCode, 'TARGET_MISMATCH', JSON.stringify(changedGroup));
+  assert.equal(confirmRequests.length, 6);
+  assert.equal(confirmRequests[5].metadata.attachmentSummary.groupName, internalRoom.name);
+  assert.equal(mediaPrepares.length, 3);
+  assert.equal(postedMessages.length, 4);
+
+  allowConfirm = false;
+  rootMessage.authorId = botActorId;
+  rootMessage.author = { kind: 'bot', name: 'Nova' };
+  delete rootMessage.title;
+  rootMessage.content = [buildBotGroupLiveTaskCard({
+    taskId: randomUUID(), deviceId, title: '发版清单', state: 'running', requesterName: 'Owner', botName: 'Nova',
+  }, { task: '任务', untitled: '未命名', states: { running: '进行中' } })];
+  const reply = () => call('reply_group_thread', {
+    group_id: internalGroupId,
+    target_message_id: threadRootId,
+    attachments: ['direct-report.pdf'],
+  });
+  const taskReply = await reply();
+  assert.equal(taskReply.errorCode, 'USER_CANCELLED', JSON.stringify(taskReply));
+  assert.equal(confirmRequests.length, 7);
+  assert.equal(confirmRequests[6].metadata.attachmentSummary.threadTitle, '发版清单');
+
+  rootMessage.content = [];
+  const untitledReply = await reply();
+  assert.equal(untitledReply.errorCode, 'TARGET_MISMATCH', JSON.stringify(untitledReply));
+  assert.equal(confirmRequests.length, 7);
   assert.equal(mediaPrepares.length, 3);
   assert.equal(postedMessages.length, 4);
 });

@@ -3,6 +3,7 @@ import { z, ZodError } from 'zod';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
 import type { GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import { botGroupMessageHeadline } from '@cindy/maker-shared/botGroupChat';
+import { describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { botGroupMentionAudience, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
@@ -504,7 +505,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
     const preview = threadPreviewText(root).trim();
     if (preview) return preview.slice(0, 120);
     const files = threadPreviewAttachments(root, attachmentLabel).map(file => file.name).join(', ').trim();
-    return (files || root.id).slice(0, 120);
+    return (files || describeBotGroupThreadRootFallback(root)?.text || '').slice(0, 120);
   };
 
   const readSingleMessage = async (roomId: string, messageId: string): Promise<Message | null> => {
