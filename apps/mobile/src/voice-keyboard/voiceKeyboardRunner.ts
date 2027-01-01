@@ -42,6 +42,7 @@ export interface VoiceKeyboardRunnerDeps {
   apiFetch: <T>(path: string, options: Omit<ApiFetchOptions, 'token'>) => Promise<T>;
   createSession?: typeof createMobileVoiceControllerSession;
   createVoiceContext?: (language: string | undefined) => MobileCindyVoiceRunContext;
+  ensureMicrophonePermission?: () => Promise<boolean>;
   armDurationSeconds?: number;
   refinementIdleTimeoutMs?: number;
   now?: () => number;
@@ -76,6 +77,8 @@ export class VoiceKeyboardRunner {
   private lifecycle: CaptureLifecycle = { kind: 'idle' };
   private pendingTeardown: Promise<void> | null = null;
   private lastTerminalState: VoiceKeyboardState | null = null;
+  private inFlightArm: Promise<number> | null = null;
+  private armGeneration = 0;
   private captureGeneration = 0;
   private lastHandledCommandKey: string | null = null;
   private readonly armDurationSeconds: number;
@@ -88,23 +91,79 @@ export class VoiceKeyboardRunner {
     this.now = deps.now ?? (() => Date.now());
   }
 
-  arm(): number {
-    const armedUntilMs = this.deps.native.armBackgroundAudio(this.armDurationSeconds);
-    this.publish(createVoiceKeyboardState({
-      armedUntilMs,
-      phase: 'idle',
-      updatedAtMs: this.now(),
-    }));
-    return armedUntilMs;
+  async arm(): Promise<number> {
+    if (this.inFlightArm) {
+      return this.inFlightArm;
+    }
+    const armRequestId = ++this.armGeneration;
+    const armPromise = (async (): Promise<number> => {
+      if (this.deps.ensureMicrophonePermission) {
+        let granted = false;
+        try {
+          granted = await this.deps.ensureMicrophonePermission();
+        } catch (error) {
+          logMobileVoice('warn', 'voice_keyboard_arm_permission_failed', {
+            stage: 'arm',
+            code: classifyMobileVoiceFailure(error),
+          });
+          granted = false;
+        }
+        if (this.armGeneration !== armRequestId) {
+          return 0;
+        }
+        if (!granted) {
+          this.deps.native.disarmBackgroundAudio();
+          this.publish(createVoiceKeyboardState({
+            armedUntilMs: 0,
+            phase: 'idle',
+            updatedAtMs: this.now(),
+          }));
+          logMobileVoice('warn', 'voice_keyboard_arm_permission_denied', {
+            stage: 'arm',
+            code: 'permission',
+          });
+          return 0;
+        }
+      }
+      const armedUntilMs = this.deps.native.armBackgroundAudio(this.armDurationSeconds);
+      this.publish(createVoiceKeyboardState({
+        armedUntilMs,
+        phase: 'idle',
+        updatedAtMs: this.now(),
+      }));
+      return armedUntilMs;
+    })().finally(() => {
+      if (this.inFlightArm === armPromise) {
+        this.inFlightArm = null;
+      }
+    });
+    this.inFlightArm = armPromise;
+    return armPromise;
   }
 
   disarm(): void {
+    this.armGeneration += 1;
+    this.inFlightArm = null;
     this.deps.native.disarmBackgroundAudio();
     this.publish(createVoiceKeyboardState({
       armedUntilMs: 0,
       phase: 'idle',
       updatedAtMs: this.now(),
     }));
+  }
+
+  async handleLeaseExpired(): Promise<void> {
+    if (
+      this.lifecycle.kind === 'starting'
+      || this.lifecycle.kind === 'listening'
+      || (this.lifecycle.kind === 'finalizing' && !this.lifecycle.capture.captureReleased)
+    ) {
+      await this.cancelCapture('');
+      return;
+    }
+    if (this.lifecycle.kind === 'idle') {
+      this.publishIdle();
+    }
   }
 
   publishIdle(commandId = ''): void {
@@ -141,6 +200,8 @@ export class VoiceKeyboardRunner {
   }
 
   async dispose(): Promise<void> {
+    this.armGeneration += 1;
+    this.inFlightArm = null;
     this.captureGeneration += 1;
     const session = this.sessionFromLifecycle(this.lifecycle);
     this.lifecycle = { kind: 'idle' };

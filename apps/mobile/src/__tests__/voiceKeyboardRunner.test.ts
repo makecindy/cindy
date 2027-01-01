@@ -912,4 +912,69 @@ describe('VoiceKeyboardRunner', () => {
     expect(states.at(-1)?.phase).toBe('committed');
     expect(states.at(-1)?.finalText).toBe('Second utterance text');
   });
+
+  it('cancels an orphaned listening capture when the keyboard lease expires', async () => {
+    const { native, states, captureEvents, setArmedUntil } = createFakeNative();
+    const cancelSpy = vi.fn(async () => undefined);
+    const fakeSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => ''),
+      cancel: cancelSpy,
+      currentDraft: vi.fn(() => ''),
+    };
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: () => fakeSession,
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-orphan',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+
+    setArmedUntil(0);
+    await runner.handleLeaseExpired();
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(captureEvents).toEqual([true, false]);
+    expect(states.at(-1)?.phase).toBe('idle');
+    expect(states.at(-1)?.armedUntilMs).toBe(0);
+  });
+
+  it('requires microphone permission before arming and publishes unarmed state when denied', async () => {
+    const { native, states } = createFakeNative();
+    let granted = false;
+    const ensureMicrophonePermission = vi.fn(async () => granted);
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      ensureMicrophonePermission,
+      now: () => 1_000_000,
+    });
+
+    const deniedUntil = await runner.arm();
+    expect(deniedUntil).toBe(0);
+    expect(native.armBackgroundAudio).not.toHaveBeenCalled();
+    expect(native.disarmBackgroundAudio).toHaveBeenCalledTimes(1);
+    expect(states.at(-1)?.armedUntilMs).toBe(0);
+
+    granted = true;
+    const armedUntil = await runner.arm();
+    expect(armedUntil).toBeGreaterThan(1_000_000);
+    expect(native.armBackgroundAudio).toHaveBeenCalledTimes(1);
+    expect(states.at(-1)?.armedUntilMs).toBe(armedUntil);
+  });
 });
