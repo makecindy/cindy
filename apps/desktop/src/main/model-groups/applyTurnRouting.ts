@@ -701,7 +701,7 @@ export async function runModelGroupBeforeSend(
           scope: switchDecision.cooldown.cooldownScope,
           untilMs: switchDecision.cooldownUntilMs,
           remainingSeconds: switchDecision.cooldown.cooldownRemainingSeconds,
-        });
+        }, switchDecision);
       }
       log.info('model group mid-task switch applied before send', {
         sessionId,

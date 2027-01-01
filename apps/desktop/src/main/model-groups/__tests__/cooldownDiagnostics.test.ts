@@ -2,11 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { modelGroupCandidateKey, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
-import { modelGroupCooldownTrigger, modelGroupFailureCooldown } from '../../maker-ipc/botCandidateRecovery.js';
+import {
+  modelGroupCooldownTrigger,
+  modelGroupFailureCooldown,
+  recordModelGroupCandidateFailure,
+} from '../../maker-ipc/botCandidateRecovery.js';
 import { runModelGroupBeforeSend } from '../applyTurnRouting.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
 import { createModelGroupSessionStart } from '../sessionStart.js';
-import { recordRouteSourceFailure, resetRouteSourceCooldownsForTests } from '../sourceCooldown.js';
+import {
+  clearRouteSourceFailure,
+  recordRouteSourceFailure,
+  resetRouteSourceCooldownsForTests,
+} from '../sourceCooldown.js';
 import { recordModelGroupStartFailure } from '../startRetry.js';
 
 const state = vi.hoisted(() => ({
@@ -55,6 +63,7 @@ const NOW = 1_800_000_000_000;
 const SCOPE = 'bait-owner@example.test';
 const AGY = { agentKind: 'acp', providerId: 'acp-plugin:bait:bait', model: 'bait-model' } as const;
 const BACKUP = { agentKind: 'codex', providerId: 'bait-backup-provider', model: 'bait-backup-model' } as const;
+const BACKUP_OTHER = { agentKind: 'codex', providerId: 'bait-other-provider', model: 'bait-other-model' } as const;
 const WRITTEN = 'model group cooldown written';
 const SKIPPED = 'model group cooldown skipped a candidate';
 
@@ -140,7 +149,8 @@ describe('shared source cooldown diagnostics', () => {
       {
         message: SKIPPED,
         meta: {
-          stage: 'before-send', kind: 'connection', scope: 'provider', untilMs: NOW + 120_000, remainingSeconds: 42,
+          stage: 'before-send', origin: 'start-retry', trigger: 'account-unavailable',
+          kind: 'connection', scope: 'provider', untilMs: NOW + 120_000, remainingSeconds: 42,
         },
       },
     ]);
@@ -233,9 +243,91 @@ describe('shared source cooldown diagnostics', () => {
     start.dispatched('bait-session-id', 'bait-message');
     start.dispatched('bait-session-id', 'bait-message');
     expect(skips().map(record => record.meta)).toEqual([
-      { stage: 'task-start', kind: 'connection', scope: 'provider', untilMs: NOW + 120_000, remainingSeconds: 42 },
+      {
+        stage: 'task-start', origin: 'start-retry', trigger: 'account-unavailable',
+        kind: 'connection', scope: 'provider', untilMs: NOW + 120_000, remainingSeconds: 42,
+      },
     ]);
     expect(JSON.stringify(state.records)).not.toContain('bait');
+  });
+
+  const AUTH_ERROR = { reason: 'acp-auth-required' };
+  const BALANCE_ERROR = { errorStatus: 402, message: 'bait-balance-error' };
+  const candidateFails = (target: { agentKind: 'acp' | 'codex'; providerId: string; model: string }, error: typeof AUTH_ERROR | typeof BALANCE_ERROR) =>
+    recordModelGroupCandidateFailure(SCOPE, target, error);
+  const skipAfter = async (elapsed = 78_000) => {
+    vi.setSystemTime(NOW + elapsed);
+    await fixture().send();
+    return skips()[0]?.meta;
+  };
+
+  it.each([
+    ['authorization first', [[AGY, AUTH_ERROR], [BACKUP_OTHER, BALANCE_ERROR]], 'auth'],
+    ['balance first', [[BACKUP_OTHER, AUTH_ERROR], [AGY, BALANCE_ERROR]], 'usage-limit'],
+  ] as const)('names the skipped source\'s own failure when two sources cool in the same millisecond, %s', async (_name, failures, trigger) => {
+    for (const [target, error] of failures) candidateFails(target, error);
+    expect(state.records.map(record => [record.meta.kind, record.meta.scope, record.meta.untilMs])).toEqual([
+      ['billing', 'provider', NOW + 300_000], ['billing', 'provider', NOW + 300_000],
+    ]);
+    expect(await skipAfter()).toMatchObject({ origin: 'recovery-candidate', trigger, kind: 'billing', untilMs: NOW + 300_000 });
+  });
+
+  it('keeps the attribution when the same kind of failure repeats', async () => {
+    candidateFails(AGY, AUTH_ERROR);
+    vi.setSystemTime(NOW + 1_000);
+    candidateFails(AGY, AUTH_ERROR);
+    expect(await skipAfter()).toMatchObject({ trigger: 'auth', untilMs: NOW + 601_000 });
+  });
+
+  it.each([
+    ['a different failure lands in the same millisecond', 0, BALANCE_ERROR],
+    ['a different failure extends a live cooldown', 1_000, BALANCE_ERROR],
+  ] as const)('reports the attribution as unknown when %s', async (_name, delay, error) => {
+    candidateFails(AGY, AUTH_ERROR);
+    vi.setSystemTime(NOW + delay);
+    candidateFails(AGY, error);
+    expect(await skipAfter()).toMatchObject({ origin: 'unspecified', trigger: 'unspecified' });
+  });
+
+  it('reports unknown when an older, longer cooldown still sets the deadline', async () => {
+    candidateFails(AGY, AUTH_ERROR);
+    recordModelGroupStartFailure(SCOPE, { ...AGY, agentDeviceId: null }, { accountUnavailable: true });
+    expect(await skipAfter()).toMatchObject({
+      origin: 'unspecified', trigger: 'unspecified', kind: 'connection', untilMs: NOW + 300_000,
+    });
+  });
+
+  it('reports unknown when two different keys of one source end together', async () => {
+    recordRouteSourceFailure(SCOPE, AGY, 'billing', { diagnostic: { origin: 'recovery', trigger: 'auth' } });
+    vi.setSystemTime(NOW + 120_000);
+    recordRouteSourceFailure(SCOPE, AGY, 'model', { diagnostic: { origin: 'recovery', trigger: 'unavailable' } });
+    expect(state.records.map(record => record.meta.untilMs)).toEqual([NOW + 300_000, NOW + 300_000]);
+    expect(await skipAfter(150_000)).toMatchObject({ origin: 'unspecified', trigger: 'unspecified' });
+  });
+
+  it.each([
+    ['the earlier cooldown expired', () => { vi.setSystemTime(NOW + 300_000); }, 300_000],
+    ['the earlier cooldown was cleared', () => { clearRouteSourceFailure(SCOPE, AGY); }, 0],
+  ] as const)('attributes only the new failure after %s', async (_name, end, elapsed) => {
+    candidateFails(AGY, AUTH_ERROR);
+    end();
+    candidateFails(AGY, BALANCE_ERROR);
+    expect(await skipAfter(elapsed + 1_000)).toMatchObject({ trigger: 'usage-limit', untilMs: NOW + elapsed + 300_000 });
+  });
+
+  it('reports unknown for a cooldown written without a classification', async () => {
+    recordRouteSourceFailure(SCOPE, AGY, 'billing');
+    expect(await skipAfter()).toMatchObject({ origin: 'unspecified', trigger: 'unspecified' });
+  });
+
+  it('keeps the attribution out of anything that can be serialized', async () => {
+    candidateFails(AGY, AUTH_ERROR);
+    const { runtime } = fixture();
+    const result = await runtime.resolver.resolve({ selection: { type: 'route', id: 'bait-route' }, dryRun: true });
+    for (const copy of [JSON.parse(JSON.stringify(result)), structuredClone(result)]) {
+      expect(JSON.stringify(copy)).not.toMatch(/recovery-candidate|"trigger"|"origin"/);
+      expect(Object.getOwnPropertySymbols(copy.trace[0])).toEqual([]);
+    }
   });
 
   it('keeps recording and routing when the logger fails', async () => {

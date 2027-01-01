@@ -20,6 +20,31 @@ const COOLDOWN_TRIGGERS = [
   'connection-unreachable', 'device-unavailable', 'account-unavailable', 'unspecified',
 ] as const;
 
+interface CooldownSource {
+  origin: typeof COOLDOWN_ORIGINS[number];
+  trigger: typeof COOLDOWN_TRIGGERS[number];
+}
+
+const UNKNOWN_SOURCE: CooldownSource = { origin: 'unspecified', trigger: 'unspecified' };
+const COOLDOWN_SOURCE = Symbol('modelGroupCooldownSource');
+
+function sameSource(a: CooldownSource, b: CooldownSource): boolean {
+  return a.origin === b.origin && a.trigger === b.trigger;
+}
+
+function cooldownSourceOf(target: object | undefined): CooldownSource | undefined {
+  return (target as { [COOLDOWN_SOURCE]?: CooldownSource } | undefined)?.[COOLDOWN_SOURCE];
+}
+
+function withCooldownSource<T extends object>(target: T, source: CooldownSource): T {
+  return { ...target, [COOLDOWN_SOURCE]: source };
+}
+
+export function carryCooldownSource<T extends object>(target: T, from: object | undefined): T {
+  const source = cooldownSourceOf(from);
+  return source ? withCooldownSource(target, source) : target;
+}
+
 export interface ModelGroupCooldownDiagnostic {
   origin: typeof COOLDOWN_ORIGINS[number];
   trigger?: string;
@@ -56,10 +81,15 @@ interface CooldownHit {
   remainingSeconds?: number;
 }
 
-export function reportRouteCooldownSkip(stage: 'before-send' | 'task-start', hit: CooldownHit): void {
+export function reportRouteCooldownSkip(
+  stage: 'before-send' | 'task-start',
+  hit: CooldownHit,
+  carrier: object,
+): void {
   try {
+    const source = cooldownSourceOf(carrier) ?? UNKNOWN_SOURCE;
     log.info('model group cooldown skipped a candidate', {
-      stage, kind: hit.kind, scope: hit.scope, untilMs: hit.untilMs, remainingSeconds: hit.remainingSeconds,
+      stage, origin: source.origin, trigger: source.trigger, kind: hit.kind, scope: hit.scope, untilMs: hit.untilMs, remainingSeconds: hit.remainingSeconds,
     });
   } catch {
   }
@@ -71,19 +101,21 @@ export function reportRouteStartCooldownSkips(trace: readonly ModelGroupTraceEnt
     const reported = new Set<string>();
     for (const entry of trace.slice(0, Math.max(picked, 0))) {
       if (entry.why !== 'cooldown' || entry.coolingUntilMs === undefined) continue;
-      const key = `${entry.cooldownKind}:${entry.cooldownScope}:${entry.coolingUntilMs}`;
+      const source = cooldownSourceOf(entry) ?? UNKNOWN_SOURCE;
+      const key = `${source.origin}:${source.trigger}:${entry.cooldownKind}:${entry.cooldownScope}:${entry.coolingUntilMs}`;
       if (reported.has(key)) continue;
       reported.add(key);
       reportRouteCooldownSkip('task-start', {
         kind: entry.cooldownKind, scope: entry.cooldownScope,
         untilMs: entry.coolingUntilMs, remainingSeconds: entry.cooldownRemainingSeconds,
-      });
+      }, entry);
     }
   } catch {
   }
 }
 
 interface CooldownEntry {
+  source: CooldownSource;
   untilMs: number;
   strikes: number;
   kind: ModelGroupFailureCooldownKind;
@@ -159,11 +191,16 @@ function writeCooldown(
   const untilMs = Math.max(existing?.untilMs ?? 0, now + durationMs);
   entries.delete(key);
   pruneExpired(now);
-  entries.set(key, { untilMs, strikes, kind });
+  const written: CooldownSource = {
+    origin: fixedValue(COOLDOWN_ORIGINS, diagnostic?.origin),
+    trigger: fixedValue(COOLDOWN_TRIGGERS, diagnostic?.trigger),
+  };
+  const mixed = existing && existing.untilMs > now && !sameSource(existing.source, written);
+  entries.set(key, { untilMs, strikes, kind, source: mixed ? UNKNOWN_SOURCE : written });
   try {
     log.info('model group cooldown written', {
-      origin: fixedValue(COOLDOWN_ORIGINS, diagnostic?.origin),
-      trigger: fixedValue(COOLDOWN_TRIGGERS, diagnostic?.trigger),
+      origin: written.origin,
+      trigger: written.trigger,
       kind, scope, strikes, durationMs: untilMs - now, untilMs,
     });
   } catch {
@@ -306,12 +343,19 @@ export function routeSourceCooldownDetails(
     if (accountId) keys.push({ key: modelKey(scope, deviceId, providerId, candidate.agentKind, candidate.model, null), scope: 'model' });
   }
   let best: { untilMs: number; kind: ModelGroupFailureCooldownKind; scope: 'device' | 'provider' | 'account' | 'model' } | null = null;
+  let source: CooldownSource | undefined;
   for (const item of keys) {
     const untilMs = readCooldown(item.key, now);
     const entry = entries.get(item.key);
-    if (untilMs !== null && entry && (best === null || untilMs > best.untilMs)) best = { untilMs, kind: entry.kind, scope: item.scope };
+    if (untilMs === null || !entry) continue;
+    if (best === null || untilMs > best.untilMs) {
+      best = { untilMs, kind: entry.kind, scope: item.scope };
+      source = entry.source;
+    } else if (untilMs === best.untilMs && source && !sameSource(source, entry.source)) {
+      source = UNKNOWN_SOURCE;
+    }
   }
-  return best;
+  return best && source && !sameSource(source, UNKNOWN_SOURCE) ? withCooldownSource(best, source) : best;
 }
 
 export function routeSourceCooldownUntil(

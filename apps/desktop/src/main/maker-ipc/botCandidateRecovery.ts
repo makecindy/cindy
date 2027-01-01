@@ -28,7 +28,8 @@ import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import { isBillingDepletionError, isGatewayBudgetRejection, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupRecoveryStop, RecoveryCandidateReason } from '../../shared/modelGroupRecoveryStop.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
-import type { ModelGroupFailureCooldownKind } from '../model-groups/sourceCooldown.js';
+import { makerToDbEngineKind } from '../../shared/agentKindConversion.js';
+import { recordRouteSourceFailure, type ModelGroupFailureCooldownKind } from '../model-groups/sourceCooldown.js';
 
 const REMOTE_UNCONFIRMED_ERROR_CODES = new Set([
   'REMOTE_AGENT_TIMEOUT',
@@ -418,6 +419,31 @@ export function modelGroupCooldownTrigger(raw: InterruptedTurnErrorSignals): str
   return isConnectionUnreachableError(withoutCoolingDetails(raw))
     ? 'connection-unreachable'
     : modelGroupSwitchCause(raw, modelGroupFailureScope(raw));
+}
+
+export function recordModelGroupCandidateFailure(
+  scope: string,
+  failed: {
+    agentKind: Parameters<typeof makerToDbEngineKind>[0];
+    providerId?: string | null;
+    model?: string | null;
+    agentDeviceId?: string | null;
+    accountId?: string | null;
+  },
+  error: InterruptedTurnErrorSignals,
+): void {
+  const cooldown = modelGroupFailureCooldown(error);
+  if (!cooldown) return;
+  recordRouteSourceFailure(scope, {
+    agentKind: makerToDbEngineKind(failed.agentKind),
+    providerId: failed.providerId,
+    model: failed.model,
+    agentDeviceId: failed.agentDeviceId,
+    accountId: failed.accountId,
+  }, cooldown.kind, {
+    ...(cooldown.providerWide ? { providerWide: true } : {}),
+    diagnostic: { origin: 'recovery-candidate', trigger: modelGroupCooldownTrigger(error) },
+  });
 }
 
 export interface ModelGroupRecovery {
