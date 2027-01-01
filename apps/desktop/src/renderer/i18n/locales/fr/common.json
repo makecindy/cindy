@@ -3743,7 +3743,7 @@
           "tabLogs": "Journaux d'exécution",
           "tabEvents": "Événements structurés",
           "tabsAria": "Choisir le contenu à prévisualiser",
-          "eventsDescription": "Événements structurés expurgés envoyés par les diagnostics automatiques (sujet {{topic}}), y compris ceux en attente et ceux envoyés récemment. L'aperçu reste local et n'envoie rien. Cela inclut également les résultats des mises à jour et du passage au service d’arrière-plan.",
+          "eventsDescription": "Événements structurés expurgés envoyés par les diagnostics automatiques (sujet {{topic}}), y compris ceux en attente et ceux envoyés récemment. L'aperçu reste local et n'envoie rien. La liste inclut également les résultats des mises à jour de l’application et du passage au service d’arrière-plan.",
           "eventsContextNote": "Chaque envoi inclut aussi la version de l'app, la version du système et l'identifiant de l'appareil, ainsi que votre identifiant de compte si vous êtes connecté.",
           "eventsEmpty": "Aucun événement de diagnostic structuré pour le moment.",
           "eventsDisabledNotice": "L'envoi automatique des diagnostics de plantage et d'erreur est désactivé : aucun nouvel événement structuré n'est enregistré.",

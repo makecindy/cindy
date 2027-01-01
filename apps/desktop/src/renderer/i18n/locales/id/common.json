@@ -3692,7 +3692,7 @@
           "tabLogs": "Log operasi",
           "tabEvents": "Event terstruktur",
           "tabsAria": "Pilih yang ingin dipratinjau",
-          "eventsDescription": "Event terstruktur yang disamarkan dan dikirim oleh diagnostik otomatis (topik {{topic}}), termasuk yang masih menunggu dan yang baru dikirim. Pratinjau hanya berjalan lokal dan tidak mengirim apa pun. Ini juga mencakup hasil pembaruan dan peralihan ke layanan latar belakang.",
+          "eventsDescription": "Event terstruktur yang disamarkan dan dikirim oleh diagnostik otomatis (topik {{topic}}), termasuk yang masih menunggu dan yang baru dikirim. Pratinjau hanya berjalan lokal dan tidak mengirim apa pun. Daftar ini juga mencakup hasil pembaruan aplikasi dan peralihan ke layanan latar belakang.",
           "eventsContextNote": "Setiap batch unggahan juga menyertakan versi aplikasi, versi sistem, dan ID perangkat, serta ID akun Anda saat masuk.",
           "eventsEmpty": "Belum ada event diagnostik terstruktur.",
           "eventsDisabledNotice": "Pengiriman otomatis diagnostik crash dan error nonaktif, jadi event terstruktur baru tidak dicatat.",

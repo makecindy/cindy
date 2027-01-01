@@ -361,9 +361,7 @@ async function startDesktop(): Promise<void> {
         })).catch((error: unknown) => {
           let stage: string | undefined;
           try { stage = recoveryStage(error); } catch { }
-          let abandoned: 'refused' | 'off' | 'unsaved' = 'unsaved';
-          try { abandoned = handoverSwitch.abandon(stage); } catch { }
-          if (switching || abandoned === 'refused') throw error;
+          if (switching || handoverSwitch.abandon(stage) === 'refused') throw error;
           handover.reject(error);
           return 'legacy' as const;
         });

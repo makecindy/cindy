@@ -561,6 +561,152 @@ describe('handover switch pendingReport compatibility, startup failure resilienc
     expect(child.stderr).not.toContain('fatal');
   }, 40_000);
 
+  it('does not call abandon() or rewrite the switch file when switching is already true', () => {
+    const appData = makeCanonicalTempDir('cindy-switching-no-abandon-');
+    const profile = path.join(appData, 'Cindy');
+    fs.mkdirSync(profile, { recursive: true });
+    const switchFile = path.join(appData, '.cindy-handover-switch-global.json');
+    fs.writeFileSync(switchFile, '{"enabled":true}\n', 'utf8');
+    const receipt = path.join(appData, 'receipt.json');
+    const traceFile = path.join(appData, 'abandon-trace.json');
+    const traceHook = path.join(appData, 'trace-abandon.cjs');
+    fs.writeFileSync(
+      traceHook,
+      [
+        'const fs = require("node:fs");',
+        'const Module = require("node:module");',
+        'const origLoad = Module._load;',
+        'let calls = 0;',
+        'const writeTrace = () => fs.writeFileSync(process.env.CINDY_ABANDON_TRACE, JSON.stringify({ calls }));',
+        'writeTrace();',
+        'Module._load = function(request, parent, isMain) {',
+        '  const loaded = origLoad.apply(this, arguments);',
+        '  if (typeof request === "string" && request.includes("hostHandoverSwitchCore") && loaded && typeof loaded.installHandoverSwitch === "function" && !loaded.__wrappedAbandonTrace) {',
+        '    const origInstall = loaded.installHandoverSwitch;',
+        '    return {',
+        '      ...loaded,',
+        '      __wrappedAbandonTrace: true,',
+        '      installHandoverSwitch(...args) {',
+        '        const sw = origInstall(...args);',
+        '        const origAbandon = sw.abandon;',
+        '        return {',
+        '          ...sw,',
+        '          abandon(...abandonArgs) {',
+        '            calls += 1;',
+        '            writeTrace();',
+        '            return origAbandon.apply(sw, abandonArgs);',
+        '          },',
+        '        };',
+        '      },',
+        '    };',
+        '  }',
+        '  return loaded;',
+        '};',
+      ].join('\n'),
+      'utf8',
+    );
+    const child = spawnSync(process.execPath, [
+      '--require', localRequire.resolve('tsx/cjs'),
+      '--require', traceHook,
+      path.join(mainDir, '__tests__', 'devKeychainStartup.fixture.cjs'),
+      path.join(mainDir, 'index.ts'),
+      profile,
+      receipt,
+      'handover-switch',
+    ], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        CINDY_ABANDON_TRACE: traceFile,
+        HANDOVER_SWITCH: JSON.stringify({
+          packaged: 'off',
+          argv: ['--profile-handover-result=VERIFY'],
+          broken: 'VERIFY',
+        }),
+        CINDY_HOST_API: '',
+        CINDY_HOST_INSTANCE: '',
+        XDT_USER_DATA_DIR: '',
+        XDT_DEVICE_ID_OVERRIDE: '',
+        XDT_ISOLATED_NAME: '',
+        XDT_ISOLATED: '',
+      },
+      timeout: 30_000,
+    });
+    if (child.error) throw child.error;
+    expect(child.status, child.stderr).toBe(0);
+    const trace = JSON.parse(fs.readFileSync(traceFile, 'utf8')) as { calls: number };
+    expect(trace.calls).toBe(0);
+    expect(JSON.parse(fs.readFileSync(switchFile, 'utf8'))).toEqual({ enabled: true });
+    const result = JSON.parse(fs.readFileSync(receipt, 'utf8')) as { steps: string[] };
+    expect(result.steps).toEqual(['checked', 'refused', 'told HANDOVER_UNVERIFIED']);
+  }, 40_000);
+
+  it('does not fall back to legacy desktop when abandon() throws', () => {
+    const appData = makeCanonicalTempDir('cindy-abandon-throw-no-fallback-');
+    const profile = path.join(appData, 'Cindy');
+    fs.mkdirSync(profile, { recursive: true });
+    const switchFile = path.join(appData, '.cindy-handover-switch-global.json');
+    fs.writeFileSync(switchFile, '{"enabled":true}\n', 'utf8');
+    const receipt = path.join(appData, 'receipt.json');
+    const throwHook = path.join(appData, 'throw-on-abandon.cjs');
+    fs.writeFileSync(
+      throwHook,
+      [
+        'const Module = require("node:module");',
+        'const origLoad = Module._load;',
+        'Module._load = function(request, parent, isMain) {',
+        '  const loaded = origLoad.apply(this, arguments);',
+        '  if (typeof request === "string" && request.includes("hostHandoverSwitchCore") && loaded && typeof loaded.installHandoverSwitch === "function" && !loaded.__wrappedAbandonThrow) {',
+        '    const origInstall = loaded.installHandoverSwitch;',
+        '    return {',
+        '      ...loaded,',
+        '      __wrappedAbandonThrow: true,',
+        '      installHandoverSwitch(...args) {',
+        '        const sw = origInstall(...args);',
+        '        return {',
+        '          ...sw,',
+        '          abandon() { throw new Error("simulated-abandon-throw"); },',
+        '        };',
+        '      },',
+        '    };',
+        '  }',
+        '  return loaded;',
+        '};',
+      ].join('\n'),
+      'utf8',
+    );
+    const child = spawnSync(process.execPath, [
+      '--require', localRequire.resolve('tsx/cjs'),
+      '--require', throwHook,
+      path.join(mainDir, '__tests__', 'devKeychainStartup.fixture.cjs'),
+      path.join(mainDir, 'index.ts'),
+      profile,
+      receipt,
+      'handover-switch',
+    ], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HANDOVER_SWITCH: JSON.stringify({
+          packaged: 'off',
+          broken: 'VERIFY',
+        }),
+        CINDY_HOST_API: '',
+        CINDY_HOST_INSTANCE: '',
+        XDT_USER_DATA_DIR: '',
+        XDT_DEVICE_ID_OVERRIDE: '',
+        XDT_ISOLATED_NAME: '',
+        XDT_ISOLATED: '',
+      },
+      timeout: 30_000,
+    });
+    if (child.error) throw child.error;
+    expect(child.status, child.stderr).toBe(1);
+    expect(child.stderr).toContain('simulated-abandon-throw');
+    expect(fs.existsSync(receipt)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(switchFile, 'utf8'))).toEqual({ enabled: true });
+  }, 40_000);
+
   it('keeps scanSharedProfile fingerprint stable across switch, update, and restart verification windows', async () => {
     const { scanSharedProfile } = await vi.importActual<{
       scanSharedProfile(root: string): Promise<{ fingerprint: string }>;

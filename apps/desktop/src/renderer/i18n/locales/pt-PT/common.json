@@ -3743,7 +3743,7 @@
           "tabLogs": "Registos de execução",
           "tabEvents": "Eventos estruturados",
           "tabsAria": "Escolha o que pré-visualizar",
-          "eventsDescription": "Eventos estruturados anonimizados enviados pelos diagnósticos automáticos (tópico {{topic}}), incluindo os pendentes e os enviados recentemente. A pré-visualização é local e não envia nada. Isto também inclui os resultados de atualizações e da mudança para o serviço em segundo plano.",
+          "eventsDescription": "Eventos estruturados anonimizados enviados pelos diagnósticos automáticos (tópico {{topic}}), incluindo os pendentes e os enviados recentemente. A pré-visualização é local e não envia nada. A lista também inclui resultados de atualizações da aplicação e da mudança para o serviço em segundo plano.",
           "eventsContextNote": "Cada lote enviado inclui também a versão da app, a versão do sistema e o ID do dispositivo, bem como o ID da sua conta quando tem sessão iniciada.",
           "eventsEmpty": "Nenhum evento de diagnóstico estruturado de momento.",
           "eventsDisabledNotice": "O envio automático de diagnósticos de falhas e erros está desativado, pelo que nenhum novo evento estruturado é registado.",

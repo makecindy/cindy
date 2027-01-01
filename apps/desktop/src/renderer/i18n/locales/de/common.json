@@ -3695,7 +3695,7 @@
           "tabLogs": "Ausführungsprotokolle",
           "tabEvents": "Strukturierte Ereignisse",
           "tabsAria": "Vorschauinhalt auswählen",
-          "eventsDescription": "Geschwärzte strukturierte Ereignisse, die die automatischen Diagnosen senden (Thema {{topic}}), einschließlich ausstehender und kürzlich gesendeter Ereignisse. Die Vorschau bleibt lokal und sendet nichts. Dies umfasst auch Ergebnisse von Updates und dem Wechsel zum Hintergrunddienst.",
+          "eventsDescription": "Geschwärzte strukturierte Ereignisse, die die automatischen Diagnosen senden (Thema {{topic}}), einschließlich ausstehender und kürzlich gesendeter Ereignisse. Die Vorschau bleibt lokal und sendet nichts. Die Liste enthält auch Ergebnisse von App-Updates und vom Wechsel zum Hintergrunddienst.",
           "eventsContextNote": "Jeder Upload enthält außerdem App-Version, Betriebssystemversion und Geräte-ID sowie deine Konto-ID, wenn du angemeldet bist.",
           "eventsEmpty": "Derzeit keine strukturierten Diagnoseereignisse.",
           "eventsDisabledNotice": "Automatische Absturz- und Fehlerdiagnosen sind deaktiviert, daher werden keine neuen strukturierten Ereignisse erfasst.",

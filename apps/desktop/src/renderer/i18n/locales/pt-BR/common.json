@@ -3743,7 +3743,7 @@
           "tabLogs": "Logs de execução",
           "tabEvents": "Eventos estruturados",
           "tabsAria": "Escolha o que visualizar",
-          "eventsDescription": "Eventos estruturados com dados ocultados enviados pelos diagnósticos automáticos (tópico {{topic}}), incluindo os pendentes e os enviados recentemente. A prévia é local e não envia nada. Isso também inclui os resultados de atualizações e da mudança para o serviço em segundo plano.",
+          "eventsDescription": "Eventos estruturados com dados ocultados enviados pelos diagnósticos automáticos (tópico {{topic}}), incluindo os pendentes e os enviados recentemente. A prévia é local e não envia nada. A lista também inclui resultados de atualizações do aplicativo e da mudança para o serviço em segundo plano.",
           "eventsContextNote": "Cada lote enviado também inclui a versão do app, a versão do sistema e o ID do dispositivo, além do ID da sua conta quando você está conectado.",
           "eventsEmpty": "Nenhum evento de diagnóstico estruturado no momento.",
           "eventsDisabledNotice": "O envio automático de diagnósticos de falhas e erros está desativado, então nenhum novo evento estruturado é registrado.",
