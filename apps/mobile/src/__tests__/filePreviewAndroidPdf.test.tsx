@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
+import { clearPeerMedia, recordPeerMedia, releasePeerMedia } from '@/device-link/peerFileRegistry';
 import { i18n } from '@/i18n';
 
 const state = vi.hoisted(() => ({
@@ -529,6 +530,52 @@ describe('Android PDF preview', () => {
     await act(async () => { button!.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
     expect(state.lightboxSaveResult).toBe('FILE_SAVE_FAILED');
     expect(host.querySelector('[data-testid="filePreview.notice"]')).toBeNull();
+  });
+});
+
+describe('PDF preview of a file fetched into temporary storage', () => {
+  const files = new Set<string>();
+  function staged(name: string) {
+    const uri = `file:///cache/peer/${name}`;
+    files.add(uri);
+    recordPeerMedia({ ossKey: '', size: 1, mimeType: 'application/pdf' }, uri, () => { files.delete(uri); });
+    return uri;
+  }
+  function readOnce(uri: string) {
+    const readable = files.has(uri);
+    releasePeerMedia(uri);
+    return readable;
+  }
+  const readerUri = () => host.querySelector('[data-testid="pdf.reader"]')?.getAttribute('data-uri');
+
+  beforeEach(() => { vi.useFakeTimers(); files.clear(); });
+  afterEach(() => { clearPeerMedia(); vi.useRealTimers(); });
+
+  it.each([0, 6 * 60_000])('stays readable for a retry %i ms after the first read and is deleted on leaving', async (wait) => {
+    const uri = staged('report.pdf');
+    state.exportFile.mockResolvedValue(uri);
+    await renderFocused(true);
+    expect(readerUri()).toBe(uri);
+    expect(readOnce(uri)).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(wait); });
+    expect(readOnce(uri)).toBe(true);
+    await act(async () => { root.render(null); });
+    expect(files.has(uri)).toBe(false);
+  });
+
+  it('keeps the current file and lets one from a cancelled request expire', async () => {
+    const fresh = staged('fresh.pdf');
+    let finish!: (url: string) => void;
+    state.exportFile.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; })).mockResolvedValue(fresh);
+    await renderFocused(true);
+    await renderFocused(false);
+    await renderFocused(true);
+    const stale = staged('stale.pdf');
+    await act(async () => { finish(stale); });
+    expect(readerUri()).toBe(fresh);
+    await act(async () => { await vi.advanceTimersByTimeAsync(6 * 60_000); });
+    expect(files.has(stale)).toBe(false);
+    expect(files.has(fresh)).toBe(true);
   });
 });
 
