@@ -10,7 +10,7 @@ import { openForkDatabase } from '../../test-support/fork-receipt-fixture.js';
 import { createHostEventPersistence } from '../event-persistence.js';
 import { admitHostProfile } from '../handover-admission.js';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
-import { botProfiles, botProfileVersions, botSessionLinks, messages } from '../../../../desktop/src/main/localDb/schema.js';
+import { botLifecycleEvents, botProfiles, botProfileVersions, botSessionLinks, messages } from '../../../../desktop/src/main/localDb/schema.js';
 import { listDmThreads } from '../../../../desktop/src/main/localDb/botDmThreadOperationsCore.js';
 import { setSessionOpeningModelAdmission } from '../../../../desktop/src/main/localDb/sessionOpening.js';
 import { createBotModelChainStore } from '../../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
@@ -99,7 +99,7 @@ const root = { botId: 'buddy', rootSessionId: 'source', rootClientId: 'q' };
 
 async function fixture(t: TestContext, legacy = false) {
   const f = await database(t);
-  for (const table of [botProfiles, botProfileVersions, botSessionLinks]) {
+  for (const table of [botProfiles, botProfileVersions, botSessionLinks, botLifecycleEvents]) {
     const { name, columns } = getTableConfig(table);
     f.raw.exec(`CREATE TABLE "${name}" (${columns.map(column =>
       `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
@@ -179,6 +179,7 @@ async function fixture(t: TestContext, legacy = false) {
 
 test('concurrent and repeated ensures create one lane and issue one creation receipt', async t => {
   const f = await fixture(t);
+  f.raw.exec("UPDATE sessions SET model='root-model' WHERE id='source'");
   await f.source.assertTopicWriter(root.botId, false);
   const results = await Promise.all([f.ensure(), f.ensure()]);
   const first = results.find(r => r.ok && r.created);
@@ -189,6 +190,10 @@ test('concurrent and repeated ensures create one lane and issue one creation rec
   assert.deepEqual(f.created, [[first.sessionId, 'question', 'question']]);
   assert.equal(f.raw.prepare("SELECT route_key FROM bot_session_links WHERE role = 'thread'").pluck().get(), 'dm-thread:source:q');
   assert.equal(f.raw.prepare('SELECT permission_mode FROM sessions WHERE id=?').pluck().get(first.sessionId), 'auto');
+  assert.deepEqual(f.raw.prepare('SELECT model, agent_kind, provider_id FROM sessions WHERE id=?').get(first.sessionId),
+    { model: 'root-model', agent_kind: 'pi', provider_id: 'fixture-provider' });
+  assert.deepEqual(f.raw.prepare('SELECT id, bot_id, session_id FROM bot_lifecycle_events').all(),
+    [{ id: `dm-thread-follow:${first.sessionId}`, bot_id: root.botId, session_id: first.sessionId }]);
   assert.deepEqual(await f.list(), []);
 });
 
@@ -246,6 +251,7 @@ for (const [reason, lose] of Object.entries(losses)) {
     assert.equal(queued, 1);
     assert.equal(f.rows(), 0);
     assert.equal(f.raw.prepare("SELECT count(*) FROM bot_session_links WHERE role='thread'").pluck().get(), 0);
+    assert.equal(f.raw.prepare('SELECT count(*) FROM bot_lifecycle_events').pluck().get(), 0);
     assert.deepEqual(f.created, []);
   });
 

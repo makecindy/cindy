@@ -14,6 +14,7 @@ export interface SettingsSearchContext extends ImBotIdentity {
   linuxTrayCardAvailable?: boolean;
   officialWecomVisible?: boolean;
   officialDingtalkVisible?: boolean;
+  officialTaptapVisible?: boolean;
   voiceInput?: { serviceMode: 'cindy' | 'byok'; asrProvider: string };
   voiceRefinementEnabled?: boolean;
   voiceGlobalShortcutSupported?: boolean;

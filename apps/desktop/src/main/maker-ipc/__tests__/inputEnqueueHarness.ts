@@ -119,7 +119,7 @@ export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?
 }
 
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
-  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
+  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, net: { isOnline: () => true }, ...bindings };
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   const ports = {
     mixedProviderCanRetryTurn: () => true,
@@ -229,6 +229,9 @@ export function createInputStopHarness(harness: { coordinator: AgentInputCoordin
     isDeviceLinkInvoke: () => options.remote ?? true,
     assertRemoteInputControlBoundary: async () => {},
     receiveExplicitStop: () => noop,
+    turnEndRecorder: { noteStop: noop },
+    readTurnStopNote: noop,
+    readDeviceLinkInvokeSourceDevice: noop,
     abortInputSession: harness.abortSession,
     interruptUpstreamMergeTurn: async () => {},
     reviewRunControl: { noteReviewerStopRequested: noop },

@@ -468,9 +468,9 @@ function getSafeOwnerPushStamp(): ReturnType<typeof broadcastTap.getSafeDataOwne
   }
 }
 
-let sessionStatusPatchedListener: ((sessionId: string) => void) | null = null;
+let sessionStatusPatchedListener: ((sessionId: string, deleted: boolean) => void) | null = null;
 
-export function setSessionStatusPatchedListener(next: ((sessionId: string) => void) | null): void {
+export function setSessionStatusPatchedListener(next: ((sessionId: string, deleted: boolean) => void) | null): void {
   sessionStatusPatchedListener = next;
 }
 
@@ -539,7 +539,7 @@ export function broadcastSessionPatched(
   }
   if (patch.status !== undefined && !isProvisionalSession(sessionId)) {
     try {
-      sessionStatusPatchedListener?.(sessionId);
+      sessionStatusPatchedListener?.(sessionId, patch.status === 'deleted' && isOwnerScopeCurrent(ownerScope ?? null));
     } catch {
     }
   }
@@ -2091,9 +2091,10 @@ export interface SessionStatusChangeRow {
 export async function setSessionsStatusInDb(
   sessionIds: string[],
   status: 'active' | 'archived',
-  { isBusyForArchive, beforeMutation }: {
+  { isBusyForArchive, beforeMutation, requireNoWorktree }: {
     isBusyForArchive: (sessionId: string) => boolean;
     beforeMutation?: () => Promise<void>;
+    requireNoWorktree?: boolean;
   },
 ): Promise<SessionStatusChangeRow[]> {
   if (sessionIds.length === 0) return [];
@@ -2122,6 +2123,9 @@ export async function setSessionsStatusInDb(
         const busyId = sessionIds.find(isBusyForArchive);
         if (busyId !== undefined) {
           throwIpcError('PRECONDITION_FAILED', `Task ${busyId} is still running or preparing to run. No tasks were archived.`);
+        }
+        if (requireNoWorktree && resources.length > 0) {
+          throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
         }
         for (const id of sessionIds) {
           await requestWorktreeRecycle(id, perSession.get(id));
@@ -2752,7 +2756,7 @@ export async function setSessionProviderIdInDb(
 
 export async function setSessionSourceInDb(
   sessionId: string,
-  source: 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook',
+  source: 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | 'taptap-hook',
 ): Promise<void> {
   invalidateSessionGetFlight(sessionId);
   try {

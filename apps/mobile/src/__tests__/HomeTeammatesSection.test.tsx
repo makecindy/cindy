@@ -229,7 +229,7 @@ import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay'
 
 const item = { key: 'host:bot', host: { deviceId: 'host', deviceName: 'Mac' }, item: {
   ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, revision: '1', links: [], display: { title: 'Mimi' } } };
-const roster = { items: [item], createTargets: [], groupTargets: [], loading: false, refreshing: false, error: 'LIST_FAILED' as string | null,
+const roster = { items: [item], replyEpochs: new WeakMap(), createTargets: [], groupTargets: [], loading: false, refreshing: false, error: 'LIST_FAILED' as string | null,
   isOnline: () => true, connectionState: undefined, refresh: vi.fn(async () => {}) };
 const groups = { items: [] as any[], supported: true, refreshing: false, error: null, isOnline: () => true, refresh: vi.fn(async () => {}) };
 let root: Root; let node: HTMLDivElement;
@@ -634,7 +634,7 @@ it('keeps a 50-companion strip quiet through ten refreshes and updates only the 
   expect(h.avatarRenders).toEqual(['Bot 17']);
   expect(byId('avatar.Bot 17')?.textContent).toBe('🤖');
   await act(async () => byId('home.teammatesStrip.bot.host.bot17')!.click());
-  expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(latest[17], { onOpened: undefined, request: tapped('companion', 'bot17') });
+  expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(latest[17], { onOpened: undefined, request: tapped('companion', 'bot17'), replyEpochs: roster.replyEpochs });
 });
 
 it('keeps the expanded roster when the home presentation remounts', async () => {

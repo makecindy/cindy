@@ -1,3 +1,4 @@
+import { MACHINE_STATUS_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL } from '@cindy/device-link';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { mountPage, forbid } from '../../ui-page/harness';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
@@ -36,7 +37,10 @@ mountPage({
           return { schemaVersion: 1, allowed: true };
         },
         instanceList: allowed
-          ? async () => instances.map((view) => project(view, null))
+          ? async () => {
+              ctx.data.directoryRead = true;
+              return instances.map((view) => project(view, null));
+            }
           : forbid('cloudSettings.instanceList'),
         instanceRead: async ({ deviceId }: { deviceId: string }) => {
           const view = instances.find((item) => item.deviceId === deviceId)!;
@@ -47,6 +51,20 @@ mountPage({
         instancePower: ctx.data.several ? async () => undefined : forbid('cloudSettings.instancePower'),
         instanceUpgrade: forbid('cloudSettings.instanceUpgrade'),
         instancePolicy: forbid('cloudSettings.instancePolicy'),
+      },
+      deviceLink: {
+        invoke: async (deviceId: string, channel: string, args: unknown[]) => {
+          const request = args[0] as { op?: string; ref?: { collectionId?: string; id?: string } } | undefined;
+          if (channel === REMOTE_DESKTOP_CHANNEL && request?.op === 'sessions') return { sessions: [] };
+          if (channel === MACHINE_STATUS_CHANNEL && args.length === 0) return null;
+          if (
+            deviceId === CLOUD && channel === REMOTE_RESOURCE_GET_CHANNEL &&
+            request?.ref?.collectionId === 'pi-kernel' && request.ref.id === 'host'
+          ) {
+            return { blocks: [{ id: 'state', data: { state: { currentVersion: '1.2.3' } } }] };
+          }
+          return forbid('deviceLink.invoke')();
+        },
       },
       openRemoteDesktop: forbid('openRemoteDesktop'),
       openDeviceTerminal: forbid('openDeviceTerminal'),

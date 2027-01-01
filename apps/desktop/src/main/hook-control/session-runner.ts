@@ -10,6 +10,7 @@ import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelT
 import { isImAccountScopeClosedError } from '../im/accountBoundary.js';
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 
 import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -245,6 +246,7 @@ function ownerAuthenticatedHookSource(value: string | undefined): HookTurnScope[
     case 'discord':
     case 'wecom':
     case 'dingtalk':
+    case 'taptap':
       return value;
     default:
       return null;
@@ -297,10 +299,11 @@ type HookWorkspaceCtx = { alias: string | undefined; teamId: string | null };
 const DISCORD_HOOK_SESSION_SOURCE = 'discord-hook';
 const WECOM_HOOK_SESSION_SOURCE = 'wecom-hook';
 const DINGTALK_HOOK_SESSION_SOURCE = 'dingtalk-hook';
+const TAPTAP_HOOK_SESSION_SOURCE = 'taptap-hook';
 
 function hookSessionSource(
   sourceIm: string | undefined,
-): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | null {
+): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | 'taptap-hook' | null {
   switch (sourceIm) {
     case 'telegram':
     case 'x':
@@ -312,6 +315,8 @@ function hookSessionSource(
       return WECOM_HOOK_SESSION_SOURCE;
     case 'dingtalk':
       return DINGTALK_HOOK_SESSION_SOURCE;
+    case 'taptap':
+      return TAPTAP_HOOK_SESSION_SOURCE;
     default:
       return null;
   }
@@ -327,7 +332,7 @@ function hookWorkspacePreferences(
       ? sourceIm
       : null;
   const workspaceAlias = workspaceCtx?.alias;
-  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom' || sourceIm === 'dingtalk';
+  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom' || sourceIm === 'dingtalk' || sourceIm === 'taptap';
   const shared =
     sharedProject || sharedOnly || (prefsChannel !== null && isSharedPrefsAdopted(prefsChannel));
   const readsPrefs = prefsChannel !== null || sharedOnly;
@@ -862,7 +867,7 @@ async function collectOutboundForFinalText(
             materialized.replacements,
           ),
     );
-  if (!hasOutboundRefs(wholeTurn) && extraImageAbsPaths.length === 0) {
+  if (provider === 'taptap' || (!hasOutboundRefs(wholeTurn) && extraImageAbsPaths.length === 0)) {
     return { finalText: publicText };
   }
   try {
@@ -1213,7 +1218,7 @@ export function createMakerHookSessionRunner(
           )
         : null;
       const recordNewTaskDefaultRoute = async (sessionId: string): Promise<void> => {
-        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'].includes(req.source?.im ?? '')) return;
+        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'].includes(req.source?.im ?? '')) return;
         assertAccount?.();
         await writeHookDefaultRouteRecord(sessionId, resolved.fingerprint).catch((err) => {
           log.warn(`hook default route record failed: ${String(err)}`);
@@ -1231,8 +1236,6 @@ export function createMakerHookSessionRunner(
       let taskFullAccess = resolved?.permissionMode === 'bypassPermissions';
 
       let rowProviderId: string | null = null;
-      let persistedWorkingDir: string | null = null;
-      let persistedProjectDir: string | null = null;
       let agentDeviceId = resolved?.agentDeviceId ?? null;
       if (!req.isNew) {
         const [meta, row] = await Promise.all([
@@ -1245,8 +1248,6 @@ export function createMakerHookSessionRunner(
           throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
         }
         if (row) {
-          persistedWorkingDir = row.workingDir;
-          persistedProjectDir = row.projectDir ?? null;
           isFirstTurn = row.activeTurnStartedAt === null && row.lastTurnEndedAt === null && row.clearedAt === null;
         }
         if (meta) {
@@ -1295,7 +1296,7 @@ export function createMakerHookSessionRunner(
         releaseTelegramGroupTurnLease = null;
       };
 
-      const effectiveModel = model?.trim()
+      let effectiveModel = model?.trim()
         ? model
         : effectiveAgentKind === 'acp'
           ? PLUGIN_ENGINE_DEFAULT_MODEL
@@ -1308,7 +1309,7 @@ export function createMakerHookSessionRunner(
               )
             ).model;
 
-      const providerId = req.isNew ? (resolved?.providerId ?? null) : rowProviderId;
+      let providerId = req.isNew ? (resolved?.providerId ?? null) : rowProviderId;
       const access = req.projectAccess;
       const slackGroup = req.source?.im === 'slack' &&
         /^(?:(?:team-)?slack:)?(?:T[A-Z0-9]*:)?[CG][A-Z0-9]*:\d+(?:\.\d+)?$/.test(req.origin.externalKey);
@@ -1336,7 +1337,15 @@ export function createMakerHookSessionRunner(
           return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
         }
         const live = maker.getSession(req.sessionId);
-        if (live && Boolean(live.imProjectQuery) !== Boolean(projectQuery)) {
+        if (
+          live &&
+          (Boolean(live.imProjectQuery) !== Boolean(projectQuery) ||
+            (Boolean(projectQuery) &&
+              (req.isNew ||
+                !workingDirEquals(live.workDir, workingDir) ||
+                (live.agentKind !== undefined && live.agentKind !== effectiveAgentKind) ||
+                (live.agentDeviceId !== undefined && (live.agentDeviceId ?? null) !== (agentDeviceId ?? null)))))
+        ) {
           if (await maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true }) !== 'closed') {
             return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
           }
@@ -1376,31 +1385,137 @@ export function createMakerHookSessionRunner(
               await prepared.cleanup().catch(() => undefined);
               return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
             }
+            const readAndValidatePreparedRow = async (stage: string) => {
+              let row: Awaited<ReturnType<typeof getSessionRowSnapshotStrict>> = null;
+              try {
+                row = await getSessionRowSnapshotStrict(req.sessionId);
+              } catch (readError) {
+                log.warn(
+                  `Failed to re-read session row after ${stage} (sessionId=${req.sessionId}): ${describeErrorChain(readError)}`,
+                );
+                throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'), { cause: readError });
+              }
+              check();
+              if (
+                !row ||
+                row.status !== 'active' ||
+                row.worktreePath ||
+                row.remoteHostId ||
+                !row.workingDir ||
+                !workingDirEquals(row.workingDir, workingDir) ||
+                !workingDirEquals(queryRoot(req.sessionId, row) ?? row.workingDir, access.root)
+              ) {
+                throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
+              }
+              return row;
+            };
+            let refreshedRow: Awaited<ReturnType<typeof getSessionRowSnapshotStrict>> = null;
+            if (!req.isNew) {
+              refreshedRow = await readAndValidatePreparedRow('worktree preparation');
+            } else {
+              check();
+            }
+            let nextAgentKind = refreshedRow?.agentKind
+              ? dbToMakerEngineKind(refreshedRow.agentKind)
+              : effectiveAgentKind;
+            let nextAgentDeviceId = refreshedRow?.agentDeviceId !== undefined
+              ? (refreshedRow.agentDeviceId ?? null)
+              : agentDeviceId;
             const liveAfterPrepare = maker.getSession(req.sessionId);
-            if (liveAfterPrepare && Boolean(liveAfterPrepare.imProjectQuery) !== Boolean(projectQuery)) {
+            let closedLiveAfterPrepare = false;
+            if (
+              liveAfterPrepare &&
+              (Boolean(liveAfterPrepare.imProjectQuery) !== Boolean(projectQuery) ||
+                !workingDirEquals(liveAfterPrepare.workDir, prepared.path) ||
+                (liveAfterPrepare.agentKind !== undefined && liveAfterPrepare.agentKind !== nextAgentKind) ||
+                (liveAfterPrepare.agentDeviceId !== undefined &&
+                  (liveAfterPrepare.agentDeviceId ?? null) !== (nextAgentDeviceId ?? null)))
+            ) {
               if (await maker.closeSessionIfCurrent(liveAfterPrepare, 'runtime-refresh', { onlyIfIdle: true }) !== 'closed') {
                 await prepared.cleanup().catch(() => undefined);
                 return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
               }
+              closedLiveAfterPrepare = true;
               check();
             }
+            if (closedLiveAfterPrepare && !req.isNew) {
+              refreshedRow = await readAndValidatePreparedRow('closing live session');
+              nextAgentKind = refreshedRow.agentKind
+                ? dbToMakerEngineKind(refreshedRow.agentKind)
+                : effectiveAgentKind;
+              nextAgentDeviceId = refreshedRow.agentDeviceId !== undefined
+                ? (refreshedRow.agentDeviceId ?? null)
+                : agentDeviceId;
+            }
             if (checkoutForGroup) {
-              const row = req.isNew ? null : await getSessionRowSnapshotStrict(req.sessionId);
-              check();
-              if (!hasGroupProjectAccess() || (!req.isNew && (row?.permissionMode !== 'bypassPermissions' || row.planModeEnabled))) {
+              if (!hasGroupProjectAccess() || (!req.isNew && (refreshedRow?.permissionMode !== 'bypassPermissions' || refreshedRow.planModeEnabled))) {
                 throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
               }
             }
-            if (!req.isNew) {
+            if (!req.isNew && refreshedRow && refreshedRow.workingDir) {
+              const persistedRoot = queryRoot(req.sessionId, refreshedRow) ?? refreshedRow.workingDir;
               await bindHookWorktree(
                 req.sessionId,
-                persistedWorkingDir ?? workingDir,
-                persistedProjectDir ?? access.root,
+                refreshedRow.workingDir,
+                persistedRoot,
                 prepared.path,
                 check,
               );
               bound = true;
               check();
+              const previousAgentKind = effectiveAgentKind;
+              const previousModel = model;
+              effectiveAgentKind = nextAgentKind;
+              agentDeviceId = nextAgentDeviceId;
+              if (typeof refreshedRow.model === 'string' && refreshedRow.model.trim()) {
+                model = refreshedRow.model;
+              }
+              if (typeof refreshedRow.permissionMode === 'string' && refreshedRow.permissionMode) {
+                permissionMode = refreshedRow.permissionMode as PermissionMode;
+              }
+              if (effectiveAgentKind === 'acp') {
+                rowProviderId = refreshedRow.providerId ?? null;
+                providerId = rowProviderId;
+                if (refreshedRow.effort) effort = refreshedRow.effort as Effort;
+                else if (refreshedRow.effort !== undefined) effort = undefined;
+                companionFastMode = undefined;
+              } else {
+                const runtimeOverride = getSessionRuntimeStartOverride(
+                  req.sessionId,
+                  effectiveAgentKind,
+                  agentDeviceId,
+                );
+                providerId = runtimeOverride.providerId === undefined
+                  ? (refreshedRow.providerId ?? null)
+                  : runtimeOverride.providerId;
+                rowProviderId = providerId;
+                if (runtimeOverride.model) model = runtimeOverride.model;
+                const nextEffort = runtimeOverride.model
+                  ? runtimeOverride.effort
+                  : (refreshedRow.effort !== undefined ? ((refreshedRow.effort || undefined) as Effort | undefined) : effort);
+                effort = nextEffort;
+                if (runtimeOverride.fastMode !== undefined || refreshedRow.fastMode !== undefined) {
+                  companionFastMode = runtimeOverride.fastMode ?? refreshedRow.fastMode ?? false;
+                  setSessionFastMode(req.sessionId, companionFastMode);
+                }
+                if (runtimeOverride.model || refreshedRow.effort !== undefined) {
+                  setSessionEffort(req.sessionId, nextEffort);
+                }
+              }
+              if (model !== previousModel || effectiveAgentKind !== previousAgentKind) {
+                effectiveModel = model?.trim()
+                  ? model
+                  : effectiveAgentKind === 'acp'
+                    ? PLUGIN_ENGINE_DEFAULT_MODEL
+                    : (
+                        await resolveNewSessionConfig(
+                          ports,
+                          { agentKind: effectiveAgentKind, model: null, effort: null, permissionMode: null },
+                          log,
+                          req.source?.im,
+                        )
+                      ).model;
+              }
               const storedPath = normalizeWorkingDirForStorage(prepared.path) ?? prepared.path;
               ports.updateQueuedWorkingDir?.(req.sessionId, storedPath);
               runtime.sessionPatched(req.sessionId, { workingDir: storedPath, worktreePath: storedPath, sdkSessionId: null });
@@ -1450,7 +1565,9 @@ export function createMakerHookSessionRunner(
                             ? WECOM_HOOK_SESSION_SOURCE
                             : req.source?.im === 'dingtalk'
                               ? DINGTALK_HOOK_SESSION_SOURCE
-                              : 'slack-hook',
+                              : req.source?.im === 'taptap'
+                                ? TAPTAP_HOOK_SESSION_SOURCE
+                                : 'slack-hook',
               },
             }
           : {}),
@@ -2260,6 +2377,22 @@ export function createMakerHookSessionRunner(
           req.source?.im === 'slack'
             ? { kind: 'im', channel: 'slack' }
             : { kind: 'hook', source: req.source?.im ?? 'unknown' };
+        if (req.source?.im === 'taptap') {
+          interactionRouteLease = beginInteractionRoute(session, {
+            route: {
+              sessionId: session.id,
+              turnId: randomUUID(),
+              origin: routeOrigin,
+              interactionSurface: 'desktop',
+              sourceDescription: describeInteractionSource({
+                channelName: 'TapTap',
+                chatId: req.source.channelName ?? 'TapTap',
+                text: req.userText ?? req.source.userText ?? '',
+              }),
+            },
+          });
+          return;
+        }
         interactionRouteLease = beginInteractionRoute(session, {
           route: {
             sessionId: session.id,

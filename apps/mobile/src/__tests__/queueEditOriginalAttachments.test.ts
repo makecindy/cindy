@@ -81,9 +81,11 @@ function editPage() {
   const noop = () => undefined;
   const bindings: Record<string, unknown> = {
     sessionId: 'task', deviceId: 'device', deviceIdRef: { current: 'device' }, currentSession: session, currentSessionRef: { current: session },
+    queueEditSessionMetaRef: { current: { sessionId: 'task', deviceId: 'device', status: session.status } },
     sessionRemovedKeyRef: { current: null }, t: (key: string) => key,
     queueEditDraftScope: createQueueEditDraftScope({ accountKey: 'account', accountId: 'account', generation: 1 }, 'device', 'task'),
     composerDraftSource, activeComposerDraftSourceRef: { current: composerDraftSource }, composerDocumentRef, attachmentsRef,
+    uploadsBeforeHydration: { current: new Set<string>() },
     attachmentPreviewsRef: { current: {} }, mediaAssetAttachmentsRef: { current: {} },
     discardComposerAnnotationSnapshot,
     draftRef: { current: '' }, messageEditingRef: { current: null },

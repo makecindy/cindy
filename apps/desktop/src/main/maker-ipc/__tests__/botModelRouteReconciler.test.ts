@@ -26,6 +26,30 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  it('waits for the Codex account before inheriting the main route even when the applied cache is unavailable', async () => {
+    const h = harness();
+    h.state.current = { agentKind: 'codex', model: 'previous', providerId: 'openai', effort: null, fastMode: false };
+    let awaiting = true;
+    const applied = {
+      get: async () => { throw Object.assign(new Error('busy'), { code: 'EAGAIN' }); },
+      set: vi.fn(async () => {}),
+    };
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => ({ ...h.state, dmThread: { isIdle: () => true, groupBound: false } }),
+      isAwaitingCodexAccount: () => awaiting,
+      apply: h.apply,
+      applied,
+    });
+    await reconcile('thread');
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(applied.set).not.toHaveBeenCalled();
+    awaiting = false;
+    await reconcile('thread');
+    expect(h.apply).toHaveBeenCalledExactlyOnceWith('thread', expect.objectContaining({ model: 'luna' }), h.state.current);
+    expect(applied.set).toHaveBeenCalledOnce();
+  });
+
   it('uses the main selection again after fallback, cache eviction and a failed private topic switch', async () => {
     const h = harness();
     let idle = false;

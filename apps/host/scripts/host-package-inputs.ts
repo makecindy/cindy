@@ -13,6 +13,7 @@ export const HOST_PACKAGE_NODE_WORKERS = [
   ['apps/desktop/src/main/im/wechat/silkWorker.ts', 'silk-worker.mjs'],
   ['apps/desktop/src/main/bot-import/openclawCronWorker.ts', 'openclaw-cron-worker.mjs'],
   ['apps/desktop/src/main/doc-tools/docsOutputWriterUtilityProcess.ts', 'docs-output-writer.cjs'],
+  ['apps/desktop/src/main/doc-tools/readSheetUtilityProcess.ts', 'read-sheet.mjs'],
   ['apps/host/src/agent/pi-subagent-runner-process.cts', 'pi-subagent-runner.cjs'],
   ['apps/host/src/agent/profile-scan-worker.ts', 'profile-scan-worker.mjs'],
 ] as const;

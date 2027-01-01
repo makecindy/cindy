@@ -1213,6 +1213,168 @@ describe('remembering a local model', () => {
     }
   });
 
+  describe('on an archived task', () => {
+    const explicit = { by: 'agent', reason: 'explicit' } as const;
+    const toolPick = { source: 'agent', deferWhileRunning: true, routeExplicit: true, routeChangeAttribution: explicit } as const;
+
+    it.each(['pi', 'codex', 'claude-code'] as const)('keeps a %s model requested by a tool for the next message', async engine => {
+      const fixture = await selectPoolModel('hot', 'local', { cold: true });
+      const { id } = fixture.row;
+      const provider = fixture.catalog.providers.find(item => item.id === 'openai')!;
+      Object.assign(provider, { connected: true });
+      provider.models[engine] = ['before', 'after'].map(model => ({
+        id: model, name: model, contextWindow: 250_000, efforts: model === 'after' ? ['low', 'high'] : ['max'], defaultEffort: null,
+      }));
+      fixture.catalog.providers.push({ ...provider, id: 'other-source' });
+      Object.assign(fixture.row, { status: 'archived', agentKind: engine === 'claude-code' ? 'cc' : engine, model: 'before', effort: 'max' });
+      await expect(fixture.select(id, 'after', 'other-source', undefined, { effort: 'max', fastMode: false }, toolPick))
+        .resolves.toMatchObject({ deferred: true, superseded: false, pendingUntilSend: true });
+      expect(fixture.row).toMatchObject({ status: 'archived', model: 'before', providerId: 'openai' });
+      expect(getPendingSessionRuntimeMutation(id)).toBeNull();
+      const staged = fixture.pendingSwitches.get(id);
+      expect(staged).toMatchObject({
+        runtimeSource: 'agent', sameAgentSelection: true, targetAgentKind: engine, model: 'after', providerId: 'other-source',
+      });
+      expect(staged?.effort).not.toBe('max');
+      expect((await fixture.choices.read(id))?.choice).toMatchObject({ kind: 'manual', intent: { model: 'after', providerId: 'other-source' } });
+      expect(fixture.rehydrate).not.toHaveBeenCalled();
+
+      await expect(fixture.select(id, 'before', 'openai', undefined, { effort: 'max', fastMode: false }, toolPick))
+        .resolves.toMatchObject({ superseded: true });
+      expect(fixture.pendingSwitches.get(id)).toBe(staged);
+    });
+
+    it.each([
+      { source: 'fallback', deferWhileRunning: true, routeChangeAttribution: { by: 'agent', reason: 'fallback' } },
+      { source: 'agent', deferWhileRunning: true, routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } },
+      { source: 'agent', routeChangeAttribution: explicit },
+      { source: 'agent' },
+    ] as InternalRuntimeSelectionOptions[])('still refuses a change nobody asked for: %j', async options => {
+      const fixture = await selectPoolModel('hot', 'local', { cold: true });
+      fixture.row.status = 'archived';
+      await expect(fixture.select(fixture.row.id, target, 'openai', undefined, undefined, options))
+        .resolves.toEqual({ deferred: false, superseded: true });
+      expect(fixture.pendingSwitches.get(fixture.row.id)).toBeUndefined();
+      expect(fixture.row.model).toBe(current);
+    });
+
+    async function sshTask(status: 'archived' | 'active', engine: 'pi' | 'claude-code' = 'pi') {
+      const fixture = await selectPoolModel('hot', 'local', { cold: true });
+      const { id } = fixture.row;
+      const models = [...['before', 'first', 'second'].map(model => ({
+        id: model, name: model, contextWindow: 250_000, efforts: ['low', 'high'], defaultEffort: 'low', supportsFastMode: true,
+      })), { id: 'plain', name: 'plain', contextWindow: 250_000, efforts: ['low'], defaultEffort: 'low' }];
+      const sources = ['ssh-source', 'other-source'].map(source => ({
+        ...fixture.catalog.providers.find(item => item.id === 'openai')!,
+        id: source, connected: true, auth: { method: 'apiKey' }, models: { [engine]: models },
+      })) as unknown as Catalog['providers'];
+      fixture.catalog.providers.push(...sources);
+      setActiveCatalog({ ...getActiveCatalog(), providers: [...getActiveCatalog().providers, ...sources] });
+      setSessionProvider(id, 'ssh-source');
+      Object.assign(fixture.row, {
+        status: 'archived', remoteHostId: 'ssh-host', agentKind: engine === 'claude-code' ? 'cc' : engine,
+        model: 'before', providerId: 'ssh-source', effort: 'low', sdkSessionId: null,
+      });
+      const applySessionRuntimeSelection: Parameters<typeof createSessionControlRuntimeWriter>[0]['applySessionRuntimeSelection'] =
+        (task, model, providerId, selection, options) => fixture.select(task, model, providerId, undefined, selection, options);
+      const selectSameAgentModel = createSelectSameAgentModel({ applySessionRuntimeSelection });
+      const deps = {
+        ...fixture.agentSwitchDeps, getSessionRow: async () => fixture.row, getLiveSession: fixture.getSession,
+        pendingSwitches: fixture.pendingSwitches, selectSameAgentModel, log: fixture.log,
+      } as unknown as MakerSessionAgentSwitchHandlerDeps;
+      const write = createSessionControlRuntimeWriter({
+        agentSwitchPending: fixture.pendingSwitches, agentSwitchDeps: deps,
+        assertModelRouteUsable: vi.fn(async () => undefined),
+        getDesktopProviderService: () => ({ listProviders: async () => fixture.catalog.providers }),
+        readUsableAgentDeviceProviders: vi.fn(async () => []),
+        shouldApplyExclusiveProviderRerouteLive: () => false,
+        keepSessionTaskChoice: vi.fn(async () => {}),
+        readSessionRuntimeProfiles: createReadSessionRuntimeProfiles({
+          maker: { getSessionMeta: async () => ({ ...fixture.row, agentKind: engine }), getSession: fixture.getSession },
+          agentSwitchPending: fixture.pendingSwitches, log: fixture.log,
+        } as unknown as Parameters<typeof createReadSessionRuntimeProfiles>[0]),
+        applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
+      } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
+      const pick = (patch: Parameters<typeof write>[0]['patch'], generation = getSessionRuntimeControlSnapshot(id).generation) =>
+        write({ targetSessionId: id, expectedGeneration: generation, patch });
+      const userPick = (model: string) => fixture.select(id, model, 'ssh-source', undefined, { effort: 'low', fastMode: false }, { source: 'user' });
+      return { ...fixture, id, deps, pick, userPick, restoreTask: () => { fixture.row.status = status; } };
+    }
+
+    it.each(['pi', 'claude-code'] as const)('lets a tool revise the waiting model of an SSH %s task before its next message', async engine => {
+      const task = await sshTask('active', engine);
+      await expect(task.pick({ model: 'first' })).resolves.toMatchObject({
+        ok: true, status: 'deferred', effectiveBoundary: 'next_send', pendingMutation: { source: 'agent', profile: { model: 'first' } },
+      });
+      await expect(task.pick({ model: 'second', providerId: 'other-source' })).resolves.toMatchObject({
+        ok: true, status: 'deferred', effectiveBoundary: 'next_send', effectiveProfile: { model: 'before' },
+        pendingMutation: { source: 'agent', profile: { model: 'second', providerId: 'other-source' } },
+      });
+      await expect(task.pick({ effort: 'high' })).resolves.toMatchObject({
+        ok: true, status: 'deferred', pendingMutation: { profile: { model: 'second', providerId: 'other-source', effort: 'high' } },
+      });
+      expect(task.row).toMatchObject({ status: 'archived', model: 'before', providerId: 'ssh-source' });
+
+      task.restoreTask();
+      await applyPendingAgentSwitchIfIdle(task.deps, task.id);
+      expect(task.row).toMatchObject({ status: 'active', model: 'second', providerId: 'other-source', effort: 'high' });
+      expect(task.pendingSwitches.get(task.id)).toBeUndefined();
+    });
+
+    it('keeps a waiting SSH pick made by the user as the user\'s when a tool revises it', async () => {
+      const task = await sshTask('archived');
+      await task.userPick('first');
+      await expect(task.pick({ model: 'second' })).resolves.toMatchObject({
+        ok: true, status: 'deferred', pendingMutation: { source: 'user', profile: { model: 'second', providerId: 'ssh-source' } },
+      });
+      expect(task.pendingSwitches.get(task.id)).toMatchObject({ model: 'second', sameAgentSelection: true });
+      expect(task.pendingSwitches.get(task.id)?.runtimeSource).toBeUndefined();
+    });
+
+    it('applies a revision at once when the SSH task was restored before its next message', async () => {
+      const task = await sshTask('active');
+      await task.pick({ model: 'first' });
+      task.restoreTask();
+      await expect(task.pick({ model: 'second' })).resolves.toMatchObject({
+        ok: true, status: 'applied', effectiveProfile: { model: 'second' }, pendingMutation: null,
+      });
+      expect(task.row).toMatchObject({ status: 'active', model: 'second' });
+      expect(task.pendingSwitches.get(task.id)).toBeUndefined();
+    });
+
+    it('reports the settings a restored SSH task really uses when the new model lacks the waiting effort and Fast', async () => {
+      const task = await sshTask('active');
+      await expect(task.pick({ model: 'first', effort: 'high', fastMode: true })).resolves.toMatchObject({
+        ok: true, status: 'deferred', pendingMutation: { profile: { model: 'first', effort: 'high', fastMode: true } },
+      });
+      task.restoreTask();
+      await expect(task.pick({ model: 'plain' })).resolves.toMatchObject({
+        ok: true, status: 'applied', effectiveProfile: { model: 'plain', providerId: 'ssh-source', effort: 'low', fastMode: false },
+      });
+      expect(task.row).toMatchObject({ model: 'plain', providerId: 'ssh-source', effort: 'low', fastMode: false });
+    });
+
+    it('keeps the waiting SSH pick when a revision is stale, unavailable or changes the harness', async () => {
+      const task = await sshTask('archived');
+      await task.pick({ model: 'first' });
+      const staged = task.pendingSwitches.get(task.id);
+      const generation = getSessionRuntimeControlSnapshot(task.id).generation;
+      await expect(task.pick({ model: 'second' }, generation + 1)).resolves.toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+      await expect(task.pick({ model: 'missing' })).resolves.toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE' });
+      await expect(task.pick({ harness: 'claude-code', model: 'second' })).resolves.toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE' });
+      expect(task.pendingSwitches.get(task.id)).toBe(staged);
+      expect(task.row.model).toBe('before');
+    });
+
+    it('still refuses a tool pick on a deleted task', async () => {
+      const fixture = await selectPoolModel('hot', 'local', { cold: true });
+      fixture.row.status = 'deleted';
+      await expect(fixture.select(fixture.row.id, target, 'openai', undefined, undefined, toolPick))
+        .resolves.toEqual({ deferred: false, superseded: true });
+      expect(fixture.pendingSwitches.get(fixture.row.id)).toBeUndefined();
+    });
+  });
+
   it.each(['provider-removed', 'provider-suspended', 'account-disconnected', 'model-removed', 'model-disabled'] as const)(
     'refuses a saved choice without borrowing the model from another source (%s)', async reason => {
       const fixture = await selectPoolModel('hot');

@@ -43,10 +43,10 @@ const device = (deviceId: string, name: string, extra: Record<string, unknown> =
 });
 
 const caps: Record<string, Record<string, unknown>> = {
-  laptop: { taskMove: true, teamMigration: true, agents: ['cc'] },
-  studio: { taskMove: true, teamMigration: true, agents: ['cc'], projects: ['~/Code/cindy'] },
+  laptop: { taskMove: true, teamMigration: true, anyModel: true, agents: ['cc'] },
+  studio: { taskMove: true, teamMigration: true, anyModel: true, agents: ['cc'], projects: ['~/Code/cindy'] },
   old: { agents: ['cc'] },
-  codex: { taskMove: true, agents: ['codex'] },
+  codex: { taskMove: true, anyModel: true, agents: ['codex'] },
 };
 
 const base = { supported: true, deviceId: 'laptop', moving: true, targetDeviceId: 'studio', targetSessionId: 'moved', targetDeviceName: 'Studio' };
@@ -54,6 +54,11 @@ const waitFailures: Record<string, Record<string, unknown>> = {
   offline: { ...base, stage: 'preparing', error: 'MIGRATION_TARGET_UNREACHABLE', cancellable: true },
   maintenance: { ...base, stage: 'preparing', error: 'MIGRATION_HOST_NOT_READY', cancellable: true },
   revoked: { ...base, stage: 'cancelled', error: 'MIGRATION_ACCESS_REVOKED' },
+};
+const waitingFor: Record<string, Record<string, unknown>> = {
+  queue: { ...base, stage: 'preparing', waitingForTurn: true, waitingFor: 'queue' },
+  directory: { ...base, stage: 'preparing', waitingForTurn: true, waitingFor: 'directory' },
+  confirming: { ...base, stage: 'transferring', confirming: true, error: 'MIGRATION_TIMEOUT' },
 };
 const statuses: Record<string, Record<string, unknown>> = {
   waiting: { ...base, stage: 'preparing', waitingForTurn: 1 },
@@ -277,8 +282,15 @@ mountPage({
           device('old', 'Old MacBook'),
           device('codex', 'Build box', { platform: 'linux' }),
           device('phone', 'iPhone', { platform: 'ios' }),
+          device('browser', 'Chrome', { platform: 'web' }),
+          device('air', 'MacBook Air', { online: false }),
         ],
       }),
+      getWolStatus: async () => ({
+        offlineTargets: ctx.data.wakeable ? { mini: { deviceId: 'mini', canWake: true } } : {},
+      }),
+      onPresenceChanged: subscription('deviceLink.presence'),
+      wakeDevice: async () => ({ ok: true }),
       taskMigration: async (
         deviceId: string | null,
         command: { action: string; sessionId?: string; changesOnly?: boolean },
@@ -294,10 +306,14 @@ mountPage({
             supported: true,
             deviceId: id,
             moveInfo: {
+              anyModel: true,
               running: ctx.data.running !== false,
+              ...(ctx.data.queued ? { queued: true } : {}),
               bindings: [{ kind: 'schedule', name: 'Nightly', moves: true }, { kind: 'goal' }, { kind: 'schedule', name: 'Group report' }, { kind: 'share' }, { kind: 'im' }],
             },
           };
+        if (command.action === 'estimate' && ctx.data.tooManyFiles)
+          throw new Error('[PRECONDITION_FAILED] MIGRATION_TOO_MANY_FILES');
         if (command.action === 'estimate')
           return {
             supported: true,
@@ -312,7 +328,8 @@ mountPage({
           if (command.action === 'cancel') throw new Error('[PRECONDITION_FAILED] ' + command.sessionId);
         }
         if (command.action === 'status') {
-          const views = ctx.data.view === 'wait-failures' ? waitFailures : statuses;
+          const views =
+            ctx.data.view === 'wait-failures' ? waitFailures : ctx.data.view === 'waiting-for' ? waitingFor : statuses;
           return views[command.sessionId ?? ''] ?? { supported: true, deviceId: id };
         }
         return { supported: true, deviceId: id };
@@ -351,9 +368,9 @@ mountPage({
         <TaskMoveBanner session={session('MIGRATION_HOST_NOT_READY')} />
         <TaskMoveBanner session={session('MIGRATION_OUTCOME_UNKNOWN')} />
       </main>
-    ) : ctx.data.view === 'wait-failures' ? (
+    ) : ctx.data.view === 'wait-failures' || ctx.data.view === 'waiting-for' ? (
       <main className="flex flex-col gap-3 p-4">
-        {Object.keys(waitFailures).map(id => (
+        {Object.keys(ctx.data.view === 'waiting-for' ? waitingFor : waitFailures).map(id => (
           <TaskMoveBanner key={id} session={session(id)} className="w-full max-w-[720px]" />
         ))}
       </main>
@@ -364,6 +381,8 @@ mountPage({
         ))}
         <SystemCard cardType="task-move" data={{ direction: 'out', from: 'MacBook Pro', to: 'Studio' }} />
         <SystemCard cardType="task-move" data={{ direction: 'in', from: 'MacBook Pro', to: 'Studio', model: { from: 'Opus 5.5', to: 'Sonnet 5.5' } }} />
+        <SystemCard cardType="task-move" data={{ direction: 'in', from: 'MacBook Pro', to: 'Studio', modelHost: 'MacBook Pro' }} />
+        <SystemCard cardType="task-move" data={{ direction: 'in', from: 'MacBook Pro', to: 'Studio', needsModel: true }} />
       </main>
     ) : (
       <>

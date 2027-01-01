@@ -9,7 +9,7 @@ import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { createAssistantSamplingSettlementStore } from '../../../../desktop/src/main/assistantSamplingStore.js';
 import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
-import { botProfiles, botProfileVersions, botSessionLinks, messages } from '../../../../desktop/src/main/localDb/schema.js';
+import { botLifecycleEvents, botProfiles, botProfileVersions, botSessionLinks, messages } from '../../../../desktop/src/main/localDb/schema.js';
 import { OwnerSessionStorage } from '../../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { setSessionOpeningModelAdmission } from '../../../../desktop/src/main/localDb/sessionOpening.js';
 import { createBotModelChainStore } from '../../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
@@ -59,7 +59,7 @@ async function fixture(t: TestContext) {
   const { raw, db, client } = f;
   const account = { dataOwnerId: f.owner, generation: 1, boundaryPending: false };
   configureOwnerContext({ read: () => account, fallbackBaseDir: () => profile });
-  for (const table of [botProfiles, botProfileVersions, botSessionLinks]) {
+  for (const table of [botProfiles, botProfileVersions, botSessionLinks, botLifecycleEvents]) {
     const { name, columns } = getTableConfig(table);
     raw.exec(`CREATE TABLE "${name}" (${columns.map(c =>
       `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
@@ -331,6 +331,7 @@ for (const [name, lose] of Object.entries<(f: Fixture, call: Request) => void>({
       }
       assert.equal(reached, true);
       assert.equal(f.rows(), phase === 'after' ? 1 : 0);
+      assert.equal(f.raw.prepare("SELECT count(*) FROM bot_lifecycle_events WHERE event_type='dm-thread-model-following'").pluck().get(), f.rows());
     });
   }
 }

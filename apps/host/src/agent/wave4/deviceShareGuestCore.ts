@@ -1,15 +1,18 @@
+import { executionCapabilities } from '@cindy/maker-shared/execution-target';
 import { z } from 'zod';
 import { agentNetSharingSubject } from '@cindy/agent-net-protocol';
-import { verifyDelegation } from '@cindy/agent-net-relay';
+import { randomBytes } from 'node:crypto';
+import { syncAgentNetSharingOrigins } from '@cindy/agent-net';
+import { signature, verifyCertificate, verifySignature, verifyDelegation } from '@cindy/agent-net-relay';
 import { DeviceLinkClient, DEVICE_SHARE_CHANNEL, DEVICE_SHARE_RELAY_CAPABILITY, deviceShareHostPeer, PROTOCOL_VERSION,
   resolveRemoteInvokeTimeoutMs, type DeviceLinkClientOptions } from '@cindy/device-link';
 import type { AgentNetNode } from '../../../../desktop/src/main/device-link/agentNetNode.js';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
-import { deviceSharePolicySchema, type DeviceShareView } from '../../../../desktop/src/shared/deviceShare.js';
+import { deviceSharePolicySchema, type DeviceShareList, type DeviceShareView } from '../../../../desktop/src/shared/deviceShare.js';
 import { readDeviceShareSource } from '../../../../desktop/src/main/device-link/deviceShareManagementCore.js';
 import { captureSharedTaskNetwork } from '../shared-task-network.js';
 import { openHostGuestClient } from '../../shared-tasks.js';
-import { agentNetShareOriginKey, createHostAgentNetShareRoutes } from './agentNetShareRoutesCore.js';
+import { afterVaultChange, agentNetShareOriginKey, createHostAgentNetShareRoutes } from './agentNetShareRoutesCore.js';
 import type { DeviceShareRecovery } from './deviceShareOwnerCore.js';
 
 const api = '/api/device-link/device-shares';
@@ -19,14 +22,14 @@ const joined = z.object({
   guestSubject: z.string().min(1).max(128), deviceName: z.string().trim().min(1).max(128),
 }).strict();
 const directory = z.object({ shares: z.array(joined).max(256) }).strict();
-const description = z.object({ policy: deviceSharePolicySchema, platform: z.enum(['win32', 'darwin', 'linux']) });
+const description = z.object({ policy: deviceSharePolicySchema, projectContext: z.boolean().optional(), platform: z.enum(['win32', 'darwin', 'linux']) });
 type Member = z.infer<typeof joined>;
 type Check = () => void;
 type Slot = { row: Member; identity: string; connection?: DeviceLinkClient; ready: Promise<Check>; check?: Check; dispose(): void };
 
 function denied(): never { throw new Error('DEVICE_SHARE_UNAVAILABLE'); }
 
-const guestPorts = { createHostAgentNetShareRoutes, captureSharedTaskNetwork, openHostGuestClient, verifyDelegation, DeviceLinkClient };
+const guestPorts = { syncAgentNetSharingOrigins, createHostAgentNetShareRoutes, captureSharedTaskNetwork, openHostGuestClient, verifyDelegation, DeviceLinkClient };
 
 export function createDeviceShareGuest(p: {
   profile: string;
@@ -163,7 +166,7 @@ export function createDeviceShareGuest(p: {
     return result.result;
   }
   async function invoke(shareId: string, request: unknown, current: Check = () => {}) {
-    const op = z.object({ op: z.enum(['describe', 'prepare', 'execute', 'result', 'cancel']), shareId: id.optional() }).parse(request);
+    const op = z.object({ op: z.enum(['describe', 'prepare', 'release', 'context', 'execute', 'result', 'cancel']), shareId: id.optional() }).parse(request);
     if (op.shareId !== undefined && op.shareId !== shareId) denied();
     const ctx = await context();
     const route = ctx.vault.route('device-share', shareId);
@@ -204,14 +207,62 @@ export function createDeviceShareGuest(p: {
     ctx.check();
     if (row.shareId !== route.resourceId || row.hostDeviceId !== route.hostDeviceId || row.guestSubject !== ctx.subject(route)) denied();
     ctx.vault.rememberGuest(route, row.memberId);
+    if (route.v === 2) await syncSources(ctx, current);
     current();
     return { ok: true };
   }
-  async function received(current: Check): Promise<DeviceShareView[]> {
+  async function syncSources(ctx: Context, current: Check) {
+    const selected = ctx.net.service();
+    if (!selected || selected.v !== 2 || !selected.networkId.startsWith('account:')) return;
+    const client = ctx.net.member(selected);
+    if (!client || client.delegation) return;
+    const { identity } = client;
+    const origins = [...ctx.vault.services(), ...ctx.vault.routes('device-share'), ...ctx.vault.routes('provider-share'),
+      ...ctx.vault.routes('shared-task')].filter(r => r.v === 2 && r.networkId.startsWith('account:'))
+      .map(({ server, networkId, rootPublicKey, region }) => ({ server, networkId, rootPublicKey, region }));
+    const assertCurrent = () => { ctx.check(); current(); };
+    const found = await readDeviceShareSource(() => ports.syncAgentNetSharingOrigins({
+      client, origins, assertCurrent, verifyCertificate, verifySignature,
+      signer: { identity, random: async () => randomBytes(18).toString('base64url'), sign: async data => signature(identity.signingPrivateKey, data) },
+    }), assertCurrent);
+    for (const origin of found ?? []) {
+      if (origin.networkId.startsWith('account:')) ctx.vault.rememberService({ ...origin, v: 2,
+        kind: 'shared-task', resourceId: 'origin-discovery', hostDeviceId: 'origin-discovery' });
+    }
+  }
+  async function received(current: Check): Promise<DeviceShareList> {
     const ctx = await context();
     const known = ctx.vault.routes('device-share').filter(route => route.guest && !route.retired && route.memberId);
     const groups = new Map<string, Promise<Member[] | undefined>>();
+    await syncSources(ctx, current);
+    const sources = new Map<string, AgentNetSharingRoute>();
+    for (const source of ctx.vault.services()) {
+      if (source.v === 2 && !source.retired && source.networkId.startsWith('account:')) {
+        sources.set(agentNetShareOriginKey(source), { ...source, kind: 'device-share' });
+      }
+    }
+    const pending = [...sources.values()];
+    const unread: string[] = [];
+    let partial = false;
     let available = false;
+    let cursor = 0;
+    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
+      while (cursor < pending.length) {
+        const source = pending[cursor++];
+        const listing = readDeviceShareSource(() => members(ctx, source), ctx.check);
+        groups.set(agentNetShareOriginKey(source), listing);
+        const rows = await listing;
+        ctx.check();
+        current();
+        if (rows) available = true;
+        else partial = true;
+        for (const row of rows ?? []) {
+          if (ctx.vault.route('device-share', row.shareId)) continue;
+          const saved = ctx.vault.rememberGuest({ ...source, hostDeviceId: row.hostDeviceId, resourceId: row.shareId }, row.memberId);
+          if (matches(saved, row)) known.push(saved);
+        }
+      }
+    }));
     const views: DeviceShareView[] = [];
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(known.length, 4) }, async () => {
@@ -223,18 +274,25 @@ export function createDeviceShareGuest(p: {
         const rows = await listing;
         ctx.check();
         current();
-        if (!rows) continue;
+        if (!rows) {
+          partial = true;
+          unread.push(route.resourceId);
+          continue;
+        }
         available = true;
         const row = rows.find(m => m.shareId === route.resourceId);
         if (!row || !matches(route, row)) {
           slots.get(route.resourceId)?.dispose();
-          ctx.vault.retireGuest('device-share', route.resourceId);
+          afterVaultChange(() => {
+            const latest = ctx.vault.route('device-share', route.resourceId);
+            if (latest?.memberId === route.memberId && latest?.seed === route.seed) ctx.vault.retireGuest('device-share', route.resourceId);
+          });
           continue;
         }
         const peerId = deviceShareHostPeer(row.shareId, row.hostDeviceId);
         try {
-          const { policy, platform } = description.parse(await send(ctx, route, row, { op: 'describe' }, current));
-          views.push({ ...row, peerId, online: true, policy, platform });
+          const { policy, platform, projectContext } = description.parse(await send(ctx, route, row, { op: 'describe' }, current));
+          views.push({ ...row, ...executionCapabilities({ projectContext }), peerId, online: true, policy, platform });
         } catch {
           ctx.check();
           current();
@@ -245,7 +303,7 @@ export function createDeviceShareGuest(p: {
     ctx.check();
     current();
     if (known.length && !available) denied();
-    return views.sort((a, b) => a.shareId.localeCompare(b.shareId));
+    return { shares: views.sort((a, b) => a.shareId.localeCompare(b.shareId)), ...(partial ? { unread } : {}) };
   }
   return { invoke, join, received, close() {
     closed = true;
