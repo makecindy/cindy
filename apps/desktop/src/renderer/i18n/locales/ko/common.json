@@ -1546,6 +1546,8 @@
     "accessibility": "키보드 및 마우스 제어",
     "screenRecordingHelp": "화면 기록 또는 화면 및 시스템 오디오 녹음에서 현재 실행 중인 {{app}}의 화면 기록을 허용하세요. macOS에서 요청하면 {{app}}를 다시 여세요.",
     "accessibilityHelp": "개인정보 보호 및 보안에서 시스템이 안내하는 앱을 선택하세요. ‘시스템 및 앱 보호 기능 오버라이드’가 보이면 제어를 허용할 앱을 선택하고, 이전 버전에서는 손쉬운 사용을 켜세요.",
+    "kdePermissionIntro": "이 컴퓨터에서 한 번만 허용하면 이후 휴대폰이나 다른 기기가 다시 묻지 않고 연결할 수 있습니다.",
+    "kdePermissionHelp": "‘권한 허용’을 선택하면 시스템 창이 열립니다. 다음부터 묻지 않는 옵션을 선택한 상태로 두고 허용하세요. 한 번의 허용으로 화면 보기와 키보드 및 마우스 제어가 모두 포함됩니다.",
     "permissionChecking": "확인 중…",
     "permissionGranted": "허용됨",
     "permissionUnknown": "확인되지 않음",

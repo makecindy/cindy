@@ -1576,6 +1576,8 @@
     "accessibility": "Controle do teclado e do mouse",
     "screenRecordingHelp": "Permita que a cópia da {{app}} em uso grave a tela em Gravação de Tela ou Gravação da Tela e Áudio do Sistema. Reabra a {{app}} se o macOS pedir.",
     "accessibilityHelp": "Em Privacidade e Segurança, selecione o app indicado pelo sistema. Se aparecer “Ignorar Proteção do Sistema e dos Apps”, escolha os apps que ele pode controlar. Em versões anteriores, ative Acessibilidade.",
+    "kdePermissionIntro": "Conceda a permissão uma vez neste computador. Depois, seu celular e outros dispositivos poderão se conectar sem perguntar de novo.",
+    "kdePermissionHelp": "Selecione “Conceder permissão” para abrir a caixa de diálogo do sistema. Deixe marcada a opção de não perguntar novamente e permita o acesso. Uma única permissão inclui ver a tela e controlar o teclado e o mouse.",
     "permissionChecking": "Verificando…",
     "permissionGranted": "Concedida",
     "permissionUnknown": "Não confirmada",

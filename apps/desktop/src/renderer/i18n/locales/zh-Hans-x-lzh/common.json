@@ -1546,6 +1546,8 @@
     "accessibility": "键鼠操控",
     "screenRecordingHelp": "于「屏幕录制」或「录屏与系统录音」许今所用之 {{app}} 录屏。若 macOS 有请，再启 {{app}}。",
     "accessibilityHelp": "于「隐私与安全性」选系统所示之应用。若见「系统与App保护覆盖」，选可控之应用；旧版于「辅助功能」开启。",
+    "kdePermissionIntro": "于此机授权一次，此后他器连之，不复问。",
+    "kdePermissionHelp": "点「往授权」，系统之窗即现。存「下次不问」之选，复点「确定」。一授而观屏、御键鼠皆备。",
     "permissionChecking": "方察…",
     "permissionGranted": "已授",
     "permissionUnknown": "未明",

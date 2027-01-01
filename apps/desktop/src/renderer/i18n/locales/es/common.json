@@ -1576,6 +1576,8 @@
     "accessibility": "Control del teclado y el ratón",
     "screenRecordingHelp": "Permite que la copia de {{app}} que estás usando grabe la pantalla en Grabación de pantalla o Grabación de pantalla y audio del sistema. Vuelve a abrir {{app}} si macOS te lo pide.",
     "accessibilityHelp": "En Privacidad y seguridad, selecciona la app indicada por macOS. Si ves «Anulación de las protecciones del sistema y las apps», elige las apps que puede controlar. En versiones anteriores, activa Accesibilidad.",
+    "kdePermissionIntro": "Concede el permiso una vez en este ordenador. Después, tu móvil y otros dispositivos podrán conectarse sin volver a preguntar.",
+    "kdePermissionHelp": "Selecciona «Conceder permiso» para abrir el cuadro de diálogo del sistema. Deja marcada la opción de no volver a preguntar y permite el acceso. Un solo permiso incluye ver la pantalla y controlar el teclado y el ratón.",
     "permissionChecking": "Comprobando…",
     "permissionGranted": "Concedido",
     "permissionUnknown": "Sin confirmar",

@@ -136,6 +136,18 @@ import {
   readGnomeDesktopSupport,
   waitForGnomeDisplay,
 } from './gnomeDesktop';
+import {
+  authorizeKdeDesktop,
+  isKdeWaylandSession,
+  kdeDesktopAuthorized,
+  kdeDesktopReady,
+  kdeDisplay,
+  kdeMonitor,
+  kdeMonitors,
+  openKdeStream,
+  readKdeDesktopSupport,
+  resetKdeSession,
+} from './kdeDesktop';
 import { LinuxDesktopMute, supportsLinuxMute } from './linuxMute';
 import { readLinuxX11PrivacyInputSupport } from './privacyInput';
 import { PrivacyScreen } from './privacyScreen';
@@ -219,17 +231,23 @@ const standbyGuide = new StandbyPermissionGuide();
 const permissionLanguages = () => app.getPreferredSystemLanguages?.() ?? [];
 let inputChosenAppsOnly = false;
 const permissions = new RemoteDesktopPermissionsService({
-  required: process.platform === 'darwin',
+  get required() {
+    return process.platform === 'darwin' || kdeWayland();
+  },
+  requestOnly: () => kdeWayland(),
   screen: () => {
+    if (kdeWayland()) return kdeDesktopAuthorized() ? 'granted' : 'missing';
     const status = systemPreferences.getMediaAccessStatus('screen');
     return status === 'granted' ? 'granted' : status === 'unknown' ? 'unknown' : 'missing';
   },
   accessibility: async () => {
+    if (kdeWayland()) return kdeDesktopAuthorized() ? 'granted' : 'missing';
     const access = await readDesktopInputAccess('postEvents');
     inputChosenAppsOnly = access.chosenAppsOnly === true;
     return access.status;
   },
   request: async (permission, isCurrent, signal) => {
+    if (kdeWayland()) return authorizeKdeDesktop(signal);
     const service = standbyService();
     if (standbyOwnsMacPermissions(service)) {
       const access = await service.desktopPermissions().catch(() => null);
@@ -548,7 +566,9 @@ const x11CursorCapture = async (displayId?: string) =>
   (await readLinuxX11CaptureSupport()) &&
   (displayId === undefined || (await resolveX11CaptureDisplay(displayId)) !== null);
 const gnomeWayland = () => wayland() && !nativeWayland() && gnomeDesktopReady();
-const portalWayland = () => wayland() && !nativeWayland() && !gnomeWayland();
+const kdeWayland = () => wayland() && !nativeWayland() && !gnomeWayland() && kdeDesktopReady();
+const portalWayland = () =>
+  wayland() && !nativeWayland() && !gnomeWayland() && !kdeWayland();
 const displayBackendLog = createLogger('remote-desktop:display-backend');
 let xwaylandChecked = false;
 function warnIfXWaylandCapture(): void {
@@ -611,6 +631,7 @@ export function setAwayCaptureExcludedWindows(ids: number[]): void {
 async function linuxInputSupported(): Promise<boolean> {
   if (!wayland() && getInstanceConfig()) return readLinuxInputSupport();
   if (gnomeWayland()) return readLinuxDesktopInputSupport(true);
+  if (kdeWayland()) return true;
   return (nativeWayland() || isX11Desktop()) && (await readLinuxDesktopInputSupport());
 }
 const pauseInputForPrivacy = (): Promise<() => Promise<void>> =>
@@ -1373,12 +1394,14 @@ async function offer(
     if (hyprland && lease.display.id !== WAYLAND_DISPLAY_ID) await linuxMonitor(lease.display.id);
     const gnome = gnomeWayland();
     if (gnome) await gnomeMonitor(lease.display.id);
+    const kde = kdeWayland();
+    if (kde) (await openKdeStream(lease.display.id)).release();
     const x11Native =
       !hyprland && !handoff && cursorOverlay === true && (await x11CursorCapture(lease.display.id));
     const x11Local = x11Native && (await readLinuxX11LocalOnlySupport());
     const offerCurrent = () => current() && slot.host === currentHost && !currentHost.isDestroyed();
-    let nativeAvailable = process.platform === 'darwin' || hyprland || gnome || x11Native;
-    if (!hyprland && !gnome && !handoff) {
+    let nativeAvailable = process.platform === 'darwin' || hyprland || gnome || kde || x11Native;
+    if (!hyprland && !gnome && !kde && !handoff) {
       if (process.platform === 'win32') {
         nativeAvailable ||= windowsSupport === 'ready';
       }
@@ -1508,6 +1531,7 @@ async function offer(
           (process.platform === 'win32' && !settings && !!source && nativeAvailable && !slot.gpuDisplay) ||
           x11Native ||
           gnome ||
+          kde ||
           (hyprland && (await readLinuxCursorSupport()))));
     if (!current() || slot.host !== currentHost || currentHost.isDestroyed())
       throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -1519,7 +1543,7 @@ async function offer(
     slot.nativeAudioActive = nativeAudio;
     const preferNativeVideo =
       process.platform === 'darwin' && nativeAvailable && hasExcludedWindows();
-    slot.hostUsingNativeVideo = slot.nativeOverlay || preferNativeVideo || hyprland || gnome;
+    slot.hostUsingNativeVideo = slot.nativeOverlay || preferNativeVideo || hyprland || gnome || kde;
     slot.usingDisplayMedia = Boolean(
       !slot.hostUsingNativeVideo && !slot.gpuDisplay && source,
     );
@@ -1560,7 +1584,7 @@ async function offer(
           sourceId: source?.id,
           nativeCapture: nativeAvailable,
           ...(preferNativeVideo ? { preferNativeVideo: true } : {}),
-          continuousNativeCapture: hyprland || gnome,
+          continuousNativeCapture: hyprland || gnome || kde,
           ...(slot.gpuDisplay ? { gpuCapture: true } : {}),
           nativeAudio,
           cursorOverlay: slot.nativeOverlay,
@@ -2106,6 +2130,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         ? (await linuxMonitors()).map(linuxDisplay)
         : null;
     if (enabled && isGnomeWaylandSession()) await readGnomeDesktopSupport();
+    if (enabled && isKdeWaylandSession()) await readKdeDesktopSupport();
     const gnomeClipboard = enabled && gnomeWayland() && (await readGnomeClipboardSupport());
     const desktopClipboard =
       process.platform === 'darwin' ||
@@ -2117,6 +2142,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       enabled && gnomeWayland()
         ? (await gnomeMonitors().catch(() => [])).map(gnomeDisplay)
         : null;
+    const kdeDisplays =
+      enabled && kdeWayland() ? (await kdeMonitors().catch(() => [])).map(kdeDisplay) : null;
     if (enabled && usesLinuxNativeAudio()) await probeRawOutputArgs();
     const x11Cursor = enabled && (await x11CursorCapture());
     const x11Modes =
@@ -2166,7 +2193,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       cursorOverlay:
         process.platform === 'darwin' ||
         Boolean(enabled && nativeWayland() && (await readLinuxCursorSupport())) ||
-        Boolean(enabled && gnomeWayland()) ||
+        Boolean(enabled && (gnomeWayland() || kdeWayland())) ||
         Boolean(x11Cursor),
       lockOnExit:
         process.platform === 'darwin' ||
@@ -2203,7 +2230,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       viewerHidden: true,
       liveDisplaySwitch:
         process.platform === 'darwin' ||
-        Boolean(enabled && (nativeWayland() || gnomeWayland() || x11Cursor)),
+        Boolean(enabled && (nativeWayland() || gnomeWayland() || kdeWayland() || x11Cursor)),
       displayModes:
         process.platform === 'darwin' ||
         windowsModes ||
@@ -2218,6 +2245,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       displays:
         linuxDisplays ??
         gnomeDisplays ??
+        kdeDisplays ??
         (enabled && wayland()
           ?
             [
@@ -2247,7 +2275,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       if (!remoteDesktop.hasLease(lease)) return null;
       return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
     }
-    if (gnomeWayland()) {
+    if (gnomeWayland() || kdeWayland()) {
       if (!lease || !remoteDesktop.hasLease(lease)) throw new Error('DESKTOP_LEASE_EXPIRED');
       if (slot.preparingOffer) return null;
       const frame = await slot.nativeCapture.frame(displayId, cursorOverlay === true, slot.nativeSettings);
@@ -2450,6 +2478,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   displayPresent: async (displayId) => {
     if (gnomeWayland())
       return (await gnomeMonitors()).some((m) => gnomeDisplay(m).id === displayId);
+    if (kdeWayland()) return (await kdeMonitors()).some((m) => kdeDisplay(m).id === displayId);
     if (nativeWayland()) {
       const monitors = await linuxMonitors();
       return displayId === WAYLAND_DISPLAY_ID
@@ -2536,6 +2565,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     if (!settings.remoteDesktopEnabled || !settings.remoteControlEnabled) return [];
     if (nativeWayland() && supportsLinuxDisplay()) return (await linuxMonitors()).map(linuxDisplay);
     if (gnomeWayland()) return (await gnomeMonitors().catch(() => [])).map(gnomeDisplay);
+    if (kdeWayland()) return (await kdeMonitors().catch(() => [])).map(kdeDisplay);
     if (wayland()) {
       return [
         {
@@ -2661,17 +2691,18 @@ export function registerRemoteDesktopIpc(
       for (const slot of slots) slot.nativeCapture.stop();
       return;
     }
-    if (gnomeWayland()) {
+    const kde = kdeWayland();
+    if (gnomeWayland() || kde) {
       void remoteDesktop.releaseControl();
       for (const slot of slots) slot.nativeCapture.stop();
+      if (kde) resetKdeSession();
       for (const id of displays) {
         const slot =
           Array.from(slots).find((item) => item.nativeDisplay === id) ?? primarySlot;
         const generation = slot.offerGeneration;
-        void gnomeMonitor(id)
-          .then((monitor) => {
+        void (kde ? kdeMonitor(id).then(kdeDisplay) : gnomeMonitor(id).then(gnomeDisplay))
+          .then((display) => {
             if (generation !== slot.offerGeneration || remoteDesktop.changingDisplay) return;
-            const display = gnomeDisplay(monitor);
             if (!remoteDesktop.displayGeometryMatches(id, display.width, display.height))
               stopAffectedDisplay(id, 'display-changed');
           })
@@ -3148,6 +3179,7 @@ export function registerRemoteDesktopIpc(
       if (process.platform === 'darwin' && standbyService()?.isDesktopStandby) {
         await showMacStandbyPermissions();
       } else if (!hostStandby) {
+        if (isKdeWaylandSession()) await readKdeDesktopSupport();
         await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
       }
     }
@@ -3158,6 +3190,7 @@ export function registerRemoteDesktopIpc(
     if (standbyOwnsMacPermissions(service)) {
       return readMacStandbyPermissions(service, true);
     }
+    if (isKdeWaylandSession()) await readKdeDesktopSupport();
     const status = await permissions.read();
     const bundle = macPermissionAppPath(process.platform, process.execPath);
     return withPermissionAppIcon({

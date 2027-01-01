@@ -1,0 +1,423 @@
+import { app } from 'electron';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
+import { promisify } from 'node:util';
+import { resolveLinuxPortalAppId } from '../linux-wayland-shortcuts/WaylandGlobalShortcutsService';
+import { createLogger } from '../logger';
+import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile';
+import { resolveGnomeCaptureBinary } from './gnomeDesktop';
+import { resolveLinuxInputBinary } from './linuxInput';
+import { isWaylandDesktop } from './waylandCapture';
+
+const exec = promisify(execFile);
+const log = createLogger('remote-desktop:kde');
+export const KDE_DISPLAY = /^kde:[A-Za-z0-9_.-]{1,80}$/;
+const HEARTBEAT_MS = 2_000;
+const IDLE_CLOSE_MS = 3_000;
+const START_TIMEOUT_MS = 15_000;
+const CLOSE_TIMEOUT_MS = 8_000;
+const EXIT_DENIED = 4;
+const EXIT_UNAUTHORIZED = 5;
+const EXIT_USER_STOPPED = 6;
+
+export interface KdeMonitor {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  order: number;
+}
+
+export function isKdeWaylandSession(env: Record<string, string | undefined> = process.env) {
+  return (
+    isWaylandDesktop(process.platform, env) &&
+    !env.HYPRLAND_INSTANCE_SIGNATURE &&
+    (env.XDG_CURRENT_DESKTOP ?? '').split(':').some((name) => name.toUpperCase() === 'KDE')
+  );
+}
+
+let ready = false;
+let probing: Promise<boolean> | null = null;
+export function kdeDesktopReady(): boolean {
+  return ready && isKdeWaylandSession();
+}
+export function readKdeDesktopSupport(): Promise<boolean> {
+  if (!isKdeWaylandSession()) return Promise.resolve(false);
+  if (ready) return Promise.resolve(true);
+  probing ??= (async () => {
+    const options = { timeout: 3000, maxBuffer: 1024 };
+    try {
+      const answers = await Promise.all([
+        resolveLinuxInputBinary().then((binary) =>
+          exec(binary, ['--portal-check', resolveLinuxPortalAppId()], options),
+        ),
+        resolveGnomeCaptureBinary().then((binary) => exec(binary, ['--check-portal'], options)),
+      ]);
+      ready = answers.every(({ stdout }) => stdout.trim() === 'ready');
+    } catch {
+      ready = false;
+    }
+    return ready;
+  })().finally(() => {
+    probing = null;
+  });
+  return probing;
+}
+
+const integers = (...values: unknown[]) => values.every(Number.isSafeInteger);
+const sized = (value: { width: number; height: number }) =>
+  integers(value.width, value.height) &&
+  value.width > 0 &&
+  value.height > 0 &&
+  value.width <= 16384 &&
+  value.height <= 16384;
+
+export function parseKdeMonitors(text: string): KdeMonitor[] {
+  const value: unknown = JSON.parse(text);
+  if (!Array.isArray(value) || value.length > 32) throw new Error('DESKTOP_DISPLAY_MISSING');
+  return value
+    .filter(
+      (m): m is KdeMonitor =>
+        !!m &&
+        typeof m.id === 'string' &&
+        KDE_DISPLAY.test(`kde:${m.id}`) &&
+        typeof m.name === 'string' &&
+        m.name.length <= 256 &&
+        integers(m.x, m.y, m.order) &&
+        sized(m),
+    )
+    .sort((a, b) => (a.order || Infinity) - (b.order || Infinity) || 0);
+}
+
+export async function kdeMonitors(): Promise<KdeMonitor[]> {
+  const { stdout } = await exec(await resolveLinuxInputBinary(), ['--portal-monitors'], {
+    timeout: 3000,
+    maxBuffer: 64000,
+  });
+  return parseKdeMonitors(stdout);
+}
+
+export function kdeDisplay(m: KdeMonitor) {
+  return { id: `kde:${m.id}`, name: m.name || m.id, width: m.width, height: m.height };
+}
+
+export async function kdeMonitor(displayId: string): Promise<KdeMonitor> {
+  const monitor = KDE_DISPLAY.test(displayId)
+    ? (await kdeMonitors()).find((m) => kdeDisplay(m).id === displayId)
+    : undefined;
+  if (!monitor) throw new Error('DESKTOP_DISPLAY_MISSING');
+  return monitor;
+}
+
+const approvalFile = () => path.join(app.getPath('userData'), 'remote-desktop', 'kde-portal.json');
+let approval: string | null | undefined;
+function approvedToken(): string | null {
+  if (approval !== undefined) return approval;
+  try {
+    const saved: unknown = JSON.parse(fs.readFileSync(approvalFile(), 'utf8'));
+    const { app: appId, token } = (saved ?? {}) as { app?: unknown; token?: unknown };
+    approval =
+      appId === resolveLinuxPortalAppId() && typeof token === 'string' && token ? token : null;
+  } catch {
+    approval = null;
+  }
+  return approval;
+}
+function saveToken(token: string | null): void {
+  if (token === approvedToken()) return;
+  approval = token;
+  try {
+    fs.mkdirSync(path.dirname(approvalFile()), { recursive: true });
+    const saved = JSON.stringify({ app: resolveLinuxPortalAppId(), token });
+    renameSyncWithRetry(stageExclusiveFileSync(approvalFile(), saved, 0o600), approvalFile());
+  } catch {
+    log.warn('KDE remote control approval could not be saved');
+  }
+}
+export function kdeDesktopAuthorized(): boolean {
+  return approvedToken() !== null;
+}
+
+interface PortalStream {
+  node: number;
+  serial: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+interface SessionUser {
+  ended?(): void;
+}
+
+function parsePortalReport(line: string): { token: string; streams: PortalStream[] } {
+  const value = JSON.parse(line) as { token?: unknown; streams?: unknown };
+  if (typeof value.token !== 'string' || !Array.isArray(value.streams))
+    throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+  const streams = value.streams.filter(
+    (s): s is PortalStream =>
+      !!s && integers(s.node, s.x, s.y) && s.node >= 0 && /^\d{1,20}$/.test(s.serial) && sized(s),
+  );
+  return { token: value.token, streams };
+}
+
+class PortalSession {
+  readonly users = new Set<SessionUser>();
+  readonly userStopListeners = new Set<() => void>();
+  readonly exited: Promise<void>;
+  streams: PortalStream[] = [];
+  private closed = false;
+  private idle: ReturnType<typeof setTimeout> | null = null;
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private readonly replies: {
+    resolve(line: string): void;
+    reject(error: Error): void;
+  }[] = [];
+
+  constructor(private readonly child: ChildProcessWithoutNullStreams) {
+    let output = '';
+    child.stderr.resume();
+    child.stdin.on('error', () => undefined);
+    child.stdout.on('data', (data: Buffer) => {
+      output += data.toString();
+      for (let end = output.indexOf('\n'); end >= 0; end = output.indexOf('\n')) {
+        this.replies.shift()?.resolve(output.slice(0, end).trim());
+        output = output.slice(end + 1);
+      }
+    });
+    this.exited = new Promise((resolve) => {
+      const finish = (code: number | null) => {
+        if (this.heartbeat) clearInterval(this.heartbeat);
+        if (this.idle) clearTimeout(this.idle);
+        const denied = code === EXIT_DENIED || code === EXIT_UNAUTHORIZED;
+        for (const reply of this.replies.splice(0))
+          reply.reject(
+            new Error(denied ? 'DESKTOP_SCREEN_PERMISSION_REQUIRED' : 'DESKTOP_VIDEO_UNAVAILABLE'),
+          );
+        if (current === this) current = null;
+        for (const user of [...this.users]) user.ended?.();
+        if (code === EXIT_USER_STOPPED && !this.closed)
+          for (const notify of this.userStopListeners) notify();
+        this.users.clear();
+        resolve();
+      };
+      child.once('error', () => finish(null));
+      child.once('exit', finish);
+    });
+  }
+
+  send(line: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+      if (this.closed || this.child.exitCode !== null) {
+        reject(new Error('DESKTOP_VIDEO_UNAVAILABLE'));
+        return;
+      }
+      this.replies.push({ resolve, reject });
+      this.child.stdin.write(line);
+    });
+  }
+
+  opened(streams: PortalStream[]): void {
+    this.streams = streams;
+    this.heartbeat = setInterval(() => void this.send('[]\n').catch(() => undefined), HEARTBEAT_MS);
+    this.heartbeat.unref();
+    this.scheduleIdleClose();
+  }
+
+  add(user: SessionUser): void {
+    this.users.add(user);
+    if (this.idle) clearTimeout(this.idle);
+    this.idle = null;
+  }
+
+  remove(user: SessionUser): void {
+    if (this.users.delete(user) && !this.users.size) this.scheduleIdleClose();
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (current === this) current = null;
+    closing = this.exited;
+    this.child.stdin.end();
+    const timer = setTimeout(() => this.child.kill('SIGKILL'), CLOSE_TIMEOUT_MS);
+    void this.exited.then(() => clearTimeout(timer));
+  }
+
+  private scheduleIdleClose(): void {
+    this.idle = setTimeout(() => this.close(), IDLE_CLOSE_MS);
+    this.idle.unref();
+  }
+}
+
+let current: PortalSession | null = null;
+let opening: Promise<void> | null = null;
+let closing: Promise<void> = Promise.resolve();
+let layoutVersion = 0;
+
+async function launch(token: string | null, signal?: AbortSignal): Promise<PortalSession> {
+  await closing;
+  const binary = await resolveLinuxInputBinary();
+  if (signal?.aborted) throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+  const session = new PortalSession(
+    spawn(binary, ['--portal', resolveLinuxPortalAppId()], { stdio: 'pipe' }),
+  );
+  const interactive = token === null;
+  const abandon = () => session.close();
+  const timer = interactive ? undefined : setTimeout(abandon, START_TIMEOUT_MS);
+  signal?.addEventListener('abort', abandon, { once: true });
+  try {
+    const line = await session.send(JSON.stringify({ token: token ?? '', interactive }) + '\n');
+    const report = parsePortalReport(line);
+    saveToken(report.token || null);
+    session.opened(report.streams);
+    return session;
+  } catch (error) {
+    session.close();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abandon);
+  }
+}
+
+async function open(): Promise<void> {
+  for (;;) {
+    const layout = layoutVersion;
+    const token = approvedToken();
+    if (!token) throw new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+    let session: PortalSession;
+    try {
+      session = await launch(token);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'DESKTOP_SCREEN_PERMISSION_REQUIRED')
+        saveToken(null);
+      throw error;
+    }
+    if (layout === layoutVersion) {
+      current = session;
+      return;
+    }
+    session.close();
+  }
+}
+
+async function join(user: SessionUser): Promise<PortalSession> {
+  while (!current) {
+    opening ??= open().finally(() => {
+      opening = null;
+    });
+    await opening;
+  }
+  current.add(user);
+  return current;
+}
+
+export function resetKdeSession(): void {
+  layoutVersion++;
+  current?.close();
+}
+
+export async function authorizeKdeDesktop(signal?: AbortSignal): Promise<boolean> {
+  if (kdeDesktopAuthorized()) return true;
+  try {
+    (await launch(null, signal)).close();
+  } catch {
+    return false;
+  }
+  return kdeDesktopAuthorized();
+}
+
+async function joinStream(
+  displayId: string,
+  user: SessionUser,
+): Promise<{ session: PortalSession; stream: PortalStream; monitor: KdeMonitor }> {
+  for (let attempt = 0; ; attempt++) {
+    const monitor = await kdeMonitor(displayId);
+    const session = await join(user);
+    const stream = session.streams.find((s) => s.x === monitor.x && s.y === monitor.y);
+    if (stream) return { session, stream, monitor };
+    session.remove(user);
+    if (attempt) throw new Error('DESKTOP_DISPLAY_MISSING');
+    resetKdeSession();
+  }
+}
+
+export interface KdeStream {
+  source: string;
+  scale: number;
+  release(): void;
+}
+export async function openKdeStream(
+  displayId: string,
+  onUserStopped?: () => void,
+): Promise<KdeStream> {
+  const user: SessionUser = {};
+  const { session, stream, monitor } = await joinStream(displayId, user);
+  if (onUserStopped) session.userStopListeners.add(onUserStopped);
+  return {
+    source: `portal:${stream.node}:${stream.serial}`,
+    scale: Math.min(8, Math.max(0.25, monitor.width / stream.width)),
+    release: () => session.remove(user),
+  };
+}
+
+export function openKdeInput(displayId: string): ChildProcessWithoutNullStreams {
+  const stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    stdout,
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null,
+  });
+  let session: PortalSession | null = null;
+  const exit = () => {
+    if (child.exitCode !== null) return;
+    child.exitCode = 0;
+    session?.remove(user);
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+  };
+  const user: SessionUser = { ended: exit };
+  const joined = (async () => {
+    const target = await joinStream(displayId, user);
+    session = target.session;
+    if (child.exitCode !== null) {
+      session.remove(user);
+      throw new Error('DESKTOP_LEASE_EXPIRED');
+    }
+    const select = [{ kind: 'release' }, { kind: 'stream', node: target.stream.node }];
+    if ((await session.send(JSON.stringify(select) + '\n')) !== 'ok')
+      throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+    stdout.write('ready\n');
+    return session;
+  })();
+  joined.catch((error: Error) => {
+    if (error.message === 'DESKTOP_SCREEN_PERMISSION_REQUIRED') stdout.write('permission\n');
+    else exit();
+  });
+  const stdin = new Writable({
+    write: (chunk: Buffer, _encoding, done) => {
+      joined
+        .then((active) => active.send(chunk.toString()))
+        .then((reply) => stdout.write(reply + '\n'), exit)
+        .finally(() => done());
+    },
+    final: (done) => {
+      done();
+      exit();
+    },
+  });
+  return Object.assign(child, {
+    stdin,
+    kill: () => {
+      exit();
+      return true;
+    },
+  }) as unknown as ChildProcessWithoutNullStreams;
+}

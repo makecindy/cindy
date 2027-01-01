@@ -159,3 +159,29 @@ Main's `stop` cannot uncover an unlocked persistent cover. `lock` requests the
 same transition for application shutdown. `gate.hpp` tests and the production
 watchdog-body test run without touching any real desktop; the full plugin must
 still be built and exercised against its pinned Hyprland ABI on Linux.
+
+## KDE Plasma Wayland
+
+KDE is controlled through the desktop portal's RemoteDesktop session, not through
+compositor protocols or uinput. The user approves it once in the system dialog;
+the returned restore token is kept in `userData/remote-desktop/kde-portal.json`
+(mode 0600) and reaches the helper over stdin, never argv. A remote viewer can
+never open that dialog: without a valid token the helper exits before asking.
+
+`cindy-linux-desktop-input --portal <app id>` owns the only session, because a
+token must not be spent twice at once. It delivers input for every monitor and
+reports the PipeWire streams that `cindy-linux-gnome-capture … portal:<node>:<serial>`
+reads. Main sends a heartbeat every 2 seconds and the helper exits after 6
+seconds without one. Exit codes: 2 unavailable, 4 refused, 5 not approved or
+revoked, 6 ended by the user from the system tray.
+
+Text is pasted with Shift+Insert, since input methods swallow injected keysyms.
+The selection carries `x-kde-passwordManagerHint=secret` so clipboard history
+skips it, and the previous clipboard and primary selection (up to 32 MiB, any
+type) return after 800 ms, on failure, or on exit. Content the user copies in the
+meantime is kept. On exit a detached process keeps offering the restored content
+until both selections are replaced.
+
+This needs `ext_data_control_manager_v1` (Plasma 6.4 or later) and the portal
+host registry. Without them KDE stays view-only through the generic portal path.
+System audio, clipboard sync and display modes are not offered on KDE.

@@ -1546,6 +1546,8 @@
     "accessibility": "鍵盤與滑鼠控制",
     "screenRecordingHelp": "在「螢幕錄製」或「螢幕與系統音訊錄製」中，允許目前執行的 {{app}} 錄製螢幕。若 macOS 提示，請重新開啟 {{app}}。",
     "accessibilityHelp": "在「隱私權與安全性」選取系統提示的應用程式。若看到「覆蓋系統與App防護」，請選取允許它控制的 App；較早版本請在「輔助使用」中開啟。",
+    "kdePermissionIntro": "在這台電腦上授權一次，之後手機或其他裝置連線時不會再詢問。",
+    "kdePermissionHelp": "點「去授權」後會跳出系統視窗。保持勾選下次無需詢問的選項，再點「確定」。一次授權同時包含檢視螢幕和控制鍵盤滑鼠。",
     "permissionChecking": "檢測中…",
     "permissionGranted": "已授權",
     "permissionUnknown": "未確認",

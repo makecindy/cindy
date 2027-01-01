@@ -31,6 +31,7 @@ import {
   readGnomeDisplayModes,
   setGnomeDisplayMode,
 } from './gnomeDesktop';
+import { KDE_DISPLAY, openKdeInput } from './kdeDesktop';
 import { readLinuxUnlockState } from './linuxCredentials';
 import { WAYLAND_DISPLAY_ID } from './waylandCapture';
 import {
@@ -416,6 +417,7 @@ export class DesktopInputHost {
       readLockState?: () => Promise<DesktopLockState>;
       resolveBinary(): Promise<string>;
       spawn(binary: string, args?: string[]): ChildProcessWithoutNullStreams;
+      openKdeInput?: typeof openKdeInput;
     } = {
       resolveBinary,
       spawn: (binary: string, args: string[] = []) =>
@@ -519,11 +521,13 @@ export class DesktopInputHost {
         throw new Error('DESKTOP_INPUT_UNSUPPORTED');
       const x11 = platform === 'linux' && !cloudX11 && isX11Desktop(platform);
       const gnome = platform === 'linux' && !x11 && !cloudX11 && GNOME_DISPLAY.test(displayId);
+      const kde = platform === 'linux' && !x11 && !cloudX11 && KDE_DISPLAY.test(displayId);
       if (
         platform === 'linux' &&
         !x11 &&
         !cloudX11 &&
         !gnome &&
+        !kde &&
         displayId !== WAYLAND_DISPLAY_ID &&
         !/^hyprland:[A-Za-z0-9_.-]{1,80}$/.test(displayId)
       )
@@ -570,7 +574,7 @@ export class DesktopInputHost {
             this.x11Geometry = null;
             this.x11Layout = null;
           }
-          if (platform === 'linux' && !x11 && !gnome && displayId !== WAYLAND_DISPLAY_ID) {
+          if (platform === 'linux' && !x11 && !gnome && !kde && displayId !== WAYLAND_DISPLAY_ID) {
             this.linuxPoint = linuxInputMapping(await linuxMonitors(), displayId);
             if (startToken.cancelled || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
           } else this.linuxPoint = null;
@@ -652,7 +656,9 @@ export class DesktopInputHost {
           const follow = !window && platform === 'darwin' && !!this.onWindowDisplay && screen.getAllDisplays().length > 1;
           const child = window
             ? this.runtime.spawn(binary, ['--window', String(window.windowId), String(window.pid)])
-            : this.runtime.spawn(
+            : kde
+              ? (this.runtime.openKdeInput ?? openKdeInput)(displayId)
+              : this.runtime.spawn(
                 binary,
                 this.x11Geometry
                   ? ['--x11', ...this.x11Geometry]

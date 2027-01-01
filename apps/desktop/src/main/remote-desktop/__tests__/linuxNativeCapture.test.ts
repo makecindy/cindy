@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   spawn: vi.fn(),
   binary: vi.fn(),
   gnomeMonitor: vi.fn(),
+  openKdeStream: vi.fn(),
   readOutputs: vi.fn(async (): Promise<Array<{ name: string; primary: boolean; normal: boolean; bounds: { x: number; y: number; width: number; height: number } }>> => []),
 }));
 vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: vi.fn() }));
@@ -16,6 +17,10 @@ vi.mock('../gnomeDesktop', async (load) => ({
   ...(await load<typeof import('../gnomeDesktop')>()),
   resolveGnomeCaptureBinary: async () => '/gnome-capture',
   gnomeMonitor: h.gnomeMonitor,
+}));
+vi.mock('../kdeDesktop', () => ({
+  KDE_DISPLAY: /^kde:[A-Za-z0-9_.-]{1,80}$/,
+  openKdeStream: h.openKdeStream,
 }));
 vi.mock('../windowsHost', () => ({ openWindowsDesktopConnection: vi.fn() }));
 import {
@@ -29,6 +34,7 @@ beforeEach(() => {
   vi.stubGlobal('process', { ...process, platform: 'linux' });
   h.spawn.mockReset();
   h.binary.mockReset().mockResolvedValue('/capture');
+  h.openKdeStream.mockReset();
 });
 afterEach(() => {
   owners.splice(0).forEach((o) => o.stop());
@@ -234,6 +240,47 @@ it('records a GNOME monitor through its own helper with the monitor scale', asyn
   const frame = { jpeg: 'anBlZw==', cursor: null };
   child.stdout.write(JSON.stringify(frame) + '\n');
   await expect(pending).resolves.toEqual(frame);
+});
+
+it('reads a KDE monitor from the shared portal session and lets go when the helper exits', async () => {
+  const release = vi.fn();
+  h.openKdeStream.mockResolvedValue({ source: 'portal:40:51', scale: 1.5, release });
+  const { child, owner } = setup();
+  const pending = owner.frame('kde:DP-1', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  expect(h.openKdeStream).toHaveBeenCalledWith('kde:DP-1', undefined);
+  expect(h.spawn).toHaveBeenCalledWith(
+    '/gnome-capture',
+    ['cursor-overlay', '1.5', '80', 'portal:40:51'],
+    { stdio: 'pipe' },
+  );
+  child.stdout.write(JSON.stringify({ jpeg: 'anBlZw==', cursor: null }) + '\n');
+  await expect(pending).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+  owner.stop();
+  expect(release).not.toHaveBeenCalled();
+  child.emit('exit', 0);
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it('ends KDE viewing when the user stops remote control, and releases a cancelled start', async () => {
+  const onUserStopped = vi.fn();
+  const release = vi.fn();
+  let opened!: (stream: unknown) => void;
+  h.openKdeStream.mockImplementation(
+    () => new Promise((resolve) => {
+      opened = resolve;
+    }),
+  );
+  const owner = new NativeDesktopCapture({ onUserStopped });
+  owners.push(owner);
+  const pending = owner.frame('kde:DP-1', true);
+  await vi.waitFor(() => expect(h.openKdeStream).toHaveBeenCalled());
+  expect(h.openKdeStream).toHaveBeenCalledWith('kde:DP-1', onUserStopped);
+  owner.stop();
+  opened({ source: 'portal:40:51', scale: 1, release });
+  await expect(pending).resolves.toBeNull();
+  expect(release).toHaveBeenCalledOnce();
+  expect(h.spawn).not.toHaveBeenCalled();
 });
 
 it('notifies onUserStopped and ends GNOME capture on exit code 6 without auto-restart while keeping recovery for ordinary errors', async () => {

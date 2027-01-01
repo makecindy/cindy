@@ -1576,6 +1576,8 @@
     "accessibility": "Contrôle du clavier et de la souris",
     "screenRecordingHelp": "Autorisez la version de {{app}} en cours d’exécution dans Enregistrement de l’écran ou Enregistrement de l’écran et des sons du système. Rouvrez {{app}} si macOS le demande.",
     "accessibilityHelp": "Dans Confidentialité et sécurité, sélectionnez l’app indiquée par macOS. Si vous voyez « Ignorer les protections du système et des apps », choisissez les apps qu’elle peut contrôler. Sur les versions antérieures, activez Accessibilité.",
+    "kdePermissionIntro": "Accordez l'autorisation une seule fois sur cet ordinateur. Votre téléphone et vos autres appareils pourront ensuite se connecter sans nouvelle demande.",
+    "kdePermissionHelp": "Cliquez sur « Accorder l'autorisation » pour ouvrir la fenêtre du système. Laissez cochée l'option qui évite de redemander, puis autorisez l'accès. Cette autorisation couvre l'affichage de l'écran et le contrôle du clavier et de la souris.",
     "permissionChecking": "Vérification…",
     "permissionGranted": "Accordée",
     "permissionUnknown": "Non confirmée",

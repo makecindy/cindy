@@ -30,14 +30,19 @@ static struct zwlr_virtual_pointer_v1 *pointer;
 static struct xkb_keymap *keymap;
 static struct xkb_state *state;
 static bool keys[256], buttons[3];
-static bool use_x11, use_gnome;
+static bool use_x11, use_gnome, use_portal;
 static volatile sig_atomic_t stopping;
 #include "x11.h"
 static uint32_t codepoint(const unsigned char **cursor);
+static const char *string(json_object *object, const char *name);
+static bool boolean(json_object *object, const char *name, bool *out);
+static void removed(void *data, struct wl_registry *registry, uint32_t name);
 #ifdef CINDY_GNOME
 #include "gnome.h"
+#include "portal.h"
 #else
-/* Built without GIO headers: the GNOME backend reports itself unavailable. */
+/* Built without GIO headers: both session backends report themselves
+ * unavailable. */
 static bool gnome_open(const char *connector) { (void)connector; return false; }
 static bool gnome_move(double x, double y) { (void)x; (void)y; return false; }
 static bool gnome_button(uint32_t code, bool down) { (void)code; (void)down; return false; }
@@ -46,7 +51,33 @@ static bool gnome_scroll(double dx, double dy) { (void)dx; (void)dy; return fals
 static bool gnome_text(const char *text) { (void)text; return false; }
 static void gnome_close(void) {}
 static volatile int gnome_closed;
+static bool portal_open(const char *app) { (void)app; return false; }
+static int portal_begin(const char *app) { (void)app; return 2; }
+static int portal_monitors(void) { return 2; }
+static bool portal_select(uint32_t node) { (void)node; return false; }
+#define portal_move gnome_move
+#define portal_button gnome_button
+#define portal_key gnome_key
+#define portal_scroll gnome_scroll
+#define portal_text gnome_text
+static void portal_tick(void) {}
+static void portal_close(void) {}
+static volatile int portal_closed;
+enum { PORTAL_USER_STOPPED = 6 };
 #endif
+/* Desktops that take input through a D-Bus session instead of a device. */
+struct session_input {
+  bool (*move)(double x, double y);
+  bool (*button)(uint32_t code, bool down);
+  bool (*key)(uint32_t code, bool down);
+  bool (*scroll)(double dx, double dy);
+  bool (*text)(const char *text);
+};
+static const struct session_input gnome_input = {gnome_move, gnome_button, gnome_key,
+                                                 gnome_scroll, gnome_text};
+static const struct session_input portal_input = {portal_move, portal_button, portal_key,
+                                                  portal_scroll, portal_text};
+static const struct session_input *session;
 static const uint32_t button_codes[] = {BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 static uint32_t now(void) {
   struct timespec t;
@@ -108,14 +139,14 @@ static void modifiers(void) {
       xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED),
       xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_EFFECTIVE));
 }
-static bool gnome_failed;
+static bool session_failed;
 static void key(uint32_t code, bool down) {
   if (keys[code] == down)
     return;
   keys[code] = down;
-  if (use_gnome) {
-    if (!gnome_key(code, down))
-      gnome_failed = true;
+  if (session) {
+    if (!session->key(code, down))
+      session_failed = true;
     return;
   }
   if (use_x11) {
@@ -127,11 +158,11 @@ static void key(uint32_t code, bool down) {
   modifiers();
 }
 static void release_all(void) {
-  if (use_gnome) {
+  if (session) {
     for (uint32_t i = 0; i < 256; i++)
       if (keys[i]) key(i, false);
     for (int i = 0; i < 3; i++)
-      if (buttons[i]) { gnome_button(button_codes[i], false); buttons[i] = false; }
+      if (buttons[i]) { session->button(button_codes[i], false); buttons[i] = false; }
     return;
   }
   if (use_x11) {
@@ -266,7 +297,7 @@ static bool text_input(const char *text) {
     return true;
   release_all(); // Text commits are not keyboard shortcuts; never leave
                  // modifiers held.
-  if (use_gnome) return gnome_text(text);
+  if (session) return session->text(text);
   if (use_x11) return x11_text(text);
   uint32_t syms[4096];
   size_t count = 0;
@@ -354,6 +385,11 @@ static bool event(json_object *object, bool apply) {
       release_all();
     return true;
   }
+  if (use_portal && !strcmp(kind, "stream")) {
+    double node;
+    return number(object, "node", 0, UINT32_MAX, &node) &&
+           (!apply || portal_select((uint32_t)node));
+  }
   if (!strcmp(kind, "move") || !strcmp(kind, "button")) {
     if (!number(object, "x", 0, 1, &x) || !number(object, "y", 0, 1, &y))
       return false;
@@ -361,13 +397,13 @@ static bool event(json_object *object, bool apply) {
     if (click && (!number(object, "button", 0, 2, &button) ||
                   button != floor(button) || !boolean(object, "down", &down)))
       return false;
-    if (apply && use_gnome) {
+    if (apply && session) {
       // Absolute motion first, so a click targets its requested surface.
-      if (!gnome_move(x, y))
+      if (!session->move(x, y))
         return false;
       if (click) {
         buttons[(int)button] = down;
-        if (!gnome_button(button_codes[(int)button], down))
+        if (!session->button(button_codes[(int)button], down))
           return false;
       }
     } else if (apply && use_x11) {
@@ -398,8 +434,8 @@ static bool event(json_object *object, bool apply) {
     if (!number(object, "dx", -2000, 2000, &x) ||
         !number(object, "dy", -2000, 2000, &y))
       return false;
-    if (apply && use_gnome) {
-      if (!gnome_scroll(x, y))
+    if (apply && session) {
+      if (!session->scroll(x, y))
         return false;
     } else if (apply && use_x11) x11_scroll(x, y);
     else if (apply) {
@@ -424,7 +460,7 @@ static bool event(json_object *object, bool apply) {
       return false;
     if (apply)
       key((uint32_t)mapped, down);
-    return !gnome_failed;
+    return !session_failed;
   }
   if (!strcmp(kind, "text") || !strcmp(kind, "text-check")) {
     const char *text = string(object, "text");
@@ -466,7 +502,7 @@ static bool batch(const char *line, size_t size, bool apply) {
       }
   // A validated X11 command owns a fresh six-second execution budget; idle
   // time since the previous heartbeat must not eat its two client-fence waits.
-  if (ok && apply && (use_x11 || use_gnome)) alarm(6);
+  if (ok && apply && (use_x11 || session)) alarm(6);
   if (ok && apply)
     for (size_t i = 0; i < json_object_array_length(array) && !stopping; i++)
       if (!event(json_object_array_get_idx(array, i), true)) {
@@ -484,19 +520,30 @@ int main(int argc, char **argv) {
   use_x11 = argc >= 2 && !strcmp(argv[1], "--x11");
   // GNOME (Mutter) is explicit too: --gnome --check | --gnome <connector>.
   use_gnome = argc == 3 && !strcmp(argv[1], "--gnome");
+  // KDE: --portal-monitors | --portal-check <app id> | --portal <app id>.
+  bool portal_check = argc == 3 && !strcmp(argv[1], "--portal-check");
+  use_portal = portal_check || (argc == 3 && !strcmp(argv[1], "--portal"));
+  bool monitors = argc == 2 && !strcmp(argv[1], "--portal-monitors");
+  session = use_gnome ? &gnome_input : use_portal ? &portal_input : NULL;
   if (use_x11) {
     check = argc == 3 && !strcmp(argv[2], "--check");
     if (!check && argc != 6) return 2;
   } else if (use_gnome) {
     check = !strcmp(argv[2], "--check");
-  } else if (argc > 1 && !check && !validate) return 2;
+  } else if (argc > 1 && !check && !validate && !use_portal && !monitors) return 2;
   signal(SIGTERM, interrupted);
   signal(SIGINT, interrupted);
   signal(SIGPIPE, SIG_IGN);
   // Also bound Wayland roundtrips if the compositor or parent stalls.
   signal(SIGALRM, interrupted);
   alarm(6);
-  if (use_gnome) {
+  if (monitors) return portal_monitors();
+  if (use_portal) {
+    if (!portal_open(argv[2])) return 2;
+    if (portal_check) { puts("ready"); return 0; }
+    int status = portal_begin(argv[2]);
+    if (status) { portal_close(); return status; }
+  } else if (use_gnome) {
     if (!gnome_open(check ? NULL : argv[2])) { gnome_close(); return 2; }
     if (check) { puts("ready"); gnome_close(); return 0; }
   } else if (use_x11) {
@@ -538,7 +585,8 @@ int main(int argc, char **argv) {
     if (wl_display_roundtrip(display) < 0)
       return 2;
   }
-  puts("ready");
+  // The portal backend has reported its streams instead.
+  if (!use_portal) puts("ready");
   fflush(stdout);
   char buffer[32769];
   size_t used = 0;
@@ -547,18 +595,19 @@ int main(int argc, char **argv) {
     struct pollfd fds[2] = {
         {STDIN_FILENO, POLLIN, 0},
         {validate || use_x11 || use_gnome ? -1 : wl_display_get_fd(display), POLLIN, 0}};
-    // GNOME: a short tick services the session's Closed signal.
-    int polled = poll(fds, 2, use_gnome ? 100 : 6000);
+    // D-Bus sessions: a short tick services the session's Closed signal.
+    int polled = poll(fds, 2, session ? 100 : 6000);
 #ifdef CINDY_GNOME
     if (use_gnome)
       while (g_main_context_iteration(NULL, FALSE))
         ;
 #endif
-    if (use_gnome && gnome_closed) {
+    if (use_portal) portal_tick();
+    if ((use_gnome && gnome_closed) || (use_portal && portal_closed)) {
       ok = false;
       break;
     }
-    if (polled < 0 || (polled == 0 && !use_gnome))
+    if (polled < 0 || (polled == 0 && !session))
       break;
     if (fds[1].revents && wl_display_dispatch(display) < 0)
       break;
@@ -572,18 +621,25 @@ int main(int argc, char **argv) {
     char *newline;
     while ((newline = memchr(buffer, '\n', used))) {
       size_t length = (size_t)(newline - buffer);
-      if (!batch(buffer, length, !validate)) {
+      bool applied = batch(buffer, length, !validate);
+      // The portal session also carries the picture: one refused batch ends
+      // control, not the whole session.
+      if (!applied && (!use_portal || stopping)) {
         ok = false;
         stopping = 1;
         break;
+      }
+      if (!applied) {
+        release_all();
+        session_failed = false;
       }
       if (use_x11) XSync(xdisplay, False);
-      if (!validate && !use_x11 && !use_gnome && wl_display_roundtrip(display) < 0) {
+      if (!validate && !use_x11 && !session && wl_display_roundtrip(display) < 0) {
         ok = false;
         stopping = 1;
         break;
       }
-      puts("ok");
+      puts(applied ? "ok" : "failed");
       fflush(stdout);
       alarm(6);
       size_t remaining = used - length - 1;
@@ -595,7 +651,11 @@ int main(int argc, char **argv) {
       break;
     }
   }
-  if (use_gnome) {
+  if (use_portal) {
+    if (!portal_closed) release_all();
+    portal_close();
+    if (portal_closed) return PORTAL_USER_STOPPED;
+  } else if (use_gnome) {
     if (!gnome_closed) release_all();
     gnome_close();
   } else if (use_x11) {

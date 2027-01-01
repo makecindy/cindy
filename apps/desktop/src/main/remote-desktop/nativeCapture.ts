@@ -32,6 +32,7 @@ import {
 } from './linuxInput';
 import { linuxX11Modes } from './linuxX11Modes';
 import { GNOME_DISPLAY, gnomeMonitor, resolveGnomeCaptureBinary } from './gnomeDesktop';
+import { KDE_DISPLAY, openKdeStream } from './kdeDesktop';
 
 const log = createLogger('remote-desktop:native-capture');
 const exec = promisify(execFile);
@@ -748,10 +749,12 @@ export class NativeDesktopCapture {
     const linux = process.platform === 'linux';
     const x11 = linux && isX11Desktop() && /^[0-9]{1,20}$/.test(display);
     const gnome = linux && GNOME_DISPLAY.test(display);
+    const kde = linux && KDE_DISPLAY.test(display);
     if (
       linux
         ? !x11 &&
           !gnome &&
+          !kde &&
           display !== WAYLAND_DISPLAY_ID &&
           !/^hyprland:[A-Za-z0-9_.-]{1,80}$/.test(display)
         : process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(display)
@@ -854,11 +857,16 @@ export class NativeDesktopCapture {
           if (x11 && !x11Display) return null;
           const gnomeOutput = gnome ? await gnomeMonitor(display) : null;
           const output =
-            linux && !x11 && !gnome && display !== WAYLAND_DISPLAY_ID
+            linux && !x11 && !gnome && !kde && display !== WAYLAND_DISPLAY_ID
               ? await linuxMonitor(display)
               : null;
-          const executable = gnome ? await resolveGnomeCaptureBinary() : await binary();
+          const executable = gnome || kde ? await resolveGnomeCaptureBinary() : await binary();
           if (generation !== this.generation) return null;
+          const kdeStream = kde ? await openKdeStream(display, this.options.onUserStopped) : null;
+          if (generation !== this.generation) {
+            kdeStream?.release();
+            return null;
+          }
           if (usesMacSc) {
             if (!(await drainMacScProcesses())) throw new Error('DESKTOP_CAPTURE_DRAIN_TIMEOUT');
             if (generation !== this.generation) return null;
@@ -870,6 +878,7 @@ export class NativeDesktopCapture {
                 String(
                   x11Display?.scale ??
                     gnomeOutput?.scale ??
+                    kdeStream?.scale ??
                     output?.scale ??
                     screen.getAllDisplays()[0]?.scaleFactor ??
                     1,
@@ -879,9 +888,11 @@ export class NativeDesktopCapture {
                   ? [x11Display.output]
                   : gnomeOutput
                     ? [display]
-                    : output
-                      ? [output.name]
-                      : []),
+                    : kdeStream
+                      ? [kdeStream.source]
+                      : output
+                        ? [output.name]
+                        : []),
               ]
             : [
                 display,
@@ -902,6 +913,10 @@ export class NativeDesktopCapture {
           else if (x11Display && this.excludedWindows) args.push(`exclude:${this.excludedWindows}`);
           const child = spawn(executable, args, { stdio: 'pipe' });
           trackChildExit(child);
+          if (kdeStream) {
+            child.once('exit', kdeStream.release);
+            child.once('error', kdeStream.release);
+          }
           this.child = child;
           this.childUsesMacSc = usesMacSc;
           this.stdoutBuffer = '';

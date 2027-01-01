@@ -1558,6 +1558,8 @@
     "accessibility": "Keyboard and mouse control",
     "screenRecordingHelp": "Allow the running copy of {{app}} under Screen Recording or Screen & System Audio Recording. Reopen {{app}} if macOS asks.",
     "accessibilityHelp": "In Privacy & Security, select the app named in the system prompt. If you see System & App Protection Override, choose the apps it may control. On earlier versions, enable Accessibility.",
+    "kdePermissionIntro": "Approve once on this computer. Your phone and other devices can then connect without asking again.",
+    "kdePermissionHelp": "Select Grant permission to open the system dialog. Leave the option to allow this without asking next time checked, then allow access. One approval covers viewing the screen and controlling the keyboard and mouse.",
     "permissionChecking": "Checking…",
     "permissionGranted": "Granted",
     "permissionUnknown": "Unconfirmed",

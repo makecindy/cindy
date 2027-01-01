@@ -1558,6 +1558,8 @@
     "accessibility": "Aksesibilitas",
     "screenRecordingHelp": "Buka Pengaturan Sistem dan aktifkan Rekam Layar untuk {{app}} ini. Jika macOS meminta mulai ulang, buka lagi {{app}} sebelum menyambungkan.",
     "accessibilityHelp": "Setelah membuka pengaturan, aktifkan Aksesibilitas untuk aplikasi yang ditunjuk prompt sistem. Izin input yang sebenarnya diperiksa otomatis saat kamu kembali.",
+    "kdePermissionIntro": "Beri izin sekali di komputer ini. Setelah itu, ponsel dan perangkat lain bisa tersambung tanpa ditanya lagi.",
+    "kdePermissionHelp": "Pilih Izinkan untuk membuka dialog sistem. Biarkan opsi agar tidak ditanya lagi tetap dicentang, lalu izinkan akses. Satu izin mencakup melihat layar serta mengontrol keyboard dan mouse.",
     "permissionChecking": "Memeriksa…",
     "permissionGranted": "Diizinkan",
     "permissionUnknown": "Belum dikonfirmasi",

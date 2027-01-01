@@ -14,6 +14,11 @@
  *   --check            interfaces present, PipeWire and JPEG usable; no session
  *   --monitors         JSON list of logical monitors (connector, geometry)
  *   video|cursor-overlay <scale> <quality> gnome:<connector>
+ *
+ * KDE Plasma reuses the stream reader. Its portal session belongs to
+ * cindy-linux-desktop-input, which reports each monitor's PipeWire node:
+ *   --check-portal     PipeWire and JPEG usable
+ *   video|cursor-overlay <scale> <quality> portal:<node>:<serial>
  */
 #define _GNU_SOURCE
 #include "cursor_shape.h"
@@ -43,6 +48,8 @@
 static GDBusConnection *bus;
 static struct {
   char *session;
+  /* A node id is reused after its stream ends; the serial never is. */
+  const char *serial;
   guint node;
   int closed, failed, overlay, quality, bgrx;
   double scale;
@@ -553,10 +560,19 @@ static int connect_stream(void) {
   if (!g.core)
     return -1;
   pw_core_add_listener(g.core, &g.core_listener, &core_events, NULL);
-  g.stream = pw_stream_new(
-      g.core, "Cindy remote desktop",
+  struct pw_properties *properties =
       pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY,
-                        "Capture", PW_KEY_MEDIA_ROLE, "Screen", NULL));
+                        "Capture", PW_KEY_MEDIA_ROLE, "Screen", NULL);
+  int by_serial = g.serial && strcmp(g.serial, "0");
+  if (g.serial) {
+    /* A monitor that went away must end the capture, never become another
+     * video source such as a camera. */
+    pw_properties_set(properties, PW_KEY_NODE_DONT_RECONNECT, "true");
+    pw_properties_set(properties, "node.dont-fallback", "true");
+    if (by_serial)
+      pw_properties_set(properties, PW_KEY_TARGET_OBJECT, g.serial);
+  }
+  g.stream = pw_stream_new(g.core, "Cindy remote desktop", properties);
   if (!g.stream)
     return -1;
   pw_stream_add_listener(g.stream, &g.stream_listener, &stream_events, NULL);
@@ -578,7 +594,8 @@ static int connect_stream(void) {
       SPA_POD_CHOICE_RANGE_Rectangle(&size, &min_size, &max_size),
       SPA_FORMAT_VIDEO_framerate,
       SPA_POD_CHOICE_RANGE_Fraction(&rate, &min_rate, &max_rate))};
-  return pw_stream_connect(g.stream, PW_DIRECTION_INPUT, g.node,
+  return pw_stream_connect(g.stream, PW_DIRECTION_INPUT,
+                           by_serial ? PW_ID_ANY : g.node,
                            PW_STREAM_FLAG_AUTOCONNECT |
                                PW_STREAM_FLAG_MAP_BUFFERS,
                            params, 1) < 0
@@ -715,6 +732,24 @@ static int send_frame(void) {
   return ferror(stdout) || fflush(stdout) ? -1 : 0;
 }
 
+static int check_media(void) {
+  if (jpeg_open())
+    return 1;
+  pw_init(NULL, NULL);
+  struct pw_loop *loop = pw_loop_new(NULL);
+  struct pw_context *context = loop ? pw_context_new(loop, NULL, 0) : NULL;
+  struct pw_core *core = context ? pw_context_connect(context, NULL, 0) : NULL;
+  int ready = core != NULL;
+  if (core)
+    pw_core_disconnect(core);
+  if (context)
+    pw_context_destroy(context);
+  if (loop)
+    pw_loop_destroy(loop);
+  if (ready)
+    puts("ready");
+  return ready ? 0 : 1;
+}
 static int check(void) {
   const char *names[] = {SCREEN_CAST, "org.gnome.Mutter.RemoteDesktop",
                          "org.gnome.Mutter.DisplayConfig"};
@@ -743,22 +778,18 @@ static int check(void) {
     g_variant_unref(inner);
     g_variant_unref(version);
   }
-  if (value < 2 || jpeg_open())
-    return 1;
-  pw_init(NULL, NULL);
-  struct pw_loop *loop = pw_loop_new(NULL);
-  struct pw_context *context = loop ? pw_context_new(loop, NULL, 0) : NULL;
-  struct pw_core *core = context ? pw_context_connect(context, NULL, 0) : NULL;
-  int ready = core != NULL;
-  if (core)
-    pw_core_disconnect(core);
-  if (context)
-    pw_context_destroy(context);
-  if (loop)
-    pw_loop_destroy(loop);
-  if (ready)
-    puts("ready");
-  return ready ? 0 : 1;
+  return value < 2 ? 1 : check_media();
+}
+static int portal_source(const char *source) {
+  char *end;
+  if (strncmp(source, "portal:", 7) || !g_ascii_isdigit(source[7]))
+    return 0;
+  unsigned long node = strtoul(source + 7, &end, 10);
+  if (*end != ':' || !end[1] || strspn(end + 1, "0123456789") != strlen(end + 1))
+    return 0;
+  g.node = (guint)node;
+  g.serial = end + 1;
+  return 1;
 }
 
 /* Wayland sessions only: never record through an X11 or XWayland identity. */
@@ -773,9 +804,12 @@ int main(int argc, char **argv) {
   alarm(5);
   int probe = argc == 2 && !strcmp(argv[1], "--check");
   int monitors = argc == 2 && !strcmp(argv[1], "--monitors");
+  if (argc == 2 && !strcmp(argv[1], "--check-portal"))
+    return check_media();
   if (!probe && !monitors) {
-    if (argc != 5 || strncmp(argv[4], "gnome:", 6) ||
-        !valid_connector(argv[4] + 6))
+    if (argc != 5 || (!portal_source(argv[4]) &&
+                      (strncmp(argv[4], "gnome:", 6) ||
+                       !valid_connector(argv[4] + 6))))
       return 2;
     g.overlay = !strcmp(argv[1], "cursor-overlay");
     if (!g.overlay && strcmp(argv[1], "video"))
@@ -802,7 +836,7 @@ int main(int argc, char **argv) {
     read_cursor_theme();
   pw_init(NULL, NULL);
   g.loop = pw_loop_new(NULL);
-  if (!g.loop || start_session(argv[4] + 6))
+  if (!g.loop || (!g.serial && start_session(argv[4] + 6)))
     goto done;
   pw_loop_enter(g.loop);
   if (connect_stream()) {
@@ -820,7 +854,7 @@ int main(int argc, char **argv) {
       pw_loop_iterate(g.loop, 0);
     while (g_main_context_iteration(NULL, FALSE))
       ;
-    if (g.failed && !g.closed) {
+    if (g.failed && !g.closed && !g.serial) {
       GVariant *reply = call(SCREEN_CAST, SCREEN_CAST_PATH,
                              "org.freedesktop.DBus.Properties", "Get",
                              g_variant_new("(ss)", SCREEN_CAST, "Version"),

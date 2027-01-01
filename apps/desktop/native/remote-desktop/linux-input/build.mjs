@@ -12,17 +12,16 @@ function run(command, args) {
     throw new Error(`Linux input build failed: ${command}: ${result.stderr || result.error}`);
   return result.stdout.trim();
 }
-for (const name of ['virtual-keyboard-unstable-v1', 'wlr-virtual-pointer-unstable-v1']) {
-  run('wayland-scanner', [
-    'client-header',
-    path.join(source, name + '.xml'),
-    path.join(output, name + '.h'),
-  ]);
-  run('wayland-scanner', [
-    'private-code',
-    path.join(source, name + '.xml'),
-    path.join(output, name + '.c'),
-  ]);
+const protocols = {
+  'virtual-keyboard-unstable-v1': source,
+  'wlr-virtual-pointer-unstable-v1': source,
+  'kde-output-order-v1': source,
+  'ext-data-control-v1': path.join(source, '..', 'linux-clipboard'),
+};
+for (const [name, directory] of Object.entries(protocols)) {
+  const xml = path.join(directory, name + '.xml');
+  run('wayland-scanner', ['client-header', xml, path.join(output, name + '.h')]);
+  run('wayland-scanner', ['private-code', xml, path.join(output, name + '.c')]);
 }
 const flags = run('pkg-config', [
   '--cflags',
@@ -38,7 +37,7 @@ const gio = spawnSync('pkg-config', ['--cflags', '--libs', 'gio-unix-2.0'], {
   timeout: 60000,
 });
 const gnome = gio.status === 0 ? gio.stdout.trim().split(/\s+/).filter(Boolean) : null;
-if (!gnome) console.warn('Linux input: GNOME backend skipped (gio-unix-2.0 missing)');
+if (!gnome) console.warn('Linux input: GNOME and KDE backends skipped (gio-unix-2.0 missing)');
 const binary = path.join(output, 'cindy-linux-desktop-input');
 run('cc', [
   '-std=c11',
@@ -48,8 +47,7 @@ run('cc', [
   '-O2',
   ...(gnome ? ['-DCINDY_GNOME'] : []),
   path.join(source, 'main.c'),
-  path.join(output, 'virtual-keyboard-unstable-v1.c'),
-  path.join(output, 'wlr-virtual-pointer-unstable-v1.c'),
+  ...Object.keys(protocols).map((name) => path.join(output, name + '.c')),
   '-I',
   output,
   ...flags,

@@ -1576,6 +1576,8 @@
     "accessibility": "Controlo do teclado e do rato",
     "screenRecordingHelp": "Permita que a cópia da {{app}} em utilização grave o ecrã em Gravação do ecrã ou Gravação do ecrã e áudio do sistema. Volte a abrir a {{app}} se o macOS o pedir.",
     "accessibilityHelp": "Em Privacidade e segurança, selecione a aplicação indicada pelo sistema. Se aparecer «Anulação das proteções do sistema e das aplicações», escolha as aplicações que pode controlar. Nas versões anteriores, ative Acessibilidade.",
+    "kdePermissionIntro": "Conceda a permissão uma vez neste computador. Depois, o telemóvel e outros dispositivos podem ligar-se sem voltar a perguntar.",
+    "kdePermissionHelp": "Selecione «Conceder permissão» para abrir a janela do sistema. Mantenha marcada a opção de não voltar a perguntar e permita o acesso. Uma única permissão inclui ver o ecrã e controlar o teclado e o rato.",
     "permissionChecking": "A verificar…",
     "permissionGranted": "Concedida",
     "permissionUnknown": "Por confirmar",

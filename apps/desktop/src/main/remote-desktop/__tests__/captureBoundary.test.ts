@@ -3,7 +3,7 @@ import { app } from 'electron';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DESKTOP_AUDIO_RETRY_MS,
   DESKTOP_LOCAL,
@@ -21,6 +21,13 @@ const h = vi.hoisted(() => ({
   hyprland: false,
   gnomeSession: false,
   gnomeReady: false,
+  kdeReady: false,
+  kdeAuthorized: false,
+  authorizeKde: vi.fn(),
+  resetKde: vi.fn(),
+  kdeStreamRelease: vi.fn(),
+  openKdeStream: vi.fn(),
+  kdeMonitor: vi.fn(),
   x11Clipboard: false,
   clipboardCanClear: true,
   x11Capture: false,
@@ -474,6 +481,26 @@ vi.mock('../gnomeDesktop', () => ({
   gnomeMonitor: vi.fn(),
   waitForGnomeDisplay: vi.fn(),
 }));
+vi.mock('../kdeDesktop', () => ({
+  isKdeWaylandSession: () => h.kdeReady,
+  kdeDesktopReady: () => h.kdeReady,
+  readKdeDesktopSupport: async () => h.kdeReady,
+  kdeDesktopAuthorized: () => h.kdeAuthorized,
+  authorizeKdeDesktop: h.authorizeKde,
+  resetKdeSession: h.resetKde,
+  openKdeStream: h.openKdeStream,
+  kdeMonitors: async () => [
+    { id: 'DP-1', name: 'Main', x: 0, y: 0, width: 2560, height: 1440, order: 1 },
+    { id: 'HDMI-A-1', name: 'Side', x: 2560, y: 0, width: 1920, height: 1080, order: 2 },
+  ],
+  kdeDisplay: (m: { id: string; name: string; width: number; height: number }) => ({
+    id: `kde:${m.id}`,
+    name: m.name,
+    width: m.width,
+    height: m.height,
+  }),
+  kdeMonitor: h.kdeMonitor,
+}));
 vi.mock('../../device-link/settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({}),
   writeDeviceLinkSetting: vi.fn(),
@@ -522,6 +549,17 @@ beforeEach(() => {
   h.hyprland = false;
   h.gnomeSession = false;
   h.gnomeReady = false;
+  h.kdeReady = false;
+  h.kdeAuthorized = false;
+  h.authorizeKde.mockReset().mockResolvedValue(true);
+  h.resetKde.mockReset();
+  h.kdeStreamRelease.mockReset();
+  h.openKdeStream.mockReset().mockResolvedValue({
+    source: 'portal:40:51',
+    scale: 1,
+    release: h.kdeStreamRelease,
+  });
+  h.kdeMonitor.mockReset();
   h.x11Clipboard = false;
   h.x11Capture = false;
   h.x11CaptureDisplay
@@ -2565,6 +2603,101 @@ it.each([
     }
   },
 );
+
+describe('KDE Plasma Wayland', () => {
+  const platform = process.platform;
+  beforeEach(async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    h.wayland = true;
+    h.kdeReady = true;
+    h.kdeAuthorized = true;
+    const settings = await import('../../device-link/settings-store.desktop');
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+    } as ReturnType<typeof settings.readDeviceLinkSettings>);
+  });
+  afterEach(() => Object.defineProperty(process, 'platform', { value: platform }));
+
+  it('offers control of every monitor instead of one view-only portal desktop', async () => {
+    expect(await h.deps.capabilities()).toMatchObject({
+      canControl: true,
+      cursorOverlay: true,
+      liveDisplaySwitch: true,
+      displayModes: false,
+      displays: [
+        { id: 'kde:DP-1', name: 'Main', width: 2560, height: 1440 },
+        { id: 'kde:HDMI-A-1', name: 'Side', width: 1920, height: 1080 },
+      ],
+    });
+    expect((await h.deps.listDisplays()).map((d: { id: string }) => d.id)).toEqual([
+      'kde:DP-1',
+      'kde:HDMI-A-1',
+    ]);
+    expect(await h.deps.displayPresent('kde:HDMI-A-1')).toBe(true);
+    expect(await h.deps.displayPresent('kde:DP-9')).toBe(false);
+  });
+
+  it('keeps the view-only portal desktop when this KDE cannot run the session helper', async () => {
+    h.kdeReady = false;
+    expect(await h.deps.capabilities()).toMatchObject({
+      canControl: false,
+      displays: [{ id: 'wayland-portal' }],
+    });
+  });
+
+  it('streams the selected monitor through the native helper without a portal picker', async () => {
+    const pending = h.deps.offer(
+      { lease: 'lease', display: { id: 'kde:HDMI-A-1' } },
+      'sdp',
+      undefined,
+      true,
+      'kde-offer',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await waitForHostOffer();
+    expect(h.openKdeStream).toHaveBeenCalledWith('kde:HDMI-A-1');
+    expect(h.kdeStreamRelease).toHaveBeenCalledOnce();
+    const command = h.owner.send.mock.calls.at(-1)[1];
+    expect(command).toMatchObject({
+      op: 'offer',
+      nativeCapture: true,
+      continuousNativeCapture: true,
+      cursorOverlay: true,
+    });
+    expect(command.portalCapture).toBeUndefined();
+    expect(command.sourceId).toBeUndefined();
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+    await expect(pending).resolves.toBe('answer');
+  });
+
+  it('reports a revoked approval instead of waiting for a picture', async () => {
+    h.openKdeStream.mockRejectedValue(new Error('DESKTOP_SCREEN_PERMISSION_REQUIRED'));
+    const pending = h.deps.offer(
+      { lease: 'lease', display: { id: 'kde:DP-1' } },
+      'sdp',
+      undefined,
+      true,
+      'kde-revoked',
+    );
+    const refused = expect(pending).rejects.toThrow('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await refused;
+  });
+
+  it('reopens the session for the new layout when monitors change', () => {
+    Object.assign(remoteDesktop, { displayIds: ['kde:DP-1'] });
+    h.kdeMonitor.mockResolvedValue({ id: 'DP-1', name: 'Main', width: 2560, height: 1440 });
+    try {
+      h.screenHandlers.get('display-added')({}, { id: 2 });
+    } finally {
+      Reflect.deleteProperty(remoteDesktop, 'displayIds');
+    }
+    expect(h.nativeStop).toHaveBeenCalled();
+    expect(h.resetKde).toHaveBeenCalledOnce();
+    expect(h.kdeMonitor).toHaveBeenCalledWith('kde:DP-1');
+  });
+});
 
 it('gates GNOME Wayland PipeWire audio on logind lock transitions, powerMonitor, and lease lifetime without loopback', async () => {
   const platform = process.platform;

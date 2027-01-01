@@ -36,6 +36,15 @@ describe('remote desktop OS permissions', () => {
     await service.showIfNeeded(() => true, async () => ({ screenRecording: 'granted', accessibility: 'granted' }));
     expect(deps.showGuide).toHaveBeenCalledOnce();
   });
+  it('asks again on every click when there is no settings page to open', async () => {
+    const { deps } = harness();
+    const service = new RemoteDesktopPermissionsService({ ...deps, requestOnly: () => true });
+    await service.open('screenRecording');
+    await service.open('screenRecording');
+    expect(deps.request).toHaveBeenCalledTimes(2);
+    expect(deps.openSettings).not.toHaveBeenCalled();
+    expect(service.separateWindowRetries).toEqual([]);
+  });
   it('does not claim a failed probe is granted', async () => {
     const { service, deps } = harness();
     deps.accessibility.mockRejectedValue(new Error('helper unavailable'));

@@ -35,6 +35,24 @@ it('shows independent permission rows, opens only the selected permission, and r
   await vi.advanceTimersByTimeAsync(3000);
   expect(permissions).toHaveBeenCalledTimes(count);
 });
+it('asks KDE for one approval that covers both viewing and control', async () => {
+  const openPermission = vi.fn(async () => {});
+  const permissions = vi.fn(async () => ({ screenRecording: 'missing', accessibility: 'missing' }));
+  Object.assign(window, {
+    electronAPI: { platform: 'linux', remoteDesktop: { permissions, openPermission } },
+  });
+  render(<RemoteDesktopPermissions />);
+  const buttons = await screen.findAllByRole('button', {
+    name: /remoteDesktop.openPermissionSettings/,
+  });
+  expect(buttons).toHaveLength(1);
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.kdePermissionIntro');
+  expect(screen.getByText('remoteDesktop.kdePermissionHelp')).toBeTruthy();
+  expect(screen.queryByText('remoteDesktop.screenRecordingHelp')).toBeNull();
+  fireEvent.click(buttons[0]);
+  await act(async () => {});
+  expect(openPermission).toHaveBeenCalledExactlyOnceWith('screenRecording');
+});
 it('offers a separate system window only for the pane the host could not finish', async () => {
   const openPermission = vi.fn();
   const permissions = vi.fn(async () => ({

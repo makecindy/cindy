@@ -1558,6 +1558,8 @@
     "accessibility": "Tastatur- und Maussteuerung",
     "screenRecordingHelp": "Erlaube der laufenden {{app}}-App unter „Bildschirmaufnahme“ oder „Aufnahme von Bildschirm & Systemaudio“, den Bildschirm aufzunehmen. Öffne {{app}} erneut, wenn macOS dich dazu auffordert.",
     "accessibilityHelp": "Wähle in „Datenschutz & Sicherheit“ die App aus dem Systemdialog. Unter „Umgehen von Schutzfunktionen für System und Apps“ kannst du festlegen, welche Apps sie steuern darf. Aktiviere bei älteren Versionen die Bedienungshilfen.",
+    "kdePermissionIntro": "Erteile die Berechtigung einmal auf diesem Computer. Danach können sich dein Smartphone und andere Geräte ohne Rückfrage verbinden.",
+    "kdePermissionHelp": "Klicke auf „Berechtigung erteilen“, um den Systemdialog zu öffnen. Lass die Option aktiviert, die künftige Rückfragen vermeidet, und erlaube den Zugriff. Das gilt für die Bildschirmanzeige sowie für Tastatur und Maus.",
     "permissionChecking": "Wird geprüft…",
     "permissionGranted": "Erteilt",
     "permissionUnknown": "Unbestätigt",

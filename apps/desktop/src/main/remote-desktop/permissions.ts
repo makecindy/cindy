@@ -22,6 +22,7 @@ export class RemoteDesktopPermissionsService {
         isCurrent: () => boolean,
         signal: AbortSignal,
       ): Promise<boolean>;
+      requestOnly?(): boolean;
       openSettings(permission: DesktopPermission, separateWindow: boolean): Promise<void>;
       settingsOpened?(permission: DesktopPermission): void;
       closeAccessory?(): void;
@@ -104,7 +105,7 @@ export class RemoteDesktopPermissionsService {
         .request(permission, () => generation === this.generation, abort.signal)
         .catch(() => false);
       if (generation !== this.generation) return;
-      if (granted) {
+      if (granted || this.deps.requestOnly?.()) {
         this.openedSettings.delete(permission);
         return;
       }

@@ -33,6 +33,7 @@ export function RemoteDesktopPermissionsPanel({
     window.electronAPI.platform,
     status?.macSystemVersion ?? window.electronAPI.osRelease,
   );
+  const kde = window.electronAPI.platform === 'linux';
   const bundle = status?.appBundlePath;
   const service = status?.permissionAppName;
   const app = service ?? window.electronAPI.macPermissionAppName ?? 'Cindy';
@@ -42,6 +43,7 @@ export function RemoteDesktopPermissionsPanel({
   const active = opened && missing.includes(opened) ? opened : missing[0];
   const ready = status && !missing.length;
   const help = (key: DesktopPermission) => {
+    if (kde) return t('remoteDesktop.kdePermissionHelp');
     if (key === 'screenRecording') return t('remoteDesktop.screenRecordingHelp', { app });
     if (!modern) return t('remoteDesktop.accessibilityHelp', { app });
     return t(
@@ -73,7 +75,9 @@ export function RemoteDesktopPermissionsPanel({
                 ? t('remoteDesktop.permissionsReady')
                 : service
                   ? t('remoteDesktop.standbyIntro')
-                  : t('remoteDesktop.permissionsIntro', { app })}
+                  : t(kde ? 'remoteDesktop.kdePermissionIntro' : 'remoteDesktop.permissionsIntro', {
+                      app,
+                    })}
             </p>
           </div>
         </div>
@@ -87,12 +91,16 @@ export function RemoteDesktopPermissionsPanel({
       )}
       {status && (
         <div className="divide-y divide-[var(--border-default)]">
-          {DESKTOP_PERMISSIONS.map((key) => {
+          {(kde ? DESKTOP_PERMISSIONS.slice(0, 1) : DESKTOP_PERMISSIONS).map((key) => {
             if (status[key] === 'notRequired') return null;
             const screen = key === 'screenRecording';
             const granted = status[key] === 'granted';
             const label = t(
-              screen ? 'remoteDesktop.screenRecording' : 'remoteDesktop.accessibility',
+              kde
+                ? 'remoteDesktop.title'
+                : screen
+                  ? 'remoteDesktop.screenRecording'
+                  : 'remoteDesktop.accessibility',
             );
             const action = t(
               status.separateWindowRetries?.includes(key)
@@ -105,7 +113,7 @@ export function RemoteDesktopPermissionsPanel({
               <div key={key} className="py-2.5 first:pt-0 last:pb-0">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
                   <img
-                    src={screen ? screenRecordingIcon : accessibilityIcon}
+                    src={kde ? remoteDesktopIcon : screen ? screenRecordingIcon : accessibilityIcon}
                     alt=""
                     className="size-5 shrink-0 object-contain grayscale"
                   />
