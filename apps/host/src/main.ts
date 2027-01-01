@@ -284,6 +284,10 @@ import { getDbClient, setCurrentDbClient, clearCurrentDbClient, getCurrentDbClie
 import { waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
 import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds, readPersistedInputReceiptStates, hasAnyPersistedSessionMessage, listResumableQueuedSessionIds, hasPendingStartupQueueError } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { getSessionRowSnapshot } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { getSessionProvider, hasSessionProvider } from '../../desktop/src/main/maker-host/session-provider-store.js';
+import { assertPreSendLocalCodexImageInput } from '../../desktop/src/main/maker-host/sessionImageInputCore.js';
+import { getSessionRuntimeControlSnapshot } from '../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
+import { createModelImageInputUnsupportedError } from '../../desktop/src/shared/inputError.js';
 import { parseOrcaRemoteLead } from '../../desktop/src/shared/orcaRemoteWorker.js';
 import { StartupQueuedInputResumeRunner } from '../../desktop/src/main/maker-ipc/startupQueuedInputResume.js';
 import { createStartupResumeCore, hostStartupResumePorts } from './agent/startupResumeCore.js';
@@ -3668,6 +3672,8 @@ const hostModelGroups = createHostModelGroups({
   readPendingSessionTarget: (sessionId) => runtimeSelection.readPendingTarget(sessionId),
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
+  readProviderGroupBinding: (sessionId) => hostProviderBindings.readProviderGroupBinding(sessionId),
+  getSelfDeviceId: () => deviceLink?.getSelfDeviceId() ?? currentDeviceId ?? null,
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
 });
@@ -3727,6 +3733,20 @@ const inputQueue = createInputQueue({
   isOrcaPeerCollabEnabled: () => getHostOrcaPeerCollabSettingsService(profileDir).isEffectiveEnabled(),
   checkTurnProvider: (session: Session) => agentGraph?.checkTurnProvider(session),
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
+  assertPreSendCodexImageInput: (sessionId: string, requestedRoute: unknown) =>
+    assertPreSendLocalCodexImageInput(sessionId, requestedRoute, {
+      readSessionRow: getSessionRowSnapshot,
+      isSharedTaskActive: isSessionSharedTaskActive,
+      getRuntimeControlSnapshot: getSessionRuntimeControlSnapshot,
+      hasPendingAgentSwitch: (id) => Boolean(runtimeSelection.getPendingSwitchIntent(id)),
+      restorePendingAgentSwitch: (id) => runtimeSelection.restorePendingSwitchIntent(id),
+      getLiveSession: (id) => agentGraph?.maker.getSession(id),
+      hasSessionProvider,
+      getSessionProvider,
+      getCatalog: () => agentGraph?.modelContext.getSelectableCatalog() ?? getActiveCatalog(),
+      hasActiveModelGroupBinding: async (id, row) => Boolean(await hostModelGroups.readActiveBinding(id, row)),
+      onRejected: () => throwIpcError('PRECONDITION_FAILED', createModelImageInputUnsupportedError().message),
+    }),
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,
   onModelGroupDispatched: hostModelGroups.sessionStart.dispatched,
   getTaskRuntimePlugins: () => taskRuntimePlugins,

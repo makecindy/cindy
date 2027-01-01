@@ -77,6 +77,7 @@ import type {
 } from '../../../desktop/src/main/model-groups/turnRouting.js';
 import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-model/auxiliaryRouteRefsCore.js';
 
+import { providerGroupBindingMatchesLocation } from '../../../desktop/src/shared/providerGroup.js';
 import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
@@ -170,6 +171,8 @@ export interface HostModelGroupsPorts extends ModelGroupAccountRecovery {
   readPendingSessionTarget?: ModelGroupHandlersPorts['readPendingSessionTarget'];
   markPendingModelGroupPick?: ModelGroupHandlersPorts['markPendingModelGroupPick'];
   onBindingChanged?(sessionId: string): void;
+  readProviderGroupBinding?(sessionId: string): { providerId: string; memberKey: string; groupDeviceId?: string | null } | null;
+  getSelfDeviceId?(): string | null;
   isProfileHeld(): boolean;
   profileHoldGeneration(): number;
 }
@@ -395,7 +398,28 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     if (scheduledState.active) {
       return scheduledState.selection ? { selection: scheduledState.selection } : null;
     }
-    return readActiveModelGroupBindingForDispatch(sessionId, row);
+    const binding = await readActiveModelGroupBindingForDispatch(sessionId, row);
+    if (binding) return binding;
+    const groupBinding = ports.readProviderGroupBinding?.(sessionId);
+    if (
+      groupBinding
+      && providerGroupBindingMatchesLocation(
+        groupBinding,
+        { agentDeviceId: row.agentDeviceId ?? null, providerId: row.providerId },
+        ports.getSelfDeviceId?.() ?? null,
+      )
+    ) {
+      const originDeviceId = groupBinding.groupDeviceId ?? null;
+      if (originDeviceId !== (row.agentDeviceId ?? null) || groupBinding.providerId !== row.providerId) {
+        const originBinding = await readActiveModelGroupBindingForDispatch(sessionId, {
+          ...row,
+          providerId: groupBinding.providerId,
+          agentDeviceId: originDeviceId,
+        });
+        if (originBinding) return originBinding;
+      }
+    }
+    return null;
   };
 
   registerModelGroupStartBridge({

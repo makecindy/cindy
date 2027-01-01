@@ -11,7 +11,7 @@ import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import type { hydrateQueuedAgentReferences, MessageLinkDevice } from '../agentInputReferences.js';
 import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-providers';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
-import { isTextOnlyCodexRoute } from '../../maker-host/sessionImageInputCore.js';
+import { assertPreSendLocalCodexImageInput } from '../../maker-host/sessionImageInputCore.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../maker-host/session-model-interface.js';
 import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, isOrcaPeerDeliveryItem, resolveOrcaPeerHostNoticeClientId, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
@@ -341,7 +341,7 @@ function createImageGateBindings(route: CodexImageRoute | undefined) {
       return route?.modelGroupBound ? { selection: { type: 'route', id: 'fixture-route' } } : null;
     },
     getActiveCatalog: () => ({ providers: [{ id: providerId, models: { codex: route ? [route.model] : [] } }] }),
-    isTextOnlyCodexRoute,
+    assertPreSendLocalCodexImageInput,
     createModelImageInputUnsupportedError,
   };
 }
