@@ -1987,7 +1987,7 @@ describe('Desktop provider writers', () => {
       if (JSON.stringify(users) !== JSON.stringify(allowed)) return `${name} must be reached only through the sharing cutover, got ${JSON.stringify(users)}`;
     }
     const main = files.get('main.ts') ?? '';
-    const passed = 'onDesktopSettingsCommitted: listener => hostSettingsObservation.onDesktopSettingsCommitted(listener),';
+    const passed = 'onDesktopSettingsCommitted: hostSettingsObservation.onDesktopSettingsCommitted,';
     if (main.split('onDesktopSettingsCommitted').length !== 3 || !main.includes(passed)) return 'main.ts only hands the settings commits to the sharing cutover';
     if (main.split('wireHostProviderShareCutover(').length !== 2) return 'main.ts builds the sharing cutover once';
     if (/\bevidence\b/.test(files.get('assembly/provider-share-cutover-production.ts') ?? '')) return 'production sharing takes its evidence from the contract and the release alone';

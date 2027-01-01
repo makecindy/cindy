@@ -9,6 +9,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { ownedDeviceLink } from '../assembly/provider-share-cutover-production.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { runMainFunctions } from '../test-support/main-function-scope.js';
@@ -92,6 +93,7 @@ async function fixture(context: TestContext) {
     refreshCompanionRuntime: undefined, unsubscribeCompanionAuth: undefined,
     account: { authenticated: true, realm: 'global' },
     createHostCompanionAssembly: createAssembly,
+    ownedDeviceLink,
     subscribeHostCompanionAuth() {
       subscriptions++;
       return () => { subscriptions--; };
