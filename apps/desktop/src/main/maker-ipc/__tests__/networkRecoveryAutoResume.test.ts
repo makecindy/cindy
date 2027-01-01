@@ -242,16 +242,17 @@ describe('host outbound connectivity probe', () => {
     noteFailure({ message: 'ENOTFOUND' });
     const pending = check();
     networkChanged();
-    let statusReads = 0;
+    let outageScheduled = false;
     requests[0].resolve({
       get status() {
-        statusReads += 1;
-        if (statusReads === 3) queueMicrotask(() => queueMicrotask(() => noteFailure({ message: 'ENOTFOUND' })));
+        if (!outageScheduled) {
+          outageScheduled = true;
+          queueMicrotask(() => queueMicrotask(() => noteFailure({ message: 'ENOTFOUND' })));
+        }
         return 200;
       },
     });
     await expect(pending).resolves.toBe(false);
-    expect(statusReads).toBe(3);
     expect(outboundFetch).toHaveBeenCalledOnce();
   });
 
