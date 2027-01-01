@@ -202,7 +202,7 @@ interface SessionUser {
 function parsePortalReport(line: string): { token: string; streams: PortalStream[] } {
   let value: { token?: unknown; streams?: unknown } | null = null;
   try {
-    value = JSON.parse(line) as typeof value;
+    value = JSON.parse(line) as { token?: unknown; streams?: unknown } | null;
   } catch {
     value = null;
   }
