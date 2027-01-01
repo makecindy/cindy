@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 
 const STORAGE_PREFIX = "cindy.mobile.onboarding.v1.";
@@ -12,7 +12,6 @@ const listeners = new Map<string, Set<() => void>>();
 const inFlightReads = new Map<string, Promise<MobileOnboardingRecord | null>>();
 const writeChains = new Map<string, Promise<void>>();
 const versions = new Map<string, number>();
-const failedReads = new Set<string>();
 
 const ONBOARDING_ENTRY_PATHS = new Set(["", "index", "devices", "devices/index"]);
 
@@ -107,12 +106,9 @@ export async function readMobileOnboardingState(
       return cache.get(accountId) ?? null;
     }
     if (readFailed) {
-      failedReads.add(accountId);
-      notify(accountId);
       return null;
     }
     const record = parseRecord(raw);
-    failedReads.delete(accountId);
     cache.set(accountId, record);
     notify(accountId);
     return record;
@@ -131,7 +127,6 @@ export async function markMobileOnboardingEligible(
   const current = cache.get(accountId) ?? existing;
   if (current === "completed" || current === "eligible") return;
   nextVersion(accountId);
-  failedReads.delete(accountId);
   cache.set(accountId, "eligible");
   notify(accountId);
   await enqueueWrite(accountId, async () => {
@@ -145,7 +140,6 @@ export async function completeMobileOnboarding(
 ): Promise<void> {
   if (!accountId) return;
   nextVersion(accountId);
-  failedReads.delete(accountId);
   cache.set(accountId, "completed");
   notify(accountId);
   await enqueueWrite(accountId, async () => {
@@ -170,25 +164,36 @@ function subscribeAccount(
 
 function getAccountSnapshot(accountId: string | null): MobileOnboardingState {
   if (!accountId) return "none";
-  if (cache.has(accountId)) return cache.get(accountId) ?? "none";
-  return failedReads.has(accountId) ? "none" : "loading";
+  return cache.has(accountId) ? (cache.get(accountId) ?? "none") : "loading";
 }
 
 export function useMobileOnboardingState(
   accountId: string | null,
 ): MobileOnboardingState {
-  const state = useSyncExternalStore(
+  const storeState = useSyncExternalStore(
     (listener) => subscribeAccount(accountId, listener),
     () => getAccountSnapshot(accountId),
     () => getAccountSnapshot(accountId),
   );
+  const [failedAccount, setFailedAccount] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!accountId || cache.has(accountId) || failedReads.has(accountId)) return;
-    void readMobileOnboardingState(accountId);
+    if (!accountId || cache.has(accountId)) return undefined;
+    let cancelled = false;
+    void readMobileOnboardingState(accountId).then(() => {
+      if (!cancelled && !cache.has(accountId)) {
+        setFailedAccount(accountId);
+      }
+    });
+    return () => {
+      cancelled = true;
+      setFailedAccount((prev) => (prev === accountId ? null : prev));
+    };
   }, [accountId]);
 
-  return state;
+  if (!accountId) return "none";
+  if (storeState !== "loading") return storeState;
+  return failedAccount === accountId ? "none" : "loading";
 }
 
 export function resetMobileOnboardingStoreForTests(): void {
@@ -197,5 +202,4 @@ export function resetMobileOnboardingStoreForTests(): void {
   inFlightReads.clear();
   writeChains.clear();
   versions.clear();
-  failedReads.clear();
 }

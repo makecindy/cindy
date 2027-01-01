@@ -228,6 +228,15 @@ describe('useMobileOnboardingState concurrency and account isolation', () => {
     });
     expect(observed.at(-1)).toBe('none');
 
+    storage.getItem.mockResolvedValueOnce(null).mockResolvedValueOnce('eligible');
+    await act(async () => {
+      root!.render(React.createElement(Probe, { accountId: 'u-other' }));
+    });
+    await act(async () => {
+      root!.render(React.createElement(Probe, { accountId: 'u-err-hook' }));
+    });
+    expect(observed.at(-1)).toBe('eligible');
+
     const racingRead = deferred<string | null>();
     storage.getItem.mockReturnValueOnce(racingRead.promise);
     const readPromise = readMobileOnboardingState('u-err-race');
@@ -235,5 +244,33 @@ describe('useMobileOnboardingState concurrency and account isolation', () => {
     racingRead.reject(new Error('storage offline'));
     await Promise.all([readPromise, completePromise]);
     expect(await readMobileOnboardingState('u-err-race')).toBe('completed');
+  });
+
+  it('retries AsyncStorage read after remounting following a transient read failure', async () => {
+    storage.getItem.mockRejectedValueOnce(new Error('transient io error'));
+    const observed: MobileOnboardingState[] = [];
+    function Probe({ accountId }: { accountId: string | null }) {
+      observed.push(useMobileOnboardingState(accountId));
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(React.createElement(Probe, { accountId: 'u-remount' }));
+    });
+    expect(observed.at(-1)).toBe('none');
+
+    await act(async () => {
+      root!.unmount();
+    });
+    storage.getItem.mockResolvedValueOnce('eligible');
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(React.createElement(Probe, { accountId: 'u-remount' }));
+    });
+    expect(observed.at(-1)).toBe('eligible');
   });
 });
