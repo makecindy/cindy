@@ -1537,6 +1537,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
     pluginEngineChoice: null,
     recoveredPluginRouteId: null,
     recoveredPluginEffort: null,
+    recoveredPluginPermissionMode: null,
     capabilities: {},
     remoteAgentPick: null,
     effectiveModelGroupId: null,
@@ -1625,8 +1626,11 @@ function newMessageHarness(overrides: Record<string, unknown> = {}) {
   const recoveredPluginEffort = !bindings.pluginEnginePick && recoveredPluginEngineRoute
     ? (bindings.pluginEngineChoice as { selection?: { effort?: string | null } } | null)?.selection?.effort || null
     : null;
+  const recoveredPluginPermissionMode = !bindings.pluginEnginePick && recoveredPluginEngineRoute
+    ? (bindings.pluginEngineChoice as { permissionMode?: string | null } | null)?.permissionMode || null
+    : null;
   const createMessageSession = pageCallback('createMessageSession', {
-    ...bindings, activeDraftSourceRoute, activeDraftSourceRouteId: activeDraftSourceRoute?.id ?? null, recoveredPluginEffort,
+    ...bindings, activeDraftSourceRoute, activeDraftSourceRouteId: activeDraftSourceRoute?.id ?? null, recoveredPluginEffort, recoveredPluginPermissionMode,
     recoveredPluginRouteId: !bindings.pluginEnginePick && !bindings.effectiveModelGroupId
       ? recoveredPluginEngineRoute?.id ?? null : null,
     startNewSessionCreation, worktreeCanDefer: false, isWorktreeCreateIntentCurrent: () => true, runtimeOptions: {}, prePlanPermissionModeRef: ref(null),
@@ -1696,9 +1700,9 @@ it('carries a retained recovered plugin route into submission', async () => {
     candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:demo', model: 'M', agentDeviceId: 'peer-1' }],
   };
   const h = routedMessage({
-    draft: newSessionDraft({ agentKind: 'codex', providerId: 'openai', model: 'old-model' }),
+    draft: newSessionDraft({ agentKind: 'codex', providerId: 'openai', model: 'old-model', permissionMode: 'bypassPermissions' }),
     pluginEnginePick: null,
-    pluginEngineChoice: { controlledDeviceId: 'd1', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
+    pluginEngineChoice: { controlledDeviceId: 'd1', permissionMode: 'ask', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
     hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [pluginRoute] },
   });
   await h.createMessageSession();
@@ -1706,6 +1710,7 @@ it('carries a retained recovered plugin route into submission', async () => {
   const creation = h.persistNewSessionCreationDraft.mock.calls[0]![0].record.creation!;
   expect(creation.modelRoute).toMatchObject({ routeId: pluginRoute.id, isSourceRoute: true, requiresRouted: true });
   expect(creation.draft.effort).toBe('high');
+  expect(creation.draft.permissionMode).toBe('ask');
 });
 
 it('resolves a recovered plugin route locally when the host does not enforce requiresRouted', async () => {
@@ -1716,7 +1721,7 @@ it('resolves a recovered plugin route locally when the host does not enforce req
   const h = routedMessage({
     draft: newSessionDraft({ agentKind: 'codex', providerId: 'openai', model: 'old-model' }),
     pluginEnginePick: null,
-    pluginEngineChoice: { controlledDeviceId: 'd1', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
+    pluginEngineChoice: { controlledDeviceId: 'd1', permissionMode: 'ask', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
     hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [pluginRoute] },
     capabilities: {},
   });
@@ -1724,6 +1729,7 @@ it('resolves a recovered plugin route locally when the host does not enforce req
   expect(h.persistNewSessionCreationDraft).not.toHaveBeenCalled();
   expect(h.startNewSessionCreation).toHaveBeenCalledOnce();
   expect(h.startNewSessionCreation.mock.calls[0]![0].draft.effort).toBe('high');
+  expect(h.startNewSessionCreation.mock.calls[0]![0].draft.permissionMode).toBe('ask');
 });
 
 it('keeps the polished words and the bubble already on screen when a new task is saved', async () => {

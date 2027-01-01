@@ -1101,6 +1101,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const recoveredPluginEffort = !pluginEnginePick && recoveredPluginEngineRoute
     ? pluginEngineChoice?.selection.effort || null
     : null;
+  const recoveredPluginPermissionMode = !pluginEnginePick && recoveredPluginEngineRoute
+    ? pluginEngineChoice?.permissionMode || null
+    : null;
   const activeDraftSourceRoute = useMemo(() => {
     if (effectiveModelGroupId || sourcePinned) return null;
     if (!pluginEnginePick && recoveredPluginEngineRoute) return recoveredPluginEngineRoute;
@@ -5252,6 +5255,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       let effectiveDraft = applyPluginEnginePick(
         applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
       if (recoveredPluginEffort) effectiveDraft = { ...effectiveDraft, effort: recoveredPluginEffort };
+      if (recoveredPluginPermissionMode) effectiveDraft = { ...effectiveDraft, permissionMode: recoveredPluginPermissionMode };
       effectiveDraft = { ...effectiveDraft, firstMessage: firstMessageRef.current };
       if (effectiveModelGroupId) {
         effectiveDraft = {
@@ -6188,6 +6192,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     activeDraftSourceRoute?.name,
     recoveredPluginRouteId,
     recoveredPluginEffort,
+    recoveredPluginPermissionMode,
     capabilities,
     basePillModelSummary,
     remoteAgentCatalogs,
@@ -6355,7 +6360,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         return;
       }
       const goalModeRouted = goalModelGroupResult?.outcome === 'routed';
-      const goalBaseDraft = applyPluginEnginePick(applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      let goalBaseDraft = applyPluginEnginePick(applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      if (recoveredPluginPermissionMode) goalBaseDraft = { ...goalBaseDraft, permissionMode: recoveredPluginPermissionMode };
       if (goalModelGroupResult && isHostModelGroupFallbackBlocked(goalModelGroupResult, goalBaseDraft, deviceProvidersRef.current.providers)) {
         setGoalError(
           hostModelGroupUnavailableText(
@@ -6392,7 +6398,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         );
         return;
       }
-      if (agentAuthVerdict === 'unauthenticated') {
+      if (agentAuthVerdict === 'unauthenticated' && !(goalRequiresRouted && goalModeRouted)) {
         if ((await confirmAgentUnauthenticated(draft.agentKind, selectedDeviceId)).unauthenticated) {
           if (!isCurrentOwner()) return;
           if (!ensureDeviceAlive()) return;
@@ -6959,6 +6965,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     activeDraftSourceRoute?.name,
     recoveredPluginRouteId,
     recoveredPluginEffort,
+    recoveredPluginPermissionMode,
     capabilities,
     basePillModelSummary,
     remoteAgentCatalogs,
