@@ -688,6 +688,7 @@ describe('Chat Server membership notices', () => {
       socket.emit('message', JSON.stringify({ type: 'changes', scope: `conversation:${roomId}`, cursor: '13',
         changes: [{ type: 'membership.changed', actorId: peerId, entityId: peerId, data: { state: 'left', role: 'member' } }] }));
       await vi.advanceTimersByTimeAsync(1000);
+      expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'ack', scope: `conversation:${roomId}`, cursor: '13' }));
       expect(listReads()).toBe(0);
       expect(archiveGroupLanes).not.toHaveBeenCalled();
     });
