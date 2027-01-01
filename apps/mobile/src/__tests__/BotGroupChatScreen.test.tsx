@@ -11048,9 +11048,36 @@ describe('Topic Mode interactive UI flows', () => {
 
     await render(mixedGroup, 'ready', 'root-locked', '');
     expect(byId('botGroup.topicRootLocked')).not.toBeNull();
-    expect(byId('botGroup.composer')).toBeNull();
+    expect(byId('botGroup.composerContainer')?.style.display).toBe('none');
+    expect(h.row.editable).toBe(false);
     await click('botGroup.topicRootLocked.unlock');
     expect(h.chat.act).toHaveBeenCalledWith('lockTopic', { messageId: 'root-locked', locked: false });
+
+    const unlockedGroup = {
+      ...mixedGroup,
+      messages: mixedGroup.messages.map(item => (item.id === 'root-locked' ? { ...item, locked: false } : item)),
+    };
+    await render(unlockedGroup, 'ready', 'root-locked', '');
+    expect(byId('botGroup.topicRootLocked')).toBeNull();
+    expect(byId('botGroup.composerContainer')?.style.display).not.toBe('none');
+    await act(async () => { h.row.onFocus(); h.row.onChangeText('未发完的话题草稿'); });
+    await openTopicMenu('reply-1');
+    await click('botGroup.thread.context.reply-1.action.quote');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    await click('botGroup.composer.more');
+    expect(byId('botGroup.contextSheet')).not.toBeNull();
+
+    await render(mixedGroup, 'ready', 'root-locked', '');
+    expect(byId('botGroup.topicRootLocked')).not.toBeNull();
+    expect(byId('botGroup.composerContainer')?.style.display).toBe('none');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+    expect(byId('botGroup.contextSheet')).toBeNull();
+
+    await render(unlockedGroup, 'ready', 'root-locked', '');
+    expect(byId('botGroup.topicRootLocked')).toBeNull();
+    expect(byId('botGroup.composerContainer')?.style.display).not.toBe('none');
+    expect(h.row.value).toBe('@Leo 未发完的话题草稿');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
 
     const memberGroup = {
       ...mixedGroup,

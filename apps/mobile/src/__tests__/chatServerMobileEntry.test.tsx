@@ -66,9 +66,8 @@ import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } f
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
-import { enqueueChatMessage, pendingChatProjection } from '@/chat/chatOutbox';
+import { chatErrorCode, createChatOutboxDelivery, enqueueChatMessage, pendingChatProjection } from '@/chat/chatOutbox';
 import { CHAT_BACKGROUND_SEND_BUDGET_MS, useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
-import { createChatOutboxDelivery } from '@/chat/chatOutbox';
 import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
 import { useChatClient } from '@/chat/useChatServer';
 import { createChatServerClient } from '@/chat/chatServerClient';
@@ -3099,14 +3098,66 @@ describe('two-stage topic delivery boundaries', () => {
     await settleChatOutbox(restored, id, new Set([reply]), new Set([reply])); expect(restored.getSnapshot()).toHaveLength(0);
   });
   it.each([
-    ['TOPIC_POST_FORBIDDEN', false], ['THREAD_SHARE_FORBIDDEN', false], ['CONVERSATION_NOT_FOUND', true],
-  ] as const)('treats a 403 %s as losing the room only when membership is gone (%s)', async (code, lost) => {
+    ['TOPIC_POST_FORBIDDEN', 403, false],
+    ['THREAD_SHARE_FORBIDDEN', 403, false],
+    ['ALL_HUMANS_MENTION_FORBIDDEN', 403, false],
+    ['ALL_BOTS_MENTION_DISABLED', 403, false],
+    ['TOPIC_LOCK_FORBIDDEN', 403, false],
+    ['TOPIC_RENAME_FORBIDDEN', 403, false],
+    ['TOPIC_LOCKED', 403, false],
+    ['TOPIC_ROOT_DELETED', 404, false],
+    ['QUOTE_UNAVAILABLE', 404, false],
+    ['MENTION_UNAVAILABLE', 404, false],
+    ['ATTACHMENT_UNAVAILABLE', 404, false],
+    ['MEDIA_NOT_FOUND', 404, false],
+    ['SHARE_UNAVAILABLE', 404, false],
+    ['NOT_MEMBER', 403, true],
+    ['CONVERSATION_NOT_FOUND', 403, true],
+    ['HTTP_403', 403, true],
+    ['HTTP_404', 404, true],
+  ] as const)('treats a %s (%i) as losing the room only when membership is gone (%s)', async (code, status, lost) => {
     const { store, client, runner, accessLost } = await setup();
-    client.send.mockRejectedValueOnce(new ApiError(code, 403, 'refused'));
+    client.send.mockRejectedValueOnce(new ApiError(code, status, 'refused'));
     await runner.run();
     expect(accessLost).toHaveBeenCalledTimes(lost ? 1 : 0);
-    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed' });
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', error: code });
     expect(Boolean(store.getSnapshot()[0].suspended)).toBe(lost);
+  });
+
+  it('classifies structured and wrapped SLOWMODE_LIMITED rejections without retry backoff and records cooldown', async () => {
+    const retryAt = Date.now() + 30_000;
+    const onRetryScheduled = vi.fn();
+    let latestCooldown: ReturnType<typeof useMobileBotGroupSlowmodeCooldown> | undefined;
+    function CooldownProbe() {
+      latestCooldown = useMobileBotGroupSlowmodeCooldown({ groupId: id, scope: 'message', intervalSeconds: 30 });
+      return null;
+    }
+    try {
+      await render(CooldownProbe);
+      expect(chatErrorCode(new ApiError('SLOWMODE_LIMITED', 429, 'Slowmode active'))).toBe('SLOWMODE_LIMITED');
+      expect(chatErrorCode(Object.assign(new Error('Request failed: SLOWMODE_LIMITED'), { status: 429, code: 'HTTP_429' }))).toBe('SLOWMODE_LIMITED');
+      expect(chatErrorCode(new ApiError('INVALID_PARAMS', 409, 'Failed with TOPIC_LOCKED'))).toBe('TOPIC_LOCKED');
+
+      const { store, client } = await setup();
+      const runner = createChatOutboxDelivery({
+        store,
+        client: client as never,
+        current: () => true,
+        canRun: () => true,
+        accessLost: async () => {},
+        onRetryScheduled,
+      });
+      client.send.mockRejectedValueOnce(new ApiError('SLOWMODE_LIMITED', 429, 'Slowmode active', { scope: 'message', retryAt }, retryAt));
+      await act(async () => {
+        await runner.run();
+      });
+      expect(onRetryScheduled).not.toHaveBeenCalled();
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', error: 'SLOWMODE_LIMITED' });
+      expect(latestCooldown?.active).toBe(true);
+      expect(latestCooldown?.remainingMs).toBeGreaterThan(20_000);
+    } finally {
+      await act(async () => { clearMobileBotGroupSlowmodeCooldown(id); });
+    }
   });
 
   it('marks a refused share to the main chat unavailable and keeps sending later messages', async () => {
