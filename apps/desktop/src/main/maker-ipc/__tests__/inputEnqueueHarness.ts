@@ -1,6 +1,6 @@
 import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
-import { ScriptTarget, transpileModule } from 'typescript';
+import { createSourceFile, isObjectLiteralExpression, isVariableStatement, ScriptTarget, transpileModule } from 'typescript';
 import { isScopedPeer } from '@cindy/device-link';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
@@ -147,13 +147,23 @@ const compiledStop = transpileModule(source.slice(stopStart, stopEnd), {
 const observerDepsStart = source.indexOf('const sessionTurnObserverDependencies = {');
 const observerDepsEnd = source.indexOf('\n};', observerDepsStart);
 if (observerDepsStart < 0 || observerDepsEnd < observerDepsStart) throw new Error('Session turn observer wiring not found');
-const turnReservedHook = /\n  (onTurnReserved: [\s\S]*?),\n  \w+/.exec(source.slice(observerDepsStart, observerDepsEnd))?.[1];
+const observerDepsSource = source.slice(observerDepsStart, observerDepsEnd + 3);
 
-export function createTurnReservedHook(turnEndRecorder: ReturnType<typeof createTurnEndRecorder>) {
-  const hook = transpileModule(`return { ${turnReservedHook ?? ''} };`, {
+export function readObjectProperty(objectSource: string, name: string): string {
+  const file = createSourceFile('wiring.ts', objectSource, ScriptTarget.ES2022, true);
+  const [statement] = file.statements;
+  const literal = statement && isVariableStatement(statement) ? statement.declarationList.declarations[0]?.initializer : undefined;
+  const property = literal && isObjectLiteralExpression(literal)
+    ? literal.properties.find((candidate) => candidate.name?.getText(file) === name) : undefined;
+  if (!property) throw new Error(`${name} wiring not found`);
+  return property.getText(file);
+}
+
+export function createSendWithdrawnHook(turnEndRecorder: ReturnType<typeof createTurnEndRecorder>) {
+  const hook = transpileModule(`return { ${readObjectProperty(observerDepsSource, 'onSendWithdrawn')} };`, {
     compilerOptions: { target: ScriptTarget.ES2022 },
   }).outputText;
-  return new Function('turnEndRecorder', hook)(turnEndRecorder) as Pick<InstallSessionTurnObserverDeps, 'onTurnReserved'>;
+  return new Function('turnEndRecorder', hook)(turnEndRecorder) as Required<Pick<InstallSessionTurnObserverDeps, 'onSendWithdrawn'>>;
 }
 
 const quotaStart = source.indexOf('async function restoreSavedUsageLimitWait(');
