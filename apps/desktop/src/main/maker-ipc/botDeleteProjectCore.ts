@@ -106,6 +106,7 @@ async function allocateRetainedProjectDir(
 interface RetainedProject {
   target: string;
   copyId?: string;
+  verifiedCopyIdentities?: Record<string, string>;
 }
 
 function parseRetainedProject(text: string): RetainedProject {
@@ -118,6 +119,20 @@ function parseRetainedProject(text: string): RetainedProject {
     }
     if (typeof project.copyId !== 'string' || !/^[a-f0-9-]{36}$/.test(project.copyId)) {
       throw new Error('INVALID_RETAINED_PROJECT_DIR');
+    }
+    if (project.verifiedCopyIdentities !== undefined) {
+      if (
+        !project.verifiedCopyIdentities ||
+        typeof project.verifiedCopyIdentities !== 'object' ||
+        Array.isArray(project.verifiedCopyIdentities)
+      ) {
+        throw new Error('INVALID_RETAINED_PROJECT_DIR');
+      }
+      for (const [key, value] of Object.entries(project.verifiedCopyIdentities)) {
+        if (!/^[a-f0-9]{64}$/.test(key) || typeof value !== 'string' || !value) {
+          throw new Error('INVALID_RETAINED_PROJECT_DIR');
+        }
+      }
     }
   }
   if (typeof project.target !== 'string' || !path.isAbsolute(project.target) || isTeammateProjectPath(project.target)) {
@@ -242,16 +257,6 @@ function allManagedWorktreeBaseRepos(normalizedPath: string): string[] {
   return bases;
 }
 
-async function isLockableWorktreePath(candidatePath: string): Promise<boolean> {
-  try {
-    await physicalWorktreeKey(candidatePath);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return false;
-    throw error;
-  }
-}
-
 export async function detachTeammateModelFromProjectAutomations(projectDir: string): Promise<boolean> {
   const filePath = path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
   let raw: string;
@@ -302,11 +307,12 @@ async function collectPromotionWorktreePaths(
   oldPrefixes: readonly string[],
   targetDir: string,
   sessionWorktreePaths?: readonly string[],
-): Promise<{ lockPaths: string[]; knownOldPaths: string[] }> {
+): Promise<{ lockPaths: string[]; knownOldPaths: string[]; preResolvedKeys: Map<string, string> }> {
   const retainedProjectDir = normalizeWorkingDirForStorage(targetDir) ?? targetDir;
   const normalizedOldPrefixes = normalizeOldRelocationPrefixes(oldPrefixes, retainedProjectDir);
   const lockPaths = new Set<string>();
   const knownOldPaths = new Set<string>();
+  const preResolvedKeys = new Map<string, string>();
   const candidatePairs: Array<{ rawPath: string; rewritten: string }> = [];
   const seenRawPaths = new Set<string>();
   const addCandidate = (rawPath: string | null | undefined) => {
@@ -315,6 +321,18 @@ async function collectPromotionWorktreePaths(
     if (!rewritten) return;
     seenRawPaths.add(rawPath);
     candidatePairs.push({ rawPath, rewritten });
+  };
+  const resolveLockKey = async (candidatePath: string): Promise<string | null> => {
+    const cached = preResolvedKeys.get(candidatePath);
+    if (cached) return cached;
+    try {
+      const key = await physicalWorktreeKey(candidatePath);
+      preResolvedKeys.set(candidatePath, key);
+      return key;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+      throw error;
+    }
   };
   const registryEntries = getAllWorktreeMetaForRead();
   for (const meta of registryEntries) {
@@ -325,20 +343,24 @@ async function collectPromotionWorktreePaths(
     addCandidate(rawPath);
   }
   for (const { rawPath, rewritten } of candidatePairs) {
-    if (!(await isLockableWorktreePath(rawPath)) || !(await isLockableWorktreePath(rewritten))) {
+    const rawKey = await resolveLockKey(rawPath);
+    const rewrittenKey = rawKey ? await resolveLockKey(rewritten) : null;
+    if (!rawKey || !rewrittenKey) {
       continue;
     }
     knownOldPaths.add(rawPath);
-    lockPaths.add(rawPath);
-    lockPaths.add(rewritten);
+    lockPaths.add(rawKey);
+    lockPaths.add(rewrittenKey);
   }
   const recyclePaths = await collectRelocatableRecycleLockPaths(oldPrefixes, targetDir);
   for (const p of recyclePaths) {
-    if (await isLockableWorktreePath(p)) lockPaths.add(p);
+    const key = await resolveLockKey(p);
+    if (key) lockPaths.add(key);
   }
   return {
     lockPaths: [...lockPaths],
     knownOldPaths: [...knownOldPaths],
+    preResolvedKeys,
   };
 }
 
@@ -349,6 +371,8 @@ async function finalizePromotedWorkspace(
   sessionWorktreePaths?: readonly string[],
   knownOldWorktreePaths?: readonly string[],
   verifiedCopiedDirectoryIdentities?: ReadonlyMap<string, string>,
+  isLockHeld?: (physicalKey: string) => boolean,
+  preResolvedKeys?: ReadonlyMap<string, string>,
 ): Promise<string> {
   assertCurrent();
   const retainedProjectDir = normalizeWorkingDirForStorage(targetDir) ?? targetDir;
@@ -364,6 +388,8 @@ async function finalizePromotedWorkspace(
     assertCurrent,
     knownWorktreePaths: knownOldWorktreePaths,
     verifiedCopiedDirectoryIdentities,
+    isLockHeld,
+    preResolvedKeys,
   });
 
   const sessionNestedRepos: Array<{ oldBaseRepo?: string; nextBaseRepo: string }> = [];
@@ -463,18 +489,24 @@ export async function promoteBotWorkspaceToProject(
   if (!stat) {
     if (!previous) return { oldProjectDir, retainedProjectDir: null };
     await settleMove(oldProjectDir, previous, deps.assertCurrent);
-    const { lockPaths, knownOldPaths } = await collectPromotionWorktreePaths(
+    const { lockPaths, knownOldPaths, preResolvedKeys } = await collectPromotionWorktreePaths(
       oldPrefixes,
       previous.target,
       deps.sessionWorktreePaths,
     );
-    const retainedProjectDir = await withWorktreeResourceLocks(lockPaths, () =>
+    const verifiedCopiedDirectoryIdentities = previous.verifiedCopyIdentities
+      ? new Map(Object.entries(previous.verifiedCopyIdentities))
+      : undefined;
+    const retainedProjectDir = await withWorktreeResourceLocks(lockPaths, (isLockHeld) =>
       finalizePromotedWorkspace(
         oldPrefixes,
         previous.target,
         deps.assertCurrent,
         deps.sessionWorktreePaths,
         knownOldPaths,
+        verifiedCopiedDirectoryIdentities,
+        isLockHeld,
+        preResolvedKeys,
       ),
     );
     return { oldProjectDir, retainedProjectDir };
@@ -485,15 +517,22 @@ export async function promoteBotWorkspaceToProject(
     if (resolved && !isTeammateProjectPath(resolved)) {
       const targetStat = await fs.stat(resolved).catch(() => null);
       if (targetStat?.isDirectory()) {
-        const { lockPaths, knownOldPaths } = await collectPromotionWorktreePaths(
+        const { lockPaths, knownOldPaths, preResolvedKeys } = await collectPromotionWorktreePaths(
           oldPrefixes,
           resolved,
           deps.sessionWorktreePaths,
         );
-        const retainedProjectDir = await withWorktreeResourceLocks(lockPaths, async () => {
+        const retainedProjectDir = await withWorktreeResourceLocks(lockPaths, async (isLockHeld) => {
+          deps.assertCurrent();
+          if (await hasLiveWorktreeRuntimeLeaseUnderRoot(resolved)) {
+            throw new Error('WORKTREE_BUSY');
+          }
+          assertNoWorktreeRegistryConflicts(oldPrefixes, resolved);
           await assertRecycleRecordsRelocatable(oldPrefixes, resolved, {
             assertCurrent: deps.assertCurrent,
             knownWorktreePaths: knownOldPaths,
+            isLockHeld,
+            preResolvedKeys,
           });
           return finalizePromotedWorkspace(
             oldPrefixes,
@@ -501,6 +540,9 @@ export async function promoteBotWorkspaceToProject(
             deps.assertCurrent,
             deps.sessionWorktreePaths,
             knownOldPaths,
+            undefined,
+            isLockHeld,
+            preResolvedKeys,
           );
         });
         return { oldProjectDir, retainedProjectDir };
@@ -525,12 +567,12 @@ export async function promoteBotWorkspaceToProject(
   try {
     if (await entry(claimed.target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
     deps.assertCurrent();
-    const { lockPaths, knownOldPaths } = await collectPromotionWorktreePaths(
+    const { lockPaths, knownOldPaths, preResolvedKeys } = await collectPromotionWorktreePaths(
       oldPrefixes,
       claimed.target,
       deps.sessionWorktreePaths,
     );
-    retainedProjectDir = await withWorktreeResourceLocks(lockPaths, async () => {
+    retainedProjectDir = await withWorktreeResourceLocks(lockPaths, async (isLockHeld) => {
       deps.assertCurrent();
       if (await hasLiveWorktreeRuntimeLeaseUnderRoot(oldProjectDir)) {
         throw new Error('WORKTREE_BUSY');
@@ -539,12 +581,22 @@ export async function promoteBotWorkspaceToProject(
       const { verifiedDirectoryIdentities } = await assertRecycleRecordsRelocatable(oldPrefixes, claimed.target, {
         assertCurrent: deps.assertCurrent,
         knownWorktreePaths: knownOldPaths,
+        isLockHeld,
+        preResolvedKeys,
       });
       deps.assertCurrent();
       if (await entry(claimed.target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
       if (!previous) atomicWriteFileSync(receiptPath, claimed.target, { durable: true });
+      const verifiedCopyIdentities =
+        verifiedDirectoryIdentities.size > 0
+          ? Object.fromEntries(verifiedDirectoryIdentities)
+          : undefined;
       const copiedAcrossDevices = await moveDirectory(oldProjectDir, claimed.target, deps.assertCurrent, project => {
-        atomicWriteFileSync(receiptPath, JSON.stringify(project), { durable: true });
+        atomicWriteFileSync(
+          receiptPath,
+          JSON.stringify(verifiedCopyIdentities ? { ...project, verifiedCopyIdentities } : project),
+          { durable: true },
+        );
       });
       return finalizePromotedWorkspace(
         oldPrefixes,
@@ -553,6 +605,8 @@ export async function promoteBotWorkspaceToProject(
         deps.sessionWorktreePaths,
         knownOldPaths,
         copiedAcrossDevices ? verifiedDirectoryIdentities : undefined,
+        isLockHeld,
+        preResolvedKeys,
       );
     });
   } finally {

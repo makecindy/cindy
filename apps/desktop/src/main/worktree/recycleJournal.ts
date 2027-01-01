@@ -640,6 +640,24 @@ async function inspectDestinationRecycleRecord(
   return 'same-migration';
 }
 
+async function withLocksUnlessHeld<T>(
+  lockTargets: readonly string[],
+  isLockHeld: ((physicalKey: string) => boolean) | undefined,
+  preResolvedKeys: ReadonlyMap<string, string> | undefined,
+  task: () => Promise<T>,
+): Promise<T> {
+  if (isLockHeld && lockTargets.length > 0) {
+    const resolved = await Promise.all(
+      lockTargets.map(async (target) => preResolvedKeys?.get(target) ?? (await physicalWorktreeKey(target))),
+    );
+    if (resolved.every((key) => isLockHeld(key))) {
+      return task();
+    }
+    return withWorktreeResourceLocks(resolved, () => task());
+  }
+  return withWorktreeResourceLocks(lockTargets, () => task());
+}
+
 export async function assertRecycleRecordsRelocatable(
   oldPrefixes: readonly string[],
   nextBaseDir: string,
@@ -648,6 +666,8 @@ export async function assertRecycleRecordsRelocatable(
     assertCurrent?: () => void;
     root?: string;
     knownWorktreePaths?: readonly string[];
+    isLockHeld?: (physicalKey: string) => boolean;
+    preResolvedKeys?: ReadonlyMap<string, string>;
   },
 ): Promise<{ verifiedDirectoryIdentities: ReadonlyMap<string, string> }> {
   const verifiedDirectoryIdentities = new Map<string, string>();
@@ -714,7 +734,7 @@ export async function assertRecycleRecordsRelocatable(
         if (isHistory || !isActiveRecycleRecord(candidate)) continue;
         throw new Error('WORKTREE_RECYCLE_IN_PROGRESS');
       }
-      await withWorktreeResourceLocks(lockTargets, async () => {
+      await withLocksUnlessHeld(lockTargets, options?.isLockHeld, options?.preResolvedKeys, async () => {
         assertCurrent?.();
         let latestRaw: string;
         try {
@@ -782,6 +802,8 @@ export async function relocateRecycleRecords(
     root?: string;
     knownWorktreePaths?: readonly string[];
     verifiedCopiedDirectoryIdentities?: ReadonlyMap<string, string>;
+    isLockHeld?: (physicalKey: string) => boolean;
+    preResolvedKeys?: ReadonlyMap<string, string>;
   },
 ): Promise<{ updatedCount: number; nestedReposUnderNextBase: string[] }> {
   const nextNormalizedBase = normalizeWorkingDirForStorage(nextBaseDir);
@@ -861,7 +883,7 @@ export async function relocateRecycleRecords(
         if (isHistory || !isActiveRecycleRecord(candidate)) continue;
         throw new Error('WORKTREE_RECYCLE_IN_PROGRESS');
       }
-      await withWorktreeResourceLocks(lockTargets, async () => {
+      await withLocksUnlessHeld(lockTargets, options?.isLockHeld, options?.preResolvedKeys, async () => {
         assertCurrent?.();
         let latestRaw: string;
         try {
@@ -1004,7 +1026,7 @@ export async function relocateRecycleRecords(
 
   for (const { oldFile, oldId, lockTargets } of deferredOldFileCleanups) {
     assertCurrent?.();
-    await withWorktreeResourceLocks(lockTargets, async () => {
+    await withLocksUnlessHeld(lockTargets, options?.isLockHeld, options?.preResolvedKeys, async () => {
       assertCurrent?.();
       await fs.unlink(oldFile).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;

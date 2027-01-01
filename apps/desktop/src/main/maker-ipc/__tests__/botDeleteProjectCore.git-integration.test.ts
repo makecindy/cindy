@@ -1,5 +1,5 @@
 import { execFile as execFileCb } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -16,6 +16,7 @@ import {
   writeRecycleRecord,
 } from '../../worktree/recycleJournal.js';
 import { physicalWorktreeKey, worktreeResourceId } from '../../worktree/resourceLock.js';
+import { formatDirectoryIdentity } from '../../worktree/resourceSafety.js';
 import type { WorktreeMeta } from '../../worktree/types.js';
 
 const execFile = promisify(execFileCb);
@@ -217,5 +218,81 @@ describe('promoteBotWorkspaceToProject git worktree repair', () => {
     );
     expect(await runGit(targetDir, ['rev-parse', '--verify', relocated!.snapshot!.ref])).toBe(headCommit);
     await expect(runGit(targetDir, ['rev-parse', '--verify', oldRef])).rejects.toThrow();
+  });
+
+  it('persists verified EXDEV copy directory identities across retry when interrupted after settleMove', async () => {
+    const prevUserData = getUserDataDir();
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-exdev-retry-'));
+    const profileDir = path.join(root, 'profile');
+    const ownerRoot = path.join(profileDir, 'owners', 'owner-1');
+    const projectsRoot = path.join(root, 'Projects');
+    await fs.mkdir(profileDir, { recursive: true });
+    configureUserDataDir(profileDir);
+    commitVolatileAppSession('cloud', 'owner-1', true);
+    worktreeStore._setStoreForTests(null);
+    const rawRename = fs.rename.bind(fs);
+    const renameSpy = (await import('vitest')).vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (path.basename(String(from)) === 'workspace' && path.dirname(String(to)) === projectsRoot) {
+        throw Object.assign(new Error('cross-device'), { code: 'EXDEV' });
+      }
+      return rawRename(from, to);
+    });
+    onTestFinished(async () => {
+      renameSpy.mockRestore();
+      worktreeStore._setStoreForTests(null);
+      configureUserDataDir(prevUserData);
+      await fs.rm(root, { recursive: true, force: true });
+    });
+
+    const workspace = teammateWorkspaceDir(ownerRoot, 'bot-exdev-retry');
+    const wtDir = await initRepoWithWorktree(workspace, 'wt-retry', 'cindy/retry');
+    const originalIdentity = formatDirectoryIdentity(await fs.lstat(wtDir, { bigint: true }));
+    const baseRecord = await newRecycleRecord({
+      sessionId: 'sess-retry',
+      name: 'wt-retry',
+      path: wtDir,
+      baseRepo: workspace,
+      branch: 'cindy/retry',
+      sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+      ownerStamp: { dataOwnerId: 'owner-1' },
+    });
+    await writeRecycleRecord({
+      ...baseRecord,
+      phase: 'pending',
+      directoryIdentity: originalIdentity,
+      retryPolicy: { state: 'kept', failures: 1, failedWorkMs: 10 },
+    });
+
+    let shouldInterrupt = true;
+    await expect(
+      promoteBotWorkspaceToProject({
+        ownerRoot,
+        botId: 'bot-exdev-retry',
+        displayName: 'Exdev Retry',
+        assertCurrent: () => {
+          if (shouldInterrupt && !existsSync(workspace)) {
+            shouldInterrupt = false;
+            throw new Error('interrupted-after-move');
+          }
+        },
+        projectCreationRoot: async () => projectsRoot,
+      }),
+    ).rejects.toThrow('interrupted-after-move');
+
+    const retried = await promoteBotWorkspaceToProject({
+      ownerRoot,
+      botId: 'bot-exdev-retry',
+      displayName: 'Exdev Retry',
+      assertCurrent: () => {},
+      projectCreationRoot: async () => projectsRoot,
+    });
+    expect(retried.retainedProjectDir).toBeTruthy();
+    const nextWt = path.join(retried.retainedProjectDir!, '.cindy-worktrees', 'wt-retry');
+    const copiedIdentity = formatDirectoryIdentity(await fs.lstat(nextWt, { bigint: true }));
+    expect(copiedIdentity).not.toBe(originalIdentity);
+    const newId = worktreeResourceId(await physicalWorktreeKey(nextWt));
+    const relocated = await readRecycleRecordById(newId);
+    expect(relocated?.directoryIdentity).toBe(copiedIdentity);
   });
 });
