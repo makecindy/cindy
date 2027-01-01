@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import { app, BrowserWindow } from 'electron';
 import { and, eq, inArray, isNull, like, or } from 'drizzle-orm';
-import type { EngineKind } from '@cindy/maker-core';
 
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { companionHomes } from '../companion-cloud/homes.js';
@@ -16,9 +15,12 @@ import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
 import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { botProfiles, botSessionLinks, messages, scheduleRuns, schedules, sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
+import { getClaudeSessionBackgroundActivity } from '../maker-host/claude-session-background-activity.js';
 import { getMakerIfReady } from '../maker-host/index.js';
 import { getSelectedNewMakerRoute } from '../maker-host/newMakerDefaultsCache.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
+import { readSubscriptionPoolModelQuotaAvailability } from '../subscription-accounts/runtime.js';
+import { isTaskArchiveRuntimeSessionBusy } from '../task-management/service.js';
 import { inspectAppDefaultModel } from './appDefaultModelControl.js';
 import {
   LEGACY_REVIEW_CONFIG_ID,
@@ -28,8 +30,9 @@ import {
 } from './botMemoryTidyMigration.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import {
-  selectLocalTidyRoute,
+  resolveLocalTidyRoutes,
   type GlobalMemoryTidyCoordinator,
+  type LocalTidyRoute,
 } from './globalMemoryTidy.js';
 
 const log = createLogger('maker-ipc:global-memory-tidy');
@@ -202,9 +205,16 @@ export async function runLegacyTeammateMemoryReviewCleanup(
   });
 }
 
-async function resolveTidyRoute(): Promise<{ agentKind: EngineKind; model: string; providerId?: string } | null> {
+async function resolveTidyRoutes(scope: string): Promise<LocalTidyRoute[]> {
+  const assertScope = () => { if (activeOwnerScopeKey() !== scope) throw new Error('OWNER_CHANGED'); };
   const inspected = await inspectAppDefaultModel().catch(() => null);
-  return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(activeOwnerScopeKey()));
+  assertScope();
+  return resolveLocalTidyRoutes(
+    inspected,
+    getSelectedNewMakerRoute(scope),
+    (providerId, model) => readSubscriptionPoolModelQuotaAvailability(providerId, model),
+    assertScope,
+  );
 }
 
 async function hideTidySessionInDb(sessionId: string): Promise<void> {
@@ -256,8 +266,19 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
     listLocalTeammates: () => listLocalTeammatesForTidy(ownerScopedUserDataPath(), {
       demotedBotIds: () => companionHomes.snapshot().demotedBotIds, readProfile: readBotSettingsProfile,
     }),
+    getRunningSessionChecker() {
+      const maker = getMakerIfReady();
+      if (!maker || typeof maker.getSession !== 'function') return null;
+      return (sessionId: string) => {
+        const session = maker.getSession(sessionId);
+        return session?.isTurnRunning() === true
+          || (session?.listBackgroundTasks().length ?? 0) > 0
+          || getClaudeSessionBackgroundActivity(sessionId)
+          || isTaskArchiveRuntimeSessionBusy(sessionId) !== false;
+      };
+    },
     turn: {
-      getMaker: getMakerIfReady, resolveRoute: resolveTidyRoute, hide: hideTidySessionInDb, archive: archiveSessionInDb,
+      getMaker: getMakerIfReady, resolveRoutes: () => resolveTidyRoutes(scope), hide: hideTidySessionInDb, archive: archiveSessionInDb,
       warn: (message, fields) => log.warn(message, fields),
     },
     globalSkillsDir: path.join(app.getPath('home'), '.agents', 'skills'),

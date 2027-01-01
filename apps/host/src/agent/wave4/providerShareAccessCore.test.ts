@@ -3,13 +3,17 @@ import test from 'node:test';
 import { createHostShareAccess, type ScopedShareRuntime } from './providerShareAccessCore.ts';
 
 function fakeRuntime(tag: string) {
-  const state = { current: true, received: new Set<() => void>(), owned: new Set<() => void>(), captures: 0, reads: 0 };
+  const state = {
+    current: true, received: new Set<() => void>(), owned: new Set<() => void>(), captures: 0, reads: 0,
+    slow: null as PromiseWithResolvers<void> | null,
+  };
   const runtime = {
     current: () => state.current,
     receivedShares: {
       list: () => [{ shareId: tag }],
       accessEpoch: () => 7,
       state: () => 'confirmed' as const,
+      removed: (shareId: string) => shareId === `${tag}-gone`,
       onChanged(listener: () => void) { state.received.add(listener); return () => { state.received.delete(listener); }; },
       requests: { tag },
       snapshot: (recovery?: unknown) => ({ tag, recovery: recovery ?? null }),
@@ -25,6 +29,12 @@ function fakeRuntime(tag: string) {
       },
       async readCatalog(_shareId: string, _args: unknown[], guard: { assertCurrent(): void }) {
         state.reads++;
+        guard.assertCurrent();
+        return { ok: true } as never;
+      },
+      async readModelSource(_shareId: string, _channel: string, _args: unknown[], guard: { assertCurrent(): void }) {
+        state.reads++;
+        await state.slow?.promise;
         guard.assertCurrent();
         return { ok: true } as never;
       },
@@ -73,11 +83,13 @@ test('a view or capture taken in one scope refuses after the scope changes', asy
   const directory = access.shareDirectory()!;
   const captured = directory.captureShareGuestAccess('s1');
   captured.assertCurrent();
+  assert.deepEqual([received.removed('a-gone'), received.removed('s1')], [true, false]);
   swap(fakeRuntime('b').runtime);
   assert.throws(() => captured.assertCurrent(), expired, 'capture from the old scope');
   assert.throws(() => received.list(), expired);
   assert.throws(() => received.accessEpoch('s1'), expired);
   assert.equal(received.state(), 'unavailable', 'state degrades instead of reporting the old scope');
+  assert.equal(received.removed('a-gone'), false, 'the old scope never marks a share removed');
   assert.throws(() => directory.captureShareGuestAccess('s1'), expired);
   await assert.rejects(async () => directory.readCatalog('s1', [], { signal: new AbortController().signal, assertCurrent() {} }), expired);
   assert.equal(a.state.captures, 1, 'no capture reaches the old scope after the change');
@@ -88,9 +100,16 @@ test('a scope that goes stale mid-read fails the read guard', async () => {
   const a = fakeRuntime('a');
   swap(a.runtime);
   const directory = access.shareDirectory()!;
+  const guard = { signal: new AbortController().signal, assertCurrent() {} };
+  a.state.slow = Promise.withResolvers<void>();
+  const inFlight = directory.readModelSource('s1', 'maker:get-capabilities', ['codex'], guard);
   a.state.current = false;
-  await assert.rejects(async () => directory.readCatalog('s1', [], { signal: new AbortController().signal, assertCurrent() {} }), expired);
-  assert.equal(a.state.reads, 0);
+  a.state.slow.resolve();
+  await assert.rejects(inFlight, expired);
+  assert.equal(a.state.reads, 1);
+  await assert.rejects(async () => directory.readCatalog('s1', [], guard), expired);
+  await assert.rejects(async () => directory.readModelSource('s1', 'maker:get-capabilities', ['codex'], guard), expired);
+  assert.equal(a.state.reads, 1);
 });
 
 test('change subscriptions follow the live scope and ignore the retired one', () => {

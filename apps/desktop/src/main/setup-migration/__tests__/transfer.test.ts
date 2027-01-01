@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  DeviceLinkError,
   SETUP_TRANSFER_SKILL_CHUNK_BYTES,
   SETUP_TRANSFER_SKILL_MAX_BYTES,
+  SETUP_TRANSFER_SKILLS_VERSION,
   type SetupSecretBundle,
   type SetupTransferRequest,
 } from '@cindy/device-link';
@@ -11,6 +13,8 @@ import {
 import {
   SetupTransferBox,
   createSetupTransferSource,
+  isSetupTransferNotDispatched,
+  negotiateSetupTransfer,
   requestSetupTransfer,
   type SetupTransferPrompt,
   type SetupTransferSourceDeps,
@@ -88,6 +92,55 @@ describe('setup transfer', () => {
       }),
     ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
     expect(collectSecrets).not.toHaveBeenCalled();
+  });
+
+  it.each(['caps', 'transfer', 'skill-chunk'] as const)(
+    'does not blame this computer when the source link closes during %s',
+    async (action) => {
+      const invoke = vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
+        if (request.action === action) {
+          throw new DeviceLinkError('NOT_CONNECTED', 'control link closed by peer');
+        }
+        if (request.action === 'caps') return { setupTransfer: SETUP_TRANSFER_SKILLS_VERSION };
+        return { publicKey: null, sealed: null, ssh: null, skills: [{ name: 'notes', outcome: 'approved' }] };
+      });
+      const deps = { invoke, randomId: () => 'request-0001' };
+      if (action === 'skill-chunk') {
+        const outcome = await requestSetupTransfer(deps, {
+          deviceId: 'dev-old',
+          secrets: null,
+          ssh: null,
+          skills: ['notes'],
+          onCode: () => {},
+        });
+        await expect(outcome.fetchSkillArchive!('notes')).rejects.toThrow('SKILL_TRANSFER_FAILED');
+      } else {
+        await expect(requestSetupTransfer(deps, {
+          deviceId: 'dev-old',
+          secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+          ssh: null,
+          onCode: () => {},
+        })).rejects.toThrow('SETUP_SOURCE_UNAVAILABLE');
+      }
+    },
+  );
+
+  it('preserves a local connection failure reported by the transport boundary during skill chunks', async () => {
+    const invoke = vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
+      if (request.action === 'caps') return { setupTransfer: SETUP_TRANSFER_SKILLS_VERSION };
+      if (request.action === 'transfer') {
+        return { publicKey: null, sealed: null, ssh: null, skills: [{ name: 'notes', outcome: 'approved' }] };
+      }
+      throw Object.assign(new Error('local connection unavailable'), { code: 'SETUP_LOCAL_CONNECTION_UNAVAILABLE' });
+    });
+    const outcome = await requestSetupTransfer({ invoke, randomId: () => 'request-0001' }, {
+      deviceId: 'dev-old',
+      secrets: null,
+      ssh: null,
+      skills: ['notes'],
+      onCode: () => {},
+    });
+    await expect(outcome.fetchSkillArchive!('notes')).rejects.toThrow('SETUP_LOCAL_CONNECTION_UNAVAILABLE');
   });
 
   it('rejects a reply that was changed on the way', async () => {
@@ -278,5 +331,74 @@ describe('setup transfer', () => {
         'dev-new',
       ),
     ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
+  });
+
+  it('marks pre-dispatch negotiation and onCode failures as not dispatched, while leaving post-dispatch transfer failures marked as dispatched', async () => {
+    const capsUnavailable = vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
+      expect(request.action).toBe('caps');
+      throw new DeviceLinkError('NOT_CONNECTED', 'source offline');
+    });
+    const capsErr = await requestSetupTransfer(
+      { invoke: capsUnavailable, randomId: () => 'request-0010' },
+      {
+        deviceId: 'dev-old',
+        secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+        ssh: null,
+        onCode: () => {},
+      },
+    ).catch((err) => err);
+    expect(capsErr).toBeInstanceOf(Error);
+    expect((capsErr as Error).message).toBe('SETUP_SOURCE_UNAVAILABLE');
+    expect(isSetupTransferNotDispatched(capsErr)).toBe(true);
+    expect(capsUnavailable).toHaveBeenCalledTimes(1);
+
+    const outdatedInvoke = vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
+      expect(request.action).toBe('caps');
+      return { setupTransfer: 1 };
+    });
+    const outdatedErr = await negotiateSetupTransfer(
+      { invoke: outdatedInvoke },
+      { deviceId: 'dev-old', hasSecrets: false, hasSsh: false, skills: ['local-one'] },
+    ).catch((err) => err);
+    expect(outdatedErr).toBeInstanceOf(Error);
+    expect((outdatedErr as Error).message).toBe('SETUP_SOURCE_OUTDATED');
+    expect(isSetupTransferNotDispatched(outdatedErr)).toBe(true);
+
+    const onCodeInvoke = vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
+      if (request.action === 'caps') return { setupTransfer: SETUP_TRANSFER_SKILLS_VERSION };
+      throw new Error('transfer should not have been dispatched');
+    });
+    const onCodeErr = await requestSetupTransfer(
+      { invoke: onCodeInvoke, randomId: () => 'request-0011' },
+      {
+        deviceId: 'dev-old',
+        secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+        ssh: null,
+        onCode: () => {
+          throw new Error('UI_CLOSED');
+        },
+      },
+    ).catch((err) => err);
+    expect(onCodeErr).toBeInstanceOf(Error);
+    expect(isSetupTransferNotDispatched(onCodeErr)).toBe(true);
+    expect(onCodeInvoke).toHaveBeenCalledTimes(1);
+
+    const dispatchedInvoke = vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
+      if (request.action === 'caps') return { setupTransfer: SETUP_TRANSFER_SKILLS_VERSION };
+      throw new DeviceLinkError('NOT_CONNECTED', 'dropped after dispatch');
+    });
+    const dispatchedErr = await requestSetupTransfer(
+      { invoke: dispatchedInvoke, randomId: () => 'request-0012' },
+      {
+        deviceId: 'dev-old',
+        secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+        ssh: null,
+        onCode: () => {},
+      },
+    ).catch((err) => err);
+    expect(dispatchedErr).toBeInstanceOf(Error);
+    expect((dispatchedErr as Error).message).toBe('SETUP_SOURCE_UNAVAILABLE');
+    expect(isSetupTransferNotDispatched(dispatchedErr)).toBe(false);
+    expect(dispatchedInvoke).toHaveBeenCalledTimes(2);
   });
 });

@@ -4,6 +4,7 @@ import {
   redactMemoryReadReceiptsForSharedGuest,
 } from '@cindy/maker-shared/memory-reads';
 import { queueItemVisibleText } from '@cindy/maker-shared/queue';
+import { restoreSentAttachmentRefs } from './persistedAttachmentOrigins.js';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
 
 const HOOK_SCHEDULE_ID_PREFIX = 'hook:';
@@ -144,7 +145,7 @@ function orcaGuestVisibleText(entry: Record<string, unknown>, origin: Record<str
 export function redactQueueItemForSharedGuest<T>(item: T): T {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
   const original = item as Record<string, unknown>;
-  let entry = original;
+  let entry = restoreSentAttachmentRefs(original);
   if ('sourceDevice' in entry || 'sourcePlugin' in entry || 'botTaskCoordination' in entry) {
     entry = { ...entry };
     delete entry.sourceDevice;
@@ -184,9 +185,11 @@ export function redactQueueItemForSharedGuest<T>(item: T): T {
 export function redactInputProjectionForSharedGuest<T>(projection: T): T {
   if (!projection || typeof projection !== 'object' || Array.isArray(projection)) return projection;
   const record = projection as Record<string, unknown>;
-  let changed = 'unsentInputs' in record;
+  let changed = 'unsentInputs' in record || 'restoredQuestionClientIds' in record || 'restoredQuestionBatch' in record;
   const next: Record<string, unknown> = { ...record };
   delete next.unsentInputs;
+  delete next.restoredQuestionClientIds;
+  delete next.restoredQuestionBatch;
   if (Array.isArray(record.pendingQueue)) {
     const pendingQueue = record.pendingQueue.map((item: unknown) =>
       redactQueueItemForSharedGuest(item),

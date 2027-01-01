@@ -4,10 +4,12 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import { CodexResumePreparationBlockedError } from '@cindy/maker-core';
+import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../../../desktop/src/main/localDb/client/DbTransport.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { body, fixture } from '../test-support/session-mutations-fixture.js';
 
 const fork = 'maker:fork';
@@ -370,4 +372,90 @@ test('a fork still in its native write across a hold and release neither fails n
   assert.equal(state(await body(await a.call([{ ...first, action: 'status' }], fork))), 'unknown');
   assert.deepEqual(f.children().map(row => row.id), [session.id]);
   slowFs(t);
+});
+
+test('Host opens an ACP side chat after deleting a reply', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  const parent = 'acp-deleted';
+  await f.seed(parent, 'acp');
+  await f.client.drizzle.update(sessions).set({ providerId: 'acp-plugin:dsh-acp:dsh' }).where(eq(sessions.id, parent));
+  await f.client.drizzle.insert(messages).values([
+    { id: 'u2', clientId: 'u2', sessionId: parent, role: 'user', content: '"next question"', createdAt: 3 },
+    { id: 'a2', clientId: 'a2', sessionId: parent, role: 'assistant', content: '"deleted reply"', createdAt: 4 },
+  ]);
+  await f.client.tx('message.delete', {
+    sessionId: parent, clientIds: ['a2'], updatedAt: 5, contextMarker: {
+      id: 'deletion', clientId: 'context-rebuild:deletion', createdAt: 5,
+      content: JSON.stringify({ handoff: 'parent history', consumed: false, reason: 'message-deletion' }),
+    },
+  });
+
+  const opened = await body(await a.call([parent], side));
+  assert.equal(opened.status, 200, JSON.stringify(opened));
+  const child = opened.result as { id: string; parentSessionId: string; sdkSessionId: string | null };
+  assert.equal(child.parentSessionId, parent);
+  assert.equal(child.sdkSessionId, null);
+  const rows = await f.client.drizzle.select().from(messages).where(eq(messages.sessionId, child.id))
+    .orderBy(messages.createdAt, sql`rowid`);
+  assert.deepEqual(rows.map(row => row.role), ['user', 'assistant', 'context_rebuild', 'assistant']);
+  assert.deepEqual(rows.slice(0, 2).map(row => JSON.parse(row.content)), ['question', 'answer']);
+  assert.equal(JSON.parse(rows[2].content).reason, 'native-session-recovery');
+  assert.equal(JSON.parse(rows[3].agentMeta!).contextRebuild.reason, 'native-session-recovery');
+  assert.equal(f.forks.calls, 0);
+});
+
+test('Host side-chat preserves actionable history errors and opens ACP side chats after message-rewind', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  await f.seed('acp-rewound', 'acp', 'acp-rewound');
+  await f.client.drizzle.update(sessions).set({
+    providerId: 'acp-plugin:dsh-acp:dsh',
+    sdkSessionId: null,
+    lastTurnEndedAt: 4,
+    activeTurnStartedAt: 5,
+  }).where(eq(sessions.id, 'acp-rewound')).run();
+  await f.client.drizzle.insert(messages).values([
+    { id: 'acp-rewound-u2', clientId: 'acp-rewound-u2', sessionId: 'acp-rewound', role: 'user', content: '"rewound"', createdAt: 3, rewindAt: 4 },
+    {
+      id: 'acp-rewound-mk',
+      clientId: 'acp-rewound-mk',
+      sessionId: 'acp-rewound',
+      role: 'context_rebuild',
+      content: JSON.stringify({ handoff: 'kept', consumed: false, reason: 'message-rewind', sourceAgentKind: 'acp' }),
+      createdAt: 4,
+      rewindAt: 4,
+    },
+    { id: 'acp-rewound-u2-edit', clientId: 'acp-rewound-u2-edit', sessionId: 'acp-rewound', role: 'user', content: '"edited"', createdAt: 5 },
+  ]).run();
+
+  const opened = await body(await a.call(['acp-rewound'], side));
+  assert.equal(opened.status, 200, JSON.stringify(opened));
+  const createdChild = opened.result as { id: string; agentKind: string; sdkSessionId: string | null };
+  assert.equal(createdChild.agentKind, 'acp');
+  assert.equal(createdChild.sdkSessionId, null);
+
+  await f.seed('legacy-broken', 'pi', 'legacy-broken');
+  await f.client.drizzle.insert(messages).values({
+    id: 'legacy-broken-mk',
+    clientId: 'legacy-broken-mk',
+    sessionId: 'legacy-broken',
+    role: 'context_rebuild',
+    content: '{}',
+    createdAt: 10,
+    rewindAt: 10,
+  }).run();
+  const unsupported = await body(await a.call(['legacy-broken'], side));
+  assert.equal(unsupported.error?.code, 'FORK_UNSUPPORTED_HISTORY', JSON.stringify(unsupported));
+
+  await f.seed('codex-src', 'codex', 'codex-src');
+  f.forks.before = () => { throw new Error('rollout missing at /private/secret/rollout.jsonl'); };
+  const unavailable = await body(await a.call(['codex-src'], side));
+  assert.equal(unavailable.error?.code, 'CODEX_FORK_STATE_UNAVAILABLE', JSON.stringify(unavailable));
+  assert.equal(JSON.stringify(unavailable).includes('/private/secret'), false, JSON.stringify(unavailable));
+
+  f.forks.before = () => { throw new CodexResumePreparationBlockedError('not ready'); };
+  const notReady = await body(await a.call(['codex-src'], side));
+  assert.equal(notReady.error?.code, 'CODEX_FORK_STATE_UNAVAILABLE', JSON.stringify(notReady));
+  assert.equal(JSON.stringify(notReady).includes(CODEX_RESUME_NOT_READY_WIRE_MESSAGE), true, JSON.stringify(notReady));
 });

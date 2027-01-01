@@ -1,3 +1,4 @@
+import { isSamePluginEngine } from '../../../shared/pluginEngineProviderId';
 import { listImProviders, readImRuntimePorts } from './runtimePorts.js';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentKind } from '@cindy/maker-core';
@@ -20,12 +21,15 @@ import {
   readImRawDefaultRoute,
   resolveImSessionDefaults,
 } from '../defaultSessionSettings';
+import { readModelGroupBindingForDispatch, targetMatchesPickedKey, unbindModelGroupSession } from '../../model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import {
   buildImDefaultRouteRecord,
   decideImDefaultRoute,
+  defaultFingerprintUsesModelGroup,
   imDefaultRouteMayNeedSync,
   parseImDefaultRouteRecord,
+  preserveImWorkspaceOrigin,
   recordClaimsPendingIntent,
   sameImDefaultRoute,
   serializeImDefaultRouteRecord,
@@ -93,8 +97,8 @@ async function readSessionRouteRow(sessionId: string): Promise<SessionRouteRow |
   return row ?? null;
 }
 
-function isChannelOwnedRow(
-  row: SessionRouteRow,
+export function isChannelOwnedRow(
+  row: Pick<SessionRouteRow, 'source' | 'status' | 'remoteHostId' | 'orcaRole' | 'model' | 'feishuBotAppId' | 'imBotContextId'>,
   source: string,
   opts?: { includeRevivable?: boolean },
 ): boolean {
@@ -106,7 +110,9 @@ function isChannelOwnedRow(
   return source === 'feishu' ? !!row.feishuBotAppId : !!row.imBotContextId;
 }
 
-function currentRouteOf(row: SessionRouteRow): ImDefaultRoute {
+export function currentRouteOf(
+  row: Pick<SessionRouteRow, 'agentKind' | 'model' | 'providerId' | 'agentDeviceId' | 'effort'>,
+): ImDefaultRoute {
   return {
     agentKind: dbToMakerEngineKind(row.agentKind),
     model: row.model ?? '',
@@ -116,7 +122,7 @@ function currentRouteOf(row: SessionRouteRow): ImDefaultRoute {
   };
 }
 
-function providerNormalizer(providers: ProviderView[]) {
+export function providerNormalizer(providers: ProviderView[]) {
   return (route: ImDefaultRoute): string | null => {
     if (route.agentDeviceId || route.agentKind === 'acp') return route.providerId;
     const agent = route.agentKind as AgentKind;
@@ -138,6 +144,34 @@ async function listProviders(): Promise<ProviderView[] | null> {
   } catch {
     return null;
   }
+}
+
+export function readSessionPendingRoute(
+  sessionId: string,
+  currentAgentDeviceId: string | null | undefined,
+): { route: ImDefaultRoute; rev: number | undefined } | undefined {
+  const pending = readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId);
+  return pending && {
+    route: {
+      agentKind: pending.agentKind,
+      model: pending.model,
+      providerId: pending.providerId,
+      agentDeviceId: pending.agentDeviceId === undefined ? currentAgentDeviceId : pending.agentDeviceId,
+      effort: pending.effort ?? null,
+    },
+    rev: pending.rev,
+  };
+}
+
+export async function movedByDefaultModelGroup(
+  sessionId: string,
+  record: ImDefaultRouteRecord,
+  current: ImDefaultRoute,
+): Promise<boolean> {
+  const binding = await readModelGroupBindingForDispatch(sessionId);
+  return !!binding && !binding.taskEffort && !binding.selection.deviceId
+    && targetMatchesPickedKey(binding.pickedKey, current)
+    && defaultFingerprintUsesModelGroup(record.fp, binding.selection.id);
 }
 
 interface Evaluation {
@@ -231,22 +265,15 @@ export function createDefaultRouteFollower(deps: {
       effort: defaults.effort,
     };
     const current = currentRouteOf(row);
-    const pending = readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId);
+    const pending = readSessionPendingRoute(sessionId, row.agentDeviceId);
     const decision = decideImDefaultRoute({
       record,
       current,
       target,
       targetFp: defaults.fingerprint,
-      pendingIntent: pending
-        ? {
-            agentKind: pending.agentKind,
-            model: pending.model,
-            providerId: pending.providerId,
-            agentDeviceId: pending.agentDeviceId === undefined ? row.agentDeviceId : pending.agentDeviceId,
-            effort: pending.effort ?? null,
-          }
-        : undefined,
+      pendingIntent: pending?.route,
       pendingRev: pending?.rev,
+      movedByModelGroup: await movedByDefaultModelGroup(sessionId, record, current),
       normalizeProvider: providerNormalizer(providers),
     });
     return {
@@ -276,17 +303,22 @@ export function createDefaultRouteFollower(deps: {
       );
       return false;
     }
+    const workspaceOpt = preserveImWorkspaceOrigin(e.record);
     const pendingFor = (route: ImDefaultRoute, rev?: number) => ({
       route,
       fp: e.targetFingerprint,
       ...(rev !== undefined ? { rev } : {}),
     });
-    await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route, pendingFor(e.target)));
+    await writeRecord(
+      sessionId,
+      buildImDefaultRouteRecord(e.record.fp, e.record.route, pendingFor(e.target), workspaceOpt),
+    );
+    const leavesPluginSpeed = e.current.agentKind === 'acp' && !isSamePluginEngine(e.current.providerId, e.target.providerId);
     let outcome: 'applied' | 'staged';
     try {
       outcome = await readImRuntimePorts().sessionControl.applySessionRouteUnderSendLock(
         sessionId,
-        { ...e.target, agentDeviceId: e.target.agentDeviceId ?? null, fastMode: e.currentFastMode },
+        { ...e.target, agentDeviceId: e.target.agentDeviceId ?? null, fastMode: leavesPluginSpeed ? false : e.currentFastMode },
         e.current.agentKind,
         e.current.providerId,
       );
@@ -313,6 +345,7 @@ export function createDefaultRouteFollower(deps: {
                 },
                 intent.rev,
               ),
+              workspaceOpt,
             ),
           );
         }
@@ -323,7 +356,10 @@ export function createDefaultRouteFollower(deps: {
         );
         readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
         try {
-          await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
+          await writeRecord(
+            sessionId,
+            buildImDefaultRouteRecord(e.record.fp, e.record.route, undefined, workspaceOpt),
+          );
         } catch (restoreErr) {
           log.warn(
             `default route claim restore failed (non-fatal) session=...${sessionId.slice(-8)}: ` +
@@ -343,7 +379,10 @@ export function createDefaultRouteFollower(deps: {
     try {
       outcome = await readImRuntimePorts().sessionControl.applySessionRouteUnderSendLock(sessionId, null, e.current.agentKind);
     } catch (err) {
-      await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
+      await writeRecord(
+        sessionId,
+        buildImDefaultRouteRecord(e.record.fp, e.record.route, undefined, preserveImWorkspaceOrigin(e.record)),
+      );
       throw err;
     }
     if (outcome === 'applied') {
@@ -351,6 +390,17 @@ export function createDefaultRouteFollower(deps: {
       return false;
     }
     return true;
+  }
+
+  async function settleModelGroup(sessionId: string, e: Evaluation): Promise<void> {
+    if (e.modelGroupStart) {
+      getModelGroupStartBridge()?.attach(sessionId, e.modelGroupStart);
+      return;
+    }
+    const binding = await readModelGroupBindingForDispatch(sessionId);
+    if (binding && !defaultFingerprintUsesModelGroup(e.targetFingerprint, binding.selection.id)) {
+      unbindModelGroupSession(sessionId);
+    }
   }
 
   async function recordApplied(sessionId: string, e: Evaluation): Promise<void> {
@@ -363,10 +413,11 @@ export function createDefaultRouteFollower(deps: {
           `target=${e.target.agentKind}/${e.target.model} actual=${applied.agentKind}/${applied.model}`,
       );
     }
-    await writeRecord(sessionId, buildImDefaultRouteRecord(e.targetFingerprint, applied));
-    if (e.modelGroupStart) {
-      getModelGroupStartBridge()?.attach(sessionId, e.modelGroupStart);
-    }
+    await writeRecord(
+      sessionId,
+      buildImDefaultRouteRecord(e.targetFingerprint, applied, undefined, preserveImWorkspaceOrigin(e.record)),
+    );
+    await settleModelGroup(sessionId, e);
     log.info(
       `default route followed session=...${sessionId.slice(-8)} ` +
         `${e.current.agentKind}/${e.current.model} -> ${applied.agentKind}/${applied.model}`,
@@ -389,20 +440,8 @@ export function createDefaultRouteFollower(deps: {
     try {
       const row = await readSessionRouteRow(sessionId);
       if (!row || !deps.ownsRow(row)) return false;
-      const pending = readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId);
-      return recordClaimsPendingIntent(
-        parseImDefaultRouteRecord(row.imDefaultRoute),
-        pending
-          ? {
-              agentKind: pending.agentKind,
-              model: pending.model,
-              providerId: pending.providerId,
-              agentDeviceId: pending.agentDeviceId === undefined ? row.agentDeviceId : pending.agentDeviceId,
-              effort: pending.effort ?? null,
-            }
-          : undefined,
-        pending?.rev,
-      );
+      const pending = readSessionPendingRoute(sessionId, row.agentDeviceId);
+      return recordClaimsPendingIntent(parseImDefaultRouteRecord(row.imDefaultRoute), pending?.route, pending?.rev);
     } catch (err) {
       log.warn(
         `default route pending-claim check failed (non-fatal) session=...${sessionId.slice(-8)}: ` +
@@ -417,10 +456,15 @@ export function createDefaultRouteFollower(deps: {
       const e = await evaluate(sessionId);
       if (e === 'defer-unknown') return await followClaimStillPending(sessionId);
       if (!e) return false;
+      const workspaceOpt = preserveImWorkspaceOrigin(e.record);
       switch (e.decision.kind) {
         case 'adopt':
           if (e.decision.cancelPendingIntent) readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
-          await writeRecord(sessionId, buildImDefaultRouteRecord(e.targetFingerprint, e.current));
+          await writeRecord(
+            sessionId,
+            buildImDefaultRouteRecord(e.targetFingerprint, e.current, undefined, workspaceOpt),
+          );
+          await settleModelGroup(sessionId, e);
           return false;
         case 'switch':
           return await switchRoute(sessionId, e);
@@ -428,7 +472,10 @@ export function createDefaultRouteFollower(deps: {
           return await applyStaged(sessionId, e);
         case 'manual':
           if (e.decision.clearStalePending) {
-            await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
+            await writeRecord(
+              sessionId,
+              buildImDefaultRouteRecord(e.record.fp, e.record.route, undefined, workspaceOpt),
+            );
           }
           return false;
       }

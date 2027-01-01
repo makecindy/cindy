@@ -1,4 +1,5 @@
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { formatRemoteError, isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 
 export function revokedWorkerModelAccess(err: unknown) {
@@ -29,8 +30,13 @@ export function orcaModelDiscoveryFailure(err: unknown, executionDevice: boolean
   return { ok: false, errorCode, message };
 }
 
-export function throwOrcaServiceFailure(result: { ok: false; errorCode: string; message: string }): never {
+export function throwOrcaServiceFailure(result: { ok: false; errorCode: string; message: string; teamEnableRolledBack?: true }): never {
   switch (result.errorCode) {
+    case 'INTERNAL':
+      if (result.teamEnableRolledBack && !isDeviceLinkInvoke()) {
+        return throwIpcError('ORCA_ENABLE_ROLLED_BACK', 'The first Worker could not start and team creation was rolled back.');
+      }
+      return throwIpcError('INTERNAL', result.message);
     case 'INVALID_PARAMS':
       return throwIpcError('INVALID_PARAMS', result.message);
     case 'NOT_FOUND':

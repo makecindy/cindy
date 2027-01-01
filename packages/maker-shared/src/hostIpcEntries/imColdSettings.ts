@@ -97,6 +97,58 @@ const chatSettingsPatch = object({
   memberLimit: optional(integer),
 });
 
+const feishuChannel = choice('feishu');
+const feishuChatView = object({ ...chatSettingsView.properties, receiveTopicVideos: optional(flag) });
+const feishuChatList = object({ ...chatSettingsList.properties, chats: list(feishuChatView) });
+const feishuChatPatch = object({ ...chatSettingsPatch.properties, receiveTopicVideos: optional(flag) });
+
+const imChannelV3 = choice('feishu', 'telegram', 'discord', 'dingtalk', 'wecom', 'imessage');
+const imChatKeyV3 = { type: 'string', nonBlank: true, maxLength: 512 } as const;
+const memberPermission = choice('default', 'all');
+const optionalConnectionId = optional({ ...connectionId, nullable: true });
+const companionDefaults = {
+  ...object({
+    botId: string,
+    name: string,
+    route: nullableRoute,
+    permissionMode,
+  }),
+  nullable: true,
+} as const;
+const chatSettingsViewV3 = object({
+  ...chatSettingsView.properties,
+  memberPermission: optional(memberPermission),
+  groupActivation: optional(activationMode),
+  receiveTopicVideos: optional(flag),
+});
+const chatSettingsListV3 = object({
+  ...chatSettingsList.properties,
+  'channel': imChannelV3,
+  chats: list(chatSettingsViewV3),
+  companionDefaults: optional(companionDefaults),
+});
+const chatSettingsPatchV3 = object({
+  ...chatSettingsPatch.properties,
+  memberPermission: optional(memberPermission),
+  groupActivation: optional(activationMode),
+  receiveTopicVideos: optional(flag),
+});
+const existingTasks = list(object({
+  sessionId: string,
+  title: string,
+  'channel': string,
+  personal: flag,
+  workspace: nullable,
+  followsDefault: flag,
+}));
+
+const projectUses = list(object({
+  workspace: string,
+  'channel': string,
+  scope: { type: 'string', enum: ['default', 'dm', 'chat'] },
+  name: nullable,
+}));
+
 const lanesPayload = object({
   connectionId: string,
   lanes: list(object({
@@ -150,6 +202,18 @@ export const IM_COLD_SETTINGS_IPC = [
     result: chatSettingsList,
   },
   {
+    ...read,
+    channel: 'maker:im-chat-settings:list:v2',
+    params: [feishuChannel, object({ refresh: optional(flag), summary: optional(flag) })],
+    result: feishuChatList,
+  },
+  {
+    ...read,
+    channel: 'maker:im-chat-settings:list:v3',
+    params: [imChannelV3, object({ refresh: optional(flag), summary: optional(flag), connectionId: optionalConnectionId })],
+    result: chatSettingsListV3,
+  },
+  {
     ...write,
     channel: 'maker:im-chat-settings:resume-members',
     params: [imChannel, imChatKey, nullable],
@@ -157,9 +221,45 @@ export const IM_COLD_SETTINGS_IPC = [
   },
   {
     ...write,
+    channel: 'maker:im-chat-settings:resume-members:v2',
+    params: [feishuChannel, imChatKey, nullable],
+    result: feishuChatView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:resume-members:v3',
+    params: [imChannelV3, imChatKeyV3, nullable, optionalConnectionId],
+    result: chatSettingsViewV3,
+  },
+  {
+    ...write,
     channel: 'maker:im-chat-settings:set',
     params: [imChannel, imChatKey, chatSettingsPatch, nullable],
     result: chatSettingsView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:set:v2',
+    params: [feishuChannel, imChatKey, feishuChatPatch, nullable],
+    result: feishuChatView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:set:v3',
+    params: [imChannelV3, imChatKeyV3, chatSettingsPatchV3, nullable, optionalConnectionId],
+    result: chatSettingsViewV3,
+  },
+  {
+    ...write,
+    channel: 'maker:im-existing-tasks:follow-default',
+    params: [object({ sessionIds: { ...list(sessionId), maxItems: 500 } })],
+    result: object({ tasks: existingTasks, changed: integer }),
+  },
+  {
+    ...read,
+    channel: 'maker:im-existing-tasks:list',
+    params: [],
+    result: object({ tasks: existingTasks, projectUses: optional(projectUses) }),
   },
   {
     ...write,

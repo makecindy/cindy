@@ -16,29 +16,31 @@ export function useSettleUnknown<C>({
   check,
   delays,
   until,
+  canSettle,
   onSettled,
 }: {
-  check(context: C): Promise<SettleVerdict>;
+  check(context: C, manual: boolean): Promise<SettleVerdict>;
   delays: readonly number[];
   until?(context: C): number | undefined;
+  canSettle?(verdict: 'done' | 'notDone', context: C): boolean;
   onSettled(verdict: 'done' | 'notDone', context: C): void;
 }) {
   const [state, setState] = useState<SettleState>();
   const [context, setContext] = useState<C>();
   const run = useRef(0);
-  const latest = useRef({ check, until, onSettled });
-  latest.current = { check, until, onSettled };
+  const latest = useRef({ check, until, canSettle, onSettled });
+  latest.current = { check, until, canSettle, onSettled };
   useEffect(
     () => () => {
       run.current++;
     },
     [],
   );
-  const read = async (id: number, value: C) => {
+  const read = async (id: number, value: C, manual = false) => {
     try {
-      const verdict = await latest.current.check(value);
+      const verdict = await latest.current.check(value, manual);
       if (id !== run.current) return true;
-      if (verdict === 'pending') return false;
+      if (verdict === 'pending' || latest.current.canSettle?.(verdict, value) === false) return false;
       run.current++;
       setState(undefined);
       setContext(undefined);
@@ -73,7 +75,7 @@ export function useSettleUnknown<C>({
     if (state !== 'unreadable' || context === undefined) return;
     const id = ++run.current;
     setState('checking');
-    if (!(await read(id, context)) && id === run.current) setState('unreadable');
+    if (!(await read(id, context, true)) && id === run.current) setState('unreadable');
   }, [state, context]);
   const stop = useCallback(() => {
     run.current++;

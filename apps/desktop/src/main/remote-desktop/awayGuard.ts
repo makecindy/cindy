@@ -1,8 +1,11 @@
 import type { AwayGuardFailure } from '../../shared/awayGuard';
 
 export function awayGuardFailure(error: unknown): AwayGuardFailure {
-  return error instanceof Error && error.message === 'DESKTOP_ACCESSIBILITY_REQUIRED'
-    ? 'permission' : 'unavailable';
+  if (error instanceof Error && error.message === 'DESKTOP_ACCESSIBILITY_REQUIRED')
+    return 'permission';
+  if (error instanceof Error && error.message === 'DESKTOP_LOCK_UNAVAILABLE')
+    return 'lockerUnavailable';
+  return 'unavailable';
 }
 
 export interface AwayGuardDeps {
@@ -56,6 +59,7 @@ export class AwayGuardController {
   private ticking = false;
   private persistent: 'awake' | 'system' | null = null;
   private showing: Promise<boolean> | null = null;
+  private coverGeneration = 0;
 
   constructor(private readonly deps: AwayGuardDeps) {
     this.ownerInputAt = deps.now();
@@ -83,7 +87,9 @@ export class AwayGuardController {
     if (this.deps.screenLocked()) return false;
     if (this.mask === 'showing' && this.showing) return this.showing;
     if (this.mask !== 'none') return this.inputShielded;
-    if (!(await this.show())) return false;
+    const showing = this.show();
+    const generation = this.coverGeneration;
+    if (!(await showing) || this.coverGeneration !== generation) return false;
     if (this.persistent) return true;
     this.previewUntil = this.deps.now() + AWAY_GUARD_PREVIEW_MS;
     this.deps.keepDisplayAwake(true);
@@ -92,27 +98,36 @@ export class AwayGuardController {
   }
 
   async activate(): Promise<void> {
-    try {
-      await this.coverRemoteExit();
-      if (this.inputShielded) this.deps.log('manual cover shown');
-    } catch (error) {
-      this.deps.keepDisplayAwake(false);
-      throw error;
-    }
+    if (await this.coverRemoteExitInternal(true)) this.deps.log('manual cover shown');
   }
 
   async coverRemoteExit(): Promise<void> {
-    if (this.deps.screenLocked()) return;
-    if (this.mask === 'ending') throw new Error('DESKTOP_LOCK_PENDING');
+    await this.coverRemoteExitInternal(false);
+  }
+
+  private async coverRemoteExitInternal(releaseAwakeOnFailure: boolean): Promise<boolean> {
+    if (this.deps.screenLocked()) return false;
+    if (this.mask === 'ending') {
+      if (releaseAwakeOnFailure) this.deps.keepDisplayAwake(false);
+      throw new Error('DESKTOP_LOCK_PENDING');
+    }
     this.persistent = 'awake';
     this.previewUntil = 0;
+    const showing = this.mask !== 'shown' ? this.show() : null;
+    const generation = this.coverGeneration;
     try {
-      if (this.mask !== 'shown') await this.show();
-      if (!this.inputShielded && !this.deps.screenLocked())
-        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      if (this.inputShielded) this.deps.keepDisplayAwake(true);
+      const shown = showing ? await showing : true;
+      if (this.coverGeneration !== generation || !shown || !this.inputShielded) {
+        if (!this.deps.screenLocked()) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        return false;
+      }
+      this.deps.keepDisplayAwake(true);
+      return true;
     } catch (error) {
-      this.persistent = null;
+      if (this.coverGeneration === generation) {
+        this.persistent = null;
+        if (releaseAwakeOnFailure) this.deps.keepDisplayAwake(false);
+      }
       throw error;
     }
   }
@@ -128,18 +143,22 @@ export class AwayGuardController {
   private show(): Promise<boolean> {
     if (this.showing) return this.showing;
     this.beginShowing();
-    this.showing = Promise.resolve().then(async () => {
+    const generation = this.coverGeneration;
+    const showing: Promise<boolean> = Promise.resolve().then(async (): Promise<boolean> => {
       try {
+        if (this.showing !== showing || this.mask !== 'showing' || this.coverGeneration !== generation) return false;
         await this.deps.showMasks();
-        return await this.finishShowing();
+        return this.showing === showing && this.coverGeneration === generation ? await this.finishShowing() : false;
       } catch (error) {
+        if (this.showing !== showing || this.coverGeneration !== generation) return false;
         if (this.mask === 'showing') this.mask = 'none';
         throw error;
       } finally {
-        this.showing = null;
+        if (this.showing === showing) this.showing = null;
       }
     });
-    return this.showing;
+    this.showing = showing;
+    return showing;
   }
 
   screenLockedNow(): void {
@@ -147,17 +166,21 @@ export class AwayGuardController {
     this.previewUntil = 0;
     this.ownerInputAt = this.deps.now();
     if (this.mask === 'shown' || this.mask === 'showing') {
+      this.coverGeneration++;
+      this.showing = null;
       this.mask = 'none';
       this.deps.hideMasks();
       this.deps.log('masks released', { reason: 'locked' });
     }
-    if (this.mask === 'none') this.deps.keepDisplayAwake(false);
+    this.deps.keepDisplayAwake(false);
   }
 
   masksEnded(): void {
     this.persistent = null;
     this.previewUntil = 0;
     if (this.mask === 'none') return;
+    this.coverGeneration++;
+    this.showing = null;
     this.mask = 'none';
     this.ownerInputAt = this.deps.now();
     this.deps.log('masks ended');
@@ -170,6 +193,7 @@ export class AwayGuardController {
   }
 
   private beginShowing(): void {
+    this.coverGeneration++;
     this.mask = 'showing';
     this.displayAddedWhileShowing = false;
   }
@@ -236,9 +260,12 @@ export class AwayGuardController {
     }
     deps.keepDisplayAwake(deps.needsDisplay?.() ?? true);
     if (now - this.ownerInputAt < deps.awayAfterMs()) return;
+    const showing = this.show();
+    const generation = this.coverGeneration;
     try {
-      if (await this.show()) deps.log('masks shown');
+      if ((await showing) && this.coverGeneration === generation) deps.log('masks shown');
     } catch (error) {
+      if (this.coverGeneration !== generation) return;
       if ((this.mask as MaskState) === 'showing') this.mask = 'none';
       this.retryAt = now + AWAY_GUARD_RETRY_MS;
       deps.keepDisplayAwake(false);
@@ -253,6 +280,8 @@ export class AwayGuardController {
 
   private standDown(reason: string): void {
     if (this.mask === 'shown' || this.mask === 'showing') {
+      this.coverGeneration++;
+      this.showing = null;
       this.mask = 'none';
       this.deps.hideMasks();
       this.deps.log('masks released', { reason });
@@ -261,6 +290,7 @@ export class AwayGuardController {
   }
 
   private async end(lock: boolean, reason: string): Promise<void> {
+    this.coverGeneration++;
     this.mask = 'ending';
     this.persistent = null;
     this.previewUntil = 0;

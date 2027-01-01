@@ -125,6 +125,113 @@ describe('MacAgentIslandNativeHost', () => {
     expect(host.failed).toBe(false);
   });
 
+  it('keeps a single replacement helper when the old one exits during a quick re-enable', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    host.suspend();
+    expect(children[0].kill).toHaveBeenCalledTimes(1);
+    await enable();
+    expect(children).toHaveLength(2);
+
+    await exitChild(children[0], 'SIGTERM');
+    await enable();
+    expect(children).toHaveLength(2);
+
+    await reportReady(children[1]);
+    expect(host.available).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(children[1].kill).not.toHaveBeenCalled();
+    expect(children).toHaveLength(2);
+
+    host.suspend();
+    expect(children[1].kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts only one helper when toggled before the first spawn', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    host.publish(createDisplayState(), createFrame());
+    host.suspend();
+    await enable();
+    await enable();
+    expect(children).toHaveLength(1);
+
+    await reportReady(children[0]);
+    expect(host.available).toBe(true);
+    expect(children[0].kill).not.toHaveBeenCalled();
+    host.stop();
+  });
+
+  it('force-kills only the old helper when it ignores the first signal', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    await reportReady(children[0]);
+    host.suspend();
+    await enable();
+    await reportReady(children[1]);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(children[0].kill).toHaveBeenLastCalledWith('SIGKILL');
+    await exitChild(children[0], 'SIGKILL');
+    expect(host.available).toBe(true);
+    expect(children[1].kill).not.toHaveBeenCalled();
+    host.stop();
+  });
+
+  it('cancels forced termination once the old helper exits', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    host.suspend();
+    await exitChild(children[0], 'SIGTERM');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(children[0].kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let partial output from the old helper corrupt the new ready message', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    host.suspend();
+    await enable();
+    (children[0].stdout as PassThrough).write('{"type":');
+    await reportReady(children[1]);
+    expect(host.available).toBe(true);
+    host.stop();
+  });
+
+  it('does not restart a helper after being disabled during restart backoff', async () => {
+    const { children, host, enable } = await createLifecycleHarness();
+    await enable();
+    await exitChild(children[0], 'SIGTERM');
+    host.suspend();
+    await enable();
+    expect(children).toHaveLength(2);
+    await reportReady(children[1]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(children).toHaveLength(2);
+    expect(host.available).toBe(true);
+    host.stop();
+  });
+
+  it('forwards the playback volume to the helper for built-in and local sounds', async () => {
+    const child = createFakeChild();
+    h.spawn.mockReturnValue(child);
+    const written: string[] = [];
+    child.stdin.on('data', (chunk) => written.push(String(chunk)));
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.playSound({ type: 'builtin', id: 'startup-chime' }, 0.25);
+    host.playSound({ type: 'custom', path: '/tmp/custom.wav', name: 'custom.wav' }, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(written.join('').trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+      { type: 'play-sound', soundId: 'startup-chime', volume: 0.25 },
+      { type: 'play-sound', soundPath: '/tmp/custom.wav', volume: 1 },
+    ]);
+    host.stop();
+  });
+
   it('keeps later publishes from bypassing the scheduled restart backoff', async () => {
     const children: FakeNativeProcess[] = [];
     h.spawn.mockImplementation(() => {
@@ -664,7 +771,144 @@ describe('MacAgentIslandNativeHost', () => {
     expect(rawLoneSession?.detail).toBe('Broken \ufffd detail');
 
     const soundMessage = JSON.parse(lines[1]!) as { type: string; soundPath: string };
-    expect(soundMessage).toEqual({ type: 'play-sound', soundPath: '/tmp/sound-\ufffd.wav' });
+    expect(soundMessage).toEqual({ type: 'play-sound', soundPath: '/tmp/sound-\ufffd.wav', volume: 0.58 });
+    host.stop();
+  });
+
+  it('backs off and caps restarts when the helper emits pre-ready error payloads', async () => {
+    const children: FakeNativeProcess[] = [];
+    h.spawn.mockImplementation(() => {
+      const child = createFakeChild();
+      children.push(child);
+      return child;
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    expect(host.publish(createDisplayState(), createFrame())).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+
+    (children[0]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-1' })}\n`);
+    expect(children[0]!.kill).toHaveBeenCalledTimes(1);
+    expect(host.publish({ ...createDisplayState(), updatedAt: 1 }, createFrame())).toBe(true);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    children[0]!.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(host.failed).toBe(false);
+
+    (children[1]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-2' })}\n`);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+
+    (children[2]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-3' })}\n`);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(4);
+
+    (children[3]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-4' })}\n`);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(host.failed).toBe(true);
+    expect(host.publish(createDisplayState(), createFrame())).toBe(false);
+    expect(h.spawn).toHaveBeenCalledTimes(4);
+  });
+
+  it('cancels pre-ready error backoff on suspend/stop and ignores stale child error/exit events', async () => {
+    const children: FakeNativeProcess[] = [];
+    const writesByChild: string[][] = [];
+    h.spawn.mockImplementation(() => {
+      const child = createFakeChild();
+      const writes: string[] = [];
+      child.stdin.on('data', (chunk) => writes.push(String(chunk)));
+      children.push(child);
+      writesByChild.push(writes);
+      return child;
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish({ ...createDisplayState(), totalCount: 1 }, createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (children[0]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-fail' })}\n`);
+
+    host.suspend();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+
+    host.publish({ ...createDisplayState(), totalCount: 2 }, createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+
+    (children[0]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'late-stale' })}\n`);
+    children[0]!.emit('error', new Error('late-error'));
+    children[0]!.emit('exit', 1, null);
+    expect(children[1]!.kill).not.toHaveBeenCalled();
+
+    (children[1]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.available).toBe(true);
+    expect(writesByChild[1]!.map((line) => JSON.parse(line).state.totalCount)).toEqual([2]);
+
+    (children[1]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'after-ready' })}\n`);
+    host.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps ready helper alive on post-ready error payloads and resets attempts only after 30s healthy', async () => {
+    const children: FakeNativeProcess[] = [];
+    h.spawn.mockImplementation(() => {
+      const child = createFakeChild();
+      children.push(child);
+      return child;
+    });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = new MacAgentIslandNativeHost(createOptions());
+
+    host.publish(createDisplayState(), createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+    (children[0]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-1' })}\n`);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    (children[1]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'boot-2' })}\n`);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+
+    (children[2]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.available).toBe(true);
+
+    (children[2]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'error', message: 'runtime-warn' })}\n`);
+    expect(host.available).toBe(true);
+    expect(host.failed).toBe(false);
+    expect(children[2]!.kill).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    children[2]!.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(4);
+
+    (children[3]!.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+    await vi.advanceTimersByTimeAsync(30_000);
+    children[3]!.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.spawn).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.spawn).toHaveBeenCalledTimes(5);
+    expect(host.failed).toBe(false);
     host.stop();
   });
 });
@@ -686,6 +930,33 @@ function expectAllIslandStringsWellFormed(value: unknown): void {
   }
 }
 
+async function createLifecycleHarness() {
+  const children: FakeNativeProcess[] = [];
+  h.spawn.mockImplementation(() => {
+    const child = createFakeChild();
+    children.push(child);
+    return child;
+  });
+  const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+  const host = new MacAgentIslandNativeHost(createOptions());
+  const enable = async (): Promise<void> => {
+    host.publish(createDisplayState(), createFrame());
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  return { children, host, enable };
+}
+
+async function reportReady(child: FakeNativeProcess): Promise<void> {
+  (child.stdout as PassThrough).write(`${JSON.stringify({ type: 'ready' })}\n`);
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+async function exitChild(child: FakeNativeProcess, signal: NodeJS.Signals): Promise<void> {
+  Object.assign(child, { signalCode: signal });
+  child.emit('exit', null, signal);
+  await vi.advanceTimersByTimeAsync(0);
+}
+
 function createFakeChild(): FakeNativeProcess {
   const child = new EventEmitter() as FakeNativeProcess & {
     killed: boolean;
@@ -694,6 +965,7 @@ function createFakeChild(): FakeNativeProcess {
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
+  Object.assign(child, { exitCode: null, signalCode: null });
   child.killed = false;
   child.kill = vi.fn(() => {
     child.killed = true;
@@ -759,3 +1031,31 @@ function createFrame(): AgentIslandNativeFrame {
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
+
+it('delivers the latest island state when the previous helper exits while re-enabling', async () => {
+  const children: FakeNativeProcess[] = [];
+  h.spawn.mockImplementation(() => {
+    const child = createFakeChild();
+    children.push(child);
+    return child;
+  });
+  const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+  const host = new MacAgentIslandNativeHost(createOptions());
+  host.publish(createDisplayState(), createFrame());
+  await vi.advanceTimersByTimeAsync(0);
+  host.suspend();
+  host.publish(createDisplayState(), createFrame());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(children).toHaveLength(2);
+  children[0]!.emit('exit', null, 'SIGTERM');
+  await vi.advanceTimersByTimeAsync(0);
+  host.publish({ ...createDisplayState(), updatedAt: 42 }, createFrame());
+  await vi.advanceTimersByTimeAsync(0);
+  (children[1]!.stdout as PassThrough).write('{"type":"ready"}\n');
+  await vi.advanceTimersByTimeAsync(0);
+  expect.soft(host.available).toBe(true);
+  expect.soft(String((children[1]!.stdin as PassThrough).read())).toContain('"updatedAt":42');
+  expect.soft(h.spawn).toHaveBeenCalledTimes(2);
+  host.stop();
+  expect(children[1]!.killed).toBe(true);
+});

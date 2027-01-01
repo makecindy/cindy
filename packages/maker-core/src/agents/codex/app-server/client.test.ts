@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   AppServerClient,
@@ -243,6 +243,29 @@ describe('detectAuthInvalidationReason', () => {
 });
 
 describe('AppServerClient incoming envelopes', () => {
+  it('keeps malformed frames and parser excerpts private while accepting the next response', async () => {
+    const transport = new FakeTransport();
+    const warn = vi.fn();
+    const recording: Logger = { ...logger, warn, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+    try {
+      const response = client.request('thread/resume');
+      const broken = 'private history 🍎';
+      const unknown = JSON.stringify({ text: 'private history 🍎' });
+      transport.emitLine(broken);
+      transport.emitLine(unknown);
+      transport.emitLine({ id: 1, result: { ok: true } });
+      await expect(response).resolves.toEqual({ ok: true });
+      expect(warn.mock.calls).toEqual([
+        ['invalid JSON line', { bytes: Buffer.byteLength(broken) }],
+        ['unrecognized incoming message', { bytes: Buffer.byteLength(unknown) }],
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it('skips non-object JSON and keeps pending requests and notifications working', async () => {
     const transport = new FakeTransport();
     const warn = vi.fn();
@@ -1181,5 +1204,112 @@ describe('AppServerClient stderr classification', () => {
     expect(stderrLines(debug)).toEqual([benignViaClient, benignJsonViaClient]);
     expect(stderrLines(warn)).toEqual([]);
     expect(stderrLines(error)).toEqual([missingViaClient, attachedErrViaClient]);
+  });
+});
+
+describe('AppServerClient timed-out request tombstones', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('records timed-out requests as tombstones, logs late responses at debug, and still triggers auth invalidation', async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const onAuthInvalidated = vi.fn();
+    const recording = { ...logger, debug, warn, child: () => recording };
+    const client = new AppServerClient({
+      createTransport: () => transport,
+      logger: recording,
+      onAuthInvalidated,
+      captureCredentialGeneration: () => 'gen-42',
+    });
+    client.start();
+
+    const first = client.request('mcpServerStatus/list', {}, { timeoutMs: 50 });
+    const firstExpect = expect(first).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(50);
+    await firstExpect;
+
+    const firstSent = JSON.parse(transport.lines[0]!) as { id: number };
+    transport.emitLine({ id: firstSent.id, result: { data: [] } });
+
+    expect(warn).not.toHaveBeenCalledWith('response for unknown id', expect.anything());
+    expect(debug).toHaveBeenCalledWith('late response for timed-out request', {
+      id: firstSent.id,
+      method: 'mcpServerStatus/list',
+      hasError: false,
+    });
+
+    transport.emitLine({ id: firstSent.id, result: { data: [] } });
+    expect(warn).toHaveBeenCalledWith('response for unknown id', { id: firstSent.id });
+
+    warn.mockClear();
+    debug.mockClear();
+
+    const second = client.request('account/read', {}, { timeoutMs: 50 });
+    const secondExpect = expect(second).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(50);
+    await secondExpect;
+
+    const secondSent = JSON.parse(transport.lines[1]!) as { id: number };
+    transport.emitLine({
+      id: secondSent.id,
+      error: {
+        code: -32000,
+        message: 'Your authentication token has been invalidated. (token_invalidated)',
+        data: { reason: 'cloudRequirements', errorCode: 'Auth' },
+      },
+    });
+
+    expect(warn).not.toHaveBeenCalledWith('response for unknown id', expect.anything());
+    expect(debug).toHaveBeenCalledWith('late response for timed-out request', {
+      id: secondSent.id,
+      method: 'account/read',
+      hasError: true,
+    });
+    expect(onAuthInvalidated).toHaveBeenCalledWith('token_invalidated', {
+      credentialGeneration: 'gen-42',
+    });
+
+    transport.emitLine({ id: 999_999, result: {} });
+    expect(warn).toHaveBeenCalledWith('response for unknown id', { id: 999_999 });
+
+    await client.close();
+  });
+
+  it('bounds timed-out request tombstones to avoid unbounded memory growth', async () => {
+    vi.useFakeTimers();
+    const transport = new FakeTransport();
+    const debug = vi.fn();
+    const warn = vi.fn();
+    const recording = { ...logger, debug, warn, child: () => recording };
+    const client = new AppServerClient({ createTransport: () => transport, logger: recording });
+    client.start();
+
+    const expectations: Array<Promise<void>> = [];
+    for (let i = 0; i < 130; i += 1) {
+      expectations.push(expect(client.request('mcpServerStatus/list', {}, { timeoutMs: 50 })).rejects.toThrow(/timed out/i));
+    }
+    await vi.advanceTimersByTimeAsync(50);
+    await Promise.all(expectations);
+
+    const oldest = JSON.parse(transport.lines[0]!) as { id: number };
+    const newest = JSON.parse(transport.lines[129]!) as { id: number };
+
+    transport.emitLine({ id: oldest.id, result: {} });
+    expect(warn).toHaveBeenCalledWith('response for unknown id', { id: oldest.id });
+
+    warn.mockClear();
+    transport.emitLine({ id: newest.id, result: {} });
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith('late response for timed-out request', {
+      id: newest.id,
+      method: 'mcpServerStatus/list',
+      hasError: false,
+    });
+
+    await client.close();
   });
 });

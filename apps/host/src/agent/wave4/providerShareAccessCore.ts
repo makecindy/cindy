@@ -1,15 +1,17 @@
 import type { ProviderShareOwned } from '@cindy/device-link';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { HostShareDirectory, ShareGuestAccess } from '../provider-share-directory.js';
+import type { HostShareDirectory, ShareGuestAccess, ShareReadGuard } from '../provider-share-directory.js';
 import type { HostProviderShareGuest, HostReceivedShareState } from '../provider-share-received.js';
 
 type Unsubscribe = () => void;
 
 export interface ScopedShareRuntime {
   current(): boolean;
-  receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads'> & { state(): HostReceivedShareState };
-  shareDirectory: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
-  owned: { loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
+  receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads' | 'removed'>
+    & Partial<Pick<HostProviderShareGuest, 'notifyCatalogChanged' | 'onCatalogChanged' | 'confirmedIds'>>
+    & { state(): HostReceivedShareState };
+  shareDirectory: HostShareDirectoryAccess;
+  owned: { complete?(): readonly ProviderShareOwned[] | null; loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
 }
 
 export interface HostShareAccessSources {
@@ -21,12 +23,15 @@ export interface HostReceivedShareAccess {
   list: ScopedShareRuntime['receivedShares']['list'];
   accessEpoch(shareId: string): number;
   state(): HostReceivedShareState;
+  removed(shareId: string): boolean;
   requests(): HostProviderShareGuest['requests'];
   snapshot: HostProviderShareGuest['snapshot'];
   reads(): HostProviderShareGuest['reads'];
+  notifyCatalogChanged?(agentDeviceId: string): void;
+  onCatalogChanged?(listener: (agentDeviceId: string) => void): Unsubscribe;
 }
 
-export type HostShareDirectoryAccess = Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
+export type HostShareDirectoryAccess = Pick<HostShareDirectory, 'readCatalog' | 'readModelSource' | 'captureShareGuestAccess'>;
 
 function expired(): never {
   throwIpcError('PRECONDITION_FAILED', 'Provider share scope changed');
@@ -52,6 +57,7 @@ export function createHostShareAccess(sources: HostShareAccessSources) {
       list: ((options?: { retainUnavailable: true }) => { check(); return shares.list(options); }) as HostReceivedShareAccess['list'],
       accessEpoch(shareId) { check(); return shares.accessEpoch(shareId); },
       state() { return sources.live() === runtime && runtime.current() ? shares.state() : 'unavailable'; },
+      removed(shareId) { return sources.live() === runtime && runtime.current() && shares.removed(shareId); },
       requests() { check(); return shares.requests; },
       snapshot(recovery) { check(); return shares.snapshot(recovery); },
       reads() {
@@ -61,6 +67,20 @@ export function createHostShareAccess(sources: HostShareAccessSources) {
           resolveWhenReady(agentDeviceId, options) { check(); return shares.reads.resolveWhenReady(agentDeviceId, options); },
         };
       },
+      ...(shares.notifyCatalogChanged ? {
+        notifyCatalogChanged(agentDeviceId: string) {
+          check();
+          shares.notifyCatalogChanged!(agentDeviceId);
+        },
+      } : {}),
+      ...(shares.onCatalogChanged ? {
+        onCatalogChanged(listener: (agentDeviceId: string) => void) {
+          check();
+          return shares.onCatalogChanged!(deviceId => {
+            if (sources.live() === runtime && runtime.current()) listener(deviceId);
+          });
+        },
+      } : {}),
     };
   }
 
@@ -74,11 +94,17 @@ export function createHostShareAccess(sources: HostShareAccessSources) {
       const access = directory.captureShareGuestAccess(shareId);
       return { ...access, assertCurrent() { check(); access.assertCurrent(); } };
     };
+    const pinGuard = (guard: ShareReadGuard): ShareReadGuard =>
+      ({ ...guard, assertCurrent() { check(); guard.assertCurrent(); } });
     return {
       captureShareGuestAccess: capture,
       readCatalog(shareId, args, guard) {
         check();
-        return directory.readCatalog(shareId, args, { ...guard, assertCurrent() { check(); guard.assertCurrent(); } });
+        return directory.readCatalog(shareId, args, pinGuard(guard));
+      },
+      readModelSource(shareId, channel, args, guard) {
+        check();
+        return directory.readModelSource(shareId, channel, args, pinGuard(guard));
       },
     };
   }

@@ -60,6 +60,14 @@ async function showModels() {
   return view;
 }
 
+it('shows sub-cent debt as a negative available balance', async () => {
+  mock.balance.mockResolvedValue({ available: '0', promotionalCredits: '0', purchasedCredits: '0', planCredits: '0', debtCredits: '0.000000001' });
+  await showModels();
+  expect(screen.getByText('billing.balance.title')).toBeTruthy();
+  expect(screen.getByText(/^-\(<.+0[.]01\)$/)).toBeTruthy();
+  expect(screen.queryByText(/0[.]00$/)).toBeNull();
+});
+
 it('keeps billing parked even when a model was already usable', async () => {
   mock.balance.mockResolvedValue(null);
   await showModels();
@@ -288,7 +296,7 @@ function LocationProbe() {
   return <div data-testid="location-probe">{`${location.pathname}${location.search}`}</div>;
 }
 
-it.each(['reply', 'progress-first'])('opens the ready imported task and deep-links companion rows (%s)', async (order) => {
+async function showImportStep(order: string, status: () => Promise<unknown> = async () => null) {
   mock.balance.mockResolvedValue(null);
   let progressListener: ((view: unknown) => void) | undefined;
   let candidatesExhausted = false;
@@ -349,7 +357,7 @@ it.each(['reply', 'progress-first'])('opens the ready imported task and deep-lin
             scannedAt: Date.now(),
           }),
           start: startMock,
-          status: async () => null,
+          status,
           onProgress: (cb: (view: unknown) => void) => {
             progressListener = cb;
             return () => { progressListener = undefined; };
@@ -373,6 +381,60 @@ it.each(['reply', 'progress-first'])('opens the ready imported task and deep-lin
   expect(boxes).toHaveLength(12);
   expect(boxes.every((box) => !box.checked)).toBe(true);
 
+  return {
+    completed,
+    startMock,
+    get progress() { return progressListener; },
+    exhaust: () => { candidatesExhausted = true; },
+  };
+}
+
+it.each(['running', 'done'])('opens the latest import after an older %s job arrived while parked', async (status) => {
+  const snapshot = Promise.withResolvers<unknown>();
+  const { completed, progress } = await showImportStep('reply', () => snapshot.promise);
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.import.pick' }));
+  expect(getFirstRunGuideState().parked).toBe(true);
+
+  const old = completed(['claude:task-1']);
+  const latest = { ...completed(['claude:task-2']), requestId: 'latest', startedAt: old.startedAt + 1,
+    finishedAt: old.startedAt + 2, items: old.items.map(item => ({ ...item, key: 'claude:task-2', sessionId: 'sess-latest' })) };
+  const running = (job: typeof old) => ({ ...job, status: 'running', finishedAt: null,
+    items: job.items.map(item => ({ ...item, status: 'running', sessionId: null })) });
+  act(() => progress?.(running(old)));
+  if (status === 'done') act(() => progress?.(old));
+  act(() => progress?.(running(latest)));
+  act(() => progress?.(latest));
+  snapshot.resolve(latest);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' })); });
+  expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' }));
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.finish.openImported' }));
+  expect(screen.getByTestId('location-probe').textContent).toBe('/cc-agent/sess-latest');
+});
+
+it('restores the latest ready task when an older import reports progress while resuming from settings', async () => {
+  const snapshot = Promise.withResolvers<unknown>();
+  const { completed, progress } = await showImportStep('reply', () => snapshot.promise);
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.import.pick' }));
+  expect(getFirstRunGuideState().parked).toBe(true);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' })); });
+
+  const done = { ...completed(['claude:task-1']), startedAt: Date.now() + 1, finishedAt: Date.now() + 2 };
+  const running = { ...done, status: 'running', finishedAt: null,
+    items: done.items.map(item => ({ ...item, status: 'running', sessionId: null })) };
+  act(() => {
+    progress?.({ ...running, requestId: 'background', startedAt: done.startedAt - 1 });
+    progress?.(done);
+  });
+  await act(async () => snapshot.resolve(running));
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
+});
+
+it.each(['reply', 'progress-first'])('opens the ready imported task and deep-links companion rows (%s)', async (order) => {
+  const status = vi.fn(async (): Promise<unknown> => null);
+  const guide = await showImportStep(order, status);
+  const { completed, startMock } = guide;
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Atlas/ })); });
   expect(screen.getByTestId('location-probe').textContent).toBe('/bots/roster?import=1&source=openclaw%3Amain');
   expect(getFirstRunGuideState().parked).toBe(true);
@@ -388,13 +450,14 @@ it.each(['reply', 'progress-first'])('opens the ready imported task and deep-lin
     fireEvent.click(screen.getByRole('button', { name: 'settings.sessionImport.importCount' }));
   });
   expect(startMock).toHaveBeenCalledWith(['claude:task-1']);
-  expect(progressListener).toBeTypeOf('function');
+  expect(guide.progress).toBeTypeOf('function');
   expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
-  act(() => progressListener?.({ ...completed([]), status: 'running', finishedAt: null }));
+  act(() => guide.progress?.({ ...completed([]), status: 'running', finishedAt: null }));
   expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
 
   act(() => parkFirstRunGuide());
-  candidatesExhausted = true;
+  guide.exhaust();
+  status.mockResolvedValueOnce({ ...completed([]), requestId: 'other', startedAt: Date.now() + 1 });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' })); });
   expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
   expect(screen.queryAllByRole('checkbox')).toHaveLength(0);

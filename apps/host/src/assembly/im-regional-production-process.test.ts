@@ -35,6 +35,7 @@ import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../con
 import { ownerDatabasePath } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { readSanitizedHostLogs } from '../test-support/host-logs.ts';
 import {
   installBusinessFsWriteObserver,
   type BusinessFsWriteSample,
@@ -591,7 +592,12 @@ async function runRealHostRegionalFlow(context: TestContext, windowKey: WindowKe
   assert.equal(winA.delivered.some(d => d.channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL), false);
   assert.equal(winB.delivered.some(d => d.channel === WECHAT_AUTHORIZATION_PUSH_CHANNEL), false);
   await assert.rejects(() => winB.invoke('wechatBot:cancel-authorization'), /PERMISSION_DENIED/);
+  const deliveredBeforeCancel = winA.delivered.length;
   await winA.invoke('wechatBot:cancel-authorization');
+  await waitUntil(() => winA.delivered.slice(deliveredBeforeCancel).some(
+    d => d.channel === 'wechatBot:state-changed'
+      && (d.payload as { phase?: string }).phase === 'disconnected',
+  ));
   assert.equal(wechatAuthDelivery.size(), 0);
 
   await writeBoundaryControl(profile, { failWecomClose: true });
@@ -895,17 +901,7 @@ async function runRealHostRegionalFlow(context: TestContext, windowKey: WindowKe
   const stopAckAt = performance.now();
   const [exitCode, exitSignal] = await exited;
   const exitedAt = performance.now();
-  let hostLogs = '';
-  const logDir = path.join(profile, 'logs');
-  if (exitCode !== 0 && fs.existsSync(logDir)) {
-    for (const file of fs.readdirSync(logDir).sort()) {
-      const raw = fs.readFileSync(path.join(logDir, file), 'utf8');
-      const sanitized = raw
-        .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer [redacted]')
-        .replace(/(?:token|secret|password)["']?\s*[:=]\s*["']?[^\s,"'}]+/gi, '[redacted]');
-      hostLogs += `\n--- logs/${file} ---\n${sanitized.slice(-8000)}`;
-    }
-  }
+  const hostLogs = exitCode === 0 ? '' : readSanitizedHostLogs(profile);
   assert.equal(
     exitCode,
     0,

@@ -51,6 +51,12 @@ export function setSessionProvider(sessionId: string, providerId: string | null)
   bySession.set(sessionId, next);
 }
 
+export function reconcileSessionProvider(sessionId: string, providerId: string | null): void {
+  if (hostedBindings.has(sessionId)) return;
+  const next = normalizeSessionProviderId(providerId) ?? null;
+  bySession.set(sessionId, next);
+}
+
 export function bindHostedSessionProvider(
   sessionId: string,
   providerId: string,

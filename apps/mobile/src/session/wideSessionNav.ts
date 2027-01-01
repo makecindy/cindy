@@ -1,4 +1,4 @@
-import { taskListResizeBounds, taskListWidth } from './taskListWidth';
+import { taskListDefaultWidth, taskListResizeBounds, taskListWidth } from './taskListWidth';
 
 const DRAWER_MIN_SCRIM = 96;
 
@@ -25,7 +25,11 @@ export function buildWideSessionNavLayout(
   if (!enabled) return { drawerWidth: 0, enabled, resizeBounds: null };
   const reserve = Math.max(DRAWER_MIN_SCRIM, normalizeDimension(input.trailingReserve));
   const resizeBounds = taskListResizeBounds(windowWidth - reserve);
-  return { drawerWidth: taskListWidth(input.preferredWidth, resizeBounds), enabled, resizeBounds };
+  return {
+    drawerWidth: taskListWidth(input.preferredWidth, resizeBounds, taskListDefaultWidth(windowWidth)),
+    enabled,
+    resizeBounds,
+  };
 }
 
 function normalizeDimension(value: number | undefined): number {

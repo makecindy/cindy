@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
+import { HomeDrawerPreviewHost } from '@/session/HomeDrawerPreview';
 
 const h = vi.hoisted(() => ({
   panelLayout: null as (() => void) | null,
@@ -178,6 +179,59 @@ describe('Android home drawer window and close lifecycle', () => {
     container.remove();
   });
 
+  it.each(['ios', 'android'] as const)('previews a pull without stealing focus or opening early on %s', async platform => {
+    h.platform.OS = platform;
+    const props = drawerProps({ open: false });
+    act(() => root.render(<HomeChromeDrawer {...props} pulling />));
+    const overlay = container.querySelector('[data-testid="home.chromeDrawer"]');
+    expect(h.modal).toBeNull();
+    expect(overlay?.getAttribute('data-pointer-events')).toBe('none');
+    expect(overlay?.getAttribute('aria-hidden')).toBe('true');
+    act(() => h.panelLayout!());
+    expect(h.startSpring).not.toHaveBeenCalled();
+    expect(h.timing).toHaveLength(0);
+    act(() => root.render(<HomeChromeDrawer {...props} open />));
+    expect(h.startSpring).toHaveBeenCalledWith(1);
+    const opened = container.querySelector('[data-testid="home.chromeDrawer"]');
+    expect(opened?.getAttribute('data-pointer-events')).toBe('auto');
+    if (platform === 'android') {
+      expect(opened?.closest('[data-testid="rn.modal"]')).toBeTruthy();
+      act(() => root.render(<HomeChromeDrawer {...props} />));
+      expect(container.querySelector('[data-testid="rn.modal"]')).not.toBeNull();
+      await finishTiming();
+      expect(container.querySelector('[data-testid="rn.modal"]')).toBeNull();
+    } else {
+      expect(opened).toBe(overlay);
+    }
+  });
+
+  it('keeps an Android pull above the route until the cancelled preview finishes closing', async () => {
+    const props = drawerProps({ open: false });
+    const render = (pulling: boolean) => act(() => root.render(<HomeDrawerPreviewHost visible>
+      <div data-route><HomeChromeDrawer {...props} pulling={pulling} /></div>
+    </HomeDrawerPreviewHost>));
+    render(true);
+    const preview = container.querySelector('[data-testid="home.chromeDrawer"]');
+    expect(preview?.parentElement).toBe(container);
+    act(() => h.panelLayout!());
+    render(false);
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')).toBe(preview);
+    expect(h.modal).toBeNull();
+    await finishTiming();
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')).toBeNull();
+  });
+
+  it('releases a cancelled pull even before the panel is laid out', async () => {
+    const props = drawerProps({ open: false });
+    act(() => root.render(<HomeChromeDrawer {...props} pulling />));
+    act(() => root.render(<HomeChromeDrawer {...props} />));
+    expect(h.modal).toBeNull();
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')).not.toBeNull();
+    await finishTiming();
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')).toBeNull();
+    expect(props.onClosed).toHaveBeenCalledOnce();
+  });
+
   it('mounts the drawer in its own transparent window instead of an in-route overlay', async () => {
     await act(async () => root.render(<HomeChromeDrawer {...drawerProps()} />));
     expect(h.modal).toMatchObject({
@@ -224,6 +278,23 @@ describe('Android home drawer window and close lifecycle', () => {
     act(() => h.timing.splice(0).forEach(done => done(true)));
     expect(props.onClosed).not.toHaveBeenCalled();
     expect(container.querySelector('[data-testid="home.chromeDrawer"]')).not.toBeNull();
+  });
+
+  it.each(['ios', 'android'] as const)('animates back in when a delayed exit completion and a reopen commit together on %s', platform => {
+    h.platform.OS = platform;
+    const props = drawerProps();
+    act(() => root.render(<HomeChromeDrawer {...props} />));
+    act(() => h.panelLayout!());
+    act(() => root.render(<HomeChromeDrawer {...props} open={false} />));
+    const panel = container.querySelector('[data-testid="home.chromeMenu.panel"]');
+    act(() => {
+      h.timing.splice(0).forEach(done => done(true));
+      root.render(<HomeChromeDrawer {...props} />);
+    });
+    expect(container.querySelector('[data-testid="home.chromeMenu.panel"]')).toBe(panel);
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')!.getAttribute('data-pointer-events')).toBe('auto');
+    expect(h.startSpring.mock.calls).toEqual([[1], [1]]);
+    expect(props.onClosed).not.toHaveBeenCalled();
   });
 
   it('keeps iOS on the FullWindowOverlay window with no Modal', async () => {

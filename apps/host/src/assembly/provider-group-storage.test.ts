@@ -171,6 +171,25 @@ test('subscription writes inside the Host writer reuse it and the next one is re
   assert.equal(existsSync(lock()), false);
 });
 
+test('work started inside a finished Host writer section takes the writer again instead of nesting into the released one', async () => {
+  const events: string[] = [];
+  const active = policy(events);
+  const { groups, withWriter } = createHostGroupStorage(() => active);
+  let later!: Promise<unknown>;
+  await withWriter(async () => {
+    later = new Promise(resolve => setTimeout(resolve, 0)).then(async () => {
+      const saved = await groups.writeProviderGroup('openai', local);
+      const again = await withWriter(async () => { assert.equal(existsSync(lock()), true); return 'again'; });
+      return [saved?.members.length, again];
+    });
+  });
+  assert.equal(existsSync(lock()), false);
+  assert.deepEqual(await later, [1, 'again']);
+  assert.equal(existsSync(lock()), false);
+  assert.deepEqual(events, ['policy openai']);
+  await groups.writeProviderGroup('openai', null);
+});
+
 test('only the Host group storage may enter the Host subscription writer scope', () => {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   const users = ['host/src', 'desktop/src'].flatMap(dir => readdirSync(path.join(root, dir), { recursive: true }).map(String)

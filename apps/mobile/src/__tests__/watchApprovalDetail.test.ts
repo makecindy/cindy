@@ -1,0 +1,34 @@
+import { afterEach, beforeEach, expect, it } from 'vitest';
+
+import { i18n } from '@/i18n';
+import { projectWatchApprovalItem } from '@/watch-voice/projections';
+
+let language: string;
+beforeEach(async () => {
+  language = i18n.language;
+  await i18n.changeLanguage('zh-CN');
+});
+afterEach(async () => { await i18n.changeLanguage(language); });
+
+const project = (toolName: string, input: Record<string, unknown>) => projectWatchApprovalItem(
+  { request: { kind: 'permission', requestId: 'req-1', toolName, input } },
+  { deviceId: 'mac-1', sessionId: 's-1', sessionTitle: 'Task' },
+)!;
+
+it('lists every changed file on the watch and says how much is left for the phone', () => {
+  const item = project('file_change', { changes: [
+    { path: 'README.md', kind: { type: 'update' }, diff: '+x'.repeat(2000) },
+    { path: 'backup.sql', kind: { type: 'delete' }, diff: '-x' },
+  ] });
+  expect(item.detail).toContain('共 2 个文件：\n修改 README.md\n删除 backup.sql');
+  expect(item.detail).toMatch(/还有 \d+ 个字没有显示$/);
+  expect(item.detail.length).toBeLessThanOrEqual(320);
+  expect(item.requiresPhone).toBe(true);
+});
+
+it('says how much of a long command the watch leaves out and keeps short ones whole', () => {
+  const long = project('Bash', { command: `echo ${'x'.repeat(900)}` });
+  expect(long.detail).toMatch(/还有 \d+ 个字没有显示$/);
+  expect(long.requiresPhone).toBe(true);
+  expect(project('Bash', { command: 'pnpm test' }).detail).toBe('pnpm test');
+});

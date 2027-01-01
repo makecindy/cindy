@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginPublisherConfirmPayload } from '../../../../shared/pluginPublisher';
@@ -66,6 +67,83 @@ function deliver(payload: PluginPublisherConfirmPayload) {
 }
 
 describe('PluginPublisherConfirmHost', () => {
+  it('shows a prefilled standalone visibility editor and returns the user selection only on save', async () => {
+    render(<PluginPublisherConfirmHost />);
+    const initial = { type: 'matchAny' as const, emails: ['user@example.test'] };
+    const payload = request({ kind: 'editable', isNew: false, current: { type: 'all' }, initial, members: [], unresolved: [] });
+    const dialog = deliver({ ...payload, facts: { kind: 'visibility', ghostId: 'demo', orgName: 'Acme', orgSlug: 'acme' } });
+    expect(within(dialog).getByText('user@example.test')).toBeTruthy();
+    expect(within(dialog).queryByText('settings.ghosts.publish.confirm')).toBeNull();
+    expect(resolveConfirm).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('radio', { name: audience + '.all' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.contribution.team.save' }));
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledExactlyOnceWith('request-1', true, { type: 'all' }));
+  });
+
+  describe('发布确认框弹出时不默认选中按钮', () => {
+    const newPlugin: PluginPublisherConfirmPayload['audience'] = {
+      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [],
+    };
+    const departmentPlugin: PluginPublisherConfirmPayload['audience'] = {
+      kind: 'editable', isNew: false, current: { type: 'matchAny', departmentIds: ['d-tech'] },
+      initial: { type: 'matchAny', departmentIds: ['d-tech'] }, members: [], unresolved: [],
+    };
+
+    async function deliverWhileTyping(audienceContext: PluginPublisherConfirmPayload['audience']) {
+      const user = userEvent.setup();
+      render(<><textarea aria-label="composer" /><PluginPublisherConfirmHost /></>);
+      const composer = screen.getByRole('textbox', { name: 'composer' });
+      await user.click(composer);
+      await user.keyboard('ni');
+      const dialog = deliver(request(audienceContext));
+      return { user, dialog };
+    }
+
+    it.each([
+      ['新插件按空格', newPlugin, ' '],
+      ['新插件按回车', newPlugin, '{Enter}'],
+      ['限定部门的插件按空格', departmentPlugin, ' '],
+      ['限定部门的插件按回车', departmentPlugin, '{Enter}'],
+      ['沿用原范围的插件按回车', { kind: 'locked' }, '{Enter}'],
+      ['不按键', newPlugin, ''],
+    ] as const)('%s：继续等待选择', async (_name, audienceContext, key) => {
+      const { user, dialog } = await deliverWhileTyping(audienceContext as PluginPublisherConfirmPayload['audience']);
+      if (key) await user.keyboard(key + key);
+      expect(resolveConfirm).not.toHaveBeenCalled();
+      expect(screen.getByRole('dialog', { name: 'settings.ghosts.publish.confirmTitle' })).toBe(dialog);
+      expect(document.activeElement).toBe(dialog);
+    });
+
+    it.each([
+      ['settings.ghosts.publish.confirm', true, { type: 'all' }],
+      ['settings.ghosts.publish.cancel', false, undefined],
+    ] as const)('用 Tab 选中 %s 再按回车仍然有效', async (name, confirmed, chosen) => {
+      const { user, dialog } = await deliverWhileTyping(newPlugin);
+      const button = within(dialog).getByRole('button', { name });
+      for (let step = 0; step < 10 && document.activeElement !== button; step += 1) await user.tab();
+      expect(document.activeElement).toBe(button);
+      await user.keyboard('{Enter}');
+      expect(resolveConfirm).toHaveBeenCalledExactlyOnceWith('request-1', confirmed, chosen);
+    });
+
+    it('按 Esc 仍然取消', async () => {
+      const { user } = await deliverWhileTyping(newPlugin);
+      await user.keyboard('{Escape}');
+      expect(resolveConfirm).toHaveBeenCalledExactlyOnceWith('request-1', false, undefined);
+    });
+
+    it('排队的下一个确认框也不默认选中按钮', async () => {
+      const { user, dialog } = await deliverWhileTyping(newPlugin);
+      act(() => push?.(request(newPlugin, 'request-2')));
+      await user.click(within(dialog).getByRole('button', { name: 'settings.ghosts.publish.confirm' }));
+      await waitFor(() => expect(screen.getByRole('dialog')).not.toBe(dialog));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      expect(document.activeElement).toBe(screen.getByRole('dialog'));
+      await user.keyboard(' {Enter}');
+      expect(resolveConfirm).toHaveBeenCalledExactlyOnceWith('request-1', true, { type: 'all' });
+    });
+  });
+
   it('dismisses the matching dialog when a phone has already answered', () => {
     render(<PluginPublisherConfirmHost />);
     deliver(request({ kind: 'locked' }));
@@ -193,6 +271,40 @@ describe('PluginPublisherConfirmHost', () => {
     expect(within(dialog).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', true);
   });
 
+  it('keeps the email preview local until accepted and publishes the combined selection only on confirmation', async () => {
+    render(<PluginPublisherConfirmHost />);
+    const dialog = deliver(request({
+      kind: 'editable', isNew: false, current: { type: 'matchAny', departmentIds: ['d-tech'] },
+      initial: { type: 'matchAny', departmentIds: ['d-tech'], emails: ['old@example.test'] }, members: [], unresolved: [],
+    }));
+    fireEvent.click(within(dialog).getByRole('button', { name: `${audience}.add` }));
+    const button = (name: string) => screen.getByRole('button', { name: `${audience}.picker.${name}` });
+    fireEvent.click(button('importEmails'));
+    const input = () => screen.getByRole('textbox', { name: `${audience}.picker.pasteEmails` });
+    fireEvent.change(input(), { target: { value: 'discard@example.test' } });
+    fireEvent.click(button('cancel'));
+    fireEvent.click(button('importEmails'));
+    expect(input()).toHaveProperty('value', '');
+    const list = Array.from({ length: 5000 }, (_, i) => `m${i}@example.test`).join('\n');
+    fireEvent.change(input(), { target: { value: list.slice(list.indexOf('\n') + 1) } });
+    expect(button('addEmails')).toHaveProperty('disabled', false);
+    expect(screen.getByText('m1@example.test')).toBeDefined();
+    expect(screen.queryByText('m101@example.test')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: `${audience}.nextPage` }));
+    expect(screen.getByText('m101@example.test')).toBeDefined();
+    fireEvent.change(input(), { target: { value: list } });
+    expect(button('addEmails')).toHaveProperty('disabled', true);
+    fireEvent.change(input(), { target: { value: 'OLD@example.test\nNew@example.test\nbroken@' } });
+    expect(screen.getByRole('alert').textContent).toContain('broken@');
+    fireEvent.click(button('addEmails'));
+    fireEvent.click(button('confirm'));
+    expect(resolveConfirm).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.publish.confirm' }));
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-1', true, {
+      type: 'matchAny', departmentIds: ['d-tech'], emails: ['old@example.test', 'new@example.test'],
+    }));
+  });
+
   it('picks departments, shows included members and adds an email from the picker', async () => {
     render(<PluginPublisherConfirmHost />);
     const dialog = deliver(request({
@@ -290,21 +402,46 @@ describe('PluginPublisherConfirmHost', () => {
     await waitFor(() => expect(author.departments.mock.calls.length).toBe(reads + 1));
   });
 
-  it.each([500, 501])('checks the production audience boundary for %i emails', (count) => {
+  it.each([500, 501, 4999, 5000, 5001])('checks the production audience boundary for %i emails', (count) => {
     const emails = Array.from({ length: count }, (_, index) => `u${index}@acme.com`);
     const draft = draftOf({ type: 'matchAny', emails });
-    expect(audienceOverLimit(draft)).toEqual(count === 500 ? null : { kind: 'emails', count: 501, max: 500 });
+    expect(audienceOverLimit(draft)).toEqual(count <= 5000 ? null : { kind: 'emails', count: 5001, max: 5000 });
     expect(audienceOf(draft)).toEqual({ type: 'matchAny', emails });
   });
 
+  it('keeps an oversized draft editable and skips it when publishing with unchanged visibility', () => {
+    const emails = Array.from({ length: 4000 }, (_, index) => '人'.repeat(42) + index + '@example.test');
+    const initial = { type: 'matchAny' as const, emails };
+    const current = { type: 'all' as const };
+    render(<PluginPublisherConfirmHost />);
+    const dialog = deliver(request({
+      kind: 'editable', isNew: true, current, initial, members: [], unresolved: [],
+    }));
+    expect(within(dialog).getByRole('alert').textContent).toBe(`${audience}.payloadTooLarge`);
+    expect(within(dialog).getByText('settings.ghosts.publish.confirm', { selector: 'button' })).toHaveProperty('disabled', true);
+    expect(within(dialog).getByText(emails[0]!)).toBeDefined();
+    expect(audienceOverLimit(draftOf(initial, []), { sizeBytes: 2048, current: initial })).toBeNull();
+  });
+
+  it('counts the revision when an edited audience is sent to the server', () => {
+    const emails = Array.from({ length: 5000 }, (_, i) => String(i).padStart(4, '0') + 'x'.repeat(i < 4170 ? 85 : 84) + '@example.test');
+    const draft = draftOf({ type: 'matchAny', emails }, []);
+    expect(audienceOverLimit(draft)).toBeNull();
+    expect(audienceOverLimit(draft, { expectedVisibilityRevision: 'a'.repeat(64) })).toEqual({ kind: 'payload' });
+    const legacy = { type: 'matchAny' as const, emails, roles: ['model_admin'] };
+    const write = { current: legacy, sizeBytes: 2048, expectedVisibilityRevision: 'a'.repeat(64) };
+    expect(audienceOverLimit(draftOf(legacy, []), write)).toBeNull();
+    expect(audienceOverLimit(draftOf(legacy, []), { ...write, explicit: true })).toEqual({ kind: 'payload' });
+  });
+
   it('blocks an over-limit audience and clears it on cancellation before the next request', async () => {
-    const emails = Array.from({ length: 501 }, (_, index) => `u${index}@acme.com`);
+    const emails = Array.from({ length: 5001 }, (_, index) => `u${index}@acme.com`);
     render(<PluginPublisherConfirmHost />);
     const dialog = deliver(request({
       kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails }, members: [], unresolved: [],
     }));
     const publish = within(dialog).getByText('settings.ghosts.publish.confirm', { selector: 'button' });
-    expect(within(dialog).getByRole('alert').textContent).toBe(`${audience}.tooMany ${audience}.picker.emails 501/500`);
+    expect(within(dialog).getByRole('alert').textContent).toBe(`${audience}.tooMany ${audience}.picker.emails 5001/5000`);
     expect(publish).toHaveProperty('disabled', true);
     fireEvent.click(publish);
     expect(resolveConfirm).not.toHaveBeenCalled();

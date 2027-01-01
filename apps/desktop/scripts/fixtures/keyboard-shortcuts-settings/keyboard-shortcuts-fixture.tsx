@@ -21,7 +21,7 @@ mountPage({
       ...(ctx.case === 'privacy-screen' ? {
         osRelease: '24.0.0',
         windowBehavior: {
-          getAwayGuardState: async () => ({ available: true, enabled: false, delaySeconds: null, permission: 'granted' }),
+          getAwayGuardState: async () => ({ available: true, enabled: false, delaySeconds: null, appearance: 'default', permission: 'granted' }),
         },
       } : {}),
       localDb: { projectAliases: { list: async () => [], onChanged: () => noop } },
@@ -76,7 +76,7 @@ mountPage({
       );
     }
     return (
-      <div className="mx-auto max-w-[740px] p-6">
+      <div className="mx-auto h-screen max-w-[740px] overflow-y-auto p-6">
         <KeyboardShortcutsSection onSelectTab={noop} />
       </div>
     );

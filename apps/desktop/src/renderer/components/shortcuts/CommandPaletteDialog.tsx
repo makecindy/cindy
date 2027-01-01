@@ -72,7 +72,7 @@ import {
 import { shouldShowMachineSwitcher, useSwitcherDevices } from '@/features/device-link/useMachineSwitcher';
 import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
 import { searchDevicesFromSwitcher } from '@/lib/conversationSearchFanout';
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { isTaskListSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
@@ -138,7 +138,7 @@ const PALETTE_STATUS_LABEL_KEYS: Record<PaletteStatusTab, string> = {
 };
 
 function isPaletteArchived(session: Session, inboxMode: boolean): boolean {
-  return session.status === 'archived' || (inboxMode && isHandledImTask(session));
+  return session.status === 'archived' || (inboxMode && isHandledCompletedTask(session));
 }
 
 function directoryLeaf(workingDir?: string | null): string {

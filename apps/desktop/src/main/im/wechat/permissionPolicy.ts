@@ -1,6 +1,6 @@
 import type { TurnPermissionPolicy } from '@cindy/maker-core';
 
-import { channelForceConfirmToolCall } from '../shared/channelToolPolicy';
+import { resolveImBotTurnPermissionPolicy } from '../../policy/executionPolicyBridgeCore.js';
 
 export const WECHAT_TURN_PERMISSION_POLICY_UNSUPPORTED =
   'TURN_PERMISSION_POLICY_UNSUPPORTED';
@@ -13,18 +13,13 @@ export function createWechatTurnPermissionPolicy(
     isOwner?: boolean;
     onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
   },
-): TurnPermissionPolicy {
-  return {
-    origin: { kind: 'im', channel: 'wechat', taskId },
-    autoReviewContext: {
-      requesterAuthority: options?.isOwner === true ? 'owner' : options?.isOwner === false ? 'guest' : 'unknown',
-      source: 'direct',
-    },
-    confirmationSurface: 'channel',
+): TurnPermissionPolicy | undefined {
+  return resolveImBotTurnPermissionPolicy({
+    channel: 'wechat',
+    isOwner: options?.isOwner,
+    chatKind: 'direct',
     confirmationTimeoutMs: WECHAT_INTERACTION_CONFIRM_TIMEOUT_MS,
-    ...(options?.onInteractionStateChange
-      ? { onInteractionStateChange: options.onInteractionStateChange }
-      : {}),
-    forceConfirmToolCall: channelForceConfirmToolCall,
-  };
+    onInteractionStateChange: options?.onInteractionStateChange,
+    origin: { kind: 'im', channel: 'wechat', taskId },
+  });
 }

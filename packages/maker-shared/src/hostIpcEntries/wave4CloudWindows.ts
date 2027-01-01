@@ -105,6 +105,7 @@ const manageAction: HostIpcSchema = {
     }),
     object({ type: { ...text, enum: ['deleteMessage'] }, messageId: uuid }),
     object({ type: { ...text, enum: ['lockTopic'] }, messageId: uuid, locked: flag }),
+    object({ type: { ...text, enum: ['renameTopic'] }, messageId: uuid, title: { ...text, maxLength: 400 } }),
     object({
       type: { ...text, enum: ['listJoinRequests'] },
       status: optional({ ...text, enum: ['pending'] }),

@@ -89,6 +89,16 @@ export function isSpeechModel(model: {
   );
 }
 
+export function speechModelRetirementNoticeKey(
+  modelId: string,
+  service: SpeechService | undefined,
+): string | undefined {
+  if (service !== 'openai') return undefined;
+  return /^(?:openai\/)?(?:tts-1(?:-hd)?|gpt-4o-mini-tts(?:-2025-(?:03-20|12-15))?)$/i.test(modelId.trim())
+    ? 'settings.providers.speechSetup.openAiSpeechRetirementNotice'
+    : undefined;
+}
+
 export function speechReferenceModels(baseUrl: string): ProviderRuntimeModelConfig[] {
   const service = speechServiceForUrl(baseUrl);
   if (!service) return [];

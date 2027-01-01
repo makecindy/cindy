@@ -10,8 +10,21 @@ export default {
     off: { about: 'Follow system selected: three choices for when you leave, each with one line; nothing else in the section.' },
     default: { about: 'Choosing the privacy screen while this Cindy copy lacks access on macOS 27.3 reveals the permission notice, delay and shortcut under it; Try it now appears once access is granted.' },
     shortcut: { about: 'Privacy screen chosen with access granted: Try it now, delay and the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note nested under it.' },
+    battery: { about: 'Keep awake while plugged in and follow system sleep settings on battery power.' },
   },
   async check(page, ui) {
+    if (ui.case === 'battery') {
+      const battery = page.getByRole('switch', { name: await ui.t('settings.awayFromComputer.keepAwakeOnBattery') });
+      await battery.waitFor();
+      const selectedMode = page.locator('[role="radio"][aria-checked="true"]');
+      assert.ok((await selectedMode.textContent()).includes(await ui.t('settings.awayFromComputer.mode.awake.label')));
+      assert.equal(await battery.getAttribute('aria-checked'), 'false');
+      await ui.capture('battery-settings');
+      await battery.click();
+      assert.equal(await battery.getAttribute('aria-checked'), 'true');
+      assert.ok((await selectedMode.textContent()).includes(await ui.t('settings.awayFromComputer.mode.awake.label')));
+      return;
+    }
     const shortcutLabel = await ui.t('settings.windowBehavior.awayGuard.shortcut.label');
     const preview = page.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.preview') });
     if (ui.case === 'shortcut') {

@@ -67,6 +67,7 @@ import {
   providerUsageReaderSource,
   providerWeeklyQuotaSource,
   useProviderWeeklyQuota,
+  useWeeklyQuotaFromSnapshots,
 } from '@/components/new-chat/useProviderWeeklyQuota';
 
 const provider = (id: string, extra: Partial<ProviderView> = {}): ProviderView => ({
@@ -584,10 +585,56 @@ describe('provider weekly quota identity and windows', () => {
     expect(button.querySelector('[data-weekly-remaining="100"]')).not.toBeNull();
     expect(view.container.textContent).toContain(providerId === 'anthropic' ? 'b@example.test · Ultra' : 'b@example.test · Pro');
     expect(view.container.textContent).not.toContain('a@example.test');
-    expect(command.mock.calls).toEqual([
+    expect(command.mock.calls).toEqual(providerId === 'openai' ? [
+      [{ action: 'read', providerId, configuredOnly: true }],
+    ] : [
       [{ action: 'preview', providerId }],
       [{ action: 'read', providerId }],
     ]);
+  });
+
+  it('refreshes local OpenAI pool membership without previewing the CLI login', async () => {
+    const providerId = 'openai';
+    let changed!: (event: { providerId: string }) => void;
+    const pool = (id: string, configured = true) => ({
+      providerId, configured, accounts: [{ id, identity: id, status: 'ready', paused: false, running: 0, limit: 1 }],
+    });
+    const command = vi.fn().mockResolvedValueOnce(pool('implicit', false))
+      .mockResolvedValueOnce(pool('first')).mockResolvedValueOnce(pool('second')).mockResolvedValueOnce(pool('implicit', false));
+    Object.assign(window, { electronAPI: { subscriptionAccounts: {
+      command, onChanged: (listener: typeof changed) => { changed = listener; return () => {}; },
+    } } });
+    const { result } = renderHook(() => useModelPickerAccount(providerId), {
+      wrapper: ({ children }) => <ModelPickerAccountProvider enabled deviceId={null} providerIds={[providerId]} taskId="existing">
+        {children}
+      </ModelPickerAccountProvider>,
+    });
+    await act(async () => {});
+    expect(result.current).toBeNull();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(result.current?.identity).toBe('first');
+    await act(async () => changed({ providerId }));
+    expect(result.current?.identity).toBe('second');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(result.current).toBeNull();
+    expect(command.mock.calls).toEqual(Array(4).fill([{ action: 'read', providerId, configuredOnly: true }]));
+  });
+
+  it.each([null, 'other-device'])('keeps the OpenAI preview contract for Host and remote reads on %s', async deviceId => {
+    const providerId = 'openai';
+    const pool = { providerId, configured: true, accounts: [] };
+    const command = vi.fn().mockResolvedValue(pool);
+    const invoke = vi.fn().mockResolvedValue(pool);
+    Object.assign(window, { electronAPI: {
+      hostClientMode: deviceId === null, subscriptionAccounts: { command }, deviceLink: { invoke },
+    } });
+    render(<ModelPickerAccountProvider enabled deviceId={deviceId} providerIds={[providerId]}>
+      <span />
+    </ModelPickerAccountProvider>);
+    await act(async () => {});
+    const calls = [[{ action: 'preview', providerId }], [{ action: 'read', providerId }]];
+    expect(command.mock.calls).toEqual(deviceId ? [] : calls);
+    expect(invoke.mock.calls).toEqual(deviceId ? calls.map(args => [deviceId, 'maker:subscription-accounts', args]) : []);
   });
 
   it('previews each local Codex source after the task account is split out', async () => {
@@ -686,6 +733,85 @@ describe('provider weekly quota identity and windows', () => {
       expect(remote).toHaveBeenCalledExactlyOnceWith('other-b', 'maker:usage:kimi-coding', [{ providerId: 'kimi-self', forceRefresh: false }]);
       expect(local).toHaveBeenCalledTimes(1);
     } finally { hook.unmount(); vi.unstubAllGlobals(); }
+  });
+
+  it('uses tighter monthly caps for OpenCode Go and Kimi while preserving 5h short throttling', () => {
+    const now = Date.now();
+    const hour = 3_600_000;
+    const monthReset = now + 16 * hour;
+    const weekReset = now + 70 * hour;
+    const shortReset = now + 2 * hour;
+
+    const opencodeExhaustedMonth = renderHook(() => useWeeklyQuotaFromSnapshots({
+      source: 'opencode-go',
+      codex: null,
+      claude: null,
+      xai: null,
+      opencodeGo: {
+        kind: 'opencode-go-quota',
+        fetchedAt: now,
+        windows: [
+          { id: 'rolling', usedPercent: 1, limited: false, resetsAt: shortReset },
+          { id: 'weekly', usedPercent: 78, limited: false, resetsAt: weekReset },
+          { id: 'monthly', usedPercent: 100, limited: true, resetsAt: monthReset },
+        ],
+      },
+    }));
+    expect(opencodeExhaustedMonth.result.current).toEqual({
+      usedPercent: 100,
+      resetsAt: monthReset / 1000,
+      monthly: true,
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+    });
+    opencodeExhaustedMonth.unmount();
+
+    const opencodeTightMonth = renderHook(() => useWeeklyQuotaFromSnapshots({
+      source: 'opencode-go',
+      codex: null,
+      claude: null,
+      xai: null,
+      opencodeGo: {
+        kind: 'opencode-go-quota',
+        fetchedAt: now,
+        windows: [
+          { id: 'rolling', usedPercent: 100, limited: true, resetsAt: shortReset },
+          { id: 'weekly', usedPercent: 20, limited: false, resetsAt: weekReset },
+          { id: 'monthly', usedPercent: 85, limited: false, resetsAt: monthReset },
+        ],
+      },
+    }));
+    expect(opencodeTightMonth.result.current).toEqual({
+      usedPercent: 100,
+      resetsAt: shortReset / 1000,
+      monthly: true,
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+      cycleRemaining: 15,
+      shortThrottled: true,
+    });
+    opencodeTightMonth.unmount();
+
+    const kimiExhaustedMonth = renderHook(() => useWeeklyQuotaFromSnapshots({
+      source: 'kimi',
+      codex: null,
+      claude: null,
+      xai: null,
+      kimi: {
+        kind: 'kimi-coding-quota',
+        fetchedAt: now,
+        windows: [
+          { id: 'limit_5h', usedPercent: 10, resetsAt: shortReset },
+          { id: 'limit_7d', usedPercent: 40, resetsAt: weekReset },
+          { id: 'limit_month_total', usedPercent: 100, resetsAt: monthReset },
+        ],
+      },
+    }));
+    expect(kimiExhaustedMonth.result.current).toEqual({
+      usedPercent: 100,
+      resetsAt: monthReset / 1000,
+      monthly: true,
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+    });
+    kimiExhaustedMonth.unmount();
   });
   it('selects only the weekly generic bucket, not the latest promotion or short window', () => {
     const data = snapshot(79);
@@ -926,7 +1052,7 @@ describe('provider rail weekly remaining bars', () => {
     expect(second.querySelector('[data-weekly-remaining="0"] span')?.getAttribute('style')).toBe(
       'width: 0%;',
     );
-    expect(reads.codex).toHaveBeenCalledWith(true, 'second');
+    expect(reads.codex).toHaveBeenCalledWith(true, 'second', { live: true });
   });
   it('uses Claude account weekly quota and hides expired xAI quota', () => {
     reads.codex.mockReturnValue({ snapshot: null });
@@ -1586,7 +1712,7 @@ describe('synthetic source-route rail guard', () => {
         routeUsageMember={() => null}
       />,
     );
-    expect(reads.codex).not.toHaveBeenCalledWith(true, virtualCodex.id);
+    expect(reads.codex.mock.calls.some(([enabled, id]) => enabled && id === virtualCodex.id)).toBe(false);
     expect(reads.remoteCodex).not.toHaveBeenCalledWith(expect.anything(), virtualCodex.id, expect.anything());
   });
 });

@@ -1,7 +1,13 @@
+import { requestDrainFailure, type HostRequestDrain } from './agent/hostStopCore.ts';
 import { runOwnerBoundary, type OwnerBoundaryStop } from './agent/owner-boundary.ts';
 
+export const MAC_SHUTDOWN_CUT_REQUESTS_MS = 500;
+
 export async function finishHostShutdown(boundary: OwnerBoundaryStop,
-  server: { stopAccepting(handoff: Promise<void>): Promise<void>; closeAllConnections(): void },
+  server: {
+    stopAccepting(handoff: Promise<void>, options?: { readonly requestGraceMs?: number; readonly cutRequestsAfterMs?: number }): Promise<HostRequestDrain>;
+    closeAllConnections(): void;
+  },
   ports: {
     handoff(): Promise<void>;
     prepare(errors: unknown[]): Promise<void>;
@@ -9,15 +15,20 @@ export async function finishHostShutdown(boundary: OwnerBoundaryStop,
     stopProxy(): Promise<unknown>;
     closeResources(): void;
     releaseService(): void;
+    requestGraceMs?: number;
+    cutRequestsAfterMs?: number;
   },
 ) {
   const errors: unknown[] = [];
   try {
     const result = await runOwnerBoundary(boundary, {
       beforeDispose: async () => {
-        const requests = server.stopAccepting(ports.handoff());
-        const settled = await Promise.allSettled([requests, ports.prepare(errors)]);
-        for (const item of settled) if (item.status === 'rejected') errors.push(item.reason);
+        const stopOptions = { requestGraceMs: ports.requestGraceMs, cutRequestsAfterMs: ports.cutRequestsAfterMs };
+        const requests = server.stopAccepting(ports.handoff(), stopOptions);
+        const [drain, prepared] = await Promise.allSettled([requests, ports.prepare(errors)]);
+        const undrained = drain.status === 'rejected' ? drain.reason : requestDrainFailure(drain.value);
+        if (undrained) errors.push(undrained);
+        if (prepared.status === 'rejected') errors.push(prepared.reason);
       },
       dispose: ports.dispose,
     });

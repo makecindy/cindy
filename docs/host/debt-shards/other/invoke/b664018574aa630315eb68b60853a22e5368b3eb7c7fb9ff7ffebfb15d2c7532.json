@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "read-spreadsheet-preview",
+  "row": "| `read-spreadsheet-preview` | invoke | C-窗口本地（用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格或文档，与 read-file-bytes 同一读取方式） | 两次快照都未注册（按需注册或未走到） | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

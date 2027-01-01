@@ -34,6 +34,15 @@ function marketItem(overrides: Partial<PluginMarketItem>): PluginMarketItem {
 }
 
 describe('buildUpdateAllRows', () => {
+  it('leaves prepared updates with the automatic installer', () => {
+    const items = [
+      marketItem({ pendingUpdateVersion: '1.1.0' }),
+      marketItem({ pluginId: 'scheduled', updateScheduled: true }),
+    ];
+    expect(buildUpdateAllRows(items, new Map())).toEqual([]);
+    expect(updateRoundKey(items)).toBe(updateRoundKey([]));
+  });
+
   it('extracts only update-available items and keeps snapshot order', () => {
     const rows = buildUpdateAllRows(
       [

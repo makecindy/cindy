@@ -41,11 +41,13 @@ export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'chat.runningIndicatorSparkleColor',
   'chat.runningIndicatorMatrixColor',
   'chat.messageNavRail.enabled',
+  'chat.sessionRecap.enabled',
   'chat.sendShortcutPreference',
   'chat.followUpBehavior',
   'chat.linkOpenPreference',
   'chat.webLinkOpenPreference',
   'bots.chat.showReplyTarget',
+  'bots.sidebar.pendingTaskOpenTarget',
   'fileBrowser.showIgnoredDirs',
   'home.usageDashboard.enabled',
   'worktree.modelNaming.enabled',
@@ -291,6 +293,7 @@ export interface SetupMigrationPreviewSummary {
 }
 
 export interface SetupMigrationFirstRunGuideOptions {
+  dataOwnerGeneration?: number;
   recheck?: boolean;
   pendingOnly?: boolean;
 }

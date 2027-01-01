@@ -166,15 +166,16 @@ describe('代输入 live view leases', () => {
   });
 });
 
-it.each(['relay', 'media'] as const)('refuses desktop field detection from a restricted lease over %s', async (source) => {
+it.each(['relay', 'media'] as const)('looks for a tapped field only inside the handed-off window over %s', async (source) => {
   const h = harness();
   h.deps.editableAt = vi.fn(async () => true);
   const { lease } = await h.open({ control: true });
   await h.controller.request('phone', {
     op: 'input', lease, sequence: 1, events: [{ kind: 'button', button: 0, down: false, x: 0.4, y: 0.8 }],
   }, source);
-  await expect(h.controller.request('phone', {
-    op: 'editableClick', lease, sequence: 1,
-  }, source)).rejects.toThrow('DESKTOP_HANDOFF_WINDOW_ONLY');
-  expect(h.deps.editableAt).not.toHaveBeenCalled();
+  const query = { op: 'editableClick', lease, sequence: 1 };
+  expect(await h.controller.request('phone', query, source)).toEqual({ editable: true });
+  expect(h.deps.editableAt).toHaveBeenCalledExactlyOnceWith('2', 0.4, 0.8, target);
+  expect(await h.controller.request('phone', query, source)).toEqual({ editable: false });
+  expect(h.deps.editableAt).toHaveBeenCalledOnce();
 });

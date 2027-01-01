@@ -32,6 +32,7 @@ interface SubscriptionConnectionOptions {
 export interface ConnectionReadOptions extends SubscriptionConnectionOptions {
   allowSideEffects: boolean;
   snapshotOnly?: boolean;
+  backgroundQuota?: { resetProviders?: ReadonlySet<string> };
   waitForDiscovery?: boolean;
   pickerPoolsReady?: boolean;
 }
@@ -67,7 +68,7 @@ export interface ProviderServiceDeps {
   projectCatalog?: (catalog: Catalog, routingCatalog: boolean, include?: (provider: Provider) => boolean, includeLastConfirmed?: boolean) => Catalog;
   refreshPickerPools?: (providers: readonly Provider[], options: ConnectionReadOptions) => Promise<void>;
   connection: ProviderConnectionReaders;
-  genericOAuthConnected?: (providerId: string) => boolean;
+  genericOAuthConnected?: (providerId: string, options?: ConnectionReadOptions) => boolean;
   codexAccountConnected?: (providerId: string, options?: SubscriptionConnectionOptions) => boolean;
   subscriptionPoolConnected?: (providerId: string, options?: SubscriptionConnectionOptions) => boolean;
   subscriptionAccountConnected?: (providerId: string) => boolean;
@@ -137,6 +138,7 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       waitForDiscovery: opts?.snapshotOnly !== true && (discovery ||
         (opts?.allowSideEffects === true && opts?.waitForDiscovery === true)),
       ...subscriptionOptions,
+      ...(opts?.backgroundQuota ? { backgroundQuota: opts.backgroundQuota } : {}),
     };
     const picker = opts?.picker;
     const access = picker ? deps.getModelAccess?.() : undefined;
@@ -211,7 +213,7 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       } else if (p.auth.native === 'codex') {
         connected[p.id] = deps.codexAccountConnected?.(p.id, subscriptionOptions) ?? false;
       } else if ((p.id === PI_GOOGLE_AI_ULTRA_PROVIDER || (p.auth.method === 'oauth' && p.auth.oauth)) && !(p.id in connected)) {
-        connected[p.id] = deps.genericOAuthConnected?.(p.id) ?? false;
+        connected[p.id] = deps.genericOAuthConnected?.(p.id, readOpts) ?? false;
       } else if (isCustomRoutedProvider(p)) {
         connected[p.id] = deps.customApiKeyConnected?.(p) ?? false;
       }

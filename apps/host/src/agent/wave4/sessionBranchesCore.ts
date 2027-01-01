@@ -1,18 +1,16 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { remoteAgentErrorCode } from '@cindy/device-link';
 import type { ForkRequest } from '@cindy/maker-shared/fork-request';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
-import { forkRequestIpcError } from '../../../../desktop/src/main/maker-ipc/forkRequestErrorCore.js';
+import { forkRequestIpcError, sideChatIpcError } from '../../../../desktop/src/main/maker-ipc/forkRequestErrorCore.js';
 import { createForkOrchestration, type ForkOrchestrationPorts } from '../../../../desktop/src/main/maker-orchestration/fork.js';
-import { isForkError } from '../../../../desktop/src/main/maker-orchestration/sessionBranchCreationCore.js';
-import { isIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { SharedWiringServices } from '../../assembly/wiring/services.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { HistoryWriteIsolation } from '../history-write-isolation.js';
 import { openSessionHistoryForkSources, type SettledFork } from '../m9/sessionHistoryForkSources.js';
+import { inheritTaskAccount } from '../turnProviderCore.js';
 
 type Sources = Awaited<ReturnType<typeof openSessionHistoryForkSources>>;
 type SourcePorts = Parameters<typeof openSessionHistoryForkSources>[0];
@@ -78,20 +76,19 @@ export function readSideChatCall(args: readonly unknown[]): { parent: string; ch
 }
 
 function sideChatError(error: unknown): never {
-  if (isIpcError(error) && !isForkError(error)) throw error;
-  const code = (error as { code?: string } | null)?.code;
-  const message = error instanceof Error ? error.message : String(error);
-  if (code === 'SOURCE_NOT_FOUND') throwIpcError('NOT_FOUND', 'Source task is unavailable');
-  if (code === 'REMOTE_NOT_SUPPORTED') throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
-  if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') throwIpcError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
-  const remote = remoteAgentErrorCode(message);
-  throwIpcError('PRECONDITION_FAILED', remote
-    ? `[${remote}] Could not create a side chat from this history`
-    : 'Could not create a side chat from this history');
+  throw sideChatIpcError(error);
+}
+
+const remote = async (): Promise<never> => throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
+
+export function createHostForks(ports: Pick<ForkOrchestrationPorts, 'getMaker' | 'resolveHandoffWindow'>) {
+  return createForkOrchestration({
+    ...ports, inheritTaskAccount,
+    sharedTask: { authorizeHistory: remote, authorizeExecutor: remote, release: remote, invoke: remote },
+  });
 }
 
 export function createSessionBranchExecutor(ports: SessionBranchServices) {
-  const remote = async (): Promise<never> => throwIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
   let runtime: { graph: Graph; executor: Executor; value: HistoryRuntime } | undefined;
   let opened: { snapshot: Snapshot; lease: Lease; hold: number; sources: Promise<Sources>; isolation?: HistoryWriteIsolation } | undefined;
   let retiring = Promise.resolve();
@@ -124,10 +121,7 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
       if (!model || remoteHostId || agentKind === 'acp') return null;
       return graph.contextRecovery.resolveHandoffWindow(id, { agentKind, model, providerId, agentDeviceId });
     };
-    const branches = createForkOrchestration({
-      getMaker: () => maker, resolveHandoffWindow,
-      sharedTask: { authorizeHistory: remote, authorizeExecutor: remote, release: remote, invoke: remote },
-    });
+    const branches = createHostForks({ getMaker: () => maker, resolveHandoffWindow });
     const value: HistoryRuntime = {
       branches, executor, pendingHandoff: ports.pendingHandoff,
       getSession: id => maker.getSession(id),

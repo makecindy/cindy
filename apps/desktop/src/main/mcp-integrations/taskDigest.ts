@@ -175,6 +175,27 @@ const settle = async <T>(read: () => Promise<T>, fallback: T): Promise<T> => {
   }
 };
 
+const RECOVERABLE_LIST_FAILURES = new Set(['INVOKE_TIMEOUT', 'PEER_RESET', 'BACKPRESSURE', 'REMOTE_SHAPE']);
+
+function isRecoverableListFailure(error: unknown): boolean {
+  if (!(error instanceof Error) || error.cause != null) return false;
+  const { code } = error as { code?: unknown };
+  if (typeof code !== 'string' || !RECOVERABLE_LIST_FAILURES.has(code)) return false;
+  for (const [embedded] of error.message.matchAll(/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/gi)) {
+    if (embedded.toUpperCase() !== code) return false;
+  }
+  return true;
+}
+
+function reusableRuntimeActivity(runtime: TaskDigestActivity, facts: TaskDigestSessionFacts): TaskDigestActivity | null {
+  if (runtime.phase === 'error' && !runtime.currentTurnActive) {
+    const at = runtime.lastActivityAtMs;
+    if (typeof at !== 'number' || !Number.isFinite(at) || at <= (facts.clearedAt ?? 0)
+      || at < Math.max(facts.startedAtMs ?? 0, runtime.startedAtMs ?? 0)) return null;
+  }
+  return { ...runtime, currentActionSummary: null };
+}
+
 export function createTaskDigestReader(deps: TaskDigestDeps) {
   return async (args: { sessionId: string; callerSessionId?: string }): Promise<
     { ok: true; digest: TaskDigestWire } | Failure
@@ -202,8 +223,12 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         };
       }
       if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '那台电脑上没有这件任务' };
+      let recoverFromQueue = false;
       const [listed, exchange, prStatus, deviceName, queueState] = await Promise.all([
-        settle(() => remote.readActivity(deviceId, sessionId), null),
+        settle(() => remote.readActivity(deviceId, sessionId).catch((error: unknown) => {
+          recoverFromQueue = isRecoverableListFailure(error);
+          return null;
+        }), null),
         settle(() => remote.readLastExchange(deviceId, sessionId), { lastUserAsk: null, lastAssistantLine: null }),
         settle(() => remote.prStatus(deviceId, sessionId), null),
         settle(() => remote.deviceName(deviceId), null),
@@ -212,15 +237,26 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           { queuedCount: null },
         ),
       ]);
+      const listUnavailable = listed === null && recoverFromQueue && !queueState.queuePaused;
       const checkIdle = !facts.shared && !watched && !!args.callerSessionId
-        && listed?.phase === 'idle' && !listed.currentTurnActive && !listed.currentActionSummary;
+        && (listed
+          ? listed.phase === 'idle' && !listed.currentTurnActive
+          : listUnavailable);
       const checkQueue = !facts.shared && !queueState.queuePaused && !!queueState.queuedCount;
       const runtime = checkIdle || checkQueue
         ? await settle(() => remote.readRuntime?.(deviceId, sessionId, args.callerSessionId) ?? Promise.resolve(null), null)
         : null;
-      const activity = checkIdle && runtime ? runtime : listed;
+      const reused = recoverFromQueue && runtime && !watched && args.callerSessionId && (checkQueue || checkIdle)
+        ? reusableRuntimeActivity(runtime, facts)
+        : null;
+      const runtimeActivity = checkIdle && runtime
+        ? runtime.phase === 'idle' && !runtime.currentActionSummary && listed?.currentActionSummary
+          ? { ...runtime, currentActionSummary: listed.currentActionSummary }
+          : runtime
+        : null;
+      const activity = listed ? (runtimeActivity ?? listed) : reused;
       const phase = watched?.phase ?? fallbackDigestPhase(activity);
-      const error = !facts.shared && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
+      const error = !facts.shared && !reused && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
         ? await settle(() => remote.readError?.(deviceId, sessionId, activity, facts) ?? Promise.resolve(null), null)
         : null;
       const remoteRoute = facts.route ? { ...facts.route } : null;

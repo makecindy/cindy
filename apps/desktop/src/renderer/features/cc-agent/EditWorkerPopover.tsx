@@ -172,7 +172,7 @@ export function EditWorkerPopover({
                       setCustomRole('');
                     }}
                   >
-                    {r}
+                    {t(`orca.createWorker.templates.${r}.name`)}
                   </button>
                 ))}
               </div>

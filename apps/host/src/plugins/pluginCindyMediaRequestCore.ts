@@ -1,6 +1,7 @@
 import type { CindySlotDeps } from '../../../desktop/src/main/cindy-brain/cindySlot.js';
 import type { PluginMediaRequestContext } from '../../../desktop/src/main/model-access/pluginMediaRequest.js';
 import type { HostPluginImageCall } from './pluginCindyImageCore.js';
+import { waitForMediaCatalog } from './pluginMediaCatalogWait.js';
 
 export const HOST_CINDY_MEDIA_REQUEST_KIND = 'media_request';
 
@@ -20,8 +21,19 @@ export function createHostPluginMediaRequests(
   scope: { call(): HostPluginImageCall | undefined },
 ): { deps: Required<Pick<CindySlotDeps, 'dispatchMediaRequest'>> } {
   const dispatchMediaRequest: DispatchMediaRequest = async (request, context) => {
-    if (!(scope.call()?.isLive() ?? false)) return { ok: false, errorCode: 'UNAVAILABLE', message: PAGE_UNAVAILABLE };
-    await ports.prepare().catch(() => undefined);
+    const call = scope.call();
+    const isCallLive = () =>
+      (call?.isLive() ?? false)
+      && !(call?.signal?.aborted ?? false)
+      && !(call?.prepareSignal?.aborted ?? false);
+    const pageUnavailable = () => ({ ok: false as const, errorCode: 'UNAVAILABLE', message: PAGE_UNAVAILABLE });
+    if (!isCallLive()) return pageUnavailable();
+    const waitSignal = call?.prepareSignal && call.signal
+      ? AbortSignal.any([call.prepareSignal, call.signal])
+      : (call?.prepareSignal ?? call?.signal);
+    if (!await waitForMediaCatalog(() => ports.prepare(), waitSignal) || !isCallLive()) {
+      return pageUnavailable();
+    }
     let writer: () => void;
     try {
       writer = ports.captureWriter();
@@ -40,6 +52,7 @@ export function createHostPluginMediaRequests(
           return false;
         }
       },
+      beforeDispatch: () => (isCallLive() ? null : pageUnavailable()),
       writeFence: writer,
     };
     return ports.dispatch(request, hostContext);

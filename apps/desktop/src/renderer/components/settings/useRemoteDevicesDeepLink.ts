@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 
+import { useSettingsSearchParams } from './settingsSearchContext';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { REMOTE_CLOUD_INSTANCES_SECTION } from '@/features/cloud-settings/cloudInstancesLink';
 
@@ -29,7 +30,7 @@ export interface RemoteDevicesDeepLink {
 export function useRemoteDevicesDeepLink(): RemoteDevicesDeepLink {
   const { entry, activation } = useSettingsSearchNavigation();
   const location = useLocation();
-  const navigate = useNavigate();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
 
   const [devicesOpen, setDevicesOpen] = useState(
     () => isDevicesSection(location.search) || restoresDevicesOpen(location.search),
@@ -58,20 +59,13 @@ export function useRemoteDevicesDeepLink(): RemoteDevicesDeepLink {
     if (devicesOpen || !collapseRequestedRef.current) return;
     collapseRequestedRef.current = false;
 
-    const next = new URLSearchParams(location.search);
+    const next = new URLSearchParams(searchParams);
     if (!DEVICES_SECTION_PARAMS.includes(next.get('section') ?? '') && !next.has('devices')) return;
     next.delete('section');
     next.delete('devices');
     next.delete('device');
-    const search = next.toString();
-    navigate(
-      {
-        pathname: location.pathname,
-        search: search ? `?${search}` : '',
-      },
-      { replace: true },
-    );
-  }, [devicesOpen, location.pathname, location.search, navigate]);
+    replaceSearchParams(next);
+  }, [devicesOpen, searchParams, replaceSearchParams]);
 
   return { devicesOpen, toggleDevices, focusDeviceId, focusRequestKey };
 }

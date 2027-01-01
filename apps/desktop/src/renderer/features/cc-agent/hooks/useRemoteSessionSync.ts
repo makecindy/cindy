@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
+import { extractRemoteHistoryError } from '@cindy/maker-shared/message-window';
 
 import { localDeviceControl, useLocalControlEpoch } from '@/features/device-link/localDeviceControl';
 import { createLogger } from '@/lib/logger';
@@ -7,12 +9,32 @@ import { createRemoteSessionSubscription } from '@/lib/remoteSessionSubscription
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getSessionTurnActiveOn } from '@/lib/makerTransport';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { getRemoteResourcePeerEpoch } from '@/features/device-link/remoteResourceCollectionCooldown';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
-import { createRemoteContentRecovery, type RemoteContentRecoveryState } from './remoteContentRecovery';
+import {
+  createRemoteContentRecovery,
+  isTerminalRemoteContentError,
+  remoteContentErrorCode,
+  type RemoteContentRecoveryState,
+} from './remoteContentRecovery';
 
 const log = createLogger('useRemoteSessionSync');
 
 const RECONCILE_DEBOUNCE_MS = 200;
+
+function isTerminalTurnQueryError(error: unknown): boolean {
+  const { code, message } = extractRemoteHistoryError(error);
+  if (code === 'METHOD_NOT_FOUND' || code === 'UNSUPPORTED_CAPABILITY') return false;
+  if (code === 'NOT_FOUND' && /no (?:local ipc )?handler|not registered/i.test(message)) return false;
+  if (
+    (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED')
+    && /channel 'maker:session-in-turn' not allowed/i.test(message)
+  ) {
+    return false;
+  }
+  return isTerminalRemoteContentError(error);
+}
 
 export interface RemoteSyncTarget {
   sessionId: string | undefined;
@@ -244,6 +266,10 @@ export function createRemoteSessionSyncEngine(
 
 export interface RemoteSessionSync {
   contentState: RemoteContentRecoveryState;
+  contentConnection: number | undefined;
+  recheckContent: () => void;
+  syncHalted: boolean;
+  appNotRunning: boolean;
   resync: () => void;
   suspectStall: boolean;
   forceFinalize: () => void;
@@ -255,12 +281,22 @@ export function useRemoteSessionSync(
 ): RemoteSessionSync {
   const controlEpoch = useLocalControlEpoch(deviceId);
   const engineRef = useRef<RemoteSyncEngine | null>(null);
+  const manualResyncRef = useRef<(() => void) | null>(null);
+  const recheckRef = useRef<(() => void) | null>(null);
   const [suspectStall, setSuspectStall] = useState(false);
-  const [content, setContent] = useState({ sessionId, deviceId, state: 'syncing' as RemoteContentRecoveryState });
+  const [content, setContent] = useState({
+    sessionId,
+    deviceId,
+    state: 'syncing' as RemoteContentRecoveryState,
+    halted: false,
+    appNotRunning: false,
+    connection: undefined as number | undefined,
+  });
 
+  const recheckContent = useCallback(() => recheckRef.current?.(), []);
   const resync = useCallback(() => {
     setSuspectStall(false);
-    engineRef.current?.resync();
+    manualResyncRef.current?.();
   }, []);
   const forceFinalize = useCallback(() => {
     if (sessionId) makerChatStore.finalizeStuckRemoteTurn(sessionId);
@@ -271,15 +307,20 @@ export function useRemoteSessionSync(
     setSuspectStall(false);
     if (!sessionId || !deviceId) {
       engineRef.current = null;
+      manualResyncRef.current = null;
       return;
     }
-    setContent({ sessionId, deviceId, state: 'syncing' });
+    setContent({ sessionId, deviceId, state: 'syncing', halted: false, appNotRunning: false, connection: undefined });
     if (controlEpoch === null) return;
     const control = localDeviceControl();
+    const isPeerRevoked = () => !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId);
+    let peerRevoked = isPeerRevoked();
     let relayAvailable: boolean | undefined;
-    let peerAvailable = remoteProjectsStore.getDeviceIds().includes(deviceId);
+    let presentInStore = remoteProjectsStore.getDeviceIds().includes(deviceId);
+    let peerAvailable = presentInStore;
     let peerResponsive: boolean | undefined;
-    const canRead = () => control.epoch(deviceId) === controlEpoch && relayAvailable !== false && peerAvailable && peerResponsive !== false;
+    let contentRead: { connection: number; endedWith?: unknown } | undefined;
+    const canRead = () => control.epoch(deviceId) === controlEpoch && !isPeerRevoked() && relayAvailable !== false && peerAvailable && peerResponsive !== false;
     const subscription = createRemoteSessionSubscription(deviceId, sessionId);
     let disposed = false;
     const subscribe = async () => {
@@ -290,42 +331,148 @@ export function useRemoteSessionSync(
         throw error;
       }
     };
+    const trackContentRead = async (read: Promise<boolean>) => {
+      const current: NonNullable<typeof contentRead> = contentRead = { connection: getRemoteResourcePeerEpoch(deviceId) };
+      try {
+        return await read;
+      } finally {
+        current.endedWith = makerChatStore.getSnapshot(sessionId).messages;
+      }
+    };
+    const reconcileFresh = async () => {
+      try {
+        return await trackContentRead(makerChatStore.reconcileRemoteMessages(sessionId, { freshHistory: true }));
+      } catch (error) {
+        if (!disposed) control.denied(deviceId, controlEpoch, error);
+        throw error;
+      }
+    };
     const recovery = createRemoteContentRecovery({
       canRead,
       subscribe,
-      reconcile: () => makerChatStore.reconcileRemoteMessages(sessionId, { freshHistory: true }),
-      changed: (state) => setContent({ sessionId, deviceId, state }),
+      reconcile: reconcileFresh,
+      changed: (state) => setContent((prev) => ({
+        sessionId,
+        deviceId,
+        state,
+        halted: false,
+        appNotRunning: state === 'syncing' && prev.sessionId === sessionId && prev.deviceId === deviceId && prev.appNotRunning,
+        connection: contentRead?.connection,
+      })),
+      attemptFailed: (error) => {
+        const appNotRunning = isPeerAppNotRunningError(error);
+        setContent((prev) => prev.appNotRunning === appNotRunning ? prev : { ...prev, appNotRunning });
+      },
       completed: (elapsedMs) => {
         log.info('remote content recovered', { elapsedMs });
         engine.handleContentRecovered();
+        makerChatStore.refreshRemoteQueue(sessionId, deviceId);
       },
       phaseCompleted: (phase, elapsedMs) => log.debug('remote recovery phase completed', { phase, elapsedMs }),
+      onHalted: (error) => {
+        setSuspectStall(false);
+        setContent((prev) => ({
+          sessionId,
+          deviceId,
+          connection: undefined,
+          state: prev.sessionId === sessionId && prev.deviceId === deviceId ? prev.state : 'syncing',
+          halted: true,
+          appNotRunning: false,
+        }));
+        if (!disposed) control.denied(deviceId, controlEpoch, error);
+        log.warn('remote content recovery halted', {
+          hostRef: deviceId.slice(0, 8),
+          sessionRef: sessionId.slice(0, 8),
+          code: remoteContentErrorCode(error),
+        });
+      },
+      onUnhalted: () => {
+        setContent((prev) => (
+          prev.sessionId === sessionId && prev.deviceId === deviceId && prev.halted
+            ? { ...prev, halted: false }
+            : prev
+        ));
+      },
     });
+    const recoverFromClosedApp = (error: unknown, expectedGeneration: number) => {
+      if (disposed || expectedGeneration !== recovery.generation() || !recovery.isReady() || !isPeerAppNotRunningError(error)) return;
+      recovery.invalidate(canRead());
+      recovery.request(canRead());
+    };
+    const refreshContent = async (read: Promise<boolean>) => {
+      const gen = recovery.generation();
+      const tracked = trackContentRead(read);
+      const current = contentRead;
+      try {
+        if (!await tracked || current !== contentRead || gen !== recovery.generation()) return;
+        setContent((prev) => prev.connection === current?.connection ? prev : { ...prev, connection: current?.connection });
+      } catch (err) {
+        if (disposed) return;
+        control.denied(deviceId, controlEpoch, err);
+        if (!recovery.halt(err, gen)) recoverFromClosedApp(err, gen);
+      }
+    };
     const engine = createRemoteSessionSyncEngine(
       () => ({ sessionId, deviceId }),
       {
-        canRead,
+        canRead: () => canRead() && !recovery.isHalted(),
         subscribe: () => {
+          if (recovery.isHalted()) return;
           if (!recovery.isReady()) { recovery.request(canRead()); return; }
+          const gen = recovery.generation();
           return subscribe()
-            .catch((err) => log.warn('device-link subscribe(session) failed', err));
+            .catch((err) => {
+              if (disposed) return;
+              if (gen === recovery.generation() && recovery.halt(err, gen)) return;
+              recoverFromClosedApp(err, gen);
+              log.warn('device-link subscribe(session) failed', {
+                hostRef: deviceId.slice(0, 8),
+                sessionRef: sessionId.slice(0, 8),
+                code: remoteContentErrorCode(err),
+              });
+            });
         },
         unsubscribe: () => subscription.release(),
         reconcile: (s) => {
+          if (recovery.isHalted()) return;
           if (!recovery.isReady()) { recovery.request(canRead()); return; }
-          void makerChatStore.reconcileRemoteMessages(s);
+          void refreshContent(makerChatStore.reconcileRemoteMessages(s));
         },
         refreshList: (d) => { if (canRead()) void refreshRemoteDeviceSessions(d, remoteProjectsStore.getDeviceName(d) ?? d); },
         getLastEventAt: (s) => makerChatStore.getLastInboundEventAt(s),
         isRunningNow: (s) => makerChatStore.getSnapshot(s).agentStatus.isRunning,
         queryTurnRunning: async (s) => {
-          return getSessionTurnActiveOn(s, deviceId);
+          const gen = recovery.generation();
+          try {
+            return await getSessionTurnActiveOn(s, deviceId);
+          } catch (err) {
+            if (!disposed) {
+              control.denied(deviceId, controlEpoch, err);
+              if (gen === recovery.generation() && isTerminalTurnQueryError(err)) {
+                recovery.halt(err, gen);
+              }
+              recoverFromClosedApp(err, gen);
+            }
+            throw err;
+          }
         },
         finalize: (s) => {
           makerChatStore.finalizeStuckRemoteTurn(s);
         },
         reconcileForce: (s) => {
-          makerChatStore.reconcileRemoteMessages(s, { force: true });
+          if (recovery.isHalted()) return;
+          const gen = recovery.generation();
+          void makerChatStore.reconcileRemoteMessages(s, { force: true }).catch((err) => {
+            if (disposed) return;
+            control.denied(deviceId, controlEpoch, err);
+            if (gen === recovery.generation() && recovery.halt(err, gen)) return;
+            recoverFromClosedApp(err, gen);
+            log.warn('remote force reconcile failed', {
+              hostRef: deviceId.slice(0, 8),
+              sessionRef: sessionId.slice(0, 8),
+              code: remoteContentErrorCode(err),
+            });
+          });
         },
         onSuspectStall: (s) => {
           setSuspectStall(true);
@@ -334,6 +481,17 @@ export function useRemoteSessionSync(
       },
     );
     engineRef.current = engine;
+    manualResyncRef.current = () => {
+      if (disposed || !canRead()) return;
+      if (recovery.isHalted()) recovery.invalidate(true);
+      engine.resync();
+    };
+    recheckRef.current = () => {
+      if (disposed || !recovery.isReady() || !canRead()) return;
+      if (contentRead?.connection === getRemoteResourcePeerEpoch(deviceId)
+        && (!contentRead.endedWith || contentRead.endedWith === makerChatStore.getSnapshot(sessionId).messages)) return;
+      void refreshContent(makerChatStore.reconcileRemoteMessages(sessionId, { freshHistory: true }));
+    };
 
     recovery.invalidate(canRead());
     engine.subscribeHeavy();
@@ -342,16 +500,47 @@ export function useRemoteSessionSync(
     engine.reconcileOnMount();
 
     const offDevices = remoteProjectsStore.subscribe(() => {
-      const available = remoteProjectsStore.getDeviceIds().includes(deviceId);
-      if (peerAvailable === available) return;
-      peerAvailable = available;
+      const inStore = remoteProjectsStore.getDeviceIds().includes(deviceId);
+      const reappeared = !presentInStore && inStore;
+      presentInStore = inStore;
+      const peerChanged = peerAvailable !== inStore;
+      peerAvailable = inStore;
+      if (peerChanged) {
+        recovery.invalidate(canRead());
+        if (canRead()) engine.handleOnline();
+        return;
+      }
+      if (reappeared && (recovery.isHalted() || !recovery.isReady())) {
+        recovery.invalidate(canRead());
+        if (canRead()) recovery.request(true);
+      }
+    });
+    const offRevoked = revokedDevicesStore.subscribe(() => {
+      const revoked = isPeerRevoked();
+      if (peerRevoked === revoked) return;
+      peerRevoked = revoked;
+      if (revoked) {
+        if (!recovery.isHalted()) recovery.invalidate(false);
+        return;
+      }
+      if (!recovery.isHalted() && recovery.isReady()) return;
       recovery.invalidate(canRead());
-      if (canRead()) engine.handleOnline();
+      if (canRead()) recovery.request(true);
     });
     const offPeerReset = window.electronAPI.deviceLink.onPeerLinkReset?.((p) => {
       if (p.deviceId !== deviceId) return;
-      recovery.invalidate(relayAvailable !== false && peerAvailable !== false && peerResponsive !== false);
+      recovery.invalidate(canRead());
       recovery.request(canRead());
+    });
+    const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.((p) => {
+      if (p.deviceId !== deviceId || !recovery.isHalted()) return;
+      recovery.invalidate(canRead());
+      if (canRead()) recovery.request(true);
+    });
+    const offUntrustedTransport = window.electronAPI.deviceLink.onUntrustedTransportChanged?.((p) => {
+      if (p.deviceId !== deviceId || p.untrusted || !recovery.isHalted()) return;
+      recovery.invalidate(canRead());
+      if (canRead()) recovery.request(true);
     });
     const offStatus = window.electronAPI.deviceLink.onStatusChanged((p) => {
       if (isSharedTaskPeer(deviceId)) return;
@@ -364,18 +553,23 @@ export function useRemoteSessionSync(
       engine.handleOnline();
     });
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged((snap) => {
-      if (snap.deviceId === deviceId) {
-        const available = snap.online && snap.remoteControlEnabled;
-        const changed = peerAvailable !== available;
-        peerAvailable = available;
-        if (changed) recovery.invalidate(canRead());
-      }
+      if (snap.deviceId !== deviceId) return;
+      const available = snap.online && snap.remoteControlEnabled;
+      const changed = peerAvailable !== available;
+      peerAvailable = available;
+      if (changed && (!isPeerRevoked() || !recovery.isHalted())) recovery.invalidate(canRead());
+      if (!available || isPeerRevoked() || recovery.isHalted()) return;
+      if (!changed && recovery.isReady()) return;
       engine.handlePresence(snap.deviceId, snap.online);
     });
     const offResponsiveness = window.electronAPI.deviceLink.onResponsivenessChanged((p) => {
       if (p.deviceId === deviceId) {
         const responsive = !p.unresponsive;
-        if (peerResponsive !== responsive) recovery.invalidate(responsive && p.recovered !== false && relayAvailable !== false && peerAvailable !== false);
+        if (peerResponsive !== responsive) {
+          recovery.invalidate(
+            responsive && p.recovered !== false && !isPeerRevoked() && relayAvailable !== false && peerAvailable !== false,
+          );
+        }
         peerResponsive = responsive;
       }
       if (p.unresponsive || p.recovered === false) return;
@@ -386,17 +580,28 @@ export function useRemoteSessionSync(
       if (!running) setSuspectStall(false);
       engine.handleRunningChange(running);
     });
-    const onFocus = () => engine.handleFocus();
+    const onFocus = () => {
+      if (recovery.isHalted()) {
+        if (canRead()) recovery.probeIfCooldownElapsed(true);
+        return;
+      }
+      engine.handleFocus();
+    };
     window.addEventListener('focus', onFocus);
 
     return () => {
       disposed = true;
+      manualResyncRef.current = null;
+      recheckRef.current = null;
       recovery.dispose();
       offDevices();
+      offRevoked();
       offStatus();
       offPresence();
       offResponsiveness();
       offPeerReset?.();
+      offPeerReopened?.();
+      offUntrustedTransport?.();
       offStore();
       window.removeEventListener('focus', onFocus);
       engine.dispose();
@@ -404,6 +609,10 @@ export function useRemoteSessionSync(
     };
   }, [sessionId, deviceId, controlEpoch]);
 
-  const contentState = content.sessionId === sessionId && content.deviceId === deviceId ? content.state : 'syncing';
-  return { resync, suspectStall, forceFinalize, contentState };
+  const matched = content.sessionId === sessionId && content.deviceId === deviceId;
+  const contentState = matched ? content.state : 'syncing';
+  const syncHalted = matched ? content.halted : false;
+  const appNotRunning = matched ? content.appNotRunning : false;
+  const contentConnection = matched ? content.connection : undefined;
+  return { resync, recheckContent, suspectStall, syncHalted, appNotRunning, forceFinalize, contentState, contentConnection };
 }

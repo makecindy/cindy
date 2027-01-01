@@ -3,9 +3,15 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const settingsDir = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-subagent-model-test-'));
+});
+
 vi.mock('electron', () => ({
   app: {
-    getPath: vi.fn(() => '/tmp/cindy-subagent-model-test'),
+    getPath: vi.fn(() => settingsDir),
   },
 }));
 
@@ -20,7 +26,7 @@ vi.mock('../logger-adapter.js', () => ({
 
 vi.mock('../../ownerContext.js', () => ({
   configureOwnerContext: () => {},
-  ownerScopedPath: (...parts: string[]) => path.join('/tmp/cindy-subagent-model-test', ...parts),
+  ownerScopedPath: (...parts: string[]) => path.join(settingsDir, ...parts),
   ownerGeneration: () => 1,
   hasCommittedOwner: () => true,
 }));
@@ -39,7 +45,6 @@ import {
   type SubagentModelSettings,
 } from '../../../shared/subagentModelSettings';
 
-const settingsDir = '/tmp/cindy-subagent-model-test';
 const settingsFile = path.join(settingsDir, 'subagent-model-settings.json');
 
 function withDefaults(partial: Partial<SubagentModelSettings> = {}): SubagentModelSettings {

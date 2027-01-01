@@ -18,7 +18,11 @@ const h = vi.hoisted(() => ({
   powerOn: vi.fn(),
   owner: 'a',
   generation: 1,
-  remote: [] as string[],
+  remoteProtection: { viewed: new Set<string>(), remoteUnknown: false },
+  remoteProtectionError: null as Error | null,
+  remoteRelaxedListeners: new Set<() => void>(),
+  hostDrafts: [] as string[],
+  hostDraftsError: null as Error | null,
   windows: [] as Array<{
     webContents: {
       id: number;
@@ -43,7 +47,24 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedAppRendererWindow: () => true,
 }));
-vi.mock('../../device-link/subscriptions.js', () => ({ getKnownControllerIds: () => h.remote }));
+vi.mock('../../device-link/subscriptions.js', () => ({
+  getRemoteArchiveProtection: () => {
+    if (h.remoteProtectionError) throw h.remoteProtectionError;
+    return h.remoteProtection;
+  },
+  onRemoteArchiveProtectionRelaxed: (listener: () => void) => {
+    h.remoteRelaxedListeners.add(listener);
+    return () => {
+      h.remoteRelaxedListeners.delete(listener);
+    };
+  },
+}));
+vi.mock('../../maker-ipc/composerDraftSync.js', () => ({
+  getDesktopProtectedComposerDraftSessionKeysSync: () => {
+    if (h.hostDraftsError) throw h.hostDraftsError;
+    return h.hostDrafts;
+  },
+}));
 vi.mock('../service.js', () => ({
   configureTaskArchivePlatform: h.configure,
   refreshTaskArchiveReadiness: h.refresh,
@@ -63,7 +84,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.owner = 'a';
   h.generation = 1;
-  h.remote = [];
+  h.remoteProtection = { viewed: new Set<string>(), remoteUnknown: false };
+  h.remoteProtectionError = null;
+  h.remoteRelaxedListeners.clear();
+  h.hostDrafts = [];
+  h.hostDraftsError = null;
   h.windows = [1, 2].map((id) => ({
     webContents: { id, once: vi.fn(), on: vi.fn(), send: vi.fn() },
   }));
@@ -74,9 +99,9 @@ beforeEach(() => {
     warn: vi.fn(),
   });
   h.refresh.mockImplementation(() => scheduler.setReady(protection().ready));
-  h.requestCheck.mockImplementation(() => {
+  h.requestCheck.mockImplementation((force = true) => {
     h.refresh();
-    scheduler.request();
+    scheduler.request(force);
   });
   registerTaskManagementIpc();
 });
@@ -155,11 +180,35 @@ it('validates day limits before writing and shares the normal settings operation
   expect(h.update).toHaveBeenCalledExactlyOnceWith({ days: 14 });
 });
 
-it('treats unreported remote drafts and a reloading window as unknown', async () => {
-  await report([], []);
+it('merges modern remote viewed sessions and host drafts, fails closed on legacy or unreadable protection, and requests non-forced rechecks on relaxation', async () => {
+  await report(['local-open'], ['local-draft']);
   await report([], [], 1);
-  h.remote = ['controller'];
+
+  h.remoteProtection = { viewed: new Set(['remote-open']), remoteUnknown: false };
+  h.hostDrafts = ['synced-draft'];
+  expect(protection()).toEqual({
+    ready: true,
+    viewed: new Set(['local-open', 'remote-open']),
+    drafts: new Set(['local-draft', 'synced-draft']),
+    remoteUnknown: false,
+  });
+
+  h.remoteProtection = { viewed: new Set(), remoteUnknown: true };
   expect(protection().remoteUnknown).toBe(true);
+
+  h.remoteProtection = { viewed: new Set(), remoteUnknown: false };
+  h.hostDraftsError = new Error('corrupt drafts');
+  expect(protection().remoteUnknown).toBe(true);
+  h.hostDraftsError = null;
+
+  h.remoteProtectionError = new Error('subscription read failed');
+  expect(protection().remoteUnknown).toBe(true);
+  h.remoteProtectionError = null;
+
+  h.requestCheck.mockClear();
+  for (const listener of h.remoteRelaxedListeners) listener();
+  expect(h.requestCheck).toHaveBeenCalledExactlyOnceWith(false);
+
   h.windows[0].webContents.on.mock.calls.find(([name]) => name === 'did-start-loading')![1]();
   expect(protection().ready).toBe(false);
 });

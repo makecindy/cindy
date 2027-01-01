@@ -22,6 +22,7 @@ import {
 import { and, desc, eq, gt, inArray, isNull, lt, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
 import { getDbClient } from './client/current.js';
+import { parseStoredContent } from './mapper.js';
 import { messages, sessions, subagentRunAliases, subagentRuns } from './schema.js';
 
 import { persistSubagentTranscript } from './subagentTranscriptStore.js';
@@ -273,7 +274,7 @@ function capabilitiesForUpdate(
   if (!data || typeof data !== 'object' || Array.isArray(data)) return current;
   if (update.provider === 'acp' && update.reportedActivity) current.reportedActivity = update.reportedActivity;
   const entries = (data as Record<string, unknown>).subagentTranscript;
-  if (update.provider === 'codex' && Array.isArray(entries) && entries.some(entry => children.includes(entry?.childId))) {
+  if ((update.provider === 'codex' || update.provider === 'acp') && Array.isArray(entries) && entries.some(entry => children.includes(entry?.childId))) {
     current.viewFullTranscript = true;
   }
   const context = (data as Record<string, unknown>).subagentParentContext;
@@ -381,7 +382,7 @@ function rowToRun(row: SubagentRunRow, localArtifacts = true): SubagentRun {
       ? parseCapabilities(row.capabilities)
       : {
           ...parseCapabilities(row.capabilities),
-          viewFullTranscript: row.provider === 'codex' && parseCapabilities(row.capabilities).viewFullTranscript,
+          viewFullTranscript: (row.provider === 'codex' || row.provider === 'acp') && parseCapabilities(row.capabilities).viewFullTranscript,
           resume: false,
           steer: false,
           stop: false,
@@ -659,7 +660,11 @@ export async function persistSubagentTaskUpdate(
       mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
       now,
     );
-    await db.update(subagentRuns).set(values).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
+    await db.update(subagentRuns).set({
+      ...values,
+      startedAt: undefined,
+      parentToolUseId: parentToolUseId === existing.parentToolUseId ? undefined : parentToolUseId,
+    }).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
     if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
     return { runId: existing.id, created: false, firstForSession: false };
   }
@@ -978,8 +983,10 @@ export async function getSubagentRunDetail(
     }
   } else if (
     run.capabilities.viewReturnedResult &&
-    row.provider === 'codex' &&
-    row.status === 'completed' &&
+    (
+      (row.provider === 'codex' && row.status === 'completed')
+      || (row.provider === 'acp' && terminal(row.status))
+    ) &&
     row.summary
   ) {
     const bounded = truncateUtf8(row.summary, MAX_RETURNED_RESULT_BYTES);
@@ -1059,8 +1066,7 @@ export async function readClaudeSubagentTranscript(run: SubagentRunDetail, curso
   const page = rows.slice(0, limit);
   const tailCursor = String(page.at(-1)?.index ?? after);
   const entries: SubagentTranscriptEntry[] = page.flatMap((row): SubagentTranscriptEntry[] => {
-    let content;
-    try { content = JSON.parse(row.content); } catch { content = row.content; }
+    const content = parseStoredContent(row.role, row.content);
     const base = { id: row.id, sequence: row.index, occurredAt: row.time };
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse({ role: row.role, content, toolUseId: row.toolId });
@@ -1068,12 +1074,13 @@ export async function readClaudeSubagentTranscript(run: SubagentRunDetail, curso
       return [{ ...base, role: 'tool', toolName: tool.toolName, content: tool.toolName,
         toolCallId: row.toolId ?? undefined, toolPhase: 'start', toolInputJson: truncateUtf8(JSON.stringify(tool.input ?? {}), 16384).value }];
     }
+    const fields = content && typeof content === 'object' ? content as Record<string, unknown> : undefined;
     const text = typeof content === 'string' ? content : Array.isArray(content)
       ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n')
-      : content?.text ?? content?.content ?? '';
+      : fields?.text ?? fields?.content ?? '';
     if (typeof text !== 'string') return [];
     if (row.role === 'tool_result') return [{ ...base, role: 'tool', toolCallId: row.toolId ?? undefined, toolPhase: 'end',
-      content: truncateUtf8(text, 16384).value, isError: content?.isError === true || isSubagentResultError(text) }];
+      content: truncateUtf8(text, 16384).value, isError: fields?.isError === true || isSubagentResultError(text) }];
     return [{ ...base, role: row.role === 'user' ? 'parent' : 'subagent', content: text }];
   });
   return { supported: true, entries, tailCursor, ...(rows.length > limit ? { nextCursor: tailCursor } : {}) };

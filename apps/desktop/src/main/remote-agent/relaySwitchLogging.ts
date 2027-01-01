@@ -1,4 +1,5 @@
 import { performance } from 'node:perf_hooks';
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { createLogger } from '../logger';
 import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, REMOTE_AGENT_CLOSED_REASON, type ProviderGroupFailurePhase } from '../provider-group/failurePolicy';
 import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume';
@@ -16,6 +17,11 @@ type SwitchOutcome = 'classified' | 'ignored' | 'selected' | 'unavailable' | 'is
 type RelaySwitchTarget = 'same-device' | 'other-device' | 'host-local' | 'none' | 'unknown';
 export type RelaySwitchLog = (message: string, fields: Record<string, unknown>) => void;
 
+export interface RelaySwitchOpenTiming {
+  receivedAt: number;
+  upload?: { firstChunkAt: number; lastChunkAt: number; bytes: number; chunks: number };
+}
+
 const localLog = createLogger(RELAY_SWITCH_LOG_SCOPE);
 
 function runRef(runId: string | undefined): string | undefined {
@@ -28,6 +34,7 @@ export function relaySwitchReason(
   failure: InterruptedTurnErrorSignals & { code?: string; name?: string },
   phase: ProviderGroupFailurePhase,
 ): SwitchReason {
+  if (failure.reason === ACP_ACTION_REQUIRED_REASON) return 'other';
   const observed: typeof failure = failure.reason === REMOTE_AGENT_CLOSED_REASON ? { reason: failure.reason } : failure;
   const { code, name, message = '' } = observed;
   const signals = providerGroupFailureSignals({
@@ -91,14 +98,25 @@ export class RelaySwitchTrace {
     this.downstreamRef = runRef(runId);
   }
 
-  record(stage: SwitchStage, outcome: SwitchOutcome, reason: SwitchReason = this.reason): void {
+  private sinceStart(at: number): number {
+    return Math.max(0, Math.round(at - this.start));
+  }
+
+  record(stage: SwitchStage, outcome: SwitchOutcome, reason: SwitchReason = this.reason, open?: RelaySwitchOpenTiming): void {
     if (!this.ref || this.emitted.has(stage)) return;
     this.emitted.add(stage);
     if (stage === 'rejection') this.reasonCode = reason;
     try {
       this.write(RELAY_SWITCH_LOG_EVENT, {
         role: this.role, stage, reason, outcome, target: this.target,
-        elapsedMs: Math.max(0, Math.round(performance.now() - this.start)),
+        elapsedMs: this.sinceStart(performance.now()),
+        ...(open?.upload ? {
+          firstChunkReceivedMs: this.sinceStart(open.upload.firstChunkAt),
+          lastChunkReceivedMs: this.sinceStart(open.upload.lastChunkAt),
+          uploadBytes: open.upload.bytes,
+          uploadChunks: open.upload.chunks,
+        } : {}),
+        ...(open ? { openReceivedMs: this.sinceStart(open.receivedAt) } : {}),
         runRef: this.ref,
         ...(this.origin ? { previousRunRef: this.origin.ref } : {}),
         ...(this.downstreamRef ? { downstreamRunRef: this.downstreamRef } : {}),

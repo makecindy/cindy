@@ -630,7 +630,7 @@ describe('对抗语料 — dotenv 凭证路径', () => {
       .toBe('prompt-each-time');
     expect(classifyShellCommand('date -r.env', roots, { ...opts, platform: 'linux' }))
       .toBe('prompt-each-time');
-    expect(classifyShellCommand('date -f .env 0', roots, { ...opts, platform: 'darwin' }))
+    expect(classifyShellCommand('date -j -f .env 0', roots, { ...opts, platform: 'darwin' }))
       .toBe('auto-approve');
     expect(classifyShellCommand('date -r .env', roots, { ...opts, platform: 'darwin' }))
       .toBe('auto-approve');
@@ -710,7 +710,7 @@ describe('对抗语料 — dotenv 凭证路径', () => {
     ['ag --skip-vcs-ignores API_KEY .', 'auto-approve'],
     ['ag -G --hidden API_KEY .', 'auto-approve'],
     ['ag --ignore --hidden API_KEY .', 'auto-approve'],
-    ['ag --pager --hidden API_KEY .', 'auto-approve'],
+    ['ag --pager --hidden API_KEY .', 'prompt'],
     ['ag --ackmate-dir-filter --hidden API_KEY .', 'auto-approve'],
     ['ag -A --hidden API_KEY .', 'auto-approve'],
     ['ag --hidden --no-recurse API_KEY .', 'auto-approve'],
@@ -844,7 +844,7 @@ describe('对抗语料 — 反向边界:读输入 ≠ 执行输入', () => {
       'GH_EDITOR=vim gh issue create',
       'MANPAGER=cat man ls',
     ];
-    expect(classifyShellCommand('ag --pager less foo .', roots, opts)).toBe('auto-approve');
+    expect(classifyShellCommand('ag --pager less foo .', roots, opts)).toBe('prompt');
     const wrong = commands.filter((c) => classifyShellCommand(c, roots, opts) !== 'prompt');
     expect(wrong, `以下日常写法被误升成红线或误放行:\n${wrong.join('\n')}`).toEqual([]);
   });

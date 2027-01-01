@@ -1,3 +1,4 @@
+import { PEER_NOT_REACHED_MESSAGE, isScopedPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -20,6 +21,11 @@ const PERMANENT_REMOTE_REJECTION_CODES: ReadonlySet<string> = new Set([
 const STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS = [
   'CINDY_UPSTREAM_DISCONNECTED',
   'REMOTE_DAEMON_STOPPED',
+] as const;
+
+const PEER_UPGRADING_MARKERS = [
+  'CINDY_APP_UPGRADING',
+  'CINDY_DAEMON_UPGRADING',
 ] as const;
 
 const NON_UPSTREAM_DISCONNECT_MARKERS = [
@@ -66,6 +72,19 @@ export function isPeerUpstreamDisconnectedError(error: unknown): boolean {
   return STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS.some((marker) => text.includes(marker));
 }
 
+export function isPeerSteadilyUnavailableError(deviceId: string, error: unknown): boolean {
+  if (isPeerUpstreamDisconnectedError(error)) return true;
+  const ipc = extractIpcError(error);
+  return !isScopedPeer(deviceId) && ipc?.code === 'DEVICE_LINK_NOT_CONNECTED'
+    && ipc.message.includes(PEER_NOT_REACHED_MESSAGE);
+}
+
+export function isPeerUpgradingError(error: unknown): boolean {
+  const text = errorCodeAndMessage(error);
+  if (NON_UPSTREAM_DISCONNECT_MARKERS.some((marker) => text.includes(marker))) return false;
+  return PEER_UPGRADING_MARKERS.some((marker) => text.includes(marker));
+}
+
 function currentPeerUpstreamGeneration(deviceId: string): number {
   return Math.max(peerUpstreamGenerations.get(deviceId) ?? 0, peerUpstreamFloor);
 }
@@ -82,8 +101,12 @@ export function recordPeerUpstreamDisconnected(
   deviceId: string,
   error: unknown,
   fence: PeerUpstreamAttemptFence,
+  options?: { includeUpgrading?: boolean },
 ): boolean {
-  if (!isPeerUpstreamDisconnectedError(error)) return false;
+  const matches =
+    isPeerSteadilyUnavailableError(deviceId, error)
+    || (options?.includeUpgrading === true && isPeerUpgradingError(error));
+  if (!matches) return false;
   if (!isDataOwnerGenerationCurrent(fence.owner)) return false;
   if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== fence.lifecycleEpoch) return false;
   if (currentPeerUpstreamGeneration(deviceId) !== fence.generation) return false;
@@ -109,9 +132,19 @@ export function isPeerUpstreamDisconnected(deviceId: string): boolean {
   return true;
 }
 
+const upstreamClearedListeners = new Set<(deviceId: string) => void>();
+
+export function subscribePeerUpstreamCleared(listener: (deviceId: string) => void): () => void {
+  upstreamClearedListeners.add(listener);
+  return () => { upstreamClearedListeners.delete(listener); };
+}
+
 export function clearPeerUpstreamDisconnected(deviceId: string): void {
-  peerUpstreamDisconnectedByDevice.delete(deviceId);
+  const wasDisconnected = peerUpstreamDisconnectedByDevice.delete(deviceId);
   peerUpstreamGenerations.set(deviceId, ++peerUpstreamGenerationSeq);
+  if (wasDisconnected) {
+    for (const listener of upstreamClearedListeners) listener(deviceId);
+  }
 }
 
 export function clearAllPeerUpstreamDisconnected(): void {

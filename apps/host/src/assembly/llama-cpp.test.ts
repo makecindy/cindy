@@ -189,7 +189,8 @@ test('a parent-format installed runtime releases its actual loopback listener fo
   await writeFile(path.join(directory, 'model.json'), JSON.stringify(model));
   const bin = path.join(root, 'listener');
   const listener = "require('node:http').createServer((_,r)=>r.end('ok')).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1')";
-  await writeFile(bin, `#!${process.execPath}\n${listener}\n`, { mode: 0o700 });
+  await writeFile(`${bin}.cjs`, listener);
+  await writeFile(bin, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o700 });
   const manifest = JSON.stringify({ version: 'fixture', binary: 'listener' });
   await writeFile(path.join(root, 'current.json'), manifest);
   const probe = createServer();
@@ -333,4 +334,11 @@ test('status reads the snapshot after a failed drain without reconciling the pro
   f.state.failDispose = false;
   await f.runtime.preflight(route);
   assert.equal(f.state.starts, 2);
+});
+
+test('reuseOnly preflight rejects when the server is stopped without starting it', async t => {
+  const f = await fixture(t);
+  f.runtime.onExecutorAttach({ id: 'first', pid: process.pid });
+  await assert.rejects(f.runtime.preflight(route, { reuseOnly: true }), /BUSY/);
+  assert.equal(f.state.starts, 0);
 });

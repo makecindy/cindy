@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createRemotePluginIconCache,
   normalizeRemotePluginIconCacheData,
+  REMOTE_PLUGIN_ICON_TOUCH_INTERVAL_MS,
   type RemotePluginIconCacheData,
 } from '../remotePluginIconCache.js';
 
@@ -61,5 +62,27 @@ describe('createRemotePluginIconCache', () => {
     expect(createRemotePluginIconCache(store).getForDevice('mac-1')).toEqual({
       refs: [refB, refA], icons: { [refA]: iconA, [refB]: iconB },
     });
+  });
+
+  it('skips rewriting disk when refs and icons are unchanged within the touch interval', async () => {
+    const store = createMemoryStore();
+    const updateSpy = vi.spyOn(store, 'update');
+    let nowMs = 10_000;
+    const cache = createRemotePluginIconCache(store, () => nowMs);
+
+    await cache.putForDevice('mac-1', [refA, refB], { [refA]: iconA, [refB]: iconB });
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    nowMs += 5_000;
+    await cache.putForDevice('mac-1', [refA, refB], {});
+    await cache.putForDevice('mac-1', [refB], { [refB]: iconB });
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    await cache.clearDevice('unknown-device');
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    nowMs += REMOTE_PLUGIN_ICON_TOUCH_INTERVAL_MS;
+    await cache.putForDevice('mac-1', [refA], {});
+    expect(updateSpy).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,8 +1,16 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { RemoteAgentFastPolicy } from '@cindy/device-link';
+import type { ProviderGroupDispatchFastPolicy, ProviderGroupLinkedCommands } from './commandCore.js';
 
 export interface ProviderGroupHostCommandOwner {
   command(ctx: HostIpcHandlerContext, raw: unknown): Promise<unknown>;
   close(): Promise<void>;
+  readonly inbound?: ProviderGroupLinkedCommands;
+  readonly dispatchFastPolicy?: ProviderGroupDispatchFastPolicy;
+  receiveFastPolicy?(origin: string, command: RemoteAgentFastPolicy): Promise<unknown>;
+  forgetFastPolicy?(hostSessionIds: readonly string[]): Promise<void>;
+  startFastPolicyRefresh?(): void;
+  captureShareRecovery?(): (agentDeviceIds: readonly string[]) => Promise<void>;
 }
 
 export interface ProviderGroupHostOwnerSources<Owner extends { close(): Promise<void> }> {
