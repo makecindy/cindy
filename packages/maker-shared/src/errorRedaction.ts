@@ -932,12 +932,15 @@ export function providerGroupCoolingModel(value: unknown): string | undefined {
 export const ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE =
   'This thread is bound to a different account. Select the original subscription and retry the queued message.';
 
+const CLAUDE_AUTH_FAILURE_LEAD_RE = /^Failed to authenticate\.\s+(?=API Error\b)/;
+
 export function localizeSubscriptionAccountError(
   message: string,
   translate: (key: string, options?: { resetAt: string; model?: string }) => string,
   locale?: string,
 ): string | null {
-  const parsed = parseAgentErrorCode(message);
+  const parsed = parseAgentErrorCode(message)
+    ?? parseAgentErrorCode(unwrapUpstreamErrorBody(message.trim().replace(CLAUDE_AUTH_FAILURE_LEAD_RE, '')));
   switch (parsed?.code) {
     case 'REMOTE_AGENT_GROUP_COOLING': {
       const model = providerGroupCoolingModel(/(?:^|\n)model=([^\r\n]{1,512})(?:\n|$)/.exec(parsed.fallback)?.[1]);

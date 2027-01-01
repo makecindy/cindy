@@ -154,6 +154,47 @@ describe('draft attachments after a task moves to another computer', () => {
     ]);
   });
 
+  it.each([
+    ['PDF', 'type', { ...pdf, stagedPath: '/stored-on-b/report.pdf', addedAt: 1 }],
+    ['PDF', 'pick another file', { ...pdf, stagedPath: '/stored-on-b/report.pdf', addedAt: 1 }],
+    ['image with stagedPath and mediaUrl', 'type', { ...image, stagedPath: '/stored-on-b/shot.png', mediaUrl: blobUrl('b'), addedAt: 1 }],
+    ['image with stagedPath and mediaUrl', 'pick another file', { ...image, stagedPath: '/stored-on-b/shot.png', mediaUrl: blobUrl('b'), addedAt: 1 }],
+  ] as const)('keeps %s stored only on computer B after viewing B, then C, then returning here (%s)', async (_name, action, stored) => {
+    hostAttachments = { 'computer-b': [stored] };
+    await openOn('computer-b');
+    await openOn('computer-c');
+    await openOn(null);
+    expect(getDraft(sessionId)?.attachments.map(({ id }) => id)).toEqual([stored.id]);
+    added = [];
+    if (action === 'pick another file') await editDraft({ ...pdf, id: 'new', path: '/picked/new.pdf' });
+    saveDraft(sessionId, {
+      text: plainTextToComposerDocument('a'), attachments: getDraft(sessionId)?.attachments ?? [],
+    });
+    flushComposerDraftPersistence();
+    await settled();
+    await settled();
+    expect(getDraft(sessionId)?.attachments.map(({ id }) => id)).toContain(stored.id);
+    expect(added.filter(({ attachment }) => attachment.id === stored.id)).toEqual([]);
+  });
+
+  it('clears a stored-only attachment when another window clears the local draft', async () => {
+    hostAttachments = { 'computer-b': [{ ...pdf, stagedPath: '/stored-on-b/report.pdf', addedAt: 1 }] };
+    await openOn('computer-b');
+    await openOn('computer-c');
+    await openOn(null);
+    saveDraft(sessionId, {
+      text: plainTextToComposerDocument('a'), attachments: getDraft(sessionId)?.attachments ?? [],
+    });
+    flushComposerDraftPersistence();
+    await settled();
+    await settled();
+    expect(getDraft(sessionId)?.attachments.map(({ id }) => id)).toEqual(['pdf']);
+    pushLocal({ sessionKey: sessionId, op: 'clear', draft: null, revision: 99, updatedAt: 99, clearedAt: 99 });
+    await settled();
+    expect(getDraft(sessionId)?.attachments ?? []).toEqual([]);
+    expect(getDraft(sessionId)?.text ?? null).toBeNull();
+  });
+
   it('drops only the file path of an image whose media address was not rewritten', async () => {
     hostAttachments = {
       'computer-b': [{ ...image, stagedPath: '/stored-on-b/shot.png', mediaUrl: blobUrl('b').replace('cindy-media', 'CINDY-MEDIA'), addedAt: 1 }],
@@ -206,6 +247,22 @@ describe('draft attachments after a task moves to another computer', () => {
     it('drops it once another window removes it', async () => {
       await answerLocally({ op: 'removeAttachment', sessionKey: sessionId, attachmentId: 'pdf', updatedAt: 99 });
       expect(getDraft(sessionId)?.attachments ?? []).toEqual([]);
+    });
+
+    it('does not bring it back after removing it here and then typing', async () => {
+      await editDraft();
+      added = [];
+      saveDraft(sessionId, { text: plainTextToComposerDocument('a'), attachments: [] });
+      flushComposerDraftPersistence();
+      await settled();
+      await settled();
+      expect(getDraft(sessionId)?.attachments ?? []).toEqual([]);
+      saveDraft(sessionId, { text: plainTextToComposerDocument('later'), attachments: [] });
+      flushComposerDraftPersistence();
+      await settled();
+      await settled();
+      expect(getDraft(sessionId)?.attachments ?? []).toEqual([]);
+      expect(added.filter(({ attachment }) => attachment.id === 'pdf')).toEqual([]);
     });
 
     it('does not bring it back with the next text update once it is removed here', async () => {

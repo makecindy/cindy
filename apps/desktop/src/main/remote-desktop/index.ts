@@ -1991,7 +1991,7 @@ export async function requestRemoteDesktop(
 
 function handoffWindowDeps(): Pick<
   DesktopControllerDeps,
-  'handoffWindow' | 'handoffCurrent' | 'handoffEnded'
+  'handoffWindow' | 'handoffCurrent' | 'handoffFinished' | 'handoffEnded'
 > {
   return {
     handoffWindow: async (requestId) => {
@@ -2016,6 +2016,7 @@ function handoffWindowDeps(): Pick<
       };
     },
     handoffCurrent: (requestId) => getInputHandoffService()?.isCurrent(requestId) ?? false,
+    handoffFinished: (requestId) => getInputHandoffService()?.finishedNormally(requestId) ?? false,
     handoffEnded: (requestId) => getInputHandoffService()?.liveViewEnded(requestId),
   };
 }
