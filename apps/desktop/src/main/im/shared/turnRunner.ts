@@ -209,6 +209,7 @@ import {
   remoteAgentFailureLogReason,
   terminalErrorNotice,
   terminalErrorText,
+  personalImTerminalErrorText,
   turnRetryNotice,
   type QuotaFailureNoticeOptions,
 } from './turnRetryNotice';
@@ -6536,7 +6537,7 @@ export function createTurnRunner(
       ? await readLocalSignInEngineAsync(state, failedSession)
       : readLocalSignInEngineForSession(state, failedSession);
     const actionRequired = isActionRequired ? actionRequiredNotice(errData, engine) : null;
-    const msg = options?.displayMessage ?? actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
+    const msg = options?.displayMessage ?? actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? personalImTerminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData) ? {
         ...(await resolveSessionErrorContext(state.makerSession.id)),
