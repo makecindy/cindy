@@ -321,17 +321,19 @@ function renderSession(sessionId = SESSION_A, props: Partial<Parameters<typeof C
   );
 }
 
-function waitForTaskReady(
+function getReadyEditor(
   queuedOrSentText: string,
   pane: HTMLElement = document.body,
   editorSelector = '[contenteditable="true"]',
-): Promise<Element> {
-  return waitFor(() => {
-    const editor = pane.querySelector(editorSelector);
-    expect(editor).toBeTruthy();
-    expect(within(pane).getByText(queuedOrSentText)).toBeTruthy();
-    return editor!;
-  }, { timeout: TASK_READY_TIMEOUT_MS });
+): Element {
+  const editor = pane.querySelector(editorSelector);
+  expect(editor).toBeTruthy();
+  expect(within(pane).getByText(queuedOrSentText)).toBeTruthy();
+  return editor!;
+}
+
+function waitForTaskReady(...target: Parameters<typeof getReadyEditor>): Promise<Element> {
+  return waitFor(() => getReadyEditor(...target), { timeout: TASK_READY_TIMEOUT_MS });
 }
 
 function pressArrowUp(editor: Element): void {
@@ -596,8 +598,10 @@ describe('CCAgentSessionView ArrowUp queued message edit', () => {
 
     const paneA = screen.getByTestId('pane-a');
     const paneB = screen.getByTestId('pane-b');
-    const editorA = await waitForTaskReady('Pane A queued', paneA);
-    const editorB = await waitForTaskReady('Pane B queued', paneB);
+    const [editorA, editorB] = await waitFor(
+      () => [getReadyEditor('Pane A queued', paneA), getReadyEditor('Pane B queued', paneB)],
+      { timeout: TASK_READY_TIMEOUT_MS },
+    );
 
     pressArrowUp(editorA);
     await waitFor(() => {
