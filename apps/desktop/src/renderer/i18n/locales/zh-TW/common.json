@@ -22708,6 +22708,8 @@
       "syncing": "正在同步任務…",
       "suspectStall": "本輪長時間無更新，可能已斷流",
       "syncHalted": "暫時無法同步該任務，已暫停自動重試",
+      "appNotRunning": "這台電腦上的 {{appName}} 沒有執行，請在那台電腦上開啟。",
+      "agentAppNotRunning": "執行 Agent 的電腦上的 {{appName}} 沒有執行，請在那台電腦上開啟。",
       "finalizeStuck": "結束本輪",
       "issue": {
         "auth-failed": "登入已失效，重新登入後才能恢復遠端連線",

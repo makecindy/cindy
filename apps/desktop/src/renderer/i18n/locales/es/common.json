@@ -23123,6 +23123,8 @@
       "syncing": "Sincronizando tarea…",
       "suspectStall": "Este turno lleva un tiempo sin actualizarse; es posible que se haya interrumpido la transmisión",
       "syncHalted": "No se pudo sincronizar esta tarea; el reintento automático está en pausa",
+      "appNotRunning": "{{appName}} no está abierto en ese equipo. Ábrelo allí.",
+      "agentAppNotRunning": "{{appName}} no está abierto en el equipo que ejecuta el Agent. Ábrelo allí.",
       "finalizeStuck": "Finalizar turno",
       "issue": {
         "auth-failed": "Tu sesión de acceso venció. Vuelve a iniciar sesión para restablecer la conexión remota",

@@ -199,6 +199,7 @@ describe('mobile Home connection feedback', () => {
     expect(source).toContain('useDelayedConnectionNotice(showConnectionRow)');
     const row = source.slice(source.indexOf('{showConnectionNotice ? ('), source.indexOf('</ConnectionNoticeOverlay>'));
     expect(row).toMatch(/showHomeSyncAction\s*\?\s*<Pressable/);
+    expect(row).toContain('numberOfLines={connectionAppNotRunning ? 6 : 1}');
     const progress = row.slice(row.indexOf(': showHomeRecoveryProgress ?'));
     expect(progress).toContain('<ConnectionRecoveryProgress');
     expect(progress).not.toContain('onPress');
@@ -265,6 +266,17 @@ describe('Home recovery completion', () => {
     expect(resolveHomeConnectionFeedback(null, recovering)).toEqual({ error: null, deviceRecovery: true });
     expect(resolveHomeConnectionFeedback(stale, recovering)).toEqual({ error: null, deviceRecovery: true });
     expect(resolveHomeConnectionFeedback(stale, recovered)).toEqual({ error: null, deviceRecovery: false });
+  });
+  it('names the computer whose app is not running, and clears once it syncs again', () => {
+    const closed = { deviceId: 'b', deviceName: 'Studio', error: '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED' };
+    expect(resolveHomeConnectionFeedback([stale, closed], recovered, describeRemoteError).error)
+      .toBe(`Studio: ${describeRemoteError(closed.error)}`);
+    const both = resolveHomeConnectionFeedback([closed, { ...closed, deviceId: 'c', deviceName: 'Mini' }], recovered, describeRemoteError);
+    expect(both).toMatchObject({ appNotRunning: true });
+    expect(both.error?.split('\n')).toEqual(['Studio', 'Mini'].map((name) => `${name}: ${describeRemoteError(closed.error)}`));
+    expect(resolveHomeConnectionFeedback([closed], new Set(['b']), describeRemoteError).error).toBeNull();
+    expect(resolveHomeConnectionFeedback(null, recovered, describeRemoteError).error).toBeNull();
+    expect(resolveHomeConnectionFeedback([{ ...closed, error: '[IPC_ERROR] CINDY_APP_UPGRADING' }], recovered).error).toBeNull();
   });
   it('preserves a different device failure in the joined error', () => {
     expect(resolveHomeConnectionFeedback([stale, { deviceId: 'b', deviceName: 'Other', error: 'denied' }], recovered).error).toBe('Other: denied');

@@ -22859,6 +22859,8 @@
       "syncing": "Syncing session…",
       "suspectStall": "This turn hasn't updated in a while — the stream may have dropped",
       "syncHalted": "Unable to sync this session — automatic retry is paused",
+      "appNotRunning": "{{appName}} isn’t running on that computer. Open it there.",
+      "agentAppNotRunning": "{{appName}} isn’t running on the computer that runs the Agent. Open it there.",
       "finalizeStuck": "End turn",
       "issue": {
         "auth-failed": "Sign-in has expired — sign in again to restore the remote connection",

@@ -3615,7 +3615,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const homeRecoveringDeviceIds = new Set(homeSyncDeviceIds.filter((id) => unresponsiveDevices.has(id)
     || recoveringDeviceIds.has(id) || rawDeviceConnectionStates[id] === 'syncing'));
   const homeDeviceUnresponsive = homeSyncDeviceIds.some((id) => unresponsiveDevices.has(id));
-  const { error: connectionError, deviceRecovery: homeDeviceRecovery } = resolveHomeConnectionFeedback(error, homeRecoveringDeviceIds, describeRemoteError);
+  const { error: connectionError, deviceRecovery: homeDeviceRecovery, appNotRunning: homeAppNotRunning = false } = resolveHomeConnectionFeedback(error, homeRecoveringDeviceIds, describeRemoteError);
   const initialHomeSettled = deviceIdentityCacheReady && lastSyncedAt !== null;
   const restoreListPosition = useCallback(() => {
     if (scrollRestored.current || !homeListCacheHydrated || !listViewportHeight.current) return;
@@ -3709,6 +3709,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const connectionTitle = healthCopy?.title ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncing')
     : connectionError ? t('devices.list.syncFailed') : homeConnectionTitle(status, t));
   const connectionCopy = healthCopy?.hint ?? (homeDeviceRecovery ? t('deviceLink.recovery.syncingHint') : connectionError);
+  const connectionAppNotRunning = homeAppNotRunning && connectionCopy === connectionError;
   const emptyStateTitle = initialHomeError ? t('devices.list.syncFailed') : home.emptyTitle;
   const emptyStateCopy = initialHomeError ? (connectionError ?? t('devices.list.requestFailed')) : home.emptyCopy;
   const homeListItemCount = sharedRows.length + sections.reduce((count, section) => count + section.data.length, 0);
@@ -5416,8 +5417,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           testID="connection.banner"
         >
           <StatusDot tone={connectionTone} pulsing={!networkUnavailable && !activeConnectionIssue && status === 'connecting'} />
-          <Text ellipsizeMode="tail" numberOfLines={1} style={styles.connectionText} testID="connection.title">
-            {connectionCopy ? `${connectionTitle} · ${connectionCopy}` : connectionTitle}
+          <Text ellipsizeMode="tail" numberOfLines={connectionAppNotRunning ? 6 : 1} style={styles.connectionText} testID="connection.title">
+            {connectionAppNotRunning ? connectionCopy : connectionCopy ? `${connectionTitle} · ${connectionCopy}` : connectionTitle}
           </Text>
           {homeRejoin.visible ? (
             <ConnectionRejoinButton busy={homeRejoin.busy} onPress={homeRejoin.run} />

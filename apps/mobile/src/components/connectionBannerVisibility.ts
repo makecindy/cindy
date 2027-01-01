@@ -1,6 +1,7 @@
 import { isSharedTaskPeer, type DeviceLinkConnectionIssue } from '@cindy/device-link';
 import {
   isDeviceUnresponsiveRemoteError,
+  isPeerAppNotRunningError,
   isTransientRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
 import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
@@ -20,6 +21,10 @@ export function isOptimisticConnectionError(error: string | null | undefined): b
     || isExpoAndroidDnsFailure(error)
     || isTransientRemoteError(error)
     || isDeviceUnresponsiveRemoteError(error);
+}
+
+function isVisibleConnectionError(error: string): boolean {
+  return isPeerAppNotRunningError(error) || !isOptimisticConnectionError(error);
 }
 
 export function resolveConnectionBannerVisibility(input: {
@@ -73,12 +78,15 @@ export function resolveHomeConnectionFeedback(
   const failures = error === null ? [] : typeof error === 'string'
     ? [{ deviceId: '', deviceName: '', error }] : Array.isArray(error) ? error : [error];
   const manualFailures = failures.filter((failure) => !recoveringDeviceIds.has(failure.deviceId)
-    && !isOptimisticConnectionError(failure.error));
+    && isVisibleConnectionError(failure.error));
+  const shown = manualFailures.slice(0, 2);
+  const appNotRunning = shown.some((failure) => isPeerAppNotRunningError(failure.error));
   return {
-    error: manualFailures.slice(0, 2).map((failure) => {
+    ...(appNotRunning ? { appNotRunning } : {}),
+    error: shown.map((failure) => {
       const message = describe(failure.error);
       return failure.deviceName ? `${failure.deviceName}: ${message}` : message;
-    }).join('；') || null,
+    }).join(appNotRunning ? '\n' : '；') || null,
     deviceRecovery: recoveringDeviceIds.size > 0 && manualFailures.length === 0,
   };
 }
@@ -96,6 +104,5 @@ export function resolveVisibleConnectionError(
   deviceUnresponsive: boolean,
 ): string | null {
   const effective = resolveEffectiveConnectionError(error, deviceUnresponsive);
-  if (!effective || isOptimisticConnectionError(effective)) return null;
-  return effective;
+  return effective && isVisibleConnectionError(effective) ? effective : null;
 }

@@ -23123,6 +23123,8 @@
       "syncing": "Sincronizando tarefa…",
       "suspectStall": "Este turno não é atualizado há algum tempo — o fluxo pode ter sido interrompido",
       "syncHalted": "Não foi possível sincronizar esta tarefa — a nova tentativa automática foi pausada",
+      "appNotRunning": "O {{appName}} não está aberto nesse computador. Abra-o lá.",
+      "agentAppNotRunning": "O {{appName}} não está aberto no computador que executa o Agent. Abra-o lá.",
       "finalizeStuck": "Encerrar turno",
       "issue": {
         "auth-failed": "O login expirou — entre novamente para restaurar a conexão remota",

@@ -504,6 +504,29 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
   });
 
+  it('explains at the task entry that the app on the other computer is not running', async () => {
+    vi.useFakeTimers();
+    state.maker.getSession.mockRejectedValue(new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'));
+    await renderGate();
+    await act(async () => vi.advanceTimersByTimeAsync(7_000));
+    expect(state.maker.getSession).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('deviceLink.remoteError.appNotRunning');
+    expect(container.textContent).not.toContain('session.entry.failed');
+    state.maker.getSession.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await click('session.entryRetry');
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('explains at the buddy entry that the app on the other computer is not running', async () => {
+    vi.useFakeTimers();
+    state.getRemoteResource.mockRejectedValue(new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'));
+    await act(async () => root.render(createElement(CompanionHomeEntryResolver, {
+      deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', onResolved: vi.fn(),
+    })));
+    await act(async () => vi.advanceTimersByTimeAsync(7_000));
+    expect(container.textContent).toContain('deviceLink.remoteError.appNotRunning');
+  });
+
   it.each(['background', 'blur', 'unmount'])('stops cold entry work on %s and fences a late link accept', async change => {
     let accept!: () => void;
     state.openLink.mockReturnValueOnce(new Promise<void>(resolve => { accept = resolve; }));
