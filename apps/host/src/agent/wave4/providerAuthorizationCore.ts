@@ -140,32 +140,28 @@ async function authorize(ports: Ports, entry: Entry, check: () => void): Promise
   }
   if (provider.auth.native === 'codex') {
     const accounts = config.codexAccounts;
-    const cancel = () => accounts.cancelCodexAccountLogin(id);
-    signal.addEventListener('abort', cancel, { once: true });
-    try {
-      let shown: Promise<void> | undefined;
-      const result = await accounts.loginCodexAccount(id, () => current(check), url => {
-        if (url) {
-          shown = open(url);
-          void shown.catch(() => entry.stop.abort());
-        }
-      }, { beforeCommit: async () => { await shown; await beforeCommit(); check(); } });
-      if (!result.ok) return { ok: false, reason: result.reason === 'login_cancelled' ? 'login_cancelled' : 'login_failed' };
-      try {
-        check();
-        if (result.identityChanged) {
-          const previous = await getCustomProvider(id);
-          check();
-          if (previous?.auth?.native !== 'codex' ||
-              !await updateCustomProviderIfUnchanged(id, previous, clearCodexAccountUltrafast(previous), undefined,
-                { assertWritable: check })) deny();
-        }
-      } catch {
-        if (!result.rollbackCredentials?.()) throwIpcError('INTERNAL', 'Provider authorization rollback failed');
-        return { ok: false, reason: 'login_cancelled' };
+    let shown: Promise<void> | undefined;
+    const result = await accounts.loginCodexAccount(id, () => current(check), url => {
+      if (url) {
+        shown = open(url);
+        void shown.catch(() => entry.stop.abort());
       }
-      return { ok: true };
-    } finally { signal.removeEventListener('abort', cancel); }
+    }, { signal, beforeCommit: async () => { await shown; await beforeCommit(); check(); } });
+    if (!result.ok) return { ok: false, reason: result.reason === 'login_cancelled' ? 'login_cancelled' : 'login_failed' };
+    try {
+      check();
+      if (result.identityChanged) {
+        const previous = await getCustomProvider(id);
+        check();
+        if (previous?.auth?.native !== 'codex' ||
+            !await updateCustomProviderIfUnchanged(id, previous, clearCodexAccountUltrafast(previous), undefined,
+              { assertWritable: check })) deny();
+      }
+    } catch {
+      if (!result.rollbackCredentials?.()) throwIpcError('INTERNAL', 'Provider authorization rollback failed');
+      return { ok: false, reason: 'login_cancelled' };
+    }
+    return { ok: true };
   }
   const descriptor = provider.auth.oauth ?? deny();
   const key = provider.source === 'user' ? storedCustomProviderId(id) : id;

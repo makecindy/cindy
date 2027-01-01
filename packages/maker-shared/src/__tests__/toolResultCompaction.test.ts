@@ -200,6 +200,35 @@ describe('tool result diagnostics', () => {
       .toEqual({ isError: true });
   });
 
+  it.each([
+    ['screenshot', 'SCREENSHOT_FRAME_UNVERIFIED'], ['upload', 'UPLOAD_PATH_NOT_ALLOWED'],
+    ['upload', 'UPLOAD_TARGET_UNSUPPORTED'], ['open', 'EXTENSION_TIMEOUT'], ['extract', 'CONTENT_NOT_READY'],
+  ])('retains fixed %s errors without carrying through arbitrary details', (action, error) => {
+    const failure = { action, ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      data: { error, message: 'PRIVATE', cause: 'PRIVATE', reason: 'PRIVATE' } };
+    const diagnostics = extractToolResultDiagnostics(failure);
+    expect(diagnostics).toEqual({ ok: false, errorCode: failure.errorCode, browserError: error });
+    expect(extractToolResultDiagnostics({ ...failure, ok: true })).toEqual({ ok: true, errorCode: failure.errorCode });
+    expect(extractToolResultDiagnostics({ ...failure, tool: 'click' })?.browserError).toBeUndefined();
+    expect(extractToolResultDiagnostics({ ...failure, data: { error: 'PRIVATE' } })?.browserError).toBeUndefined();
+  });
+
+  it('carries only fixed Chrome causes and document reasons through batch and read compaction', () => {
+    expect(extractToolResultDiagnostics(batchFailure({ ok: false, action: 'screenshot',
+      data: { error: 'CHROME_OPERATION_FAILED', cause: 'FRAME_NOT_READY', reason: 'PRIVATE' } })))
+      .toEqual({ ok: false, browserError: 'CHROME_OPERATION_FAILED', browserCause: 'FRAME_NOT_READY',
+        failedStep: 1, completed: 1, total: 3 });
+    expect(extractToolResultDiagnostics({ action: 'read', ok: false, pages: [
+      { ok: false, error: 'ADDRESS_UNVERIFIED', reason: 'DOCUMENT_UNAVAILABLE', cause: 'PRIVATE' },
+    ] })).toEqual({ ok: false, browserError: 'ADDRESS_UNVERIFIED', browserReason: 'DOCUMENT_UNAVAILABLE' });
+  });
+
+  it.each(['FILE_EXISTS', 'BROWSER_RENDER_TIMEOUT', 'BROWSER_SCREENSHOT_TOO_LARGE',
+    'BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE'])('keeps %s when render or screenshot fails', errorCode => {
+    expect(extractToolResultDiagnostics({ ok: false, action: 'render', errorCode, path: 'PRIVATE' }))
+      .toEqual({ ok: false, errorCode });
+  });
+
   it('keeps a browser act or read failure reason only from its own structured field', () => {
     expect(extractToolResultDiagnostics({ ok: false, action: 'act', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
       message: 'PRIVATE', data: { error: 'EVAL_BLOCKED_BY_PAGE' } }))

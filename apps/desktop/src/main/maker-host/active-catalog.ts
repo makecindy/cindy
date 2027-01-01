@@ -1651,6 +1651,9 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
         if (target === undefined) {
           return model.supportsFastMode === true ? { ...model, supportsFastMode: false } : model;
         }
+        if (!members?.length && target && model.supportsFastMode !== false) {
+          return { ...model, fastModelId: target, supportsFastMode: undefined };
+        }
         return { ...model, fastModelId: target,
           supportsFastMode: model.supportsFastMode !== false && Boolean(target &&
             available.has(target.replace(/^xai\//, '')) &&
@@ -2098,6 +2101,10 @@ export function setDiscoveredProviderModels(
   byAgent[agent] = [...models];
   discoveredByProvider.set(providerId, byAgent);
   markChanged();
+}
+
+export function hasXaiAccountModels(providerId: string): boolean {
+  return xaiAccountModels.has(providerId);
 }
 
 export function setXaiDiscoveredModels(models: readonly XaiDiscoveredModel[] | null, providerId = 'xai'): void {

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 
 import { isComposerTypingRecently } from '@/lib/composerTypingActivity';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+import { isPowerSavingMotion } from '@/lib/powerSavingMotion';
 
 export const STREAM_REVEAL = {
   minLagMs: 75,
@@ -220,6 +221,7 @@ export const STREAM_REVEAL_END_DRAIN_MS = 150;
 const FRAME_SLACK_MS = 2;
 const LONG_WAIT_MS = 34;
 const HIDDEN_PUBLISH_MS = 100;
+const POWER_SAVING_PUBLISH_MS = 50;
 
 function runFrame(controller: RevealController, viaFrame = false): void {
   controller.frame = null;
@@ -236,6 +238,7 @@ function runFrame(controller: RevealController, viaFrame = false): void {
     : Math.max(
         streamingRevealPublishInterval(controller.costMs, isComposerTypingRecently(), controller.frameDelayMs),
         hidden ? HIDDEN_PUBLISH_MS : 0,
+        isPowerSavingMotion() ? POWER_SAVING_PUBLISH_MS : 0,
       );
   const wait = controller.lastPublishAt + interval - now;
   if (wait > FRAME_SLACK_MS) {

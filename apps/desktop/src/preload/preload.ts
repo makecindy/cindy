@@ -24,11 +24,14 @@ import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createUnsentWorkBridge } from './unsentWorkBridge';
 import { createComposerClipboardBridge } from './composerClipboard';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
 import { createVoiceInputBridge } from './voiceInputBridge';
 import { createWallpaperOcclusionBridge } from './wallpaperOcclusion';
+import { createLatchedBooleanBridge } from './latchedBoolean';
+import { SCREEN_LOCKED_CHANGE_CHANNEL } from '../shared/screenLock';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
@@ -413,6 +416,8 @@ import type {
   DesktopAccountDeletionConfirmInput,
   DesktopAccountDeletionConfirmResult,
   DesktopAccountDeletionStatusResult,
+  AccountLeavePreview,
+  SharedExecutionConfirmation,
   DesktopAccountSwitcherSnapshot,
   DesktopContactChangeAvailability,
   DesktopContactChangeCodeSent,
@@ -1313,6 +1318,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
   networkFileKey: readNetworkFileKeyFromArgv(process.argv),
   accessibilitySupport: createAccessibilitySupportBridge(),
+  unsentWork: createUnsentWorkBridge(),
   composerClipboard: createComposerClipboardBridge(),
   liveScreenEmbed: createLiveScreenEmbedBridge(),
   liveScreenRelay: createLiveScreenRelayBridge(),
@@ -2518,17 +2524,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('auth:qr-handoff:decide', handoffId, approve),
   authGetCaptchaChallengeUrl: (): Promise<string> =>
     ipcRenderer.invoke('auth:get-captcha-challenge-url'),
-  authLogout: (): Promise<void> => ipcRenderer.invoke('auth:logout'),
-  authListAccounts: (): Promise<DesktopAccountSwitcherSnapshot> =>
-    ipcRenderer.invoke('auth:accounts:list'),
+  authLogout: (options?: SharedExecutionConfirmation): Promise<void> =>
+    options === undefined ? ipcRenderer.invoke('auth:logout') : ipcRenderer.invoke('auth:logout', options),
+  authListAccounts: (input?: AccountLeavePreview): Promise<DesktopAccountSwitcherSnapshot> =>
+    input === undefined ? ipcRenderer.invoke('auth:accounts:list') : ipcRenderer.invoke('auth:accounts:list', input),
   authSyncAccounts: (): Promise<DesktopAccountSwitcherSnapshot> =>
     ipcRenderer.invoke('auth:accounts:sync'),
-  authSwitchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }): Promise<void> =>
+  authSwitchAccount: (accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }): Promise<void> =>
     options === undefined
       ? ipcRenderer.invoke('auth:accounts:switch', accountKey)
       : ipcRenderer.invoke('auth:accounts:switch', accountKey, options),
-  authBeginAddAccount: (): Promise<DesktopLoginActionResult> =>
-    ipcRenderer.invoke('auth:accounts:begin-add'),
+  authBeginAddAccount: (options?: SharedExecutionConfirmation): Promise<DesktopLoginActionResult> =>
+    options === undefined ? ipcRenderer.invoke('auth:accounts:begin-add') : ipcRenderer.invoke('auth:accounts:begin-add', options),
   authCancelAddAccount: (): Promise<void> => ipcRenderer.invoke('auth:accounts:cancel-add'),
   authEnterLocal: () => ipcRenderer.invoke('auth:enter-local'),
   authExitLocal: () => ipcRenderer.invoke('auth:exit-local'),
@@ -4994,6 +5001,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     truncatedColumns: boolean;
   }> => ipcRenderer.invoke('read-spreadsheet-preview', params),
 
+  readDocxPreview: (params: {
+    filePath: string;
+  }): Promise<import('../shared/docxPreview').DocxPreviewData> =>
+    ipcRenderer.invoke('read-docx-preview', params),
+
   peekFileHeader: (params: {
     filePath: string;
     bytes?: number;
@@ -5267,6 +5279,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('toggle-fullscreen'),
 
   onWindowHiddenChange: fanOutWindowHiddenChange,
+  onScreenLockedChange: createLatchedBooleanBridge(SCREEN_LOCKED_CHANGE_CHANNEL),
   ...(process.platform === 'darwin'
     ? { onWallpaperOcclusionChange: createWallpaperOcclusionBridge() }
     : {}),
@@ -5969,7 +5982,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setLifecycleAnnouncement: (enabled: boolean): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-lifecycle-announcement', { enabled }),
     setProviderEnabled: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       enabled: boolean,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-enabled', { provider, enabled }),
@@ -5980,13 +5993,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setXCompanion: (botId: string | null, expectedBotId: string | null): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-x-companion', { botId, expectedBotId }),
     setProviderCompanion: (
-      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom' | 'dingtalk',
+      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom' | 'dingtalk' | 'taptap',
       botId: string | null,
       expectedBotId: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-companion', { provider, botId, expectedBotId }),
     setProviderDefaultWorkspace: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       alias: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-default-workspace', { provider, alias }),
@@ -6001,16 +6014,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:hook-control:revoke-team', { teamId }),
     cancelPendingBind: (): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:cancel-pending-bind'),
-    providerBindStart: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk', scopeId?: string): Promise<{ hook: unknown }> =>
+    providerBindStart: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap', scopeId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-start', { provider, ...(scopeId ? { scopeId } : {}) }),
-    providerBindCancel: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk'): Promise<{ hook: unknown }> =>
+    providerBindCancel: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap'): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-cancel', { provider }),
-    providerBindSelect: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk', bindingId?: string): Promise<{ hook: unknown }> =>
+    providerBindConfirm: (provider: 'taptap', attemptId: string, principalId: string): Promise<{ hook: unknown }> =>
+      ipcRenderer.invoke('maker:hook-control:provider-bind-confirm', { provider, attemptId, principalId }),
+    providerBindSelect: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap', bindingId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-select', { provider, ...(bindingId === undefined ? {} : { bindingId }) }),
-    providerBindRevoke: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk', bindingId?: string): Promise<{ hook: unknown }> =>
+    providerBindRevoke: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap', bindingId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-revoke', { provider, ...(bindingId === undefined ? {} : { bindingId }) }),
     openProviderAction: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       action: 'connect' | 'provider' | 'add-to-group',
       scopeId?: string,
     ): Promise<{ ok: true }> =>
@@ -6235,6 +6250,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener('ssh-device-hosts:changed', listener);
     },
   } satisfies import('../shared/sshAccess').SshDeviceHostsApi,
+
+  agentPowerNotice: {
+    read: () => ipcRenderer.invoke('agent-power-notice:request', 'read'),
+    resumeSpeed: () => ipcRenderer.invoke('agent-power-notice:request', 'resume-speed'),
+    onChanged: (callback: (notice: import('../shared/agentPowerNotice').AgentPowerNotice | null) => void) => {
+      const listener = (_event: unknown, notice: import('../shared/agentPowerNotice').AgentPowerNotice | null) => callback(notice);
+      ipcRenderer.on('agent-power-notice:changed', listener);
+      return () => ipcRenderer.removeListener('agent-power-notice:changed', listener);
+    },
+  } satisfies import('../shared/agentPowerNotice').AgentPowerNoticeApi,
 
   taskManagement: {
     read: () => ipcRenderer.invoke('task-management:request', { operation: 'read' }),

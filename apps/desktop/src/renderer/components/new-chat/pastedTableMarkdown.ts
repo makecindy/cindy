@@ -116,7 +116,38 @@ function normalizeCellWhitespace(raw: string): string {
 }
 
 function escapeMarkdownTableCell(text: string): string {
-  return text.replace(/(\\*)\|/g, (_match, slashes: string) => `${slashes}${slashes}\\|`);
+  return text.replace(/(\\+)\|?|\|/g, (match, slashes = '') =>
+    match.endsWith('|') ? `${slashes}${slashes}\\|` : match,
+  );
+}
+
+function escapeMarkdownLinkMatch(match: string): string {
+  if (match.endsWith('|')) return match;
+  if (match.startsWith('\\')) return match + match;
+  return `\\${match}`;
+}
+
+function escapeMarkdownLinkBoundary(parts: string[]): void {
+  const lastIndex = parts.findLastIndex((part) => part.length > 0);
+  const lastPart = parts[lastIndex];
+  const lastChar = lastPart?.at(-1);
+  if (lastChar !== '!' && lastChar !== '\\') return;
+
+  let offset = lastPart.length - (lastChar === '!' ? 2 : 1);
+  let backslashes = 0;
+  for (let index = lastIndex; index >= 0; index -= 1) {
+    while (parts[index][offset] === '\\') {
+      backslashes += 1;
+      offset -= 1;
+    }
+    if (offset >= 0) break;
+    offset = (parts[index - 1]?.length ?? 0) - 1;
+  }
+  if (lastChar === '\\') {
+    parts.push('\\'.repeat(backslashes));
+  } else if (backslashes % 2 === 0) {
+    parts[lastIndex] = `${lastPart.slice(0, -1)}\\!`;
+  }
 }
 
 function collectCellParts(node: Node, parts: string[]): void {
@@ -163,6 +194,23 @@ function collectCellParts(node: Node, parts: string[]): void {
         parts.push(`[${label.replace(/([[\]\\])/g, '\\$1')}](${href})`);
       }
       return;
+    }
+    if (/^https?:\/\//i.test(href) && URL.canParse(href)) {
+      const rawLabel = linkParts.join('');
+      const label = normalizeCellWhitespace(rawLabel);
+      if (label) {
+        const url = new URL(href).href.replace(
+          /\\+\|?|&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);)/gi,
+          escapeMarkdownLinkMatch,
+        );
+        const destination = /[()]/.test(url) ? `<${url}>` : url;
+        const escapedLabel = label.replace(/\\+\|?|[[\]`*_~<>&]/g, escapeMarkdownLinkMatch);
+        const before = /^\s/.test(rawLabel) ? ' ' : '';
+        const after = /\s$/.test(rawLabel) ? ' ' : '';
+        if (!before) escapeMarkdownLinkBoundary(parts);
+        parts.push(`${before}[${escapedLabel}](${destination})${after}`);
+        return;
+      }
     }
     parts.push(...linkParts);
     return;

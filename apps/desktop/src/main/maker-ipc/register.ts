@@ -54,6 +54,7 @@ import {
   readBoundSubscriptionBelowReserve,
   refreshCodexSourceModels,
   refreshSubscriptionPoolCodexModels,
+  retryUnreachableSubscriptionAccounts,
 } from '../subscription-accounts/runtime.js';
 import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight.js';
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
@@ -1035,6 +1036,7 @@ import {
   writeAgentResourceSetting,
 } from '../maker-host/agent-resource-settings-store.js';
 import { createAgentResourceSettingsIpc } from './agent-resource-settings-ipc.js';
+import { resourceGovernor } from '../resource-governor/index.js';
 import {
   createBotDirectMessageService,
   type BotDirectMessageService,
@@ -1865,6 +1867,7 @@ import { isTextOnlyCodexRoute } from '../maker-host/sessionImageInputCore.js';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError.js';
 import { getActiveCatalog, getXdGatewayModelAccessSnapshot, isXdSilentSwitchPreviewSettled, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
 import { createSilentGatewaySwitchForSend } from './silentGatewaySwitch.js';
+import type { IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { createSubscriptionFastPolicy } from '../maker-host/subscription-fast-policy.js';
 import { DEFAULT_MODEL_COMPACTION_PCT, modelCompactionTarget } from '../../shared/modelContextLimit.js';
 import { resolveModelDefaultContextWindow } from '../maker-host/catalog-to-descriptors.js';
@@ -3364,6 +3367,7 @@ export function notifyNetworkRecoveryConnectivityChange(
   source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change',
 ): void {
   activeConnectivityProbeInvalidated = true;
+  retryUnreachableSubscriptionAccounts();
   networkRecoveryAutoResume.notifyNetworkChanged(source);
   activeStartupAutoResumeRunner?.notifyNetworkChanged();
 }
@@ -4947,8 +4951,15 @@ const agentResourceSettingsIpc = createAgentResourceSettingsIpc({
   assertTrustedSender: (event) =>
     assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),
   readState: readAgentResourceSettingsState,
-  write: writeAgentResourceSetting,
-  reset: resetAgentResourceSettings,
+  write: (key, value) => {
+    writeAgentResourceSetting(key, value);
+    resourceGovernor().refresh();
+  },
+  reset: () => {
+    const settings = resetAgentResourceSettings();
+    resourceGovernor().refresh();
+    return settings;
+  },
 });
 
 function memorySettingsWire() {
@@ -6787,6 +6798,8 @@ function queueLibraryReadonlyExtraDirSync(
 }
 
 let agentInputCoordinatorHolder: AgentInputCoordinator | null = null;
+const isAwaitingCodexAccount: IsAwaitingCodexAccount = (sessionId, source) =>
+  agentInputCoordinatorHolder?.isAwaitingCodexAccount(sessionId, source) ?? false;
 let handoffProvisioningHolder: HandoffProvisioningService | null = null;
 
 export function getHandoffProvisioningService(): HandoffProvisioningService | null {
@@ -14774,6 +14787,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readAutoRebalance: readProviderGroupAutoRebalance,
     writeAutoRebalance: (sessionId) => writeProviderGroupAutoRebalance(sessionId),
     readRebalanceDisabled: readProviderGroupRebalanceDisabled,
+    isAwaitingCodexAccount,
     writeRebalanceEnabled: async (sessionId, enabled) => {
       const ownerScope = captureDataOwnerBroadcastScope();
       await writeProviderGroupRebalanceEnabled(sessionId, enabled);
@@ -14957,6 +14971,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertModelCurrent?: () => void,
     applyOptions?: { restoring?: boolean },
   ) => applyScheduledModelSelection(await resolveScheduledExecutionSelection(sessionId, selection), {
+    restoring: applyOptions?.restoring,
     getTarget: async () => {
       const row = await agentSwitchDeps.getSessionRow(sessionId);
       const permanentBaseline = parseScheduledModelBaseline(row?.scheduledModelBaseline);
@@ -22336,6 +22351,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return { ...bootstrapped, releaseIfCurrent: async () => { await maker.closeSessionIfCurrent(bootstrapped.session); } };
     },
     admitPluginEngineWorker: resolveDispatchedPluginEngine,
+    readLocalPluginEngines: (providerId, model) => listPluginEngineViewsForAdmission(providerId, model),
+    readLocalPluginHostCatalog: () => readLocalPluginHostCatalog(),
+    readRemotePluginEngineSupport: (deviceId) => orcaRemoteWorkers.readRemotePluginEngineSupport(deviceId),
     addOrUpdateWorker: async (worker, check) => {
       await addOrUpdateWorker(worker, check);
     },
@@ -22802,6 +22820,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
     }),
     onSelectionAccepted: (sessionId, expectedBaseline) => updateScheduledPreference(sessionId, null, expectedBaseline),
+    isAwaitingCodexAccount,
     withSessionLock: withSendToSessionLock,
     pickModelGroup: async (groupId, _saved, { localOnly, ...options }) => {
       const pick = await pickModelGroupRoute(groupId, { ...options, ...(localOnly ? { readOnlyLocal: true } : {}) });
@@ -23342,6 +23361,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readDesktopModelGroupTaskAccount,
+        isAwaitingCodexAccount,
         applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
@@ -25626,6 +25646,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         signal: options?.signal, expectedRevision: expectedSwitch, nextInputChars: options?.nextInputChars,
         inputClientId: options?.clientId, scheduled,
         accountReplay: agentInputCoordinatorHolder?.accountSelectionReplay(sessionId, options?.clientId),
+        ...(options?.retryClientId ? { retryClientId: options.retryClientId } : {}),
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
       const pending = scheduled ? readScheduledPendingSwitch(sessionId) : agentSwitchPending.get(sessionId);

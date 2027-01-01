@@ -115,6 +115,7 @@ import { botGroupInputElement, registerBotGroupMemberMention, type BotGroupIniti
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
 import { BotGroupTextEditor } from './BotGroupTextEditor';
 import { botGroupListDoc } from './botGroupEditorText';
+import { useUnsentWork } from '@/lib/unsentWork';
 
 const THREAD_ALL_ALIASES = ['所有人', 'all', 'everyone'] as const;
 
@@ -537,6 +538,7 @@ export function BotGroupComposer({
     return () => window.clearTimeout(timer);
   }, [persistDraft, text, mention.tracked, topicTitle, plugin]);
   useEffect(() => () => persistDraft(textRef.current), [persistDraft]);
+  useUnsentWork('draft', Boolean(text.trim() || topicTitle.trim() || plugin));
 
   useLayoutEffect(() => {
     if (textareaRef.current instanceof HTMLTextAreaElement) fitBotGroupComposerInput(textareaRef.current);

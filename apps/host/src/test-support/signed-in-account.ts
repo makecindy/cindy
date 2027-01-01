@@ -19,7 +19,7 @@ export async function createCredentialStore() {
 export async function hostAuthFetch(input: string | URL | Request, _init?: RequestInit, beforeDispatch?: () => void) {
   const { pathname } = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
   beforeDispatch?.();
-  if (pathname === '/api/auth/refresh') return Response.json({ accessToken: 'fixture-access', refreshToken: 'fixture-refresh', membership });
+  if (pathname === '/api/auth/refresh') return Response.json({ accessToken: process.env.CINDY_TEST_ACCESS_TOKEN ?? 'fixture-access', refreshToken: 'fixture-refresh', membership });
   if (pathname === '/api/me') return Response.json({ membership, passportId: 'fixture-passport', identities: [membership] });
   throw new Error('Unexpected authentication request in the signed-in account fixture');
 }

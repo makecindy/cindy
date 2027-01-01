@@ -161,6 +161,8 @@ import { RemoteAccessGuide } from '@/components/RemoteAccessGuide';
 import { RecapTicket } from '@/recap/RecapTicket';
 import { DrawerUsage } from '@/widgets/UsageDashboard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
+import { HomeDrawerEdgeContext } from './homeDrawerEdge';
+import { useHomeDrawerPull } from './useHomeDrawerPull';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
 import { promptTestFlightUpdate } from '@/update/useTestFlightUpdatePrompt';
 import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
@@ -3446,7 +3448,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     () => applyHomeContentFilters(sharedGroup.home, contentFilters, filterTick || Date.now()),
     [contentFilters, filterTick, sharedGroup.home],
   );
-  const teammatesSectionVisible = indexedSearch.activeFilterCount === 0 && displayedStatus !== 'archived';
+  const teammatesSectionVisible = displayedStatus !== 'archived'
+    && (indexedSearch.activeFilterCount === 0 || !shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status));
   const hideTeammatesEmptyState =
     teammatesSectionVisible &&
     !searchQuery.trim() &&
@@ -5229,10 +5232,26 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     </HomeListViewportContext.Provider>
     </HomeRowDisplayContext.Provider>
   );
+  const drawerPull = useHomeDrawerPull({
+    enabled: !sidebarNavigation && active && screenFocused && homeAppActive && !yielding
+      && !searchVisible && !chromeMenuOpen && !deviceMenuOpen && !accountSwitcherOpen
+      && !projectDrag && !pinnedDrag && !projectOptionsTarget && !deviceOptionsTarget && !pinnedOptionsOpen
+      && !actionSheetSession && !renameSessionTarget && !snoozeSessionTarget && !revokedTipDeviceId,
+    systemGestureLeft: homeGeometry.systemGestureLeft,
+    listLeft: edgePadding.paddingLeft,
+    onBegin: () => swipeRegistry.closeOpenRow(),
+    onOpen: openChromeMenu,
+  });
   const homeListNode = (
     <WallpaperContext.Provider value={listWallpaper}>
       <OrcaLeadRunningSessions.Provider value={orcaLeadRunningIds}>
-        <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+        <HomeDrawerEdgeContext.Provider value={drawerPull.rowInset}>
+          <GestureDetector gesture={drawerPull.gesture}>
+            <View collapsable={false} style={{ flex: 1 }}>
+              <MobilePluginSessionCatalog targets={pluginCatalogTargets}>{homeListContent}</MobilePluginSessionCatalog>
+            </View>
+          </GestureDetector>
+        </HomeDrawerEdgeContext.Provider>
       </OrcaLeadRunningSessions.Provider>
     </WallpaperContext.Provider>
   );
@@ -5480,7 +5499,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         topOffset={chromeHeight}
         visible={deviceMenuOpen}
       />}</MountOnFirstOpen>
-      <MountOnFirstOpen open={chromeMenuOpen}>{() => <HomeChromeDrawer
+      <MountOnFirstOpen open={chromeMenuOpen || drawerPull.pulling}>{() => <HomeChromeDrawer
+        pulling={drawerPull.pulling}
+        pullProgress={drawerPull.progress}
         accountAvatar={user && <View accessible accessibilityRole="image"
           accessibilityLabel={t('deviceLink.avatarConnection.label')} accessibilityValue={{ text: avatarValue }}>
           <HomeConnectionAvatar size="regular" imageUrl={avatarImage} name={avatarName}
@@ -6996,7 +7017,7 @@ function HomeSessionRowInner({
   const preview = group
     ? null
     : buildRemoteSessionCardPreview(
-        loadedMessagePreview === undefined || loadedMessagePreview === item.messagePreview
+        loadedMessagePreview === undefined || loadedMessagePreview === item.messagePreview || 'searchFocusClientId' in item
           ? item
           : { ...item, messagePreview: loadedMessagePreview },
         { running, pinnedCard: pinnedView === 'card', runningStep },

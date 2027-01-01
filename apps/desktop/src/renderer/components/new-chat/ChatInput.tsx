@@ -111,6 +111,7 @@ import {
 } from './composerAtCompletionRange';
 
 const NONE_TRIGGER: TriggerState = { kind: 'none' };
+const EMPTY_AT_STATE: AtPanelState = { kind: 'ready', items: [], truncated: false };
 let activePermissionShortcutToastId: string | null = null;
 
 import { cn } from '@/lib/utils';
@@ -3206,6 +3207,11 @@ export function ChatInput({
     });
   }, [onBeforeVoiceInputStart, voiceInput.start, voiceInputSettings.playInteractionSound]);
 
+  const handleVoiceInputButtonStart = useCallback((): boolean => {
+    if (editor && !editor.isDestroyed && editor.isEditable && !editor.isFocused) editor.view.focus();
+    return handleVoiceInputStart();
+  }, [editor, handleVoiceInputStart]);
+
   const playVoiceInputEndCueNow = useCallback(() => {
     if (!voiceInputSettings.playInteractionSound) return;
     playVoiceInputEndCue();
@@ -4661,6 +4667,13 @@ export function ChatInput({
   );
 
   const [atState, setAtState] = useState<AtPanelState>({ kind: 'loading' });
+  const latestAtStateRef = useRef(atState);
+  const updateAtState = useCallback((next: AtPanelState | ((prev: AtPanelState) => AtPanelState)) => {
+    const resolved = typeof next === 'function' ? next(latestAtStateRef.current) : next;
+    if (resolved === latestAtStateRef.current) return;
+    latestAtStateRef.current = resolved;
+    setAtState(resolved);
+  }, []);
   const atScanSeqRef = useRef(0);
   const [atRequestSource] = useState(() => crypto.randomUUID());
   const atLastScanQueryRef = useRef('');
@@ -4677,22 +4690,25 @@ export function ChatInput({
 
   const runAtScan = useCallback(
     (query?: string, reservedSeq?: number) => {
+      const normalizedQuery = query?.trim() ?? '';
       if (isRemoteSession) {
         atScanSeqRef.current += 1;
-        setAtState({ kind: 'ready', items: [], truncated: false });
+        atLastScanQueryRef.current = normalizedQuery;
+        updateAtState(EMPTY_AT_STATE);
         return;
       }
       const remoteDeviceId =
         deviceLinkDeviceId ?? (sessionId ? getSessionDeviceId(sessionId) : undefined);
       if (isSharedTaskPeer(remoteDeviceId)) {
         atScanSeqRef.current += 1;
-        setAtState({ kind: 'ready', items: [], truncated: false });
+        atLastScanQueryRef.current = normalizedQuery;
+        updateAtState(EMPTY_AT_STATE);
         return;
       }
-      const normalizedQuery = query?.trim() ?? '';
       if (remoteDeviceId && !workingDir?.trim() && !normalizedQuery) {
         atScanSeqRef.current += 1;
-        setAtState({ kind: 'ready', items: [], truncated: false });
+        atLastScanQueryRef.current = normalizedQuery;
+        updateAtState(EMPTY_AT_STATE);
         return;
       }
       const seq = reservedSeq ?? ++atScanSeqRef.current;
@@ -4704,11 +4720,12 @@ export function ChatInput({
         ? peekCachedAtBaseScan(workingDir ?? '', paletteAgentKind, remoteDeviceId, includeLocalContext, scanOwner)
         : null;
       atLastScanQueryRef.current = normalizedQuery;
-      setAtState((prev) => {
+      updateAtState((prev) => {
         if (prev.kind === 'ready' && normalizedQuery) {
-          return { ...prev, searching: true };
+          return prev.searching ? prev : { ...prev, searching: true };
         }
         if (cachedBase) {
+          if (prev.kind === 'ready' && prev.searching && prev.items === cachedBase.items) return prev;
           return {
             kind: 'ready',
             items: cachedBase.items,
@@ -4717,7 +4734,7 @@ export function ChatInput({
             searching: true,
           };
         }
-        return { kind: 'loading' };
+        return prev.kind === 'loading' ? prev : { kind: 'loading' };
       });
       scanAtResources(
         workingDir ?? '',
@@ -4733,7 +4750,7 @@ export function ChatInput({
           unnamedLabel: t('ccAgent.common.unnamedSession'),
           onPartial: (partial) => {
             if (atScanSeqRef.current !== seq || !partial.success) return;
-            setAtState((prev) => ({
+            updateAtState((prev) => ({
               kind: 'ready',
               items:
                 preservePreviousItems && prev.kind === 'ready'
@@ -4749,9 +4766,9 @@ export function ChatInput({
           if (atScanSeqRef.current !== seq) return;
           if (!res.success) {
             if (!cachedBase) {
-              setAtState({ kind: 'error', message: res.error ?? 'scan failed' });
+              updateAtState({ kind: 'error', message: res.error ?? 'scan failed' });
             } else {
-              setAtState({
+              updateAtState({
                 kind: 'ready',
                 items: cachedBase.items,
                 warning: cachedBase.error,
@@ -4763,7 +4780,7 @@ export function ChatInput({
           if (!normalizedQuery) {
             rememberAtBaseScan(workingDir ?? '', paletteAgentKind, remoteDeviceId, includeLocalContext, res, scanOwner);
           }
-          setAtState({
+          updateAtState({
             kind: 'ready',
             items: res.items,
             warning: res.error,
@@ -4773,10 +4790,10 @@ export function ChatInput({
         .catch((err: unknown) => {
           if (atScanSeqRef.current !== seq) return;
           const m = err instanceof Error ? err.message : String(err);
-          setAtState({ kind: 'error', message: m });
+          updateAtState({ kind: 'error', message: m });
         });
     },
-    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, atRequestSource, t],
+    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, atRequestSource, t, updateAtState],
   );
 
   const syntheticAtQuery = useMemo(
@@ -4999,25 +5016,23 @@ export function ChatInput({
     : slashFocus;
   const inlineFrom = inlineSkill ? trigger.from : null;
   const inlineQuery = inlineSkill ? trigger.query : null;
-  useEffect(() => setInlineFocus(null), [inlineFrom, inlineQuery]);
+  useEffect(() => {
+    if (inlineFocus !== null) setInlineFocus(null);
+  }, [inlineFrom, inlineQuery]);
   const [atFocus, setAtFocus] = useState(0);
 
-  useEffect(() => {
-    setSlashFocus((current) =>
-      current >= filteredCommands.length ||
-      (filteredCommands[current] && isSlashCommandUnavailable(filteredCommands[current]))
-        ? firstAvailableSlashCommandIndex(filteredCommands)
-        : current,
-    );
-  }, [filteredCommands]);
-  useEffect(() => {
-    if (
-      atFocus >= filteredAt.length ||
-      (filteredAt[atFocus] && isComposerSuggestionEntryDisabled(filteredAt[atFocus]))
-    ) {
-      setAtFocus(firstEnabledSuggestionIndex(filteredAt));
-    }
-  }, [filteredAt, atFocus]);
+  const validSlashFocus =
+    slashFocus >= filteredCommands.length ||
+    (filteredCommands[slashFocus] && isSlashCommandUnavailable(filteredCommands[slashFocus]))
+      ? firstAvailableSlashCommandIndex(filteredCommands)
+      : slashFocus;
+  if (validSlashFocus !== slashFocus) setSlashFocus(validSlashFocus);
+  const validAtFocus =
+    atFocus >= filteredAt.length ||
+    (filteredAt[atFocus] && isComposerSuggestionEntryDisabled(filteredAt[atFocus]))
+      ? firstEnabledSuggestionIndex(filteredAt)
+      : atFocus;
+  if (validAtFocus !== atFocus) setAtFocus(validAtFocus);
   useEffect(() => {
     if (atQueryScanTimerRef.current !== null) {
       window.clearTimeout(atQueryScanTimerRef.current);
@@ -5028,7 +5043,7 @@ export function ChatInput({
     if (normalizedQuery === atLastScanQueryRef.current) return;
     atLastScanQueryRef.current = normalizedQuery;
     const seq = ++atScanSeqRef.current;
-    setAtState((prev) => (prev.kind === 'ready' ? { ...prev, searching: true } : prev));
+    updateAtState((prev) => (prev.kind === 'ready' && !prev.searching ? { ...prev, searching: true } : prev));
     atQueryScanTimerRef.current = window.setTimeout(
       () => {
         atQueryScanTimerRef.current = null;
@@ -5048,14 +5063,14 @@ export function ChatInput({
   const [suppressedAtAt, setSuppressedAtAt] = useState<number | null>(null);
   useEffect(() => {
     if (trigger.kind === 'none') {
-      setSuppressedSlashAt(null);
-      setSuppressedAtAt(null);
+      if (suppressedSlashAt !== null) setSuppressedSlashAt(null);
+      if (suppressedAtAt !== null) setSuppressedAtAt(null);
       return;
     }
-    if (trigger.kind === 'slash' && suppressedSlashAt !== trigger.from) {
+    if (trigger.kind === 'slash' && suppressedSlashAt !== null && suppressedSlashAt !== trigger.from) {
       setSuppressedSlashAt(null);
     }
-    if (trigger.kind === 'at' && suppressedAtAt !== trigger.from) {
+    if (trigger.kind === 'at' && suppressedAtAt !== null && suppressedAtAt !== trigger.from) {
       setSuppressedAtAt(null);
     }
   }, [trigger, suppressedSlashAt, suppressedAtAt]);
@@ -10182,7 +10197,7 @@ export function ChatInput({
                         (voiceInput.isBusy && !voiceBusyOnCurrentComposer)
                       }
                       shortcutLabel={voiceInputShortcutLabel}
-                      onStart={handleVoiceInputStart}
+                      onStart={handleVoiceInputButtonStart}
                       onHoldChange={setVoiceButtonHolding}
                       emptyComposer={voiceHintEmpty}
                       onStop={handleVoiceInputPlainStop}
