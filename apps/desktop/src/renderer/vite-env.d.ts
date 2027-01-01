@@ -4736,10 +4736,11 @@ interface ElectronAPI {
     source(kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }>;
     managedCli?(
       kind: 'claude-code' | 'codex',
-      action: 'get' | 'uninstall' | 'install',
+      action: 'get' | 'uninstall' | 'install' | 'wait-install',
     ): Promise<{
       disabled: boolean;
       lockedByEnv: boolean;
+      installing?: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
     }>;
