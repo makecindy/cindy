@@ -590,7 +590,9 @@ function workspaceScheduleCommandRebinder(
   const inPhysicalGuestWorkspace = guestAdoptionPathMatcher(guestRoots.map((root) => realLocalPath(root) ?? root));
   const guestProfile = guestPartnerRoot ? path.dirname(guestPartnerRoot) : undefined;
   const inGuestProfile = guestAdoptionPathMatcher(guestProfile ? [guestProfile, realLocalPath(guestProfile) ?? guestProfile] : []);
-  const leftInPlace = guestAdoptionPathMatcher(workspaces.flatMap(({ uncopiedFiles }) => uncopiedFiles ?? []));
+  const skippedFiles = [...new Set(workspaces.flatMap(({ uncopiedFiles }) => uncopiedFiles ?? []))];
+  const leftInPlace = guestAdoptionPathMatcher(skippedFiles);
+  let skippedCanonicalNames: Set<string | null> | undefined;
   return (command: string, cwd: string | null, allowDirectExecutable = false) =>
     rebindPreRunHookScript(command, (script, canRewrite, requiresExecutable) => {
       const absolute = path.isAbsolute(script);
@@ -613,6 +615,9 @@ function workspaceScheduleCommandRebinder(
       const physicalTarget = realLocalPath(target);
       if (!physicalSource || !physicalTarget || inPhysicalGuestWorkspace(physicalTarget) ||
           physicalSource !== realLocalPath(path.resolve(source))) throw unavailableScheduleBinding();
+      if (skippedFiles.length && (skippedCanonicalNames ??= new Set(skippedFiles.map(realLocalPath))).has(physicalSource)) {
+        throw unavailableScheduleBinding();
+      }
       try {
         if (!lstatSync(target, { bigint: true }).isFile()) throw unavailableScheduleBinding();
         if (requiresExecutable) {

@@ -386,7 +386,7 @@ export function rebindPreRunHookScript(
       ? !/^(?:[#~]|[A-Za-z_][A-Za-z_0-9]*=)|[*?[{\\]/.test(token[3])
       : !token[1]?.includes('\\');
     const canRewrite = supported && (!posixDirect || literalPosixOperand) &&
-      tokenizeSimpleHookCommand(command)?.[index] === scriptPath;
+      tokenizeSimpleHookCommand(command, process.platform, posixDirect)?.[index] === scriptPath;
     const binding = rebind(scriptPath, canRewrite, posixDirect);
     if (binding === scriptPath) return command;
     return prefix + shellQuotePath(binding) + command.slice(token.index + token[0].length);
@@ -410,14 +410,17 @@ const PR_GATE_NUMERIC_FLAGS = new Set([
 function tokenizeSimpleHookCommand(
   command: string,
   platform: NodeJS.Platform = process.platform,
+  allowQuotedPercentArguments = false,
 ): string[] | null {
-  if (!command || /[\r\n$`%]/.test(command)) return null;
+  const quotedPercentAllowed = allowQuotedPercentArguments && platform !== 'win32';
+  if (!command || /[\r\n$`]/.test(command) || (!quotedPercentAllowed && command.includes('%'))) return null;
   const tokens: string[] = [];
   let current = '';
   let inToken = false;
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i]!;
+    if (ch === '%' && (quote === null || tokens.length === 0)) return null;
     if (quote === "'") {
       if (ch === "'") {
         quote = null;
@@ -462,7 +465,7 @@ function tokenizeSimpleHookCommand(
       continue;
     }
     if (ch === '\\' && platform !== 'win32') {
-      if (i + 1 >= command.length) return null;
+      if (i + 1 >= command.length || command[i + 1] === '%') return null;
       current += command[i + 1]!;
       i += 1;
       inToken = true;

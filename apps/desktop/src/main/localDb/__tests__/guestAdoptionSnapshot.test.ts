@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, promises as fsPromises, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, promises as fsPromises, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -328,6 +328,7 @@ describe('guest adoption snapshot', () => {
     ['comma', ''], ['comma', '.sh'], ['unicode', ''],
     ['node-option', '.cjs'], ['node-preload', '.cjs'], ['guest-preload', '.cjs'],
     ['node-conditions', '.cjs'],
+    ['aliased-collision', '.cjs'], ['hardlink-control', '.cjs'], ['percent', '.sh'],
   ])(
     'validates direct and interpreted script bindings before publishing (%s%s)', async (scenario, extension) => {
       const userData = path.join(dir, 'script-binding-' + scenario + extension);
@@ -338,14 +339,17 @@ describe('guest adoption snapshot', () => {
         scenario === 'external' ? path.relative(guest, external) : scenario === 'node-conditions' ? external :
           scenario === 'absolute' || scenario === 'node-option' || scenario === 'node-preload' || scenario === 'guest-preload'
             ? path.join(guest, 'job fixture' + extension) :
-          scenario === 'comma' ? './job,local' + extension : scenario === 'unicode' ? './任务-📁' : './job' + extension;
-      const script = path.resolve(guest, operand);
-      const adoptedScript = path.join(owner, path.relative(guest, script));
+          scenario === 'comma' ? './job,local' + extension : scenario === 'unicode' ? './任务-📁' :
+            scenario === 'aliased-collision' ? './JOB.cjs' : scenario === 'hardlink-control' ? './linked.cjs' : './job' + extension;
+      const checksCollisionAlias = scenario === 'aliased-collision' || scenario === 'hardlink-control';
+      const script = path.resolve(guest, checksCollisionAlias ? 'job.cjs' : operand);
+      const adoptedScript = path.join(owner, path.relative(guest, path.resolve(guest, operand)));
       const preload = path.join(scenario === 'guest-preload' ? guest : userData, 'shared preload.cjs');
       const usesPreload = scenario === 'node-preload' || scenario === 'guest-preload';
       const interpreter = usesPreload ? `node --no-warnings --require ${shellQuotePath(preload)} ` :
         scenario === 'node-option' ? 'node --no-warnings ' :
-          scenario === 'node-conditions' ? 'node --conditions development ' : scenario === 'interpreter' ? 'node ' : '';
+          scenario === 'node-conditions' ? 'node --conditions development ' :
+            scenario === 'interpreter' || checksCollisionAlias ? 'node ' : '';
       const mode = scenario === 'non-executable' || interpreter ? 0o600 : 0o700;
       const fixture = (label: string) => `#!${process.execPath}\nconsole.log(JSON.stringify({protocol:'cindy-script/1',type:'complete',resultText:${JSON.stringify(label)}+':'+process.argv[2]}))\n`;
       mkdirSync(guest, { recursive: true });
@@ -358,15 +362,26 @@ describe('guest adoption snapshot', () => {
       } else {
         writeFileSync(script, fixture('source'), { mode });
       }
+      const aliasesSkippedName = scenario === 'aliased-collision' && existsSync(path.resolve(guest, operand));
+      if (scenario === 'aliased-collision' && !aliasesSkippedName) {
+        writeFileSync(path.resolve(guest, operand), fixture('independent'), { mode });
+      }
+      if (scenario === 'hardlink-control') linkSync(script, path.resolve(guest, operand));
+      const existingScript = path.join(owner, 'job.cjs');
+      if (checksCollisionAlias) {
+        mkdirSync(owner, { recursive: true });
+        writeFileSync(existingScript, fixture('existing'));
+      }
       if (scenario === 'collision') {
         mkdirSync(owner, { recursive: true });
         writeFileSync(adoptedScript, fixture('collision'), { mode: 0o700 });
       }
       if (scenario === 'directory') mkdirSync(adoptedScript, { recursive: true });
-      const literalArg = scenario === 'node-conditions' ? path.join(guest, 'user data.json') : 'literal arg';
-      const suffix = scenario === 'node-conditions' ? ' ' + shellQuotePath(literalArg) : ' "literal arg"';
+      const literalArg = scenario === 'node-conditions' ? path.join(guest, 'user data.json') :
+        scenario === 'percent' ? '100%' : 'literal arg';
+      const suffix = scenario === 'node-conditions' || scenario === 'percent' ? ' ' + shellQuotePath(literalArg) : ' "literal arg"';
       const command = interpreter +
-        (scenario === 'comma' || scenario === 'unicode' ? operand : shellQuotePath(operand)) + suffix;
+        (scenario === 'comma' || scenario === 'unicode' || scenario === 'percent' ? operand : shellQuotePath(operand)) + suffix;
       const target = freshDb();
       const db = createBetterSqliteDatabase(target);
       try {
@@ -383,6 +398,13 @@ describe('guest adoption snapshot', () => {
           projects: false, memory: false, partners: true,
         });
         const prune = () => pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
+        if (checksCollisionAlias) expect(workspaces[0]?.uncopiedFiles).toContain(script);
+        if (aliasesSkippedName) {
+          await expect(prune()).rejects.toThrow(/cannot publish/i);
+          expect(drizzle(db).select().from(schedules).get()?.workingDir).toBe(guest);
+          expect(readFileSync(existingScript, 'utf8')).toBe(fixture('existing'));
+          return;
+        }
         if (['collision', 'symlink', 'directory', 'non-executable', 'guest-preload'].includes(scenario)) {
           await expect(prune()).rejects.toThrow(/cannot publish/i);
           expect(drizzle(db).select().from(schedules).get()?.workingDir).toBe(guest);
@@ -401,6 +423,7 @@ describe('guest adoption snapshot', () => {
         expect(await runner.fire(schedule, {
           runId: 'fixture-relative', firedAt: 1, signal: new AbortController().signal,
         })).toMatchObject({ resultText: `${sharedScript ? 'source' : 'adopted'}:${literalArg}` });
+        if (checksCollisionAlias) expect(readFileSync(existingScript, 'utf8')).toBe(fixture('existing'));
         expect(schedule.scriptConfig?.command).toBe(path.isAbsolute(operand) ? interpreter + shellQuotePath(adoptedScript) + suffix : command);
         expect(readFileSync(script, 'utf8')).toBe(fixture('source'));
         expect(lstatSync(adoptedScript).mode & 0o777).toBe(mode);

@@ -42,6 +42,22 @@ const utilitySuccess = (text: string) => ({
 });
 
 describe('schedule script binding', () => {
+  it.runIf(process.platform !== 'win32').each([
+    ["./job.sh '100%'", true, './job.sh', true, true],
+    ['./job.sh "100%"', true, './job.sh', true, true],
+    ['./job.sh 100%', true, './job.sh', false, true],
+    ["./job.sh '100%' > ./out", true, './job.sh', false, true],
+    ['./job.sh "$value%"', true, './job.sh', false, true],
+    ["./job.sh '100%' && ./other", true, './job.sh', false, true],
+    ["'./job%.sh' arg", true, './job%.sh', false, true],
+    ["./job.sh '100%'", false, './job.sh', false, false],
+    ["node --no-warnings ./job.cjs '100%'", true, './job.cjs', false, false],
+  ] as const)('limits literal percent acceptance in %s', (command, scriptMode, operand, canRewrite, executable) => {
+    const rebind = vi.fn((file: string) => file);
+    expect(rebindPreRunHookScript(command, rebind, scriptMode)).toBe(command);
+    expect(rebind).toHaveBeenCalledExactlyOnceWith(operand, canRewrite, executable);
+  });
+
   it('selects the script operand after supported Node options and leaves arguments untouched', () => {
     const operand = './job fixture.cjs';
     const destination = './adopted fixture.cjs';
