@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { scheduleUnrefDeadline } from '../utils/scheduleDeadline.js';
+import { scheduleUnrefDeadline, scheduleUnrefTimeout } from '../utils/scheduleDeadline.js';
 import { createSingleFlightMap } from './botGroupRemoteResourceCore.js';
 import type { RoomAuthority } from './chatRoomOperationsCore.js';
 import { createCloudGroupRooms } from './cloudGroupRoomsCore.js';
@@ -177,6 +177,8 @@ const THREAD_BACKFILL_MAX_MESSAGES_PER_ROOM = 400;
 const THREAD_BACKFILL_RETRY_COOLDOWN_MS = 60_000;
 const THREAD_OPEN_QUEUE_WAIT_MS = 500;
 const CHANGE_COALESCE_MS = 150;
+const OWN_DEPARTURE_CHECK_MS = 1_000;
+const OWN_DEPARTURE_RETRY_MS = 60_000;
 const PROFILE_REFRESH_MS = 300_000;
 const SNAPSHOT_REUSE_MS = 30_000;
 const SUMMARY_REUSE_MS = 60_000;
@@ -923,7 +925,7 @@ function createChatServer(
       pendingRoomLists.delete(touched);
     }
   }
-  function reconcileRoomsOnSync(requestFn: typeof api = backgroundApi): Promise<void> {
+  function reconcileRooms(requestFn: typeof api = backgroundApi): Promise<void> {
     if (reconcileInFlight || !current() || !selfId) return reconcileInFlight ?? Promise.resolve();
     reconcileInFlight = withRoomListCandidates(async (candidates, untouched) => {
       if (!candidates.size || !current()) return;
@@ -965,10 +967,36 @@ function createChatServer(
         await cleanupDetachedRoom(entry.roomId, entry.reason, () => untouched(entry.roomId));
         if (untouched(entry.roomId)) changed(entry.roomId, true, false);
       }
-    }).catch(() => undefined).finally(() => {
+    }).finally(() => {
       reconcileInFlight = null;
     });
     return reconcileInFlight;
+  }
+  const reconcileRoomsOnSync = (requestFn?: typeof api) => reconcileRooms(requestFn).catch(() => undefined);
+  const ownDepartures = new Set<string>();
+  const checkingDepartures = new Set<string>();
+  let departureCheck: (() => void) | undefined;
+  let departureCheckRunning = false;
+  let departureRetryAt = 0;
+  function confirmOwnDepartures(): void {
+    if (departureCheck || departureCheckRunning || !ownDepartures.size || !current()) return;
+    departureCheck = scheduleUnrefTimeout(() => {
+      departureCheck = undefined;
+      if (!current() || !ownDepartures.size) return;
+      departureCheckRunning = true;
+      for (const roomId of ownDepartures) checkingDepartures.add(roomId);
+      ownDepartures.clear();
+      void (reconcileInFlight ?? Promise.resolve()).catch(() => undefined).then(() => reconcileRooms()).catch(error => {
+        backgroundGate.observe(error);
+        const serverRetryAt = error instanceof ChatResponseError ? error.retryAt ?? error.serviceRetryAt ?? 0 : 0;
+        departureRetryAt = Math.max(Date.now() + OWN_DEPARTURE_RETRY_MS, backgroundGate.until, serverRetryAt);
+        for (const roomId of checkingDepartures) ownDepartures.add(roomId);
+      }).finally(() => {
+        departureCheckRunning = false;
+        checkingDepartures.clear();
+        confirmOwnDepartures();
+      });
+    }, Math.max(OWN_DEPARTURE_CHECK_MS, departureRetryAt - Date.now()));
   }
   const advanceRoom = (roomId: string, cursor: string) => {
     const known = rooms.get(roomId);
@@ -2012,6 +2040,13 @@ function createChatServer(
                     if (changeState !== 'left') kickedAt.set(change.entityId, next);
                     void cleanupDetachedRoom(change.entityId, 'left');
                   } else if (changeState === 'joined' || changeState === 'join') noteRoomTouched(change.entityId);
+                } else if (typeof change.entityId === 'string' && changeActorId === undefined && event.scope === `actor:${selfId}`) {
+                  if (['left', 'removed', 'banned'].includes(String(changeState ?? ''))) ownDepartures.add(change.entityId);
+                  else if (changeState === 'joined') {
+                    ownDepartures.delete(change.entityId);
+                    checkingDepartures.delete(change.entityId);
+                    noteRoomTouched(change.entityId);
+                  }
                 }
                 membershipChanged(change.entityId);
               }
@@ -2021,6 +2056,7 @@ function createChatServer(
                 reads.push(change.data); readChanges.set(change.entityId, reads);
               }
             }
+            confirmOwnDepartures();
             for (const [roomId, state] of roomUpdates) {
               if (state.dissolved) void cleanupDetachedRoom(roomId, 'dissolved');
               else if (state.archived === true) {
@@ -4480,6 +4516,7 @@ function createChatServer(
       unsubscribeProfiles();
       unsubscribeProjects();
       disposed = true;
+      departureCheck?.();
       cloudRooms.dispose();
       incompleteDetails.clear();
       summaryMetadataCache.clear();
