@@ -205,6 +205,8 @@ export function useComposerHoldToTalk({
   onHoldActiveChangeRef.current = onHoldActiveChange;
   const hybridDriverRef = useRef(hybridDriver);
   hybridDriverRef.current = hybridDriver;
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const activeDriverRef = useRef<HoldToTalkHybridDriver | null>(null);
   const activeRunKindRef = useRef<'hold' | 'nativeTap' | 'fallbackTap' | null>(null);
   const activeNativeSessionIdRef = useRef<string | undefined>(undefined);
@@ -437,7 +439,7 @@ export function useComposerHoldToTalk({
 
   const handleHoldStart = useCallback((event: NativeEvent<Record<string, unknown>>) => {
     const sessionId = typeof event.nativeEvent?.sessionId === 'string' ? event.nativeEvent.sessionId : undefined;
-    if (released.current) {
+    if (released.current || !focusedRef.current) {
       if (sessionId && activeNativeSessionIdRef.current !== sessionId) nativeModule?.dismissExternalOverlay?.(sessionId);
       return;
     }

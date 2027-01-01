@@ -1402,6 +1402,10 @@ it('interrupts fullscreen Android overlay and delayed iOS native tap overlay on 
   await act(async () => { bridge.props?.onHoldStart({ nativeEvent: { sessionId: 'hold-blur-1' } }); });
   await act(async () => { iosRoot.render(createElement(IosProbe, { focused: false })); });
   expect(dismissExternalOverlay).toHaveBeenCalledExactlyOnceWith('hold-blur-1');
+  const startCallsBeforeLateHold = vi.mocked(iosDriver.start).mock.calls.length;
+  await act(async () => { bridge.props?.onHoldStart({ nativeEvent: { sessionId: 'hold-late-after-blur' } }); });
+  expect(vi.mocked(iosDriver.start).mock.calls.length).toBe(startCallsBeforeLateHold);
+  expect(dismissExternalOverlay).toHaveBeenCalledWith('hold-late-after-blur');
   await act(async () => { iosRoot.unmount(); });
-  expect(dismissExternalOverlay).toHaveBeenCalledTimes(1);
+  expect(dismissExternalOverlay).toHaveBeenCalledTimes(2);
 });
