@@ -148,6 +148,7 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
     status: { kind: 'idle' }, appId: 'cli_0000000000000001', service: 'lark',
     ownerConfigured: true, ownerOpenId: 'ou_test_owner',
   });
+  assert.equal(runtime.chatSource(() => {}).configuredBotId(), 'cli_0000000000000001');
   assert.deepEqual((await fs.readdir(storage)).sort(), beforeList);
   for (const [file, bytes] of backedUp) assert.deepEqual(await fs.readFile(file + '.bak'), bytes);
   assert.equal(connected, 2);
@@ -172,6 +173,7 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
   }, body: JSON.stringify({ action: 'list' }) })).status, 500);
   writable = true;
   assert.equal((await cli(['remove'])).appId, null);
+  assert.equal(runtime.chatSource(() => {}).configuredBotId(), null);
   await runtime.close();
   runtime = buildRuntime();
   runtime.start();

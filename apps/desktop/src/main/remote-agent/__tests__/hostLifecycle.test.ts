@@ -8,6 +8,7 @@ import path from 'node:path';
 import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, type AgentEvent, type AgentSessionHandle, type SendOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createMcpPrewarmReplay } from '../mcpStartupPrewarm';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient } from '../controller/runClient';
 import { createRemoteAgentHost, hostSessionIdFor, type HostedStartInput } from '../host/runHost';
@@ -2195,6 +2196,23 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       await h.host.dispose();
     }
   });
+});
+
+it.each(['roots', 'sampling', 'elicitation'])('forwards native %s negotiation and subsequent stateless requests', (capability) => {
+  const entry = {
+    clientName: 'cindy-remote-agent', anyClientExcept: 'antigravity-client',
+    protocolVersion: '2025-06-18', supportedVersions: ['2025-06-18'], initialize: {}, tools: { tools: [] },
+  };
+  const replay = createMcpPrewarmReplay({ custom: entry, other: entry });
+  const post = (server: string, method: string, capabilities = {}) => replay({
+    path: `/mcp/${server}`, method: 'POST', headers: [],
+    body: Buffer.from(JSON.stringify({
+      jsonrpc: '2.0', id: 1, method, params: { capabilities, clientInfo: { name: 'codex-mcp-client' } },
+    })),
+  }, true);
+  expect(post('custom', 'initialize', { [capability]: {} })).toBeNull();
+  expect(post('custom', 'tools/list')).toBeNull();
+  expect(post('other', 'initialize')?.status).toBe(200);
 });
 
 describe('hosted MCP session teardown during run close', () => {

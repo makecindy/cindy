@@ -19,6 +19,7 @@ const h = vi.hoisted(() => {
     matcherOpts: [] as Array<Record<string, unknown>>,
     failNext: 0,
     gate: null as Promise<void> | null,
+    lstatGate: null as Promise<void> | null,
     watchSpy: vi.fn((dir: string, _opts: unknown, cb: FsWatchCallback) => {
       const watcher: FakeWatcher = { on: vi.fn(), close: vi.fn() };
       const record = { dir, watcher, closed: false, cb };
@@ -33,7 +34,22 @@ const h = vi.hoisted(() => {
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  return { ...actual, watch: h.watchSpy };
+  return {
+    ...actual,
+    watch: h.watchSpy,
+    promises: {
+      ...actual.promises,
+      lstat: vi.fn(async (...args: Parameters<typeof actual.promises.lstat>) => {
+        const gate = h.lstatGate;
+        if (gate) {
+          h.lstatGate = null;
+          await gate;
+          return {} as Awaited<ReturnType<typeof actual.promises.lstat>>;
+        }
+        return actual.promises.lstat(...args);
+      }),
+    },
+  };
 });
 
 vi.mock('@cindy/file-browser-core', async (importOriginal) => {
@@ -81,6 +97,7 @@ describe('WorkdirWatchManager 过滤开关', () => {
     h.matcherOpts.length = 0;
     h.failNext = 0;
     h.gate = null;
+    h.lstatGate = null;
     h.watchSpy.mockClear();
     emitted = [];
   });
@@ -128,12 +145,11 @@ describe('WorkdirWatchManager 过滤开关', () => {
     release();
     await Promise.all([first, stopped, second]);
 
-    expect(h.created).toHaveLength(2);
-    expect(h.created[0].closed).toBe(true);
-    expect(h.created[1].closed).toBe(false);
+    expect(h.created).toHaveLength(1);
+    expect(h.created[0].closed).toBe(false);
     expect(h.matcherOpts.at(-1)?.showIgnoredDirs).toBe(true);
 
-    const emittedEvents = await fireEvent(h.created[1], 'change', 'build/app.js');
+    const emittedEvents = await fireEvent(h.created[0], 'change', 'build/app.js');
     expect(emittedEvents.some((e) => e.relPath === 'build/app.js')).toBe(true);
     manager.stopAll();
   });
@@ -455,5 +471,131 @@ describe('WorkdirWatchManager 过滤开关', () => {
     expect(h.matcherOpts.at(-1)?.showIgnoredDirs).toBe(false);
     expect(h.created.at(-1)?.closed).toBe(false);
     manager.stopAll();
+  });
+
+  it('stop 与 stopAll 发生在 loadIgnoreMatcher 期间: 取消启动且不调用 fs.watch 打开目录句柄', async () => {
+    const manager = new WorkdirWatchManager(() => {});
+    let releaseFirst = () => {};
+    h.gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const firstStart = manager.start('/repo');
+    manager.stop('/repo');
+    releaseFirst();
+    await firstStart;
+    expect(h.watchSpy).not.toHaveBeenCalled();
+    expect(h.created).toHaveLength(0);
+
+    let releaseSecond = () => {};
+    h.gate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const secondStart = manager.start('/repo-all');
+    manager.stopAll();
+    releaseSecond();
+    await secondStart;
+    expect(h.watchSpy).not.toHaveBeenCalled();
+    expect(h.created).toHaveLength(0);
+  });
+
+  it('stopAll 发生在 rename 异步 lstat 在途期间: 不再补入队、不泄漏 flushTimer 且不推送事件', async () => {
+    vi.useFakeTimers();
+    let releaseLstat = () => {};
+    const manager = new WorkdirWatchManager((event) => emitted.push(event));
+    try {
+      await manager.start('/repo');
+      h.lstatGate = new Promise<void>((resolve) => {
+        releaseLstat = resolve;
+      });
+      h.created[0].cb?.('rename', 'src/a.ts');
+      manager.stopAll();
+      releaseLstat();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(emitted).toEqual([]);
+    } finally {
+      releaseLstat();
+      manager.stopAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('stop 丢弃未冲刷待发批次并拦截关闭后迟到的原生回调', async () => {
+    vi.useFakeTimers();
+    const manager = new WorkdirWatchManager((event) => emitted.push(event));
+    try {
+      await manager.start('/repo');
+      const firstRecord = h.created[0];
+      firstRecord.cb?.('change', 'src/queued.ts');
+      manager.stop('/repo');
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(emitted).toEqual([]);
+
+      await manager.start('/repo-idle');
+      const idleRecord = h.created[1];
+      manager.stop('/repo-idle');
+      idleRecord.cb?.('change', 'src/late.ts');
+      await Promise.resolve();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(emitted).toEqual([]);
+    } finally {
+      manager.stopAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('部分停止重建 watcher 期间 rename 异步 lstat 完成: 保留存活消费者事件, 彻底停止后仍丢弃', async () => {
+    vi.useFakeTimers();
+    let releaseFirstLstat = () => {};
+    let releaseSecondLstat = () => {};
+    const manager = new WorkdirWatchManager((event) => emitted.push(event));
+    try {
+      await manager.start('/repo', { showIgnoredDirs: true }, 'desktop-tree');
+      await manager.start('/repo', {}, 'device-link');
+
+      h.lstatGate = new Promise<void>((resolve) => {
+        releaseFirstLstat = resolve;
+      });
+      h.created[0].cb?.('rename', 'src/new-file.ts');
+      manager.stop('/repo', 'desktop-tree');
+      await Promise.resolve();
+      await Promise.resolve();
+
+      releaseFirstLstat();
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(emitted).toContainEqual({
+        workdir: '/repo',
+        type: 'add',
+        relPath: 'src/new-file.ts',
+      });
+
+      emitted = [];
+      await manager.start('/repo', { showIgnoredDirs: true }, 'desktop-tree');
+      h.lstatGate = new Promise<void>((resolve) => {
+        releaseSecondLstat = resolve;
+      });
+      h.created.at(-1)?.cb?.('rename', 'src/stale-after-full-stop.ts');
+      manager.stop('/repo', 'desktop-tree');
+      manager.stop('/repo', 'device-link');
+      await manager.start('/repo', {}, 'fresh-consumer');
+
+      releaseSecondLstat();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(emitted).toEqual([]);
+    } finally {
+      releaseFirstLstat();
+      releaseSecondLstat();
+      manager.stopAll();
+      vi.useRealTimers();
+    }
   });
 });

@@ -17,6 +17,7 @@ import { newRecycleRecord, writeRecycleRecord, recycleJournalRoot } from '../../
 import { subscribeWorktreeRecycleEvents } from '../../../../desktop/src/main/worktree/recycleEvents.js';
 import { createRecoveryArchive, verifyRecoveryArchive } from '../../../../desktop/src/main/worktree/recoveryArchiveIO.js';
 import { formatDirectoryIdentity } from '../../../../desktop/src/main/worktree/resourceSafety.js';
+import { installDevRenumbering } from '../../test-support/renumber-dev.js';
 import { createWorktreeRecycleSources } from './worktreeRecycleSources.js';
 
 async function fixture(t: test.TestContext) {
@@ -35,14 +36,18 @@ async function fixture(t: test.TestContext) {
   const state = { held: false, generation: 1, document: 'doc', barrier: true, verifies: 0 };
   const write = () => { if (state.held) throw new Error('held'); };
   const occupancy = await acquireHostAdmission(profile, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
-  const admission = occupancy.admission!;
-  const lease = { profile: admission.profile, assertCurrent() { admission.assertCurrent(); write(); }, assertDeliveryCurrent() { admission.assertCurrent(); } };
+  let activeOccupancy = occupancy;
+  const lease = {
+    get profile() { return activeOccupancy.admission!.profile; },
+    assertCurrent() { activeOccupancy.admission!.assertCurrent(); write(); },
+    assertDeliveryCurrent() { activeOccupancy.admission!.assertCurrent(); },
+  };
   const db = new Database(path.join(profile, 'cindy-a.db'));
   db.exec('CREATE TABLE sessions(id TEXT,status TEXT,working_dir TEXT,worktree_path TEXT,source TEXT,remote_host_id TEXT)');
   db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, NULL)').run('s', 'archived', tree, tree, 'desktop');
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   setCurrentDbClient(client, 'A');
-  t.after(async () => { clearCurrentDbClient(client); await client.dispose(); db.close(); occupancy.release(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { clearCurrentDbClient(client); await client.dispose(); db.close(); activeOccupancy.release(); fs.rmSync(root, { recursive: true, force: true }); });
   const meta = { sessionId: 's', path: tree, name: 'fixture', baseRepo: repo, branch: 'fixture', sourceBranch: 'main', createdAt: new Date(0).toISOString() };
   const record = await newRecycleRecord(meta);
   record.directoryIdentity = formatDirectoryIdentity(fs.lstatSync(tree, { bigint: true }));
@@ -64,7 +69,14 @@ async function fixture(t: test.TestContext) {
   const commands = createWorktreeRecycleSources(ports);
   const control = (action: string) => commands.control(caller, { id: record.id, generation: record.generation, action });
   const body = () => fs.readFileSync(file, 'utf8');
-  return { state, ports, caller, commands, control, db, instances, tree, file, body, registry, backup, record, abort, release: occupancy.release };
+  return {
+    state, ports, caller, commands, control, db, instances, tree, file, body, registry, backup, record, abort,
+    release: () => activeOccupancy.release(),
+    async readmitAfterReboot() {
+      activeOccupancy.release();
+      activeOccupancy = await acquireHostAdmission(profile, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
+    },
+  };
 }
 
 test('cold listing and keep preserve a backup-only registry', async t => {
@@ -203,3 +215,40 @@ for (const change of ['hold', 'release', 'owner', 'document', 'abort'] as const)
     assert(fs.existsSync(path.join(f.tree, '.git')));
   });
 }
+
+test('retry and keep survive a reboot st_dev change while still rejecting a replaced directory or same-run dev drift',
+  { skip: process.platform === 'win32' }, async t => {
+    const f = await fixture(t);
+    const dev = await installDevRenumbering(t, f.tree);
+
+    dev.bump([f.tree]);
+    await f.readmitAfterReboot();
+    await f.control('keep');
+    assert.equal(JSON.parse(f.body()).retryPolicy.state, 'kept');
+
+    dev.bump([f.tree]);
+    await f.readmitAfterReboot();
+    await f.control('retry');
+    assert.equal(JSON.parse(f.body()).retryPolicy.state, 'retrying');
+
+    const beforeSameRun = f.body();
+    const read = fsp.readFile;
+    let bumpedMidRun = false;
+    t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof read>) => {
+      const bytes = await read(...args);
+      if (!bumpedMidRun && args[0] === f.file) {
+        bumpedMidRun = true;
+        dev.bump([f.tree]);
+      }
+      return bytes;
+    });
+    await assert.rejects(f.control('keep'), /directory changed|HANDOVER_UNVERIFIED/i);
+    assert.equal(f.body(), beforeSameRun);
+    t.mock.restoreAll();
+
+    dev.bump([f.tree]);
+    await f.readmitAfterReboot();
+    fs.renameSync(f.tree, f.tree + '.replaced');
+    fs.mkdirSync(f.tree);
+    await assert.rejects(f.control('keep'), /directory changed/i);
+  });

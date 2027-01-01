@@ -39,6 +39,20 @@ describe('markdown table parsing and serialization', () => {
     );
   });
 
+  it.each([0, 1, 2, 3])('preserves unedited source through two saves with %i literal backslashes', (count) => {
+    const encoded = 'a' + '\\'.repeat(2 * count + 1) + '|b';
+    const source = [
+      '| First name | B     |',
+      '| ---------- | ----- |',
+      '| ' + encoded.padEnd(10) + ' | ready |',
+    ].join('\n');
+    const first = serializeMarkdownTable(parseMarkdownTable(source)!);
+    expect(first).toBe(source);
+    const reopened = parseMarkdownTable(first)!;
+    expect(reopened.rows[0].map(cell => cell.text)).toEqual([encoded, 'ready']);
+    expect(serializeMarkdownTable(reopened)).toBe(source);
+  });
+
   it('serializes edited padded cells from ragged rows', () => {
     const model = parseMarkdownTable(
       [

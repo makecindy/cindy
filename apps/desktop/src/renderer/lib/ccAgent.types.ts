@@ -141,6 +141,7 @@ export interface CcMeta {
   sourcePlugin?: MessageSourcePlugin;
   engineReported?: true;
   sourceGroup?: MessageSourceGroup;
+  privateTextEncoded?: boolean;
   explicitDelivery?: boolean;
   voiceCall?: import("@cindy/maker-core").VoiceCallRecord;
 
@@ -183,6 +184,7 @@ export interface CcMeta {
   botGroupLane?: boolean;
   silentInput?: boolean;
   silentCompletion?: boolean;
+  turnSilenced?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
   quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
@@ -373,7 +375,7 @@ export interface Message {
   content: unknown;
   toolUseId: string | null;
   agentMeta: AgentMeta | null;
-  agentKind?: 'cc' | 'codex' | 'pi' | null;
+  agentKind?: AgentKind | 'acp' | null;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   createdAt: string;

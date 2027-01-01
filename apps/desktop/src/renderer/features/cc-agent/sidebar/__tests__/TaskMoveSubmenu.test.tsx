@@ -10,6 +10,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { SessionProjectMoveSubmenu } from '../SessionProjectMoveSubmenu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getPendingLocalTaskMoveNotice } from '../runningTaskMove';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { toast } from '@/lib/toast';
@@ -226,7 +227,8 @@ it('asks how to move a running remote task and moves it once the turn ends', asy
   expect(dialog.textContent).toContain('taskMove.running.description');
   expect(screen.getByRole('button', { name: 'taskMove.dialog.whenRunning.stop' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'taskMove.running.wait' }));
-  await waitFor(() => expect(toast.info).toHaveBeenCalledWith('taskMove.banner.waiting', expect.anything()));
+  await waitFor(() => expect(getPendingLocalTaskMoveNotice('task', 'A')?.name).toBe('another'));
+  expect(toast.info).not.toHaveBeenCalled();
   vi.useFakeTimers();
   try {
     await vi.advanceTimersByTimeAsync(5000);
@@ -236,6 +238,7 @@ it('asks how to move a running remote task and moves it once the turn ends', asy
   } finally {
     vi.useRealTimers();
   }
+  expect(getPendingLocalTaskMoveNotice('task', 'A')).toBeNull();
   expect(h.request).toHaveBeenCalledWith('A', {
     action: 'move-project',
     sessionId: 'task',

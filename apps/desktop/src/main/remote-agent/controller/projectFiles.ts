@@ -10,7 +10,7 @@ import { codexHomeDir as resolveCodexHomeDir } from '../../../shared/codexHome.j
 
 import { isShareCredentialPath } from '../credentials';
 import { importTokens, replaceImportTokens } from '../instructionImports';
-import { listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
+import { isIgnoredSkillScanEntry, listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
 import {
   ANCESTOR_INSTRUCTION_FILES,
   ANCESTOR_MARKER_NAMES,
@@ -139,7 +139,6 @@ async function repoAncestorSkillDirs(workingDir: string): Promise<{ gitRootReal:
   }
 }
 
-const SKIPPED_SCAN_DIRECTORIES = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'venv']);
 
 const PROJECT_DIRECTORIES_BY_KIND: Record<RemoteAgentEngineKind, readonly string[]> = {
   'claude-code': ['.claude/skills', '.claude/agents', '.claude/commands', '.claude/rules'],
@@ -195,7 +194,7 @@ async function scan(
   const inside = new Set(ancestors).add(realDir);
   for (const entry of entries) {
     if (out.length >= MAX_CANDIDATES) return;
-    if (SKIPPED_SCAN_DIRECTORIES.has(entry.name)) continue;
+    if (isIgnoredSkillScanEntry(entry.name)) continue;
     const child = within ? `${within}/${entry.name}` : entry.name;
     const local = path.join(dir, entry.name);
     let isDir = entry.isDirectory();
@@ -422,6 +421,7 @@ export async function collectPersonalConfig(
       seenSubEntries.add(parts.slice(0, 4).join('/'));
     }
   }
+  const lazyAliases = new Set<string>();
   const seenTopEntries = new Set<string>(projectEntries);
   const candidates: Candidate[] = [];
   const entries: Array<{ relative: string; local: string }> = [];
@@ -438,6 +438,8 @@ export async function collectPersonalConfig(
       ...(containWithinReal ? { containWithinReal } : {}),
     };
     for (const item of items) {
+      if (isIgnoredSkillScanEntry(item.name)) continue;
+      if (root.skills && item.name.startsWith('.')) continue;
       if (skipManaged && isManagedSkillEntry(item.name)) continue;
       const relative = `${root.wire}/${item.name}`;
       if (!isSafeProjectFilePath(relative)) continue;
@@ -465,7 +467,8 @@ export async function collectPersonalConfig(
           continue;
         }
         for (const nested of nestedItems) {
-          if (SKIPPED_SCAN_DIRECTORIES.has(nested.name)) continue;
+          if (isIgnoredSkillScanEntry(nested.name)) continue;
+          if (root.skills && nested.name.startsWith('.')) continue;
           if (skipManaged && isManagedSkillEntry(nested.name)) continue;
           const nestedRelative = `${relative}/${nested.name}`;
           if (seenSubEntries.has(nestedRelative) || !isSafeProjectFilePath(nestedRelative)) continue;
@@ -478,7 +481,9 @@ export async function collectPersonalConfig(
           }
           if (containWithinReal) {
             try {
-              if (!isInsideReal(await fs.realpath(nestedLocal), containWithinReal)) continue;
+              const real = await fs.realpath(nestedLocal);
+              if (!isInsideReal(real, containWithinReal)) continue;
+              if (budget.skipCredentials && (isShareCredentialPath(nestedLocal) || isShareCredentialPath(real))) continue;
             } catch {
               continue;
             }
@@ -487,8 +492,13 @@ export async function collectPersonalConfig(
           if (nestedStat.isDirectory()) {
             await scan(root, `${item.name}/${nested.name}`, 2, candidates, new Set(), scanOptions);
           } else if (nestedStat.isFile()) {
-            if (!isEntry(root.skills, `${item.name}/${nested.name}`)) continue;
-            candidates.push({ path: nestedRelative, local: nestedLocal, entry: true });
+            if (isEntry(root.skills, `${item.name}/${nested.name}`)) {
+              candidates.push({ path: nestedRelative, local: nestedLocal, entry: true });
+            } else if (containWithinReal && lazyAliases.size < MAX_FILES) {
+              lazyAliases.add(nestedRelative);
+            } else {
+              continue;
+            }
           } else {
             continue;
           }
@@ -559,7 +569,7 @@ export async function collectPersonalConfig(
   }
   await readCandidates(candidates, budget, personal.files);
   const synced = new Set(personal.files.map((file) => file.path));
-  const roots: CollectedPersonalConfig['roots'] = entries.filter(({ relative }) => synced.has(relative)
+  const roots: CollectedPersonalConfig['roots'] = entries.filter(({ relative }) => lazyAliases.has(relative) || synced.has(relative)
     || personal.files.some((file) => file.path.startsWith(`${relative}/`)));
   if (options.managedSkills) {
     personal.managedSkills = [];

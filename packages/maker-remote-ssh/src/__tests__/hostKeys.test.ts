@@ -1,6 +1,7 @@
 import fsSync, { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import ssh2 from 'ssh2';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -8,7 +9,32 @@ import {
   decideHostKey,
   hostKeyFingerprint,
   hostKeyId,
+  probePinnedSshHost,
 } from '../hostKeys.js';
+
+it('checks the pinned key during SSH handshake without attempting authentication', async () => {
+  const key = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
+  const fingerprint = hostKeyFingerprint(Buffer.from(key.public.split(' ')[1]!, 'base64'));
+  const auth = vi.fn();
+  const server = new ssh2.Server({ hostKeys: [key.private] }, (client) => {
+    client.on('authentication', auth);
+    client.on('error', () => client.end());
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+    const { port } = address;
+    expect(await probePinnedSshHost('127.0.0.1', port, hostKeyFingerprint(Buffer.from('other')))).toBe(false);
+    expect(await probePinnedSshHost('127.0.0.1', port, fingerprint)).toBe(true);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+  expect(auth).not.toHaveBeenCalled();
+});
 
 describe('hostKeyFingerprint', () => {
   it('formats as SHA256:<base64-no-padding>', () => {

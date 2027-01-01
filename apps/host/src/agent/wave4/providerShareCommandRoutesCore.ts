@@ -10,7 +10,7 @@ type PureNodeAction = typeof PROVIDER_SHARE_PURE_NODE_ACTIONS[number];
 export type ProviderShareLocalAction = Exclude<ProviderShareCommandAction, PureNodeAction>;
 
 export type ProviderShareLocalRoute =
-  | 'owner-view' | 'owner-write' | 'policy' | 'quota' | 'reshare' | 'guest-request' | 'guest-read';
+  | 'owner-view' | 'owner-write' | 'policy' | 'quota' | 'reshare' | 'custody' | 'guest-request' | 'guest-read';
 
 export const PROVIDER_SHARE_COMMAND_ROUTES_NOTES = {
   exhaustive: '每个非纯节点动作恰好归一个本地端口，按表分派而不是按顺序试，两个端口不会同时认领一个动作；新增动作不进表时类型检查失败。',
@@ -43,10 +43,13 @@ export const PROVIDER_SHARE_LOCAL_ROUTES = Object.freeze({
   'set-run-limits': 'policy',
   'quota-account': 'quota',
   'reshare-decide': 'reshare',
+  'get-custody': 'custody',
+  'set-custody': 'custody',
   preview: 'guest-request',
   'send-request': 'guest-request',
   'get-request': 'guest-request',
   withdraw: 'guest-request',
+  'accept-invitation': 'guest-request',
   leave: 'guest-request',
   'set-credential-consent': 'guest-request',
   insights: 'guest-read',

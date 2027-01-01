@@ -470,3 +470,24 @@ test('a failing or slow device directory leaves the local companions listed, sho
   assert.deepEqual(await statuses(), ['idle', 'running', 'idle', 'offline', 'offline']);
   assert.equal(link.lists, 4);
 });
+
+test('listing immediately after a remote answer shows the next pending question', async t => {
+  const f = await fixture(t);
+  const { link, ref } = f.remote;
+  const result = await f.call({
+    kind: 'answer', companionId: 'bot-far', interactionRef: ref,
+    answer: { kind: 'question', answers: [{ choices: ['Yes'] }] },
+  });
+  assert.deepEqual(result, { ok: true, data: { answered: true } });
+  const next = interactionRef(FAR_TASK, 'req-next');
+  link.pending = [{ request: question('req-next') }];
+  link.replies.set(`device-2 ${COMPANION_LIVE_CHANNEL}`, () => ({ ok: true, result: {
+    companions: [{
+      id: 'bot-far', name: 'Far Buddy', status: 'running', activity: { phase: 'running' },
+      interactions: [{ ref: next, kind: 'question', title: 'Ship it?' }],
+    }],
+    sessions: { [next]: FAR_TASK },
+  } }));
+  const far = (await f.companions()).find(item => item.id === 'bot-far');
+  assert.deepEqual(far?.interactions, [{ ref: next, kind: 'question', title: 'Ship it?' }]);
+});

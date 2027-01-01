@@ -206,6 +206,7 @@ export function createImRegionalRuntime(ports: ImRegionalRuntimePorts, offer?: R
           partition: { credentials, owner, profile, realm: identity.realm, assertCurrent: current },
           readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
           readRealm: ports.realm, admission: ports.admission, holdGeneration: ports.holdGeneration,
+          connectionSignal: connection.signal,
           captureDocument, sendToDocument, canSendToDocument: ports.canSendToDocument });
         const results = await Promise.allSettled([controllers.start(), wx.start(lease, check)]);
         for (const r of results) if (r.status === 'rejected') throw r.reason;

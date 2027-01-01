@@ -1,5 +1,6 @@
 import type { Maker, Session } from '@cindy/maker-core';
 import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { runOutsideDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { storedSessionOptions } from '../input-queue.mjs';
@@ -88,12 +89,12 @@ function historyRuntime(ports: HistoryRuntimeBase) {
       if (!row || current() !== pair || starting.has(id)) unsupported();
       starting.set(id, null);
       try {
-        const session = await pair.executor.restoreSession(id, storedSessionOptions(row), beforeStart, {
+        const session = await runOutsideDeviceLinkInvokeContext(() => pair.executor.restoreSession(id, storedSessionOptions(row), beforeStart, {
           assertStartCurrent: beforeStart,
           onCreated(created) { if (starting.get(id) === null) starting.set(id, created); },
           beforeListen(created) { if (starting.get(id) !== created) unsupported(); },
           afterListen() {},
-        });
+        }));
         if (starting.get(id) !== session) unsupported();
         return session;
       } finally {

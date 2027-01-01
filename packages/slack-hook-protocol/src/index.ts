@@ -28,6 +28,7 @@ export {
   makeBindState,
   makeProviderBindStart,
   makeProviderBindCancel,
+  makeProviderBindConfirm,
   makeProviderBindRevoke,
   makeProviderBindSelect,
   makeProviderBindSelection,

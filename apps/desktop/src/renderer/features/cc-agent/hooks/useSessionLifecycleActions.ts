@@ -11,11 +11,13 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { useTranslation } from 'react-i18next';
 
+import { resetGhostCardTaskAutoArchiveAfterRestore } from '@/cindy-brain/ghostCardTaskArchive';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { clearSessionScroll, invalidateSessionScrollBookmark, sessionScrollKey } from '@/lib/sessionScrollStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
+import { discardQueueComposerEditSession } from '@/lib/queueComposerEditStore';
 import { cleanupSessionLayoutPrefs } from '@/lib/sessionLayoutPrefs';
 import { sessionsStore, type SessionStatusTransitionToken } from '@/lib/sessionsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
@@ -90,6 +92,7 @@ export interface RunSessionActionOptions {
   prepareArchive?: (isCurrent: () => boolean) => Promise<TaskArchiveConfirmation>;
   activeSessionId: string | null | undefined;
   deleteRedirectRoute?: string | null;
+  discardFailedPreview?: () => Promise<boolean>;
   deleteTarget?: SessionDeleteTarget;
 }
 
@@ -135,10 +138,29 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
     async (
       sessionId: string,
       action: 'delete' | 'archive',
-      { activeSessionId, deleteRedirectRoute, prepareArchive, deleteTarget, statusWriteTarget: rowTarget }: RunSessionActionOptions,
+      { activeSessionId, deleteRedirectRoute, discardFailedPreview, prepareArchive, deleteTarget, statusWriteTarget: rowTarget }: RunSessionActionOptions,
     ) => {
       const actionStartedAt = performance.now();
       const owner = getDataOwnerGeneration();
+      const redirectAfterDelete = () => {
+        if (sessionId !== activeSessionId || !canRedirectAfterDelete()) return;
+        const route = deleteRedirectRoute ?? '/cc-agent';
+        if (route === '/cc-agent/new') {
+          navigate(route, { state: makeGenericNewMakerRouteState('/cc-agent/new') });
+        } else {
+          navigate(route);
+        }
+      };
+      if (action === 'delete' && discardFailedPreview) {
+        const discarded = await discardFailedPreview();
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (!discarded) {
+          toast.error(t('ccAgent.sidebar.deleteFailed'));
+          return;
+        }
+        redirectAfterDelete();
+        return true;
+      }
       const targetStatus: SessionStatus = action === 'delete' ? 'deleted' : 'archived';
       const statusWriteTarget = rowTarget ?? await sessionService.resolveStatusWriteTarget(sessionId);
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
@@ -305,6 +327,11 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const isOtherDeviceChat = action === 'archive' && rowTarget?.kind === 'local' &&
         getStickySessionDeviceId(sessionId) !== undefined;
       if ((!rowTarget || !isDeviceLinkSession) && !isOtherDeviceChat) makerChatStore.purgeSession(sessionId);
+      discardQueueComposerEditSession(sessionId, {
+        expectedDeviceId: statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : null,
+        ignoreSaving: true,
+        releaseLock: true,
+      });
       if (action === 'archive') {
         invalidateSessionScrollBookmark(sessionId, deviceId);
       } else {
@@ -343,14 +370,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         });
       }
 
-      if (action === 'delete' && sessionId === activeSessionId && canRedirectAfterDelete()) {
-        const route = deleteRedirectRoute ?? '/cc-agent';
-        if (route === '/cc-agent/new') {
-          navigate(route, { state: makeGenericNewMakerRouteState('/cc-agent/new') });
-        } else {
-          navigate(route);
-        }
-      }
+      if (action === 'delete') redirectAfterDelete();
       return true;
     },
     [navigate, canRedirectAfterDelete, patchLocal, listFilter, beginRemoteArchive, archiveBlockedByRunning, t],
@@ -377,6 +397,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
           makerChatStore.releaseRemoteArchivedTombstone(sessionId, remoteStatus.deviceId);
           remoteProjectsStore.completePendingStatus(remoteStatus, persisted);
         }
+        resetGhostCardTaskAutoArchiveAfterRestore(sessionId);
         releaseProjectOrderHold(sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteStatus?.deviceId }));
       } catch (err) {
         log.error('[session unarchive]', err);

@@ -21,12 +21,17 @@ import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailA
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
+import { marketUpdateCandidates, type PendingUpdate } from './plugin-market/pendingUpdateCore.js';
 import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
   isModelPageChannel, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { readGhostDisplayLocale, usesHostUiLocale } from '../shared/ghostDisplayLocale.js';
 import type { SupportedLocale } from '../shared/locale.js';
 import { createMainI18n } from './i18n.js';
+import {
+  hasSelectedRepoPath,
+  INELIGIBLE_REVIEW_REPOS_RESULT,
+} from './git-review/multiRepoPath.js';
 import { createRegionalPushDelivery, type RegionalPushDocumentTarget } from './im/regionalPushDelivery.js';
 import type { RegionalClientGate } from './im/regionalClientHandoff.js';
 import type { RegionalControl, RegionalIdentity, RegionalReceipt } from './im/regionalOwnershipCore.js';
@@ -60,11 +65,12 @@ import {
   type HostIpcEntry,
   type HostIpcSchema,
   type HostIpcSenderKind,
+  HOST_GUEST_ADOPTION_CAPABILITY,
   HOST_STARTUP_RESUME_CAPABILITY,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
-import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
+import { createIpcError, isIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { verifyHostAttachmentRelease, type CutoverReleaseIdentity } from './hostReleaseIdentityCore.js';
 import { CONTRIBUTION_EXECUTION_CHANNELS, type ContributionHandoffCall, type ContributionHandoffClient } from './plugin-contributions/contributionHandoffClientCore.js';
 
@@ -184,10 +190,12 @@ const FEISHU_CHAT_SETTINGS = [
   'maker:im-chat-settings:resume-members',
 ];
 
-const PRICE_OVERRIDE_V2_CHANNELS = new Set([
+const OPTIONAL_V2_CHANNELS = new Set([
   'maker:model-price-override:get',
   'maker:model-price-override:reset',
   'maker:model-price-override:set',
+  'maker:get-context-usage',
+  'maker:usage:history',
 ]);
 
 const CONTEXT_LIMIT_V2_CHANNELS = new Set([
@@ -202,6 +210,36 @@ const SHARED_PREFS_V2_CHANNELS = [
   'maker:hook-control:shared-prefs-set',
 ];
 
+const DISCARD_V2_CHANNELS = new Set([
+  'git-review:discard-all',
+  'git-review:discard-file',
+]);
+
+const GIT_REVIEW_MULTI_REPO_UPGRADE: Readonly<Record<string, string>> = {
+  'git-review:branch-diff': 'git-review:branch-diff:v2',
+  'git-review:commit': 'git-review:commit:v2',
+  'git-review:commit-diff': 'git-review:commit-diff:v2',
+  'git-review:commits': 'git-review:commits:v2',
+  'git-review:discard-all': 'git-review:discard-all:v3',
+  'git-review:discard-file': 'git-review:discard-file:v3',
+  'git-review:discard-hunk': 'git-review:discard-hunk:v2',
+  'git-review:file-diff': 'git-review:file-diff:v2',
+  'git-review:get': 'git-review:get:v2',
+  'git-review:image-preview': 'git-review:image-preview:v2',
+  'git-review:markdown-preview': 'git-review:markdown-preview:v2',
+  'git-review:open-target': 'git-review:open-target:v2',
+  'git-review:push': 'git-review:push:v2',
+  'git-review:stage-all': 'git-review:stage-all:v2',
+  'git-review:stage-file': 'git-review:stage-file:v2',
+  'git-review:stage-hunk': 'git-review:stage-hunk:v2',
+  'git-review:summary': 'git-review:summary:v2',
+  'git-review:unstage-all': 'git-review:unstage-all:v2',
+  'git-review:unstage-file': 'git-review:unstage-file:v2',
+  'git-review:unstage-hunk': 'git-review:unstage-hunk:v2',
+};
+
+const GIT_REVIEW_MULTI_REPO_REQUIRED_CHANNELS = Object.values(GIT_REVIEW_MULTI_REPO_UPGRADE);
+
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
@@ -214,7 +252,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   let manifest: { instanceId: string; load: Promise<NegotiatedHost> } | null = null;
   const mismatched = new Set<string>();
   let startupResume: { instance: string; confirmed: boolean } | null = null;
-  const STARTUP_RESUME_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] };
+  const STARTUP_RESUME_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY, HOST_GUEST_ADOPTION_CAPABILITY] };
   const noteStartupResume = (instance: string, capabilities: unknown) => {
     startupResume = { instance, confirmed: Array.isArray(capabilities) && capabilities.includes(HOST_STARTUP_RESUME_CAPABILITY) };
   };
@@ -451,6 +489,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
+  function reconnectExpiredStream(target: ModelPageConnection) {
+    if (!target.signal.aborted && deps.modelConnection?.() === target) {
+      deps.reconnectModelStream?.();
+    }
+  }
   function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false) {
     callerSignal.throwIfAborted();
     const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
@@ -463,6 +506,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
     if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+      if (stream && old.validUntil !== undefined && Date.now() >= old.validUntil) {
+        reconnectExpiredStream(stream);
+        throw createIpcError('CONNECTION_CANCELLED', 'Window authorization expired');
+      }
       if (requireBinding && !old.bindWindow) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
       return acquireDocument(old);
     }
@@ -516,10 +563,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           void renew(true);
         } : undefined;
       };
+      const expireConnectedLease = () => {
+        stopRenewal(false);
+        if (stream && isSameScope()) reconnectExpiredStream(stream);
+      };
       const isRetryableStatus = (status: number) => status === 408 || status === 429 || (status >= 500 && status <= 599);
       const scheduleRetry = (allowResumeOnExpiry: boolean) => {
         const remaining = validUntil - Date.now();
         if (remaining <= 1_000) {
+          if (remaining <= 0 && !allowResumeOnExpiry) {
+            expireConnectedLease();
+            return;
+          }
           stopRenewal(allowResumeOnExpiry);
           return;
         }
@@ -543,7 +598,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           currentBinding(lease);
           const sent = Date.now();
           if (!forced && sent >= validUntil) {
-            stopRenewal(false);
+            expireConnectedLease();
             return;
           }
           sentRenew = true;
@@ -555,7 +610,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           if (result.status === 200) {
             validUntil = lease.validUntil = Math.max(validUntil, sent + DOCUMENT_LIFETIME_MS);
             if (Date.now() >= validUntil) {
-              stopRenewal(false);
+              expireConnectedLease();
               return;
             }
             lease.timer = setTimeout(() => { void renew(false); }, DOCUMENT_LIFETIME_MS / 3).unref();
@@ -563,6 +618,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           }
           if (isRetryableStatus(result.status)) {
             scheduleRetry(true);
+            return;
+          }
+          if (result.status === 403) {
+            expireConnectedLease();
             return;
           }
           stopRenewal(false);
@@ -855,19 +914,40 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
-      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
-      if (offered.has(extended.channel)) entry = extended;
+      const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
+      if (channel) entry = findHostIpcEntry(channel)!;
     }
-    if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
-      const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
-        const extended = findHostIpcEntry(`${channel}:v2`);
+    if (FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
+      const supportsV3 = FEISHU_CHAT_SETTINGS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v3`);
         return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
       });
-      if (supportsVideo) {
-        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
-      } else if (entry.channel === 'maker:im-chat-settings:set' &&
-        args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {
-        throw unsupported(entry);
+      if (supportsV3) {
+        entry = findHostIpcEntry(`${entry.channel}:v3`)!;
+      } else {
+        const usesConnectionId =
+          (entry.channel === 'maker:im-chat-settings:list' && args[1] && typeof args[1] === 'object'
+            && 'connectionId' in args[1] && (args[1] as { connectionId?: unknown }).connectionId != null)
+          || (entry.channel === 'maker:im-chat-settings:set' && args[4] != null)
+          || (entry.channel === 'maker:im-chat-settings:resume-members' && args[3] != null);
+        const usesV3Patch = entry.channel === 'maker:im-chat-settings:set'
+          && args[2] && typeof args[2] === 'object'
+          && ('memberPermission' in args[2] || 'groupActivation' in args[2]);
+        if (args[0] === 'imessage' || usesConnectionId || usesV3Patch) {
+          throw unsupported(findHostIpcEntry(`${entry.channel}:v3`) ?? entry);
+        }
+        if (args[0] === 'feishu') {
+          const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
+            const extended = findHostIpcEntry(`${channel}:v2`);
+            return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+          });
+          if (supportsVideo) {
+            entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+          } else if (entry.channel === 'maker:im-chat-settings:set' &&
+            args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {
+            throw unsupported(entry);
+          }
+        }
       }
     }
     if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
@@ -878,14 +958,20 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       entry = findHostIpcEntry('local-agent:confirmation:answer')!;
     }
     if (entry.channel === 'maker:memory:tidy-status') {
-      const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      const v3 = findHostIpcEntry('maker:memory:tidy-status:v3')!;
+      const v2 = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(v3.channel) === hostIpcFingerprint(v3) && !mismatched.has(v3.channel)) entry = v3;
+      else if (offered.get(v2.channel) === hostIpcFingerprint(v2) && !mismatched.has(v2.channel)) entry = v2;
+    }
+    if (entry.channel === 'maker:mcp:custom:list') {
+      const extended = findHostIpcEntry('maker:mcp:custom:list:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
     if (entry.channel === 'maker:schedule:test-pre-run-hook') {
       const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
-    if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
+    if (OPTIONAL_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
@@ -925,6 +1011,50 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('local-db:messages:nav-index:v2');
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
+      }
+    }
+    if (entry.channel === 'git-review:repos') {
+      const reposSupported =
+        offered.get(entry.channel) === hostIpcFingerprint(entry) &&
+        !mismatched.has(entry.channel) &&
+        GIT_REVIEW_MULTI_REPO_REQUIRED_CHANNELS.every(channel => {
+          const target = findHostIpcEntry(channel);
+          return Boolean(target && offered.get(channel) === hostIpcFingerprint(target) && !mismatched.has(channel));
+        });
+      if (!reposSupported) {
+        return { ...INELIGIBLE_REVIEW_REPOS_RESULT, repos: [] };
+      }
+    }
+    if (Object.hasOwn(GIT_REVIEW_MULTI_REPO_UPGRADE, entry.channel) && hasSelectedRepoPath(args[0])) {
+      const extended = findHostIpcEntry(GIT_REVIEW_MULTI_REPO_UPGRADE[entry.channel]!);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        throw unsupported(extended ?? entry);
+      }
+    }
+    if (DISCARD_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const payload = args[0] as {
+          expectedRepoRoot?: unknown;
+          ignoreWhitespace?: unknown;
+          targets?: Array<Record<string, unknown>>;
+        } | undefined;
+        const hasV2Fields = Boolean(
+          payload && typeof payload === 'object' && (
+            payload.expectedRepoRoot !== undefined ||
+            payload.ignoreWhitespace !== undefined ||
+            (Array.isArray(payload.targets) && payload.targets.some(
+              target => target && typeof target === 'object' && target.expected !== undefined,
+            ))
+          ),
+        );
+        if (hasV2Fields) {
+          throw unsupported(extended ?? entry);
+        }
       }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
@@ -1023,6 +1153,13 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           lifetime.writableSelections = takeClientDirectorySelections({
             instance, document: document.wireId, sessionId: wireArgs[0], owner,
           }, caller.signal, wireArgs[1]);
+        } else if (entry.channel === 'local-db:sessions:create:v2') {
+          const { id, writableDirs } = wireArgs[0] as { id?: unknown; writableDirs?: unknown };
+          if (typeof id === 'string' && Array.isArray(writableDirs)) {
+            lifetime.writableSelections = takeClientDirectorySelections({
+              instance, document: document.wireId, sessionId: id, owner,
+            }, caller.signal, writableDirs);
+          }
         } else if (entry.channel === 'local-db:session-import:relocate') {
           const request = wireArgs[0] as { sessionId?: unknown; workingDir?: unknown } | null;
           if (request && typeof request.sessionId === 'string' && typeof request.workingDir === 'string') {
@@ -1076,6 +1213,25 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       caller?.signal.throwIfAborted();
       try {
         const result = interpret(entry, reply, instance, acceptedWork);
+        if (entry.channel.startsWith('plugin-market:')) {
+          const items = marketUpdateCandidates(entry.channel, result);
+          const pending = findHostIpcEntry('plugin-market:pending-updates')!;
+          if (items.length && offered.get(pending.channel) === hostIpcFingerprint(pending) && !mismatched.has(pending.channel)) {
+            const updates = await attempt(pending, [], owner, caller, instance, isCurrent).catch(error => {
+              if (!isIpcError(error) || !['UNSUPPORTED_CAPABILITY', 'CONNECTION_TIMEOUT', 'INTERNAL'].includes(error.code)) throw error;
+              caller?.signal.throwIfAborted();
+              if (stream?.signal.aborted || deps.modelConnection?.() !== stream || instance !== instanceId ||
+                  deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, deps.readOwner())) throw error;
+              return [];
+            });
+            if (!checkHostIpcValue(pending.result, updates)) {
+              for (const item of items) {
+                const update = (updates as PendingUpdate[]).find(row => row.pluginId === item.pluginId && row.releaseId === item.releaseId);
+                if (update) item.pendingUpdateVersion = update.version;
+              }
+            }
+          }
+        }
         return entry.channel === 'maker:provider:models-fetch' ? legacyProviderCatalogResult(wireArgs[0], result) : result;
       } catch (error) {
         if (handoff) await handoff.client.recover(error, handoff.call);

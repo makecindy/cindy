@@ -33,6 +33,14 @@ export function isFocusedRecoverySession(sessionId: string, deviceId?: string): 
   return focused?.sessionId === sessionId && (deviceId === undefined || focused.deviceId === deviceId);
 }
 
+export function recoveryFocusToken(): object | undefined {
+  return focused;
+}
+
+export function isFocusedRecoveryDevice(deviceId: string): boolean {
+  return focused?.deviceId === deviceId && !!focused.sessionId;
+}
+
 export function isRecoveringTaskScreen(): boolean {
   return !!focused?.deviceId && !!focused.sessionId;
 }

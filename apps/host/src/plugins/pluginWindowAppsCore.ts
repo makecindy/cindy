@@ -53,6 +53,10 @@ export interface HostPluginWindowAppsPorts {
   attachments: Pick<ComposerAttachmentPorts<CurrentDbClientSnapshot>, 'stage' | 'ingestImage' | 'cleanup'>;
   composerSnapshots?: ComposerSnapshotDelivery;
   readHostUi: PluginUiPagePorts['readHostUi'];
+  remote?: {
+    assertTarget(deviceId: string): void;
+    assertSession(deviceId: string, sessionId: string): Promise<void>;
+  };
   openSession(sessionId: string): Promise<McpAppResourceBinding>;
   assertCurrent(): void;
   assertAccepting(): void;
@@ -139,6 +143,7 @@ export function createHostPluginWindowApps(ports: HostPluginWindowAppsPorts) {
     onPluginInteraction: ports.onPluginInteraction,
     assertSession: id => ports.service().assertSession(id),
     revision: config => ports.service().host.serverRevision(config),
+    ...(ports.remote ? { remote: { readHostUi: ports.readHostUi, ...ports.remote } } : {}),
     bind: createPluginUiBinder({
       readHostUi: ports.readHostUi,
       assertWindow: caller => { current(caller).window.assertCurrent(); },
@@ -213,7 +218,7 @@ export function createHostPluginWindowApps(ports: HostPluginWindowAppsPorts) {
       case 'asset-read': return host.readWindowAsset(caller, sessionId, text(input.viewId), text(input.path));
       default:
         return handleMcpAppOperation(host, caller, sessionId, input,
-          { resource: (source, openId, deviceId) => resolvePage(caller, sessionId, source, openId, deviceId) }, ports.openSession, parseMcpAppCindyLink, true);
+          { trustedFrameMessages: true, resource: (source, openId, deviceId) => resolvePage(caller, sessionId, source, openId, deviceId) }, ports.openSession, parseMcpAppCindyLink, true);
     }
   }
 
@@ -255,7 +260,8 @@ export function createHostPluginWindowApps(ports: HostPluginWindowAppsPorts) {
       const { input } = request;
       if (!input || typeof input !== 'object' || Array.isArray(input) || (input as { op?: unknown }).op !== request.action)
         throw new Error('MCP_APP_INVALID_REQUEST');
-      if ('deviceId' in input && input.deviceId !== undefined) throw new Error('MCP_APP_REMOTE_DEVICE_UNSUPPORTED');
+      if ('deviceId' in input && input.deviceId !== undefined && (!ports.remote || request.action !== 'open-resource' || typeof input.deviceId !== 'string'))
+        throw new Error('MCP_APP_REMOTE_DEVICE_UNSUPPORTED');
       const caller = enter(window, request);
       const work = () => run(caller, request.sessionId, input as Record<string, unknown>);
       const reads = PLUGIN_UI_VIEW_READS.includes(request.action);

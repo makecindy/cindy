@@ -284,7 +284,7 @@ export function createHostCompanionAssembly(ports: {
 }
 
 export function createHostSessionReader(companionCanRun: (botId: string) => boolean, groupCanStart?: (sessionId: string) => boolean) {
-  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false, forPrivateTopicHandoff = false } = {}) => {
+  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false, forPrivateTopicHandoff = false, forOwnPluginTask = false } = {}) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) throw new Error('Host account changed');
     const db = snapshot.client.drizzle;
@@ -294,7 +294,7 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
       .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId)).where(eq(sessions.id, sessionId)).limit(1);
     if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
     const task = stored?.row;
-    if (forHandoff && (!task || task.status !== 'active' || task.hiddenAt != null)) return null;
+    if (forHandoff && (!task || task.status !== 'active' || (task.hiddenAt != null && !(forOwnPluginTask && task.source === 'plugin')))) return null;
     if (forUserInput && (!task || task.status === 'deleted' || (task.status === 'archived' && task.hiddenAt != null)))
       throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
     if (allowInactive && !task) return null;

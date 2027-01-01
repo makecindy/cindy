@@ -14,6 +14,7 @@
   "reconnect": "Neu verbinden",
   "restart": "Neu starten",
   "retry": "Erneut versuchen",
+  "confirmMultiline": "Mehrere Zeilen senden? Befehle können sofort ausgeführt werden.",
   "send": "Senden",
   "inputPlaceholder": "Befehl oder Eingabe…",
   "ctrlArmedPlaceholder": "Ctrl aktiv — Taste eingeben (z. B. d, l, z)…",
