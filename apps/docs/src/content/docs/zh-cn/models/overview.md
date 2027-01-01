@@ -44,8 +44,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-29
-verifiedRevision: 2c97eba8be065a4b5ba6a9d1d5792ea07ea5766d
+verified: 2026-12-25
+verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
