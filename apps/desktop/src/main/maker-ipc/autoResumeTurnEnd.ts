@@ -13,7 +13,7 @@ export function createAutoResumeTurnEnd(deps: {
   getCoordinator(): RecoveryState | null | undefined;
   hasPendingProviderGroupContinuation(sessionId: string): boolean;
   markTurnEndedAfterPersistDrain(sessionId: string, terminal: HeldTerminal): void;
-  recordClosedTurnEnd(sessionId: string, identity: TerminalIdentity): void;
+  recordClosedTurnEnd(sessionId: string, ending: TerminalIdentity & { endedAt?: number; closed: true }): void;
 }) {
   const held = new Map<string, HeldTerminal>();
 
@@ -75,9 +75,16 @@ export function createAutoResumeTurnEnd(deps: {
     if (holdForRecovery && hasPendingInMemoryAutoResumeRecovery(session.id)) {
       noteTurnEndHeldForAutoResume(session.id, terminal);
     } else {
+      const heldEnd = held.get(session.id);
       clearHeldTurnEndForAutoResume(session.id);
-      if (session.getTurnGeneration() > 0 && session.getObservedCurrentTurnTerminal().kind === 'none') {
-        deps.recordClosedTurnEnd(session.id, terminal);
+      if (heldEnd) {
+        const identity = hasIdentity(heldEnd) ? heldEnd : { ...heldEnd, ...terminal };
+        deps.recordClosedTurnEnd(session.id, isTerminalEvent(heldEnd)
+          ? { ...identity, closed: true }
+          : { sessionInstanceId: identity.sessionInstanceId, sessionTurnGeneration: identity.sessionTurnGeneration,
+            turnScope: identity.turnScope, endedAt: heldEnd.endedAt, closed: true });
+      } else if (session.getTurnGeneration() > 0 && session.getObservedCurrentTurnTerminal().kind === 'none') {
+        deps.recordClosedTurnEnd(session.id, { ...terminal, closed: true });
       }
       markSessionTurnEndedIfStarted(session.id, terminal);
     }

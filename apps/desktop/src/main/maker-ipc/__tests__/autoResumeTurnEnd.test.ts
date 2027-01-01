@@ -79,7 +79,7 @@ describe('closing a session with an unended turn', () => {
   it('records the unconfirmed ending with the closing turn identity before marking it ended', () => {
     const { holds, recordedClose } = setup();
     holds.finalizeClosedTurnEnd(closing(2, 'none') as never, false);
-    expect(recordedClose).toHaveBeenCalledWith('task', identity);
+    expect(recordedClose).toHaveBeenCalledWith('task', { ...identity, closed: true });
     expect(markSessionTurnEndedIfStarted).toHaveBeenCalledWith('task', identity);
   });
 
@@ -88,5 +88,25 @@ describe('closing a session with an unended turn', () => {
     holds.finalizeClosedTurnEnd(closing(0, 'none') as never, false);
     holds.finalizeClosedTurnEnd(closing(2, 'done') as never, false);
     expect(recordedClose).not.toHaveBeenCalled();
+  });
+
+  it('records a held real ending on close instead of discarding it', () => {
+    const { holds, recordedClose, marked } = setup();
+    holds.noteTurnEndHeldForAutoResume('task', { ...identity, type: 'error', data: { isTerminal: true } } as never);
+    holds.finalizeClosedTurnEnd(closing(2, 'done') as never, false);
+    expect(recordedClose).toHaveBeenCalledWith('task', expect.objectContaining({
+      ...identity, type: 'error', data: { isTerminal: true }, closed: true,
+    }));
+    holds.reconcileHeldTurnEndForAutoResume('task');
+    expect(marked).not.toHaveBeenCalled();
+  });
+
+  it('records a held idle status as a close without pretending it was a completion', () => {
+    const { holds, recordedClose } = setup();
+    holds.noteTurnEndHeldForAutoResume('task', { ...identity, type: 'status', data: {} } as never);
+    holds.finalizeClosedTurnEnd(closing(2, 'none') as never, false);
+    const [, ending] = recordedClose.mock.calls[0];
+    expect(ending).toMatchObject({ ...identity, closed: true });
+    expect(ending).not.toHaveProperty('type');
   });
 });

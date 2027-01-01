@@ -28,6 +28,7 @@ export interface EndedTurnEvent {
   sessionInstanceId?: string;
   sessionTurnGeneration?: number;
   endedAt?: number;
+  closed?: boolean;
 }
 
 export interface TurnStopNote {
@@ -127,7 +128,7 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
       const turnKey = currentTurnKey(sessionId, event) ?? pending?.turnKey;
       if (!turnKey) return;
       const recorded = recordedTurns.get(sessionId);
-      const provisional = typeof event?.type !== 'string' || event.type === 'status';
+      const provisional = event?.closed !== true && (typeof event?.type !== 'string' || event.type === 'status');
       const replacesProvisional = recorded?.turnKey === turnKey && recorded.provisional && !provisional;
       if (recorded?.turnKey === turnKey && !replacesProvisional) return;
       const note = pending?.turnKey === turnKey ? pending.notes[0] : undefined;

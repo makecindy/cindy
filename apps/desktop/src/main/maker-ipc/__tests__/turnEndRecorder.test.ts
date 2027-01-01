@@ -174,6 +174,24 @@ describe('turn end recorder', () => {
     expect(saved.map(({ reason }) => reason)).toEqual(['completed', 'interrupted']);
   });
 
+  it('lets a session close settle a provisional idle status and still honours a later stop', () => {
+    const { recorder, saved, end } = setup();
+    end({ type: 'status', data: {} });
+    recorder.noteStop('task', { trigger: 'stop-button' });
+    end({ type: undefined, data: undefined, closed: true });
+    end({ data: { silentStop: true } });
+    expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([
+      ['completed', undefined],
+      ['stopped', 'stop-button'],
+    ]);
+  });
+
+  it('records an unconfirmed ending when a close finds no terminal event', () => {
+    const { saved, end } = setup();
+    end({ type: undefined, data: undefined, closed: true });
+    expect(saved.map(({ reason }) => reason)).toEqual(['unconfirmed']);
+  });
+
   it('keeps a concurrent stop when the first stop note is withdrawn', () => {
     const { recorder, saved, end } = setup();
     const withdraw = recorder.noteStop('task', { trigger: 'agent-request' });
