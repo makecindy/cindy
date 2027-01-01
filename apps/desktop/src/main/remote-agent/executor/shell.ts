@@ -617,6 +617,8 @@ export class ShellSession {
   private cwd: string;
   private readonly jobs = new Map<string, BackgroundJob>();
   private readonly foregroundOutputFiles: string[] = [];
+  private foregroundOutputPersistFailureKey: string | null = null;
+  private foregroundOutputPersistSuppressed = 0;
   private readonly foregroundAbort = new AbortController();
   private readonly tempDir: string;
   private closed = false;
@@ -1112,29 +1114,61 @@ export class ShellSession {
     );
   }
 
+  private recordForegroundOutputPersistFailure(stage: 'mkdir' | 'open' | 'write' | 'close', error: unknown): void {
+    const rawCode = (error as NodeJS.ErrnoException | null)?.code;
+    const code = rawCode && OUTPUT_OPEN_CODES.has(rawCode) ? rawCode : 'UNKNOWN';
+    const key = `${stage}:${code}`;
+    if (this.foregroundOutputPersistFailureKey === key) {
+      this.foregroundOutputPersistSuppressed += 1;
+      return;
+    }
+    const previousSuppressed = this.foregroundOutputPersistSuppressed;
+    this.foregroundOutputPersistFailureKey = key;
+    this.foregroundOutputPersistSuppressed = 0;
+    createLogger('remote-agent-executor').warn('Foreground output persistence failed', {
+      stage,
+      code,
+      ...(previousSuppressed > 0 ? { previousSuppressed } : {}),
+    });
+  }
+
   private async persistFullForegroundOutput(content: string): Promise<string | undefined> {
     if (this.closed) return undefined;
     const outputPath = path.join(this.tempDir, `output-${randomUUID().slice(0, 8)}.log`);
     let handle: fsp.FileHandle;
+    let stage: 'mkdir' | 'open' | 'write' | 'close' = 'mkdir';
     try {
       await fsp.mkdir(this.tempDir, { recursive: true });
+      stage = 'open';
       handle = await fsp.open(outputPath, 'wx', 0o600);
-    } catch {
+    } catch (error) {
+      this.recordForegroundOutputPersistFailure(stage, error);
       return undefined;
     }
     let closedHandle = false;
     try {
+      stage = 'write';
       await handle.writeFile(content, 'utf8');
+      stage = 'close';
       await handle.close();
       closedHandle = true;
-    } catch {
+    } catch (error) {
       if (!closedHandle) await handle.close().catch(() => {});
       await fsp.rm(outputPath, { force: true }).catch(() => {});
+      this.recordForegroundOutputPersistFailure(stage, error);
       return undefined;
     }
     if (this.closed) {
       await fsp.rm(outputPath, { force: true }).catch(() => {});
       return undefined;
+    }
+    if (this.foregroundOutputPersistFailureKey !== null) {
+      const suppressed = this.foregroundOutputPersistSuppressed;
+      this.foregroundOutputPersistFailureKey = null;
+      this.foregroundOutputPersistSuppressed = 0;
+      createLogger('remote-agent-executor').info('Foreground output persistence recovered', {
+        ...(suppressed > 0 ? { suppressed } : {}),
+      });
     }
     this.foregroundOutputFiles.push(outputPath);
     while (this.foregroundOutputFiles.length > MAX_FOREGROUND_OUTPUT_FILES) {

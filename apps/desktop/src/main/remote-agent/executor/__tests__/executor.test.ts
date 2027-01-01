@@ -1312,37 +1312,73 @@ describe('shell output formatting and spillover', () => {
     }
   });
 
-  it('removes a newly created foreground output file when writing fails partway through', async () => {
+  it('removes a newly created foreground output file and logs throttled safe diagnostics on persist failure', async () => {
     const spillTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-spill-err-'));
     const session = new ShellSession({
       workingDir: project,
       isAllowedCwd: () => true,
       tempDir: spillTempDir,
     });
+    const warn = vi.fn();
+    const info = vi.fn();
+    const originalLogger = logger.createLogger;
+    const diagnostic = vi.spyOn(logger, 'createLogger').mockImplementation(scope => ({
+      ...originalLogger(scope),
+      warn,
+      info,
+    }));
     const realOpen = fs.promises.open.bind(fs.promises);
+    let spillAttempt = 0;
     const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
-      const handle = await realOpen(...args);
       if (String(args[0]).endsWith('.log')) {
-        const realWriteFile = handle.writeFile.bind(handle);
-        vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
-          await realWriteFile('partial prefix', 'utf8');
-          throw Object.assign(new Error('No space left on device'), { code: 'ENOSPC' });
-        });
+        spillAttempt += 1;
+        if (spillAttempt <= 2) {
+          const handle = await realOpen(...args);
+          const realWriteFile = handle.writeFile.bind(handle);
+          vi.spyOn(handle, 'writeFile').mockImplementationOnce(async () => {
+            await realWriteFile('partial prefix', 'utf8');
+            throw Object.assign(new Error(`private ${String(args[0])} secret-output`), { code: 'ENOSPC' });
+          });
+          return handle;
+        }
+        if (spillAttempt === 3) {
+          throw Object.assign(new Error(`private ${String(args[0])}`), { code: 'private/path\nuntrusted' });
+        }
       }
-      return handle;
+      return realOpen(...args);
     });
+    const command = `${nodeBin} -e "for (let i = 0; i < 4000; i++) console.log('line ' + i + ' ' + 'x'.repeat(12));"`;
     try {
-      const result = await session.run(
-        `${nodeBin} -e "for (let i = 0; i < 4000; i++) console.log('line ' + i + ' ' + 'x'.repeat(12));"`,
-        project,
-        undefined,
-      );
-      expect(result.isError).toBe(false);
-      expect(result.text).toContain('lines truncated');
-      expect(result.text).not.toContain('saved to:');
+      const first = await session.run(command, project, undefined);
+      expect(first.isError).toBe(false);
+      expect(first.text).toContain('lines truncated');
+      expect(first.text).not.toContain('saved to:');
       expect(fs.readdirSync(spillTempDir).filter((name) => name.endsWith('.log'))).toEqual([]);
+
+      const second = await session.run(command, project, undefined);
+      expect(second.isError).toBe(false);
+      expect(second.text).not.toContain('saved to:');
+      expect(warn.mock.calls).toEqual([
+        ['Foreground output persistence failed', { stage: 'write', code: 'ENOSPC' }],
+      ]);
+
+      const third = await session.run(command, project, undefined);
+      expect(third.isError).toBe(false);
+      expect(third.text).not.toContain('saved to:');
+      expect(warn.mock.calls).toEqual([
+        ['Foreground output persistence failed', { stage: 'write', code: 'ENOSPC' }],
+        ['Foreground output persistence failed', { stage: 'open', code: 'UNKNOWN', previousSuppressed: 1 }],
+      ]);
+
+      const recovered = await session.run(command, project, undefined);
+      expect(recovered.isError).toBe(false);
+      expect(recovered.text).toContain('full output saved to:');
+      expect(info.mock.calls).toEqual([
+        ['Foreground output persistence recovered', {}],
+      ]);
     } finally {
       openSpy.mockRestore();
+      diagnostic.mockRestore();
       await session.close();
       fs.rmSync(spillTempDir, { recursive: true, force: true });
     }
