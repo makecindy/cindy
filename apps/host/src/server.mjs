@@ -179,6 +179,7 @@ function parseNativeWindowKey(value) {
 
 function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
   const approved = new WeakMap();
+  const windowKey = challenge && key ? key.export({ type: 'spki', format: 'der' }).toString('base64url') : undefined;
   let generation;
   return {
     windowSignal, windowKey: key,
@@ -200,6 +201,7 @@ function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
         return refuse('WINDOW_BINDING_GENERATION_MISMATCH');
       if (typeof proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(proof)) return refuse('WINDOW_BINDING_PROOF_MALFORMED');
       if (kind === 'capture-traffic') {
+        if (!windowKey) return refuse('CAPTURE_WINDOW_KEY_UNAVAILABLE');
         if (!isCaptureTrafficWindowRole(windowRole)) return refuse('CAPTURE_WINDOW_ROLE_INVALID');
         const streams = validateCaptureTrafficStreams(windowRole, windowBinding.streams);
         if (!streams) return refuse('CAPTURE_WINDOW_STREAMS_INVALID');
@@ -217,7 +219,7 @@ function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
         const signature = Buffer.from(proof, 'base64url');
         if (signature.toString('base64url') !== proof || !verify(null, Buffer.from(message), key, signature))
           return refuse('CAPTURE_WINDOW_SIGNATURE_INVALID');
-        approved.set(owner, Object.freeze({ kind: 'capture-traffic', windowRole, connectionGeneration, streams }));
+        approved.set(owner, Object.freeze({ kind: 'capture-traffic', windowRole, connectionGeneration, streams, windowKey }));
         return true;
       }
       if (kind !== undefined) return refuse('WINDOW_BINDING_KIND_INVALID');
@@ -1498,13 +1500,18 @@ export function createHostServer(input) {
                 if (isCaptureTraffic) {
                   deliver.bindCaptureTrafficWindow = (registration, active) => {
                     life.assertCurrent();
-                    if (registration.document !== document || !stream.current(registration.owner)) {
+                    if (
+                      registration.document !== document
+                      || !stream.current(registration.owner)
+                      || !life.windowBinding.windowKey
+                    ) {
                       throw new Error('Window changed');
                     }
                     return Object.freeze({
                       windowRole: life.windowBinding.windowRole,
                       connectionGeneration: life.windowBinding.connectionGeneration,
                       streams: life.windowBinding.streams,
+                      windowKey: life.windowBinding.windowKey,
                       isRetiring: () => active() && life.isCaptureRetiring?.() === true,
                       wasStreamDisconnectOnly: () => life.wasStreamDisconnectOnly?.() === true,
                       assertActive() {

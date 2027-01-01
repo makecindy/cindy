@@ -57,11 +57,31 @@ function expandColumnWidthsToAvailableSpace(
 }
 
 function estimateInlineWidth(inlines: readonly MobileMarkdownInline[], linkText: MobileMarkdownTableColumnWidthInput['linkText']): number {
-  return inlines.reduce((total, inline) => (
-    inline.type === 'image'
-      ? total + (inline.width ?? DEFAULT_IMAGE_INLINE_WIDTH)
-      : total + estimateTextWidth(inline.type === 'link' && linkText ? linkText(inline) : inline.text)
-  ), 0);
+  let widest = 0;
+  let current = 0;
+  for (const inline of inlines) {
+    if (inline.type === 'break') {
+      widest = Math.max(widest, current);
+      current = 0;
+      continue;
+    }
+    if (inline.type === 'image') {
+      current += inline.width ?? DEFAULT_IMAGE_INLINE_WIDTH;
+      widest = Math.max(widest, current);
+      continue;
+    }
+    const text = inline.type === 'link' && linkText ? linkText(inline) : inline.text;
+    const lines = text.split('\n');
+    for (let index = 0; index < lines.length; index += 1) {
+      if (index > 0) {
+        widest = Math.max(widest, current);
+        current = 0;
+      }
+      current += estimateTextWidth(lines[index]!);
+      widest = Math.max(widest, current);
+    }
+  }
+  return widest;
 }
 
 function estimateTextWidth(text: string): number {

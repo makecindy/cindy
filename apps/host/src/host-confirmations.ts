@@ -28,6 +28,7 @@ export interface HostCaptureTrafficEndorsement {
   readonly windowRole: CaptureTrafficWindowRole;
   readonly connectionGeneration: number;
   readonly streams: readonly CaptureTrafficStreamSpec[];
+  readonly windowKey?: string;
   readonly isRetiring: () => boolean;
   readonly wasStreamDisconnectOnly?: () => boolean;
   readonly assertActive?: () => void;

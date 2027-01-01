@@ -2,6 +2,7 @@ import { useComposerKeyboardVoice } from '@/session/useComposerKeyboardVoice';
 import { RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
+import { usePaletteRetry } from '@/session/usePaletteRetry';
 import { useAtResourcePalette } from '@/session/useAtResourcePalette';
 import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { useMobileReplyReadAloud } from '@/voice-call/useMobileReplyReadAloud';
@@ -1781,6 +1782,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   attachmentPreviewsRef.current = attachmentPreviews;
   const [composerPreviewAttachmentId, setComposerPreviewAttachmentId] = useState<string | null>(null);
   const syncedComposerDraftRef = useRef<UseSyncedComposerDraftResult | null>(null);
+  const uploadsBeforeHydration = useRef(new Set<string>());
   const [goalBusy, setGoalBusy] = useState(false);
   const [goalError, setGoalError] = useState<string | null>(() => readRouteParam(params.goalError));
   const [goalRestore, setGoalRestore] = useState<{ sessionId: string; objective: string; limits?: MobileGoalLimitsInput;
@@ -1824,6 +1826,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     retryPendingUpload,
     discardAllPendingUploads,
     discardAllPendingUploadsForScopeChange,
+    canKeepUploadDraft,
     waitForPendingUploads,
     beginOutboxAttachmentHandoff,
     getUploadedSource,
@@ -1837,10 +1840,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     watchForNewAttachments,
   } = useMobileLocalAttachments({
     attachmentScopeKey: sessionId,
+    draftOwner: !isScopedPeer(deviceId) ? outboxOwner : undefined,
+    keepUploadsOnLeave: () => (
+      !queueEditingRef.current && !messageEditingRef.current && sessionRemovedKeyRef.current !== sessionId
+      && currentSession?.status !== 'archived' && currentSession?.status !== 'deleted'
+    ),
     deviceId,
-    getAccessToken: () => auth.getAccessToken(),
+    getAccessToken: auth.getAccessToken,
     getAttachmentCount: () => attachmentsRef.current.length,
     onUploaded: (rawAttachment, candidate) => {
+      if (attachmentsRef.current.some(item => item.id === rawAttachment.id)) return;
       const attachment = composerAnnotationsRef.current
         ?.decorateUploadedAttachment(rawAttachment, candidate) ?? rawAttachment;
       attachmentsRef.current = insertUploadedAttachment(attachmentsRef.current, attachment);
@@ -1860,7 +1869,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         });
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
-      syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
+      if (queueEditingRef.current || messageEditingRef.current || isCompanionSubpage) return;
+      const draft = syncedComposerDraftRef.current;
+      if (remoteHistoryAvailable && draft?.localHydrated) draft.syncUploadedAttachment(attachment);
+      else uploadsBeforeHydration.current.add(attachment.id);
     },
     onError: setAttachmentError,
     onPickerSettled: () => { resumeHomeMoveIfIdle(); },
@@ -1991,6 +2003,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
     }
     releaseUploadedSources([...attachmentsById.keys()]);
+    uploadsBeforeHydration.current.clear();
     attachmentsRef.current = [];
     setAttachments([]);
     setAttachmentPreviews({});
@@ -2007,20 +2020,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   };
   useEffect(() => () => {
-    discardAllPendingUploadsForScopeChange();
     discardSessionComposerAttachmentStateRef.current();
-  }, [discardAllPendingUploadsForScopeChange, sessionId]);
+  }, [sessionId]);
   useLayoutEffect(() => {
     const discard = () => {
       cancelPendingAttachmentCreation(sessionId, deviceId);
-      discardAllPendingUploadsForScopeChange();
+      if (!canKeepUploadDraft()) discardAllPendingUploadsForScopeChange();
       discardSessionComposerAttachmentStateRef.current();
     };
     beforeSessionSwitchRef.current = discard;
     return () => {
       if (beforeSessionSwitchRef.current === discard) beforeSessionSwitchRef.current = null;
     };
-  }, [beforeSessionSwitchRef, discardAllPendingUploadsForScopeChange, sessionId, deviceId]);
+  }, [beforeSessionSwitchRef, canKeepUploadDraft, discardAllPendingUploadsForScopeChange, sessionId, deviceId]);
   const queueEditLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const queueEditSaveOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const [settlingState, setSettlingState] = useState<{
@@ -3800,12 +3812,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     const switchSession = () => queueDrawerNavigation(() => {
-      discardAllPendingUploadsForScopeChange();
-      discardSessionComposerAttachmentStateRef.current();
+      beforeSessionSwitchRef.current?.();
       switchDrawerSessionInPlace(navigation, destination);
     });
     if (!deferSendNavigation(switchSession)) return switchSession();
-  }, [closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
+  }, [beforeSessionSwitchRef, closeSessionListDrawer, deferSendNavigation, navigation, queueDrawerNavigation, sessionId, t]);
   const guardedPush = useGuardedPush();
   const liveScreensFocused = useIsFocused();
   const shortcutScope = JSON.stringify([auth.accountGeneration, deviceId, sessionId]);
@@ -6477,12 +6488,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       attachmentsRef.current = nextAttachments;
       setAttachments(nextAttachments);
     },
-    onRemoteCleared: () => {
+    onRemoteCleared: (source) => {
       replaceComposerDraft('', { persist: true });
-      attachmentsRef.current = [];
-      setAttachments([]);
-      setAttachmentPreviews({});
-      setMediaAssetAttachments({});
+      if (source === 'live') uploadsBeforeHydration.current.clear();
+      const restored = attachmentsRef.current.filter(item => uploadsBeforeHydration.current.has(item.id));
+      const keep = new Set(restored.map(item => item.id));
+      attachmentsRef.current = restored;
+      setAttachments(restored);
+      setAttachmentPreviews(current => Object.fromEntries(Object.entries(current).filter(([id]) => keep.has(id))));
+      setMediaAssetAttachments(current => Object.fromEntries(Object.entries(current).filter(([, id]) => keep.has(id))));
     },
     onAttachmentMaterialized: (attachmentId, materialized) => {
       attachmentsRef.current = attachmentsRef.current.map((item) =>
@@ -6509,6 +6523,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     resolvePreviewUrl: (url) =>
       resolveRemoteMedia({ kind: 'image', url, thumbnail: true }).then((resolved) => resolved.url),
   });
+
+  useEffect(() => {
+    if (!remoteHistoryAvailable || !syncedComposerDraft.localHydrated || !uploadsBeforeHydration.current.size) return;
+    for (const attachment of attachmentsRef.current) {
+      if (uploadsBeforeHydration.current.has(attachment.id)) syncedComposerDraft.syncUploadedAttachment(attachment);
+    }
+    uploadsBeforeHydration.current.clear();
+  }, [remoteHistoryAvailable, syncedComposerDraft.localHydrated, syncedComposerDraft.syncUploadedAttachment]);
 
   const shareLightboxImage = useCallback(async (
     media: MobileMessageGalleryImage['payload']['media'],
@@ -7469,6 +7491,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const editing = queueEditingRef.current;
     if (removed && editing?.messageFileIds.has(id)) editing.removedMessageFiles.push(removed);
     else if (removed) discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
+    uploadsBeforeHydration.current.delete(id);
     attachmentsRef.current = attachmentsRef.current.filter((item) => item.id !== id);
     setAttachments((current) => current.filter((item) => item.id !== id));
     setAttachmentPreviews((current) => {
@@ -17262,7 +17285,6 @@ function SessionComposerPalette({
   const [slashCommands, setLocalSlashCommands] = useState<MobileSlashCommand[]>([]);
   const [slashPaletteLoading, setSlashPaletteLoading] = useState(false);
   const [slashFailed, setSlashFailed] = useState(false);
-  const [slashRetry, setSlashRetry] = useState(0);
   const partialSlash = useRef<{ key: string; items: MobileSlashCommand[] } | null>(null);
   const setSlashCommands = useCallback((commands: MobileSlashCommand[]) => {
     commandsRef.current = commands;
@@ -17279,11 +17301,27 @@ function SessionComposerPalette({
       : [],
     [canUseComposer, canUseSideChats, composerTrigger, slashCommands, t],
   );
+  const canLoadPalette = canUseComposer && !shareSelectionActive && !isRemoteSessionMissing(currentSession);
+  const slashSessionId = currentSession?.id ?? null;
+  const slashSessionAgentKind = currentSession?.agentKind ?? null;
+  const slashSessionWorkingDir = currentSession?.workingDir ?? '';
+  const slashPaletteKey = currentSession && deviceId
+    ? buildComposerPaletteCacheKey(
+      deviceId,
+      isPluginEngineSessionKind(currentSession.agentKind) ? 'acp' : agentKindForSession(currentSession),
+      currentSession.workingDir ?? '',
+      currentSession.id,
+    )
+    : '';
+  const { attempt: slashRetry, retry: retrySlash, forceReload: slashForceReload } = usePaletteRetry(
+    canUseRemoteSessionControls, canLoadPalette && composerTrigger.kind === 'slash', slashPaletteKey,
+  );
   const atPalette = useAtResourcePalette({
+    controlsAvailable: canUseRemoteSessionControls,
     deviceId,
     sessionId: currentSession?.id,
     agentKind: currentSession ? agentKindForSession(currentSession) : 'claude-code',
-    workingDir: canUseRemoteSessionControls ? currentSession?.workingDir : undefined,
+    workingDir: canLoadPalette ? currentSession?.workingDir : undefined,
     query: composerTrigger.kind === 'at' ? composerTrigger.query : undefined,
     maker,
     openLink,
@@ -17295,15 +17333,11 @@ function SessionComposerPalette({
     [atPalette.items, canUseComposer, composerTrigger],
   );
 
-  const slashSessionId = currentSession?.id ?? null;
-  const slashSessionAgentKind = currentSession?.agentKind ?? null;
-  const slashSessionAgentDeviceId = currentSession?.agentDeviceId ?? null;
-  const slashSessionWorkingDir = currentSession?.workingDir ?? '';
   const currentSessionForSlashRef = useRef(currentSession);
   currentSessionForSlashRef.current = currentSession;
   useEffect(() => {
     const currentSession = currentSessionForSlashRef.current;
-    if (!canUseRemoteSessionControls || composerTrigger.kind !== 'slash' || !currentSession || !deviceId) {
+    if (!canLoadPalette || composerTrigger.kind !== 'slash' || !currentSession || !deviceId) {
       partialSlash.current = null;
       setSlashCommands([]);
       setSlashPaletteLoading(false);
@@ -17312,23 +17346,19 @@ function SessionComposerPalette({
     }
     pendingSkillSelectionRef.current = null;
     const isPluginSlash = isPluginEngineSessionKind(currentSession.agentKind);
-    const pluginSlashRemote = isPluginSlash && !!currentSession.agentDeviceId;
     const agentKind = isPluginSlash ? ('acp' as const) : agentKindForSession(currentSession);
-    const paletteCacheKey = buildComposerPaletteCacheKey(
-      deviceId,
-      pluginSlashRemote ? 'acp:remote' : agentKind,
-      currentSession.workingDir ?? '',
-      currentSession.id,
-    );
     return startSlashPaletteLoad({
-      key: paletteCacheKey,
+      key: slashPaletteKey,
       partial: partialSlash,
       connect: () => openLink(deviceId),
       sources: {
-        commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(agentKind, { sessionId: currentSession.id }),
-        skills: pluginSlashRemote ? undefined : () => maker.listAgentSkills(agentKind, {
+        commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(
+          agentKind,
+          slashForceReload ? { sessionId: currentSession.id, forceReload: true } : { sessionId: currentSession.id },
+        ),
+        skills: () => maker.listAgentSkills(agentKind, {
           ...(currentSession.workingDir ? { workingDir: currentSession.workingDir } : {}),
-          forceReload: false,
+          forceReload: slashForceReload,
           sessionId: currentSession.id,
         }),
         desktop: () => maker.listDesktopCommands(),
@@ -17337,8 +17367,7 @@ function SessionComposerPalette({
       setLoading: setSlashPaletteLoading,
       setFailed: setSlashFailed,
     });
-  }, [slashRetry, canUseRemoteSessionControls, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionAgentDeviceId, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
-
+  }, [slashRetry, slashForceReload, slashPaletteKey, canLoadPalette, composerTrigger.kind, slashSessionId, slashSessionAgentKind, slashSessionWorkingDir, deviceId, maker, openLink, setSlashCommands, pendingSkillSelectionRef]);
 
   return (
     <>
@@ -17357,7 +17386,7 @@ function SessionComposerPalette({
             <ComposerPalettePanel
               emptyText={t('session.common.noMatchingCommands')}
               failure={slashFailed ? 'retryable' : null}
-              onRetry={() => setSlashRetry(value => value + 1)}
+              onRetry={retrySlash}
               loading={slashPaletteLoading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
               testID="session.slashPalette"

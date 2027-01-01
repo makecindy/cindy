@@ -4,8 +4,9 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import { isValidPluginResourceId } from '@cindy/plugin-protocol';
+import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
 
-import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowPluginEngineSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink, takePendingDeepLinkFromRenderer } from '../../main/deepLink';
+import { handleIncomingDeepLink, openMainWindowDeviceManagement, openMainWindowPluginEngineSettings, openMainWindowSession, openMainWindowSettingsNavigation, setDeepLinkMainWindow, takePendingDeepLink, takePendingDeepLinkFromRenderer } from '../../main/deepLink';
 import { commitVolatileAppSession } from '../../main/appSessionState';
 
 vi.mock('electron', () => ({ app: { focus: vi.fn() }, BrowserWindow: class {} }));
@@ -21,7 +22,7 @@ const compiled = ts.transpileModule(`const bridge = {${source.slice(start, end)}
 
 function connect() {
   let listener: ((payload: unknown) => void) | undefined;
-  const bridge = new Function('parseSettingsNavigationTarget', 'fanOutDeepLinkNavigate', 'isDeepLinkProviderConnectId', 'isValidPluginResourceId', `${compiled}; return bridge;`)(
+  const bridge = new Function('parseSettingsNavigationTarget', 'fanOutDeepLinkNavigate', 'isDeepLinkProviderConnectId', 'isValidPluginResourceId', 'isDataOwnerPushStamp', `${compiled}; return bridge;`)(
     parseSettingsNavigationTarget,
     (callback: (payload: unknown) => void) => {
       listener = callback;
@@ -29,6 +30,7 @@ function connect() {
     },
     () => false,
     isValidPluginResourceId,
+    isDataOwnerPushStamp,
   ) as { onDeepLinkNavigate(callback: (payload: unknown) => void): () => void };
   const received: unknown[] = [];
   bridge.onDeepLinkNavigate((payload) => received.push(payload));
@@ -259,4 +261,18 @@ it('delivers cindy://ask links through the live bridge and cold-start buffer and
   handleIncomingDeepLink(url, 'argv');
   expect(takePendingDeepLink()).toEqual(expected);
   expect(takePendingDeepLink()).toBeNull();
+});
+
+it.each(['wecom', 'dingtalk'] as const)('preserves valid ownerStamp on %s settings-navigation and drops malformed ownerStamp payloads', (provider) => {
+  const { received, deliver } = connect();
+  const target = { deviceId: 'dev-1', tab: 'im-bot' as const, section: provider };
+  const ownerStamp = { dataOwnerId: 'owner-1', ownerGeneration: 3 };
+  deliver({ type: 'settings-navigation', target, orgImConnect: provider, ownerStamp });
+  deliver({ type: 'settings-navigation', target, orgImConnect: provider, ownerStamp: { dataOwnerId: 123, ownerGeneration: 3 } });
+  deliver({ type: 'settings-navigation', target, orgImConnect: provider, ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: -1 } });
+  openMainWindowSettingsNavigation(target, undefined, { orgImConnect: provider });
+  expect(received).toEqual([
+    { type: 'settings-navigation', target, orgImConnect: provider, ownerStamp },
+    { type: 'settings-navigation', target, orgImConnect: provider },
+  ]);
 });
