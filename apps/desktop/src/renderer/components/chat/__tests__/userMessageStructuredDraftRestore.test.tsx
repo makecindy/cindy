@@ -415,7 +415,12 @@ describe('UserMessage structured reference and pasted-text draft restore on rewi
   it('falls back for fence-adjacent or unsafe list pastes and keeps chips elsewhere on rewind and fork', async () => {
     const quote = formatQuoteForSend({ text: 'quoted line', sourcePath: 'src/app.ts', startLine: 1, endLine: 2 });
     const quotedItem = quote.split('\n').map((line) => `  ${line}`).join('\n');
+    const actualPaste = 'use `code` x';
+    const bareQuote = formatQuoteForSend({ text: 'quoted line' });
+    const listQuote = bareQuote.split('\n').map((line) => `  ${line}`).join('\n');
     const cases = [
+      { label: 'open fence and list quote after backticks in paste', content: '```example ' + actualPaste + '\n- Review \n' + listQuote, paste: actualPaste, chips: 0, quotes: 1, quotesEncoded: true },
+      { label: 'closed fence and outside quote after backticks in paste', content: '```example ' + actualPaste + '\nmiddle\n```\n- Review \n\n' + bareQuote, paste: actualPaste, chips: 0, quotes: 1, quotesEncoded: true },
       { label: 'manual open, paste closes', content: '```ts\nconst x = 1;\n```', paste: 'const x = 1;\n```', chips: 0, quotes: 0 },
       { label: 'paste opens, manual closes', content: '```ts\nconst x = 1;\n```', paste: '```ts\nconst x = 1;', chips: 0, quotes: 0 },
       { label: 'tilde fence', content: '~~~py\nx = 1\n~~~', paste: 'x = 1\n~~~', chips: 0, quotes: 0 },
