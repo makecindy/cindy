@@ -7,7 +7,7 @@ import { join, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, type AdmissionRestartReason } from '@cindy/maker-core/handover-gate';
 import { cutoverScope, recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
@@ -22,7 +22,7 @@ import { localWriterBoot, prepareRetirementCutover, type RebootWitnessStore } fr
 
 function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
 function busy(): never { throw new AdmissionError('WRITER_STILL_RUNNING'); }
-function reboot(): never { throw new AdmissionError('WRITER_RESTART_REQUIRED'); }
+function reboot(reason: AdmissionRestartReason): never { throw new AdmissionError('WRITER_RESTART_REQUIRED', reason); }
 
 const filename = 'handover-reboot.sqlite';
 const uuid = /^win32:(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -278,7 +278,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       },
     };
     const previous = read();
-    if (previous && previous.boot !== boot.boot && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot();
+    if (previous && previous.boot !== boot.boot && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot('windows-modified-since-boot');
     const scan = createDesktopScanner(canonical, undefined, undefined, { requireAdmissionClient: true, readOnly: true });
     let verifications = 0;
     const proof = await prepareRetirementCutover({
@@ -297,7 +297,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           return { complete: true, pids };
         },
         assertRebootWindowCovered() {
-          if (!previous || previous.boot === boot.boot || retired.boot === boot.boot || initial.bootType !== 0) reboot();
+          if (!previous || previous.boot === boot.boot || retired.boot === boot.boot || initial.bootType !== 0) reboot('windows-reboot-window');
         },
         async transports() {
           verify();

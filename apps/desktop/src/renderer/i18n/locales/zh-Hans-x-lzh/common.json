@@ -66,6 +66,7 @@
       "ssh": "后台服务之时，暂不可用 SSH 远程项目"
     },
     "shareOut": "后台服务之时，暂不可以模型分享于人，旧日分享亦暂不可用。请待后续版本。",
+    "selfHostedRelay": "后台服务之时，暂不可用自家中继。请待后续版本。",
     "providerGroup": "后台服务之时，暂不可用电脑组"
   },
   "profileHandover": {
@@ -87,6 +88,7 @@
     "SWITCH_POSTPONED_UNSENT": "今有未发之稿，此次未移至后台服务。毕后再启 Cindy，当复试之。",
     "SWITCH_POSTPONED_BUSY": "今有差事方行，此次未移至后台服务。待其毕后再启 Cindy，当复试之。",
     "SWITCH_POSTPONED_SHARING": "此电脑方以模型分享于人，后台服务尚不能承其事，故此次未移。可先撤分享，再启 Cindy；亦可待后续版本。",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "移至后台服务后，尚不支自家中继，故暂不移。",
     "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
     "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",
@@ -15427,6 +15429,7 @@
       "syncing": "方察登门之态…",
       "syncFailed": "部分名籍之态暂不能更",
       "switchFailed": "易换未成，请重登此名籍",
+      "sharedExecution": "此机正为他人代行差事，若继续，所行将止。",
       "runningTaskTitle": "断差事而易名籍？",
       "runningTaskDescription": "今有差事方行。易名籍将先断此等差事，未竟之运行不复继续。",
       "runningTaskConfirm": "断差事并易之",
@@ -26748,6 +26751,7 @@
     },
     "confirm": {
       "logoutTitle": "辞出",
+      "logoutLocalInterruption": "退出后，本机所行差事将止。",
       "logoutDescription": "确欲辞出今之名籍乎？",
       "logoutScheduleDescription_one": "{{count}} 定时差事将暂止，复登门则续。",
       "logoutScheduleDescription_other": "{{count}} 定时差事将暂止，复登门则续。",

@@ -250,12 +250,36 @@ describe('structured diagnostic events', () => {
       category: 'sync-error',
       code: 'SYNC_TIMEOUT',
       message: 'project catalog read failed',
-      meta: { source: 'new-session', phase: 'project-catalog', durationMs: 15_012, retryCount: 2 },
+      meta: {
+        source: 'new-session', phase: 'project-catalog', reason: 'SYNC_INVOKE_TIMEOUT', durationMs: 15_012, retryCount: 2,
+      },
     });
     expect(JSON.stringify(timeout)).not.toMatch(/alice|secret-project|Users/);
     const unknown = sanitized(buildProjectCatalogReadFailureDiagnostic({ error: null, durationMs: -1, consecutiveFailures: 1 }));
-    expect(unknown).toMatchObject({ code: 'SYNC_UNKNOWN', meta: { retryCount: 1 } });
+    expect(unknown).toMatchObject({ code: 'SYNC_UNKNOWN', meta: { reason: 'SYNC_FAILED', retryCount: 1 } });
     expect(unknown?.meta).not.toHaveProperty('durationMs');
+  });
+
+  it.each([
+    ['CINDY_UPSTREAM_DISCONNECTED', 'SYNC_PEER_APP_DISCONNECTED'],
+    ['CINDY_APP_UPGRADING', 'SYNC_PEER_APP_UPGRADING'],
+    ['DAEMON_OWNER_UNAVAILABLE', 'SYNC_PEER_APP_SWITCHING'],
+    ['UPSTREAM_INVOKE_TIMEOUT', 'SYNC_PEER_APP_TIMEOUT'],
+    ['DbClient not ready', 'SYNC_PEER_APP_DB_NOT_READY'],
+    ['[IPC_ERROR] DbClient not ready', 'SYNC_PEER_APP_DB_NOT_READY'],
+    ['[NOT_FOUND] Session does not exist', 'SYNC_NOT_FOUND'],
+    ['DbClient not ready at /Users/alice/secret-project', 'SYNC_FAILED'],
+    ['SqliteError: cannot open /Users/alice/secret-project', 'SYNC_FAILED'],
+    ['[IPC_ERROR] DbClient not ready at /Users/alice/secret-project', 'SYNC_IPC_ERROR'],
+  ])('names why a project catalog read failed without the original text: %s', (message, reason) => {
+    const event = queued(buildProjectCatalogReadFailureDiagnostic({
+      error: new Error(message), durationMs: 1_473, consecutiveFailures: 1,
+    }));
+    expect(event).toMatchObject({
+      code: 'SYNC_FAILED',
+      meta: { source: 'new-session', phase: 'project-catalog', reason, durationMs: 1_473, retryCount: 1 },
+    });
+    expect(JSON.stringify(event)).not.toContain(message);
   });
 
   it('keeps only coarse media facts for upload failures', () => {

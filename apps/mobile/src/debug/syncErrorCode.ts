@@ -27,6 +27,7 @@ const syncErrors = {
   SYNC_PEER_APP_UPGRADING: ['CINDY_APP_UPGRADING', 'CINDY_DAEMON_UPGRADING'],
   SYNC_PEER_APP_SWITCHING: ['CINDY_UPSTREAM_SUPERSEDED', 'REMOTE_DAEMON_STOPPED', 'DAEMON_OWNER_UNAVAILABLE'],
   SYNC_PEER_APP_TIMEOUT: ['UPSTREAM_INVOKE_TIMEOUT'],
+  SYNC_PEER_APP_DB_NOT_READY: ['DbClient not ready', '[IPC_ERROR] DbClient not ready'],
   SYNC_IPC_ERROR: ['IPC_ERROR'],
   SYNC_FAILED: [],
 } as const;
@@ -75,8 +76,9 @@ export function classifySyncErrorCode(error: unknown): SyncErrorCode {
     if (record?.name === 'AbortError') return 'SYNC_ABORTED';
     const message = typeof error === 'string' ? error : record?.message;
     if (typeof message === 'string') {
-      const prefix = /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_0-9]+)\]/.exec(message.slice(0, 80));
-      return bySourceCode.get(prefix?.[1] ?? message.slice(0, 80)) ?? structured ?? 'SYNC_FAILED';
+      const text = message.slice(0, 80);
+      const prefix = /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_0-9]+)\]/.exec(text);
+      return bySourceCode.get(text) ?? bySourceCode.get(prefix?.[1] ?? '') ?? structured ?? 'SYNC_FAILED';
     }
     return structured ?? 'SYNC_FAILED';
   } catch {
