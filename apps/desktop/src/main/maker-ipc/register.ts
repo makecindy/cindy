@@ -230,7 +230,7 @@ import { finishCompanionEnvironmentRemoval } from '../bot-import/runtime.js';
 import { setImportProbeConfirmation } from '../bot-import/probeAuthorization.js';
 import { requestHostInteraction, allowHostPagePermission } from './interactionRouter.js';
 import { pendingInteractionResolvers, type PendingInteractionEntry } from './pendingInteractionRegistry.js';
-import { schedulePendingInteractionTimeout, wakeReportsAfterPermissionTimeout } from './interactionTimeout.js';
+import { schedulePendingInteractionTimeout, bindPermissionTimeoutReportWake } from './interactionTimeout.js';
 import { createTaskActionConfirmation } from './taskActionConfirmation.js';
 import { readTaskActionInput } from './taskActionInput.js';
 import { registerMcpAppsIpc } from '../mcp-apps/ipc.js';
@@ -8253,6 +8253,7 @@ export function installDesktopInteractionListener(session: {
               ) as Record<string, unknown>,
             }
           : req;
+      const coordinator = agentInputCoordinatorHolder;
       const entry: PendingInteractionEntry = {
         sharedPermission,
         sessionId: session.id,
@@ -8261,10 +8262,11 @@ export function installDesktopInteractionListener(session: {
         request: boundaryRequest,
         persistId: interactionPersistId ?? undefined,
         ...(req.kind === 'permission' && session.afterPendingInteractionRepliesWritten ? {
-          wakeReportsAfterTimeout: () => wakeReportsAfterPermissionTimeout(
+          wakeReportsAfterTimeout: bindPermissionTimeoutReportWake(
             session,
-            () => sessionBindings.getSession(session.id) === session && !hasPendingAgentInteractionForSession(session.id),
-            () => agentInputCoordinatorHolder?.onAcpPermissionTimeoutReplyWritten(session.id),
+            () => sessionBindings.getSession(session.id) === session && agentInputCoordinatorHolder === coordinator,
+            () => hasPendingAgentInteractionForSession(session.id),
+            isCurrent => coordinator?.onAcpPermissionTimeoutReplyWritten(session.id, isCurrent),
           ),
         } : {}),
         ...(req.kind === 'ask_user_question' ? { questionTurn: session.getTurnGeneration?.(), questionInstance: session.instanceId } : {}),
@@ -27053,6 +27055,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {
       try {
+        if (sendOpts.isAcpTimeoutWakeCurrent?.() === false) throw new Error('[SEND_CANCELLED_BEFORE_DISPATCH] Account changed');
         let runtimePreparationStarted = false;
         const pin = readRemoteRunResume(createOpts);
         const continuationContent = typeof message === 'string' ? message : message.content;
@@ -27085,13 +27088,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const result = recoverWelcome
           ? await retryBotWelcomePermissionDispatch(sessionId, sendOpts.signal, send, canRecoverWelcome, sendOpts.onUndispatchedRetry)
           : await send();
-        await orcaInterAgentDispatcher.settleQueuedOrcaInterAgentAcceptedCallback(
-          sessionId,
-          sendOpts,
-          result.outcome,
-        );
+        if (sendOpts.isAcpTimeoutWakeCurrent?.() !== false) {
+          await orcaInterAgentDispatcher.settleQueuedOrcaInterAgentAcceptedCallback(
+            sessionId,
+            sendOpts,
+            result.outcome,
+          );
+        }
         return result.outcome;
       } catch (err) {
+        if (sendOpts.isAcpTimeoutWakeCurrent?.() === false) throw err;
         const ids = queuedSendClientIds(sendOpts);
         for (const id of ids.reverse()) await orcaInterAgentDispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(
           sessionId, id, retainQueuedBatchCallbacks(sendOpts, err),

@@ -1,6 +1,8 @@
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import { isUnattendedTurn } from '../mcp-integrations/unattendedTurn.js';
 import type { SharedPermission } from './sharedPermission.js';
+import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
 
 const PERMISSION_INTERACTION_TIMEOUT_MS = 10 * 60 * 1000;
 const UNATTENDED_PERMISSION_INTERACTION_TIMEOUT_MS = 2 * 60 * 1000;
@@ -19,16 +21,23 @@ export interface PendingInteractionTimeoutEntry {
   wakeReportsAfterTimeout?: () => void;
 }
 
-export function wakeReportsAfterPermissionTimeout(
+export function bindPermissionTimeoutReportWake(
   session: { getTurnGeneration?(): number; afterPendingInteractionRepliesWritten?(callback: () => void): void },
-  isCurrentAndUnblocked: () => boolean,
-  wake: () => void,
-): void {
-  if (!isCurrentAndUnblocked()) return;
-  const generation = session.getTurnGeneration?.();
-  session.afterPendingInteractionRepliesWritten?.(() => {
-    if (session.getTurnGeneration?.() === generation && isCurrentAndUnblocked()) wake();
-  });
+  isRegistered: () => boolean,
+  hasPendingInteraction: () => boolean,
+  wake: (isCurrent: () => boolean) => void,
+): () => void {
+  const scope = captureDataOwnerBroadcastScope();
+  const registeredDuringBoundary = isAppSessionBoundaryPending();
+  const isCurrent = () => !registeredDuringBoundary && !isAppSessionBoundaryPending()
+    && isDataOwnerBroadcastScopeCurrent(scope) && isRegistered();
+  return () => {
+    if (!isCurrent() || hasPendingInteraction()) return;
+    const generation = session.getTurnGeneration?.();
+    session.afterPendingInteractionRepliesWritten?.(() => {
+      if (session.getTurnGeneration?.() === generation && isCurrent() && !hasPendingInteraction()) wake(isCurrent);
+    });
+  };
 }
 
 export function schedulePendingInteractionTimeout<Entry extends PendingInteractionTimeoutEntry>(

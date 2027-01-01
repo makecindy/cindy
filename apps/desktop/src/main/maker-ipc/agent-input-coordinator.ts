@@ -417,6 +417,7 @@ export interface AgentInputSendOpts {
   readonly [ASYNC_QUESTION_ANSWER]?: true;
   readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   beforeProviderStart?: () => Promise<void>;
+  isAcpTimeoutWakeCurrent?: () => boolean;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
   peerInbox?: AgentInputQueuedMessage['peerInbox'];
   channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
@@ -7465,12 +7466,13 @@ export class AgentInputCoordinator {
     return this.getProjection(sessionId);
   }
 
-  onAcpPermissionTimeoutReplyWritten(sessionId: string): void {
+  onAcpPermissionTimeoutReplyWritten(sessionId: string, isCurrent: () => boolean): void {
+    if (!isCurrent()) return;
     const state = this.states.get(sessionId);
     const head = state && this.drainQueueHead(sessionId, state);
     if (head && head.origin?.kind === 'orca' && !head.origin.autoBridge && !head.origin.followUpEvent
       && classifyDeliveredTurnInputSource(head) === 'orca-worker-report') {
-      this.onInteractionResolved(sessionId);
+      this.scheduleDrain(sessionId, 'acp-permission-timeout-reply-written', { isCurrent, head });
     }
   }
 
@@ -9492,7 +9494,10 @@ export class AgentInputCoordinator {
     if (!accepted) this.scheduleDrain(sessionId, 'background-wait-steer-not-accepted');
   }
 
-  private scheduleDrain(sessionId: string, reason: string): void {
+  private scheduleDrain(
+    sessionId: string, reason: string,
+    timeoutWake?: { isCurrent(): boolean; head: AgentInputQueuedMessage },
+  ): void {
     const state = this.getState(sessionId);
     if (state.drainScheduled) return;
     state.drainScheduled = true;
@@ -9503,7 +9508,7 @@ export class AgentInputCoordinator {
       if (latest !== scheduledState || latest.drainWakeupGeneration !== drainWakeupGeneration)
         return;
       latest.drainScheduled = false;
-      void this.drain(sessionId, reason);
+      void this.drain(sessionId, reason, timeoutWake);
     });
   }
 
@@ -9597,7 +9602,12 @@ export class AgentInputCoordinator {
     this.remoteAutoBridgeWaits.set(sessionId, unsubscribe);
   }
 
-  private async drain(sessionId: string, reason: string): Promise<void> {
+  private async drain(
+    sessionId: string, reason: string,
+    timeoutWake?: { isCurrent(): boolean; head: AgentInputQueuedMessage },
+  ): Promise<void> {
+    const isAcpTimeoutWakeCurrent = timeoutWake?.isCurrent;
+    if (isAcpTimeoutWakeCurrent?.() === false) return;
     const state = this.getState(sessionId);
     if (this.isSharedReconnectPending(sessionId) || this.deps.mayStartQueuedDispatch?.(sessionId) === false) {
       this.watchBlockedDispatch(sessionId, state);
@@ -9611,12 +9621,14 @@ export class AgentInputCoordinator {
         : null;
     const compact = this.getDrainableCompact(sessionId, state);
     if (compact) {
+      if (timeoutWake) return;
       state.staleLiveIdleSinceMs = null;
       state.pendingCompacts = state.pendingCompacts.slice(1);
       await this.dispatchCompact(sessionId, compact, reason);
       return;
     }
     const drainHead = this.getDrainableHead(sessionId, state);
+    if (timeoutWake && drainHead !== timeoutWake.head) return;
     if (!drainHead) {
       const backgroundWaitHead = this.getBackgroundWaitSteerHead(sessionId, state);
       if (backgroundWaitHead) {
@@ -9680,6 +9692,7 @@ export class AgentInputCoordinator {
       return;
     }
     this.lastDrainBlockedInfo.delete(sessionId);
+    if (isAcpTimeoutWakeCurrent?.() === false) return;
     if (this.expirePendingSessionInput(sessionId, drainHead)) return;
     this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
@@ -9732,6 +9745,22 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
 
     const batchAttempt: QueuedTurnBatchAttempt = { handedToVendor: false, accepted: false };
+    const assertTimeoutWakeCurrent = () => {
+      if (isAcpTimeoutWakeCurrent?.() === false) throw new Error('[SEND_CANCELLED_BEFORE_DISPATCH] Account changed');
+    };
+    let restoreTimeoutWakeJournal: (() => void) | undefined;
+    const restoreInvalidatedTimeoutWake = () => {
+      if (isAcpTimeoutWakeCurrent?.() !== false || batchAttempt.handedToVendor) return false;
+      if (this.states.get(sessionId) === state && state.generation === active.generation
+        && state.activeTurn === active && !active.stopped) {
+        state.activeTurn = null;
+        if (!active.persisted && !active.persisting && !active.batchPersistedClientIds?.size) {
+          restoreTimeoutWakeJournal?.();
+        }
+        this.restoreBatchRows(state, items, active.queueOrderAtPickup);
+      }
+      return true;
+    };
     const sendDiagnostic: { rejection?: RemoteSendFailure } = {};
     let appMessageGuardRejected = false;
     let revokedBatchItem: AgentInputQueuedMessage | undefined;
@@ -9948,10 +9977,26 @@ export class AgentInputCoordinator {
           break;
         }
       }
+      assertTimeoutWakeCurrent();
       for (const item of items) this.freshSessionInputs.delete(item);
       const reports = items.filter(requiresOrcaReportPersistence);
       const journalBatch = !!this.deps.awaitQueuePersistence && items.every(item => item.origin?.kind === 'orca')
         && (items.length > 1 || items.some(item => this.orcaBatchDispatch.has(item)));
+      if (timeoutWake && (reports.length || journalBatch)) {
+        const prior = items.map(item => ({
+          item, journal: this.orcaBatchDispatch.get(item), recoveryBlocked: item.orcaReportDelivery?.recoveryBlocked,
+        }));
+        restoreTimeoutWakeJournal = () => {
+          for (const { item, journal, recoveryBlocked } of prior) {
+            if (journal === undefined) this.orcaBatchDispatch.delete(item);
+            else this.orcaBatchDispatch.set(item, journal);
+            if (item.orcaReportDelivery) {
+              if (recoveryBlocked === undefined) delete item.orcaReportDelivery.recoveryBlocked;
+              else item.orcaReportDelivery.recoveryBlocked = recoveryBlocked;
+            }
+          }
+        };
+      }
       if (journalBatch) {
         for (const item of items) {
           if (!this.restoredUnconfirmedBatch.has(item)) this.orcaBatchDispatch.set(item, 'preparing');
@@ -9964,6 +10009,7 @@ export class AgentInputCoordinator {
           && !this.deps.awaitQueuePersistence) throw new Error('Durable input is unavailable');
         await this.deps.awaitQueuePersistence?.(sessionId);
         if (!this.isActiveTurnCurrent(sessionId, active)) return;
+        assertTimeoutWakeCurrent();
       }
       const combinedMessage = combineQueuedTurnMessages([...makerMessages.values()],
         screenedSource);
@@ -10065,8 +10111,9 @@ export class AgentInputCoordinator {
           ...(item.recoveryCheckpoint ? { recoveryCheckpoint: item.recoveryCheckpoint } : {}),
           ...(item.origin ? { origin: item.origin } : {}),
           shouldBroadcast: () =>
-            this.isTurnGenerationCurrent(sessionId, active) && !active.unpersistedStoppedDiscarded,
+            isAcpTimeoutWakeCurrent?.() !== false && this.isTurnGenerationCurrent(sessionId, active) && !active.unpersistedStoppedDiscarded,
           onPersisting: () => {
+            assertTimeoutWakeCurrent();
             this.notifyUserMessagePersisting(sessionId, item);
             if (this.isTurnGenerationCurrent(sessionId, active)) {
               active.persisting = true;
@@ -10074,6 +10121,7 @@ export class AgentInputCoordinator {
             }
           },
           onPersisted: async (signal, attachments) => {
+            assertTimeoutWakeCurrent();
             const firstAcceptance = !acceptedClientIds?.has(item.clientId);
             if (firstAcceptance && attachments?.sessionId === sessionId && attachments.clientId === item.clientId &&
                 this.isActiveTurnCurrent(sessionId, active)) {
@@ -10163,6 +10211,7 @@ export class AgentInputCoordinator {
       const codexDepartureClock = readCodexSourceDepartureClock();
       const taskReceiptContinuation = isSessionAgentRequestReceipt(head, sessionId);
       const send = () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+        ...(isAcpTimeoutWakeCurrent ? { isAcpTimeoutWakeCurrent } : {}),
         ...(retryRun && retryToken !== undefined && this.deps.bindSchedulerRetryDispatch ? {
           onSchedulerRetryDispatching: turn => this.deps.bindSchedulerRetryDispatch?.(
             sessionId, retryRun, retryToken, head.clientId, head.autoResume === true, turn,
@@ -10285,10 +10334,13 @@ export class AgentInputCoordinator {
         ...(head.fromDeviceLinkClient ? { fromDeviceLinkClient: true } : {}),
         ...(head.sourceDevice ? { sourceDevice: head.sourceDevice } : {}),
         persistUserMessage: persistRow(head),
-        ...(items.length > 1 ? { [QUEUED_TURN_BATCH]: items.slice(1).map(persistRow), [QUEUED_TURN_BATCH_ATTEMPT]: batchAttempt } : {}),
+        ...(items.length > 1 ? { [QUEUED_TURN_BATCH]: items.slice(1).map(persistRow) } : {}),
+        ...(items.length > 1 || timeoutWake ? { [QUEUED_TURN_BATCH_ATTEMPT]: batchAttempt } : {}),
       });
+      assertTimeoutWakeCurrent();
       const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () =>
         runCodexAccountReadRetry(codexReadRetries, send));
+      if (!isSendDispatched(result) && restoreInvalidatedTimeoutWake()) return;
       if (isSendDispatched(result)) this.codexSharedLinkErrorSessions.delete(state);
       const completeSilentHandoff = active.completeSilentHandoffOnAcceptance;
       delete active.completeSilentHandoffOnAcceptance;
@@ -10400,6 +10452,7 @@ export class AgentInputCoordinator {
       }
     } catch (err) {
       active.liveQuotaSendPending = false;
+      if (restoreInvalidatedTimeoutWake()) return;
       if (head.createOpts && typeof head.createOpts === 'object') {
         clearStartupRecoveryRemainingMs(head.createOpts);
       }

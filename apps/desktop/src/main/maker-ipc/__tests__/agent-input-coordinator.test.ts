@@ -33552,10 +33552,11 @@ describe('session-running retry ownership', () => {
   });
 });
 
-it.each(['timeout', 'still pending', 'user reply', 'replaced', 'stopped', 'closing', 'closed', 'write fails'] as const)(
+it.each(['timeout', 'still pending', 'user reply', 'switching before timeout', 'switching while writing', 'switching before pickup', 'switching before persistence', 'switching before dispatch', 'owner changed', 'replaced', 'stopped', 'closing', 'closed', 'write fails'] as const)(
   'checks ordinary Worker reports after a background ACP permission settles (%s)', async scenario => {
+  const { beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession } = await import('../../appSessionState.js');
   const { openAcpSession } = await import('../../../../../../packages/maker-core/src/agents/acp/session.js');
-  const { schedulePendingInteractionTimeout, wakeReportsAfterPermissionTimeout } = await import('../interactionTimeout.js');
+  const { schedulePendingInteractionTimeout, bindPermissionTimeoutReportWake } = await import('../interactionTimeout.js');
   const h = createHarness({ awaitQueuePersistence: async () => {} });
   const sid = 'background-acp-timeout';
   const wire: string[] = [];
@@ -33564,7 +33565,9 @@ it.each(['timeout', 'still pending', 'user reply', 'replaced', 'stopped', 'closi
   let turnId = '';
   let replyDecision = '';
   let dispatchesDuringReply = -1;
-  let current = true;
+  let registeredRuntime: object;
+  const previousOwner = getActiveAppSession();
+  let endBoundary: (() => void) | undefined;
   let peerClosed: (() => void) | undefined;
   let botWakeups = 0;
   let receive = (_line: string) => {};
@@ -33582,7 +33585,10 @@ it.each(['timeout', 'still pending', 'user reply', 'replaced', 'stopped', 'closi
         wire.push('reply');
         replyDecision = message.result?.outcome?.optionId ?? '';
         dispatchesDuringReply = h.sendToAgent.mock.calls.length;
-        if (scenario === 'replaced') current = false;
+        if (scenario === 'switching while writing') endBoundary = beginAppSessionBoundary();
+        if (scenario === 'switching before pickup') queueMicrotask(() => { endBoundary = beginAppSessionBoundary(); });
+        if (scenario === 'owner changed') commitVolatileAppSession('cloud', 'synthetic-other-owner');
+        if (scenario === 'replaced') registeredRuntime = { id: sid };
         if (scenario === 'stopped') {
           h.coordinator.stop(sid);
           void handle.abort();
@@ -33610,6 +33616,7 @@ it.each(['timeout', 'still pending', 'user reply', 'replaced', 'stopped', 'closi
   });
   h.setAgentKind('acp');
   h.setTurnSessionIdentity(runtime);
+  registeredRuntime = runtime;
   const off = runtime.onEvent(event => {
     if (event.type === 'done') finished.resolve();
   });
@@ -33625,10 +33632,11 @@ it.each(['timeout', 'still pending', 'user reply', 'replaced', 'stopped', 'closi
   installDesktopInteractionHandler(runtime, request => new Promise(resolve => {
     const entry: Entry = {
       sessionId: sid, kind: request.kind, request, resolve,
-      wakeReportsAfterTimeout: () => wakeReportsAfterPermissionTimeout(
+      wakeReportsAfterTimeout: bindPermissionTimeoutReportWake(
         runtime,
-        () => current && pending.size === 0,
-        () => h.coordinator.onAcpPermissionTimeoutReplyWritten(sid),
+        () => registeredRuntime === runtime,
+        () => pending.size > 0,
+        isCurrent => h.coordinator.onAcpPermissionTimeoutReplyWritten(sid, isCurrent),
       ),
     };
     pending.set(request.requestId, entry);
@@ -33649,9 +33657,22 @@ it.each(['timeout', 'still pending', 'user reply', 'replaced', 'stopped', 'closi
   h.sendToAgent.mockImplementation(async (sessionId, message, _opts, sendOpts) => {
     const text = typeof message === 'string' ? message : message.content;
     if (typeof text !== 'string') throw new Error('Expected a text-only Worker batch');
-    await runtime.send({ type: 'user', content: text });
-    await persistQueuedUserMessage(sessionId, sendOpts);
-    return sendSuccess();
+    if (scenario === 'switching before persistence') endBoundary = beginAppSessionBoundary();
+    const result = await runtime.send({ type: 'user', content: text }, {
+      onAccepted: async () => {
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        if (scenario === 'switching before dispatch') endBoundary = beginAppSessionBoundary();
+      },
+      onDispatching: () => {
+        if (!sendOpts.persistUserMessage?.shouldBroadcast?.()) {
+          throw new Error('[SEND_CANCELLED_BEFORE_DISPATCH] Input superseded');
+        }
+      },
+    });
+    return result.accepted ? sendSuccess() : {
+      kind: 'session-dispatch', source: 'test', dispatched: false,
+      reason: 'cancelled-before-dispatch', message: 'Input superseded', context: 'test',
+    };
   });
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
@@ -33683,6 +33704,8 @@ it.each(['timeout', 'still pending', 'user reply', 'replaced', 'stopped', 'closi
     if (scenario === 'user reply') {
       clearPending(pending.keys().next().value!)!.resolve({ kind: 'permission', behavior: 'deny' });
     }
+    const createdBeforeTimeout = mocks.createMessage.mock.calls.length;
+    if (scenario === 'switching before timeout') endBoundary = beginAppSessionBoundary();
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
     expect(pending.size).toBe(scenario === 'still pending' ? 1 : 0);
     expect(botWakeups).toBe(scenario === 'user reply' ? 0 : 1);
@@ -33693,15 +33716,24 @@ it.each(['timeout', 'still pending', 'user reply', 'replaced', 'stopped', 'closi
       expect(h.sendToAgent.mock.calls.length).toBe(1);
       expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3]).join(',')).toBe('a,b');
       timeoutEntry.wakeReportsAfterTimeout?.();
-      h.coordinator.onAcpPermissionTimeoutReplyWritten(sid);
       await flush();
       expect(wire.join(',')).toBe('initial,reply,reports');
       expect(h.sendToAgent.mock.calls.length).toBe(1);
     } else {
       expect(wire.join(',')).toBe('initial,reply');
-      expect(h.sendToAgent.mock.calls.length).toBe(0);
+      const enteredSend = scenario === 'switching before persistence' || scenario === 'switching before dispatch';
+      expect(h.sendToAgent.mock.calls.length).toBe(enteredSend ? 1 : 0);
+      if (scenario.startsWith('switching') || scenario === 'owner changed' || scenario === 'replaced') {
+        expect(mocks.createMessage.mock.calls.length - createdBeforeTimeout).toBe(scenario === 'switching before dispatch' ? 2 : 0);
+        expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId).join(',')).toBe('a,b');
+        timeoutEntry.wakeReportsAfterTimeout?.();
+        await flush();
+        expect(wire.join(',')).toBe('initial,reply');
+      }
     }
   } finally {
+    if (scenario === 'owner changed') commitVolatileAppSession(previousOwner.mode, previousOwner.dataOwnerId);
+    endBoundary?.();
     vi.useRealTimers();
     off();
     h.coordinator.stop(sid);
