@@ -725,6 +725,7 @@ interface PluginEngineSwitchOptions {
   fastMode?: boolean | 'ultrafast';
   onFailure?: (reason: string) => void;
   onSwitchStaged?: (revision: number) => void;
+  onSelectionApplied?: () => void;
 }
 
 interface CCAgentSessionViewProps {
@@ -4298,6 +4299,7 @@ function CCAgentSessionContent({
           },
         );
         if (result?.superseded) return false;
+        if (!result?.deferred) options?.onSelectionApplied?.();
         noteSafetyRefusalModelSwitched(modelId);
         if (!pluginEngineDeviceId) void refreshServerSession();
         return true;
@@ -4387,8 +4389,16 @@ function CCAgentSessionContent({
         fastMode: session.fastMode ?? false,
         speedConfigurable: true,
         bindingRemoved: byokBindingRemoved,
-        onSelectModel: (modelId, effort, fastMode) => handlePluginEngineModelSelect(
-          modelId, effort, undefined, fastMode === undefined ? undefined : { fastMode },
+        onSelectModel: (modelId, effort, fastMode, options) => handlePluginEngineModelSelect(
+          modelId,
+          effort,
+          undefined,
+          fastMode === undefined && !options?.onSelectionApplied
+            ? undefined
+            : {
+                ...(fastMode === undefined ? {} : { fastMode }),
+                ...(options?.onSelectionApplied ? { onSelectionApplied: options.onSelectionApplied } : {}),
+              },
         ),
         onSelectEffort: handlePluginEngineEffortSelect,
         onSelectSpeed: handlePluginEngineSpeedSelect,
@@ -4482,6 +4492,8 @@ function CCAgentSessionContent({
       if (switchResult.sameEngineSuperseded) return false;
       if (switchResult.deferred && switchResult.pendingSwitchRevision !== undefined) {
         options?.onSwitchStaged?.(switchResult.pendingSwitchRevision);
+      } else if (switchResult.switched && !switchResult.deferred) {
+        options?.onSelectionApplied?.();
       }
       noteSafetyRefusalModelSwitched(selection.modelId);
       if (makerChatStore.getSnapshot(sessionId).agentStatus.isRunning) {
@@ -6170,22 +6182,29 @@ function CCAgentSessionContent({
   const handleModelPickerSelectionApplied = useCallback(async (options?: {
     requestNonce?: number;
     expectedSwitchRevision?: number;
+    directSelectionApplied?: boolean;
   }) => {
     const pending = failedModelPickerRecoveryRef.current;
     if (!pending || options?.requestNonce === undefined || pending.nonce !== options.requestNonce) return;
     failedModelPickerRecoveryRef.current = null;
+    const hasConfirmedSwitch =
+      options.expectedSwitchRevision !== undefined || options.directSelectionApplied === true;
     if (!sessionId || pending.sessionId !== sessionId || isSafetyRefusalOffer || isHistoryRecoveryPending()
-      || options.expectedSwitchRevision === undefined) return;
+      || !hasConfirmedSwitch) return;
     if (getCurrentRecoveryClientId() !== pending.recoveryClientId) return;
     invalidateHistoryRecoveryNavigation();
     await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
     if (getCurrentRecoveryClientId() !== pending.recoveryClientId) return;
     const recovery = makerChatStore.getSnapshot(sessionId).inputRecovery;
     if (recovery?.kind !== 'queue-head') return;
-    await retryLastError(pending.recoveryClientId, {
-      expectedQueueHeadClientId: pending.recoveryClientId,
-      expectedSwitchRevision: options.expectedSwitchRevision,
-    });
+    if (options.expectedSwitchRevision !== undefined) {
+      await retryLastError(pending.recoveryClientId, {
+        expectedQueueHeadClientId: pending.recoveryClientId,
+        expectedSwitchRevision: options.expectedSwitchRevision,
+      });
+    } else {
+      await retryLastError(pending.recoveryClientId);
+    }
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, isSafetyRefusalOffer, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError, sessionId]);
 
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {

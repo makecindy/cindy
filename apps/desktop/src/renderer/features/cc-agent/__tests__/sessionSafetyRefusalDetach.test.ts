@@ -432,6 +432,64 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     expect(finishSwitch).toHaveBeenCalledOnce();
   });
 
+  it('reports onSelectionApplied on same-engine plugin model switch only when setModel applies without deferral or superseding', async () => {
+    const setModel = vi.fn();
+    const handlePluginEngineModelSelect = sessionCallback('handlePluginEngineModelSelect', {
+      sessionId: 's1',
+      session: { providerId: 'acp-plugin:demo@xai', fastMode: false },
+      pluginEngine: null,
+      pluginEngineOnTaskComputer: true,
+      readOnly: false,
+      remoteWritesBlocked: false,
+      hasPendingAgentSendDispatch: () => false,
+      hasPendingAgentSwitchOperation: () => false,
+      beginAgentSwitchOperation: () => vi.fn(),
+      pluginEngineDeviceId: null,
+      makerApiForDevice: vi.fn(),
+      makerApiFor: () => ({ setModel }),
+      resolvePluginEngineFastMode: () => false,
+      noteSafetyRefusalModelSwitched: vi.fn(),
+      refreshServerSession: vi.fn(),
+      log: { warn: vi.fn() },
+      modelSwitchErrorText: () => 'failed',
+      toast: { error: vi.fn() },
+      t: (key: string) => key,
+    });
+
+    const onSelectionApplied = vi.fn();
+    setModel.mockResolvedValueOnce({ deferred: false, superseded: false });
+    expect(await handlePluginEngineModelSelect('grok-4', 'high', undefined, { onSelectionApplied })).toBe(true);
+    expect(onSelectionApplied).toHaveBeenCalledTimes(1);
+
+    setModel.mockResolvedValueOnce({ deferred: true, superseded: false });
+    expect(await handlePluginEngineModelSelect('grok-4', 'high', undefined, { onSelectionApplied })).toBe(true);
+    expect(onSelectionApplied).toHaveBeenCalledTimes(1);
+
+    setModel.mockResolvedValueOnce({ deferred: false, superseded: true });
+    expect(await handlePluginEngineModelSelect('grok-4', 'high', undefined, { onSelectionApplied })).toBe(false);
+    expect(onSelectionApplied).toHaveBeenCalledTimes(1);
+
+    const failedModelPickerRecoveryRef: { current: { nonce: number; sessionId: string; recoveryClientId: string } | null } = {
+      current: { nonce: 6, sessionId: 's1', recoveryClientId: 'user-1' },
+    };
+    const retryLastError = vi.fn(async () => {});
+    const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryRef,
+      isSafetyRefusalOffer: false,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => 'user-1',
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry: vi.fn(async () => {}),
+      retryLastError,
+      errorReason: 'model-context-usage-unknown',
+      sessionId: 's1',
+      makerChatStore: { getSnapshot: () => ({ inputRecovery: { kind: 'queue-head', clientId: 'user-1' } }) },
+    });
+
+    await handleModelPickerSelectionApplied({ requestNonce: 6, directSelectionApplied: true });
+    expect(retryLastError).toHaveBeenCalledExactlyOnceWith('user-1');
+  });
+
   it('auto-retries on tail card when a live safety refusal settles to tail after model switch', () => {
     const activeSafetyRefusalRef: { current: SafetyRefusalActiveIdentity | null } = {
       current: { surface: 'live', liveInstanceId: 'inst-1', persistedMessageId: null },

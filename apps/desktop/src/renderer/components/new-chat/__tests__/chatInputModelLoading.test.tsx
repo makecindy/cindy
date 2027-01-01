@@ -64,6 +64,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   selectSessionEngineFilter: undefined as ModelSelectorProps['sessionEngineFilter'],
   selectAgentSwitch: undefined as ModelSelectorProps['agentSwitch'],
   selectPluginEngines: undefined as ModelSelectorProps['pluginEngines'],
+  selectPluginEngineSession: undefined as ModelSelectorProps['pluginEngineSession'],
   selectPickerIdleClose: undefined as ModelSelectorProps['onPickerIdleClose'],
   selectFast: undefined as ModelSelectorProps['onFastModeChange'],
   switchSessionAgent: vi.fn(),
@@ -146,6 +147,7 @@ vi.mock('../ModelSelector', async (original) => {
     h.selectSessionEngineFilter = props.sessionEngineFilter;
     h.selectAgentSwitch = props.agentSwitch;
     h.selectPluginEngines = props.pluginEngines;
+    h.selectPluginEngineSession = props.pluginEngineSession;
     h.selectPickerIdleClose = props.onPickerIdleClose;
     h.selectEffort = effort;
     h.selectEffortChange = onEffortChange;
@@ -276,7 +278,7 @@ function resetToasts() {
 }
 
 beforeEach(() => { resetToasts(); h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
-afterEach(() => { cleanup(); __resetGhostRecentUsageStoreForTest(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.deviceProviders = []; h.deviceProvidersUnsupported = false; h.deviceCapabilities = null; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.atEntries = []; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.selectModelConfigure = undefined; h.selectProviderConfigure = undefined; h.selectSessionEngineFilter = undefined; h.selectAgentSwitch = undefined; h.selectPluginEngines = undefined; h.selectPickerIdleClose = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); __resetGhostRecentUsageStoreForTest(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.deviceProviders = []; h.deviceProvidersUnsupported = false; h.deviceCapabilities = null; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.atEntries = []; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.selectModelConfigure = undefined; h.selectProviderConfigure = undefined; h.selectSessionEngineFilter = undefined; h.selectAgentSwitch = undefined; h.selectPluginEngines = undefined; h.selectPluginEngineSession = undefined; h.selectPickerIdleClose = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
   sessionId: 'loading-test', initialWorkingDir: '/workspace', runtimeAgentKind: 'codex' as const,
@@ -946,6 +948,68 @@ describe('ordinary composer model picker recovery selection forwarding', () => {
     } finally {
       makerChatStore.clearAgentSwitchIntent(sessionId);
     }
+  });
+
+  it('forwards directSelectionApplied for pluginEngineSession.onSelectModel and skips configure actions', async () => {
+    const onModelPickerSelectionApplied = vi.fn();
+    const sessionId = 'ordinary-recovery-plugin-session';
+    const onSelectModel = vi.fn(
+      async (_modelId: string, _effort?: string, _fastMode?: boolean | 'ultrafast', opts?: { onSelectionApplied?: () => void }) => {
+        opts?.onSelectionApplied?.();
+        return true;
+      },
+    );
+    const pluginEngineSession = {
+      providerId: 'acp-plugin:demo@xai',
+      engine: null,
+      engineName: 'Grok',
+      modelId: 'grok-3',
+      onSelectModel,
+    };
+    const view = render(
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="grok-3"
+        initialProviderId="acp-plugin:demo@xai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={12}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        pluginEngineSession={pluginEngineSession}
+        onSend={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(h.selectPluginEngineSession).toBeDefined());
+    view.rerender(
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="grok-3"
+        initialProviderId="acp-plugin:demo@xai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={0}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        pluginEngineSession={pluginEngineSession}
+        onSend={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      await h.selectPluginEngineSession!.onSelectModelConfigure?.('grok-4', 'high');
+    });
+    expect(onModelPickerSelectionApplied).not.toHaveBeenCalled();
+
+    await act(async () => {
+      expect(await h.selectPluginEngineSession!.onSelectModel('grok-4', 'high')).toBe(true);
+    });
+    expect(onModelPickerSelectionApplied).toHaveBeenCalledExactlyOnceWith({
+      requestNonce: 12,
+      directSelectionApplied: true,
+    });
   });
 });
 

@@ -5745,7 +5745,9 @@ export function ModelSelector({
         onEffortChange: (value: Effort) => {
           if (!isPluginEngineEffort(value)) return false;
           if (session) {
-            return session.onSelectEffort ? session.onSelectEffort(value) : session.onSelectModel(modelId, value);
+            return session.onSelectEffort
+              ? session.onSelectEffort(value)
+              : (session.onSelectModelConfigure ?? session.onSelectModel)(modelId, value);
           }
           const verifiedRoute = attachedDraftRoute();
           if (pluginEngines?.onSelectEffort) {
@@ -5771,8 +5773,9 @@ export function ModelSelector({
         },
         speed: pluginEngineQuickSpeed(speedRow, triggerEngine.fastMode, (fastMode) => {
           if (session) {
-            return session.onSelectSpeed ? session.onSelectSpeed(fastMode)
-              : session.onSelectModel(modelId, triggerEngine.effort ?? undefined, fastMode);
+            return session.onSelectSpeed
+              ? session.onSelectSpeed(fastMode)
+              : (session.onSelectModelConfigure ?? session.onSelectModel)(modelId, triggerEngine.effort ?? undefined, fastMode);
           }
           if (pluginEngines?.onSelectSpeed) return pluginEngines.onSelectSpeed(fastMode);
           const effort = pluginEngines?.active?.effort;

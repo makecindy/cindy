@@ -631,6 +631,7 @@ interface ChatInputProps {
   onModelPickerSelectionApplied?: (options: {
     requestNonce: number;
     expectedSwitchRevision?: number;
+    directSelectionApplied?: boolean;
   }) => void | Promise<void>;
   onSend: (
     message: string,
@@ -9261,18 +9262,23 @@ export function ChatInput({
   const notifyModelPickerSelectionApplied = useCallback((
     requestNonce: number,
     expectedSwitchRevision?: number,
+    directSelectionApplied?: boolean,
   ) => {
     if (!onModelPickerSelectionApplied) return;
     void Promise.resolve(onModelPickerSelectionApplied({
       requestNonce,
       ...(expectedSwitchRevision === undefined ? {} : { expectedSwitchRevision }),
+      ...(directSelectionApplied ? { directSelectionApplied: true } : {}),
     })).catch((error) => {
       log.warn('model picker recovery failed', error);
     });
   }, [onModelPickerSelectionApplied]);
 
   const runModelPickerSelection = useCallback(async <T,>(
-    apply: (onSwitchStaged?: (revision: number) => void) => T | Promise<T>,
+    apply: (callbacks?: {
+      onSwitchStaged: (revision: number) => void;
+      onSelectionApplied: () => void;
+    }) => T | Promise<T>,
   ): Promise<T> => {
     const activeRequest = activeModelPickerRequestRef.current;
     const targetSessionId = sessionId ?? null;
@@ -9285,16 +9291,22 @@ export function ChatInput({
       return apply(undefined);
     }
     let expectedSwitchRevision: number | undefined;
+    let directSelectionApplied = false;
     inFlightModelPickerSelectionsRef.current += 1;
     try {
-      const applied = await apply((revision) => {
-        expectedSwitchRevision = revision;
+      const applied = await apply({
+        onSwitchStaged: (revision) => {
+          expectedSwitchRevision = revision;
+        },
+        onSelectionApplied: () => {
+          directSelectionApplied = true;
+        },
       });
       if (applied !== false) {
         if (activeModelPickerRequestRef.current?.nonce === requestNonce) {
           activeModelPickerRequestRef.current = null;
         }
-        notifyModelPickerSelectionApplied(requestNonce, expectedSwitchRevision);
+        notifyModelPickerSelectionApplied(requestNonce, expectedSwitchRevision, directSelectionApplied);
       }
       return applied;
     } finally {
@@ -9304,9 +9316,9 @@ export function ChatInput({
 
   const handleModelPickerModelChange = useCallback(
     (newModelId: string) =>
-      runModelPickerSelection((onSwitchStaged) =>
-        onSwitchStaged
-          ? handleModelChange(newModelId, undefined, onSwitchStaged)
+      runModelPickerSelection((callbacks) =>
+        callbacks
+          ? handleModelChange(newModelId, undefined, callbacks.onSwitchStaged)
           : handleModelChange(newModelId),
       ),
     [handleModelChange, runModelPickerSelection],
@@ -9318,9 +9330,9 @@ export function ChatInput({
       effort?: Effort,
       fast?: boolean | 'ultrafast',
     ) =>
-      runModelPickerSelection((onSwitchStaged) =>
-        onSwitchStaged
-          ? handleProviderChange(providerId, modelId, effort, undefined, fast, onSwitchStaged)
+      runModelPickerSelection((callbacks) =>
+        callbacks
+          ? handleProviderChange(providerId, modelId, effort, undefined, fast, callbacks.onSwitchStaged)
           : handleProviderChange(providerId, modelId, effort, undefined, fast),
       ),
     [handleProviderChange, runModelPickerSelection],
@@ -9339,20 +9351,20 @@ export function ChatInput({
     return {
       ...sessionEngineFilter,
       onCrossEngineSelect: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
-        runModelPickerSelection((onSwitchStaged) => performCrossEngineSelect(args, onSwitchStaged)),
+        runModelPickerSelection((callbacks) => performCrossEngineSelect(args, callbacks?.onSwitchStaged)),
       onCrossEngineConfigure: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
         performCrossEngineSelect(args),
     };
   }, [performCrossEngineSelect, runModelPickerSelection, sessionEngineFilter]);
   const handleModelPickerAgentSwitch = useCallback<typeof performAgentSwitch>(
     (targetAgent, targetModel, targetProviderId, overrides) =>
-      runModelPickerSelection((onSwitchStaged) =>
-        onSwitchStaged
+      runModelPickerSelection((callbacks) =>
+        callbacks
           ? performAgentSwitch(targetAgent, targetModel, targetProviderId, {
               ...overrides,
               onSwitchStaged: (revision) => {
                 overrides?.onSwitchStaged?.(revision);
-                onSwitchStaged(revision);
+                callbacks.onSwitchStaged(revision);
               },
             })
           : performAgentSwitch(targetAgent, targetModel, targetProviderId, overrides),
@@ -9364,15 +9376,38 @@ export function ChatInput({
     return {
       ...pluginEngines,
       onSelect: (selection: Parameters<typeof pluginEngines.onSelect>[0]) =>
-        runModelPickerSelection(async (onSwitchStaged) =>
-          (await (onSwitchStaged
-            ? pluginEngines.onSelect(selection, { onSwitchStaged })
+        runModelPickerSelection(async (callbacks) =>
+          (await (callbacks
+            ? pluginEngines.onSelect(selection, callbacks)
             : pluginEngines.onSelect(selection))) !== false,
         ),
       onSelectConfigure: (selection: Parameters<typeof pluginEngines.onSelect>[0]) =>
         pluginEngines.onSelect(selection),
     };
   }, [pluginEngines, runModelPickerSelection]);
+  const modelPickerPluginEngineSession = useMemo(() => {
+    if (!pluginEngineSession) return undefined;
+    return {
+      ...pluginEngineSession,
+      onSelectModel: (
+        modelId: Parameters<typeof pluginEngineSession.onSelectModel>[0],
+        effort?: Parameters<typeof pluginEngineSession.onSelectModel>[1],
+        fastMode?: Parameters<typeof pluginEngineSession.onSelectModel>[2],
+      ) =>
+        runModelPickerSelection((callbacks) =>
+          callbacks
+            ? pluginEngineSession.onSelectModel(modelId, effort, fastMode, {
+                onSelectionApplied: callbacks.onSelectionApplied,
+              })
+            : pluginEngineSession.onSelectModel(modelId, effort, fastMode),
+        ),
+      onSelectModelConfigure: (
+        modelId: Parameters<typeof pluginEngineSession.onSelectModel>[0],
+        effort?: Parameters<typeof pluginEngineSession.onSelectModel>[1],
+        fastMode?: Parameters<typeof pluginEngineSession.onSelectModel>[2],
+      ) => pluginEngineSession.onSelectModel(modelId, effort, fastMode),
+    };
+  }, [pluginEngineSession, runModelPickerSelection]);
   const modelSelector = !hideRuntimeControls && !sessionModelLoading && (
     <ModelSelector
       purpose="chat"
@@ -9494,7 +9529,7 @@ export function ChatInput({
       readModelGroupDevices={unifiedPanelActive ? readModelGroupDevices : undefined}
       {...(unifiedPanelActive && modelPickerPluginEngines && (!sessionId || sessionAgentSwitchSupported)
         ? { pluginEngines: modelPickerPluginEngines } : {})}
-      {...(pluginEngineSession && !agentSwitchIntent ? { pluginEngineSession } : {})}
+      {...(modelPickerPluginEngineSession && !agentSwitchIntent ? { pluginEngineSession: modelPickerPluginEngineSession } : {})}
       {...(sharedGuest && sharedRemoteModelDisplay?.modelName && !pluginEngineSession && !agentSwitchIntent
         ? {
             resolvedTriggerSource: {

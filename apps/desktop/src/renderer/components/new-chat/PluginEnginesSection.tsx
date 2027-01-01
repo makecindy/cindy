@@ -94,7 +94,10 @@ export interface PluginEnginesPickerProps {
   speedConfigurable?: boolean;
   onSelect(
     selection: PluginEngineSelection,
-    options?: { onSwitchStaged?: (revision: number) => void },
+    options?: {
+      onSwitchStaged?: (revision: number) => void;
+      onSelectionApplied?: () => void;
+    },
   ): void | boolean | Promise<boolean>;
   onSelectMerged?(selection: PluginEngineSelection, sourceRouteId: string): void | boolean | Promise<boolean>;
   onSelectEffort?(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
@@ -118,7 +121,17 @@ export interface PluginEngineSessionPickerProps {
   readCatalogue?(): void;
   catalogueUnknown?: boolean;
   bindingRemoved?: boolean;
-  onSelectModel(modelId: string, effort?: PluginEngineEffort, fastMode?: FastMode): void | boolean | Promise<void | boolean>;
+  onSelectModel(
+    modelId: string,
+    effort?: PluginEngineEffort,
+    fastMode?: FastMode,
+    options?: { onSelectionApplied?: () => void },
+  ): void | boolean | Promise<void | boolean>;
+  onSelectModelConfigure?(
+    modelId: string,
+    effort?: PluginEngineEffort,
+    fastMode?: FastMode,
+  ): void | boolean | Promise<void | boolean>;
   onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   onSelectSpeed?(fastMode: FastMode): void | boolean | Promise<void | boolean>;
 }
@@ -1805,9 +1818,10 @@ export function PluginEngineSessionPanel({
       rows.find((row) => row.id === modelId), config.fastMode ?? pending?.fastMode ?? picker.fastMode,
     ).fastMode;
     const speedOnly = config.effort === undefined && modelId === picker.modelId && picker.onSelectSpeed;
+    const modelWriter = picker.onSelectModelConfigure ?? picker.onSelectModel;
     return Promise.resolve(speed === undefined
-      ? picker.onSelectModel(modelId, effort)
-      : speedOnly ? picker.onSelectSpeed!(speed) : picker.onSelectModel(modelId, effort, speed)).then((applied) => {
+      ? modelWriter(modelId, effort)
+      : speedOnly ? picker.onSelectSpeed!(speed) : modelWriter(modelId, effort, speed)).then((applied) => {
       if (applied === false) setPending(null);
       return applied !== false;
     }, () => { setPending(null); return false; });
