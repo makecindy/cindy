@@ -1766,7 +1766,10 @@ describe('useSyncedComposerDraft', () => {
     };
     const photo = makeUpload('photo', 'image', 2048);
     const largeFile = makeUpload('large', 'file', 80 * 1024 * 1024);
-    const existing = { ...makeUpload('existing', 'image', 2048), mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 1 };
+    const existing: ComposerDraftAttachment = {
+      ...makeUpload('existing', 'image', 2048), category: 'image',
+      mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 1,
+    };
     hostAttachments = [existing];
     const hostDraft = () => hostAttachments.length
       ? { sessionKey, text: '', attachments: hostAttachments, revision, updatedAt: revision }
