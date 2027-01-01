@@ -52,6 +52,10 @@
     },
     {
       "file": "extension/src/browser/chrome.ts",
+      "desc": "wait briefly for managed Chrome process exit after SIGKILL"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
       "desc": "start headed automation Chrome without a foreground window while preserving macOS Quit"
     },
     {
@@ -212,7 +216,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "3e1b49b6345a8dffc34af4e6ec5057c2c4c8262e183f3b932f1f42f95efeef16",
+  "contentHash": "cb94a57587dc368ff8c02a0300a7bc13c8acb6a8dcafb2874f7935a4bc158d89",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

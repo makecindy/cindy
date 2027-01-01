@@ -1,6 +1,7 @@
 import { projectKeyComparisonKey } from '../shared/projectKeys.js';
 import { getSharp } from './utils/lazySharp.js';
 import { createBlobStore } from './cindy-media/blobStore.js';
+import { withBlobIngestShared } from './cindy-media/blobIngestGate.js';
 import { createMediaIngest } from './cindy-media/ingestCore.js';
 import { createMediaRefCompensationJournal } from './cindy-media/refCompensationJournal.js';
 import { removeRefs, removeRefsExceptHash } from './cindy-media/ledger.js';
@@ -58,7 +59,7 @@ export async function importProjectIcon(
     throwIpcError('INVALID_PARAMS', 'Unable to decode project image');
   }
   assertCurrent();
-  const result = await media.ingestMedia(
+  const result = await withBlobIngestShared(() => media.ingestMedia(
     {
       buffer,
       mimeType: 'image/png',
@@ -71,7 +72,7 @@ export async function importProjectIcon(
     },
     db,
     preSend ? client.drizzle : db,
-  );
+  ));
   return result.url;
 }
 export async function releasePreviousProjectImages(

@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http';
@@ -7,6 +8,7 @@ import path from 'node:path';
 import type { StartSessionOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as registry from '../../process-monitor/codex-process-registry';
 import { httpServersForTask } from '../controller/execServerHttpServers';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { startRemoteAgentSession } from '../controller/startRemote';
@@ -127,6 +129,23 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     send({ method: 'initialized', params: {} });
     return { relay, call, http, deltas, messages, confirm };
   }
+
+  it('leaves no process behind after reading the configuration', { timeout: 30_000 }, async () => {
+    const children: ChildProcess[] = [];
+    const warn = vi.fn();
+    try {
+      for (let index = 0; index < 5; index += 1) {
+        expect(await httpServersForTask({ sessionId: randomUUID() }, {
+          codexPath: CODEX, cwd: project, onLocalProcess: (child) => { children.push(child); }, log: { warn },
+        })).toHaveLength(2);
+      }
+      expect(warn).not.toHaveBeenCalled();
+      expect(children).toHaveLength(5);
+      await expect.poll(() => children.filter((child) => child.exitCode === null && child.signalCode === null), { timeout: 3_000 }).toHaveLength(0);
+    } finally {
+      for (const child of children) child.kill('SIGKILL');
+    }
+  });
 
   it.each(MODES)('reaches only the configured MCP addresses in %s mode', { timeout: 30_000 }, async (mode) => {
     const { http, messages, confirm } = await connect(mode);
@@ -282,6 +301,25 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     };
     return { peer, close: () => socket?.close() };
   }
+
+  it('associates each live exec-server with its controller task and forgets it on disconnect', { timeout: 30_000 }, async () => {
+    const track = vi.spyOn(registry, 'trackTaskExecutionProcess');
+    const sessionId = randomUUID();
+    let pid: number | undefined;
+    try {
+      await runTask(sessionId, async peer => {
+        await peer.open();
+        pid = track.mock.calls.at(-1)?.[0].pid;
+        expect(pid).toBeDefined();
+        expect(registry.resolveAgentProcessRegistration(pid!)).toMatchObject({
+          kind: 'codex', role: 'task-executor', sessionId,
+        });
+      });
+      await expect.poll(() => registry.resolveAgentProcessRegistration(pid!)).toBeNull();
+    } finally {
+      track.mockRestore();
+    }
+  });
 
   it('forwards nothing for a read-only project query', { timeout: 60_000 }, async () => {
     const work = (expected: object) => async (peer: Parameters<Parameters<typeof runTask>[1]>[0]) => {

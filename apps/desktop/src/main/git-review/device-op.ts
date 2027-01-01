@@ -35,6 +35,7 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isProfileWorkspaceDir, matchInsidePaths, resolveKnownProfileDirs, resolveRealTarget } from '../device-link/deviceProfileBoundary.js';
 import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
 import { createGuestReview, resolveGuestReviewScopeDir } from './guestReviewCore.js';
+import { assertNoSelectedRepoPath } from './multiRepoPath.js';
 
 const guestReview = createGuestReview({
   openPlaces: async (scope) => {
@@ -52,6 +53,7 @@ const guestReview = createGuestReview({
 const guestReadDeps = guestReview.guardReads(panelReadDeps);
 
 async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> {
+  assertNoSelectedRepoPath(payload, 'PRECONDITION_FAILED', 'Repository selection is unavailable for remote or shared task review');
   const guest = !!getDeviceLinkInvokeContext()?.sharedTask;
   switch (op) {
     case 'turn-list':

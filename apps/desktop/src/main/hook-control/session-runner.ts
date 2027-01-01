@@ -1,5 +1,6 @@
 import { bindHookWorktree } from './bindHookWorktree.js';
 import { queryRoot, queryTurn } from './projectAccess.js';
+import { readProjectQueryRules } from './projectQueryRules.js';
 import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
 import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 
@@ -23,6 +24,7 @@ import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferen
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { MAIN_OWNED_SEND_CONTEXT, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { isValidJsonString } from '../../shared/messageContentShape.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 
 import type {
@@ -243,6 +245,7 @@ function ownerAuthenticatedHookSource(value: string | undefined): HookTurnScope[
     case 'discord':
     case 'wecom':
     case 'dingtalk':
+    case 'taptap':
       return value;
     default:
       return null;
@@ -295,10 +298,11 @@ type HookWorkspaceCtx = { alias: string | undefined; teamId: string | null };
 const DISCORD_HOOK_SESSION_SOURCE = 'discord-hook';
 const WECOM_HOOK_SESSION_SOURCE = 'wecom-hook';
 const DINGTALK_HOOK_SESSION_SOURCE = 'dingtalk-hook';
+const TAPTAP_HOOK_SESSION_SOURCE = 'taptap-hook';
 
 function hookSessionSource(
   sourceIm: string | undefined,
-): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | null {
+): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | 'taptap-hook' | null {
   switch (sourceIm) {
     case 'telegram':
     case 'x':
@@ -310,6 +314,8 @@ function hookSessionSource(
       return WECOM_HOOK_SESSION_SOURCE;
     case 'dingtalk':
       return DINGTALK_HOOK_SESSION_SOURCE;
+    case 'taptap':
+      return TAPTAP_HOOK_SESSION_SOURCE;
     default:
       return null;
   }
@@ -325,7 +331,7 @@ function hookWorkspacePreferences(
       ? sourceIm
       : null;
   const workspaceAlias = workspaceCtx?.alias;
-  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom' || sourceIm === 'dingtalk';
+  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom' || sourceIm === 'dingtalk' || sourceIm === 'taptap';
   const shared =
     sharedProject || sharedOnly || (prefsChannel !== null && isSharedPrefsAdopted(prefsChannel));
   const readsPrefs = prefsChannel !== null || sharedOnly;
@@ -860,7 +866,7 @@ async function collectOutboundForFinalText(
             materialized.replacements,
           ),
     );
-  if (!hasOutboundRefs(wholeTurn) && extraImageAbsPaths.length === 0) {
+  if (provider === 'taptap' || (!hasOutboundRefs(wholeTurn) && extraImageAbsPaths.length === 0)) {
     return { finalText: publicText };
   }
   try {
@@ -1211,13 +1217,14 @@ export function createMakerHookSessionRunner(
           )
         : null;
       const recordNewTaskDefaultRoute = async (sessionId: string): Promise<void> => {
-        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'].includes(req.source?.im ?? '')) return;
+        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'].includes(req.source?.im ?? '')) return;
         assertAccount?.();
         await writeHookDefaultRouteRecord(sessionId, resolved.fingerprint).catch((err) => {
           log.warn(`hook default route record failed: ${String(err)}`);
         });
       };
       let workingDir = req.workingDir;
+      let isFirstTurn = req.isNew;
       let model: string | undefined = resolved?.model;
       let effort = resolved?.effort;
       let resumeSessionId: string | undefined;
@@ -1244,6 +1251,7 @@ export function createMakerHookSessionRunner(
         if (row) {
           persistedWorkingDir = row.workingDir;
           persistedProjectDir = row.projectDir ?? null;
+          isFirstTurn = row.activeTurnStartedAt === null && row.lastTurnEndedAt === null && row.clearedAt === null;
         }
         if (meta) {
           workingDir = meta.workDir;
@@ -1446,7 +1454,9 @@ export function createMakerHookSessionRunner(
                             ? WECOM_HOOK_SESSION_SOURCE
                             : req.source?.im === 'dingtalk'
                               ? DINGTALK_HOOK_SESSION_SOURCE
-                              : 'slack-hook',
+                              : req.source?.im === 'taptap'
+                                ? TAPTAP_HOOK_SESSION_SOURCE
+                                : 'slack-hook',
               },
             }
           : {}),
@@ -1947,7 +1957,7 @@ export function createMakerHookSessionRunner(
       let releaseFeishuCards: (() => void) | undefined;
       let releaseXCompanionScope: (() => void) | undefined;
       let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
-      let hookUserMessagePersisted = Boolean(req.worktreeContinuation);
+      let hookUserMessagePersisted = Boolean(req.worktreeContinuation || req.busyRetryInputId);
       const releaseAttemptResources = (): void => {
         releaseFeishuCards?.();
         releaseFeishuCards = undefined;
@@ -2159,9 +2169,20 @@ export function createMakerHookSessionRunner(
             replacementHandoff,
           ) as UserMessage).content
         : sendContentBase;
+      let projectRules: string | undefined;
+      if (projectQuery && access && isFirstTurn) {
+        assertAccount?.();
+        access.assertCurrent();
+        projectRules = await readProjectQueryRules(access.root, log);
+      }
       if (session.imProjectQuery) session.imProjectQuery.requested = false;
       const sendContent = projectQuery
-        ? (prependNoteToWireUserMessage({ type: 'user', content: originalContent }, projectQuery.note) as UserMessage).content
+        ? (prependNoteToWireUserMessage(
+            { type: 'user', content: originalContent },
+            projectRules
+              ? `${projectQuery.note}\n\nFollow the authorized project root's AGENTS.md within the current read-only permissions.\n<project_rules>\n${projectRules}\n</project_rules>`
+              : projectQuery.note,
+          ) as UserMessage).content
         : workspaceHandoff
           ? (prependHandoffToUserMessage({ type: 'user', content: originalContent }, workspaceHandoff) as UserMessage).content
           : originalContent;
@@ -2169,9 +2190,11 @@ export function createMakerHookSessionRunner(
       const userMessageContent =
         imageRefs.length > 0 || fileRefs.length > 0
           ? { text: userText, images: imageRefs, files: fileRefs }
-          : userText;
+          : isValidJsonString(userText)
+            ? { text: userText }
+            : userText;
 
-      const turnChangeAnchorClientId = req.worktreeContinuation?.inputId ?? randomUUID();
+      const turnChangeAnchorClientId = req.worktreeContinuation?.inputId ?? req.busyRetryInputId ?? randomUUID();
       let turnChangeSetStarted = false;
       const trustedChannelOrigin = mainOwnedChannelOrigin(req.source?.im);
       const ownerHookSource = ownerAuthenticatedHookSource(req.source?.im);
@@ -2243,6 +2266,22 @@ export function createMakerHookSessionRunner(
           req.source?.im === 'slack'
             ? { kind: 'im', channel: 'slack' }
             : { kind: 'hook', source: req.source?.im ?? 'unknown' };
+        if (req.source?.im === 'taptap') {
+          interactionRouteLease = beginInteractionRoute(session, {
+            route: {
+              sessionId: session.id,
+              turnId: randomUUID(),
+              origin: routeOrigin,
+              interactionSurface: 'desktop',
+              sourceDescription: describeInteractionSource({
+                channelName: 'TapTap',
+                chatId: req.source.channelName ?? 'TapTap',
+                text: req.userText ?? req.source.userText ?? '',
+              }),
+            },
+          });
+          return;
+        }
         interactionRouteLease = beginInteractionRoute(session, {
           route: {
             sessionId: session.id,
@@ -2305,7 +2344,12 @@ export function createMakerHookSessionRunner(
 
       try {
         const hasImages = imageBlocks.length > 0 || contextImageBlocks.length > 0;
-        let userMessagePersisted = Boolean(req.worktreeContinuation);
+        let userMessagePersisted = hookUserMessagePersisted;
+        let providerDispatched = Boolean(req.worktreeContinuation);
+        const busyOutcome = (): HookRunOutcome => ({
+          ...sessionBusyBeforeDispatchOutcome(Date.now() - startedAt),
+          ...(userMessagePersisted ? { busyRetryInputId: turnChangeAnchorClientId } : {}),
+        });
         let pendingStartupFailure: { errorData: unknown; errorReason?: string | null; errorMessage: string } | null = null;
         const buildHookStartupRejectionData = (
           rejectedOutcome: { reason: string; diagnostic?: string; upstreamStatus?: number },
@@ -2342,7 +2386,7 @@ export function createMakerHookSessionRunner(
           getModelGroupStartBridge()?.dispatched(session.id, turnChangeAnchorClientId);
         };
         try {
-          const pendingHandoff = await readImRuntimePorts().pendingHandoff.peek(session.id);
+          const pendingHandoff = await readImRuntimePorts().pendingHandoff.peek(session.id, req.busyRetryInputId);
           const withHandoff: UserMessage = pendingHandoff
             ? (prependHandoffToUserMessage(
                 { type: 'user', content: sendContent },
@@ -2422,6 +2466,7 @@ export function createMakerHookSessionRunner(
               void ports.touchUserSendInDb(session.id).catch(() => undefined);
             },
           });
+          if (outcome.dispatched) providerDispatched = true;
           if (pendingHandoff && outcome.dispatched) {
             readImRuntimePorts().pendingHandoff.consume(session.id);
           }
@@ -2459,9 +2504,7 @@ export function createMakerHookSessionRunner(
         } catch (err) {
           if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
           observer.stop();
-          if (!userMessagePersisted && isSessionRunningError(err)) {
-            return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
-          }
+          if (!providerDispatched && isSessionRunningError(err)) return busyOutcome();
           const errMsg = err instanceof Error ? err.message : String(err);
           if (
             readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
@@ -2843,6 +2886,7 @@ export function createMakerHookSessionRunner(
                   retryTurnChangeSetStarted = true;
                 },
               });
+              if (retryOutcome.dispatched) providerDispatched = true;
               if (retryPendingHandoff && retryOutcome.dispatched) {
                 readImRuntimePorts().pendingHandoff.consume(session.id);
               }
@@ -2878,6 +2922,7 @@ export function createMakerHookSessionRunner(
             } catch (retryErr) {
               if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
               observer.stop();
+              if (!providerDispatched && isSessionRunningError(retryErr)) return busyOutcome();
               const retryErrMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
               if (
                 readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&

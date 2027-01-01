@@ -1,6 +1,7 @@
 import { useCarPlayLaunchGate } from '@/carplay/useCarPlayLaunchGate';
 import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+import { VoiceKeyboardBridge } from '@/voice-keyboard/VoiceKeyboardBridge';
 import { OwnedSharedTasksProvider } from '@/session/OwnedSharedTasksProvider';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
@@ -134,6 +135,7 @@ import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { getHomeDeviceDirectoryScopeKey, prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { prefetchChatHistoryDisk } from '@/chat/chatHistoryStore';
 import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { useMobileOnboardingState } from '@/onboarding/mobileOnboardingStore';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
@@ -190,6 +192,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
       <Stack.Screen name="automations/index" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="automations/[deviceId]" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="settings/wallpaper" options={{ fullScreenGestureEnabled: false }} />
       <Stack.Screen name="sessions/new" options={({ route }) => ({
         animation: readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph) ? 'none' : 'default',
       })} />
@@ -252,6 +255,7 @@ function NavigationGate() {
       const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : auth.user.id;
       prefetchCachedHomeListState(auth.user.id, scopeKey);
       prefetchHistoryDiskIndex();
+      prefetchChatHistoryDisk();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
 
@@ -529,6 +533,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
     <AuthProvider>
       <AuthHandoffBridge />
       <PushNotificationsBridge />
+      <VoiceKeyboardBridge />
       <DeviceLinkProvider>
         <NotificationActionBridge />
         <TaskBadgeBridge />

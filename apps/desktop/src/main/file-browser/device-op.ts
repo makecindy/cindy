@@ -18,6 +18,7 @@ import { FileServiceRpcError, WorkdirWatchManager } from '@cindy/remote-file-ser
 import type { FsRpcMethods } from '@cindy/remote-file-service/protocol';
 
 import { createLogger } from '../logger.js';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 import {
   checkRemoteWorkingDir,
   remoteWorkingDirRejectionToIpcError,
@@ -370,7 +371,7 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
         }
         const realAbs = await fsp.realpath(absDir);
         const realRoot = await fsp.realpath(workdir);
-        if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
+        if (!isSameOrInside(realRoot, realAbs)) {
           return bad(`path escapes workdir: ${relPath}`);
         }
         if (!isDirectoryArchiveAllowed(realAbs)) {
@@ -531,6 +532,7 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
       log.info('device fs-watch started (local)', { workdir: activeLocalWatch.watchDir });
     } catch (err) {
       localWatchWorkdirs.delete(workdir);
+      activeLocalWatch.manager.stop(activeLocalWatch.watchDir);
       if (localWatchHandles.get(workdir) === activeLocalWatch) {
         localWatchHandles.delete(workdir);
       }
@@ -625,11 +627,9 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
 function onFsWatchReleased(workdir: string): void {
   fsWatchDesired.delete(workdir);
   const localWatch = localWatchHandles.get(workdir);
-  if (localWatchWorkdirs.has(workdir) || !fsWatchStarting.has(workdir)) {
-    if (localWatch) {
-      localWatchHandles.delete(workdir);
-      localWatch.manager.stop(localWatch.watchDir);
-    }
+  if (localWatch) {
+    localWatchHandles.delete(workdir);
+    localWatch.manager.stop(localWatch.watchDir);
   }
   if (localWatchWorkdirs.delete(workdir)) {
     log.info('device fs-watch stopped (local)', { workdir });

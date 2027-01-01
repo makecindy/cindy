@@ -2,7 +2,10 @@ import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/wor
 import { readCandidateWorktreeSize } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { admitWorktreeViewPaths, CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
-import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
+import { checkoutAdvice, detectCwdReply } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
+import { legacySessionWorktreeSize } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
+import { UNMERGED_REQUEST_BUDGET_MS } from '../../../desktop/src/main/worktree/sessionUnmergedCore.js';
+import type { WorktreeUnmergedStatusItem, WorktreeUnmergedStatusRequest, WorktreeUnmergedStatusResponse } from '../../../desktop/src/shared/worktreeUnmerged.js';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
@@ -26,7 +29,7 @@ import {
 } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
 import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
-import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
+import { GitExecError, isDubiousOwnershipError } from '../../../desktop/src/main/worktree/gitExec.js';
 import { isConfirmedNonRepository, isDirectManagedWorktreeChild, isVanishedGitDir, logRepositoryCheckFailure } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -273,6 +276,13 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   },
   'worktree:current-size:v1': {
     result: { bytes: 'required', measuredAt: 'required' },
+  },
+  'worktree:current-size:v2': {
+    result: { bytes: 'required', approximate: 'required', measuredAt: 'required' } satisfies ResultFields<WorktreeCandidateSize>,
+  },
+  'worktree:unmerged-status:v1': {
+    result: { items: 'required' } satisfies ResultFields<WorktreeUnmergedStatusResponse>,
+    'result.items[]': { sessionId: 'required', state: 'required' } satisfies ResultFields<WorktreeUnmergedStatusItem>,
   },
   'worktree:refresh-base': {
     'result|0': {
@@ -754,6 +764,20 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       (args[4] as WorktreeStoragePageRequest | undefined) ?? { forceRefresh: !viewId && args[0] === true });
   }));
 
+  const currentSize = (args: readonly unknown[], ctx: HostIpcHandlerContext) => read(ctx, async admission => {
+    const { sessionId, viewId, cancel } = args[0] as { sessionId: string; viewId: string; cancel?: boolean };
+    if (cancel) {
+      cancelWorktreeProbeDemand(storageOwner(ctx), viewId);
+      return null;
+    }
+    const signal = AbortSignal.any([ctx.signal, beginWorktreeProbeDemand(storageOwner(ctx), viewId, CURRENT_WORKTREE_SIZE_BUDGET_MS)]);
+    if (signal.aborted) return null;
+    const scope = await readOwnerWorktreeScope(admission.client, signal);
+    return withWorktreeProbeEntry('current-size', () =>
+      deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner, client: admission.client }, signal,
+        () => isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
+  });
+
   const bindings: Record<string, HostIpcBinding> = {
     'git-context:find-linked-worktree': (args, ctx) => read(ctx, async (admission) => {
       const body = (args[0] ?? {}) as { sessionId?: unknown };
@@ -851,10 +875,11 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         repo = await input.readRepository(physical);
       } catch (error) {
         if (!(error instanceof GitExecError)) throw error;
-        if (error.exitCode === 128) {
+        const untrusted = isDubiousOwnershipError(error);
+        if (error.exitCode === 128 && !untrusted) {
           throwIpcError('PERMISSION_DENIED', 'Repository metadata could not be verified');
         }
-        if (error.exitCode !== null || error.cause?.code !== 'ENOENT') {
+        if (!untrusted && (error.exitCode !== null || error.cause?.code !== 'ENOENT')) {
           throw error;
         }
         repo = null;
@@ -867,7 +892,7 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       }
       ctx.signal.throwIfAborted();
       const detected = await detectHostWorktreeForRead(physical, input.budget);
-      return checkoutAdvice({ ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false });
+      return detectCwdReply(checkoutAdvice({ ...detected, supportsRecoveryKeyDiscard: true, supportsCheckout: false }));
     }),
     'worktree:list-branches': (args, ctx) => withRepository(args, ctx, (repo, input) =>
       deps.getWorktree().browse.listBranches(repo.physical, input.budget), { allowRegisteredProjects: true }),
@@ -964,17 +989,14 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       const size = await readCandidateWorktreeSize(storageOwner(ctx), request, ctx.signal);
       return size && { bytes: size.bytes, approximate: size.approximate, measuredAt: size.measuredAt };
     }),
-    'worktree:current-size:v1': (args, ctx) => read(ctx, async admission => {
-      const { sessionId, viewId, cancel } = args[0] as { sessionId: string; viewId: string; cancel?: boolean };
-      if (cancel) {
-        cancelWorktreeProbeDemand(storageOwner(ctx), viewId);
-        return null;
-      }
-      const signal = AbortSignal.any([ctx.signal, beginWorktreeProbeDemand(storageOwner(ctx), viewId, CURRENT_WORKTREE_SIZE_BUDGET_MS)]);
-      if (signal.aborted) return null;
+    'worktree:current-size:v1': async (args, ctx) => legacySessionWorktreeSize(await currentSize(args, ctx)),
+    'worktree:current-size:v2': currentSize,
+    'worktree:unmerged-status:v1': (args, ctx) => read(ctx, async admission => {
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(UNMERGED_REQUEST_BUDGET_MS)]);
       const scope = await readOwnerWorktreeScope(admission.client, signal);
-      return withWorktreeProbeEntry('current-size', () =>
-        deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner, client: admission.client }, signal,
+      return withWorktreeProbeEntry('unmerged-status', () =>
+        deps.getWorktree().browse.unmergedStatus(args[0] as WorktreeUnmergedStatusRequest,
+          { scope, owner: admission.owner, client: admission.client }, signal,
           () => isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
     }),
     'worktree:storage-overview': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, false)),

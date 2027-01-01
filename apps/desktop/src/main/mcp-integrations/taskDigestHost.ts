@@ -436,6 +436,7 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           sessionId?: unknown;
           isTurnRunning?: unknown;
           activityPhase?: unknown;
+          activityCompletionToken?: unknown;
           activityCurrentActionSummary?: unknown;
           activityStartedAtMs?: unknown;
           activityLastActivityAtMs?: unknown;
@@ -465,6 +466,12 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
                 ? row.worktreeProvisioningError
                 : 'Worktree creation failed',
           };
+        }
+        if (row.activityPhase === 'completed'
+          && row.isTurnRunning !== true
+          && typeof row.activityCompletionToken === 'string'
+          && row.activityCompletionToken.startsWith('manual:')) {
+          return { phase: 'idle' };
         }
         const startedAtMs = num(row.activityStartedAtMs);
         const lastActivityAtMs = num(row.activityLastActivityAtMs);

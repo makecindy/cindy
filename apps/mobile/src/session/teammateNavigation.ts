@@ -2,6 +2,7 @@ import { resolveRemoteText } from '@cindy/device-link';
 import { CLOUD_ROW_REVISION } from '@/chat/cloudCompanion';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { LastTeammateIdentity } from './homeViewPreferenceStore';
+import { teammateLatestAt } from './teammateUnread';
 import type { RemoteSession } from './types';
 
 export function teammateSessionPreview(hosted: HostedRemoteCollectionItem, userId: string, locale: string): RemoteSession | null {
@@ -126,7 +127,7 @@ export function comparePinnedTeammateRows<T extends { row: HostedRemoteCollectio
     const pinnedAtDiff = rightPin.pinnedAt - leftPin.pinnedAt;
     if (pinnedAtDiff !== 0) return pinnedAtDiff;
   }
-  return (right.row.item.display.timestamp ?? 0) - (left.row.item.display.timestamp ?? 0)
+  return (teammateLatestAt(right.row.item.display) ?? 0) - (teammateLatestAt(left.row.item.display) ?? 0)
     || left.row.key.localeCompare(right.row.key);
 }
 

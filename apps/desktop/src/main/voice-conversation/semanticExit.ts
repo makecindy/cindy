@@ -14,7 +14,7 @@ import {
 
 const log = createLogger('voice-conversation');
 const TIMEOUT_MS = 2_000;
-type Route = { providerId: string; agentKind: AgentKind; model: string };
+type Route = { agentDeviceId?: string; providerId: string; agentKind: AgentKind; model: string };
 export type VoiceExitClassification = {
   callId: string;
   botId?: string;
@@ -128,7 +128,8 @@ async function readVoiceCompanionBindingRow(
 export async function readVoiceCompanionCallBinding(
   botId: string,
   sessionId: string,
-): Promise<Route | 'remote' | 'acp' | null> {
+  mode: 'speech' | 'realtime' = 'realtime',
+): Promise<Route | 'remote' | 'subscription' | 'acp' | null> {
   const row = await readVoiceCompanionBindingRow(botId, sessionId);
   const providerId = row?.providerId?.trim();
   if (!row || !providerId) return null;
@@ -141,14 +142,20 @@ export async function readVoiceCompanionCallBinding(
         ? row.agentKind
         : null;
   if (!model || !agentKind) return null;
-  return row.agentDeviceId ? 'remote' : { providerId, model, agentKind };
+  if (!row.agentDeviceId) return { providerId, model, agentKind };
+  if (mode === 'realtime') return 'remote';
+  if (agentKind === 'claude-code' && (providerId === 'anthropic' || /^anthropic-sub-[a-f0-9]{8}$/.test(providerId))) {
+    return 'subscription';
+  }
+  return { providerId, model, agentKind, agentDeviceId: row.agentDeviceId };
 }
 
 export async function readVoiceCompanionBinding(
   botId: string,
   sessionId: string,
+  mode: 'speech' | 'realtime' = 'realtime',
 ): Promise<Route | 'realtime-only' | null> {
-  const binding = await readVoiceCompanionCallBinding(botId, sessionId);
+  const binding = await readVoiceCompanionCallBinding(botId, sessionId, mode);
   return typeof binding === 'string' ? 'realtime-only' : binding;
 }
 
@@ -159,8 +166,12 @@ export async function isVoiceCompanionBindingValid(
   return (await readVoiceCompanionBinding(botId, sessionId)) !== null;
 }
 
-export async function readVoiceCompanionRoute(botId: string, sessionId: string): Promise<Route | null> {
-  const binding = await readVoiceCompanionBinding(botId, sessionId);
+export async function readVoiceCompanionRoute(
+  botId: string,
+  sessionId: string,
+  mode: 'speech' | 'realtime' = 'realtime',
+): Promise<Route | null> {
+  const binding = await readVoiceCompanionBinding(botId, sessionId, mode);
   return binding === 'realtime-only' ? null : binding;
 }
 

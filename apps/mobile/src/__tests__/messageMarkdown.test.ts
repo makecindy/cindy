@@ -28,6 +28,34 @@ beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
+describe('literal emphasis delimiters', () => {
+  it('keeps ordinary stars and underscores as text', () => {
+    for (const input of [
+      '删除所有 *.log 和 *.tmp 文件',
+      '计算 2 * 3 * 4 = 24',
+      '_layout.tsx 和 _app.tsx',
+      '_layout.tsx、_app.tsx',
+      '_README.md、_API', '_focus_suffix', '这是_重点_abc',
+      '_ 两侧带空格 _',
+    ]) {
+      expect(parseMobileMarkdownInlines(input)).toEqual([{ type: 'text', text: input }]);
+    }
+  });
+
+  it('retains emphasis adjacent to Chinese and literal stars', () => {
+    for (const [input, type, text] of [
+      ['这是*重点*内容', 'emphasis', '重点'],
+      ['这是**重点**内容', 'strong', '重点'],
+      ['**注意：**后面的字', 'strong', '注意：'],
+      ['这是_重点_内容', 'emphasis', '重点'],
+      ['**重点 **后面，**另一处**', 'strong', '另一处'],
+      ['*.log 和 *真的重要*', 'emphasis', '真的重要'],
+    ]) {
+      expect(parseMobileMarkdownInlines(input)).toContainEqual({ type, text });
+    }
+  });
+});
+
 describe('settled Markdown parse cache', () => {
   it('evicts least recently read bodies beyond the source budget', () => {
     clearMobileMarkdownDocumentCache();
@@ -795,6 +823,16 @@ describe('messageMarkdown', () => {
       },
       { type: 'text', text: '.' },
     ]);
+  });
+
+  it('trims only terminal punctuation and keeps balanced URL parentheses', () => {
+    const segment = 'v1.2;'.repeat(1024);
+    for (const path of [segment + 'readme', segment + 'notes(en)']) {
+      const url = 'https://example.com/' + path;
+      expect(parseMobileMarkdownInlines(`[docs](${url}.,;:!?)`)).toEqual([
+        { type: 'link', text: 'docs', url },
+      ]);
+    }
   });
 
   it('parses common inline formatting tokens', () => {
@@ -1698,6 +1736,40 @@ describe('local path links(文件 chip 链路的链接形态)', () => {
     ]);
     expect(parseMobileMarkdownInlines('[图](<docs/a b.png>)')).toEqual([
       { type: 'link', text: '图', url: 'docs/a b.png' },
+    ]);
+  });
+
+  it('keeps local destinations with unmatched parentheses inside angle brackets', () => {
+    expect(parseMobileMarkdownInlines('[a](<docs/a)b.md>) [b](docs/a(b).md) [c](<docs/c(d.md>)')).toEqual([
+      { type: 'link', text: 'a', url: 'docs/a)b.md' },
+      { type: 'text', text: ' ' },
+      { type: 'link', text: 'b', url: 'docs/a(b).md' },
+      { type: 'text', text: ' ' },
+      { type: 'link', text: 'c', url: 'docs/c(d.md' },
+    ]);
+  });
+
+  it('recovers after incomplete destinations and falls back to plain paths before a newline', () => {
+    const unfinished = '[draft](<notes'.repeat(4096) + '\n';
+    expect(parseMobileMarkdownInlines(unfinished + '[file](<docs/a.md)\n[next](<docs/b.md>)')).toEqual([
+      { type: 'text', text: unfinished },
+      { type: 'link', text: 'file', url: '<docs/a.md' },
+      { type: 'text', text: '\n' },
+      { type: 'link', text: 'next', url: 'docs/b.md' },
+    ]);
+  });
+
+  it('uses the last matching title opener and preserves an escaped closing quote', () => {
+    const path = 'docs/' + 'draft "part '.repeat(1024) + 'a.md';
+    expect(parseMobileMarkdownInlines(`[file](${path}\t"chapter \\"one\\"")`)).toEqual([
+      { type: 'link', text: 'file', url: path },
+    ]);
+    const incomplete = path + ' "notes\\"';
+    expect(parseMobileMarkdownInlines(`[file](${incomplete})`)).toEqual([
+      { type: 'link', text: 'file', url: incomplete },
+    ]);
+    expect(parseMobileMarkdownInlines("![photo](docs/a.png 'a \\'caption\\'')")).toEqual([
+      { type: 'image', alt: 'photo', url: 'docs/a.png' },
     ]);
   });
 

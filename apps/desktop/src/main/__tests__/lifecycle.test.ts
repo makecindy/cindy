@@ -218,7 +218,7 @@ describe('runQuitDisposers', () => {
     return imRegistration;
   }
 
-  it.each(['recheck', 'both', 'mismatch', 'legacy', 'routines', 'success', 'retire', 'launch'])(
+  it.each(['recheck', 'both', 'mismatch', 'legacy', 'routines', 'custom-version', 'postponed', 'success', 'retire', 'launch', 'withdrawn', 'withdrawn-late'])(
     'settles IM once before post-async cleanup during handover (%s)', async mode => {
       vi.useFakeTimers();
       const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
@@ -226,13 +226,19 @@ describe('runQuitDisposers', () => {
       observeQuitSteps({ fault, completed: vi.fn() });
       const refused = new Error('Invalid managed Host release');
       const disconnectError = new Error('IM disconnect failed');
-      const proceed = vi.fn(async () => {
-        if (mode === 'launch') throw refused;
-        launch();
-      });
+      const restoreSelection = vi.fn();
+      const proceed = Object.assign(
+        vi.fn(async () => {
+          if (mode === 'launch') throw refused;
+          launch();
+        }),
+        { restoreCustomVersionSelection: restoreSelection },
+      );
+      const reopenAfterFailedSwitch = vi.fn();
+      let withdrawn = mode === 'withdrawn';
       const pendingManagedRetirement = vi.fn(() => {
         if (mode === 'recheck' || mode === 'both') throw refused;
-        return ['mismatch', 'legacy', 'routines'].includes(mode) ? undefined : proceed;
+        return ['mismatch', 'legacy', 'routines', 'custom-version', 'postponed'].includes(mode) ? undefined : proceed;
       });
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
@@ -240,23 +246,37 @@ describe('runQuitDisposers', () => {
         await closed;
         if (mode === 'both') throw disconnectError;
       });
-      const retireDesktopTransports = vi.fn(async (_profile, _owner, _singleton, close: () => Promise<void>) => {
+      const retireDesktopTransports = vi.fn(async (_profile, _owner, mayRetire: () => boolean, close: () => Promise<void>) => {
+        expect(mayRetire()).toBe(true);
         await close();
-        if (mode === 'retire') throw refused;
+        withdrawn = mode === 'withdrawn-late';
+        if (mode === 'retire' || !mayRetire()) throw refused;
       });
+      const cliRestoreSelection = vi.fn();
       const deps = {
         onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
-        hasManagedRetirement: () => mode !== 'legacy' && mode !== 'routines',
+        hasManagedRetirement: () => !['legacy', 'routines', 'custom-version', 'postponed'].includes(mode),
+        managedSwitchPostponed: () => mode === 'postponed',
+        prepareCustomVersionForHandoverWithRollback: () => ({
+          ready: mode !== 'custom-version',
+          restoreIfAborted: cliRestoreSelection,
+        }),
         routineHandover: { blocked: async () => mode === 'routines' },
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
-        app: { isPackaged: true, getPath: () => watchdogTmpDir },
+        app: { isPackaged: true, getPath: () => watchdogTmpDir, hasSingleInstanceLock: () => true },
+        isAppSessionBoundaryPending: () => false,
+        installedHandoverSwitch: () => ({ withdrawn: () => withdrawn }), reopenAfterFailedSwitch,
         getActiveAppSession: () => ({ dataOwnerId: 'synthetic', generation: 1 }),
+        fs: { existsSync: () => mode === 'launch' },
+        path: { join },
+        CURRENT_CINDY_REGION: 'global',
+        linuxCutoverPaths: () => ({ receipt: join(watchdogTmpDir, 'linux-receipt') }),
       };
       new Function(...Object.keys(deps), imQuitRegistration())(...Object.values(deps));
       onQuit('after-im', after, 'post-async');
       const quitting = runQuitDisposers();
       await vi.advanceTimersByTimeAsync(0);
-      const ordinary = ['recheck', 'both', 'mismatch', 'routines'].includes(mode);
+      const ordinary = ['recheck', 'both', 'mismatch', 'routines', 'custom-version', 'postponed', 'withdrawn'].includes(mode);
       expect(stopImConnection.mock.calls).toEqual([[ordinary ? 'quit' : 'profile-handover']]);
       expect(after).not.toHaveBeenCalled();
       expect(proceed).not.toHaveBeenCalled();
@@ -267,7 +287,11 @@ describe('runQuitDisposers', () => {
       expect(retireDesktopTransports).toHaveBeenCalledTimes(ordinary ? 0 : 1);
       expect(proceed).toHaveBeenCalledTimes(mode === 'success' || mode === 'launch' ? 1 : 0);
       expect(launch).toHaveBeenCalledTimes(mode === 'success' ? 1 : 0);
-      expect(fault).toHaveBeenCalledTimes(['recheck', 'both', 'retire', 'launch'].includes(mode) ? 1 : 0);
+      expect(pendingManagedRetirement).toHaveBeenCalledTimes(mode === 'withdrawn' ? 0 : 1);
+      expect(restoreSelection).toHaveBeenCalledTimes(mode === 'retire' || mode === 'withdrawn-late' ? 1 : 0);
+      expect(reopenAfterFailedSwitch).toHaveBeenCalledTimes(['recheck', 'both', 'retire', 'withdrawn-late'].includes(mode) ? 1 : 0);
+      expect(cliRestoreSelection).not.toHaveBeenCalled();
+      expect(fault).toHaveBeenCalledTimes(['recheck', 'both', 'retire', 'launch', 'withdrawn-late'].includes(mode) ? 1 : 0);
       if (mode === 'both') expect(mocks.logger.error.mock.calls[0]?.[1].errors).toEqual([refused, disconnectError]);
       else if (mode === 'recheck') expect(mocks.logger.error.mock.calls[0]?.[1]).toBe(refused);
     },

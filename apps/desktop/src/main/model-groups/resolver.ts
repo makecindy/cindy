@@ -61,7 +61,7 @@ import {
   type ModelGroupRemoteUnavailableReason,
 } from './pick.js';
 import { routeQualityPenalty } from './routeQuality.js';
-import { routeSourceCooldownUntil } from './sourceCooldown.js';
+import { carryCooldownSource, routeSourceCooldownDetails, routeSourceCooldownUntil } from './sourceCooldown.js';
 import type { SameAccountFailoverExpansion } from './sourceRoutes.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupStatefulPick, ModelGroupStatefulPickInput } from './turnRouting.js';
@@ -503,7 +503,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const { agentDeviceId } = candidate;
       const qualityPenalty = !sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring')
         ? routeQualityPenalty(qualityScope, candidate, now) : 0;
-      const coolingUntilMs = !sshHostId ? routeSourceCooldownUntil(qualityScope, candidate, now) : null;
+      const cooldown = !sshHostId ? routeSourceCooldownDetails(qualityScope, candidate, now) : null;
       const needsPrice = route.strategy === 'cheapest' || candidate.via?.strategy === 'cheapest';
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
       const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!sshHostId
@@ -626,7 +626,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(ownRemoteSubscription ? { excludeLimitedFallback: true as const } : {}),
-        ...(coolingUntilMs !== null ? { coolingUntilMs } : {}),
+        ...(cooldown ? carryCooldownSource(
+          { coolingUntilMs: cooldown.untilMs, cooldownKind: cooldown.kind, cooldownScope: cooldown.scope }, cooldown,
+        ) : {}),
         ...(coveredFailover?.length ? { sameAccountFailoverFor: coveredFailover } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
         ...(credits ? { credits: true as const } : {}),
@@ -663,7 +665,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const { agentDeviceId } = candidate;
       const qualityPenalty = !sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring')
         ? routeQualityPenalty(qualityScope, candidate, now) : 0;
-      const coolingUntilMs = !sshHostId ? routeSourceCooldownUntil(qualityScope, candidate, now) : null;
+      const cooldown = !sshHostId ? routeSourceCooldownDetails(qualityScope, candidate, now) : null;
       const needsPrice = route.strategy === 'cheapest' || candidate.via?.strategy === 'cheapest';
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
       const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!sshHostId
@@ -777,7 +779,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             sourceName,
             windows: effectiveWindows,
             ...(effectiveInner ? { inner: effectiveInner } : {}),
-            ...(coolingUntilMs !== null ? { coolingUntilMs } : {}),
+            ...(cooldown ? carryCooldownSource(
+              { coolingUntilMs: cooldown.untilMs, cooldownKind: cooldown.kind, cooldownScope: cooldown.scope }, cooldown,
+            ) : {}),
             ...(payAsYouGo ? { payAsYouGo: true } : {}),
             ...(credits ? { credits: true as const } : {}),
             ...(subscriptionQuota?.soleAccount || (accountFact?.soleAccount && (view?.subscriptionAccountKeys?.length ?? 0) < 2)
@@ -867,7 +871,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             sourceName: finalSourceName,
             windows: poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null),
             ...(poolFact?.inner ? { inner: poolFact.inner } : {}),
-            ...(coolingUntilMs !== null ? { coolingUntilMs } : {}),
+            ...(cooldown ? carryCooldownSource(
+              { coolingUntilMs: cooldown.untilMs, cooldownKind: cooldown.kind, cooldownScope: cooldown.scope }, cooldown,
+            ) : {}),
             ...(needsPrice ? { price: null } : {}),
             ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
             ...(qualityPenalty > 0 ? { qualityPenalty } : {}),

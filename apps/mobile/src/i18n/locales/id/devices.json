@@ -837,6 +837,7 @@
         "automations": "Tugas otomatisasi",
         "taskCreated": "Tugas dari Tugas lain",
         "teammates": "Tugas rekan",
+        "groupChat": "Tugas dari obrolan grup",
         "im": "Tugas IM",
         "taskSuggestions": "Saran tugas",
         "inboxClearedHint": "Pesan kotak masuk kosong"

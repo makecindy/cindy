@@ -49,6 +49,7 @@ import {
   forgetChatMessages,
   peekChatMessages,
   peekChatThreadIndex,
+  prefetchChatMessages,
   readChatMessages,
   readChatThreadIndex,
   type CachedChatPage,
@@ -308,5 +309,27 @@ describe('conversation cache disk residency under real HistoryDiskStore 512 MiB 
     runMemoryPressureReleasers();
     expect(peekChatMessages('room-same-turn')).toBeNull();
     expect((await readChatMessages('room-same-turn'))?.page.messages[0]?.id).toBe('m-fresh-after-forget');
+  });
+
+  it('deduplicates concurrent prefetchChatMessages and readChatMessages into one disk read', async () => {
+    setMobileAuthOwner('u-dedupe-read');
+    await cacheChatMessages('room-dedupe', makeChatPage('room-dedupe', 'deduped'));
+    await flushChatMessageCache();
+    runMemoryPressureReleasers();
+    expect(peekChatMessages('room-dedupe')).toBeNull();
+
+    ioState.readCount = 0;
+    prefetchChatMessages('room-dedupe');
+    const [first, second] = await Promise.all([
+      readChatMessages('room-dedupe'),
+      readChatMessages('room-dedupe'),
+    ]);
+    expect(first?.page.messages[0]?.id).toBe('m-deduped');
+    expect(second?.page.messages[0]?.id).toBe('m-deduped');
+    expect(ioState.readCount).toBe(1);
+
+    ioState.readCount = 0;
+    prefetchChatMessages('room-dedupe');
+    expect(ioState.readCount).toBe(0);
   });
 });

@@ -189,7 +189,8 @@ describe('orcaTeamStore', () => {
           id TEXT PRIMARY KEY,
           session_id TEXT NOT NULL,
           role TEXT NOT NULL,
-          content TEXT NOT NULL
+          content TEXT NOT NULL,
+          created_at INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE message_updates (n INTEGER PRIMARY KEY AUTOINCREMENT);
         CREATE TRIGGER count_message_updates AFTER UPDATE ON messages BEGIN
@@ -1306,6 +1307,9 @@ describe('orcaTeamStore', () => {
         status TEXT NOT NULL DEFAULT 'active',
         worker_permission_mode TEXT,
         completed_at INTEGER,
+        board_change_seq INTEGER NOT NULL DEFAULT 0,
+        board_epoch INTEGER NOT NULL DEFAULT 1,
+        peer_collab_disable_epoch INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );

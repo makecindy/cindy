@@ -929,7 +929,8 @@ function emptyState(): PiPackageState {
 
 async function readState(): Promise<PiPackageStateReadResult> {
   try {
-    const parsed = JSON.parse(await fs.readFile(statePath(), 'utf8')) as Record<string, unknown>;
+    const text = await fs.readFile(statePath(), 'utf8');
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as Record<string, unknown>;
     const fingerprints = parseApprovedExtensionFingerprints(
       parsed.approvedExtensionFingerprints,
     );
@@ -2720,7 +2721,8 @@ async function readNativePackageSettingsText(home: string): Promise<string> {
 async function readNativePackageObjectSpecs(): Promise<Map<string, Record<string, unknown>> | null> {
   try {
     const home = await fs.realpath(packageHome());
-    const parsed = JSON.parse(await readNativePackageSettingsText(home)) as { packages?: unknown };
+    const text = await readNativePackageSettingsText(home);
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as { packages?: unknown };
     if (!Array.isArray(parsed.packages)) return new Map();
     return new Map(parsed.packages.flatMap((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
