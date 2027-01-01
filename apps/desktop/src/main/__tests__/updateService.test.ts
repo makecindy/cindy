@@ -675,7 +675,7 @@ describe('explicit Beta recovery to the official release', () => {
       enableBeta: true,
     }));
     const stagedVersions: Array<string | undefined> = [];
-    const pendingFile = outcomeCore.pendingUpdateResultPath(TEST_USER_DATA);
+    const pendingFile = outcomeCore.pendingUpdateResultPath(TEST_USER_DATA, 'global');
     outcomeCore.setOutcomeDiagnosticsSink({
       recordOutcome: () => true,
       stagePendingUpdate: (target) => {
@@ -4953,6 +4953,15 @@ describe('Windows updater prerequisites', () => {
     });
 
     const service = await freshUpdateService('win32');
+    const outcomeCore = await import('../log-upload/outcomeDiagnosticsCore.js');
+    const recorded: unknown[] = [];
+    outcomeCore.setOutcomeDiagnosticsSink({
+      recordOutcome: (outcome) => {
+        recorded.push(outcome);
+        return true;
+      },
+      stagePendingUpdate: () => true,
+    });
     service.initUpdateService();
     try {
       const startupHandler = ipcHandlers.get('update-check-startup');
@@ -4966,9 +4975,17 @@ describe('Windows updater prerequisites', () => {
         version: '0.0.65',
         errorCode: 'windows_vc_runtime_missing',
       });
+      expect(recorded).toContainEqual({
+        category: 'update-result',
+        stage: 'replace',
+        status: 'failed',
+        code: 'UPDATE_RUNTIME_MISSING',
+        targetVersion: '0.0.65',
+      });
       expect(spawnProcess).not.toHaveBeenCalled();
       expect(service.isUpdateRelaunchImminent()).toBe(false);
     } finally {
+      outcomeCore.setOutcomeDiagnosticsSink(null);
       service.stopUpdateService();
     }
   });

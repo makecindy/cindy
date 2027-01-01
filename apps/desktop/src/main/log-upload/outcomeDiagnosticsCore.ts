@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import {
-  ANONYMOUS_DIAGNOSTIC_SCOPE,
   BACKOFF_STEPS_MS,
   StructuredDiagnosticsReporter,
   encodeOutcomeDiagnosticBatchForSls,
@@ -27,8 +26,6 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 
 export type OutcomeAutoPolicy = 'on' | 'off' | 'unknown';
 
-export const PENDING_UPDATE_RESULT_FILE_NAME = 'pending-update-result.json';
-export const OUTCOME_QUEUE_FILE_NAME = 'outcome-events.json';
 export const OUTCOME_QUEUE_STORAGE_KEY = 'cindy.outcomeDiagnostics.queue.v1';
 export const OUTCOME_SEND_TIMEOUT_MS = 20_000;
 export const MAX_OUTCOME_QUEUE_ENTRIES = 20;
@@ -69,6 +66,7 @@ const DOWNLOAD_ERROR_MAP: Readonly<Record<string, readonly ['download' | 'verify
 const APPLY_ERROR_MAP: Readonly<Record<string, readonly ['verify' | 'replace', UpdateOutcomeCode]>> = Object.freeze({
   updater_missing: ['replace', 'UPDATE_UPDATER_MISSING'],
   runtime_missing: ['replace', 'UPDATE_RUNTIME_MISSING'],
+  windows_vc_runtime_missing: ['replace', 'UPDATE_RUNTIME_MISSING'],
   translocated: ['replace', 'UPDATE_TRANSLOCATED'],
   release_recovery_metadata_unavailable: ['verify', 'UPDATE_VERIFY_METADATA'],
   release_recovery_metadata_invalid: ['verify', 'UPDATE_VERIFY_METADATA'],
@@ -94,37 +92,20 @@ let activeOutcomeSink: OutcomeDiagnosticsSink | null = null;
 export function setOutcomeDiagnosticsPolicyReader(reader: (() => OutcomeAutoPolicy) | null): void {
   activePolicyReader = reader;
 }
-
 export function isOutcomeDiagnosticsEnabledNow(): boolean {
-  try {
-    return activePolicyReader?.() === 'on';
-  } catch {
-    return false;
-  }
+  try { return activePolicyReader?.() === 'on'; } catch { return false; }
 }
-
 export function createPendingReportId(): string {
   return crypto.randomBytes(8).toString('hex');
 }
-
 export function setOutcomeDiagnosticsSink(sink: OutcomeDiagnosticsSink | null): void {
   activeOutcomeSink = sink;
 }
-
 export function recordUpdateOutcome(outcome: ClassifiedOutcome | null): boolean {
-  try {
-    return activeOutcomeSink?.recordOutcome(outcome) ?? false;
-  } catch {
-    return false;
-  }
+  try { return activeOutcomeSink?.recordOutcome(outcome) ?? false; } catch { return false; }
 }
-
 export function stagePendingUpdate(targetVersion: string | undefined): boolean {
-  try {
-    return activeOutcomeSink?.stagePendingUpdate(targetVersion) ?? false;
-  } catch {
-    return false;
-  }
+  try { return activeOutcomeSink?.stagePendingUpdate(targetVersion) ?? false; } catch { return false; }
 }
 
 export function classifyUpdateDownloadFailure(
@@ -172,19 +153,20 @@ export interface PendingUpdateLaunchRecord {
   targetVersion: string;
   arch: string;
   stagedAt: number;
+  accountScope?: string | null;
 }
 
-export function pendingUpdateResultPath(userDataDir: string): string {
-  return path.join(userDataDir, 'diagnostics', PENDING_UPDATE_RESULT_FILE_NAME);
+export function pendingUpdateResultPath(appDataDir: string, region: CindyRegion): string {
+  return path.join(appDataDir, `.cindy-pending-update-result-${region}.json`);
 }
 
-export function outcomeQueuePath(userDataDir: string): string {
-  return path.join(userDataDir, 'diagnostics', OUTCOME_QUEUE_FILE_NAME);
+export function outcomeQueuePath(appDataDir: string, region: CindyRegion): string {
+  return path.join(appDataDir, `.cindy-outcome-events-${region}.json`);
 }
 
 export function stagePendingUpdateLaunch(
   file: string,
-  input: { attemptId: string; fromVersion: string; targetVersion: unknown; arch: string; now: number },
+  input: { attemptId: string; fromVersion: string; targetVersion: unknown; arch: string; now: number; accountScope?: string | null },
   policy: OutcomeAutoPolicy,
 ): boolean {
   if (policy !== 'on') return false;
@@ -199,6 +181,7 @@ export function stagePendingUpdateLaunch(
       targetVersion,
       arch: input.arch,
       stagedAt: input.now,
+      ...(input.accountScope !== undefined ? { accountScope: input.accountScope } : {}),
     };
     atomicWriteFileSync(file, `${JSON.stringify(record)}\n`);
     return true;
@@ -222,8 +205,9 @@ function readPendingUpdateLaunch(file: string): PendingUpdateLaunchRecord | null
     const attemptId = typeof parsed.attemptId === 'string' ? parsed.attemptId.trim() : '';
     const arch = typeof parsed.arch === 'string' ? parsed.arch.trim() : '';
     const stagedAt = typeof parsed.stagedAt === 'number' && Number.isFinite(parsed.stagedAt) ? parsed.stagedAt : 0;
+    const accountScope = typeof parsed.accountScope === 'string' || parsed.accountScope === null ? parsed.accountScope : undefined;
     if (!attemptId || !fromVersion || !targetVersion || !arch) return null;
-    return { attemptId, fromVersion, targetVersion, arch, stagedAt };
+    return { attemptId, fromVersion, targetVersion, arch, stagedAt, ...(accountScope !== undefined ? { accountScope } : {}) };
   } catch {
     return null;
   }
@@ -231,7 +215,7 @@ function readPendingUpdateLaunch(file: string): PendingUpdateLaunchRecord | null
 
 export function resolvePendingUpdateLaunch(
   file: string,
-  input: { currentVersion: string; arch: string; now: number },
+  input: { currentVersion: string; arch: string; now: number; accountScope?: string | null },
   policy: OutcomeAutoPolicy,
 ): { attemptId: string; event: OutcomeDiagnosticEvent } | null {
   if (policy === 'off') {
@@ -242,6 +226,9 @@ export function resolvePendingUpdateLaunch(
   const record = readPendingUpdateLaunch(file);
   clearPendingUpdateLaunch(file);
   if (!record) return null;
+  if (record.accountScope !== undefined && input.accountScope !== undefined && record.accountScope !== input.accountScope) {
+    return null;
+  }
   const succeeded = sanitizeOutcomeVersion(input.currentVersion) === record.targetVersion;
   return {
     attemptId: record.attemptId,
@@ -270,6 +257,8 @@ export interface OutcomeDiagnosticsReporterDeps {
   arch: string;
   resolveTarget(): Omit<SlsUploadTarget, 'region'> | null;
   evaluatePolicy(): OutcomeAutoPolicy;
+  getAuthScope(): string | null | undefined;
+  onPolicyDenied?(): void;
   getDeviceId(): string | null;
   getOnline(): boolean;
   getAppVersion(): string;
@@ -321,12 +310,24 @@ export function createOutcomeDiagnosticsReporter(deps: OutcomeDiagnosticsReporte
     }
   };
 
+  const resetPreview = (): void => {
+    previewGeneration += 1;
+    recentSent = [];
+  };
+
+  const handlePolicyOff = (notifyDenied: boolean): void => {
+    resetPreview();
+    if (notifyDenied) {
+      try { deps.onPolicyDenied?.(); } catch { }
+    }
+    reporter.setEnabled(false);
+  };
+
   const canUpload = (): DiagnosticUploadPermission => {
     const policy = safePolicy();
     if (policy === 'unknown') return 'unknown';
     if (policy === 'off') {
-      previewGeneration += 1;
-      recentSent = [];
+      handlePolicyOff(true);
       return 'denied';
     }
     return 'allowed';
@@ -381,7 +382,7 @@ export function createOutcomeDiagnosticsReporter(deps: OutcomeDiagnosticsReporte
     storage: deps.storage,
     storageKey: OUTCOME_QUEUE_STORAGE_KEY,
     sendBatch,
-    getAuthScope: () => ANONYMOUS_DIAGNOSTIC_SCOPE,
+    getAuthScope: () => deps.getAuthScope(),
     getOnline: () => deps.getOnline(),
     getBuildVersion: () => deps.getAppVersion(),
     getRoute: () => undefined,
@@ -407,9 +408,7 @@ export function createOutcomeDiagnosticsReporter(deps: OutcomeDiagnosticsReporte
     try {
       const policy = safePolicy();
       if (policy === 'off') {
-        previewGeneration += 1;
-        recentSent = [];
-        reporter.setEnabled(false);
+        handlePolicyOff(true);
         return false;
       }
       if (policy === 'unknown' || !isValidOutcomeCode(input.category, input.code)) return false;
@@ -440,22 +439,14 @@ export function createOutcomeDiagnosticsReporter(deps: OutcomeDiagnosticsReporte
   }
 
   return {
-    start(): Promise<void> {
-      return reporter.start();
-    },
+    start: () => reporter.start(),
     record,
-    flush(options?: { force?: boolean }): Promise<boolean> {
-      return reporter.flush({ force: options?.force ?? true }).then((res) => res.kind === 'uploaded');
-    },
-    whenPersisted(): Promise<void> {
-      return reporter.whenPersisted();
-    },
+    flush: (options?: { force?: boolean }) => reporter.flush({ force: options?.force ?? true }).then((res) => res.kind === 'uploaded'),
+    whenPersisted: () => reporter.whenPersisted(),
     refreshPolicy(): void {
       const policy = safePolicy();
       if (policy === 'off') {
-        previewGeneration += 1;
-        recentSent = [];
-        reporter.setEnabled(false);
+        handlePolicyOff(false);
         return;
       }
       if (policy === 'on') {
@@ -463,12 +454,10 @@ export function createOutcomeDiagnosticsReporter(deps: OutcomeDiagnosticsReporte
         reporter.notifyOnline();
       }
     },
-    notifyOnline(): void {
-      reporter.notifyOnline();
-    },
+    notifyOnline: () => { reporter.notifyOnline(); },
+    notifyAuthScopeChanged: () => { reporter.notifyAuthScopeChanged(); },
     clear(): void {
-      previewGeneration += 1;
-      recentSent = [];
+      resetPreview();
       reporter.clearOnSignOut();
     },
     pendingCount: () => reporter.getStatus().pendingCount,

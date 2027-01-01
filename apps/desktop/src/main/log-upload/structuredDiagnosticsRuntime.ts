@@ -40,11 +40,9 @@ export interface DesktopStructuredDiagnosticsOptions {
   countPendingCrashMarkers(): number;
   onNetworkOnline(): void;
   getExtraPreviewEvents?(): StructuredDiagnosticPreviewEvent[];
-  onSignOut?(): void;
 }
 
 let service: StructuredDiagnosticsService | null = null;
-let activeOptions: DesktopStructuredDiagnosticsOptions | null = null;
 let authSettled = false;
 let lastScope: string | null | undefined;
 let unsubscribeAuth: (() => void) | null = null;
@@ -113,11 +111,6 @@ function handleAuthStateChange(): void {
   if (previous) {
     log.info('account changed — cleared pending structured diagnostics');
     service.clearOnSignOut();
-    try {
-      activeOptions?.onSignOut?.();
-    } catch (err) {
-      log.warn('clear extra diagnostics on sign-out failed (non-fatal)', err);
-    }
     return;
   }
   service.notifyAuthScopeChanged();
@@ -217,7 +210,6 @@ function notifyNetworkOnline(options: DesktopStructuredDiagnosticsOptions): void
 
 export function initDesktopStructuredDiagnostics(options: DesktopStructuredDiagnosticsOptions): StructuredDiagnosticsService {
   if (service) return service;
-  activeOptions = options;
   const file = path.join(app.getPath('userData'), 'diagnostics', STRUCTURED_DIAGNOSTICS_FILE_NAME);
   const created = createStructuredDiagnosticsService({
     storage: createDiagnosticQueueFileStorage(file),
@@ -286,7 +278,6 @@ export function disposeDesktopStructuredDiagnostics(): void {
   removeResumeListener = null;
   service?.dispose();
   service = null;
-  activeOptions = null;
   authSettled = false;
   lastScope = undefined;
 }

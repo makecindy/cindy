@@ -26,6 +26,7 @@ import {
   type OutcomeAutoPolicy,
   type OutcomeDiagnosticsReporter,
 } from './outcomeDiagnosticsCore';
+import { scopeForUserId } from './structuredDiagnosticsRuntime';
 
 export { createPendingReportId, isOutcomeDiagnosticsEnabledNow };
 
@@ -39,7 +40,10 @@ export interface DesktopOutcomeDiagnosticsOptions {
 
 let reporter: OutcomeDiagnosticsReporter | null = null;
 let policyEvaluator: (() => OutcomeAutoPolicy) | null = null;
+let unsubscribeAuth: (() => void) | null = null;
 let removeResumeListener: (() => void) | null = null;
+let authSettled = false;
+let lastScope: string | null | undefined;
 let lastHostClientMode = false;
 
 const isOnline = (): boolean => {
@@ -49,6 +53,17 @@ const isOnline = (): boolean => {
 const safePolicy = (): OutcomeAutoPolicy => {
   try { return policyEvaluator ? policyEvaluator() : 'unknown'; } catch { return 'unknown'; }
 };
+
+const currentUserId = (): string | null => {
+  try { return authManager.getAuthState().user?.id ?? null; } catch { return null; }
+};
+
+const currentAuthScope = (): string | null | undefined => (
+  authSettled ? scopeForUserId(currentUserId()) : undefined
+);
+
+const pendingFile = (): string => pendingUpdateResultPath(app.getPath('appData'), CURRENT_CINDY_REGION);
+const queueFile = (): string => outcomeQueuePath(app.getPath('appData'), CURRENT_CINDY_REGION);
 
 export function recordUpdateOutcome(outcome: ClassifiedOutcome | null): boolean {
   if (!outcome || !reporter) return false;
@@ -71,8 +86,15 @@ export function stagePendingUpdateLaunch(targetVersion: string | undefined): boo
     const policy = safePolicy();
     if (policy !== 'on' || !targetVersion) return false;
     return stagePendingUpdateLaunchFile(
-      pendingUpdateResultPath(app.getPath('userData')),
-      { attemptId: createPendingReportId(), fromVersion: app.getVersion(), targetVersion, arch: process.arch, now: Date.now() },
+      pendingFile(),
+      {
+        attemptId: createPendingReportId(),
+        fromVersion: app.getVersion(),
+        targetVersion,
+        arch: process.arch,
+        now: Date.now(),
+        accountScope: currentAuthScope(),
+      },
       policy,
     );
   } catch {
@@ -82,7 +104,7 @@ export function stagePendingUpdateLaunch(targetVersion: string | undefined): boo
 
 export function clearPendingOutcomeData(): void {
   try { reporter?.clear(); } catch { }
-  try { clearPendingUpdateLaunch(pendingUpdateResultPath(app.getPath('userData'))); } catch { }
+  try { clearPendingUpdateLaunch(pendingFile()); } catch { }
   try { installedHandoverSwitch()?.clearPendingReport(); } catch { }
 }
 
@@ -91,11 +113,37 @@ export function refreshOutcomeDiagnosticsPolicy(): void {
     const policy = safePolicy();
     if (policy === 'off') {
       clearPendingOutcomeData();
+      reporter?.refreshPolicy();
       return;
     }
-    if (policy === 'on') settlePendingLaunchAndSwitch(lastHostClientMode);
+    if (policy === 'on' && authSettled) settlePendingLaunchAndSwitch(lastHostClientMode);
     reporter?.refreshPolicy();
   } catch { }
+}
+
+function handleAuthStateChange(): void {
+  if (!reporter || !authSettled) return;
+  const next = scopeForUserId(currentUserId());
+  if (next === lastScope) return;
+  const previous = lastScope;
+  lastScope = next;
+  if (previous) {
+    clearPendingOutcomeData();
+    return;
+  }
+  reporter.notifyAuthScopeChanged();
+}
+
+export function noteOutcomeDiagnosticsAuthSettled(): void {
+  if (authSettled) {
+    handleAuthStateChange();
+    return;
+  }
+  authSettled = true;
+  lastScope = scopeForUserId(currentUserId());
+  reporter?.notifyAuthScopeChanged();
+  settlePendingLaunchAndSwitch(lastHostClientMode);
+  if (safePolicy() === 'on') reporter?.notifyOnline();
 }
 
 export function notifyOutcomeDiagnosticsOnline(): void {
@@ -130,7 +178,7 @@ export function previewDesktopOutcomeDiagnostics(): StructuredDiagnosticPreviewE
 }
 
 function settlePendingLaunchAndSwitch(hostClientMode: boolean): void {
-  if (!reporter) return;
+  if (!reporter || !authSettled) return;
   const policy = safePolicy();
   if (policy === 'off') {
     clearPendingOutcomeData();
@@ -140,8 +188,8 @@ function settlePendingLaunchAndSwitch(hostClientMode: boolean): void {
 
   try {
     const resolved = resolvePendingUpdateLaunch(
-      pendingUpdateResultPath(app.getPath('userData')),
-      { currentVersion: app.getVersion(), arch: process.arch, now: Date.now() },
+      pendingFile(),
+      { currentVersion: app.getVersion(), arch: process.arch, now: Date.now(), accountScope: scopeForUserId(currentUserId()) },
       policy,
     );
     if (resolved) {
@@ -160,9 +208,9 @@ function settlePendingLaunchAndSwitch(hostClientMode: boolean): void {
       if (consumed) {
         reporter.record({ category: 'host-switch-result', stage: 'switch', status: 'ok', code: 'SWITCH_OK', attemptId: consumed.id });
       }
-    } else if (peeked.failed || peeked.code) {
+    } else if (peeked.failed || !peeked.enabled) {
       const consumed = sw?.consumePendingReport();
-      if (consumed) {
+      if (consumed && (consumed.failed || consumed.code)) {
         reporter.record({
           category: 'host-switch-result',
           stage: consumed.failed ? 'rollback' : 'switch',
@@ -171,8 +219,6 @@ function settlePendingLaunchAndSwitch(hostClientMode: boolean): void {
           attemptId: consumed.id,
         });
       }
-    } else if (!peeked.enabled) {
-      sw?.clearPendingReport();
     }
   } catch (err) {
     log.warn('resolve pending host switch report failed (non-fatal)', err);
@@ -185,12 +231,14 @@ export function initDesktopOutcomeDiagnostics(options: DesktopOutcomeDiagnostics
   setOutcomeDiagnosticsPolicyReader(options.evaluatePolicy);
   lastHostClientMode = options.hostClientMode;
   const created = createOutcomeDiagnosticsReporter({
-    storage: createDiagnosticQueueFileStorage(outcomeQueuePath(app.getPath('userData'))),
+    storage: createDiagnosticQueueFileStorage(queueFile()),
     region: CURRENT_CINDY_REGION,
     platform: `desktop-${process.platform}`,
     arch: process.arch,
     resolveTarget: options.resolveTarget,
     evaluatePolicy: options.evaluatePolicy,
+    getAuthScope: currentAuthScope,
+    onPolicyDenied: clearPendingOutcomeData,
     getDeviceId: () => {
       try { return authManager.getDeviceId() || null; } catch { return null; }
     },
@@ -207,8 +255,12 @@ export function initDesktopOutcomeDiagnostics(options: DesktopOutcomeDiagnostics
   });
   reporter = created;
   setOutcomeDiagnosticsSink({ recordOutcome: recordUpdateOutcome, stagePendingUpdate: stagePendingUpdateLaunch });
+  unsubscribeAuth = authManager.onAuthStateChange(() => handleAuthStateChange());
   void created.start().catch((err) => log.warn('outcome diagnostics start failed (non-fatal)', err));
-  settlePendingLaunchAndSwitch(options.hostClientMode);
+  if (authSettled) {
+    lastScope = scopeForUserId(currentUserId());
+    settlePendingLaunchAndSwitch(options.hostClientMode);
+  }
 
   const onResume = () => notifyOutcomeDiagnosticsOnline();
   try {
@@ -220,6 +272,8 @@ export function initDesktopOutcomeDiagnostics(options: DesktopOutcomeDiagnostics
 }
 
 export function disposeDesktopOutcomeDiagnostics(): void {
+  unsubscribeAuth?.();
+  unsubscribeAuth = null;
   removeResumeListener?.();
   removeResumeListener = null;
   reporter?.dispose();
@@ -227,5 +281,7 @@ export function disposeDesktopOutcomeDiagnostics(): void {
   policyEvaluator = null;
   setOutcomeDiagnosticsPolicyReader(null);
   setOutcomeDiagnosticsSink(null);
+  authSettled = false;
+  lastScope = undefined;
   lastHostClientMode = false;
 }

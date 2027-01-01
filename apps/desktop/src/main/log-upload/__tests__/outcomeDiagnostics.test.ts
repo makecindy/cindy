@@ -52,7 +52,7 @@ function createReporterHarness(overrides: {
   fetch?: (url: string, init: { method: 'POST'; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<OutcomeHttpResponse>;
 } = {}) {
   const userDataDir = overrides.userDataDir ?? makeCanonicalTempDir('cindy-outcome-diag-');
-  const queueFile = outcomeQueuePath(userDataDir);
+  const queueFile = outcomeQueuePath(userDataDir, 'global');
   let nowMs = 1_700_000_000_000;
   let seq = 1;
   const scheduled: Array<{ dueAt: number; delayMs: number; callback: () => void; cancelled: boolean }> = [];
@@ -69,6 +69,7 @@ function createReporterHarness(overrides: {
       endpointHost: 'ap-southeast-1.log.aliyuncs.com',
     }),
     evaluatePolicy: overrides.policy ?? (() => 'on'),
+    getAuthScope: () => null,
     getDeviceId: () => 'dev_test_01',
     getOnline: overrides.online ?? (() => true),
     getAppVersion: () => '0.1.241',
@@ -159,7 +160,7 @@ describe('outcome diagnostics double-moment policy checks', () => {
   it('neither persists nor sends when auto-diagnostics is off at event time', async () => {
     const h = createReporterHarness({ policy: () => 'off' });
     await h.reporter.start();
-    const pendingFile = pendingUpdateResultPath(h.userDataDir);
+    const pendingFile = pendingUpdateResultPath(h.userDataDir, 'global');
 
     expect(stagePendingUpdateLaunch(pendingFile, {
       attemptId: 'upd-off-1',
@@ -188,7 +189,7 @@ describe('outcome diagnostics double-moment policy checks', () => {
   it('deletes staged records without sending if the user turns auto-diagnostics off before backfill', async () => {
     let policy: OutcomeAutoPolicy = 'on';
     const userDataDir = makeCanonicalTempDir('cindy-outcome-off-later-');
-    const pendingFile = pendingUpdateResultPath(userDataDir);
+    const pendingFile = pendingUpdateResultPath(userDataDir, 'global');
 
     expect(stagePendingUpdateLaunch(pendingFile, {
       attemptId: 'upd-on-then-off',
@@ -221,6 +222,7 @@ describe('outcome diagnostics double-moment policy checks', () => {
 
     h.reporter.refreshPolicy();
     await h.reporter.whenPersisted();
+    expect(h.activeScheduled()).toHaveLength(0);
     await h.advance(5_000);
     expect(fs.existsSync(h.queueFile)).toBe(false);
     expect(h.reporter.pendingCount()).toBe(0);
@@ -231,7 +233,7 @@ describe('outcome diagnostics double-moment policy checks', () => {
   it('preserves pending files while policy is unknown and delivers once policy resolves to on', async () => {
     let policy: OutcomeAutoPolicy = 'on';
     const userDataDir = makeCanonicalTempDir('cindy-outcome-unknown-');
-    const pendingFile = pendingUpdateResultPath(userDataDir);
+    const pendingFile = pendingUpdateResultPath(userDataDir, 'global');
 
     expect(stagePendingUpdateLaunch(pendingFile, {
       attemptId: 'upd-unknown-1',
@@ -402,7 +404,7 @@ describe('outcome diagnostics resilience, dedupe, and wire sanitization', () => 
 
   it('resolves pending update launch into UPDATE_OK or UPDATE_NOT_APPLIED and deletes the pending file', () => {
     const dir = makeCanonicalTempDir('cindy-outcome-launch-');
-    const file = pendingUpdateResultPath(dir);
+    const file = pendingUpdateResultPath(dir, 'global');
 
     expect(stagePendingUpdateLaunch(file, {
       attemptId: 'upd-1',
@@ -725,7 +727,7 @@ describe('handover switch pendingReport compatibility, startup failure resilienc
     sw.consumePendingReport();
     expect((await scanSharedProfile(businessProfile)).fingerprint).toBe(fSwitchBefore);
 
-    const pendingFile = pendingUpdateResultPath(businessProfile);
+    const pendingFile = pendingUpdateResultPath(appData, 'global');
     expect(stagePendingUpdateLaunch(pendingFile, {
       attemptId: 'upd_fp_01',
       fromVersion: '0.1.241',
@@ -734,6 +736,7 @@ describe('handover switch pendingReport compatibility, startup failure resilienc
       now: 1_700_000_000_000,
     }, 'on')).toBe(true);
     const f1Shutdown = (await scanSharedProfile(businessProfile)).fingerprint;
+    expect(f1Shutdown).toBe(fSwitchBefore);
 
     const f2BootVerify = (await scanSharedProfile(businessProfile)).fingerprint;
     expect(f2BootVerify).toBe(f1Shutdown);
@@ -744,7 +747,7 @@ describe('handover switch pendingReport compatibility, startup failure resilienc
       now: 1_700_000_005_000,
     }, 'on');
     expect(resolved?.event.code).toBe('UPDATE_OK');
-    const h = createReporterHarness({ userDataDir: businessProfile });
+    const h = createReporterHarness({ userDataDir: appData });
     await h.reporter.start();
     h.reporter.record({
       category: resolved!.event.category,
@@ -762,6 +765,7 @@ describe('handover switch pendingReport compatibility, startup failure resilienc
 
     const f3NextShutdown = (await scanSharedProfile(businessProfile)).fingerprint;
     const f4NextBootVerify = (await scanSharedProfile(businessProfile)).fingerprint;
+    expect(f3NextShutdown).toBe(fSwitchBefore);
     expect(f4NextBootVerify).toBe(f3NextShutdown);
   });
 });

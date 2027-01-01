@@ -58,8 +58,8 @@ import { submitPerformanceReport } from '../performance-trace/upload';
 import { readAutoDiagnosticsDefaultForDisplay } from './autoDiagnosticsDefault';
 import type { AutoDiagnosticsPolicy } from './structuredDiagnostics';
 import {
-  clearPendingOutcomeData,
   initDesktopOutcomeDiagnostics,
+  noteOutcomeDiagnosticsAuthSettled,
   notifyOutcomeDiagnosticsOnline,
   previewDesktopOutcomeDiagnostics,
   refreshOutcomeDiagnosticsPolicy,
@@ -67,10 +67,15 @@ import {
 import {
   getDesktopStructuredDiagnostics,
   initDesktopStructuredDiagnostics,
+  noteStructuredDiagnosticsAuthSettled as noteStructuredAuthSettled,
 } from './structuredDiagnosticsRuntime';
 
-export { noteStructuredDiagnosticsAuthSettled } from './structuredDiagnosticsRuntime';
 export { createPendingReportId, isOutcomeDiagnosticsEnabledNow } from './outcomeDiagnosticsRuntime';
+
+export function noteStructuredDiagnosticsAuthSettled(): void {
+  noteStructuredAuthSettled();
+  noteOutcomeDiagnosticsAuthSettled();
+}
 
 const log = createLogger('log-upload');
 
@@ -596,7 +601,6 @@ export function initStructuredDiagnosticsService(options?: { hostClientMode?: bo
       countPendingCrashMarkers: () => ensureMarkerStore().countPending(),
       onNetworkOnline: notifyCrashBackfillNetworkOnline,
       getExtraPreviewEvents: previewDesktopOutcomeDiagnostics,
-      onSignOut: clearPendingOutcomeData,
     });
   } catch (err) {
     log.warn('structured diagnostics init failed (non-fatal)', err);

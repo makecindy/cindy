@@ -100,6 +100,22 @@ export function createHandoverSwitch(input: {
   const defaultOpen = () => packaged === 'on' && (!HANDOVER_SWITCH_REQUIRES_BETA || beta());
   const open = () => packaged !== null && !withdrawn &&
     (requested || (packaged !== 'stop' && (readSaved(file).enabled ?? defaultOpen())));
+  const readPending = (consume: boolean): { id: string; code?: string; enabled: boolean; failed: boolean } | null => {
+    try {
+      const current = readSaved(file);
+      if (!current.pendingReport) return null;
+      const enabled = current.enabled === true;
+      if (consume) save({ enabled, ...(current.failed ? { failed: true } : {}) });
+      return {
+        id: current.pendingReport.id,
+        ...(current.pendingReport.code ? { code: current.pendingReport.code } : {}),
+        enabled,
+        failed: current.failed,
+      };
+    } catch {
+      return null;
+    }
+  };
   return {
     open,
     offered: packaged === 'off' || packaged === 'on',
@@ -144,49 +160,9 @@ export function createHandoverSwitch(input: {
       } catch {
       }
     },
-    peekPendingReport(): { id: string; code?: string; enabled: boolean; failed: boolean } | null {
-      try {
-        const current = readSaved(file);
-        if (!current.pendingReport) return null;
-        return {
-          id: current.pendingReport.id,
-          ...(current.pendingReport.code ? { code: current.pendingReport.code } : {}),
-          enabled: current.enabled === true,
-          failed: current.failed,
-        };
-      } catch {
-        return null;
-      }
-    },
-    consumePendingReport(): { id: string; code?: string; enabled: boolean; failed: boolean } | null {
-      try {
-        const current = readSaved(file);
-        if (!current.pendingReport) return null;
-        save({
-          enabled: current.enabled === true,
-          ...(current.failed ? { failed: true } : {}),
-        });
-        return {
-          id: current.pendingReport.id,
-          ...(current.pendingReport.code ? { code: current.pendingReport.code } : {}),
-          enabled: current.enabled === true,
-          failed: current.failed,
-        };
-      } catch {
-        return null;
-      }
-    },
-    clearPendingReport(): void {
-      try {
-        const current = readSaved(file);
-        if (!current.pendingReport) return;
-        save({
-          enabled: current.enabled === true,
-          ...(current.failed ? { failed: true } : {}),
-        });
-      } catch {
-      }
-    },
+    peekPendingReport: () => readPending(false),
+    consumePendingReport: () => readPending(true),
+    clearPendingReport: () => { readPending(true); },
   };
 }
 

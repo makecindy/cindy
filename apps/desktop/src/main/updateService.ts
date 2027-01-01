@@ -303,6 +303,7 @@ function formatLinuxProbeError(error: unknown, exePath: string): string {
 }
 
 function blockWindowsUpdaterForMissingRuntime(missingFiles: readonly string[]): false {
+  recordUpdateOutcome(classifyUpdateApplyFailure('runtime_missing', readyVersion));
   log.error(
     'Windows updater prerequisites missing (%s); keeping patch staged',
     missingFiles.join(', '),
