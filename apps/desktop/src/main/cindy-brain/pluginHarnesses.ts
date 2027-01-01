@@ -117,7 +117,7 @@ export interface PluginHarnessRegistryDeps {
   ownerScopeKey?(): string;
   usagePersistence?: {
     read(cacheKey: string): Promise<{ value: GhostHarnessUsage; savedAt: number } | null>;
-    write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<void>;
+    write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<boolean | void>;
   };
   now?(): number;
   usageTiming?: Partial<AdaptiveQuotaRefreshTiming>;
@@ -441,8 +441,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
               allCleared = false;
               return;
             }
-            await persistence.write(pKey, null, isScopeCurrent);
-            if (!isScopeCurrent()) allCleared = false;
+            const outcome = await persistence.write(pKey, null, isScopeCurrent);
+            if (outcome === false || !isScopeCurrent()) allCleared = false;
           } catch {
             allCleared = false;
           }
@@ -679,7 +679,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           const clearOp = registerUsageOp(cacheKey);
           const isClearCurrent = () => !op.invalidated && !clearOp.invalidated && (deps.ownerScopeKey?.() ?? '') === scope;
           const clearPromise = deps.usagePersistence.write(persistKey, null, isClearCurrent)
-            .catch(() => undefined)
+            .then(() => undefined, () => undefined)
             .finally(() => { unregisterUsageOp(cacheKey, clearOp); });
           pendingPersistenceClears.set(cacheKey, clearPromise);
           void clearPromise.finally(() => {

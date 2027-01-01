@@ -1358,10 +1358,11 @@ describe('plugin harness usage persistence invalidation', () => {
     const usagePersistence = {
       read: vi.fn(async (cacheKey: string) => persisted.get(cacheKey) ?? null),
       write: vi.fn(async (cacheKey: string, value: any, isCurrent: () => boolean) => {
-        if (!isCurrent()) return;
-        if (value === null && cacheKey === persistKey) throw new Error('disk busy');
+        if (!isCurrent()) return false;
+        if (value === null && cacheKey === persistKey) return false;
         if (value === null) persisted.delete(cacheKey);
         else persisted.set(cacheKey, { value, savedAt: now });
+        return true;
       }),
     };
     const readUsage = vi.fn(async () => ({ updatedAt: now, windows: [{ label: 'Fresh After Failed Clear', remainingPercent: 95 }] }));
