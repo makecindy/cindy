@@ -2884,7 +2884,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return current() && deps.canRegister() ? deps.getToken() : null;
   };
   let announcedDesktop = false;
-  const desktopIdentityRefused = () => issue === 'device-removed' || agentNet?.identityRefused() === true;
+  let compatibilityIssue: string | null = null;
+  const desktopIdentityRefused = () => issue === 'device-removed' || agentNet?.identityRefused() === true
+    || (compatibilityIssue === 'device-removed' && agentNet?.active() === true);
   const desktopOffered = () => deps.remoteDesktop !== undefined && current() && !desktopIdentityRefused()
     && settings.readDeviceLinkSettings().remoteDesktopEnabled;
   const announceDesktop = () => announcedDesktop = desktopOffered();
@@ -2938,7 +2940,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   let canStartOnSession: (peer: string) => boolean = () => false;
   let primaryEncrypted = () => false;
-  let compatibilityIssue: string | null = null;
   const compatibility: { watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null } = { watch: null };
   const client: PeerLinks = agentNet ? agentNetClient(agentNet) : new DeviceLinkClient(relayOptions);
   const linkedShareBinding = Object.freeze({
@@ -3314,6 +3315,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offCompatibilityIssue = compatibility.watch?.((value) => {
     compatibilityIssue = value?.kind ?? null;
     if (value) log.warn(`compatibility connection issue: ${value.kind}`);
+    if (value?.kind === 'device-removed') syncRemoteDesktop(settings.readDeviceLinkSettings());
     if (value?.kind === 'auth-failed' && current() && deps.refreshToken && !authRecovery) {
       if (deps.maintenance?.closed) deps.maintenance.invalidate();
       authRecovery = deps.refreshToken().catch(() => undefined).finally(() => { authRecovery = null; });
