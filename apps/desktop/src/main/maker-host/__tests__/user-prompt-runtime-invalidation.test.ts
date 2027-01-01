@@ -438,4 +438,36 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     await invalidateLocalUserPromptRuntimes(fakeMaker([]));
     await expect(waiting).rejects.toThrow('superseded');
   });
+
+  it('a superseded cold scan never issues a stale marker clear after its metadata gate resolves (Codex P2)', async () => {
+    let releaseOld: (() => void) | undefined;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    listCodexMarker
+      .mockImplementationOnce(() => oldGate.then(() => ['cold-1']))
+      .mockResolvedValue(['cold-1']);
+    const oldRun = invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    void oldRun.catch(() => undefined);
+    resetColdCodexMarkerSweep();
+
+    let releaseNew: (() => void) | undefined;
+    const newGate = new Promise<void>((resolve) => {
+      releaseNew = resolve;
+    });
+    listCodexMarker.mockImplementationOnce(() => newGate.then(() => ['cold-1']));
+    const newRun = invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    await vi.waitFor(() => {
+      expect(listCodexMarker).toHaveBeenCalledTimes(2);
+    });
+
+    releaseOld?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(writeCodexMarker).not.toHaveBeenCalled();
+
+    releaseNew?.();
+    await expect(newRun).resolves.toMatchObject({ coldSweepFailed: false });
+    expect(writeCodexMarker).toHaveBeenCalledTimes(1);
+    expect(writeCodexMarker).toHaveBeenCalledWith('cold-1', false);
+  });
 });
