@@ -718,6 +718,67 @@ describe('MakerMemoryEntrySheet', () => {
     expect(host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')?.value).toBe('Local edit');
   });
 
+  it('keeps the save conflict banner when a slow read that started before the conflict resolves afterwards', async () => {
+    setMobileAuthOwner('acct-memory-slow-read', 'global');
+    const v1 = {
+      filename: 'slow-read.md',
+      title: 'Slow read title',
+      body: 'Original body',
+      type: 'feedback' as const,
+      updatedAt: '2026-12-10T10:00:00.000Z',
+    };
+    const target = { filename: v1.filename, title: v1.title, scope: 'user' as const };
+    let reads = 0;
+    let resolveSlow!: (value: unknown) => void;
+
+    h.invoke.mockImplementation(async (_device: string, _channel: string, [req]: any[]) => {
+      if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.READ) {
+        reads += 1;
+        if (reads === 2) {
+          return new Promise((resolve) => { resolveSlow = resolve; });
+        }
+        if (reads === 3) {
+          throw new Error('Conflict refresh failed');
+        }
+        return { effects: [], result: { ok: true, value: { scopeKey: '__user__', scope: null, detail: v1 } } };
+      }
+      if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.UPDATE) {
+        return { effects: [], result: { ok: false, code: 'PRECONDITION_FAILED', message: MAKER_MEMORY_CHANGED } };
+      }
+      throw new Error(`unexpected action ${req.actionId}`);
+    });
+
+    const render = () => act(async () => {
+      root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    await render();
+    await settle();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    const body = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(body, 'Local edit');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    h.openLink = vi.fn(async () => {});
+    await render();
+    await settle();
+    expect(reads).toBe(2);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.done"]')!.click());
+    await settle();
+    expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).not.toBeNull();
+
+    await act(async () => resolveSlow({
+      effects: [],
+      result: { ok: true, value: { scopeKey: '__user__', scope: null, detail: v1 } },
+    }));
+    await settle();
+
+    expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).not.toBeNull();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')?.disabled).toBe(true);
+  });
+
   it('keeps cached draft on transient background read error and shows error when explicit reload after delete conflict fails', async () => {
     setMobileAuthOwner('acct-memory-error', 'global');
     const v1 = {

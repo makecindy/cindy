@@ -423,6 +423,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
       } catch (error) {
         if (!isCurrent()) return false;
         if (isConflictError(error)) {
+          writeSeqRef.current += 1;
           setSaveState('conflict');
           const refreshed = await invokeRemote<MakerMemoryRemoteReadResult>(
             MAKER_MEMORY_REMOTE_ACTION.READ,
