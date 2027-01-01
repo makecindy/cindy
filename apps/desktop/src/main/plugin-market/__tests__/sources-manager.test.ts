@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MarketSourceManager, marketCloneSlug } from '../sources/index';
 import type { GitExecutor } from '../sources/git';
-import { releaseCachePath, retainCachePath } from '../sources/cacheLease';
+import { isCachePathLeased, releaseCachePath, retainCachePath } from '../sources/cacheLease';
 import { MarketSourceStore } from '../sources/store';
 import { createMarketSourceIdOf } from '../sources/sourceId';
 import { marketSourceKey, pluginMarketFetchAddress } from '../../../shared/pluginMarket';
@@ -286,18 +286,21 @@ describe('MarketSourceManager git sources', () => {
     expect(fs.existsSync(cloneDir)).toBe(false);
   });
 
-  it('re-clones when fast-forward refresh fails', async () => {
+  it('re-clones in a separate directory no longer than the failed fast-forward checkout', async () => {
     const root = makeRoot();
-    let failFetch = false;
-    const executor: GitExecutor = async (args) => {
+    let fastForwardDir = '';
+    const cloneDirs: string[] = [];
+    const executor: GitExecutor = async (args, options) => {
       if (args[0] === '--version') return { stdout: 'git version 2.43.0\n', stderr: '' };
       if (args[0] === 'clone') {
-        writeMarketplace(String(args[args.length - 1]), 'hub', [{ rel: 'p', id: 'alpha' }]);
+        const dir = String(args[args.length - 1]);
+        cloneDirs.push(dir);
+        writeMarketplace(dir, 'hub', [{ rel: 'p', id: 'alpha' }]);
         return { stdout: '', stderr: '' };
       }
       if (args[0] === 'pull' || args[0] === 'fetch') {
-        if (failFetch) throw Object.assign(new Error('rejected'), { stderr: 'non-fast-forward' });
-        return { stdout: '', stderr: '' };
+        fastForwardDir = String(options.cwd);
+        throw Object.assign(new Error('rejected'), { stderr: 'non-fast-forward' });
       }
       if (args[0] === 'rev-parse') return { stdout: 'def456\n', stderr: '' };
       return { stdout: '', stderr: '' };
@@ -305,8 +308,14 @@ describe('MarketSourceManager git sources', () => {
     const manager = makeManager(root, executor);
     await manager.addSource({ source: 'openai/plugins' });
 
-    failFetch = true;
     const refreshed = await manager.refreshSource('hub');
+    expect(cloneDirs).toHaveLength(2);
+    const retryDir = cloneDirs[1]!;
+    expect(path.dirname(retryDir)).toBe(path.dirname(fastForwardDir));
+    expect(retryDir).not.toBe(fastForwardDir);
+    expect(retryDir.length).toBeLessThanOrEqual(fastForwardDir.length);
+    expect(isCachePathLeased(retryDir)).toBe(false);
+    expect(fs.readdirSync(path.dirname(retryDir))).toEqual([]);
     expect(refreshed.lastRevision).toBe('def456');
     expect(refreshed.pluginCount).toBe(1);
   });

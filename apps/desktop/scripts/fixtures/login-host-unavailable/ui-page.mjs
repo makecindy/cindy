@@ -39,10 +39,12 @@ export default {
     const panel = page.getByTestId('login-panel-host-unavailable');
     await panel.waitFor();
     const isUnreadable = ui.case === 'host-sign-in-unreadable' || ui.case === 'host-sign-in-unreadable-multi';
+    const waitsForNetwork = ui.case === 'host-sign-in-service-unreachable';
     const titleKey = isUnreadable
       ? 'login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.title'
-      : 'login.hostUnavailable.title';
+      : waitsForNetwork ? 'login.recoveringTitle' : 'login.hostUnavailable.title';
     await page.getByText(await ui.t(titleKey), { exact: true }).waitFor();
+    if (waitsForNetwork) await panel.getByText(await ui.t('login.recoveringSubtitle')).waitFor();
     if (ui.case === 'host-sign-in-unreadable-multi') {
       await page.getByText(await ui.t('login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.multipleAccounts')).waitFor();
     }

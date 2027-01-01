@@ -222,7 +222,11 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   if (item.inheritTargetPlanMode === true) {
     result.createOpts.planMode = Boolean(stored.planModeEnabled);
   }
-  const sharedBase = item.sharedTask ? stampSharedTaskInput(result, item.sharedTask, result.createOpts) : result;
+  const sharedBase = item.sharedTask
+    ? stampSharedTaskInput(result, item.sharedTask, result.createOpts, {
+        allowAnsweredQuestionReply: item.allowAnsweredQuestionReply === true,
+      })
+    : result;
   const remote = isDeviceLinkInvoke();
   if (remote && isMobileControllerInvoke()) sharedBase.fromMobileClient = true;
   const stamped = stampTrustedDeviceLinkQueuedOrigin(
