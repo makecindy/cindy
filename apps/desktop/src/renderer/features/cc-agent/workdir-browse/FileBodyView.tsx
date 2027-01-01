@@ -18,6 +18,7 @@ import {
 import { createPortal } from 'react-dom';
 import { ListTree, Save, Table2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getDataOwnerGeneration,
   subscribeDataOwnerGeneration,
@@ -45,7 +46,8 @@ import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLi
 import { SelectionQuoteButton } from '@/components/chat/SelectionQuoteButton';
 import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { resolveLocalPath, toLocalFileUrl } from '@/lib/localPathResolver';
-import type { RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
+import { rewriteToRemoteMedia, type RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
+import { imageThumbnailUrl, remoteVideoCoverUrl } from '@/lib/mediaThumbnail';
 import { detectRenderable } from '@/lib/textPreview';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -61,7 +63,7 @@ import { getActiveFileBodyHandle, setActiveFileBodyHandle } from './lib/activeFi
 import { fileContentScope, invalidateCachedFile } from './lib/fileContentCache';
 import { loadFileScroll, saveFileScroll } from './lib/fileScrollStore';
 import { isVideoPath } from './lib/videoExt';
-import { basename, formatBytes, formatMtime, toOsAbsolutePath } from './lib/fileMeta';
+import { basename, formatBytes, formatMtime, joinPath, toOsAbsolutePath } from './lib/fileMeta';
 import { OpenInSystemActions } from './OpenInSystemActions';
 import { isDrawioPath } from './lib/drawioExt';
 import { isImagePath } from './lib/imageExt';
@@ -956,7 +958,13 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }
 
   if (content.kind === 'fetching') {
-    return <FetchingProgress key={content.requestId} {...content} />;
+    return (
+      <FetchingProgress
+        key={content.requestId}
+        {...content}
+        coverUrl={remoteFileCoverUrl(workdir, relPath, remoteHostId, deviceId)}
+      />
+    );
   }
 
   if (content.kind === 'cached') {
@@ -1894,18 +1902,32 @@ function CachedTextBody({
 }
 
 
+function remoteFileCoverUrl(
+  workdir: string,
+  relPath: string | null,
+  remoteHostId: string | null | undefined,
+  deviceId: string | null | undefined,
+): string | undefined {
+  if (!relPath || !deviceId || remoteHostId || isSharedTaskPeer(deviceId)) return undefined;
+  const url = rewriteToRemoteMedia(toLocalFileUrl(joinPath(workdir, relPath)), deviceId);
+  return isImagePath(relPath) ? imageThumbnailUrl(url) : remoteVideoCoverUrl(url);
+}
+
 function FetchingProgress({
   received,
   total,
   phase,
   compact = false,
+  coverUrl,
 }: {
   received: number;
   total: number;
   phase?: 'upload' | 'download';
   compact?: boolean;
+  coverUrl?: string;
 }) {
   const { t } = useTranslation();
+  const [coverShown, setCoverShown] = useState(false);
   const sample = useRef(createFileTransferProgressValues());
   const values = sample.current({ received, total, phase });
   const status = t(
@@ -1935,11 +1957,30 @@ function FetchingProgress({
     );
   }
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center gap-3">
-      <Spinner size={18} className="text-[var(--cmd-palette-item-meta)]" />
-      <span className="text-13 text-[var(--cmd-palette-item-meta)]">
-        {status}
-      </span>
+    <div className={cn('flex h-full w-full flex-col items-center justify-center', coverShown ? 'gap-4 px-8 py-6' : 'gap-3')}>
+      {coverUrl && (
+        <div
+          className={cn(
+            'min-h-0 w-full flex-1 items-center justify-center overflow-hidden',
+            coverShown ? 'flex' : 'hidden',
+          )}
+        >
+          <img
+            src={coverUrl}
+            alt=""
+            draggable={false}
+            className="min-h-0 min-w-0 max-h-full max-w-full rounded-lg object-contain"
+            onLoad={() => setCoverShown(true)}
+            onError={() => setCoverShown(false)}
+          />
+        </div>
+      )}
+      <div className={cn('flex shrink-0', coverShown ? 'h-16 items-start gap-2' : 'flex-col items-center gap-3')}>
+        <Spinner size={coverShown ? 14 : 18} className={cn('text-[var(--cmd-palette-item-meta)]', coverShown && 'mt-[3px]')} />
+        <span className="text-13 tabular-nums text-[var(--cmd-palette-item-meta)]">
+          {status}
+        </span>
+      </div>
     </div>
   );
 }
