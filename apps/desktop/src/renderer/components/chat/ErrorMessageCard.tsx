@@ -282,7 +282,9 @@ export function ErrorMessageCard({
     explain = buildChatErrorExplain('usageLimit', t, { providerName: externalProviderName });
   } else if (providerLimit === 'RATE_LIMITED' && !remoteGuidance && (!localizedReasonError || reason === 'turn-failed')) {
     showRetry = canOfferRetry;
-    fallbackText = providerRateLimitText(t, formatUsageLimitResetAt(usageResetAt, i18n.resolvedLanguage ?? i18n.language));
+    const resetAt = modelGroupRecoveryStop?.stop === 'candidates-exhausted' && (usageResetAt ?? 0) <= Date.now()
+      ? undefined : usageResetAt;
+    fallbackText = providerRateLimitText(t, formatUsageLimitResetAt(resetAt, i18n.resolvedLanguage ?? i18n.language));
   } else if (
     kind === 'reply-error' && providerId?.trim() === 'xd' && !remoteKey && !remoteGuidance &&
     (i18nKey === 'chat.errorBanner.requestBudgetExceeded' ||

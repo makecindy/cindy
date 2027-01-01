@@ -9,6 +9,7 @@ import { CirclePause, Play } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { extractUsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
+import { providerLimitFromMessage } from '@/utils/quotaError';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { ErrorBanner, type ErrorRecoverySwitchOffer, type PendingModelSwitch } from './ErrorBanner';
@@ -162,9 +163,12 @@ export function ErrorTailErrorBanner({
   style?: React.CSSProperties;
 }) {
   const errorKey = errorReasonI18nKey(errorReason, errorText);
-  const piGroupRetryAt = agentKind === 'pi' && modelGroupRecoveryStop?.stop === 'candidates-exhausted'
-    && typeof usageResetAt === 'number' && usageResetAt > Date.now() ? usageResetAt : undefined;
+  const isPiGroupThrottle = agentKind === 'pi' && errorReason !== 'acp-usage-limit'
+    && modelGroupRecoveryStop?.stop === 'candidates-exhausted' && providerLimitFromMessage(errorText) === 'RATE_LIMITED';
+  const piGroupRetryAt = isPiGroupThrottle && typeof usageResetAt === 'number' && usageResetAt > Date.now()
+    ? usageResetAt : undefined;
   const usageLimitRecovery = useMemo(() => {
+    if (isPiGroupThrottle) return null;
     const parsedCreatedAt =
       typeof errorCreatedAt === 'number'
         ? errorCreatedAt
@@ -180,7 +184,7 @@ export function ErrorTailErrorBanner({
       },
       anchorMs,
     );
-  }, [errorText, errorReason, errorCreatedAt, usageResetAt]);
+  }, [errorText, errorReason, errorCreatedAt, isPiGroupThrottle, usageResetAt]);
 
   return (
     <ErrorBanner

@@ -33,6 +33,7 @@ import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/p
 import { EMPTY_SESSION_STATE, handleStreamEvent, mapServerMessages } from '../../renderer/lib/makerChatStore';
 import { isSubagentInternalMessage } from '@cindy/maker-shared/message-render';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
+import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../packages/maker-core/src/agents/pi/translator.js';
 
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
   const sessionId = `sampling-replacement-${buffered}`;
@@ -4764,6 +4765,10 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
 
   it.each([
     ['reported deadline', undefined, true],
+    ['reported structured time', 90_000, true],
+    ['unrelated ISO before deadline', undefined, true],
+    ['unlabeled ISO', undefined, false],
+    ['conflicting deadlines', undefined, false],
     ['structured time', 90_000, true],
     ['no time', undefined, false],
     ['expired', -1, false],
@@ -4778,19 +4783,52 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     const retryAt = now + (delay ?? 90_000);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
     try {
+      const deadline = new Date(retryAt).toISOString();
+      const unrelated = new Date(now + 180_000).toISOString();
+      const cooling = `all accounts are cooling down (rate limited: not asked again before ${deadline})`;
+      const descriptions: Record<string, string> = {
+        'reported deadline': cooling,
+        'reported structured time': `all accounts are cooling down; not asked again before ${unrelated}`,
+        'unrelated ISO before deadline': `Reference date ${unrelated}; ${cooling}`,
+        'unlabeled ISO': `Too many requests, reference date ${unrelated}`,
+        'conflicting deadlines': `${cooling}; not asked again before ${unrelated}`,
+      };
       const message = '429: ' + JSON.stringify({ error: {
         type: 'rate_limit_error',
         ...(scenario === 'billing' ? { code: 'insufficient_balance_error' } : {}),
-        message: scenario === 'reported deadline'
-          ? `all accounts are cooling down (rate limited: not asked again before ${new Date(retryAt).toISOString()})`
-          : 'Too many requests',
+        ...(scenario === 'reported structured time' ? { retryAfter: 90 } : {}),
+        message: descriptions[scenario] ?? 'Too many requests',
       } });
-      const data = { message, errorStatus: 429, isTerminal: true,
-        ...(delay === undefined ? {} : { usageResetAt: retryAt }) };
+      let data: { message: string; errorStatus?: number; isTerminal: boolean; usageResetAt?: number } = {
+        message, errorStatus: 429, isTerminal: true, ...(delay === undefined ? {} : { usageResetAt: retryAt }),
+      };
+      const reported = scenario === 'reported deadline' || scenario === 'reported structured time';
+      if (reported) {
+        const terminal = vi.fn<(event: AgentEvent) => void>();
+        const queue = { push: terminal } as unknown as Parameters<typeof translatePiEvent>[1];
+        const logger = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(),
+          child: () => logger };
+        const context = createPiTranslateContext(logger);
+        try {
+          translatePiEvent({ type: 'agent_start' }, queue, context);
+          translatePiEvent({ type: 'message_end', message: {
+            role: 'assistant', stopReason: 'error', content: [], usage: { input: 0, output: 0 }, errorMessage: message,
+          } }, queue, context);
+          translatePiEvent({ type: 'agent_settled' }, queue, context);
+          data = terminal.mock.calls.find(([event]) => event.type === 'error')?.[0].data as typeof data;
+          expect(data.isTerminal).toBe(true);
+          expect(data.errorStatus).toBeUndefined();
+          expect(data.usageResetAt).toBe(delay === undefined ? undefined : retryAt);
+          expect(context.pendingAssistantError).toBeNull();
+        } finally {
+          disposePiTranslateContext(context);
+        }
+      }
       const event = { type: 'error' as const, source: 'pi' as const, data };
       let { signals } = readTerminalTurnErrorSignals(event, event, {
         sessionId: scenario === 'other session' ? 'other' : SESSION,
       });
+      if (reported) expect(signals.errorStatus).toBeUndefined();
       const book = new AutoResumeBookkeeping({
         persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
         rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),

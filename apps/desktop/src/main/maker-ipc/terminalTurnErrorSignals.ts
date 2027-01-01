@@ -1,9 +1,10 @@
-import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, isProviderSafetyRefusalError, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent } from '@cindy/maker-core';
 import { parseOutputLimitDetails } from '@cindy/maker-shared';
 import { parseAgentInputToolLoopDetails, type ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { ModelGroupRecoveryStop } from '../../shared/modelGroupRecoveryStop.js';
-import { extractUsageLimitRecoveryHint } from '../../shared/usageLimitRecovery.js';
+import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
+import { classifyStreamedProviderError } from '../../shared/providerErrors.js';
 
 const recoveryStops = new WeakMap<object, {
   stop?: ModelGroupRecoveryStop;
@@ -35,6 +36,32 @@ export function modelGroupRetryAtForError(data: object, sessionId: string): numb
   if (recovery?.stop?.stop !== 'candidates-exhausted' || !recovery.retryAtMatched) return;
   const retry = recovery.piRetry;
   if (retry?.sessionId === sessionId && retry.at > Date.now()) return retry.at;
+}
+
+function piCoolingDeadline(data: { message?: unknown; errorStatus?: unknown; usageResetAt?: unknown; reason?: unknown }): number | undefined {
+  const message = typeof data.message === 'string' ? data.message : '';
+  if (isBillingDepletionError(data) || isProviderSafetyRefusalError(message, data.reason)) return;
+  const structured = typeof data.usageResetAt === 'number' ? data.usageResetAt : undefined;
+  if (data.errorStatus === 429 && data.usageResetAt !== undefined) return structured;
+  if (data.errorStatus !== undefined && data.errorStatus !== 429) return;
+  const body = /^\s*(?:HTTP\s+)?429\s*:\s*(\{[\s\S]*\})\s*$/i.exec(message)?.[1];
+  if (!body) return;
+  try {
+    const response = JSON.parse(body);
+    const error = response.error ?? response;
+    if (error.type !== 'rate_limit_error' || classifyStreamedProviderError(error).code !== 'RATE_LIMITED') return;
+    if (data.usageResetAt !== undefined) return structured;
+    if (typeof error.message !== 'string') return;
+    const parts = error.message.split(/\bnot asked again before\b/i);
+    if (parts.length !== 2) return;
+    const date = /^[ \t]+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))(?=$|[\s),;.!])/.exec(parts[1])?.[1];
+    if (!date) return;
+    const calendar = date.slice(0, 10);
+    const day = new Date(calendar);
+    if (Number.isFinite(day.getTime()) && day.toISOString().startsWith(calendar)) return Date.parse(date);
+  } catch {
+    return;
+  }
 }
 
 export function readTerminalTurnErrorSignals(
@@ -118,9 +145,7 @@ export function readTerminalTurnErrorSignals(
   if (errData && typeof errData === 'object') {
     if (!recoveryStops.has(errData)) {
       const now = Date.now();
-      const hint = attributedEvent.source === 'pi' && errData.errorStatus === 429
-        ? extractUsageLimitRecoveryHint(errData, now) : null;
-      const retryAt = hint ? errData.usageResetAt ?? hint.resetAtMs : undefined;
+      const retryAt = attributedEvent.source === 'pi' && context?.sessionId ? piCoolingDeadline(errData) : undefined;
       recoveryStops.set(errData, {
         ...(context?.sessionId && typeof retryAt === 'number' && Number.isSafeInteger(retryAt) && retryAt > now
           ? { piRetry: { sessionId: context.sessionId, at: retryAt } } : {}),

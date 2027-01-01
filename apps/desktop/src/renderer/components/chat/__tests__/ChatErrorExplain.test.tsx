@@ -146,28 +146,49 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
     expect(screen.queryByTestId('notice-explain-trigger')).toBeNull();
   });
 
-  it('shows the saved Pi model-group retry time in the reopened tail and historical card', async () => {
+  it('expires the saved Pi model-group retry time on redraw and reopen', async () => {
     const i18n = await createZhI18n();
     const resetAtMs = Date.UTC(2030, 5, 1, 10, 30);
     const message = '429: ' + JSON.stringify({ error: { type: 'rate_limit_error',
-      message: `all accounts are cooling down (rate limited: not asked again before ${new Date(resetAtMs).toISOString()})`,
+      message: `Too many requests; retry in 30 minutes (not asked again before ${new Date(resetAtMs).toISOString()})`,
     } });
     const resetAt = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(resetAtMs);
-    const saved = mapServerMessages([{
+    const row = {
       id: 'pi-failure', clientId: 'pi-failure', sessionId: 'pi-session', role: 'error', agentKind: 'pi',
       createdAt: '2030-06-01T10:00:00Z', content: {
         message, usageResetAt: resetAtMs, modelGroupRecoveryStop: { stop: 'candidates-exhausted', candidates: [] },
       },
-    } as Message])[0];
-    render(
+    } as Message;
+    const view = (saved: ReturnType<typeof mapServerMessages>[number]) => (
       <I18nextProvider i18n={i18n}>
         <ErrorTailErrorBanner errorText={saved.content} errorCreatedAt={saved.createdAt}
           agentKind="pi" usageResetAt={saved.errorUsageResetAt} modelGroupRecoveryStop={saved.modelGroupRecoveryStop}
           onContinue={vi.fn()} onDismiss={vi.fn()} />
-        <ErrorMessageCard message={saved.content} usageResetAt={saved.errorUsageResetAt} />
+        <ErrorMessageCard message={saved.content} usageResetAt={saved.errorUsageResetAt}
+          modelGroupRecoveryStop={saved.modelGroupRecoveryStop} />
       </I18nextProvider>,
     );
-    expect(screen.queryAllByText(`请求受限 · 可在 ${resetAt} 后重试。`)).toHaveLength(2);
+    const timed = `请求受限 · 可在 ${resetAt} 后重试。`;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(resetAtMs - 1000);
+    try {
+      const saved = mapServerMessages([row])[0];
+      const { rerender, unmount } = render(view(saved));
+      expect(screen.queryAllByText(timed)).toHaveLength(2);
+      clock.mockReturnValue(resetAtMs - 1);
+      rerender(view({ ...saved, errorUsageResetAt: undefined }));
+      expect(screen.queryAllByText(i18n.t('providerError.RATE_LIMITED'))).toHaveLength(2);
+      rerender(view(saved));
+      expect(screen.queryAllByText(timed)).toHaveLength(2);
+      clock.mockReturnValue(resetAtMs);
+      rerender(view(saved));
+      expect(screen.queryAllByText(timed)).toHaveLength(0);
+      expect(screen.queryAllByText(i18n.t('providerError.RATE_LIMITED'))).toHaveLength(2);
+      unmount();
+      render(view(mapServerMessages([row])[0]));
+      expect(screen.queryAllByText(i18n.t('providerError.RATE_LIMITED'))).toHaveLength(2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('names external provider and opens explain popover for safety refusal, overload, stream interrupt, 5xx, access denied, quota, usage limit, and encrypted content', async () => {
