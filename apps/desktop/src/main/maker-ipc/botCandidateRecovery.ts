@@ -76,8 +76,34 @@ const REMOTE_MODEL_UNAVAILABLE_CODES = new Set([
   'MODEL_SELECTION_UNAVAILABLE',
 ]);
 
+const OFFLINE_CODES = new Set(['DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_OFFLINE', 'REMOTE_AGENT_OFFLINE']);
+
 function remoteAgentCodeOf(signals: InterruptedTurnErrorSignals): string | undefined {
-  return signals.message ? parseAgentErrorCode(signals.message)?.code : undefined;
+  const message = (signals.message ?? signals.sdkError ?? '').trim();
+  const code = parseAgentErrorCode(message)?.code;
+  if (code) return code;
+  if (signals.sdkError && OFFLINE_CODES.has(signals.sdkError)) return 'REMOTE_AGENT_OFFLINE';
+  if (/^(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?(?:\[DEVICE(?:_LINK)?_OFFLINE\](?:\s|$)|target device offline$)/i.test(message)) {
+    return 'REMOTE_AGENT_OFFLINE';
+  }
+  return undefined;
+}
+
+export function modelGroupStartupSignals(error: unknown): InterruptedTurnErrorSignals | null {
+  const message = typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
+    ? error.message : String(error);
+  if (typeof error === 'object' && error !== null) {
+    const code = 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+    if (('inFlight' in error && error.inFlight === true) || code === 'TIMEOUT' || code === 'INVOKE_TIMEOUT'
+      || (code && REMOTE_UNCONFIRMED_ERROR_CODES.has(code))) return null;
+    if (code && OFFLINE_CODES.has(code)) return { message, sdkError: code };
+  }
+  return { message };
+}
+
+export function isRemoteDeviceOffline(error: unknown): boolean {
+  const signals = modelGroupStartupSignals(error);
+  return !!signals && OFFLINE_CODES.has(remoteAgentCodeOf(signals) ?? '');
 }
 
 const LOCAL_MODEL_WINDOW_GATE_CODE_RE = /\[?(MODEL_CONTEXT_USAGE_UNKNOWN|MODEL_WINDOW_[A-Z0-9_]+)\]?/;
@@ -176,7 +202,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
     return true;
   }
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
-  const agentCode = parseAgentErrorCode(message)?.code;
+  const agentCode = remoteAgentCodeOf(signals);
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return false;
   if (
     (agentCode && (REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode) || REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)))
@@ -312,7 +338,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const turnFailure = isMalformedToolMarkupReason(reason) || PROVIDER_TURN_FAILURE_REASONS.has(reason);
   if (reason && !startupFailure && !turnFailure) return null;
   const message = input.message ?? tag;
-  const agentCode = parseAgentErrorCode(message)?.code;
+  const agentCode = remoteAgentCodeOf(input);
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;
   if (isLocalModelWindowGateCode(agentCode) || extractLocalModelWindowGateCode(message)) return null;
   const status = input.errorStatus ?? leadingHttpStatus(message);
@@ -431,7 +457,7 @@ export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: M
       ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error', UPSTREAM_SERVER_ERROR_REASON].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(status ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
-  const agentCode = parseAgentErrorCode(text)?.code;
+  const agentCode = remoteAgentCodeOf(signals);
   if (isRemoteAgentRouteLostReason(signals.reason) || reason === 'remote_agent_restarted'
     || isConnectionUnreachableError(signals)
     || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)

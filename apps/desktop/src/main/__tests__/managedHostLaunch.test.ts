@@ -13,7 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cutoverScope, retirementFileIdentity } from '../host-cutover-launch';
+import { recordedCutoverScope, recordedFileIdentity } from '../host-cutover-launch';
 import { recoveryFailure, recoveryMessage, recoveryStage } from '../handoverFailureCore';
 import { linuxCutoverPaths } from '../linuxCutoverBinding';
 import { initLogger } from '../logger';
@@ -40,7 +40,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   launcher.postponeManagedSwitch();
-  await rm(appData, { recursive: true, force: true });
+  await rm(appData, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 function installed(host: string) {
@@ -73,8 +73,8 @@ function recordSwitch(source: string) {
   const db = new DatabaseSync(file);
   try {
     db.exec('CREATE TABLE transport_close(id,boot,scope,identity,owner,generation)');
-    db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)').run(id, 'darwin:fixture', cutoverScope(source),
-      retirementFileIdentity(file, 1n, false), owner.dataOwnerId, owner.generation);
+    db.prepare('INSERT INTO transport_close VALUES(?,?,?,?,?,?)').run(id, 'darwin:fixture', recordedCutoverScope(source),
+      recordedFileIdentity(file, 1n, false), owner.dataOwnerId, owner.generation);
   } finally { db.close(); }
   return id;
 }
@@ -278,8 +278,10 @@ it('after a check that did not pass this run stays on Desktop and the next start
   expect(await start()).toBe('retire');
   expect((await launcher.checkManagedRetirement())?.ok).toBe(false);
   expect(launcher.managedSwitchPostponed()).toBe(false);
-  launcher.postponeManagedSwitch();
+  expect(launcher.managedSwitchPostponedReason()).toBeUndefined();
+  launcher.postponeManagedSwitch('unsent');
   expect(launcher.managedSwitchPostponed()).toBe(true);
+  expect(launcher.managedSwitchPostponedReason()).toBe('unsent');
   expect(launcher.hasManagedRetirement()).toBe(false);
   expect(launcher.requestManagedRetirement(owner)).toBe(false);
   expect(launcher.pendingManagedRetirement(f.source, owner)).toBeUndefined();
@@ -290,6 +292,7 @@ it('after a check that did not pass this run stays on Desktop and the next start
 
   expect(await start()).toBe('retire');
   expect(launcher.managedSwitchPostponed()).toBe(false);
+  expect(launcher.managedSwitchPostponedReason()).toBeUndefined();
   expect(await launcher.checkManagedRetirement()).toEqual({ ok: true });
   expect(launcher.requestManagedRetirement(owner)).toBe(true);
 });
@@ -357,7 +360,7 @@ await import(${JSON.stringify(host('src/main.ts'))});
   const checked = vi.fn(() => launcher.checkManagedRetirement(120_000));
   const hint = vi.fn(() => true);
   const gate = createRoutineHandoverGate({
-    handingOver: launcher.hasManagedRetirement, working: async () => [], ownerRoot: () => path.join(f.source, 'owners', 'a'),
+    handingOver: launcher.hasManagedRetirement, working: async () => [], unsent: async () => [], ownerRoot: () => path.join(f.source, 'owners', 'a'),
     waiting: async () => [], check: checked, retire: () => { launcher.requestManagedRetirement(owner); },
     postpone: launcher.postponeManagedSwitch, hint, show: () => false, notify: () => false, onShowable: () => () => {},
   });

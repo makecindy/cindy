@@ -107,8 +107,6 @@ import { useSidebarIssueConfirm } from './useSidebarIssueConfirm';
 import { Tip } from '@/components/ui/tooltip';
 import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMark';
 import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
-import { useReminderViewed } from '@/lib/sessionReminderSeen';
-import { useSessionRowHighlight } from './useSessionRowHighlight';
 import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS, SIDEBAR_LOCATED_ROW_CLASS } from './listRowStyle';
@@ -294,13 +292,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     isSessionAutoContinueWaiting(session),
   );
   const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
-  useReminderViewed(session, rightStatusKind, isActive);
-  const highlightProps = useSessionRowHighlight(
-    sessionRowKey(session),
-    rightStatusKind,
-    isActive || isSelected,
-    [session],
-  );
   const isPinned = session.pinnedAt != null;
   const inPinnedSection = isPinned || pinnedRow;
   const isEmpty = isEmptyDraftSession(session);
@@ -951,7 +942,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         openMenuAt({ x: e.clientX, y: e.clientY });
       }}
       className={cn(
-        'session-row-tint group/card relative w-full overflow-hidden text-left cursor-pointer',
+        'group/card relative w-full overflow-hidden text-left cursor-pointer',
         variant === 'list'
           ? cn(
               'rounded-lg',
@@ -975,7 +966,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       aria-current={isActive ? 'page' : undefined}
       aria-selected={isSelected || undefined}
       {...themeDecorRowProps(isActive)}
-      {...highlightProps}
     >
       {variant === 'list' ? (
         <div className={cn(

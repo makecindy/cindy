@@ -82,9 +82,9 @@ function createReader(providerId: string) {
     captureBillingRecovery: () => captureScheduledBillingRecovery(providerId),
     ...common,
     hasCredentials: () => current() && hasGrokOAuthLogin(providerId),
-    readCredentials: async () => {
+    readCredentials: async (options) => {
       if (!current() || !hasGrokOAuthLogin(providerId)) return null;
-      const accessToken = await getGrokAccessToken(providerId);
+      const accessToken = await getGrokAccessToken(providerId, options);
       return current() ? { accessToken } : null;
     },
     fetchSnapshot: (credentials) =>

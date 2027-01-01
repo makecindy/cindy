@@ -21,7 +21,9 @@ import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isStructuredUserContentObject } from '../../shared/messageContentShape.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
-import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import {
+  ACCEPTED_ATTACHMENT_REPLAY, applyPersistedAttachments, persistedAttachmentError, type OnInputPersisted,
+} from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
 import { FORWARDED_REQUEST_RECEIPT, type ForwardedRequestSource, verifiedOwnerRequestText } from '../../shared/forwardedRequest.js';
@@ -138,9 +140,10 @@ import { recordUnsentInputDiagnostic } from '../localDb/unsentInputDiagnostics.j
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
 import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
 import {
-  runCodexAccountReadRetry, codexAccountReadRetryIdentities, type CodexAccountReadRetryIdentity,
+  isLocalCodexSource, runCodexAccountReadRetry, codexAccountReadRetryIdentities,
+  type CodexAccountReadRetry, type CodexAccountSource,
 } from '../subscription-accounts/accountServiceError.js';
-import { sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
+import { readCodexSourceDepartureClock, sessionRuntimeGenerationMatches, trackCodexSourceDeparture } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
   ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
@@ -476,7 +479,7 @@ export interface AgentInputSendOpts {
     origin?: AgentInputQueuedMessage['origin'];
     shouldBroadcast?: () => boolean;
     onPersisting?: () => void;
-    onPersisted?: (signal?: AbortSignal) => void | Promise<void>;
+    onPersisted?: OnInputPersisted;
     onPersistFailed?: () => void;
   };
 }
@@ -1679,7 +1682,7 @@ export class AgentInputCoordinator {
   private static readonly DRAIN_BLOCKED_INFO_INTERVAL_MS = 30_000;
   private readonly lastDrainBlockedInfo = new Map<string, { gate: string; headClientId: string | null; atMs: number }>();
   private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
-  private readonly codexAccountReadRetries = new WeakMap<AgentInputQueuedMessage, CodexAccountReadRetryIdentity>();
+  private readonly codexAccountReadRetries = new WeakMap<AgentInputQueuedMessage, Map<string, CodexAccountReadRetry>>();
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
   private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
   private readonly tailRecoveryIds = new WeakMap<SessionInputState, {
@@ -1897,6 +1900,26 @@ export class AgentInputCoordinator {
         }
       };
     };
+  }
+
+  getLocalCodexBodyLimitInput(
+    sessionId: string, vendorTurnGeneration: number | undefined, sessionInstanceId: string | undefined,
+  ): string | undefined {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (!sessionInstanceId || vendorTurnGeneration === undefined || !active?.item || active.stopped
+      || !active.persisted || (active.dispatchLifecycle !== 'sending' && !isActiveTurnDispatched(active))
+      || active.vendorTurnGeneration !== vendorTurnGeneration
+      || active.preContinuationVendorTurnGeneration !== undefined || active.latestSteeringClientId
+      || queuedDeviceInputOrigin(active.item) !== 'local') return;
+    const instanceId = isActiveTurnDispatched(active)
+      ? active.dispatchedInstanceId
+      : readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId));
+    if (instanceId !== sessionInstanceId) return;
+    if (isActiveTurnDispatched(active) && !active.provenanceComplete) return;
+    const inputs = this.activeTurnDeliveredInputs(active);
+    const [input] = inputs;
+    if (inputs.length === 1 && input?.sourceKind === 'user' && input.delivery === 'turn'
+      && input.clientId === active.item.clientId && !input.mergedClientIds?.length && !input.retrySourceClientId) return input.clientId;
   }
 
   getActiveTurnDeliveredInputs(
@@ -6160,8 +6183,10 @@ export class AgentInputCoordinator {
         return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
       }
     }
-    if (opts?.beforeMutation) {
-      await opts.beforeMutation();
+    const checkFiles = !automatic && !continueItem && retryItem ? persistedAttachmentError(retryItem) : undefined;
+    const attachmentError = checkFiles ? await checkFiles : undefined;
+    if (checkFiles || opts?.beforeMutation) {
+      if (opts?.beforeMutation) await opts.beforeMutation();
       const latest = this.getState(sessionId);
       if (
         latest.recovery !== recovery ||
@@ -6174,6 +6199,13 @@ export class AgentInputCoordinator {
     if (opts?.expectedTailRecoveryId !== undefined
       && (!this.isTailRecoveryCurrent(sessionId, opts.expectedTailRecoveryId, true) || opts.tailRecoveryVisible?.() === false)) {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
+    if (attachmentError) {
+      state.error = attachmentError;
+      clearErrorProjectionSignals(state);
+      state.stickyError = null;
+      this.emitProjection(sessionId);
+      return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
     }
     const continuation = networkWait?.scheduledContinuation;
     if (continuation) {
@@ -6804,13 +6836,26 @@ export class AgentInputCoordinator {
     return { projection: this.getProjection(sessionId), updated: true };
   }
 
-  private rememberCodexAccountReadRetry(item: AgentInputQueuedMessage, identity: CodexAccountReadRetryIdentity | undefined): void {
-    if (identity && !this.codexAccountReadRetries.has(item)) this.codexAccountReadRetries.set(item, identity);
+  private rememberCodexAccountReadRetry(item: AgentInputQueuedMessage, retry: CodexAccountReadRetry): void {
+    const retries = this.codexAccountReadRetries.get(item) ?? new Map<string, CodexAccountReadRetry>();
+    if (!retries.has(retry.identity.providerId)) this.codexAccountReadRetries.set(item, retries.set(retry.identity.providerId, retry));
+  }
+
+  isAwaitingCodexAccount(sessionId: string, source: CodexAccountSource): boolean {
+    const state = this.states.get(sessionId);
+    if (!state) return false;
+    const { activeTurn, recovery } = state;
+    const stopped = recovery !== null && !this.queueHeadWaits.has(recovery);
+    const item = activeTurn
+      ? activeTurn.dispatchLifecycle === 'dispatched' ? undefined : activeTurn.item
+      : stopped ? undefined : this.drainQueueHead(sessionId, state);
+    const retries = item && this.codexAccountReadRetries.get(item);
+    return !!retries && [...retries.keys()].some(providerId => isLocalCodexSource(source, providerId));
   }
 
   private preserveCodexAccountReadRetry(current: AgentInputQueuedMessage | undefined, replacement: AgentInputQueuedMessage): void {
     if (current?.clientId !== replacement.clientId) return;
-    this.rememberCodexAccountReadRetry(replacement, this.codexAccountReadRetries.get(current));
+    for (const retry of this.codexAccountReadRetries.get(current)?.values() ?? []) this.rememberCodexAccountReadRetry(replacement, retry);
   }
 
   private preserveRestoredQueueProvenance(current: AgentInputQueuedMessage, replacement: AgentInputQueuedMessage): AgentInputQueuedMessage {
@@ -10006,8 +10051,12 @@ export class AgentInputCoordinator {
               active.persistingClientId = item.clientId;
             }
           },
-          onPersisted: async (signal) => {
+          onPersisted: async (signal, attachments) => {
             const firstAcceptance = !acceptedClientIds?.has(item.clientId);
+            if (firstAcceptance && attachments?.sessionId === sessionId && attachments.clientId === item.clientId &&
+                this.isActiveTurnCurrent(sessionId, active)) {
+              applyPersistedAttachments(item, attachments.content, attachments.bySource);
+            }
             if (firstAcceptance) this.notifyUserMessagePersisted(sessionId, item);
             if (this.isTurnGenerationCurrent(sessionId, active)) {
               active.batchPersistedClientIds?.add(item.clientId);
@@ -10088,7 +10137,8 @@ export class AgentInputCoordinator {
         ? head.autoResumeInfo?.sessionTotal : undefined;
       const retryToken = head.autoResume ? head.autoResumeInfo?.sessionTotal : queueHeadAttemptToken;
       const retryRun = head.origin?.kind === 'scheduler' ? head.origin.runId : undefined;
-      const codexReadRetryIdentity = this.codexAccountReadRetries.get(head);
+      const codexReadRetries = [...this.codexAccountReadRetries.get(head)?.values() ?? []];
+      const codexDepartureClock = readCodexSourceDepartureClock();
       const taskReceiptContinuation = isSessionAgentRequestReceipt(head, sessionId);
       const send = () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(retryRun && retryToken !== undefined && this.deps.bindSchedulerRetryDispatch ? {
@@ -10216,7 +10266,7 @@ export class AgentInputCoordinator {
         ...(items.length > 1 ? { [QUEUED_TURN_BATCH]: items.slice(1).map(persistRow), [QUEUED_TURN_BATCH_ATTEMPT]: batchAttempt } : {}),
       });
       const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () =>
-        runCodexAccountReadRetry(codexReadRetryIdentity, send));
+        runCodexAccountReadRetry(codexReadRetries, send));
       if (isSendDispatched(result)) this.codexSharedLinkErrorSessions.delete(state);
       const completeSilentHandoff = active.completeSilentHandoffOnAcceptance;
       delete active.completeSilentHandoffOnAcceptance;
@@ -10249,7 +10299,10 @@ export class AgentInputCoordinator {
       const retryIdentity = codexAccountReadRetryIdentities.get(result);
       if (retryIdentity && !appMessageGuardRejected && !active.persisted && !active.persisting
         && !active.batchPersistedClientIds?.size && !queuedBatchDeliveryUncertain(batchAttempt, result)) {
-        for (const item of items) this.rememberCodexAccountReadRetry(item, retryIdentity);
+        const departure = trackCodexSourceDeparture(sessionId, retryIdentity.providerId, codexDepartureClock);
+        for (const item of items) this.rememberCodexAccountReadRetry(item, {
+          identity: retryIdentity, ...(isDeviceInputSource(item) ? { departure } : {}),
+        });
       }
       active.persisting = false;
       active.persistingClientId = undefined;
@@ -10949,7 +11002,8 @@ export class AgentInputCoordinator {
       ? { reason: ACP_ACTION_REQUIRED_REASON, actionRequired: result.actionRequired }
       : undefined;
     const logFields = sendFailureLogFields(result);
-    const noAutomaticReplay = result.kind === 'host-send' && result.startupAdmission === 'no-automatic-replay';
+    const noAutomaticReplay = result.kind === 'host-send' && (result.startupAdmission === 'no-automatic-replay'
+      || (this.codexAccountReadRetries.has(item) && parseAgentErrorCode(result.message)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'));
 
     if (!active.persisted) {
       if (isSessionRunningSendFailure(result)) {

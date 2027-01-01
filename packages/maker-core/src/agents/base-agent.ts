@@ -298,6 +298,7 @@ export class PiNativeProviderProxyNotReadyError extends Error {
 
 export interface PiExtraSpawnConfigContext {
   agentKind?: AgentKind;
+  providerId?: string;
   sessionId?: string;
   sessionInstanceId?: string;
   workingDir: string;
@@ -1002,7 +1003,10 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
-  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true } | undefined;
+  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true; usageResetAt?: number } | undefined;
+  getCodexLocalRequestBodyLimit?: (
+    sessionId: string, threadId: string, turnId: string, receipt: string,
+  ) => import('@cindy/maker-shared/context-overflow-error').LocalRequestBodyLimit | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
@@ -1042,6 +1046,8 @@ export interface AgentDeps {
 
   claudeCommandGate?: ClaudeCommandGateAdapter;
 
+  codexCommandGate?: CodexCommandGateAdapter;
+
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
@@ -1072,9 +1078,11 @@ export interface AgentDeps {
 export interface ClaudeQueryCommandGateBinding {
   readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
   releaseTool(toolUseId: string, reason: string): void;
+  releaseLaunchedTool(toolUseId: string, reason: string): void;
+  moveToolToBackground(toolUseId: string, reason: string): void;
   releaseScope(
     reason: string,
-    options?: { mainThreadOnly?: boolean; subagentId?: string },
+    options?: { mainThreadOnly?: boolean; subagentId?: string; foregroundOnly?: boolean },
   ): void;
 }
 
@@ -1083,6 +1091,19 @@ export interface ClaudeCommandGateAdapter {
     readonly scopeId: string;
     readonly signal: AbortSignal;
   }): ClaudeQueryCommandGateBinding;
+}
+
+export interface CodexCommandGateBinding {
+  readonly extraArgs: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  commandStarted(itemId: string): void;
+  commandEnded(itemId: string): void;
+  releaseAll(reason: string): void;
+  dispose(): void;
+}
+
+export interface CodexCommandGateAdapter {
+  bindAppServer(): Promise<CodexCommandGateBinding | undefined>;
 }
 
 export interface RemoteClaudeRoute {
@@ -1098,7 +1119,10 @@ export interface OneShotUsage {
   cacheCreateTokens?: number;
 }
 
+export type OneShotPart = { type: 'text'; text: string } | { type: 'image'; url: string };
+
 export interface OneShotOptions {
+  parts?: OneShotPart[];
   source?: string;
   sessionId?: string;
   providerId?: string;
@@ -1294,6 +1318,7 @@ export interface DeviceHostedSession {
   mcpServers: string[];
   mirrorRoot?: string;
   personalInstructions?: string;
+  projectContext?: string;
   guest?: boolean;
   guestHome?: string;
   guestProvider?: DeviceHostedGuestProvider;
@@ -1331,7 +1356,7 @@ export interface LocalAgentClient {
   url: string;
   token: string;
   hostToolsOnly: boolean;
-  sharedWorkspace?: Pick<DeviceHostedSession, 'workingDir' | 'platform' | 'shell'>;
+  sharedWorkspace?: Pick<DeviceHostedSession, 'workingDir' | 'platform' | 'shell' | 'projectContext'> & { isGitRepo?: boolean };
   mcpName?: string;
   storageDirectory?: string;
 }
@@ -1660,6 +1685,10 @@ export interface AgentSessionHandle {
   readonly negotiatedCapabilities?: Capabilities;
   onCapabilitiesChange?(listener: (capabilities: Capabilities) => void): () => void;
   readonly model: string;
+  getProviderId?(): string | null;
+  onModelRouteReconciled?(
+    listener: (route: { model: string; providerId: string | null }) => void,
+  ): () => void;
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   getPluginEngineCommandNames?(): readonly string[];
   hasAcceptedMcpServer?(name: string): boolean;
@@ -1712,6 +1741,10 @@ export interface AgentSessionHandle {
   hasActiveBackgroundWork?(): boolean;
 
   canResumeAfterClose?(): boolean;
+
+  isRuntimeRefreshRequested?(): boolean;
+
+  onRuntimeRefreshRequest?(listener: () => void): () => void;
 
   beginTurnContinuationWait?(continuationId?: number): TurnContinuationState | null;
 

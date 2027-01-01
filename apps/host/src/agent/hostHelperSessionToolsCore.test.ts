@@ -604,6 +604,10 @@ test('enforces guest, profileHold, account-switch, and unwired rejections for se
   })).ok, false);
   assert.equal((await guestCall('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
   assert.equal((await guestCall('delete_session', { session_id: 'idle-task' })).ok, false);
+  const guestWorktree = await guestCall('create_task_worktree', { repo_dir: f.projectA });
+  assert.equal(guestWorktree.ok, false, JSON.stringify(guestWorktree));
+  assert.equal(guestWorktree.errorCode, 'PERMISSION_DENIED');
+  assert.equal(f.state.worktreeChanges.length, 0);
   assert.equal((await guestCall('create_task_tag', { name: 'GuestTag', color: 'blue' })).ok, false);
   assert.equal((await guestCall('list_task_tags', {})).ok, false);
 

@@ -2003,6 +2003,70 @@ test('a shared task message records its member and runs under member limits', as
   assert.equal(h.persisted.find(message => message.clientId === 'owner-again').agentMeta?.sharedTaskAuthor, undefined);
 });
 
+test('shared task guest inputs reject reserved question-reply prefixes except live answered replies', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'shared-question-prefix';
+  const guest = sharedTaskMember(id, 'guest');
+  await enqueue(h, id, { clientId: 'owner-init', text: 'owner request' });
+  const session = h.maker.getSession(id);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'initial owner turn settled');
+
+  for (const clientId of [
+    'question-reply:followup:q1:1',
+    'question-reply:answered:q1:1',
+    'question-reply:q1:1',
+  ]) {
+    await assert.rejects(
+      () => guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId, text: 'guest' }, undefined, {})),
+      /PERMISSION_DENIED/,
+    );
+    await assert.rejects(
+      () => guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'guest-plain-bad', text: 'guest', chatMessage: { clientId, content: 'guest' } }, undefined, {})),
+      /PERMISSION_DENIED/,
+    );
+    await assert.rejects(
+      async () => guest.as('maker:input:steer', () => h.queue.steer(id, { clientId, text: 'guest' }, undefined, {})),
+      /PERMISSION_DENIED/,
+    );
+  }
+  await assert.rejects(
+    () => guest.as('maker:resolve-interaction', () => h.queue.enqueue(id, { clientId: 'question-reply:followup:q1:1', text: 'guest' }, undefined, {})),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    () => guest.as('maker:resolve-interaction', () => h.queue.enqueue(id, { clientId: 'question-reply:answered:q1:1', text: 'guest', chatMessage: { clientId: 'question-reply:followup:q1:1', content: 'guest' } }, undefined, {})),
+    /PERMISSION_DENIED/,
+  );
+
+  await guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'guest-plain', text: 'ordinary guest message' }, undefined, {}));
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(h.persisted.find(row => row.clientId === 'guest-plain')?.agentMeta?.sharedTaskAuthor, guest.author);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'ordinary guest turn settled');
+
+  const answeredId = 'question-reply:answered:q1:deadbeef';
+  await guest.as('maker:resolve-interaction', () => h.queue.enqueue(id, {
+    clientId: answeredId,
+    text: 'guest live answer',
+    chatMessage: { content: 'guest live answer' },
+  }, undefined, {}));
+  await waitFor(() => session.sent.length === 3);
+  assert.deepEqual(h.persisted.find(row => row.clientId === answeredId)?.agentMeta?.sharedTaskAuthor, guest.author);
+
+  const steeredAnswerId = 'question-reply:answered:q2:cafebabe';
+  const steered = await guest.as('maker:resolve-interaction', () => h.queue.steer(id, {
+    clientId: steeredAnswerId,
+    text: 'guest live steered answer',
+    chatMessage: { content: 'guest live steered answer' },
+  }, undefined, {}));
+  assert.equal(steered, true);
+  assert.deepEqual(h.persisted.find(row => row.clientId === steeredAnswerId)?.agentMeta?.sharedTaskAuthor, guest.author);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'live question answer turn settled');
+});
+
 test('a shared task message attaches the member permission policy when the engine supports it', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());

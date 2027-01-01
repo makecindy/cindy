@@ -291,6 +291,7 @@ async function getPiExtraSpawnConfig(
   }
   const liziCtx: LiziMcpSessionContext = {
     agentKind: sessionCtx?.agentKind ?? 'pi',
+    ...(sessionCtx?.providerId ? { providerId: sessionCtx.providerId } : {}),
     sessionId,
     ...(sessionCtx?.sessionInstanceId ? { sessionInstanceId: sessionCtx.sessionInstanceId } : {}),
     workingDir: sessionCtx?.workingDir ?? '',
@@ -536,6 +537,7 @@ async function doStart(
       }
       return {
         agentKind: active.agentKind,
+        ...(active.providerId ? { providerId: active.providerId } : {}),
         workingDir: active.workingDir,
         ...(active.memoryScopeKey ? { memoryScopeKey: active.memoryScopeKey } : {}),
         ...(active.memoryProjectOnly ? { memoryProjectOnly: true } : {}),
