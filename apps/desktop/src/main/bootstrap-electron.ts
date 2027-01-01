@@ -1388,6 +1388,7 @@ import {
   runGrokOAuthLogin,
   logoutGrok,
   hasGrokOAuthLogin,
+  setGrokLoginReplacedHandler,
 } from './maker-host/grok-oauth-login.desktop.js';
 import { setGrokDeviceLoginConnectedHandler } from './maker-host/grok-device-login-service.js';
 import { setXaiAuthInvalidatedHandler } from './maker-host/xai-auth-invalidation-host.js';
@@ -1482,6 +1483,7 @@ import {
   registerMakerUsageIpc,
   syncClaudeSubscriptionUsageForAuthChange,
   syncXaiSubscriptionUsageForAuthChange,
+  triggerXaiSubscriptionUsageRefresh,
 } from './maker-ipc/usage.js';
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
@@ -8163,6 +8165,7 @@ const registerIpcHandlers = () => {
     };
     void syncSubscriptionAccountUsage(providerId).then(broadcast, broadcast);
   });
+  setGrokLoginReplacedHandler((providerId) => triggerXaiSubscriptionUsageRefresh(providerId, { source: 'poll' }));
   setXaiAuthInvalidatedHandler((providerId) => {
     if (providerId !== 'xai') {
       void clearSubscriptionAccountDiscoveredModels(providerId);
