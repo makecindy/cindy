@@ -143,16 +143,26 @@ export class TaskStop {
   }
   press() {
     const { running } = this.ws.state;
-    return this.request.press(this.outgoing ? [this.outgoing] : [], running || !!this.starting || !this.outgoing);
+    const pending = [this.outgoing, this.resuming].filter(Boolean);
+    return this.request.press(pending, running || !!this.starting || !this.outgoing);
   }
+  // A resume or retry is outgoing work too: a Stop pressed before the computer accepts it is sent again afterwards.
   resume() {
     this.request.end();
+    this.resuming?.settle(false);
+    this.resuming = outgoingMessage('resume');
     return this.start();
+  }
+  resumed(delivered) {
+    const message = this.resuming;
+    this.resuming = undefined;
+    message?.settle(delivered);
   }
   reset() {
     this.request.end();
     this.clearStart();
     this.outgoing = undefined;
+    this.resumed(false);
     for (const message of this.messages.values()) message.settle(false);
     this.messages.clear();
   }

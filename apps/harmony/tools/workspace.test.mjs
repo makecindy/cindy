@@ -5271,6 +5271,34 @@ test('a message sent after Stop was pressed is not halted by it', async t => {
   assert.equal(count('maker:input:stop'), 1);
 });
 
+test('a Stop pressed while Resume is still travelling is sent again once the computer accepts the resume', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  host.paused = true;
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  const stopped = ws.control(false);
+  await Promise.resolve();
+  assert.equal(count('maker:input:stop'), 1);
+  resume.release();
+  await Promise.all([resuming, stopped]);
+  assert.equal(count('maker:input:stop'), 2);
+  assert.ok(host.calls.findLastIndex(call => call.channel === 'maker:input:stop') > host.calls.findIndex(call => call.channel === 'maker:input:resume'));
+});
+
+test('a Resume that is not accepted does not send Stop again', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  const stopped = ws.control(false);
+  await Promise.resolve();
+  resume.fail('INVOKE_TIMEOUT');
+  await assert.rejects(resuming);
+  await stopped;
+  assert.equal(count('maker:input:stop'), 1);
+});
+
 test('Retry hides the error and offers Stop at once, and an undelivered Retry brings the error back', async t => {
   const { ws, hold, count } = await respondingWorkspace(t);
   const failure = { pendingQueue: [], queuePaused: false, error: 'Upstream timeout', errorReason: 'stream_interrupted', errorRetryText: 'again' };

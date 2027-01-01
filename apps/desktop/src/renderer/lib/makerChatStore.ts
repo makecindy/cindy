@@ -19433,10 +19433,11 @@ function retryLastError(
       if (!sessions.has(sessionId)) return;
       const retryTookEffect = projection.error === null && projection.recovery === null;
       // A Stop pressed while the retry was in flight may have reached the host before it.
-      if (retryTookEffect && pendingRetry.stopOnArrival) requestSessionStop(sessionId, pendingRetry.stopOnArrival);
+      const stoppedAfterRetry = retryTookEffect && pendingRetry.stopOnArrival !== undefined;
+      if (stoppedAfterRetry) requestSessionStop(sessionId, pendingRetry.stopOnArrival);
       if (retryTookEffect) {
         const nextInput = queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage);
-        if (nextInput && !isQueueEffectivelyPaused(projection) && !sessions.get(sessionId)?.agentStatus.isRunning) {
+        if (!stoppedAfterRetry && nextInput && !isQueueEffectivelyPaused(projection) && !sessions.get(sessionId)?.agentStatus.isRunning) {
           markSessionStarting(sessionId, nextInput.clientId);
         }
         if (clickedErrorRow && matchesRetriedInput(queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage), preRetryRecovery, preRetryQueueIds)) {
@@ -19483,8 +19484,10 @@ function retryLastError(
 function continueAfterSilentStop(sessionId: string): Promise<void> {
   if (!sessionId) return Promise.resolve();
   disposeLiveErrorPersist(sessionId);
-  return sendUiTrigger(sessionId, CONTINUE_AFTER_ERROR_PROMPT).then(
-    () => {
+  return sendUiTriggerSent(sessionId, CONTINUE_AFTER_ERROR_PROMPT).then(
+    (sent) => {
+      // A Stop cancelled the continuation before it was sent: the error stays.
+      if (!sent) return;
       setState(sessionId, (s) => ({
         ...s,
         error: null,
@@ -21351,8 +21354,9 @@ import {
 import { isContinuationMessage, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
 export { UI_ACTION_TRIGGER_PREFIX };
 
-function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
-  if (isRecoveryStopped(sessionId)) return Promise.resolve();
+// Resolves true when the trigger was sent, false when a Stop cancelled it first.
+function sendUiTriggerCore(sessionId: string, prompt: string): Promise<boolean> {
+  if (isRecoveryStopped(sessionId)) return Promise.resolve(false);
   _disposedLiveErrorIntents.delete(sessionId);
   // Tracked from the start (including session lookup) so a Stop pressed while the continuation is
   // still being prepared or sent is applied when it arrives instead of being lost.
@@ -21369,7 +21373,7 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
       return null;
     })
     .then((session) => {
-      if (localEnqueue.stopOnArrival) return;
+      if (localEnqueue.stopOnArrival) return false;
       if (!session?.workingDir) {
         const sendDirect = (ackInterruptedTurnOnDispatch = false) =>
           triggerApi
@@ -21383,11 +21387,12 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
               }
               if (localEnqueue.stopOnArrival) requestSessionStop(sessionId, localEnqueue.stopOnArrival);
             });
-        if (syntheticTriggerKind(prompt) !== 'continue') return sendDirect();
+        if (syntheticTriggerKind(prompt) !== 'continue') return sendDirect().then(() => true);
         return sendDirect(true).then(() => {
           if (continuedErrorTailClientId) {
             dismissErrorTailMessage(sessionId, continuedErrorTailClientId);
           }
+          return true;
         });
       }
       const queued = buildQueuedMessage(
@@ -21423,6 +21428,7 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
           if (localEnqueue.stopOnArrival && isDataOwnerGenerationCurrent(operation.dataOwner)) {
             stopArrivedSend(sessionId, queued.clientId, localEnqueue.stopOnArrival);
           }
+          return true;
         }, (err) => {
           if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
           throw err;
@@ -21435,13 +21441,17 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
     .finally(() => settleLocalEnqueue(sessionId, localEnqueue));
 }
 
-function sendUiTrigger(sessionId: string, prompt: string): Promise<void> {
+function sendUiTriggerSent(sessionId: string, prompt: string): Promise<boolean> {
   if (!sessionId) return Promise.reject(new Error('sendUiTrigger: empty sessionId'));
-  return withAgentSendDispatch(
+  return withAgentSendDispatch<boolean>(
     sessionId,
     () => Promise.reject(new Error('Agent switch is still in progress')),
     () => sendUiTriggerCore(sessionId, prompt),
   );
+}
+
+function sendUiTrigger(sessionId: string, prompt: string): Promise<void> {
+  return sendUiTriggerSent(sessionId, prompt).then(() => undefined);
 }
 
 function noteAgentSwitched(sessionId: string, agentKind: 'claude-code' | 'codex' | 'pi'): void {

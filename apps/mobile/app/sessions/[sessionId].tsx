@@ -10129,7 +10129,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const resume = () => maker.input.resume(sessionId, { resumeExecution: true });
     void runOptimisticQueueAction({
       ...resumedQueue(before),
-      action: () => next ? trackSessionStart(sessionId, next.clientId, resume, isInputHeldByHost) : resume(),
+      action: () => sessionStopRequests.track({ deviceId, sessionId }, () => next ? trackSessionStart(sessionId, next.clientId, resume, isInputHeldByHost) : resume()),
     });
   };
 
@@ -10805,7 +10805,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ) ?? undefined;
     invalidateHistoryRecoveryNavigation();
     const expectedTailRecoveryId = capturedRecoveryClientId === undefined ? inputProjection.tailRecovery?.id : capturedTailRecoveryId;
-    void clearFailureWhile(() => trackSessionStart(
+    void clearFailureWhile(() => sessionStopRequests.track({ deviceId, sessionId }, () => trackSessionStart(
       sessionId,
       confirmedRecoveryClientId ?? `retry:${sessionId}`,
       () => maker.input.retryLastError(
@@ -10815,7 +10815,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           : undefined,
       ),
       isInputHeldByHost,
-    ));
+    )));
   };
   const retryQueueError = () => {
     retryQueueErrorWithRecovery();

@@ -359,6 +359,45 @@ describe('Stop pressed before the message is acknowledged', () => {
       makerChatStore.purgeSession(localSessionId);
     });
 
+    it('does not show a stopped retry as starting again', async () => {
+      const h = setupRemoteHarness();
+      const localSessionId = `retry-stopped-not-starting-${++serial}`;
+      const idle = await h.localStop.getMockImplementation()!(localSessionId);
+      const gate = Promise.withResolvers<void>();
+      const input = (globalThis as unknown as { electronAPI: { maker: { input: Record<string, unknown> } } }).electronAPI.maker.input;
+      input.retryLastError = vi.fn(async () => {
+        await gate.promise;
+        return { ...idle, pendingQueue: [{ clientId: 'retried', text: 'again', createOpts: {} }], queuePaused: false };
+      });
+
+      const retrying = makerChatStore.retryLastError(localSessionId);
+      await h.advance(0);
+      makerChatStore.stopSession(localSessionId, stopChoice);
+      await h.advance(0);
+      gate.resolve();
+      await retrying;
+      await h.advance(0);
+
+      expect(h.localStop).toHaveBeenCalledTimes(2);
+      expect(getStartingSessionIds().has(localSessionId)).toBe(false);
+      makerChatStore.purgeSession(localSessionId);
+    });
+
+    it('leaves the error alone when Stop cancelled the continuation before it was sent', async () => {
+      const h = setupRemoteHarness();
+      const localSessionId = `continue-cancelled-${++serial}`;
+      continuing();
+      const endRecovery = makerChatStore.beginRecoveryWindow(localSessionId);
+      makerChatStore.stopSession(localSessionId, stopChoice);
+
+      await makerChatStore.continueAfterSilentStop(localSessionId);
+      await h.advance(0);
+
+      expect(h.localEnqueue).not.toHaveBeenCalled();
+      endRecovery();
+      makerChatStore.purgeSession(localSessionId);
+    });
+
     it('brings the starting state back when stopping a local message that is still starting cannot be delivered', async () => {
       const h = setupRemoteHarness();
       const localSessionId = `local-stop-rejected-${++serial}`;

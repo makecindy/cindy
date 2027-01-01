@@ -101,3 +101,34 @@ it('offers Stop while a reachable computer is receiving a message, not while it 
     record('failed', { state: 'failed' }), record('deleted', { cancelRequested: true }), record('next'),
   ], target)).toEqual(['moving', 'next']);
 });
+
+it('sends Stop again once a Resume or Retry pressed before it is accepted, and not when it is refused', async () => {
+  const requests = createSessionStopRequests();
+  const stop = vi.fn(async () => undefined);
+  await requests.deliver(target, stop);
+  expect(stop).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(STOP_SETTLE_MS);
+
+  const accepted = Promise.withResolvers<string>();
+  const resuming = requests.track(target, () => accepted.promise);
+  requests.begin(target);
+  await requests.deliver(target, stop);
+  expect(stop).toHaveBeenCalledTimes(2);
+  accepted.resolve('ok');
+  await expect(resuming).resolves.toBe('ok');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(stop).toHaveBeenCalledTimes(3);
+
+  const untouched = await requests.track(target, async () => 'fine');
+  expect(untouched).toBe('fine');
+  expect(stop).toHaveBeenCalledTimes(3);
+
+  const refused = Promise.withResolvers<string>();
+  const failing = requests.track(target, () => refused.promise);
+  requests.begin(target);
+  refused.reject(new Error('offline'));
+  await expect(failing).rejects.toThrow('offline');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(stop).toHaveBeenCalledTimes(3);
+  requests.reset();
+});
