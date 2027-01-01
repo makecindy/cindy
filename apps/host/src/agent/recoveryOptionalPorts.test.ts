@@ -745,6 +745,7 @@ test('when groupRecovery is omitted, hostCoordinatorDeps and createInputQueue ke
       recoverySourceClientId: () => undefined,
       modelFallbackAllowed: () => false,
       rejectStartup() {},
+      notePromptSteered() {},
     }),
     assertCurrent() {},
     mayStartQueuedDispatch: () => true,

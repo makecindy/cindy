@@ -143,7 +143,7 @@ export interface HostCoordinatorContext {
   deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
   coordinator(): AgentInputCoordinator;
-  scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId' | 'modelFallbackAllowed' | 'rejectStartup'>;
+  scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId' | 'modelFallbackAllowed' | 'notePromptSteered' | 'rejectStartup'>;
   assertCurrent(): void;
   withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
@@ -439,6 +439,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         }
         await hooks.onAccepted(id, item, { instanceId: liveSession.instanceId, generation });
       }
+    },
+    onQueuedPromptSteered: (id, item) => {
+      ctx.scheduleBridge().notePromptSteered(id, item);
     },
     transferQueueAttachments: (id, from, to) => {
       ctx.attachmentOwnership.transferCurrent(id, from, to);

@@ -27430,6 +27430,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await pluginTaskServiceForCurrentOwner().accept(sessionId, item, { instanceId: pluginTaskSession.instanceId, generation: pluginTaskSession.getTurnGeneration() });
       }
     },
+    onQueuedPromptSteered: (sessionId, item): void => {
+      schedulerQueueBridgeHolder?.notePromptSteered(sessionId, item);
+    },
     onUserMessagePersisting: (sessionId, item) => {
       markQueuedAttachmentPersistenceStarted(sessionId, item.clientId);
     },

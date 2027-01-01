@@ -830,6 +830,27 @@ test('scheduled input waits behind user input, deduplicates and retains its orig
   assert.deepEqual(h.persisted.find(row => row.clientId === result.clientId)?.agentMeta?.origin, request.origin);
 });
 
+test('steering a queued scheduled input hands off the visible prompt and settles its run without discarding it', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  await enqueue(h, 'scheduled-task', { clientId: 'user', text: 'user input' });
+  const bridge = h.queue.schedulerQueue();
+  const steered = [];
+  let discarded = 0;
+  const result = await bridge.enqueuePrompt(scheduledInput({
+    onSteered: () => steered.push(result.clientId), onDiscarded: () => discarded++,
+  }));
+  assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), true);
+  assert.equal(await h.queue.steer('scheduled-task',
+    { clientId: result.clientId, text: 'scheduled input' }, undefined, { removeFromQueue: true }), true);
+  assert.equal(h.maker.getSession('scheduled-task').sent.at(-1), 'steer:stored schedule prompt');
+  assert.deepEqual(steered, [result.clientId]);
+  assert.equal(discarded, 0);
+  assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), false);
+  assert.equal(bridge.hasQueuedPrompt('scheduled-task', 'schedule'), false);
+  assert.equal(h.queue.projection('scheduled-task').pendingQueue.length, 0);
+});
+
 const startupRow = { agentKind: 'claude-code', model: 'stored-model', providerId: 'xd', permissionMode: 'ask', workingDir: '/tmp' };
 
 test('a startup continuation is queued only while its batch is current and is sent once', async t => {

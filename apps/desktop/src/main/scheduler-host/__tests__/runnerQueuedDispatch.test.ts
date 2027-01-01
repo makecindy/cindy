@@ -378,6 +378,7 @@ interface QueueHarness {
   accept(permissions?: { permissionMode?: string; planMode?: boolean }): Promise<void>;
   acceptRaw(permissions?: { permissionMode?: string; planMode?: boolean }): Promise<void>;
   discard(): void;
+  handOff(): void;
   failAutoResume(error?: string): void;
   startQuotaWait(): void;
   resumeQuotaWait(): boolean;
@@ -451,6 +452,9 @@ function createQueueHarness(opts: {
     },
     discard() {
       enqueueCalls.at(-1)?.onDiscarded?.();
+    },
+    handOff() {
+      enqueueCalls.at(-1)?.onSteered?.();
     },
     failAutoResume(error) {
       for (const listener of [...autoResumeFailureListeners]) listener(error);
@@ -5536,6 +5540,106 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await expect(firePromise).rejects.toThrow(/aborted/i);
     expect(harness.listenerCount()).toBe(0);
     expect(isHeadlessGhostSetupTurn(SESSION_ID)).toBe(false);
+  });
+
+  it('settles the run as handed off when the queued prompt is steered into the running turn', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const { runner } = createRunnerHarness(harness.session, queue.deps);
+
+    const firePromise = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+    queue.handOff();
+
+    await expect(firePromise).rejects.toBeInstanceOf(ScheduleQueueInterruptedError);
+    expect(queue.removeCalls).toEqual([]);
+    expect(harness.listenerCount()).toBe(0);
+    expect(isHeadlessGhostSetupTurn(SESSION_ID)).toBe(false);
+  });
+
+  it('hands a steered queued prompt off to its run instead of leaving it tracked', () => {
+    const onSteered = vi.fn();
+    const onDiscarded = vi.fn();
+    const discardAcceptedCallback = vi.fn();
+    const bridge = createSchedulerQueueBridge({
+      coordinator: {
+        ensureQueueRestored: async () => {},
+        isQueueRestored: () => true,
+        isQueuePaused: () => false,
+        hasPendingQueuedWork: () => true,
+        hasQueuedItemWhere: () => false,
+        remove: () => ({} as never),
+      },
+      isSessionBusy: () => true,
+      getSessionMeta: async () => null,
+      getSessionRowSnapshot: async () => null,
+      createId: () => 'client-1',
+      discardWatchers: new Map(),
+      preparations: new Map(),
+      discardAcceptedCallback,
+      enqueue: async () => {},
+    });
+    const queuedItem = { clientId: 'client-1', targetSessionId: SESSION_ID, origin: { kind: 'scheduler', scheduleId: 'schedule-1', runId: 'run-1' } } as never;
+    bridge.trackPrompt('client-1', {
+      sessionId: SESSION_ID,
+      text: 'prompt',
+      persistedContent: 'prompt',
+      origin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'Nightly', runId: 'run-1' },
+      onAccepted: () => {},
+      onDiscarded,
+      onSteered,
+    });
+    bridge.notePromptSteered(SESSION_ID, queuedItem);
+
+    expect(onSteered).toHaveBeenCalledOnce();
+    expect(onDiscarded).not.toHaveBeenCalled();
+    expect(discardAcceptedCallback).toHaveBeenCalledExactlyOnceWith('client-1');
+    expect(() => bridge.notePromptSteered(SESSION_ID, queuedItem)).not.toThrow();
+    expect(onSteered).toHaveBeenCalledOnce();
+  });
+
+  it('hands a steered auto-resume recovery prompt back to its original tracked run', () => {
+    const onSteered = vi.fn();
+    const onDiscarded = vi.fn();
+    const discardAcceptedCallback = vi.fn();
+    const bridge = createSchedulerQueueBridge({
+      coordinator: {
+        ensureQueueRestored: async () => {},
+        isQueueRestored: () => true,
+        isQueuePaused: () => false,
+        hasPendingQueuedWork: () => true,
+        hasQueuedItemWhere: () => false,
+        remove: () => ({} as never),
+      },
+      isSessionBusy: () => true,
+      getSessionMeta: async () => null,
+      getSessionRowSnapshot: async () => null,
+      createId: () => 'client-1',
+      discardWatchers: new Map(),
+      preparations: new Map(),
+      discardAcceptedCallback,
+      enqueue: async () => {},
+    });
+    bridge.trackPrompt('client-1', {
+      sessionId: SESSION_ID,
+      text: 'prompt',
+      persistedContent: 'prompt',
+      origin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'Nightly', runId: 'run-1' },
+      onAccepted: () => {},
+      onDiscarded,
+      onSteered,
+    });
+    const recoveryItem = {
+      clientId: 'client-1-retry-1',
+      retrySourceClientId: 'client-1',
+      autoResume: true,
+      origin: { kind: 'scheduler', scheduleId: 'schedule-1', runId: 'run-1' },
+    } as never;
+    bridge.notePromptSteered(SESSION_ID, recoveryItem);
+
+    expect(onSteered).toHaveBeenCalledOnce();
+    expect(onDiscarded).not.toHaveBeenCalled();
+    expect(discardAcceptedCallback).toHaveBeenCalledExactlyOnceWith('client-1');
   });
 
   it('removes the queued prompt when ctx.signal aborts while waiting', async () => {

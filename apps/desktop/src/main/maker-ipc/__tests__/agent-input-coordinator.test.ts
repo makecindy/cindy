@@ -3287,6 +3287,24 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(row?.agentMeta).toMatchObject({ sourceDevice, sourcePlugin: { pluginId: 'gh-1' }, origin });
   });
 
+  it('hands a stored automation row off as its visible prompt and reports the stored row on steer acceptance', async () => {
+    const h = createHarness();
+    const sid = 'automation-steer';
+    h.setRunning(true);
+    const origin = { kind: 'scheduler' as const, scheduleId: 'schedule-1', scheduleName: 'Nightly', runId: 'run-1' };
+    const projection = h.coordinator.enqueue(sid, makeItem('automation-steer-input', '[Scheduled run context]\n检查测试结果。', {
+      origin,
+      persistedContent: '检查测试结果。',
+    }));
+    await expect(h.coordinator.steer(sid, projection.pendingQueue[0]!, { removeFromQueue: true })).resolves.toBe(true);
+    await flush();
+    expect(JSON.stringify(h.steerToAgent.mock.calls[0]?.[1])).not.toContain('Scheduled run context');
+    expect(JSON.stringify(h.steerToAgent.mock.calls[0]?.[1])).toContain('检查测试结果。');
+    expect(h.onQueuedPromptSteered).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'automation-steer-input', origin }));
+    expect(h.coordinator.hasQueuedItemWhere(sid, (item) => item.clientId === 'automation-steer-input')).toBe(true);
+    expect(h.coordinator.hasQueuedItemWhere(sid, (item) => item.clientId === 'automation-steer-input', { includeRecovery: true, excludeSteered: true })).toBe(false);
+  });
+
   it('carries the voice dictation marker through drain, steer and queued-row steer', async () => {
     const h = createHarness();
     await h.coordinator.ensureQueueRestored('voice-drain');
@@ -4568,6 +4586,9 @@ function createHarness(opts?: {
   const onSteerAccepted = vi.fn<NonNullable<AgentInputCoordinatorDeps['onSteerAccepted']>>(
     () => {},
   );
+  const onQueuedPromptSteered = vi.fn<
+    NonNullable<AgentInputCoordinatorDeps['onQueuedPromptSteered']>
+  >(() => {});
   const onDispatchedUserTurn = vi.fn<
     NonNullable<AgentInputCoordinatorDeps['onDispatchedUserTurn']>
   >(() => {});
@@ -4722,6 +4743,7 @@ function createHarness(opts?: {
     onUserMessagePersistenceFailed,
     onAcceptedQueuedMessage,
     onSteerAccepted,
+    onQueuedPromptSteered,
     onDispatchedUserTurn,
     onResumableTurnError,
     isResumableTurnErrorCandidate,
@@ -4785,6 +4807,7 @@ function createHarness(opts?: {
     onUserMessagePersistenceFailed,
     onAcceptedQueuedMessage,
     onSteerAccepted,
+    onQueuedPromptSteered,
     onDispatchedUserTurn,
     onResumableTurnError,
     isResumableTurnErrorCandidate,
@@ -5269,6 +5292,39 @@ describe('agent-chosen control steering', () => {
     }));
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId))
       .toEqual(['human']);
+  });
+  it('hands a steered automation prompt to the running turn with its visible text', async () => {
+    const h = createHarness();
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('human', 'user instruction'));
+    const origin = { kind: 'scheduler' as const, scheduleId: 'sch-daily', scheduleName: 'Daily', runId: 'run-1' };
+    h.coordinator.enqueue(sid, makeItem('automated', '[Scheduled run context]\nsch-daily', {
+      origin,
+      persistedContent: '检查本次改动的测试结果。',
+    }));
+    const automated = h.coordinator.getQueueControlSnapshot(sid).pendingQueue.find((row) => row.clientId === 'automated');
+    expect(automated).toBeDefined();
+    expect(await h.coordinator.steer(sid, automated!, { removeFromQueue: true })).toBe(true);
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    expect(JSON.stringify(h.steerToAgent.mock.calls[0])).toContain('检查本次改动的测试结果。');
+    expect(JSON.stringify(h.steerToAgent.mock.calls[0])).not.toContain('[Scheduled run context]');
+    expect(h.onQueuedPromptSteered).toHaveBeenCalledWith(sid, expect.objectContaining({
+      clientId: 'automated', origin, persistedContent: '检查本次改动的测试结果。',
+    }));
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map(item => item.clientId))
+      .toEqual(['human']);
+  });
+  it('does not report a hand-off for hook traffic steered into the running turn', async () => {
+    const h = createHarness();
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('hook', 'hook payload', {
+      origin: { kind: 'scheduler' as const, scheduleId: 'hook:ci', scheduleName: 'Hook', runId: 'run-1' },
+    }));
+    const [hook] = h.coordinator.getQueueControlSnapshot(sid).pendingQueue;
+    expect(await h.coordinator.steer(sid, hook!, { removeFromQueue: true })).toBe(true);
+    expect(h.onQueuedPromptSteered).not.toHaveBeenCalled();
   });
 });
 

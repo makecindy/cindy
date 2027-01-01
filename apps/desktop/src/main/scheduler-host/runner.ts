@@ -326,6 +326,7 @@ export interface SchedulerQueueDeps {
     onAccepted: (queuedPermissions?: QueuedRoutinePermissions & { recovered?: boolean }) => void | Promise<void>;
     onAcceptedRollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>;
     onDiscarded?: () => void;
+    onSteered?: () => void;
   }): Promise<{ clientId: string; queuedBehindBusy?: boolean } | { duplicate: true } | { retry: true }>;
   removeQueuedPrompt(sessionId: string, clientId: string): void;
   releasePrompt?(sessionId: string, clientId: string): void;
@@ -4820,6 +4821,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
               : new Error('queued heartbeat dispatch rolled back after accept');
         failAfterAccept(err);
         failDispatch(err);
+      },
+      onSteered: () => {
+        failDispatch(new ScheduleQueueInterruptedError(
+          'queued prompt was handed off to the running turn by user steer (aborted: taken over before dispatch)',
+        ));
       },
       onPersistedFailure: (message, recovering) => {
         const moveBlock = taskMoveBlockFromRejection(message);

@@ -51,6 +51,7 @@ export interface SchedulerQueuedPromptRequest {
   onAccepted: (queuedPermissions?: QueuedRoutinePermissions & { recovered?: boolean }) => void | Promise<void>;
   onAcceptedRollback?: () => void | Promise<void>;
   onDiscarded?: () => void;
+  onSteered?: () => void;
 }
 
 export type SchedulerEnqueueResult = { clientId: string; queuedBehindBusy?: boolean } | { duplicate: true } | { retry: true };
@@ -68,6 +69,7 @@ export interface SchedulerQueueBridge {
   trackPrompt(clientId: string, req: SchedulerQueuedPromptRequest): SchedulerQueuedPromptRequest['onAccepted'];
   removeQueuedPrompt(sessionId: string, clientId: string): void;
   isPromptTracked(sessionId: string, clientId: string): boolean;
+  notePromptSteered(sessionId: string, item: AgentInputQueuedMessage): void;
   recoverySourceClientId(sessionId: string, item: AgentInputQueuedMessage): string | undefined;
   onPersistedSendRejected(sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean): void;
   releasePrompt(sessionId: string, clientId: string): void;
@@ -109,7 +111,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
     awaitingAcceptance.delete(clientId);
     schedulerQueuedPromptDiscardWatchers.delete(clientId);
     schedulerQueuedPromptPreparations.delete(clientId);
-    if (!inputCoordinator.hasQueuedItemWhere(sessionId, item => item.clientId === clientId, { includeRecovery: true })) {
+    if (!inputCoordinator.hasQueuedItemWhere(sessionId, item => item.clientId === clientId, { includeRecovery: true, excludeSteered: true })) {
       deps.discardAcceptedCallback?.(clientId);
     }
   };
@@ -170,6 +172,15 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
     trackPrompt,
     recoverySourceClientId,
     releasePrompt,
+    notePromptSteered: (sessionId, item) => {
+      const clientId = recoverySourceClientId(sessionId, item) ?? item.clientId;
+      const req = clientId === item.clientId
+        ? trackedPrompt(sessionId, item)
+        : awaitingAcceptance.get(clientId);
+      if (!req || req.sessionId !== sessionId) return;
+      releasePrompt(sessionId, clientId);
+      req.onSteered?.();
+    },
     onPersistedSendRejected: (sessionId, message, item, recovering = false) => {
       if (!item) return;
       const clientId = recoverySourceClientId(sessionId, item) ?? item.clientId;
@@ -189,7 +200,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
       inputCoordinator.hasQueuedItemWhere(
         sessionId,
         (item) => item.origin?.kind === 'scheduler' && item.origin.scheduleId === scheduleId,
-        { includeRecovery: true },
+        { includeRecovery: true, excludeSteered: true },
       ),
     enqueuePrompt: async (req) => {
       const [meta, dbRow] = await Promise.all([
@@ -214,7 +225,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
           req.sessionId,
           (item) =>
             item.origin?.kind === 'scheduler' && item.origin.scheduleId === req.origin.scheduleId,
-          { includeRecovery: true },
+          { includeRecovery: true, excludeSteered: true },
         )
       ) {
         return { duplicate: true as const };
@@ -250,7 +261,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
     },
     isPromptTracked: (sessionId, clientId) =>
       inputCoordinator.hasQueuedItemWhere(sessionId, item => item.clientId === clientId
-        || recoverySourceClientId(sessionId, item) === clientId, { includeRecovery: true }),
+        || recoverySourceClientId(sessionId, item) === clientId, { includeRecovery: true, excludeSteered: true }),
   };
 
 }

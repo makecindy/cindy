@@ -79,8 +79,8 @@ import { decideProviderGroupFailure, ProviderGroupMemberBlockedError, ProviderGr
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
-import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
+import { isRealAutomationOrigin, sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
+import { isHiddenPendingQueueClientId, queueItemVisibleSource, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../shared/worktreeProvisioning.js';
 
@@ -702,6 +702,7 @@ export interface AgentInputCoordinatorDeps {
     item: AgentInputQueuedMessage,
     restoredFromSnapshot?: boolean,
   ) => void | Promise<void>;
+  onQueuedPromptSteered?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   onSteerAccepted?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
   onPeerSteerUncertain?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
   onPeerDeliveryUncertain?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
@@ -3047,11 +3048,13 @@ export class AgentInputCoordinator {
   hasQueuedItemWhere(
     sessionId: string,
     predicate: (item: AgentInputQueuedMessage) => boolean,
-    opts?: { includeRecovery?: boolean },
+    opts?: { includeRecovery?: boolean; excludeSteered?: boolean },
   ): boolean {
     const state = this.getState(sessionId);
     if (state.pendingQueue.some(predicate)) return true;
-    const activeItem = state.activeTurn?.item;
+    const activeItem = opts?.excludeSteered && state.activeTurn?.delivery === 'steer'
+      ? undefined
+      : state.activeTurn?.item;
     if (activeItem && predicate(activeItem) || state.activeTurn?.batchItems?.some(predicate)) return true;
     if (!opts?.includeRecovery) return false;
     const recovery = state.recovery;
@@ -4659,6 +4662,7 @@ export class AgentInputCoordinator {
     }
     let workerRecoverySource: ActiveTurn['workerRecoverySource'];
     let attemptedSteer = false;
+    const handsOffAutomationPrompt = steersStoredQueueItem && isRealAutomationOrigin(item.origin);
     const consumeFreshness = () => {
       if (!attemptedSteer || !storedItem) return;
       this.freshSessionInputs.delete(storedItem);
@@ -4915,7 +4919,11 @@ export class AgentInputCoordinator {
         ? extractAutoReviewComposerQuotes(item.persistedContent)
         : [];
       const taskReceiptContinuation = isSessionAgentRequestReceipt(item, sessionId);
-      const steerMessage = buildMakerUserMessage(item, referenceContexts, {
+      const automationHandoffText = handsOffAutomationPrompt ? queueItemVisibleSource(item).text : null;
+      const steerMessage = buildMakerUserMessage(
+        automationHandoffText === null ? item : { ...item, text: automationHandoffText },
+        referenceContexts,
+        {
         sendToSession,
         sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
       });
@@ -5280,12 +5288,7 @@ export class AgentInputCoordinator {
         typeof steerVendorTurnGeneration === 'number' ? steerVendorTurnGeneration : null,
       );
       if (opts?.removeFromQueue && !isOrcaPeerDeliveryItem(item)) {
-        accepted.pendingQueue = accepted.pendingQueue.filter(
-          (queued) => queued.clientId !== item.clientId,
-        );
-        this.removePendingCompactWaitClientId(accepted, item.clientId);
-        accepted.queueEditLocks.delete(item.clientId);
-        if (accepted.pendingQueue.length === 0) accepted.queuePaused = false;
+        this.removeSteeredQueuedRow(sessionId, accepted, item, handsOffAutomationPrompt);
       }
       const detachedAcceptedTurn: ActiveTurn = {
         item,
@@ -5364,10 +5367,7 @@ export class AgentInputCoordinator {
       typeof steerVendorTurnGeneration === 'number' ? steerVendorTurnGeneration : null,
     );
     if (opts?.removeFromQueue) {
-      accepted.pendingQueue = accepted.pendingQueue.filter((q) => q.clientId !== item.clientId);
-      this.removePendingCompactWaitClientId(accepted, item.clientId);
-      accepted.queueEditLocks.delete(item.clientId);
-      if (accepted.pendingQueue.length === 0) accepted.queuePaused = false;
+      this.removeSteeredQueuedRow(sessionId, accepted, item, handsOffAutomationPrompt);
     }
     const priorError = accepted.error;
     const priorErrorReason = accepted.errorReason;
@@ -13126,6 +13126,19 @@ export class AgentInputCoordinator {
       ...entry,
       waitForClientIds: entry.waitForClientIds.filter((id) => id !== clientId),
     }));
+  }
+
+  private removeSteeredQueuedRow(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+    handsOffAutomationPrompt: boolean,
+  ): void {
+    state.pendingQueue = state.pendingQueue.filter((queued) => queued.clientId !== item.clientId);
+    this.removePendingCompactWaitClientId(state, item.clientId);
+    state.queueEditLocks.delete(item.clientId);
+    if (state.pendingQueue.length === 0) state.queuePaused = false;
+    if (handsOffAutomationPrompt) this.deps.onQueuedPromptSteered?.(sessionId, item);
   }
 
   private prependPendingCompactWaitClientId(state: SessionInputState, clientId: string): void {
