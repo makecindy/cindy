@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { endRemoteAccess } from '@cindy/maker-shared/remote-access-scope';
 import { i18n } from '@/i18n';
 import { localTextPages } from '@/session/textPreviewPages';
 import {
@@ -122,6 +123,30 @@ function makeDeps(overrides: Partial<{
   };
   return { deps, fetchRemoteMedia, presignGet, openLink };
 }
+
+describe.each([
+  ['a streamed preview', (deps: RemoteAbsFileFetchDeps, path: string) => fetchRemoteAbsFileToMedia(deps, path)],
+  ['a downloaded preview', (deps: RemoteAbsFileFetchDeps, path: string) => fetchRemoteAbsFileOnce(deps, path)],
+] as const)('retrying the download address of %s', (_name, fetch) => {
+  it.each([
+    ['another computer is closed', 'another-computer', 2],
+    ['this computer is closed', 'this-computer', 1],
+  ] as const)('decides by the computer that owns the file when %s', async (_case, closed, attempts) => {
+    vi.useFakeTimers();
+    try {
+      const { deps, presignGet } = makeDeps();
+      presignGet.mockImplementationOnce(async () => {
+        setTimeout(() => endRemoteAccess(closed), 100);
+        throw new Error('NETWORK_UNAVAILABLE');
+      });
+      const result = fetch({ ...deps, deviceId: 'this-computer' }, `/tmp/${closed}.png`).then(() => 'ready', (error: Error) => error.message);
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await result).toBe(attempts === 2 ? 'ready' : 'NETWORK_UNAVAILABLE');
+      expect(presignGet).toHaveBeenCalledTimes(attempts);
+    } finally { vi.useRealTimers(); }
+  });
+});
 
 describe('fetchRemoteAbsFileToUrl', () => {
   it.each([true, false])('reclaims the cloud object only after a local copy is available: %s', async (downloaded) => {

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:session-share:classify-path",
+  "row": "| `local-db:session-share:classify-path` | invoke | C-窗口本地（用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格或文档，与 read-file-bytes 同一读取方式） | 窗口本地照常处理 | 0 | `localDb/ipc/session-share.ts` |",
+  "retiredDebt": false
+}

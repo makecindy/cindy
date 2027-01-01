@@ -98,9 +98,9 @@ async function createDarwinManagedBundleFixture(t: TestContext, arch: 'arm64' | 
   fs.writeFileSync(observer, darwinObserverHeader(arch), { mode: 0o755 });
 
   await writeChecksums(hostSource, true);
-  const message = Buffer.from('cindy-managed-host-v1\n' + checksumPin(fs, hostSource) + '\n');
+  const sha256 = checksumPin(fs, hostSource), message = Buffer.from('cindy-managed-host-v1\n' + sha256 + '\n');
   fs.writeFileSync(hostSource + '.sig', sign(null, message, pair.privateKey));
-  const build = managedHostBuild(JSON.stringify({ root: hostSource, publicKey, commit }))!;
+  const build = managedHostBuild(JSON.stringify({ root: hostSource, publicKey, commit, sha256 }))!;
 
   const archive = path.join(resources, 'app.asar');
   fs.writeFileSync(path.join(dir, 'app', 'package.json'), JSON.stringify({ main: '.vite/build/index.js' }));

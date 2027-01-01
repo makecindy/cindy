@@ -384,13 +384,16 @@ export function createHostServer(input) {
     if (activeRequests > waitingStops.size) return;
     for (const settle of [...waitingStops]) settle(true);
   };
-  const otherRequestsSettled = () => new Promise(resolve => {
+  const otherRequestsSettled = (waitMs = STOP_WHEN_IDLE_WAIT_MS) => new Promise(resolve => {
     const settle = idle => {
       clearTimeout(timer);
       waitingStops.delete(settle);
       resolve(idle);
     };
-    const timer = setTimeout(() => settle(false), STOP_WHEN_IDLE_WAIT_MS);
+    const bounded = Number.isFinite(waitMs)
+      ? Math.max(0, Math.min(STOP_WHEN_IDLE_WAIT_MS, Math.floor(waitMs)))
+      : STOP_WHEN_IDLE_WAIT_MS;
+    const timer = setTimeout(() => settle(false), bounded);
     waitingStops.add(settle);
     settleWaitingStops();
   });
@@ -438,12 +441,22 @@ export function createHostServer(input) {
     try { return Promise.resolve(run()).catch(warn); }
     catch (error) { warn(error); return Promise.resolve(); }
   };
-  const logout = () => {
+  const logout = (body, source, response) => {
+    try {
+      const hasSharedField = Boolean(body && typeof body === 'object'
+        && (Object.hasOwn(body, 'sharedExecutionConfirmed') || Object.hasOwn(body, 'sharedExecutionReceipt')));
+      if (logoutFlight && !hasSharedField) return logoutFlight;
+      deps.authorizeLogout?.(body, source);
+    } catch (error) {
+      const code = error?.code === 'RUNNING_TURNS_CONFIRMATION_REQUIRED' ? error.code : 'AUTH_FLOW_SUPERSEDED';
+      send(response, 409, { error: code });
+      return;
+    }
     if (logoutFlight) return logoutFlight;
+    const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
     ownerDrainGeneration++;
     retireStreams();
     logoutGeneration++;
-    const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
     const revoked = signOutStep('revoke web sessions', () => deps.webAuth.clear());
     const closed = signOutStep('close platform client', () => deps.platformClient?.()?.close());
     logoutFlight = Promise.all([revoked, closed])
@@ -458,6 +471,8 @@ export function createHostServer(input) {
     let finishOwnerRequest;
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      const loginRequest = url.pathname.startsWith('/api/auth/accounts/add/') && !url.pathname.endsWith('/captcha-url');
+      const loginEpoch = loginRequest ? deps.authAccounts?.loginEpoch?.() : undefined;
       const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
         && isAuthorized(request.headers.authorization, deps.token)
         && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
@@ -465,6 +480,16 @@ export function createHostServer(input) {
         && request.headers.cookie === undefined && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
       const streamId = request.headers[MODEL_CONNECTION_HEADER];
       const documentStream = documentStreams.get(streamId);
+      const accountWindow = () => {
+        const document = request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+        if (!document || !nativeDocument() || !documentStream || ingressOwnerDrain !== ownerDrainGeneration) return;
+        const owner = deps.readSessionOwnerStamp?.();
+        if (!owner?.dataOwnerId || owner.dataOwnerId !== request.headers['x-cindy-host-owner']
+          || String(owner.ownerGeneration) !== request.headers['x-cindy-host-owner-generation']
+          || !documentStream.current(owner)) return;
+        const life = deps.ipcRoute?.authenticatedDocument?.(streamId, document, owner);
+        if (life?.windowBinding?.windowRole === 'main' && life.windowBinding.kind !== 'capture-traffic') return life.signal;
+      };
       const windowKeyHeader = request.headers[HOST_WINDOW_KEY_HEADER];
       if (windowKeyHeader !== undefined) {
         const windowKey = parseNativeWindowKey(windowKeyHeader);
@@ -802,11 +827,18 @@ export function createHostServer(input) {
         }
         const intent = readControlStopIntent(body);
         if (!intent.ok) { send(response, 400, { error: intent.error }); return; }
-        if (body.whenIdle === true && !await otherRequestsSettled()) {
-          send(response, 409, { error: 'host_requests_active' }); return;
-        }
         if (body.unlessBusy === true && await tasksRunning()) {
           send(response, 409, { error: 'host_tasks_running' }); return;
+        }
+        if (body.whenIdle === true) {
+          const idleWaitMs = typeof body.idleWaitMs === 'number' && Number.isFinite(body.idleWaitMs)
+            ? body.idleWaitMs : STOP_WHEN_IDLE_WAIT_MS;
+          if (!await otherRequestsSettled(idleWaitMs)) {
+            send(response, 409, { error: 'host_requests_active' }); return;
+          }
+          if (body.unlessBusy === true && await tasksRunning()) {
+            send(response, 409, { error: 'host_tasks_running' }); return;
+          }
         }
         if (response.destroyed || response.closed) return;
         const claim = deps.claimStop(intent.intent);
@@ -916,7 +948,9 @@ export function createHostServer(input) {
           send(response, 409, { error: 'owner_runtime_unavailable' }); return;
         }
         if (url.pathname === '/api/auth/logout') {
-          const result = await logout();
+          const flight = logout(body, accountWindow(), response);
+          if (!flight) return;
+          const result = await flight;
           send(response, 200, result, { 'set-cookie': 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
           return;
         }
@@ -1086,7 +1120,12 @@ export function createHostServer(input) {
               return documentStream.resolveConfirmation(doc, kind, requestId, confirmed, cancel, defer);
             }
           : undefined;
-        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask, resolveDocumentConfirmation });
+        if (loginRequest && isTrustedNativeClient() && loginEpoch !== deps.authAccounts?.loginEpoch?.()) {
+          send(response, 409, { error: 'AUTH_FLOW_SUPERSEDED' });
+          return;
+        }
+        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask, resolveDocumentConfirmation,
+          accountWindow: url.pathname.startsWith('/api/auth/accounts/') ? accountWindow() : undefined });
         if (!response.writableEnded && !response.destroyed) {
           const result = routed.finalizeReply?.() ?? routed;
           send(response, result.status, result.body);
@@ -1463,19 +1502,24 @@ export function createHostServer(input) {
       }
 
       if (request.method === 'GET' && url.pathname === '/health') {
+        const relay = deps.ownsRelayConnection?.() ? { relay: true } : {};
         if (!isWebAuthorized(request, deps)) {
-          send(response, 200, { status: 'ok', service: 'cindy-host' });
+          send(response, 200, { status: 'ok', service: 'cindy-host', ...relay });
           return;
         }
         const health = await deps.probe();
         const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
         const release = localClient ? (deps.release ?? hostPackagedReleaseIdentity()) : undefined;
+        const rawLoginSession = localClient
+          ? (typeof deps.loginSession === 'function' ? deps.loginSession() : deps.loginSession)
+          : undefined;
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
-        send(response, 200, { ...health,
+        send(response, 200, { ...health, ...relay,
           ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
           ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
           ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),
+          ...(typeof rawLoginSession === 'string' && rawLoginSession ? { loginSession: rawLoginSession } : {}),
           ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
           ...(pluginChromium === undefined ? {} : { pluginChromium }),
         });
@@ -1517,7 +1561,10 @@ export function createHostServer(input) {
           return;
         }
         if (url.pathname === '/logout') {
-          const result = await logout();
+          const body = await readJson(request);
+          const flight = logout(body, accountWindow(), response);
+          if (!flight) return;
+          const result = await flight;
           send(response, 200, result);
           return;
         }

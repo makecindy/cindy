@@ -193,6 +193,7 @@ export function createRemoteSessionHandoff(deps: {
       delivery?: SessionHandoffDelivery;
       sender(): Promise<RemoteSessionHandoffRequest['sender']>;
       create?(): Promise<RemoteSessionCreation>;
+      resolveInheritedAcpCreation?(): Promise<Partial<RemoteSessionCreation> | undefined>;
       silent?: boolean;
     },
   ): Promise<RemoteSessionHandoffResult> => {
@@ -262,6 +263,22 @@ export function createRemoteSessionHandoff(deps: {
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer must support task-action authorization before a message can be sent.' };
       if (creation && capability.ordinaryCreateVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support ordinary task creation. No task was created.' };
+      if (creation && capability.ordinaryCreatePluginEngine === 1 && request.resolveInheritedAcpCreation) {
+        let inherited: Partial<RemoteSessionCreation> | undefined;
+        try {
+          inherited = await request.resolveInheritedAcpCreation();
+        } catch {
+          inherited = undefined;
+        }
+        try {
+          assertCurrent();
+        } catch {
+          return notSent();
+        }
+        if (inherited) {
+          creation = remoteSessionCreationSchema.parse({ ...creation, ...inherited });
+        }
+      }
       if (creation && (creation.agentKind === 'acp' || creation.providerId !== undefined) && capability.ordinaryCreatePluginEngine !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support plugin-engine task creation. No task was created.' };
       if (creation?.modelGroup !== undefined && capability.ordinaryCreateModelGroup !== 1)

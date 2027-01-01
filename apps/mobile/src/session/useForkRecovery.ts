@@ -12,6 +12,7 @@ import { remoteAgentErrorCode } from '@cindy/device-link';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import type { MobileMessageDraft } from './MessageRenderer';
+import { appNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { inputProjectionErrorI18nKey } from './inputProjectionError';
 import { remoteActionErrorI18nKey } from './agentErrorI18n';
@@ -59,11 +60,12 @@ export function useForkRecovery(input: {
         if (!isCurrent()) return;
         if (request.current?.value.requestId === finished.requestId) request.current = undefined;
       };
-      const recover = (pending: boolean, supported: boolean, failedTarget?: ForkTarget, historyUnavailable = true) => {
+      const recover = (pending: boolean, supported: boolean, failedTarget?: ForkTarget, historyUnavailable = true, error?: unknown) => {
         if (!isCurrent()) return;
         const unconfirmed = request.current?.scope === captured.scope;
+        const appNotRunningKey = pending ? null : appNotRunningI18nKey(error);
         Alert.alert(translate(pending ? 'session.forkRecovery.pendingTitle' : failedTarget || !historyUnavailable ? 'session.forkRecovery.choose' : 'session.forkRecovery.unavailableTitle'),
-          translate(pending ? 'session.forkRecovery.pendingDescription' : failedTarget ? 'session.forkRecovery.handoffDescription' : historyUnavailable ? 'session.forkRecovery.unavailableDescription' : 'session.screen.createFailedDefault'), [
+          translate(appNotRunningKey ?? (pending ? 'session.forkRecovery.pendingDescription' : failedTarget ? 'session.forkRecovery.handoffDescription' : historyUnavailable ? 'session.forkRecovery.unavailableDescription' : 'session.screen.createFailedDefault')), [
             { text: translate('session.screen.forkCancel'), style: 'cancel' },
             { text: translate(pending ? 'session.forkRecovery.check' : 'session.forkRecovery.retry'),
               onPress: () => { if (isCurrent()) void run(clientId, draft, unconfirmed ? undefined : failedTarget, pending || unconfirmed); } },
@@ -88,7 +90,7 @@ export function useForkRecovery(input: {
           }
           catch (error) {
             if (!remoteAgentErrorCode(formatRemoteError(error))) throw error;
-            recover(false, false);
+            recover(false, false, undefined, true, error);
           }
           return;
         }
@@ -127,7 +129,7 @@ export function useForkRecovery(input: {
           if (shouldForgetForkRequest(value.action, error)) await forget(value);
           if (!isCurrent()) return;
           if (value.action !== 'create' || !remoteAgentErrorCode(formatRemoteError(error))) throw error;
-          recover(false, caps.historyHandoff === true, value.target);
+          recover(false, caps.historyHandoff === true, value.target, true, error);
           return;
         }
         if (!isCurrent()) return;
@@ -140,7 +142,7 @@ export function useForkRecovery(input: {
           await forget(value);
           if (!isCurrent()) return;
           if (receipt.failure && !value.target && !remoteAgentErrorCode(formatRemoteError(receipt.failure))) throw receipt.failure;
-          recover(false, caps.historyHandoff === true, target, Boolean(receipt.failure));
+          recover(false, caps.historyHandoff === true, target, Boolean(receipt.failure), receipt.failure);
         } else {
           recover(true, caps.historyHandoff === true);
         }

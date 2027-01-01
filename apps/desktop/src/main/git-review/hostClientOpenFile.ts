@@ -13,7 +13,7 @@ export const GIT_REVIEW_OPEN_TARGET = 'git-review:open-target';
 
 export interface HostClientOpenFilePorts {
   check(): void;
-  resolve(entry: HostIpcEntry, input: { sessionId: string; path: string }): Promise<unknown>;
+  resolve(entry: HostIpcEntry, input: { sessionId: string; path: string; repoPath?: string }): Promise<unknown>;
   isFile(target: string): Promise<boolean>;
   open(target: string): Promise<string>;
 }

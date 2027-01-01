@@ -11,6 +11,9 @@ import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
 import { companyExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { createAttachmentPreservationReceiver } from '../attachmentPreservation.js';
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
+import { localCommandThreadCapEnv } from '../../maker-host/toolchain-thread-cap.js';
+import type { AdmitCommand } from '../../maker-host/command-admission.js';
+import { admitThroughSharedGate } from '../../maker-host/shared-command-gate.js';
 import { currentSessionCreationSignal } from '../../localDb/sessionRuntimeCleanup.js';
 import { readRemoteProviderGroupUsageLimit, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy.js';
 import { trackTaskExecutionProcess } from '../../process-monitor/codex-process-registry.js';
@@ -205,6 +208,8 @@ export interface StartRemoteAgentDeps {
   poller?: RemoteAgentPoller;
   pool?: RemoteConnectionPool;
   rgPath: string;
+  commandLimits?(localEnv: NodeJS.ProcessEnv): Record<string, string>;
+  admitCommand?: AdmitCommand;
   prepareMcp(input: { kind: RemoteAgentKind; opts: StartSessionOptions; vendorOptions: Record<string, unknown> }): Promise<PreparedRemoteMcp>;
   fetchMcp?: typeof fetch;
   capture?(input: { kind: RemoteAgentEngineKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
@@ -669,6 +674,8 @@ async function prepareAndStartRemoteAgentSession(
     : undefined;
   const onLocalProcess = (child: ChildProcess) =>
     trackTaskExecutionProcess(child, kind === 'claude-code' ? 'claude' : kind, opts.sessionId!);
+  const commandLimits = deps.commandLimits ?? localCommandThreadCapEnv;
+  const admitCommand = deps.admitCommand ?? admitThroughSharedGate(`remote-${deps.newId()}`);
   const executor = new RemoteExecutor({
     onLocalProcess,
     get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
@@ -676,6 +683,8 @@ async function prepareAndStartRemoteAgentSession(
     workspace,
     gate,
     rgPath: deps.rgPath,
+    commandLimits,
+    admitCommand,
     ...(readOnlyQuery ? { imProjectQuery: opts.imProjectQuery } : {}),
     capture: deps.capture?.({ kind, opts }),
     ...(opts.sessionId && deps.ensureWorktreeReady
@@ -884,8 +893,11 @@ async function prepareAndStartRemoteAgentSession(
         onLocalProcess,
         cwd: workspace.workingDir,
         workspace,
+        commandLimits,
+        admitCommand,
         httpServers,
         authorize: (action) => executor.check(action),
+        permissionVersion: () => executor.permissionVersion(),
         confirm: (...args) => executor.confirm(...args),
         push: async (frames, timing) => {
           await active?.push(frames, timing);
@@ -1053,7 +1065,8 @@ async function prepareAndStartRemoteAgentSession(
     let startupSwitchToken: string | undefined;
     let reopenOfferReceivedAt: number | undefined;
     let offeredTrace: RelaySwitchTrace | undefined;
-    const offerTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
+    const { groupSwitchToken } = payload;
+    const offerTrace = groupSwitchToken ? deps.groupSwitch?.trace : undefined;
     const replacementTrace = offerTrace?.forOpen(runId);
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
@@ -1350,7 +1363,7 @@ async function prepareAndStartRemoteAgentSession(
           deps.onStartupOpenRequest?.();
           offerTrace.handoffTo(replacementTrace);
         } : deps.onStartupOpenRequest, !!assertOffer,
-        assertOffer ? { signal, assertCurrent: () => assertOffer(payload.groupSwitchToken) } : undefined);
+        assertOffer ? { signal, assertCurrent: () => assertOffer(groupSwitchToken) } : undefined);
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
@@ -1728,15 +1741,16 @@ async function prepareAndStartRemoteAgentSession(
       let retriedCacheMiss = false;
       let runId = firstRun;
       for (;;) {
+        const attemptPayload = payload;
         try {
           openDispatched = true;
           const client = await timing.measure('remote-open', () =>
-            openRun(payload, reconnect, onOpened, reporting, runId),
+            openRun(attemptPayload, reconnect, onOpened, reporting, runId),
           );
           status = 'ok';
           return client;
         } catch (error) {
-          if (payload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
+          if (attemptPayload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
             retriedCacheMiss = true;
             requireOpen();
             deps.log?.warn('remote agent: retrying open with full personal and managed skills after cache miss', {
@@ -1952,6 +1966,8 @@ async function prepareAndStartRemoteAgentSession(
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {
+          executor.cancelQueuedCommands();
+          relay?.cancelQueuedStarts();
           reconnectLocalBgNoticePending = false;
           backgroundNotifier?.onAbort();
           executor.syncBackgroundWork();
