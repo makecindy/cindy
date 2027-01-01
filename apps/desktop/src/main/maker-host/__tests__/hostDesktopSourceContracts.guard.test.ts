@@ -464,6 +464,11 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.indexOf(tailer) > main.indexOf("initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });"));
   });
 
+  it('hands the received shares to the device link, which offers them in the model picker', () => {
+    const link = call(read(path.join(hostSrc, 'main.ts')), 'createHostDeviceLink(');
+    assert.match(link, /,modelCatalog:sharedModelSource\.modelCatalog,/);
+  });
+
   it('gives the input queue the gateway key rejection entry', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.ok(main.includes('  reportAgentCindyGatewayKeyRejected: () => modelAccess?.reportCurrentKeyRejected(),\n'));
