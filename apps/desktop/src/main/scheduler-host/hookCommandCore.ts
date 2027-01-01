@@ -375,14 +375,15 @@ export function rebindPreRunHookScript(
       }
       continue;
     }
+    const supportedShape = shape.extensions.has(extension) ||
+      (process.platform !== 'win32' && !shape.prefix && extension === '.mjs');
     const direct = index === 0 && !shape.prefix && (allowDirectExecutable === true ||
-      (allowDirectExecutable === 'relative' && extension !== '' && !path.isAbsolute(scriptPath)));
+      (allowDirectExecutable === 'relative' && !supportedShape && extension !== '' && !path.isAbsolute(scriptPath)));
     const posixDirect = direct && process.platform !== 'win32' && scriptPath.includes('/');
     const directExecutable = posixDirect || (direct && !extension && path.isAbsolute(scriptPath));
     if (!nodeOperand && !directExecutable &&
         (!extension || (!shape.prefix && !scriptPath.includes('/') && !scriptPath.includes('\\')))) continue;
-    const supported = directExecutable || shape.extensions.has(extension) ||
-      (process.platform !== 'win32' && !shape.prefix && extension === '.mjs');
+    const supported = directExecutable || supportedShape;
     const literalPosixOperand = token[3] !== undefined
       ? !/^(?:[#~]|[A-Za-z_][A-Za-z_0-9]*=)|[*?[{\\]/.test(token[3])
       : !token[1]?.includes('\\');
