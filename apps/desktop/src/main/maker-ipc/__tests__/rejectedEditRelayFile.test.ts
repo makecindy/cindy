@@ -283,16 +283,21 @@ describe('a queued edit that is not applied', () => {
 
     const guestProjection = redactInputProjectionForSharedGuest(h.queue.getProjection(sid));
     const guestRow = guestProjection.pendingQueue[0]!;
-    expect(guestRow.files?.[0]?.url).toBe(h.ref);
-    expect(guestRow.files?.[0]?.path).toBe(h.ref);
+    expect(guestRow.files?.[0]?.url).toBe(localUrl);
+    expect(guestRow.files?.[0]?.path).toBe(localUrl);
     expect(guestRow.files?.[0]?.pathOrigin).toBeUndefined();
+
+    expect(guestRow.chatMessage.images).toMatchObject([{ url: localUrl }]);
+    expect(JSON.parse(guestRow.persistedContent).images).toMatchObject([{ url: localUrl }]);
+    expect(JSON.stringify(guestRow)).not.toContain(JSON.stringify(localAbsPath).slice(1, -1));
+    expect(await fs.readFile(localAbsPath)).toEqual(bytes);
 
     const editedFromGuest: AgentInputQueuedMessage = {
       ...guestRow,
       text: 'Look closer guest edit',
       persistedContent: JSON.stringify({
         text: 'Look closer guest edit',
-        images: [{ url: h.ref, mimeType: 'image/png', originalName: 'a.png' }],
+        images: [{ url: localUrl, mimeType: 'image/png', originalName: 'a.png' }],
       }),
       chatMessage: {
         ...guestRow.chatMessage,
@@ -307,10 +312,10 @@ describe('a queued edit that is not applied', () => {
     expect(afterEdit.pendingQueue[0]?.files?.[0]?.pathOrigin).toBe('desktop-host');
 
     const nextGuestProjection = redactInputProjectionForSharedGuest(afterEdit);
-    expect(nextGuestProjection.pendingQueue[0]?.files?.[0]?.url).toBe(h.ref);
-    expect(nextGuestProjection.pendingQueue[0]?.files?.[0]?.path).toBe(h.ref);
+    expect(nextGuestProjection.pendingQueue[0]?.files?.[0]?.url).toBe(localUrl);
+    expect(nextGuestProjection.pendingQueue[0]?.files?.[0]?.path).toBe(localUrl);
     expect(nextGuestProjection.pendingQueue[0]?.files?.[0]?.pathOrigin).toBeUndefined();
-    expect(nextGuestProjection.pendingQueue[0]?.persistedContent).toContain(h.ref);
+    expect(nextGuestProjection.pendingQueue[0]?.persistedContent).toContain(localUrl);
     expect(nextGuestProjection.pendingQueue[0]?.persistedContent).not.toContain(localAbsPath);
 
     await h.finishTurn();

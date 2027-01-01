@@ -1,3 +1,5 @@
+import { parseCanonicalCindyMediaBlobUrl } from '../../shared/managedAttachmentRef.js';
+
 export interface PersistedAttachmentRef {
   url: string;
   absPath: string;
@@ -92,6 +94,10 @@ function transformJsonContent(raw: string, transform: (value: unknown) => unknow
   }
 }
 
+function guestAttachmentRef(origins: StoredAttachmentOrigins, original: string): string {
+  return parseCanonicalCindyMediaBlobUrl(origins.localized.get(original)?.url)?.url ?? original;
+}
+
 export function restoreSentAttachmentRefs<T>(item: T): T {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
   const record = item as Record<string, unknown>;
@@ -119,9 +125,9 @@ export function restoreSentAttachmentRefs<T>(item: T): T {
     for (const [key, child] of Object.entries(obj)) {
       if (dropAddedOrigin && key === 'pathOrigin') continue;
       if ((key === 'url' || key === 'path') && typeof child === 'string' && origins.sources.has(child)) {
-        const original = origins.sources.get(child);
-        if (original !== child) objChanged = true;
-        nextEntries.push([key, original]);
+        const ref = guestAttachmentRef(origins, origins.sources.get(child)!);
+        if (ref !== child) objChanged = true;
+        nextEntries.push([key, ref]);
       } else {
         const nextChild = restore(child);
         if (nextChild !== child) objChanged = true;
@@ -174,6 +180,13 @@ export function resolveStoredAttachmentRefs<T>(
   const origins = collectStoredAttachmentOrigins(previous as Record<string, unknown>);
   if (!origins || origins.localized.size === 0) return incoming;
 
+  const originalFor = (ref: unknown): string | undefined => {
+    if (typeof ref !== 'string') return undefined;
+    if (origins.localized.has(ref)) return ref;
+    const original = origins.sources.get(ref);
+    return original && guestAttachmentRef(origins, original) === ref ? original : undefined;
+  };
+
   const resolveValue = (value: unknown, attachOrigins: boolean): unknown => {
     if (Array.isArray(value)) {
       let arrayChanged = false;
@@ -189,14 +202,12 @@ export function resolveStoredAttachmentRefs<T>(
     let objChanged = false;
     const nextEntries: Array<[string, unknown]> = [];
     for (const [key, child] of Object.entries(obj)) {
-      if (key === 'url' && typeof child === 'string' && origins.localized.has(child)) {
-        const localUrl = origins.localized.get(child)!.url;
-        if (localUrl !== child) objChanged = true;
-        nextEntries.push([key, localUrl]);
-      } else if (key === 'path' && typeof child === 'string' && origins.localized.has(child)) {
-        const localPath = origins.localized.get(child)!.absPath;
-        if (localPath !== child) objChanged = true;
-        nextEntries.push([key, localPath]);
+      const original = key === 'url' || key === 'path' ? originalFor(child) : undefined;
+      const local = original ? origins.localized.get(original) : undefined;
+      if (local) {
+        const ref = key === 'url' ? local.url : local.absPath;
+        if (ref !== child) objChanged = true;
+        nextEntries.push([key, ref]);
       } else {
         const nextChild = resolveValue(child, attachOrigins);
         if (nextChild !== child) objChanged = true;
@@ -215,8 +226,8 @@ export function resolveStoredAttachmentRefs<T>(
     const mapped = list.map((file) => {
       if (!file || typeof file !== 'object' || Array.isArray(file)) return file;
       const obj = file as Record<string, unknown>;
-      const urlOriginal = typeof obj.url === 'string' && origins.localized.has(obj.url) ? obj.url : undefined;
-      const pathOriginal = typeof obj.path === 'string' && origins.localized.has(obj.path) ? obj.path : undefined;
+      const urlOriginal = originalFor(obj.url);
+      const pathOriginal = originalFor(obj.path);
       const urlLocal = urlOriginal ? origins.localized.get(urlOriginal) : undefined;
       const pathLocal = pathOriginal ? origins.localized.get(pathOriginal) : undefined;
       const local = urlLocal ?? pathLocal;

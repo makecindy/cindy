@@ -5402,6 +5402,7 @@ describe('maker SEND transaction', () => {
     queue.enqueue(session.id, deferred.item as AgentInputQueuedMessage);
     await vi.waitFor(() => expect(queue.getProjection(session.id).recovery?.kind).toBe('active-turn'));
 
+    const previewUrl = `cindy-media://blobs/${createHash('sha256').update(pngBytes).digest('hex')}.png`;
     const assertGuestRedacted = (projection: ReturnType<AgentInputCoordinator['getProjection']>) => {
       const guestProjection = redactInputProjectionForSharedGuest(projection);
       const guestPush = redactSharedGuestPush('maker:input:projection', projection) as typeof guestProjection;
@@ -5411,16 +5412,16 @@ describe('maker SEND transaction', () => {
         const serialized = JSON.stringify(targetItem);
         expect(serialized).not.toContain(root);
         expect(serialized).not.toContain(JSON.stringify(root).slice(1, -1));
-        expect(serialized).not.toMatch(/cindy-media:\/\/|xdt-image:\/\/|desktop-host/);
+        expect(serialized.split(previewUrl).join('')).not.toMatch(/cindy-media:\/\/|xdt-image:\/\/|desktop-host/);
         expect(targetItem?.files).toEqual([
           expect.objectContaining({ id: 'pdf-1', path: pdfRef, url: pdfRef }),
-          expect.objectContaining({ id: 'img-1', path: pngRef, url: pngRef }),
+          expect.objectContaining({ id: 'img-1', path: previewUrl, url: previewUrl }),
         ]);
         expect(targetItem?.files?.[1]).not.toHaveProperty('pathOrigin');
         expect(targetItem?.chatMessage.files).toEqual([pdfFile]);
-        expect(targetItem?.chatMessage.images).toEqual([pngImage]);
+        expect(targetItem?.chatMessage.images).toEqual([{ ...pngImage, url: previewUrl }]);
         expect(JSON.parse(targetItem?.persistedContent ?? '{}')).toMatchObject({
-          text, files: [expect.objectContaining({ path: pdfRef, url: pdfRef })], images: [expect.objectContaining({ url: pngRef })],
+          text, files: [expect.objectContaining({ path: pdfRef, url: pdfRef })], images: [expect.objectContaining({ url: previewUrl })],
         });
       }
     };
