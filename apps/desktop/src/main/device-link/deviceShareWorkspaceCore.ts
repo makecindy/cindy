@@ -1,4 +1,5 @@
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
+import { isDeepStrictEqual } from 'node:util';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { access, lstat, mkdir, open, opendir, realpath, rename, stat, unlink } from 'node:fs/promises';
@@ -12,6 +13,8 @@ import { trackTaskExecutionProcess } from '../process-monitor/codex-process-regi
 import { gitPathOutput } from '../worktree/gitPathOutput.js';
 import { ensureManagedWorktreeExcluded } from '../worktree/managedWorktreeExclude.js';
 import type { DeviceShareAction, DeviceShareWorkspace } from './deviceShareCore.js';
+import { hasLiveSessionReference, loadLiveSessionPathKeys } from '../worktree/liveSessionRefs.js';
+import { preparationIdentity, type SharedCheckout } from './deviceSharePreparation.js';
 import { isInsideCanonicalRoot } from './deviceSharePathCore.js';
 
 function unavailable(): never { throw new Error('DEVICE_SHARE_WORKSPACE_UNAVAILABLE'); }
@@ -112,7 +115,7 @@ async function execute(cwd: string, root: string, program: string, args: string[
   });
 }
 
-const linuxExcludeProgram = String.raw`
+const linuxReserveProgram = String.raw`
 import fcntl, os, stat, subprocess, sys
 name = subprocess.check_output(['git', 'rev-parse', '--git-path', 'info/exclude']).rstrip(b'\n')
 with os.fdopen(os.open(name, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644), 'a+b') as f:
@@ -125,6 +128,12 @@ with os.fdopen(os.open(name, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLO
     rule = b'/' + sys.argv[1].encode() + b'/'
     if rule not in content.splitlines():
         f.write((b'\n' if content and not content.endswith(b'\n') else b'') + rule + b'\n')
+os.makedirs(sys.argv[1], exist_ok=True)
+parent_fd = os.open(sys.argv[1], os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    os.mkdir(sys.argv[2], dir_fd=parent_fd)
+finally:
+    os.close(parent_fd)
 `;
 
 const linuxFileProgram = String.raw`
@@ -328,6 +337,29 @@ async function nativeFile(cwd: string, action: Exclude<DeviceShareAction, { kind
   }
 }
 
+function checkoutIdentity(root: string, target: string, head: string, treePath: string): SharedCheckout {
+  return {
+    root: preparationIdentity(root, true),
+    directory: preparationIdentity(target, true),
+    link: preparationIdentity(path.join(target, '.git'), false),
+    head, treePath,
+  };
+}
+
+async function verifySharedCheckout(
+  root: string, target: string, branch: string, previous: SharedCheckout, git: (args: string[]) => Promise<string>,
+) {
+  if (hasLiveSessionReference({ path: target }, await loadLiveSessionPathKeys({ contextPath: root }))) unavailable();
+  const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const [top, linked, head] = (await git(['-C', target, 'rev-parse', '--path-format=absolute',
+    '--show-toplevel', '--git-common-dir', 'HEAD'])).split(/\r?\n/);
+  if (!top || !linked || !common || path.resolve(top) !== target || linked !== common || head !== previous.head) unavailable();
+  const registration = (await git(['worktree', 'list', '--porcelain', '-z'])).split('\0\0');
+  if (!registration.includes(['worktree ' + top, 'HEAD ' + head, 'branch refs/heads/' + branch].join('\0'))) unavailable();
+  if (await git(['-C', target, '--no-optional-locks', 'status', '--porcelain', '--ignored', '--untracked-files=all', '--ignore-submodules=none'])) unavailable();
+  if (!isDeepStrictEqual(checkoutIdentity(root, target, head, previous.treePath), previous)) unavailable();
+}
+
 export const deviceShareWorkspace: DeviceShareWorkspace = {
   isolatesShellDescendants: process.platform === 'linux',
   admit: (scopeId, command, signal) => admitThroughSharedGate(scopeId)({ command, signal, giveUpAfterMs: 0 }),
@@ -344,7 +376,7 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     const removed = await git(['worktree', 'remove', '--', target]);
     if (removed.code !== 0) unavailable();
   },
-  async open(value, worktreeId, policy, signal, projectRoot) {
+  async open(value, worktreeId, policy, signal, projectRoot, preparation) {
     const cwd = await directory(projectRoot ?? value);
     if (projectRoot && (!path.isAbsolute(value) || !inside(cwd, value))) unavailable();
     const task = projectRoot ? await directory(value) : cwd;
@@ -364,15 +396,40 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     const target = path.join(cwd, MANAGED_WORKTREE_DIR_NAME, worktreeId);
     const worktreeProjectRoot = path.resolve(target, prefix);
     if (!inside(target, worktreeProjectRoot)) unavailable();
-    if (process.platform === 'linux') {
-      const exclude = await execute(cwd, cwd, '/usr/bin/python3', ['-I', '-S', '-c', linuxExcludeProgram, MANAGED_WORKTREE_DIR_NAME], signal);
-      if (exclude.code !== 0) unavailable();
+    const branch = 'cindy/shared-' + worktreeId;
+    const git = async (args: string[]) => {
+      const result = await execute(cwd, cwd, 'git', ['-c', 'core.hooksPath=', '-c', 'core.fsmonitor=false', ...args], signal);
+      if (result.code !== 0) unavailable();
+      return gitPathOutput(result.output);
+    };
+    if (preparation?.previous) {
+      if (await directory(target) !== target ||
+        !isDeepStrictEqual(checkoutIdentity(cwd, target, preparation.previous.head, treePath), preparation.previous)) unavailable();
+      await verifySharedCheckout(cwd, target, branch, preparation.previous, git);
     } else {
-      await ensureManagedWorktreeExcluded(cwd, target, () => signal.throwIfAborted(), prefix);
+      const head = await git(['rev-parse', 'HEAD']);
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) || await git(['branch', '--list', branch])) unavailable();
+      preparation?.begin();
+      if (process.platform === 'linux') {
+        const reserved = await execute(cwd, cwd, '/usr/bin/python3',
+          ['-I', '-S', '-c', linuxReserveProgram, MANAGED_WORKTREE_DIR_NAME, worktreeId], signal);
+        if (reserved.code !== 0) unavailable();
+      } else {
+        const parent = path.dirname(target);
+        await mkdir(parent, { recursive: true });
+        if (await directory(parent) !== parent) unavailable();
+        await ensureManagedWorktreeExcluded(cwd, target, () => signal.throwIfAborted(), prefix);
+        if (await directory(parent) !== parent) unavailable();
+        await mkdir(target).catch(unavailable);
+      }
+      const identity = preparationIdentity(target, true);
+      if (await directory(target) !== target || preparationIdentity(target, true) !== identity) unavailable();
+      preparation?.check();
+      await git(['worktree', 'add', '-b', branch, '--', target, head]);
+      const proof = checkoutIdentity(cwd, target, head, treePath);
+      if (proof.directory !== identity) unavailable();
+      preparation?.confirm(proof);
     }
-    const result = await execute(cwd, cwd, 'git', ['-c', 'core.hooksPath=', 'worktree', 'add', '-b',
-      'cindy/shared-' + worktreeId, '--', target, 'HEAD'], signal);
-    if (result.code !== 0) unavailable();
     const nested = await directory(path.join(worktreeProjectRoot, relative));
     if (await directory(target) !== target || await directory(worktreeProjectRoot) !== worktreeProjectRoot
       || !isInsideCanonicalRoot(worktreeProjectRoot, nested)) unavailable();

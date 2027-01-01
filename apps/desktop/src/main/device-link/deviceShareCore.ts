@@ -1,4 +1,5 @@
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
+import { prepareDeviceShare, type DeviceSharePreparation } from './deviceSharePreparation.js';
 import { readSharedProjectContext } from './deviceShareContextCore.js';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, unlinkSync } from 'node:fs';
@@ -53,7 +54,8 @@ export interface DeviceShareWorkspace {
   readonly isolatesShellDescendants?: boolean;
   admit?(scopeId: string, command: string, signal: AbortSignal): Promise<CommandPermit>;
   release?(root: string, workspaceId: string, signal: AbortSignal): Promise<void>;
-  open(directory: string, worktreeId: string | null, policy: DeviceSharePolicy, signal: AbortSignal, projectRoot?: string): Promise<{ cwd: string; worktreeProjectRoot?: string }>;
+  open(directory: string, worktreeId: string | null, policy: DeviceSharePolicy, signal: AbortSignal,
+    projectRoot?: string, preparation?: DeviceSharePreparation): Promise<{ cwd: string; worktreeProjectRoot?: string }>;
   run(cwd: string, action: DeviceShareAction, root: string, signal: AbortSignal, restrictReads?: boolean): Promise<{ text: string; exitCode?: number; timedOut?: true }>;
 }
 export function deviceShareOwnerKey(realm: string, owner: string, device: string, network: string, root: string) {
@@ -270,7 +272,8 @@ export class DeviceShareHost {
     assert();
     const policy = this.policy(shareId);
     if (!policy) return denied();
-    const dir = path.join(this.folder(shareId), hash(memberId, guestSubject, memberVersion), 'workspaces');
+    const member = hash(memberId, guestSubject, memberVersion);
+    const dir = path.join(this.folder(shareId), member, 'workspaces');
     const request = command.parse(raw);
     if (request.op === 'describe') return { policy, platform: process.platform, shellTimeout: true, projectContext: true };
     const workspaceId = request.op === 'prepare' ? hash(shareId, memberId, request.clientId) : request.workspaceId;
@@ -307,12 +310,21 @@ export class DeviceShareHost {
     const guard = setInterval(() => { if (!valid()) abort.abort(); }, 500);
     try {
       if (request.op === 'prepare') {
-        const opened = await this.workspace.open(input.workingDir, input.useWorktree ? workspaceId : null, policy, abort.signal, input.projectRoot);
-        assert();
-        abort.signal.throwIfAborted();
-        atomicWriteFileSync(target, JSON.stringify({ input, ...opened }), { durable: true });
-        removedWorktrees.delete(target);
-        return prepared(opened.cwd, input.projectRoot && opened.worktreeProjectRoot);
+        const check = () => {
+          assert();
+          abort.signal.throwIfAborted();
+          const current = file(target, allocation);
+          if (current && removedWorktrees.get(target) !== hash(current)) denied();
+        };
+        return await prepareDeviceShare(this.folder(shareId), member, workspaceId, request, check, async preparation => {
+          const opened = await this.workspace.open(input.workingDir, input.useWorktree ? workspaceId : null,
+            policy, abort.signal, input.projectRoot, preparation);
+          if (preparation) preparation.check();
+          else check();
+          atomicWriteFileSync(target, JSON.stringify({ input, ...opened }), { durable: true });
+          removedWorktrees.delete(target);
+          return prepared(opened.cwd, input.projectRoot && opened.worktreeProjectRoot);
+        });
       }
       if (!existing) return denied();
       if (request.op === 'release') {
