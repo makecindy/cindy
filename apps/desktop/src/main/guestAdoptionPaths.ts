@@ -34,11 +34,15 @@ export function guestAdoptionPathMatcher(paths: readonly string[]): (value: stri
 }
 
 export function guestAdoptionPathMapper(workspaces: readonly GuestAdoptionWorkspace[]) {
-  const roots = workspaces.map(({ source, target, excluded }) => ({
-    source: workingDirComparisonKey(source)!,
-    target,
-    excluded: (excluded ?? []).map((entry) => workingDirComparisonKey(entry)!),
-  }));
+  const roots = workspaces.map(({ source, target, excluded }) => {
+    const sourceKey = workingDirComparisonKey(source)!;
+    return {
+      sourceKey,
+      sourceSegmentCount: sourceKey.split('/').length,
+      target,
+      excluded: (excluded ?? []).map((entry) => workingDirComparisonKey(entry)!),
+    };
+  });
   return (value: string): string => {
     const prefix = /^(?:project:)?local:|^project:/.exec(value)?.[0] ?? '';
     const raw = value.slice(prefix.length);
@@ -46,12 +50,12 @@ export function guestAdoptionPathMapper(workspaces: readonly GuestAdoptionWorksp
     if (!normalized || !path.isAbsolute(normalized)) return value;
     const absolute = normalizeWorkingDirForStorage(path.normalize(normalized))!;
     const key = workingDirComparisonKey(absolute);
-    for (const { source, target, excluded } of roots) {
-      if (matchesRoot(key, source)) {
+    for (const { sourceKey, sourceSegmentCount, target, excluded } of roots) {
+      if (matchesRoot(key, sourceKey)) {
         if (excluded.some((skip) => matchesRoot(key, skip))) return value;
-        const suffix = absolute.slice(source.length);
-        if (!prefix) return suffix ? path.join(target, suffix.slice(1)) : target;
-        return prefix + normalizeWorkingDirForStorage(target) + suffix;
+        const suffix = absolute.split('/').slice(sourceSegmentCount).join('/');
+        if (!prefix) return suffix ? path.join(target, suffix) : target;
+        return prefix + normalizeWorkingDirForStorage(target) + (suffix ? '/' + suffix : '');
       }
     }
     return value;
