@@ -1281,6 +1281,10 @@ describe('background Bash lifecycle', () => {
       expect(onBackgroundJobExit).toHaveBeenCalledTimes(1);
     } finally {
       await executor.close();
+    }
+  });
+});
+
 describe('shell output formatting and spillover', () => {
   const nodeBin = `"${process.execPath.replace(/\\/g, '/')}"`;
 
