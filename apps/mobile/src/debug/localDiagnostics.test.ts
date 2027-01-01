@@ -58,7 +58,105 @@ beforeEach(() => {
   files.share.mockReset().mockResolvedValue(undefined);
   files.available.mockReset().mockResolvedValue(true);
 });
+
+function recordedLoopStalls() {
+  return files.append.mock.calls.flatMap(([batch]) => batch.trim().split("\n"))
+    .filter(Boolean).map(line => JSON.parse(line)).filter(row => row.args[0] === "loop stall");
+}
+
 describe("local journal persistence", () => {
+  it("attributes a four-second local loop stall without automatic diagnostics", async () => {
+    vi.useFakeTimers();
+    let monotonic = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+    const log = await import("./localDiagnostics");
+    const { timedStallWork } = await import("./stallWork");
+    const addHomeWork = timedStallWork("home_build", (ms: number) => { monotonic += ms; });
+    const addNotifyWork = timedStallWork("store_notify", (ms: number) => { monotonic += ms; });
+    const stop = log.startLocalDiagnostics();
+    const sample = async (idleMs: number) => {
+      monotonic += idleMs;
+      await vi.advanceTimersByTimeAsync(250);
+      await log.flushDiagnostics();
+      return recordedLoopStalls();
+    };
+    try {
+      await log.hydrateDiagnostics();
+      timedStallWork("home_build", () => {
+        monotonic += 1_000;
+        addNotifyWork(1_500);
+      })();
+      addNotifyWork(1_500);
+      const stalls = await sample(250);
+      expect(stalls).toHaveLength(1);
+      expect(stalls[0].args[1]).toMatchObject({ lagMs: 4_000, phase: "store_notify", phaseMs: 3_000 });
+      addHomeWork(200);
+      await sample(50);
+      const empty = await sample(1_250);
+      expect(empty).toHaveLength(2);
+      expect(empty[1].args[1]).toMatchObject({ lagMs: 1_000 });
+      expect(empty[1].args[1]).not.toHaveProperty("phase");
+      addHomeWork(400);
+      await log.setDiagnosticsEnabled(false);
+      expect(vi.getTimerCount()).toBe(0);
+      clock.mockClear();
+      addHomeWork(4_000);
+      expect(clock).not.toHaveBeenCalled();
+      await log.setDiagnosticsEnabled(true);
+      const restarted = await sample(1_250);
+      expect(restarted).toHaveLength(3);
+      expect(restarted[2].args[1]).not.toHaveProperty("phase");
+    } finally {
+      stop();
+      clock.mockRestore();
+    }
+  });
+
+  it.each([false, true])("preserves the automatic stall window with local recording %s", async (recording) => {
+    vi.useFakeTimers();
+    vi.stubEnv("EXPO_PUBLIC_CINDY_DIAGNOSTICS", recording ? "1" : "0");
+    let monotonic = 0;
+    let automaticNow = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+    const log = await import("./localDiagnostics");
+    const { timedStallWork } = await import("./stallWork");
+    const { startSevereJsStallMonitor } = await import("./jsStallWatchdog");
+    const stopLocal = log.startLocalDiagnostics();
+    let automaticTick = () => {};
+    const report = vi.fn();
+    const stopAutomatic = startSevereJsStallMonitor(report, {
+      now: () => automaticNow,
+      getAppState: () => "active",
+      subscribeAppState: () => ({ remove() {} }),
+      setInterval: callback => { automaticTick = callback; },
+      clearInterval: () => {},
+    }, { reportHealth: vi.fn() });
+    const advanceWork = (ms: number) => { monotonic += ms; automaticNow += ms; };
+    try {
+      await log.hydrateDiagnostics();
+      timedStallWork("home_build", advanceWork)(200);
+      monotonic += 50;
+      await vi.advanceTimersByTimeAsync(250);
+      timedStallWork("store_notify", advanceWork)(4_000);
+      monotonic += 250;
+      await vi.advanceTimersByTimeAsync(250);
+      await log.flushDiagnostics();
+      const stalls = recordedLoopStalls();
+      expect(stalls.map(row => row.args[1])).toEqual(recording
+        ? [expect.objectContaining({ lagMs: 4_000, phase: "store_notify", phaseMs: 4_000 })]
+        : []);
+      automaticNow += 1_800;
+      await log.setDiagnosticsEnabled(false);
+      automaticTick();
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(report).toHaveBeenCalledWith(5_000, expect.objectContaining({ home_build: 200, store_notify: 4_000 }));
+    } finally {
+      stopAutomatic();
+      stopLocal();
+      clock.mockRestore();
+    }
+  });
+
   it("restores an unexpired card deadline and stops at the deadline", async () => {
     vi.useFakeTimers();
     const now = Date.now();
