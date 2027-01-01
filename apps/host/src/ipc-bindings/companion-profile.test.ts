@@ -835,3 +835,49 @@ test('retries a breaker-paused ordinary invitation through the Host IPC even whe
   assert.ok(completed.sessionId);
   assert.equal(JSON.parse(completed.json).invitation?.stage, 'ready');
 });
+
+test('does not penalize hold-invalidated Host invitations with persistence backoff on quick hold release', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const client = getDbClient();
+  const botId = 'hold-invalidated-invitation';
+  const writer = createHostCompanionProfileWriter({ ...host.ports, profileDir: host.profileDir,
+    captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
+    queueBotInvitation() {},
+  });
+  await writer.createBotProfile({ id: botId, name: 'Hold invalidated', prepareInvitation: true,
+    userContextSource: 'Hold context', capabilities: { projectMode: true, modelChain: [staleGroupRoute] } });
+
+  const readProfile = async () => (await client.drizzle.select({ json: botProfileVersions.capabilitiesJson, sessionId: botProfiles.canonicalSessionId })
+    .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
+      eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, botId)))[0];
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    await recoverHostCompanionInvitations(host.profileDir, host.ports, botId);
+    host.hold(true);
+    await flushMicrotasks();
+    assert.equal(isBotInvitationPersistencePaused(botId, client), false);
+    assert.equal(JSON.parse((await readProfile()).json).invitation?.stage, 'skills');
+
+    host.hold(false);
+    t.mock.timers.tick(500);
+    const ready = Promise.withResolvers<void>();
+    host.ports.onChanged = id => {
+      if (id !== botId) return;
+      void readProfile().then(profile => {
+        if (profile && JSON.parse(profile.json).invitation?.stage === 'ready') ready.resolve();
+      }).catch(ready.reject);
+    };
+    await recoverHostCompanionInvitations(host.profileDir, host.ports, botId);
+    await ready.promise;
+    const completed = await readProfile();
+    assert.ok(completed.sessionId);
+    assert.equal(JSON.parse(completed.json).invitation?.stage, 'ready');
+  } finally {
+    t.mock.timers.reset();
+  }
+});

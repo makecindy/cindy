@@ -746,6 +746,92 @@ describe('companion invitation with SQLite and real skill files', () => {
       vi.useRealTimers();
     }
   });
+
+  it('treats invalidated write admission as cancellation without recording persistence backoff', async () => {
+    vi.useFakeTimers();
+    const holdError = () => createIpcError('PRECONDITION_FAILED', 'Profile ownership changed while the request was waiting');
+    const txSpy = vi.fn(async (name: string, args: unknown, _opts?: unknown, assertWritable?: () => void) => {
+      assertWritable?.();
+      return runWorkerTx(sqlite, { name, args });
+    });
+    try {
+      h.client = { drizzle: drizzle(sqlite), tx: txSpy };
+      seed({ stage: 'avatar', avatarRequested: false });
+      let held = false;
+      const assertWritable = () => {
+        if (held) throw holdError();
+      };
+
+      enqueueBotInvitation('bot-1', {
+        assertWritable,
+        createCanonicalSession: async () => ({ canonicalSessionId: 'chat-1' }),
+        broadcastProfileChanged: h.broadcast,
+        getUserName: () => h.userName,
+      });
+      held = true;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(txSpy).not.toHaveBeenCalled();
+      expect(isBotInvitationPersistencePaused('bot-1')).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+
+      held = false;
+      await vi.advanceTimersByTimeAsync(500);
+      queueBotInvitation('bot-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state().stage).toBe('ready');
+      expect(h.createMessage).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-arms a pending persistence retry when the prior scheduled task is invalidated', async () => {
+    vi.useFakeTimers();
+    let remainingFailures = 1;
+    const txSpy = vi.fn(async (name: string, args: unknown, _opts?: unknown, assertWritable?: () => void) => {
+      assertWritable?.();
+      if (name === 'bots.updateProfile' && remainingFailures > 0) {
+        remainingFailures -= 1;
+        throw new Error('SQLITE_BUSY: database is locked');
+      }
+      return runWorkerTx(sqlite, { name, args });
+    });
+    try {
+      h.client = { drizzle: drizzle(sqlite), tx: txSpy };
+      seed({ stage: 'avatar', avatarRequested: false });
+      let generation = 0;
+      const enqueueForGeneration = (expectedGeneration: number) => enqueueBotInvitation('bot-1', {
+        assertWritable() {
+          if (generation !== expectedGeneration) {
+            throw createIpcError('PRECONDITION_FAILED', 'Profile ownership changed while the request was waiting');
+          }
+        },
+        createCanonicalSession: async () => ({ canonicalSessionId: 'chat-1' }),
+        broadcastProfileChanged: h.broadcast,
+        getUserName: () => h.userName,
+      });
+
+      enqueueForGeneration(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      expect(state().stage).toBe('avatar');
+
+      generation = 1;
+      await vi.advanceTimersByTimeAsync(1_000);
+      enqueueForGeneration(1);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(txSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state().stage).toBe('ready');
+      expect(txSpy).toHaveBeenCalledTimes(3);
+      expect(h.createMessage).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('generated character validation', () => {

@@ -257,16 +257,6 @@ export function queueBotInvitation(
     if (retry) existing.retry = true;
     return;
   }
-  const failureState = persistFailuresByClient.get(client)?.get(key);
-  if (!retry && failureState) {
-    if (failureState.count >= MAX_PERSIST_FAILURES || Date.now() < failureState.nextRetryAt) {
-      return;
-    }
-  }
-  cancelPersistRetry(key);
-  if (retry && failureState) {
-    failureState.retrying = true;
-  }
   const assertOwner = () => {
     if (
       isAppSessionBoundaryPending() ||
@@ -274,14 +264,36 @@ export function queueBotInvitation(
       getDbClient() !== client
     )
       throw new Error('INVITATION_OWNER_CHANGED');
-    callbacks.assertWritable?.();
+    try {
+      callbacks.assertWritable?.();
+    } catch {
+      throw new Error('INVITATION_OWNER_CHANGED');
+    }
   };
+  let profilePrepared = false;
   const task: InvitationTask = { retry: retry || existing?.retry === true, run,
     isCurrent() {
       try { assertOwner(); return true; } catch { return false; }
     },
   };
-  let profilePrepared = false;
+  const failureState = persistFailuresByClient.get(client)?.get(key);
+  if (!retry && failureState) {
+    if (failureState.count >= MAX_PERSIST_FAILURES) {
+      return;
+    }
+    const remainingMs = failureState.nextRetryAt - Date.now();
+    if (remainingMs > 0) {
+      const scheduled = waitingForPersistRetry.get(key);
+      if ((!scheduled || !scheduled.task.isCurrent()) && task.isCurrent()) {
+        schedulePersistRetry(key, task, remainingMs);
+      }
+      return;
+    }
+  }
+  cancelPersistRetry(key);
+  if (retry && failureState) {
+    failureState.retrying = true;
+  }
   waitingForModel.delete(key);
   pending.set(key, task);
   drainInvitations();
@@ -336,7 +348,7 @@ export function queueBotInvitation(
     try {
       first = await load();
     } catch (error) {
-      if (isAbortedInvitationError(error)) {
+      if (isAbortedInvitationError(error) || !task.isCurrent()) {
         clearPersistFailure(client, key);
         return;
       }
@@ -571,7 +583,7 @@ export function queueBotInvitation(
       });
     } catch (error) {
       openingWriteFailures.delete(invitationId);
-      if (isAbortedInvitationError(error)) {
+      if (isAbortedInvitationError(error) || !task.isCurrent()) {
         clearPersistFailure(client, key);
         return;
       }
@@ -592,7 +604,9 @@ export function queueBotInvitation(
       try {
         await save({ stage: 'failed' });
       } catch (saveError) {
-        if (!isAbortedInvitationError(saveError)) {
+        if (isAbortedInvitationError(saveError) || !task.isCurrent()) {
+          clearPersistFailure(client, key);
+        } else {
           recordAndNotifyPersistFailure();
         }
       }
