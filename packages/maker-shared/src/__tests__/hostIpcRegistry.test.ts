@@ -72,6 +72,16 @@ describe('host IPC registry', () => {
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
+  it('reserves the project root for shared project preparation', () => {
+    const input = { op: 'prepare', clientId: 'task', shareId: 'share', workingDir: '/repo/sub', useWorktree: false, permissionMode: 'ask' };
+    const legacy = findHostIpcEntry('device-share:manage')!;
+    const project = findHostIpcEntry('device-share:prepare-project')!;
+    expect(checkHostIpcArgs(legacy, [input])).toBeNull();
+    expect(checkHostIpcArgs(legacy, [{ ...input, projectRoot: '/repo' }])).not.toBeNull();
+    expect(checkHostIpcArgs(project, [input])).not.toBeNull();
+    expect(checkHostIpcArgs(project, [{ ...input, projectRoot: '/repo' }])).toBeNull();
+  });
+
   it('reserves saved header references for connection test v2', () => {
     const channel = 'maker:provider:test-connection';
     const args = [{ kind: 'adhoc', savedProviderId: 'fixture',

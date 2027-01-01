@@ -2,6 +2,10 @@ import { hiddenChatGroupsAction, runHiddenChatGroups } from '../../../desktop/sr
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createGroupThreadWrites } from '../../../desktop/src/main/maker-ipc/groupThreadWritesCore.js';
+import { createTaskImageDelivery } from '../../../desktop/src/main/cindy-media/taskImageDeliveryCore.js';
+import { prepareChatReplyFiles } from '../../../desktop/src/main/maker-ipc/chatServerReplyFiles.js';
+import { createChatReplyImagePreparer } from '../../../desktop/src/main/maker-ipc/chatServerReplyImagesCore.js';
+import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostCompanionMedia } from './companion-media.js';
 import { hostOutbound } from '../outbound.mjs';
 import { parseGroupRepository } from '../../../desktop/src/shared/botGroupChat.js';
@@ -1618,6 +1622,15 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       personalListSyncedAt = now();
     }
   }
+  const agentImageDelivery = createTaskImageDelivery({
+    ...hostMediaJournal,
+    ingestMedia: (...args) => hostMediaIngest.ingestMedia(...args),
+  });
+  const agentReplyImages = createChatReplyImagePreparer({
+    blobStore: hostBlobStore,
+    db: () => getDbClient(),
+    materializeTaskImageTextResult: (...args) => agentImageDelivery.materializeTaskImageTextResult(...args),
+  });
   const agentTools = createChatServerAgentTools({
     ...(ports.uploadGroupAvatar && { groupAvatar: {
       upload: (image, check, signal) => {
@@ -1678,6 +1691,30 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     },
     assistantSessions: () => (execution?.current() ? execution.assistantSessions() : {}),
     taskCards: () => ({}),
+    uploadMedia: async (...args) => {
+      const endpoint = ports.endpoint?.();
+      if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+      const scopeCurrent = captureScope();
+      const assertWritable = () => {
+        if (!scopeCurrent() || ports.profileHeld()) throw new Error('OWNER_CHANGED');
+      };
+      const media = createHostCompanionMedia(
+        (route, method, body, actorId) => agentRequest(route, method, body, actorId),
+        () => scopeCurrent() && !ports.profileHeld(),
+        endpoint,
+        (url, init) => hostOutbound.outboundFetch(url, init, assertWritable),
+      );
+      try {
+        return await media.upload(...args);
+      } finally {
+        media.dispose();
+      }
+    },
+    attachments: {
+      blobStore: hostBlobStore,
+      prepareReplyFiles: (...args) => prepareChatReplyFiles(...args),
+      prepareReplyImages: (...args) => agentReplyImages(...args),
+    },
   });
   const hostAgentTools: typeof agentTools = {
     ...agentTools,

@@ -29,7 +29,7 @@ export {
 
 const DEFAULT_DEPS: XaiModelDiscoveryDeps = {
   fetchImpl: outboundFetch,
-  getAccessToken: getGrokAccessToken,
+  getAccessToken: () => getGrokAccessToken('xai', { trigger: 'background' }),
   peekAccessToken: peekGrokAccessToken,
   hasLogin: hasGrokOAuthLogin,
   getConnectionSource: () =>

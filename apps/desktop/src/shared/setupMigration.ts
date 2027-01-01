@@ -29,7 +29,6 @@ export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'language',
   'notifications.enabled',
   'notifications.feishuEnabled',
-  'notifications.strongReminderEnabled',
   'notifications.wecomGroupEnabled',
   'notifications.agentIslandEnabled',
   'notifications.agentIslandLiveActivity',

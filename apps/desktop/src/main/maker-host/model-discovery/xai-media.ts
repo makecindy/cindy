@@ -15,7 +15,7 @@ export * from './xaiMediaDiscoveryCore.js';
 const log = createLogger('model-discovery:xai-media');
 const discovery = createXaiMediaDiscovery({
   hasOAuthLogin: () => hasGrokOAuthLogin(),
-  getAccessToken: () => getGrokAccessToken(),
+  getAccessToken: () => getGrokAccessToken('xai', { trigger: 'background' }),
   getCredentialGeneration: () => getGrokOAuthCredentialGeneration(),
   getOwnerScopeKey: () => activeOwnerScopeKey(),
   isOwnerBoundaryPending: () => isAppSessionBoundaryPending(),

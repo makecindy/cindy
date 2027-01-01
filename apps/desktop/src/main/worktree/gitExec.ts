@@ -121,6 +121,7 @@ export interface GitExecOpts {
   idleTimeoutMs?: number;
   deadlineAtMs?: number;
   signal?: AbortSignal;
+  abortKillGraceMs?: number;
   assertBeforeSpawn?: () => void;
   onSpawn?: (pid: number) => void;
   onStderrLine?: (line: string) => void;
@@ -633,18 +634,23 @@ function execSelectedGit(
 
     function startTreeCleanup(
       createFailure: (treeConfirmedGone: boolean) => GitExecError,
+      killGraceMs = POSIX_KILL_GRACE_MS,
     ): void {
       if (timedOut || settled) return;
       timedOut = true;
       const finishCleanup = (treeConfirmedGone: boolean) =>
         rejectWithGitError(createFailure(treeConfirmedGone));
-      finishWatchdog = setTimeout(() => finishCleanup(false), KILL_CLEANUP_BUDGET_MS);
+      const cleanupBudgetMs = killGraceMs < POSIX_KILL_GRACE_MS
+        ? Math.max(killGraceMs * 2, 300)
+        : KILL_CLEANUP_BUDGET_MS;
+      finishWatchdog = setTimeout(() => finishCleanup(false), cleanupBudgetMs);
       finishWatchdog.unref?.();
       if (process.platform === 'win32') {
         void (async () => {
           const rootPid = child.pid;
+          const snapshotTimeoutMs = Math.min(WIN32_SNAPSHOT_TIMEOUT_MS, cleanupBudgetMs);
           const preKillTable =
-            rootPid != null ? await queryWin32ProcessTable(WIN32_SNAPSHOT_TIMEOUT_MS) : null;
+            rootPid != null ? await queryWin32ProcessTable(snapshotTimeoutMs) : null;
           if (preKillTable === null || rootPid == null) {
             killProcessTree(child.pid, child, () => {
               if (settled) return;
@@ -725,23 +731,29 @@ function execSelectedGit(
         finishCleanup(true);
         return;
       }
+      const pollIntervalMs = killGraceMs < POSIX_KILL_GRACE_MS
+        ? Math.min(25, Math.max(10, Math.floor(killGraceMs / 4)))
+        : POSIX_GROUP_POLL_INTERVAL_MS;
       groupPoll = setInterval(() => {
         if (groupEmpty()) finishCleanup(true);
-      }, POSIX_GROUP_POLL_INTERVAL_MS);
+      }, pollIntervalMs);
       groupPoll.unref?.();
       reaper = setTimeout(() => {
         killProcessTree(child.pid, child, () => {
           if (groupEmpty()) finishCleanup(true);
         });
-      }, POSIX_KILL_GRACE_MS);
+      }, killGraceMs);
       reaper.unref?.();
     }
 
+    const abortKillGraceMs = opts?.abortKillGraceMs !== undefined && opts.abortKillGraceMs >= 0
+      ? opts.abortKillGraceMs
+      : POSIX_KILL_GRACE_MS;
     abortListener = () => startTreeCleanup((treeConfirmedGone) => new GitExecError({
       args, exitCode: null, stdout: '',
       stderr: treeConfirmedGone ? 'cancelled; process tree terminated' : 'cancelled; process tree cleanup unconfirmed',
       aborted: true, cleanupUnconfirmed: !treeConfirmedGone,
-    }));
+    }), abortKillGraceMs);
     if (!settled) {
       opts?.signal?.addEventListener('abort', abortListener, { once: true });
       if (opts?.signal?.aborted) abortListener();

@@ -249,6 +249,26 @@ describe('BotSessionContentHeader', () => {
     expect(screen.getByRole('button', { name: 'bots.groupChat.server.thread.openIndex' }).textContent).toBe('');
   });
 
+  it.each([true, false])('puts pinned topics between the name and the actions (actions in the header: %s)', (showActions) => {
+    const open = vi.fn();
+    const chatBot = { ...bot, sessionId: 'sess-1' };
+    const topic = { sessionId: 'topic-1', rootSessionId: chatBot.sessionId, rootClientId: 'root-1', title: '全局进度', unread: true };
+    const { rerender } = render(<BotSessionContentHeader bot={chatBot} showActions={showActions} pinned={{ topics: [topic], open }} />);
+    const pill = screen.getByTestId('bot-pinned-topic');
+    const follows = (before: Element, after: Element) =>
+      Boolean(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(screen.getByText(chatBot.name), pill)).toBe(true);
+    if (showActions) expect(follows(pill, screen.getByText('bots.glance.open'))).toBe(true);
+    expect(appRegionOf(pill)).toBe('no-drag');
+    expect(appRegionOf(screen.getByTestId('bot-pinned-topics'))).toBe('');
+    fireEvent.click(pill);
+    expect(open).toHaveBeenCalledExactlyOnceWith(topic);
+    expect(navigate).not.toHaveBeenCalled();
+
+    rerender(<BotSessionContentHeader bot={chatBot} showActions={showActions} pinned={{ topics: [], open }} />);
+    expect(screen.queryByTestId('bot-pinned-topics')).toBeNull();
+  });
+
   it('keeps voice startup in the composer and configuration behind settings', () => {
     render(<BotSessionContentHeader bot={bot} />);
     expect(screen.queryByRole('button', { name: 'bots.voiceMode.title' })).toBeNull();

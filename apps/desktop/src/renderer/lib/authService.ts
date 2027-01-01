@@ -1,6 +1,6 @@
 import type { AuthFlowState } from '@cindy/auth-client';
 import {
-  readHostUnavailableReason,
+  readHostUnavailable,
   type HostUnavailable,
 } from '../../shared/hostStartFailure';
 import type {
@@ -113,8 +113,8 @@ function normalizeAuthState(raw: Awaited<ReturnType<typeof window.electronAPI.au
 }
 
 function hostUnavailableField(raw: { hostUnavailable?: unknown }): { hostUnavailable?: HostUnavailable } {
-  const reason = readHostUnavailableReason(raw);
-  return reason ? { hostUnavailable: { reason } } : {};
+  const unavailable = readHostUnavailable(raw);
+  return unavailable ? { hostUnavailable: unavailable } : {};
 }
 
 export function createAuthService(): AuthService {
