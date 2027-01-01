@@ -1314,6 +1314,58 @@ describe('retained tool result readback', () => {
       checks: [{ token: singleGrantAlias, sha256: sha256('mid-await-a') }],
     }, 'verify', false))).toBe('PERMISSION_DENIED');
 
+    const OVERLAP_SHARED = '1212121212121212';
+    const OVERLAP_FIRST_ONLY = '3434343434343434';
+    const OVERLAP_SECOND_ONLY = '5656565656565656';
+    store.put(OVERLAP_SHARED, {
+      sessionId: 'session-overlap', toolUseId: '', file: keepFile('overlap-shared'), chars: 14, point: 'will-model-request',
+    });
+    store.put(OVERLAP_FIRST_ONLY, {
+      sessionId: 'session-overlap', toolUseId: '', file: keepFile('overlap-first'), chars: 13, point: 'will-model-request',
+    });
+    store.put(OVERLAP_SECOND_ONLY, {
+      sessionId: 'session-overlap', toolUseId: '', file: keepFile('overlap-second'), chars: 14, point: 'will-model-request',
+    });
+    const overlapDelivery1 = async () => true;
+    const overlapDelivery2 = async () => true;
+    const overlap1Shared = store.bindCompanionReader(OVERLAP_SHARED, {
+      grant: 'grant-overlap', pluginId: 'dashboard', isCurrent: overlapDelivery1,
+    })!;
+    const overlap1Only = store.bindCompanionReader(OVERLAP_FIRST_ONLY, {
+      grant: 'grant-overlap', pluginId: 'dashboard', isCurrent: overlapDelivery1,
+    })!;
+    const overlap2Shared = store.bindCompanionReader(OVERLAP_SHARED, {
+      grant: 'grant-overlap', pluginId: 'dashboard', isCurrent: overlapDelivery2,
+    })!;
+    const overlap2Only = store.bindCompanionReader(OVERLAP_SECOND_ONLY, {
+      grant: 'grant-overlap', pluginId: 'dashboard', isCurrent: overlapDelivery2,
+    })!;
+    expect(overlap2Shared).not.toBe(overlap1Shared);
+    expect(body(await lifecycleCall(f, store, {
+      checks: [
+        { token: overlap1Shared, sha256: sha256('overlap-shared') },
+        { token: overlap1Only, sha256: sha256('overlap-first') },
+      ],
+    }, 'verify', false))).toEqual({
+      ok: true,
+      results: [
+        { token: overlap1Shared, status: 'match', chars: 14 },
+        { token: overlap1Only, status: 'match', chars: 13 },
+      ],
+    });
+    expect(body(await lifecycleCall(f, store, {
+      checks: [
+        { token: overlap2Shared, sha256: sha256('overlap-shared') },
+        { token: overlap2Only, sha256: sha256('overlap-second') },
+      ],
+    }, 'verify', false))).toEqual({
+      ok: true,
+      results: [
+        { token: overlap2Shared, status: 'match', chars: 14 },
+        { token: overlap2Only, status: 'match', chars: 14 },
+      ],
+    });
+
     granted = false;
     expect(code(await lifecycleCall(f, store, {
       checks: [{ token: aliasA, sha256: sha256('first-payload') }],

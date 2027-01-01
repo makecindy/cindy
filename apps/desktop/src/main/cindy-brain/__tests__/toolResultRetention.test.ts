@@ -213,6 +213,26 @@ describe('tool result retention store', () => {
     expect(retention.verify('7777777777777777', sha256('second-uncached-item'), 'owner-a')).toEqual({
       status: 'match', chars: 'second-uncached-item'.length,
     });
+
+    rmSync(extraFile, { force: true });
+    expect(retention.verify('7777777777777777', sha256('second-uncached-item'), 'owner-a')).toEqual({
+      status: 'unavailable', chars: 0,
+    });
+
+    const replacedFile = keep('mutated-payload');
+    retention.put('8888888888888888', {
+      sessionId: 's1', toolUseId: '', file: replacedFile, chars: 'mutated-payload'.length, ownerId: 'owner-a', point: 'will-model-request',
+    });
+    expect(retention.verify('8888888888888888', sha256('mutated-payload'), 'owner-a')).toEqual({
+      status: 'match', chars: 'mutated-payload'.length,
+    });
+    writeFileSync(replacedFile, Buffer.from('changed-payload', 'utf16le'));
+    expect(retention.verify('8888888888888888', sha256('mutated-payload'), 'owner-a')).toEqual({
+      status: 'mismatch', chars: 'changed-payload'.length,
+    });
+    expect(retention.verify('8888888888888888', sha256('changed-payload'), 'owner-a')).toEqual({
+      status: 'match', chars: 'changed-payload'.length,
+    });
   });
 
   it('skips writing retained tool results when host byte cap is exceeded', async () => {
