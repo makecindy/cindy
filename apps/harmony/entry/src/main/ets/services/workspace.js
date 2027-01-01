@@ -1999,14 +1999,14 @@ export class Workspace {
     this.show({ paused: false });
     try { await this.invoke('maker:input:resume', [this.state.task], version); }
     catch (error) {
-      this.taskStop.resumed(false);
+      this.taskStop.resumed(starting, false);
       if (version === this.version) {
         if (this.taskStop.starting === starting) this.taskStop.clearStart();
         this.show({ paused: this.queuePaused && !!this.queuedItems.length });
       }
       throw error;
     }
-    this.taskStop.resumed(true);
+    this.taskStop.resumed(starting, true);
     await this.refreshInput(version);
     this.scheduleHistory();
   }
@@ -3467,10 +3467,10 @@ export class Workspace {
         if (this.taskStop.starting === starting) this.taskStop.clearStart();
       });
     } catch (error) {
-      this.taskStop.resumed(false);
+      this.taskStop.resumed(starting, false);
       throw error;
     }
-    this.taskStop.resumed(true);
+    this.taskStop.resumed(starting, true);
     if (result && typeof result === 'object') queueProjection(this, result);
     else await this.reconcile(version);
   }

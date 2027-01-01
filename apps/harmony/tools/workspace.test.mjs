@@ -5286,6 +5286,16 @@ test('a Stop pressed while Resume is still travelling is sent again once the com
   assert.ok(host.calls.findLastIndex(call => call.channel === 'maker:input:stop') > host.calls.findIndex(call => call.channel === 'maker:input:resume'));
 });
 
+test('a late answer to an older Resume does not clear a newer pending Resume', async t => {
+  const { ws } = await respondingWorkspace(t);
+  const older = ws.taskStop.resume();
+  const newer = ws.taskStop.resume();
+  ws.taskStop.resumed(older, false);
+  assert.equal(ws.taskStop.resuming, newer.message);
+  ws.taskStop.resumed(newer, true);
+  assert.equal(ws.taskStop.resuming, undefined);
+});
+
 test('a Resume that is not accepted does not send Stop again', async t => {
   const { ws, hold, count } = await respondingWorkspace(t);
   const resume = hold('maker:input:resume');

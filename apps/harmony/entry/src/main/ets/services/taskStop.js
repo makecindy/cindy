@@ -150,19 +150,23 @@ export class TaskStop {
   resume() {
     this.request.end();
     this.resuming?.settle(false);
-    this.resuming = outgoingMessage('resume');
-    return this.start();
+    const starting = this.start();
+    starting.message = this.resuming = outgoingMessage('resume');
+    return starting;
   }
-  resumed(delivered) {
-    const message = this.resuming;
-    this.resuming = undefined;
-    message?.settle(delivered);
+  // Settles only the resume that `starting` belongs to, so a late answer never clears a newer resume.
+  resumed(starting, delivered) {
+    const message = starting?.message;
+    if (!message) return;
+    if (this.resuming === message) this.resuming = undefined;
+    message.settle(delivered);
   }
   reset() {
     this.request.end();
     this.clearStart();
     this.outgoing = undefined;
-    this.resumed(false);
+    this.resuming?.settle(false);
+    this.resuming = undefined;
     for (const message of this.messages.values()) message.settle(false);
     this.messages.clear();
   }
