@@ -903,7 +903,9 @@ const profileOccupancy = await startHostProfileCutover(profileDir, cutoverStartu
     const exitCode = managedCutoverExitCode(managedPhase, error);
     if (exitCode !== undefined) {
       if (exitCode === 75) {
-        recordManagedCutoverRestart(resolveHostAppDataDir(), resolveHostRegion(), profileDir, managedPhase, error);
+        try {
+          recordManagedCutoverRestart(resolveHostAppDataDir(), resolveHostRegion(), profileDir, managedPhase, error);
+        } catch {}
       }
       process.exit(exitCode);
     }

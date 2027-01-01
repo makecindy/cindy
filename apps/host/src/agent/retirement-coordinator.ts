@@ -22,7 +22,7 @@ import { readManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks } from './managedSkillLinksCore.js';
 import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
-import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
+import { sameLockedDbStat, type LockedWalIndex, type ProfileCutover, type RetirementEvidence } from './handover-admission.js';
 
 export interface WriterBoot {
   machine: string;
@@ -465,7 +465,11 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
       if (directory === root && /^cindy-.+\.db-(?:wal|journal)$/.test(name) && stat.isFile() && stat.size === 0n) continue;
       if (original && directory === root && /^cindy-.+\.db$/.test(name) && !names.has(name + '-shm') && lockedWalIndex?.(path))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
-      const encoded = encodeFields(path, stat);
+      const dbShift = original && directory === root && /^cindy-.+\.db$/.test(name)
+        ? lockedWalIndex?.dbCtimeShift?.(path)
+        : undefined;
+      const effectiveStat = dbShift && sameLockedDbStat(stat, dbShift.after) ? dbShift.before : stat;
+      const encoded = encodeFields(path, effectiveStat);
       if (directory === root && /^cindy-.+\.db-shm$/.test(name) && stat.isFile()) {
         const locked = original && lockedWalIndex?.(path.slice(0, -4));
         if (original && locked) {
@@ -478,7 +482,7 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
         }
         if (stat.nlink === 1n) shm.set(path, encoded);
       }
-      include(path, stat, encoded);
+      include(path, effectiveStat, encoded);
       if (stat.isDirectory()) {
         if (realpathSync.native(path) !== path) throw new AdmissionError('HANDOVER_UNVERIFIED');
         await visitFolder(path);

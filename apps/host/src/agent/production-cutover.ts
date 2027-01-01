@@ -524,12 +524,21 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         const writer = new Database(retiredWriterPath(profile, owner), { timeout: 0, fileMustExist: true });
         try { writer.exec('BEGIN EXCLUSIVE'); } finally { writer.close(); }
       }),
-      cutover: { ...proof, sealRetirement() {
-        verifyReceipt();
-        db.exec('DELETE FROM clean_exit');
-        proof.sealRetirement?.();
-        admitted = true;
-      } }, signal,
+      cutover: {
+        ...proof,
+        async rememberRestartWitness(hostOwned?: boolean) {
+          verifyReceipt();
+          await proof.rememberRestartWitness?.(hostOwned);
+          verifyReceipt();
+          db.exec('DELETE FROM clean_exit');
+        },
+        sealRetirement() {
+          verifyReceipt();
+          db.exec('DELETE FROM clean_exit');
+          proof.sealRetirement?.();
+          admitted = true;
+        },
+      }, signal,
       clientBarrier: { ...barrier, async release() {} },
       async checkpoint(assertCanPublish?: () => void) {
         verifyReceipt();
