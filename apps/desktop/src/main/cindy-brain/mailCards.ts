@@ -160,6 +160,7 @@ export class MailCardService {
     if (htmlBytes > MAIL_CARD_MAX_BYTES) return reject('html-too-large', { callId: p.callId, bytes: htmlBytes });
     const result = this.deps.cards.handleCardUpdate(sender, {
       type: 'card-update', callId: p.callId, html, height: 100, v: 2,
+      ...(p.sourceCallId !== undefined ? { sourceCallId: p.sourceCallId } : {}),
       state: ['syncing', 'sending', 'deleting'].includes(mail.state) ? 'working' : 'done',
     }, true);
     if (!result.accepted) return reject('card-service-rejected', { callId: p.callId, cardReason: result.reason });

@@ -21,6 +21,7 @@ import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__t
 import { findHostIpcEntry, HOST_IPC_FAMILIES, HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { ghostsIpcBindings } from '../ipc-bindings/ghosts.js';
+import { PluginCallRecords } from '../../../desktop/src/main/cindy-brain/pluginCallRecordsCore.js';
 import { currentCallStore } from '../../../desktop/src/main/cindy-brain/pluginCallStore.js';
 import { getGhostCard, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { readGhostRecommendationEntries } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
@@ -2865,6 +2866,35 @@ test('host records authenticated plugin ack before result without treating trans
   assert.equal(row.status,'succeeded');
   assert.equal(browser.delivered.filter(item=>item.callId===callId).length,1);
   assert.equal(JSON.stringify(row).includes('PRIVATE_'),false);
+});
+
+test('Host recovers abandoned Desktop receipts on resume with the same database snapshot', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t);
+  const sessionId = 'sess-active';
+  await f.runtime.reconcile();
+  await currentCallStore().list(sessionId, 0);
+  f.setHeld(true);
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  const desktop = new PluginCallRecords(f.dbClient, () => {});
+  const task = { sessionId, ghostId: f.id, logicalGhostId: f.id, pluginName: 'Example', toolName: 'echo' };
+  const waiting = await desktop.register({ ...task, callId: 'desktop-waiting' });
+  const dispatching = await desktop.register({ ...task, callId: 'desktop-started' });
+  await dispatching.update('dispatch');
+  waiting.release();
+  dispatching.release();
+  f.setHeld(false);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  const store = currentCallStore();
+  const read = async () => (await store.list(sessionId, 0)).records;
+  const rows = await read();
+  assert.equal(rows.find(row => row.callId === 'desktop-waiting')?.status, 'delivery_failed');
+  assert.equal(rows.find(row => row.callId === 'desktop-waiting')?.errorCode, 'HOST_RESTARTED');
+  assert.equal(rows.find(row => row.callId === 'desktop-started')?.status, 'sent_receipt_unknown');
+  const fresh = await store.register({ ...task, callId: 'new-host-call' });
+  assert.equal((await store.stop({ sessionId, callId: 'new-host-call' })).changed, true);
+  fresh.release();
+  assert.equal(browser.delivered.some(row => row.type === 'tool-call'), false);
 });
 
 test('receipt writes stop at Desktop takeover and fresh calls work after resume', async t => {

@@ -1299,14 +1299,18 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     };
     return check;
   }
-  if (canWritePluginProjection() && !options.maintenance?.closed && getCurrentDbClientSnapshot()?.userId === options.ownerId && isHostWritable()) {
-    initializeCallStore(captureReceiptWriter());
+  function initializeReceiptGeneration() {
+    if (canWritePluginProjection() && !options.maintenance?.closed &&
+        getCurrentDbClientSnapshot()?.userId === options.ownerId && isHostWritable()) {
+      initializeCallStore(captureReceiptWriter(), delivery.signal);
+    }
   }
+  initializeReceiptGeneration();
   const dispatcher: HostGhostPipeDispatcher = new HostGhostPipeDispatcher({ getGhost, runtimeStateOf: id => runtime.stateOf(id),
     records: () => {
       const check = captureReceiptWriter();
       check();
-      initializeCallStore(check);
+      initializeCallStore(check, delivery.signal);
       const store = currentCallStore();
       return { register: data => store.register(data, check) };
     },
@@ -1633,6 +1637,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           return false;
         }
         restoring = null;
+        initializeReceiptGeneration();
         taskOrigins.reset(true);
         options.cindyVideos?.settlement.start();
         pipeQueries.resume();

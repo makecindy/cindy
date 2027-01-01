@@ -1,22 +1,25 @@
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { PluginCallRecords } from './pluginCallRecordsCore.js';
 
-const stores = new WeakMap<CurrentDbClientSnapshot, PluginCallRecords>();
+const stores = new WeakMap<CurrentDbClientSnapshot, {
+  generation?: AbortSignal;
+  service: PluginCallRecords;
+}>();
 
-export function initializeCallStore(recoveryGuard?: () => void) {
+export function initializeCallStore(recoveryGuard?: () => void, generation?: AbortSignal) {
   const db = getCurrentDbClientSnapshot();
-  if (db && !stores.has(db))
-    stores.set(
-      db,
-      new PluginCallRecords(db.client, () => {
-        if (getCurrentDbClientSnapshot() !== db) throw new Error('OWNER_CHANGED');
-      }, recoveryGuard),
-    );
+  if (!db) return;
+  const cached = stores.get(db);
+  if (cached && cached.generation === generation) return;
+  const service = new PluginCallRecords(db.client, () => {
+    if (getCurrentDbClientSnapshot() !== db) throw new Error('OWNER_CHANGED');
+  }, recoveryGuard);
+  stores.set(db, { generation, service });
 }
 
 export function currentCallStore() {
   const db = getCurrentDbClientSnapshot();
-  const service = db && stores.get(db);
+  const service = db && stores.get(db)?.service;
   if (!service) throw new Error('CALL_STORE_UNAVAILABLE');
   return service;
 }
