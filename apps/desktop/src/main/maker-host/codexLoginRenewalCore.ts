@@ -119,6 +119,7 @@ async function renew(authPath: string, current: CodexAuthFile, stale: (accessTok
       result = fresh;
       return;
     }
+    rejectedRefreshTokens.delete(refreshToken);
     const next: CodexAuthFile = {
       ...fresh,
       last_refresh: new Date().toISOString(),

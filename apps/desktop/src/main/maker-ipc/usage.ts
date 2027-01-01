@@ -60,6 +60,7 @@ import {
   clearXaiSubscriptionUsageSnapshot,
   readAgentTodayUsage,
   readClaudeSubscriptionUsageSnapshot,
+  peekCodexAccountUsageSnapshot,
   readCodexAccountUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
   recordClaudeSubscriptionUsageSnapshot,
@@ -103,7 +104,7 @@ import { createElectronIpcHandlerRegistry } from './electronIpcRegistry.js';
 import { registerMakerUsageHandlers } from './usageHandlers.js';
 import {
   clearClaudeAccountCapacity,
-  clearCodexProviderCapacityQuota,
+  clearCodexProviderCapacityQuota, codexProviderCapacityObservedAt,
   reconcileCodexProviderCapacityAccount,
   flushSubscriptionCapacityStore,
   observeClaudeCapacityQuota,
@@ -283,6 +284,8 @@ export function readCodexAccountUsageSnapshotWithWebRefresh(
       return clearCodexAccountUsageSnapshot(providerId);
     },
     readCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),
+    peekCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? peekCodexAccountUsageSnapshot(providerId) : null,
+    capacityObservedAt: () => codexProviderCapacityObservedAt(providerId),
     now: () => Date.now(),
     isUnauthorizedError: (err) => err instanceof CodexWebUsageUnauthorizedError,
     onRefreshError: (err) => {

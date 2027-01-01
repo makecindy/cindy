@@ -352,7 +352,7 @@ describe('createCodexAccountUsageSnapshotReader', () => {
           .mockRejectedValueOnce(unauthorized)
           .mockRejectedValue(new Error('503')),
         recordSnapshot: async snapshot => { cached = { accountId: 'account-id', webSnapshot: snapshot }; },
-        clearSnapshot, readCachedSnapshot: async () => cached,
+        clearSnapshot, readCachedSnapshot: async () => cached, peekCachedSnapshot: () => cached,
         now: () => Date.now(), isUnauthorizedError: err => err === unauthorized, onRefreshError: vi.fn(),
       });
       await reader({ fresh: true });
@@ -365,6 +365,51 @@ describe('createCodexAccountUsageSnapshotReader', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(cached).toBeNull();
       expect(clearSnapshot).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['token', 'renewed'])('does not put the 30 minute limit on a quota read with %s while the refused request was still settling', async nextToken => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const unauthorized = new Error('unauthorized');
+      const settling = deferred<void>();
+      let cached: CodexAccountUsagePayload | null = null;
+      let accountId = 'account-id';
+      let accessToken = 'token';
+      let loginReads = 0;
+      const web = (usedPercent: number) => ({ ...makeSnapshot('openai-web'), updatedAt: Date.now(), secondary: { usedPercent } });
+      const clearSnapshot = vi.fn(async () => { cached = null; });
+      const answers = [async () => web(40), async () => { throw unauthorized; }, async () => web(65)];
+      const reader = createCodexAccountUsageSnapshotReader({
+        readCredentials: async () => ({ accessToken, accountId }),
+        readLogin: async () => {
+          if (++loginReads === 2) await settling.promise;
+          return { key: 'person', state: 'renewing' };
+        },
+        fetchWebUsageSnapshot: async request => request.accountId === 'account-id' ? answers.shift()!() : null,
+        recordSnapshot: async snapshot => { cached = { accountId: 'account-id', webSnapshot: snapshot }; },
+        clearSnapshot, readCachedSnapshot: async () => cached, peekCachedSnapshot: () => cached,
+        now: () => Date.now(), isUnauthorizedError: err => err === unauthorized, onRefreshError: vi.fn(),
+      });
+      await reader({ fresh: true });
+      const refused = reader({ fresh: true });
+      await vi.waitFor(() => expect(loginReads).toBe(2));
+      if (nextToken === 'token') {
+        accountId = 'other-account';
+        await reader();
+        accountId = 'account-id';
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      accessToken = nextToken;
+      await reader({ fresh: true });
+      settling.resolve();
+      await refused;
+      const clears = clearSnapshot.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(40 * 60_000);
+      expect((cached as CodexAccountUsagePayload | null)?.webSnapshot?.secondary?.usedPercent).toBe(65);
+      expect(clearSnapshot).toHaveBeenCalledTimes(clears);
     } finally {
       vi.useRealTimers();
     }

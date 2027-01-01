@@ -46,9 +46,11 @@ import { parseCodexAccountIdentity } from '../../maker-host/codex-account-auth.j
 import { bindNativeProviderAuth } from '../../maker-host/nativeProviderAuthBinding.js';
 import { updatePool } from '../../subscription-accounts/store.js';
 import { detachedDefaultCodexHome } from '../../usage/codexDefaultAccountHome.js';
-import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usage/subscriptionCapacityQuota.js';
-import { readCodexAccountUsageSnapshot } from '../../usageBroadcaster.js';
-import { readCodexAccountUsageSnapshotWithWebRefresh } from '../usage.js';
+import { codexCapacityAccountKey, getSubscriptionCapacityStore, observeCodexCapacityQuota } from '../../usage/subscriptionCapacityQuota.js';
+import { setSessionProvider } from '../../maker-host/session-provider-store.js';
+import { clearCodexAccountUsageSnapshot, readCodexAccountUsageSnapshot } from '../../usageBroadcaster.js';
+import { recordSessionEventSnapshots } from '../sessionEventSnapshots.js';
+import { readCodexAccountUsageSnapshotWithWebRefresh, readCodexRateLimitsForHost, registerMakerUsageIpc } from '../usage.js';
 
 const START = Date.UTC(2027, 0, 1);
 const HOUR = 3600_000;
@@ -77,7 +79,7 @@ function signIn(providerId: string, person: string, expiresAt: number, login: { 
 }
 
 const MINUTE = 60_000;
-const service = { renewal: 503, renewalError: '', quota: 200, used: 40, renewals: 0, quotaReads: 0 };
+const service = { renewal: 503, renewalError: '', quota: 200, used: 40, rotates: true, renewals: 0, quotaReads: 0 };
 let owner = 0;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: START });
@@ -85,12 +87,12 @@ beforeEach(() => {
   commitVolatileAppSession('cloud', `owner-${owner++}`, true);
   fs.rmSync(path.join(h.root, 'codex-home'), { recursive: true, force: true });
   fs.rmSync(path.join(process.env.HOME!, '.codex'), { recursive: true, force: true });
-  Object.assign(service, { renewal: 503, renewalError: '', quota: 200, used: 40, renewals: 0, quotaReads: 0 });
+  Object.assign(service, { renewal: 503, renewalError: '', quota: 200, used: 40, rotates: true, renewals: 0, quotaReads: 0 });
   h.network = async (url, init) => {
     if (url.startsWith('https://auth.openai.com/')) {
       service.renewals++;
       if (service.renewal !== 200) return Response.json({ error: { code: service.renewalError } }, { status: service.renewal });
-      return Response.json({ access_token: token('first', Date.now() + HOUR), refresh_token: 'rt-renewed' });
+      return Response.json({ access_token: token('first', Date.now() + HOUR), ...(service.rotates ? { refresh_token: 'rt-renewed' } : {}) });
     }
     if (!url.endsWith('/wham/usage')) throw new Error(`unexpected request: ${url}`);
     service.quotaReads++;
@@ -200,6 +202,103 @@ describe.each(['openai', 'second'])('ChatGPT quota of %s after its access token 
     fs.rmSync(authFile(providerId));
     expect(await readQuotaAt(providerId, 12)).toBeNull();
   });
+});
+
+describe.each(['openai', 'second'])('the 30 minute limit on the kept ChatGPT quota of %s', providerId => {
+  const limits = (usedPercent: number) => ({
+    limitId: 'codex', source: 'codex-app-server', accountId: 'shared-workspace', updatedAt: Date.now(),
+    secondary: { usedPercent, windowDurationMins: 10_080, resetsAt: Math.floor((START + 72 * HOUR) / 1000) },
+  });
+  const runCodexTurn = (usedPercent: number) => {
+    setSessionProvider('task', providerId);
+    recordSessionEventSnapshots({ id: 'task' } as never, { pendingCodexAccountUsageSnapshot: limits(usedPercent) } as never);
+  };
+  const shown = async () => (await readCodexAccountUsageSnapshot(providerId))?.secondary?.usedPercent ?? null;
+
+  beforeEach(async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: START });
+    signIn(providerId, 'first', START + 10 * MINUTE);
+    expect(await readQuotaAt(providerId, 0)).toBe(40);
+    expect(await readQuotaAt(providerId, 11)).toBe(40);
+  });
+
+  it('removes the quota and its capacity when nothing newer arrived', async () => {
+    await vi.advanceTimersByTimeAsync(19 * MINUTE - 1);
+    expect(await used(providerId)).toBe(40);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await used(providerId)).toBeNull();
+    expect(capacityRecords(providerId)).toBe(0);
+  });
+
+  it.each([
+    ['that Codex reported for the account switched to meanwhile', async () => {
+      signIn(providerId, 'second', START + HOUR);
+      await clearCodexAccountUsageSnapshot(providerId);
+      runCodexTurn(65);
+    }],
+    ['that a Codex turn of the same account reported', async () => runCodexTurn(65)],
+    ['that a direct rate limit read returned', async () => {
+      registerMakerUsageIpc({ readAgentAccountRateLimits: async () => ({ rateLimits: limits(65) }) } as never);
+      await readCodexRateLimitsForHost(providerId);
+    }],
+  ])('leaves the quota %s', async (_writer, write) => {
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    await write();
+    expect(await shown()).toBe(65);
+    const records = capacityRecords(providerId);
+    expect(records > 0).toBe(providerId === 'openai');
+    await vi.advanceTimersByTimeAsync(30 * MINUTE);
+    expect(await shown()).toBe(65);
+    expect(capacityRecords(providerId)).toBe(records);
+  });
+
+  it('gives quota that arrived meanwhile its own 30 minutes when the token is refused again', async () => {
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    runCodexTurn(65);
+    expect(await readQuotaAt(providerId, 17)).toBe(40);
+    await vi.advanceTimersByTimeAsync(14 * MINUTE);
+    expect(await shown()).toBe(65);
+    await vi.advanceTimersByTimeAsync(15 * MINUTE);
+    expect(await shown()).toBeNull();
+  });
+
+  it.each([false, true])('removes only the kept quota when another reader has updated the capacity since (refused again: %s)', async refusedAgain => {
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    observeCodexCapacityQuota(id(providerId), {
+      source: 'openai-web', secondary: { usedPercent: 65, windowMinutes: 10_080, resetsAt: Math.floor((START + 72 * HOUR) / 1000) },
+    }, Date.now());
+    const records = capacityRecords(providerId);
+    if (refusedAgain) expect(await readQuotaAt(providerId, 17)).toBe(40);
+    await vi.advanceTimersByTimeAsync(14 * MINUTE);
+    expect(await used(providerId)).toBeNull();
+    expect(capacityRecords(providerId)).toBe(records);
+    if (providerId === 'openai') expect(records).toBeGreaterThan(0);
+  });
+
+  it('leaves newer quota to the next read too', async () => {
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    runCodexTurn(65);
+    signIn(providerId, 'first', START + 3 * HOUR);
+    service.quota = 503;
+    vi.setSystemTime(START + 31 * MINUTE);
+    await readCodexAccountUsageSnapshotWithWebRefresh(providerId);
+    expect(await shown()).toBe(65);
+  });
+});
+
+it('keeps the quota of a login that renews after the service wrongly reported it as ended', async () => {
+  signIn('openai', 'first', START + 10 * MINUTE, { refreshToken: 'rt-reused' });
+  expect(await readQuotaAt('openai', 0)).toBe(40);
+  Object.assign(service, { renewal: 400, renewalError: 'invalid_grant' });
+  vi.setSystemTime(START + 11 * MINUTE);
+  await getChatgptBridgeAuth('openai');
+  Object.assign(service, { renewal: 200, rotates: false });
+  clearChatgptBridgeCredentialCache();
+  await getChatgptBridgeAuth('openai');
+  expect(await readQuotaAt('openai', 12)).toBe(40);
+  expect(await readQuotaAt('openai', 70)).toBe(40);
+  expect(await readQuotaAt('openai', 72)).toBe(40);
 });
 
 it('keeps the quota of the system Codex login while its token waits for renewal', async () => {
