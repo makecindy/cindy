@@ -45,7 +45,7 @@ function load(): void {
     return;
   }
   loading = true;
-  void maker.getProviderUseView().then(adopt, () => undefined).finally(() => {
+  void maker.getProviderUseView().then((view) => { if (view) adopt(view); }, () => undefined).finally(() => {
     loading = false;
     if (again) {
       again = false;
