@@ -625,9 +625,81 @@ describe('MakerMemoryEntrySheet', () => {
     }));
     await settle();
 
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible={false} onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    let resolveAfterMismatched!: (value: unknown) => void;
+    h.invoke.mockImplementationOnce(() => new Promise((resolve) => { resolveAfterMismatched = resolve; }));
+    await act(async () => {
+      root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    expect(host.textContent).toContain('Scoped body');
+    expect(host.textContent).not.toContain('Other scope');
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    const bodyAfterReopen = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(bodyAfterReopen, 'Edited in proj-a');
+      bodyAfterReopen.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => resolveAfterMismatched({
+      effects: [],
+      result: { ok: true, value: { scopeKey: 'proj-b', scope: null, detail: { ...v1, body: 'Other scope', updatedAt: '2026-12-10T11:00:00.000Z' } } },
+    }));
+    await settle();
+
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.done"]')!.click());
     await settle();
     expect(savedScopeKeys).toEqual(['proj-a']);
+  });
+
+  it('clears a stale conflict banner if a later background read matches the edit base again', async () => {
+    setMobileAuthOwner('acct-memory-revert', 'global');
+    const v1 = {
+      filename: 'revert.md',
+      title: 'Revert title',
+      body: 'Original body',
+      type: 'feedback' as const,
+      updatedAt: '2026-12-10T10:00:00.000Z',
+    };
+    const v2 = {
+      ...v1,
+      body: 'Temporary remote change',
+      updatedAt: '2026-12-10T11:00:00.000Z',
+    };
+    const target = { filename: v1.filename, title: v1.title, scope: 'user' as const };
+    let reads = 0;
+
+    h.invoke.mockImplementation(async (_device: string, _channel: string, [req]: any[]) => {
+      if (req.actionId === MAKER_MEMORY_REMOTE_ACTION.READ) {
+        reads += 1;
+        const detail = reads === 2 ? v2 : v1;
+        return { effects: [], result: { ok: true, value: { scopeKey: '__user__', scope: null, detail } } };
+      }
+      throw new Error(`unexpected action ${req.actionId}`);
+    });
+
+    const render = () => act(async () => {
+      root.render(<MakerMemoryEntrySheet visible onClose={vi.fn()} deviceId="mac-studio" online target={target} />);
+    });
+    await render();
+    await settle();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="makerMemory.edit"]')!.click());
+    const body = host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(body, 'Local edit');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    h.openLink = vi.fn(async () => {});
+    await render();
+    await settle();
+    expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).not.toBeNull();
+
+    h.openLink = vi.fn(async () => {});
+    await render();
+    await settle();
+    expect(host.querySelector('[data-testid="makerMemory.keepMine"]')).toBeNull();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="message.learning.memoryBodyLabel"]')?.value).toBe('Local edit');
   });
 
   it('keeps cached draft on transient background read error and shows error when explicit reload after delete conflict fails', async () => {

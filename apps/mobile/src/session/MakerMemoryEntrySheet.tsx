@@ -333,13 +333,13 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
     })
       .then((loaded) => {
         if (cancelled || !isCurrent() || writeSeqRef.current !== readSeq) return;
-        putCachedMemoryEntry(cacheScope, deviceId, currentTarget, loaded);
         const base = detailRef.current;
         if (keepEditing() && base) {
           const currentScopeKey = scopeKeyRef.current;
           if (currentScopeKey && loaded.scopeKey !== currentScopeKey) {
             return;
           }
+          putCachedMemoryEntry(cacheScope, deviceId, currentTarget, loaded);
           setScopeKey(loaded.scopeKey);
           setScopeSummary(loaded.scope);
           if (
@@ -350,9 +350,14 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
             latestRef.current = loaded.detail;
             setLatest(loaded.detail);
             setSaveState('conflict');
+          } else if (latestRef.current !== null) {
+            latestRef.current = null;
+            setLatest(null);
+            setSaveState((prev) => (prev === 'conflict' ? 'idle' : prev));
           }
           return;
         }
+        putCachedMemoryEntry(cacheScope, deviceId, currentTarget, loaded);
         setScopeKey(loaded.scopeKey);
         setScopeSummary(loaded.scope);
         setDetail(loaded.detail);
