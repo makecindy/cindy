@@ -2,7 +2,7 @@ import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
 import { broadcastWorktreeChanged } from '../localDb/ipc/sessions.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
-import { whenColdCodexMarkerSweepSettled } from './user-prompt-runtime-invalidation.js';
+import { resetColdCodexMarkerSweep, whenColdCodexMarkerSweepSettled } from './user-prompt-runtime-invalidation.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
 import { createCodexLocalModelSink } from './codexLocalModelSink.js';
 import { createSelectableModelsBroadcast } from './selectableModelsBroadcastCore.js';
@@ -2289,7 +2289,7 @@ export function getMaker(): Maker {
     const makerInstance = new Maker({
       createOneShotUsageRecorder,
       startupPromptRevision: currentPersonalizationRevision,
-      whenColdCodexMarkerSweepSettled: () => whenColdCodexMarkerSweepSettled(makerInstance),
+      whenColdCodexMarkerSweepSettled: () => whenColdCodexMarkerSweepSettled(),
       agents: makerAgents,
       storage: desktopSessionStorage,
       logger: desktopMakerLogger,
@@ -2943,6 +2943,7 @@ export function resetMaker(): void {
   cancelCodexAuthModeChange();
   setCodexAppliedCustomProviderRoutes([]);
   _maker = null;
+  resetColdCodexMarkerSweep();
   botRuntimeResourcePreflight = null;
   _registerPiAgent = null;
   _codexAgent = null;

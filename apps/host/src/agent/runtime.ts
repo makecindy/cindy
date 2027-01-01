@@ -1157,7 +1157,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const maker = new Maker(explicitPorts<MakerDeps>({
     createOneShotUsageRecorder,
     startupPromptRevision: () => startOptions.readStartupPromptRevision(),
-    whenColdCodexMarkerSweepSettled: () => whenColdCodexMarkerSweepSettled(maker),
+    whenColdCodexMarkerSweepSettled: () => whenColdCodexMarkerSweepSettled(),
     agents,
     storage: options.storage,
     listFallbackPluginEngineSkills: undefined,

@@ -52,6 +52,7 @@ import type {
   AgentSessionTeardownOptions,
   AgentSessionTeardownReason,
   BaseAgent,
+  BotRuntimeProfile,
   StartSessionOptions,
   OneShotOptions,
   RefreshLocalModelsOptions,
@@ -91,25 +92,30 @@ export interface StartupUserPromptConsumerShape {
   remoteHostId?: string | null;
   agentDeviceId?: string;
   reviewMode?: true;
+  botRuntimeProfile?: BotRuntimeProfile;
+  isolatedBot?: boolean;
 }
 
 export function startReadsLocalStartupUserPrompt(shape: StartupUserPromptConsumerShape): boolean {
-  return consumesStartupUserPrompt(shape.agentKind)
-    && shape.consumesStartupUserPrompt !== false
-    && !shape.remoteHostId
-    && !shape.agentDeviceId
-    && !shape.reviewMode;
+  return consumesStartupUserPrompt(shape.agentKind) && !startupShapeExcludedFromLocalUserPrompt(shape);
+}
+
+export function startupShapeExcludedFromLocalUserPrompt(
+  shape: Pick<StartupUserPromptConsumerShape, 'remoteHostId' | 'agentDeviceId' | 'reviewMode' | 'botRuntimeProfile' | 'isolatedBot' | 'consumesStartupUserPrompt'>,
+): boolean {
+  return shape.consumesStartupUserPrompt === false
+    || Boolean(shape.remoteHostId)
+    || Boolean(shape.agentDeviceId)
+    || shape.reviewMode === true
+    || shape.isolatedBot === true
+    || isolatedBotProfile(shape.botRuntimeProfile) !== undefined;
 }
 
 export function resumeReadsLocalCodexHistoryMarker(
-  shape: Pick<StartupUserPromptConsumerShape, 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'reviewMode'>,
-  isolatedBot = false,
+  shape: Pick<StartupUserPromptConsumerShape, 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'reviewMode' | 'botRuntimeProfile' | 'isolatedBot'>,
 ): boolean {
   return shape.agentKind === 'codex'
-    && !shape.remoteHostId
-    && !shape.agentDeviceId
-    && !shape.reviewMode
-    && !isolatedBot;
+    && !startupShapeExcludedFromLocalUserPrompt(shape);
 }
 
 export interface SessionStartFailureContext {
@@ -525,6 +531,18 @@ export class Maker {
   private readonly startupPromptRevision: MakerDeps['startupPromptRevision'];
   private readonly whenColdCodexMarkerSweepSettled: MakerDeps['whenColdCodexMarkerSweepSettled'];
 
+  private async notifyStartFailedAfterColdMarkerBarrier(
+    notifyStartFailed: (stage: 'prepare', error: unknown) => Promise<void>,
+    sessionId: string,
+  ): Promise<void> {
+    try {
+      await this.whenColdCodexMarkerSweepSettled?.();
+    } catch (error) {
+      await notifyStartFailed('prepare', error);
+      throw error;
+    }
+  }
+
   constructor(deps: MakerDeps) {
     this.agents = deps.agents;
     this.createOneShotUsageRecorder = deps.createOneShotUsageRecorder;
@@ -813,9 +831,9 @@ export class Maker {
       opts.resumeSessionId
       && startOpts.codexHistoryHasProductPrompt === undefined
       && this.lifecycleHooks.getCodexHistoryHasProductPrompt
-      && resumeReadsLocalCodexHistoryMarker(opts, this.isIsolatedBotSession(id))
+      && resumeReadsLocalCodexHistoryMarker(opts)
     ) {
-      await this.whenColdCodexMarkerSweepSettled?.();
+      await this.notifyStartFailedAfterColdMarkerBarrier(notifyStartFailed, id);
       try {
         startOpts.codexHistoryHasProductPrompt =
           await this.lifecycleHooks.getCodexHistoryHasProductPrompt(id);
@@ -880,7 +898,7 @@ export class Maker {
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
       if (opts.agentKind === 'acp') {
-        startOpts.userPrompt = startOpts.reviewMode || isolatedBotProfile(startOpts.botRuntimeProfile)
+        startOpts.userPrompt = startOpts.reviewMode === true || isolatedBotProfile(startOpts.botRuntimeProfile) !== undefined
           ? undefined
           : startOpts.hostStartupPreferences?.userPrompt;
       }
@@ -1335,7 +1353,6 @@ export class Maker {
         if (deferredSdkSessionCommit) void this.discardDeferredSdkSessionId(meta.id, deferredSdkSessionCommit);
         codexThreadClaim?.release();
         this.activeSessions.delete(meta.id);
-        this.isolatedBotSessionIds.delete(meta.id);
         const close = this.getSessionCloseFacts(session);
         this.emit({
           type: 'session:closed',
@@ -1370,7 +1387,7 @@ export class Maker {
       localUserPromptRevision !== null
       && typeof startupPromptRevisionNow === 'string'
       && localUserPromptRevision !== startupPromptRevisionNow
-      && !isolatedBotProfile(startOpts.botRuntimeProfile)
+      && !startupShapeExcludedFromLocalUserPrompt(startOpts)
     ) {
       void this.closeSessionIfCurrent(session, 'runtime-refresh', {
         afterCurrentTurn: true,

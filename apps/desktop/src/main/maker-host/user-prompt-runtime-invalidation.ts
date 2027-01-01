@@ -59,7 +59,7 @@ interface ColdCodexMarkerSweepOutcome {
   error: unknown;
 }
 
-const coldCodexMarkerSweeps = new WeakMap<UserPromptInvalidationMaker, ColdCodexMarkerSweep>();
+let coldCodexMarkerSweep: ColdCodexMarkerSweep | null = null;
 
 async function sweepColdCodexMarkers(
   maker: UserPromptInvalidationMaker,
@@ -82,7 +82,7 @@ async function sweepColdCodexMarkers(
       log.warn(`failed to inspect cold codex product-prompt marker for ${id}`, describeError(error));
       continue;
     }
-    if (!meta || !resumeReadsLocalCodexHistoryMarker(meta, maker.isIsolatedBotSession?.(id) === true)) continue;
+    if (!meta || !resumeReadsLocalCodexHistoryMarker({ ...meta, isolatedBot: maker.isIsolatedBotSession(id) })) continue;
     try {
       await clearCodexHistoryMarker(id, assertCurrent);
       cleared += 1;
@@ -124,14 +124,18 @@ function startColdCodexMarkerSweep(
   return sweep;
 }
 
-export async function whenColdCodexMarkerSweepSettled(maker: UserPromptInvalidationMaker): Promise<void> {
-  const sweep = coldCodexMarkerSweeps.get(maker);
+export async function whenColdCodexMarkerSweepSettled(): Promise<void> {
+  const sweep = coldCodexMarkerSweep;
   if (!sweep) return;
   try {
     await sweep.settled;
   } catch {
     await sweep.rerun();
   }
+}
+
+export function resetColdCodexMarkerSweep(): void {
+  coldCodexMarkerSweep = null;
 }
 
 let lastUserPromptInvalidation: Promise<void> = Promise.resolve();
@@ -179,7 +183,7 @@ async function runUserPromptInvalidation(
     .filter((session) => session.startupUserPromptRevision !== null)
     .filter((session) => revision == null || session.startupUserPromptRevision !== revision);
   const sweep = startColdCodexMarkerSweep(maker, assertCurrent);
-  coldCodexMarkerSweeps.set(maker, sweep);
+  coldCodexMarkerSweep = sweep;
   const markerFailures = new Set<string>();
   const metadataFailures = new Set<string>();
   const eligibleFlags = await Promise.all(
@@ -188,8 +192,7 @@ async function runUserPromptInvalidation(
         const meta = await maker.getSessionMeta(session.id);
         return Boolean(
           meta
-          && startReadsLocalStartupUserPrompt(meta)
-          && maker.isIsolatedBotSession?.(session.id) !== true,
+          && startReadsLocalStartupUserPrompt({ ...meta, isolatedBot: maker.isIsolatedBotSession(session.id) }),
         );
       } catch (error) {
         metadataFailures.add(session.id);

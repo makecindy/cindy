@@ -1385,7 +1385,7 @@ describe('Maker user prompt revision fence', () => {
       expect(startReadsLocalStartupUserPrompt(shape)).toBe(false);
       expect(resumeReadsLocalCodexHistoryMarker(shape)).toBe(false);
     }
-    expect(resumeReadsLocalCodexHistoryMarker(ordinary, true)).toBe(false);
+    expect(resumeReadsLocalCodexHistoryMarker({ ...ordinary, isolatedBot: true })).toBe(false);
     expect(startReadsLocalStartupUserPrompt({ ...ordinary, consumesStartupUserPrompt: false })).toBe(false);
     expect(startReadsLocalStartupUserPrompt({ agentKind: 'pi' })).toBe(true);
     expect(resumeReadsLocalCodexHistoryMarker({ agentKind: 'pi' })).toBe(false);
@@ -1409,7 +1409,7 @@ describe('Maker user prompt revision fence', () => {
     expect(handle.close).not.toHaveBeenCalled();
     expect(maker.isIsolatedBotSession('local-bot')).toBe(true);
     session.close();
-    await vi.waitFor(() => expect(maker.isIsolatedBotSession('local-bot')).toBe(false));
+    expect(maker.isIsolatedBotSession('local-bot')).toBe(true);
   });
 
   it('registers bot isolation from start options hydrated by the lifecycle hook', async () => {
@@ -1433,7 +1433,7 @@ describe('Maker user prompt revision fence', () => {
     expect(maker.isIsolatedBotSession('local-bot-hydrated')).toBe(true);
     expect(close).not.toHaveBeenCalled();
     session.close();
-    await vi.waitFor(() => expect(maker.isIsolatedBotSession('local-bot-hydrated')).toBe(false));
+    expect(maker.isIsolatedBotSession('local-bot-hydrated')).toBe(true);
   });
 
   it('marks ordinary sessions as non-isolated-bot for the retirement sweep', async () => {

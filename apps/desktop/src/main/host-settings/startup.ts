@@ -11,13 +11,17 @@ export function createOwnerBoundStartupSignal(signals: (AbortSignal | undefined)
 type HostPersonalizationStart = Pick<CreateSessionOptions,
   'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning' | 'startupUserPromptRevision'>;
 
+export function composesSavedUserPrompt(candidate: string, saved: string): boolean {
+  return saved.length === 0 || candidate === saved || candidate.startsWith(saved + '\n');
+}
+
 export async function captureHostPersonalization(opts: HostPersonalizationStart): Promise<void> {
   const snapshot = await readStartupPersonalization();
   const userPrompt = isManagedCloudInstance() || opts.userPrompt === undefined
     ? snapshot.userPrompt
     : opts.userPrompt;
   opts.userPrompt = userPrompt;
-  if (opts.startupUserPromptRevision === undefined && userPrompt === snapshot.userPrompt) {
+  if (opts.startupUserPromptRevision === undefined && composesSavedUserPrompt(userPrompt, snapshot.userPrompt)) {
     opts.startupUserPromptRevision = snapshot.revision;
   }
   opts.hostStartupPreferences = {
