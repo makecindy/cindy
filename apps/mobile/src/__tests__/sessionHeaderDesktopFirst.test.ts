@@ -211,6 +211,9 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('syncedComposerDraft.syncUploadedAttachment(attachment, () => takeUploadedSource(attachment.id));');
     expect(source).toContain('getUploadedIncomingShareOrder,');
     expect(source).toContain('getAttachmentIncomingShareOrder(attachment.id)');
+    expect(source.indexOf('attachmentsRef.current = remainingAttachments;')).toBeLessThan(
+      source.indexOf('applyComposerDocument(documentAfterOptimisticClear);'),
+    );
 
     expect(source).toMatch(/<ResizableComposerInputRow\s+resize=\{composerResize\}\s+key=\{sessionId\}/);
     const draftScopeStart = source.indexOf('const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);');

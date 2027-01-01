@@ -579,8 +579,12 @@ export function recordPendingRemoteDraftClear(
   deviceId: string,
   sessionKey: string,
   info: PendingRemoteDraftClear,
+  retainLocalAttachmentIds?: ReadonlySet<string>,
 ): void {
   const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
+  const retainedLocal = retainLocalAttachmentIds?.size
+    ? (prev?.localAttachments ?? []).filter(item => retainLocalAttachmentIds.has(item.attachment.id))
+    : [];
   writeSyncedComposerDraft(
     deviceId,
     sessionKey,
@@ -589,7 +593,7 @@ export function recordPendingRemoteDraftClear(
       sessionKey,
       text: '',
       attachments: [],
-      localAttachments: [],
+      localAttachments: retainedLocal,
       revision: prev?.revision ?? info.baseRevision ?? 0,
       updatedAt: info.clearedAt,
       pendingClear: info,

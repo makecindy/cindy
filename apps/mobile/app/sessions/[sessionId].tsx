@@ -9101,6 +9101,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }
             return messageAccepted;
           }
+          const sentAttachmentIds = new Set(readyAttachments.map((attachment) => attachment.id));
+          const remainingAttachments = attachmentsRef.current.filter((a) => !sentAttachmentIds.has(a.id));
+          setAttachments(remainingAttachments);
+          attachmentsRef.current = remainingAttachments;
           if (!independent && !detachedTeammateDraft
             && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
             applyComposerDocument(documentAfterOptimisticClear);
@@ -9114,7 +9118,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             return slot >= 0 ? `${item.clientId}-slot-${slot}` : undefined;
           });
           releaseUploadedSources(readyAttachments.map((a) => a.id));
-        const sentAttachmentIds = new Set(readyAttachments.map((attachment) => attachment.id));
         setMediaAssetAttachments((current) => Object.fromEntries(
           Object.entries(current).filter(([, attachmentId]) => !sentAttachmentIds.has(attachmentId)),
         ));
@@ -9124,9 +9127,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         for (const attachmentId of sentAttachmentIds) {
           composerAnnotationsRef.current?.forgetAttachment(attachmentId);
         }
-        const remainingAttachments = attachmentsRef.current.filter((a) => !sentAttachmentIds.has(a.id));
-        setAttachments(remainingAttachments);
-        attachmentsRef.current = remainingAttachments;
         if (!independent) setAttachmentError(null);
         if (permissionModeAtSend === 'plan') {
           const fallback = runtimeOptions?.permissionOptions.find((option) => option.id !== 'plan')?.id ?? 'ask';

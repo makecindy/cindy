@@ -2122,6 +2122,242 @@ describe('useSyncedComposerDraft', () => {
     expect(mutations).toEqual([{ op: 'addAttachment', attachmentId: photo.id }]);
   });
 
+  it('persists empty host state from non-clear removeAttachment pushes across pause and resume', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'non-clear-push-large-file';
+    const largeFile: RemoteSerializedAttachment = {
+      id: 'large-only', name: 'archive.bin', ext: '.bin', mimeType: 'application/octet-stream', category: 'file',
+      size: 80 * 1024 * 1024,
+      path: buildAttachmentOssRef({
+        ossKey: 'uploads/archive.bin', mimeType: 'application/octet-stream', originalName: 'archive.bin',
+        size: 80 * 1024 * 1024, sha256: 'a'.repeat(64),
+      }),
+    };
+    const syncedImage: ComposerDraftAttachment = {
+      id: 'synced-img', name: 'img.png', ext: '.png', mimeType: 'image/png', category: 'image', size: 1024,
+      mediaUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`, addedAt: 1,
+    };
+    let revision = 1;
+    let clearedAt: number | undefined;
+    let hostAttachments: ComposerDraftAttachment[] = [syncedImage];
+    let visible: RemoteSerializedAttachment[] = [];
+    const releaseLarge = vi.fn();
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return {
+          sessionKey,
+          revision,
+          clearedAt,
+          draft: hostAttachments.length
+            ? { sessionKey, text: '', attachments: hostAttachments, revision, updatedAt: revision }
+            : null,
+        };
+      }
+      return { applied: true, revision, draft: null };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => visible,
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { visible = []; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(visible.map(attachment => attachment.id)).toEqual([syncedImage.id]);
+
+    visible = [...visible, largeFile];
+    act(() => {
+      hook.current.syncUploadedAttachment(largeFile, () => ({
+        candidate: { kind: 'file', uri: 'file:///stage/archive.bin', name: 'archive.bin', size: largeFile.size, mimeType: largeFile.mimeType },
+        retain: () => releaseLarge,
+        release: releaseLarge,
+      }));
+    });
+
+    revision = 2;
+    clearedAt = 2000;
+    hostAttachments = [];
+    act(() => {
+      emitPush(deviceId, {
+        sessionKey, op: 'removeAttachment', draft: null, revision, updatedAt: 2000, clearedAt,
+      });
+    });
+    expect(visible.map(attachment => attachment.id)).toEqual([largeFile.id]);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.localAttachmentHostState).toEqual({
+      revision: 2, clearedAt: 2000,
+    });
+
+    hook.rerender({ paused: true });
+    await act(async () => {});
+    hook.rerender({ paused: false });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(visible.map(attachment => attachment.id)).toEqual([largeFile.id]);
+    expect(releaseLarge).not.toHaveBeenCalled();
+
+    revision = 3;
+    clearedAt = 3000;
+    hook.rerender({ paused: true });
+    await act(async () => {});
+    hook.rerender({ paused: false });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(visible).toEqual([]);
+    expect(releaseLarge).toHaveBeenCalledOnce();
+  });
+
+  it('persists empty host state when clearing text next to a phone-only large file', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'empty-set-text-large-file';
+    const largeFile: RemoteSerializedAttachment = {
+      id: 'large-with-text', name: 'video.bin', ext: '.bin', mimeType: 'application/octet-stream', category: 'file',
+      size: 80 * 1024 * 1024,
+      path: buildAttachmentOssRef({
+        ossKey: 'uploads/video.bin', mimeType: 'application/octet-stream', originalName: 'video.bin',
+        size: 80 * 1024 * 1024, sha256: 'e'.repeat(64),
+      }),
+    };
+    let text = '';
+    let hostText = 'initial text';
+    let revision = 1;
+    let clearedAt: number | undefined;
+    let visible: RemoteSerializedAttachment[] = [];
+    const releaseLarge = vi.fn();
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return {
+          sessionKey,
+          revision,
+          clearedAt,
+          draft: hostText
+            ? { sessionKey, text: hostText, attachments: [], revision, updatedAt: revision }
+            : null,
+        };
+      }
+      const mutation = args[0] as { op: string; text?: string };
+      if (mutation.op === 'setText' && !(mutation.text ?? '').trim()) {
+        hostText = '';
+        revision = 2;
+        clearedAt = 2500;
+        return { applied: true, revision, draft: null, clearedAt };
+      }
+      return { applied: true, revision, draft: null };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => visible,
+      onApplyRemoteText: next => { text = next; }, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { text = ''; visible = []; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(text).toBe('initial text');
+
+    visible = [largeFile];
+    act(() => {
+      hook.current.syncUploadedAttachment(largeFile, () => ({
+        candidate: { kind: 'file', uri: 'file:///stage/video.bin', name: 'video.bin', size: largeFile.size, mimeType: largeFile.mimeType },
+        retain: () => releaseLarge,
+        release: releaseLarge,
+      }));
+    });
+
+    text = '';
+    act(() => { hook.current.syncText(''); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.localAttachmentHostState).toEqual({
+      revision: 2, clearedAt: 2500,
+    });
+
+    hook.rerender({ paused: true });
+    await act(async () => {});
+    hook.rerender({ paused: false });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(visible.map(attachment => attachment.id)).toEqual([largeFile.id]);
+    expect(releaseLarge).not.toHaveBeenCalled();
+  });
+
+  it('preserves unsent local attachment sources when clearSyncedDraft sent clears an earlier snapshot', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'sent-clear-unsent-share';
+    const makeImage = (id: string): RemoteSerializedAttachment => {
+      const name = `${id}.png`;
+      const path = buildAttachmentOssRef({
+        ossKey: `uploads/${name}`, mimeType: 'image/png', originalName: name, size: 1024, sha256: 'c'.repeat(64),
+      });
+      return { id, name, ext: '.png', mimeType: 'image/png', category: 'image', size: 1024, path, url: path };
+    };
+    const sentPhoto = makeImage('sent-photo');
+    const latePhoto = makeImage('late-photo');
+    const releaseSent = vi.fn();
+    const releaseLate = vi.fn();
+    let visible: RemoteSerializedAttachment[] = [];
+    const mutations: Array<{ op: string; attachmentId?: string }> = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey, draft: null, revision: 1 };
+      }
+      const mutation = args[0] as { op: string; attachment?: ComposerDraftAttachment };
+      mutations.push({ op: mutation.op, attachmentId: mutation.attachment?.id });
+      if (mutation.op === 'clear') {
+        return { applied: true, revision: 2, draft: null, clearedAt: 2000 };
+      }
+      return {
+        applied: true,
+        revision: 3,
+        draft: {
+          sessionKey,
+          text: '',
+          attachments: mutation.attachment ? [{
+            ...mutation.attachment, mediaUrl: `cindy-media://blobs/${'d'.repeat(64)}.png`, addedAt: 3,
+          }] : [],
+          revision: 3,
+          updatedAt: 3,
+        },
+      };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: false, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => visible,
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { visible = []; },
+    });
+    await act(async () => {});
+
+    visible = [sentPhoto];
+    act(() => {
+      hook.current.syncUploadedAttachment(sentPhoto, () => ({
+        candidate: { kind: 'image', uri: 'file:///stage/sent.png', name: 'sent.png', size: 1024, mimeType: 'image/png' },
+        retain: () => releaseSent,
+        release: releaseSent,
+      }));
+    });
+    visible = [sentPhoto, latePhoto];
+    act(() => {
+      hook.current.syncUploadedAttachment(latePhoto, () => ({
+        candidate: { kind: 'image', uri: 'file:///stage/late.png', name: 'late.png', size: 1024, mimeType: 'image/png' },
+        retain: () => releaseLate,
+        release: releaseLate,
+      }));
+    });
+
+    visible = [latePhoto];
+    act(() => { hook.current.clearSyncedDraft('sent'); });
+
+    expect(releaseSent).toHaveBeenCalledOnce();
+    expect(releaseLate).not.toHaveBeenCalled();
+    const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
+    expect(cached?.localAttachments?.map(item => item.attachment.id)).toEqual([latePhoto.id]);
+    expect(cached?.localAttachments?.[0]?.source?.candidate.uri).toBe('file:///stage/late.png');
+
+    hook.rerender({ connected: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mutations).toEqual([
+      { op: 'clear', attachmentId: undefined },
+      { op: 'addAttachment', attachmentId: latePhoto.id },
+    ]);
+  });
+
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {
     const text = 'check attachments';
     const attachments: RemoteSerializedAttachment[] = [];
