@@ -5,12 +5,16 @@ import { useChatClient } from '@/chat/useChatServer';
 import { useSelfHostedRelay } from '@/device-link/selfHostedRelay';
 import { getMobileEndpointForRealm } from '@/config/env';
 import Native from '../../modules/cindy-notification-state';
+import { syncNotificationAvatarOwner } from './notificationAvatarCache';
 import Notifications from './nativeNotifications';
 import { reconcileDeliveredNotifications } from './notificationReconciliation';
 import { isPushSupported } from './pushNotifications';
 
 export function NotificationReconciliationBridge() {
   const auth = useAuth();
+  useEffect(() => {
+    if (auth.initialized) syncNotificationAvatarOwner();
+  }, [auth.initialized]);
   const chat = useChatClient();
   const selfHosted = useSelfHostedRelay() !== null;
   useEffect(() => {

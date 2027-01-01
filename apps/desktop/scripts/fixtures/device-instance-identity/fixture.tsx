@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AppFrame, mountPage } from '../../ui-page/harness';
+import { AppFrame, mountPage, subscription } from '../../ui-page/harness';
 import { Button } from '../../../src/renderer/components/ui/button';
 import { DeviceSwitcherPill } from '../../../src/renderer/components/new-chat/DeviceSwitcherPill';
 import { MachineSwitcherMenu } from '../../../src/renderer/features/cc-agent/sidebar/MachineSwitcherMenu';
@@ -23,14 +23,28 @@ function DeviceInstancePage() {
           <DeviceSwitcherPill devices={selectable} value={selectable[0]?.deviceId ?? null}
             onChange={() => {}} open={switcherOpen} onOpenChange={setSwitcherOpen} />
           <Button onClick={() => openDeviceStatusModal({ tab: 'devices' })} data-testid="open-status">
-            {t('remoteDevice.statusModal.title')}
+            {t('remoteDevice.menu.devicesStatus')}
           </Button>
         </div>
-        <DeviceManagementCards s={settings} peerLinks={peerLinks} relayName="Official" presentation="settings" />
+        <DeviceManagementCards s={settings} peerLinks={peerLinks} relayName="Official" />
       </div>
-      <DeviceStatusModal />
+      <DeviceStatusModal onOpenReleaseNotes={() => {}} />
     </AppFrame>
   );
 }
 
-void mountPage({ route: '/cc-agent/new', render: () => <DeviceInstancePage /> });
+void mountPage({
+  route: '/cc-agent/new',
+  host: {
+    appVersion: '0.1.190',
+    clientEndpoints: { websiteUrl: 'https://cindy.example.test' },
+    getAutoUpdateSettings: async () => ({ autoRelaunchOnIdle: true }),
+    localNetwork: { status: async () => ({ access: 'granted' }), onChanged: subscription('localNetwork') },
+    remoteDesktop: {
+      state: async () => ({ enabled: true }),
+      permissions: async () => ({ screenRecording: 'granted', accessibility: 'granted' }),
+    },
+    unattendedService: { active: false },
+  },
+  render: () => <DeviceInstancePage />,
+});

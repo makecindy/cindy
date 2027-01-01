@@ -1,5 +1,6 @@
 export type SleepAwareMode = 'off' | 'shadow' | 'enforce';
 export type SleepState = 'awake' | 'asleep' | 'waking';
+export type SystemPresence = 'active' | 'locked' | 'asleep';
 type SleepEvent = 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen';
 type TransitionReason = 'suspend' | 'resume' | 'unlock' | 'user-input' | 'stable' | 'clock-fallback' | 'false-wake-reverted';
 
@@ -51,6 +52,7 @@ export interface SleepAwareDeps {
   now(): number;
   monotonicNow?(): number;
   getSystemIdleTime(): number;
+  isScreenLocked?(): boolean;
   startSampling(listener: () => void, intervalMs: number): () => void;
   log(message: string, fields: SleepLogFields): void;
 }
@@ -314,7 +316,14 @@ export function createSleepAware(deps: SleepAwareDeps) {
     }
   }
 
-  const stops = mode === 'off' ? [] : [
+  const stops = mode === 'off' ? [
+    deps.subscribe('suspend', () => {
+      lastSuspendAt = deps.now();
+    }),
+    deps.subscribe('resume', () => {
+      lastResumeAt = deps.now();
+    }),
+  ] : [
     deps.subscribe('suspend', () => {
       powerSuspendedAt ??= monotonicNow();
       revertedPowerSuspend = undefined;
@@ -362,6 +371,12 @@ export function createSleepAware(deps: SleepAwareDeps) {
   return {
     getMode: () => mode,
     getState: () => state,
+    getPresence(): SystemPresence {
+      if (state !== 'awake') return 'asleep';
+      let probed: boolean | undefined;
+      try { probed = deps.isScreenLocked?.(); } catch { probed = undefined; }
+      return probed ?? screenLocked ? 'locked' : 'active';
+    },
     getWakeAt: () => confirmedWake?.at,
     getSchedulerWake: () => schedulerWake,
     isSchedulerHeld: () => schedulerWait !== undefined,
@@ -372,7 +387,6 @@ export function createSleepAware(deps: SleepAwareDeps) {
       return () => { remoteWakeListeners.delete(listener); };
     },
     didSystemSuspendSince(sinceMs: number): boolean | undefined {
-      if (mode === 'off') return undefined;
       return (
         state === 'asleep' ||
         (lastSuspendAt !== undefined && lastSuspendAt >= sinceMs) ||
@@ -441,6 +455,10 @@ export function remoteWakeNow(): number {
 export const observeSleepDecision: ObserveSleepDecision = (decision, fields) =>
   activeSleepAware?.observe(decision, fields);
 
+export function getSystemPresence(): SystemPresence {
+  return activeSleepAware?.getPresence() ?? 'active';
+}
+
 export function isSleepWorkHeld(): boolean {
   return activeSleepAware?.isHeld() ?? false;
 }
@@ -486,18 +504,21 @@ export function createSleepTimeoutGate(
 
 export const SLEEP_SCHEDULER_NETWORK_WAIT_MS = 90_000;
 const SLEEP_SCHEDULER_NETWORK_RECHECK_MS = 3_000;
+const SLEEP_SCHEDULER_OFFLINE_RECHECK_MS = 15_000;
 const SLEEP_CATCH_UP_MIN_DELAY_MS = 60_000;
 
 export function createSleepSchedulerGate({
   probeConnectivity,
+  isSystemReportedOffline,
   log,
   now = Date.now,
 }: {
   probeConnectivity: () => Promise<boolean>;
+  isSystemReportedOffline?: () => boolean;
   log: SleepAwareDeps['log'];
   now?: () => number;
 }) {
-  let wake: { confirmation: SchedulerWake; online: boolean; pending: boolean; nextProbeAt: number; loggedWait: boolean } | undefined;
+  let wake: { confirmation: SchedulerWake; online: boolean; pending: boolean; nextProbeAt: number; offlineRetryAt: number; loggedWait: boolean } | undefined;
   let nextSlotAt = 0;
   let loggedHold = false;
   return (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }): boolean | 'sleep-catch-up' => {
@@ -512,20 +533,22 @@ export function createSleepSchedulerGate({
     const confirmation = activeSleepAware?.getSchedulerWake();
     if (!confirmation || due.plannedFireAt > confirmation.at) return true;
     if (wake?.confirmation !== confirmation) {
-      wake = { confirmation, online: false, pending: false, nextProbeAt: confirmation.at, loggedWait: false };
+      wake = { confirmation, online: false, pending: false, nextProbeAt: confirmation.at, offlineRetryAt: confirmation.at, loggedWait: false };
       nextSlotAt = 0;
     }
     const at = now();
     const sinceWakeMs = at - confirmation.at;
     if (!wake.online && sinceWakeMs >= 0 && sinceWakeMs < SLEEP_SCHEDULER_NETWORK_WAIT_MS) {
       const currentWake = wake;
-      if (!currentWake.pending && at >= currentWake.nextProbeAt) {
+      if (!currentWake.pending && at >= currentWake.nextProbeAt
+        && (at >= currentWake.offlineRetryAt || isSystemReportedOffline?.() !== true)) {
         currentWake.pending = true;
         currentWake.nextProbeAt = at + SLEEP_SCHEDULER_NETWORK_RECHECK_MS;
         void probeConnectivity().catch(() => false).then(online => {
           currentWake.pending = false;
           if (wake !== currentWake || activeSleepAware?.getSchedulerWake() !== confirmation) return;
           currentWake.online = online;
+          currentWake.offlineRetryAt = now() + SLEEP_SCHEDULER_OFFLINE_RECHECK_MS;
           const elapsedMs = now() - confirmation.at;
           if (!online && !currentWake.loggedWait && elapsedMs < SLEEP_SCHEDULER_NETWORK_WAIT_MS) {
             currentWake.loggedWait = true;

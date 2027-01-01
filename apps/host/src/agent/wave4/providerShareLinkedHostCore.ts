@@ -1,18 +1,21 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { AgentNetSharingClient, AgentNetSharingError, type SharingRequestOptions } from '@cindy/agent-net';
-import type { DelegationRequest } from '@cindy/agent-net-protocol';
+import { agentNetSharingSubject, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { identityFromSeed, signature } from '@cindy/agent-net-relay';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import {
   LINKED_SHARES_LIMITS, findHostedGuest, fitHostedVaultBudget, hostedGuestKey, linkedVaultValid, nextHostedGuestAt,
   sameLinkedRoute, withHostedGuest, withPendingUnlink, withoutHostedGuests,
-  type HostedGuest, type HostedLink, type LinkRoute, type LinkedGuestRef, type LinkedSharesVault,
+  type HostedGuest, type HostedLink, type JoinedLink, type LinkRoute, type LinkedGuestRef, type LinkedSharesVault,
 } from '../../../../desktop/src/main/device-link/agentNetLinkedSharesVaultCore.js';
 import {
   parseProviderShareAgentNetLinkRequest, type ProviderShareAgentNetLinkResponse,
 } from '../../../../desktop/src/shared/providerShareAgentNetLink.js';
 import { createLinkedJoiner, type ProviderShareLinkedJoinSources } from './providerShareLinkedJoinCore.js';
+import {
+  createLinkedLive, type LinkedLiveTimers, type LinkedScopedBinding, type LinkedScopedSocketOpener, type ProviderShareLinkedLiveSources,
+} from './providerShareLinkedLiveCore.js';
 
 export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   dormant: '属主侧关联分享（§17 L1）：登记来宾双钥、来访准入、撤回、待解绑与恢复。休眠，不注册通道、不进 hostIpcEntries，不起定时器；待解绑的重试只记下一次可推进的时间，由调用方再调 reconcile。',
@@ -32,6 +35,7 @@ export const PROVIDER_SHARE_LINKED_HOST_NOTES = {
   provisional: '重开存储时由解绑墓碑套成待解绑的分享先算暂定：拒绝来访，但 reconcile 用属主列表确认前，其他写入（登记、活动、撤权、加入方提交与退出）都按存储里原来的样子（去掉已撤权来宾）写回，墓碑留着；属主仍不拥有才由 reconcile 确认写成待解绑。这样桌面重新登记后的任何先到写入都不会把待解绑写进文件、再引出 remove。内存里已待解绑、存储里还没记下的分享（暂定的，或本次 reconcile 刚标记还没存上的），其来宾被撤权时也按存储那份记墓碑、撤回授权，属主重新拥有后重读存储也不会让它回来。',
   reowned: 'reconcile 先清掉属主重新拥有的分享的解绑墓碑：开关关再开或换代次期间桌面重新登记了同一分享时，重开存储不再把它改回待解绑、也不向服务器发 remove；当前内存里它已因墓碑或本次未存上的解绑成了待解绑，就退场按存储重读。撤权与退出加入的墓碑不受影响；只清当前代次所在存储的墓碑，其他存储不受这次属主列表影响。',
   joiner: '加入方（L2）与属主侧共用同一份存储、写权和墓碑：退出加入按 [shareId, seed] 记墓碑，落盘失败或重开存储后仍保持退出。',
+  live: '加入方套接字（L3）在提供 liveNet 时由这里装好交给加入方；套接字守卫要求同一份状态仍是当前、加入方仍满足条件、该链接种子与成员未变。状态退场（换属主、存储被改）时停掉全部套接字，由下一轮加入方调用按需重装。调用方自带 joiner.live 时以调用方为准。',
   member: '属主客户端必须是官方服务、账号网络、本机设备的直连成员客户端；supportsLinked 缺省视为不支持，返回 relay-unsupported。',
 } as const;
 
@@ -68,6 +72,18 @@ export interface ProviderShareLinkedHostSources {
   log: { info(message: string): void; warn(message: string): void };
   now?(): number;
   joiner?: ProviderShareLinkedJoinSources;
+  liveNet?: ProviderShareLinkedLiveNet;
+}
+
+export interface ProviderShareLinkedLiveNet {
+  binding(): LinkedScopedBinding | null;
+  node(): LinkedScopedSocketOpener | null;
+  user(): string | null;
+  transport: ProviderShareLinkedLiveSources['transport'];
+  timers: LinkedLiveTimers;
+  business(route: LinkRoute, seed: string, check: () => void): AgentNetSharingClient;
+  random?(): number;
+  factories?: Pick<ProviderShareLinkedLiveSources, 'createClient' | 'createLease' | 'createApi'>;
 }
 
 interface State {
@@ -136,6 +152,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
   function retire() {
     const s = state;
     state = null;
+    live?.stopAll();
     if (s) for (const client of s.business.values()) client.close();
   }
 
@@ -502,6 +519,42 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     };
   }
 
+  const liveNet = sources.liveNet;
+  const live: ReturnType<typeof createLinkedLive> | null = liveNet ? createLinkedLive({
+    binding: () => liveNet.binding(),
+    node: () => liveNet.node(),
+    current(link) {
+      const s = state;
+      if (!s) throw ownerChanged();
+      guard(s);
+      if (sources.joiner?.eligible() !== true
+        || !s.vault.joined.some(j => j.shareId === link.shareId && j.seed === link.seed && j.memberId === link.memberId)) throw ownerChanged();
+    },
+    device: () => sources.device(),
+    guestSubject(route) {
+      const user = liveNet.user();
+      return user ? agentNetSharingSubject(user, sources.realm(), route.region) : null;
+    },
+    business(route, check) {
+      const s = state;
+      if (!s) throw ownerChanged();
+      return liveNet.business(route, s.vault.seed, () => { guard(s); check(); });
+    },
+    transport: liveNet.transport,
+    joined: (): readonly JoinedLink[] => joiner.joined(),
+    notedExecutor: (shareId, device): boolean => joiner.notedExecutor(shareId, device),
+    leave: (shareId, link): void => { joiner.leave(shareId, link); },
+    hostUnavailable: (shareId, link): void => { joiner.relink(shareId, link).catch((error: unknown) => sources.log.warn(`linked share relink failed: ${String(error)}`)); },
+    timers: liveNet.timers,
+    now,
+    random: liveNet.random,
+    log: sources.log,
+    ...liveNet.factories,
+  }) : null;
+  const joinerSources: ProviderShareLinkedJoinSources | undefined = sources.joiner && live && !sources.joiner.live
+    ? { ...sources.joiner, eligible: () => sources.joiner!.eligible(), live: live.port }
+    : sources.joiner;
+
   const joiner = createLinkedJoiner<State>({
     open,
     tryOpen,
@@ -523,7 +576,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     realm: () => sources.realm(),
     now,
     log: sources.log,
-    sources: sources.joiner,
+    sources: joinerSources,
   });
 
   return {
@@ -534,6 +587,7 @@ export function createProviderShareLinkedHost(sources: ProviderShareLinkedHostSo
     hosted,
     executorSource,
     joiner,
+    live,
     close() { closed = true; retire(); },
   };
 }
@@ -542,13 +596,13 @@ export type ProviderShareLinkedHost = ReturnType<typeof createProviderShareLinke
 
 export function createLinkedBusinessClient(input: {
   route: LinkRoute;
-  member: AgentNetClient;
+  member?: AgentNetClient;
   seed: string;
   device: string;
   fetch: typeof fetch;
   identityCard(nonce: string, check: () => void): Promise<{ card: string; expiresAt: string }>;
   check(): void;
-}): LinkedBusinessClient {
+}): AgentNetSharingClient {
   const identity = identityFromSeed('cindy-agent-net/linked-sharing-business/1', input.seed, input.device);
   return new AgentNetSharingClient({
     base: input.route.server, networkId: input.route.networkId, rootPublicKey: input.route.rootPublicKey,
@@ -557,7 +611,7 @@ export function createLinkedBusinessClient(input: {
     hash: (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(),
     assertCurrent: input.check,
     fetch: input.fetch,
-    memberAuthorization: (method, resource, body) => { input.check(); return input.member.header(method, resource, body); },
+    memberAuthorization: input.member ? (method, resource, body) => { input.check(); return input.member!.header(method, resource, body); } : undefined,
     getIdentityCard: nonce => input.identityCard(nonce, input.check),
   });
 }

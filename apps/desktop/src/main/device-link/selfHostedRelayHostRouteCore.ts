@@ -64,7 +64,7 @@ interface Target {
 }
 
 export const RELAY_HAND_BACK_ATTEMPTS = 4;
-export const RELAY_DESKTOP_READS: ReadonlySet<string> = new Set(['state', 'refresh-account-relays', 'deployment-status']);
+export const RELAY_DESKTOP_READS: ReadonlySet<string> = new Set(['state', 'refresh-account-relays', 'deployment-status', 'export-agent-net-bootstrap']);
 
 export type RelayAttachOutcome = 'held' | 'skipped' | 'retry';
 

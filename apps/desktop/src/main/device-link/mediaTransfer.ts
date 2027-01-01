@@ -59,13 +59,14 @@ export interface MediaTransferPorts {
   officialDeviceLinkApiFetch: ReturnType<typeof import('./deviceLinkApi.js').createDeviceLinkApi>['officialDeviceLinkApiFetch'];
   requireAppCapability: typeof import('../appCapabilities.js').requireAppCapability;
   mediaRouteForUpload: (sharedTaskId: string | undefined) => DirectMediaRouteState;
+  streamThreshold?: number;
 }
 
 export function createMediaTransfer(ports: MediaTransferPorts) {
 const { deviceLinkApiFetch, officialDeviceLinkApiFetch, requireAppCapability } = ports;
 const log = createLogger('device-link:mediaTransfer');
 
-const STREAM_THRESHOLD = 64 * 1024 * 1024;
+const STREAM_THRESHOLD = ports.streamThreshold ?? 64 * 1024 * 1024;
 
 const PRESIGN_PUT_PATH = '/api/device-link/media/presign-put';
 const PRESIGN_GET_PATH = '/api/device-link/media/presign-get';
@@ -248,7 +249,8 @@ async function putBytesToOss(
     const resp = await impl(putUrl, init as RequestInit);
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
-      log.warn(`OSS PUT rejected status=${resp.status} host=${host} body=${txt.slice(0, 200)}`);
+      const code = /<Code>([\w.-]{1,64})<\/Code>/.exec(txt)?.[1] ?? 'unknown';
+      log.warn(`OSS PUT rejected status=${resp.status} host=${host} code=${code}`);
       throw new NonRetriableOssPutError(
         Object.assign(new Error(`OSS PUT 失败 (${resp.status})`), { httpStatus: resp.status }),
         resp.status,
@@ -597,6 +599,7 @@ async function uploadLocalFile(
     extHint?: string;
     maxBytes?: number;
     onProgress?: (uploadedBytes: number) => void;
+    onSourceRead?: (bytes: number) => void;
     signal?: AbortSignal;
     assertCurrent?: () => void;
   } = {},
@@ -636,6 +639,10 @@ async function uploadLocalFile(
         }
         if (offset + length === size) {
           const final = await handle.stat(); if (final.size !== size || final.mtimeMs !== initial.mtimeMs) throw new Error('MEDIA_SOURCE_CHANGED');
+        }
+        if (opts.onSourceRead) {
+          opts.assertCurrent?.(); opts.signal?.throwIfAborted();
+          opts.onSourceRead(offset + length);
         }
         return bytes;
       }, opts);
@@ -758,24 +765,24 @@ async function uploadLocalFile(
       await (opts.signal?.aborted ? Promise.all(sourcesClosed) : removing);
       throw error;
     }
-    log.debug(`uploaded key=${key} size=${size} ct=${contentType} integrity=sha256`);
+    log.debug(`uploaded size=${size} ct=${contentType} integrity=sha256`);
     return { key, size, contentType, sha256: prepared.sha256 };
   }
 
   const presigned = await abortable(presignPut(size, ext, contentType, sharedTaskId), opts.signal);
   const { key } = presigned;
   let sha256: string;
+  interface StreamAttempt {
+    sent: number;
+    sha256: string;
+    sourceError: unknown;
+    dispose(): void;
+  }
+  const attempts: StreamAttempt[] = [];
 
   try {
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
-    interface StreamAttempt {
-      sent: number;
-      sha256: string;
-      sourceError: unknown;
-      dispose(): void;
-    }
-    const attempts: StreamAttempt[] = [];
     let progressSink: ((bytesSent: number) => void) | undefined;
     const bodySource: OssPutBodySource = {
       create(): ReadableStream {
@@ -846,11 +853,13 @@ async function uploadLocalFile(
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
   } catch (error) {
+    for (const attempt of attempts) attempt.dispose();
     const removing = removeRemote(key);
-    await (opts.signal?.aborted ? Promise.all(sourcesClosed) : removing);
+    await Promise.all(sourcesClosed);
+    if (!opts.signal?.aborted) await removing;
     throw error;
   }
-  log.debug(`uploaded key=${key} size=${size} ct=${contentType} integrity=sha256`);
+  log.debug(`uploaded size=${size} ct=${contentType} integrity=sha256`);
   return { key, size, contentType, sha256 };
 }
 
@@ -892,7 +901,7 @@ async function uploadBuffer(
     if (!opts.signal?.aborted) await removing;
     throw error;
   }
-  log.debug(`uploaded(buffer) key=${key} size=${size} ct=${contentType} integrity=sha256`);
+  log.debug(`uploaded(buffer) size=${size} ct=${contentType} integrity=sha256`);
   return { key, size, contentType, sha256 };
 }
 
@@ -1076,9 +1085,9 @@ async function removeRemote(key: string, assertCurrent?: () => void): Promise<vo
       timeoutMs: REMOVE_REMOTE_TIMEOUT_MS,
       ...(assertCurrent && { beforeHop: assertCurrent, beforeDispatch: assertCurrent }),
     });
-    log.debug(`removed key=${key}`);
+    log.debug('removed');
   } catch (err) {
-    log.warn(`removeRemote failed key=${key}: ${String(err)}`);
+    log.warn(`removeRemote failed: ${String(err)}`);
   }
 }
 

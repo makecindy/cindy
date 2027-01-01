@@ -38,8 +38,9 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
+import { readAndSyncRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
-import { remoteProjectsStore, requestRemoteReseed, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, requestRemoteReseed, requestRemoteSessionActivityReplay, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createRemoteReadBridge } from '../../preload/remoteReadBridge';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
@@ -419,6 +420,21 @@ describe('archived session retries follow the observing window', () => {
 });
 
 describe('untrusted transport pauses background session sync', () => {
+  it('replays activity via the sessions subscription without reloading lists or resuming a paused peer', async () => {
+    getState.mockResolvedValue({ linkStatus: 'online', disabledControlDeviceIds: [], untrustedTransportDeviceIds: ['old'] });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    const before = traffic('healthy');
+    act(() => {
+      requestRemoteSessionActivityReplay('old');
+      requestRemoteSessionActivityReplay('healthy');
+    });
+    await settle();
+    expect(traffic('old')[SUBSCRIBE]).toBe(0);
+    expect(traffic('healthy')).toEqual({ ...before, [SUBSCRIBE]: before[SUBSCRIBE] + 1 });
+    expect(subscribe).toHaveBeenLastCalledWith('healthy', ['sessions']);
+  });
+
   it.each(['trust', 'control'])('waits for both local control and trust when %s returns first', async (first) => {
     const settings = Promise.withResolvers<object>();
     getState.mockReturnValueOnce(settings.promise);
@@ -687,6 +703,69 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(recovered[SESSIONS_LIST]).toBeGreaterThanOrEqual(1);
     expect(recovered[RECENT_WORKDIRS]).toBeGreaterThanOrEqual(1);
     expect(recovered[SCHEDULE_INDEX]).toBeGreaterThanOrEqual(1);
+  });
+
+  it('resumes parked archive reads when an interactive schedule read recovers before the next probe', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    rejectAllUpstream('old', SUBSCRIBE_UPSTREAM_DISCONNECTED, UPSTREAM_DISCONNECTED);
+    requestArchive();
+    await advance(300);
+    expect(archivedReads()).toBe(1);
+    const probes = fullTraffic('old')[SUBSCRIBE];
+
+    rejections.clear();
+    await act(async () => { await readAndSyncRemoteScheduleIndex('old'); });
+    await advance(500);
+    expect(fullTraffic('old')[SUBSCRIBE]).toBe(probes);
+    expect(archivedReads()).toBe(2);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
+  });
+
+  it('parks archived retries after the first steady upstream disconnect instead of repeating sessions list until peer recovers', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    rejectAllUpstream('old', SUBSCRIBE_UPSTREAM_DISCONNECTED, UPSTREAM_DISCONNECTED);
+    act(() => requestRemoteSessionStatus('old', 'archived'));
+    await advance(300);
+    expect(archivedReads('old')).toBe(1);
+    expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(false);
+
+    const afterFirst = fullTraffic('old');
+    await advance(10 * 60_000);
+    expect(archivedReads('old')).toBe(1);
+    expect(fullTraffic('old')[SESSIONS_LIST]).toBe(afterFirst[SESSIONS_LIST]);
+    expect(fullTraffic('old')[SUBSCRIBE]).toBeGreaterThan(afterFirst[SUBSCRIBE]);
+
+    rejections.clear();
+    await advance(130_000);
+    expect(archivedReads('old')).toBe(2);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
+    expect(fullTraffic('old')[SESSIONS_LIST]).toBeGreaterThan(afterFirst[SESSIONS_LIST]);
+  });
+
+  it('does not call sessions list for an archived request made while already in single-probe state and loads it after recovery', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    rejectAllUpstream('old', SUBSCRIBE_UPSTREAM_DISCONNECTED, UPSTREAM_DISCONNECTED);
+    await advance(70_000);
+    const beforeArchive = fullTraffic('old');
+    act(() => requestRemoteSessionStatus('old', 'archived'));
+    await advance(300);
+    expect(fullTraffic('old')[SESSIONS_LIST]).toBe(beforeArchive[SESSIONS_LIST]);
+    expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(false);
+
+    await advance(10 * 60_000);
+    expect(fullTraffic('old')[SESSIONS_LIST]).toBe(beforeArchive[SESSIONS_LIST]);
+
+    rejections.clear();
+    await advance(130_000);
+    expect(archivedReads('old')).toBe(1);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
   });
 
   it('transitions a connected peer to single-probe mode on CINDY_UPSTREAM_DISCONNECTED and restores all sync channels once back', async () => {
@@ -996,5 +1075,292 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
     expect(oldListCalls).toBe(2);
     expect(fullTraffic('old')[PROJECT_ALIASES]).toBeGreaterThanOrEqual(1);
+  });
+
+  it('short-circuits prolonged CINDY_APP_UPGRADING during bootstrap to single-probe subscribe without project-aliases or sessions fan-out and recovers in full', async () => {
+    rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await advance(1_000);
+
+    expect(fullTraffic('old')).toEqual({
+      [SUBSCRIBE]: 2,
+      [SESSIONS_LIST]: 0,
+      [PROJECT_ALIASES]: 0,
+      [RECENT_WORKDIRS]: 0,
+      [SCHEDULE_INDEX]: 0,
+    });
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(true);
+    expect(connected()).toEqual(['healthy']);
+
+    const healthyBefore = fullTraffic('healthy');
+    await advance(10 * 60_000);
+    const duringOutage = fullTraffic('old');
+    expect(duringOutage[SUBSCRIBE]).toBeGreaterThanOrEqual(5);
+    expect(duringOutage[SUBSCRIBE]).toBeLessThanOrEqual(12);
+    expect(duringOutage[PROJECT_ALIASES]).toBe(0);
+    expect(duringOutage[SESSIONS_LIST]).toBe(0);
+    expect(duringOutage[RECENT_WORKDIRS]).toBe(0);
+    expect(duringOutage[SCHEDULE_INDEX]).toBe(0);
+    expect(fullTraffic('healthy')[PROJECT_ALIASES]).toBeGreaterThan(healthyBefore[PROJECT_ALIASES]);
+
+    rejections.clear();
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'old' }));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(false);
+    const recovered = fullTraffic('old');
+    expect(recovered[PROJECT_ALIASES]).toBeGreaterThanOrEqual(1);
+    expect(recovered[SESSIONS_LIST]).toBeGreaterThanOrEqual(1);
+    expect(recovered[RECENT_WORKDIRS]).toBeGreaterThanOrEqual(1);
+  });
+
+  it('transitions a connected peer to single-probe mode after prolonged CINDY_APP_UPGRADING exhausts inner retries and restores full sync once upgraded', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+    await advance(80_000);
+    const afterTransition = fullTraffic('old');
+
+    await advance(8 * 60_000);
+    const duringProlonged = fullTraffic('old');
+    expect(duringProlonged[SUBSCRIBE] - afterTransition[SUBSCRIBE]).toBeGreaterThanOrEqual(3);
+    expect(duringProlonged[SUBSCRIBE] - afterTransition[SUBSCRIBE]).toBeLessThanOrEqual(10);
+    expect(duringProlonged[PROJECT_ALIASES]).toBe(afterTransition[PROJECT_ALIASES]);
+    expect(duringProlonged[SESSIONS_LIST]).toBe(afterTransition[SESSIONS_LIST]);
+    expect(duringProlonged[RECENT_WORKDIRS]).toBe(afterTransition[RECENT_WORKDIRS]);
+    expect(duringProlonged[SCHEDULE_INDEX]).toBe(afterTransition[SCHEDULE_INDEX]);
+
+    rejections.clear();
+    await advance(130_000);
+    const recovered = fullTraffic('old');
+    expect(recovered[PROJECT_ALIASES]).toBeGreaterThan(duringProlonged[PROJECT_ALIASES]);
+    expect(recovered[SESSIONS_LIST]).toBeGreaterThan(duringProlonged[SESSIONS_LIST]);
+    expect(recovered[RECENT_WORKDIRS]).toBeGreaterThan(duringProlonged[RECENT_WORKDIRS]);
+    expect(recovered[SCHEDULE_INDEX]).toBeGreaterThan(duringProlonged[SCHEDULE_INDEX]);
+  });
+
+  it.each([
+    ['low jitter', 0],
+    ['high jitter', 1],
+  ] as const)(
+    'immediately clears CINDY_APP_UPGRADING single-probe state on onPeerLinkReopened for both connected and unconnected peers, and recovers within 30s without reopen (%s)',
+    async (_label, randomValue) => {
+      const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(randomValue);
+      try {
+        rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+        renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+        await advance(1_000);
+        expect(connected()).toEqual(['healthy']);
+        expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(true);
+
+        await advance(8_000);
+        rejections.clear();
+        act(() => listeners.onPeerLinkReopened({ deviceId: 'old' }));
+        await settle();
+        expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+        expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(false);
+
+        rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+        await advance(80_000);
+        const beforeReopen = fullTraffic('old');
+
+        await advance(5_000);
+        rejections.clear();
+        act(() => listeners.onPeerLinkReopened({ deviceId: 'old' }));
+        await settle();
+        const afterImmediateReopen = fullTraffic('old');
+        expect(afterImmediateReopen[SUBSCRIBE]).toBeGreaterThan(beforeReopen[SUBSCRIBE]);
+        expect(afterImmediateReopen[PROJECT_ALIASES]).toBeGreaterThan(beforeReopen[PROJECT_ALIASES]);
+        expect(afterImmediateReopen[SESSIONS_LIST]).toBeGreaterThan(beforeReopen[SESSIONS_LIST]);
+        expect(afterImmediateReopen[RECENT_WORKDIRS]).toBeGreaterThan(beforeReopen[RECENT_WORKDIRS]);
+
+        rejectAllUpstream('old', APP_UPGRADING, APP_UPGRADING);
+        await advance(65_000);
+        const beforeFallbackRecovery = fullTraffic('old');
+        await advance(12_000);
+        rejections.clear();
+        await advance(20_000);
+        if (randomValue === 1) {
+          expect(fullTraffic('old')[PROJECT_ALIASES]).toBe(beforeFallbackRecovery[PROJECT_ALIASES]);
+          await advance(15_000);
+        }
+        const afterFallbackRecovery = fullTraffic('old');
+        expect(afterFallbackRecovery[PROJECT_ALIASES]).toBeGreaterThan(beforeFallbackRecovery[PROJECT_ALIASES]);
+        expect(afterFallbackRecovery[SESSIONS_LIST]).toBeGreaterThan(beforeFallbackRecovery[SESSIONS_LIST]);
+      } finally {
+        randomSpy.mockRestore();
+      }
+    },
+  );
+});
+
+describe('peer listed online but not reachable', () => {
+  const DIAL_MS = 10_000;
+  const NOT_REACHED = 'peer is listed online but could not be reached yet';
+  const LOCAL_LINK_DOWN = 'not connected to relay';
+  const ipcFailure = (message: string) =>
+    new Error(`Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_NOT_CONNECTED] ${message}`);
+  const total = (peer: string) =>
+    subscribe.mock.calls.filter(([id]) => id === peer).length
+    + invoke.mock.calls.filter(([id]) => id === peer).length;
+  const announce = () => act(() => listeners.onPresenceChanged({
+    deviceId: 'old', deviceName: 'old', online: true, remoteControlEnabled: true,
+  }));
+  const advanceUntil = async (reached: () => boolean, limitMs = 180_000) => {
+    for (let waited = 0; !reached(); waited += 1_000) {
+      if (waited >= limitMs) throw new Error(`not reached within ${limitMs} ms of simulated time`);
+      await advance(1_000);
+    }
+  };
+  const advanceToNextProbe = async () => {
+    const probes = traffic('old')[SUBSCRIBE];
+    await advanceUntil(() => traffic('old')[SUBSCRIBE] > probes);
+    return probes;
+  };
+  let failure: string | null;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    failure = NOT_REACHED;
+    const answer = subscribe.getMockImplementation()!;
+    const read = invoke.getMockImplementation()!;
+    const dial = async () => {
+      if (failure === null) return;
+      const error = ipcFailure(failure);
+      await new Promise((_resolve, reject) => { setTimeout(() => reject(error), DIAL_MS); });
+    };
+    subscribe.mockImplementation(async (peer: string, ...rest: unknown[]) => {
+      if (peer === 'old') await dial();
+      return answer(peer, ...rest);
+    });
+    invoke.mockImplementation(async (peer: string, ...rest: unknown[]) => {
+      if (peer === 'old') await dial();
+      return read(peer, ...rest);
+    });
+  });
+
+  it.each([NOT_REACHED, `${NOT_REACHED} (request not sent)`])(
+    'sends one probe per recovery round while every dial fails with "%s"',
+    async (message) => {
+      failure = message;
+      renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+      await settle();
+      await advance(10 * 60_000);
+
+      expect(total('old')).toBe(traffic('old')[SUBSCRIBE]);
+      expect(total('old')).toBeGreaterThanOrEqual(4);
+      expect(total('old')).toBeLessThanOrEqual(11);
+      await advanceUntil(() => remoteProjectsStore.getBootstrapFailedDeviceIds().has('old'));
+      expect(connected()).toEqual(['healthy']);
+      expect(traffic('healthy')[SESSIONS_LIST]).toBeGreaterThan(1);
+    },
+  );
+
+  it('loads in full as soon as the peer announces itself instead of waiting for the next round', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    await advance(5 * 60_000);
+    expect(connected()).toEqual(['healthy']);
+
+    failure = null;
+    announce();
+    await advance(1_000);
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+    expect(remoteProjectsStore.getBootstrapFailedDeviceIds().has('old')).toBe(false);
+  });
+
+  it('tries again in the same round when the announcement lands while a failing probe is in flight', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    await advance(5 * 60_000);
+    const probes = await advanceToNextProbe();
+    expect(connected()).toEqual(['healthy']);
+
+    failure = null;
+    announce();
+    await advance(DIAL_MS + 1_000);
+    expect(traffic('old')[SUBSCRIBE]).toBe(probes + 2);
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+  });
+
+  it('refreshes an already loaded peer as soon as it announces itself again', async () => {
+    failure = null;
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    failure = NOT_REACHED;
+    await advance(10 * 60_000);
+    const lists = traffic('old')[SESSIONS_LIST];
+    await advanceToNextProbe();
+    await advance(DIAL_MS + 1_000);
+    expect(traffic('old')[SESSIONS_LIST]).toBe(lists);
+
+    failure = null;
+    announce();
+    await advance(1_000);
+    expect(traffic('old')[SESSIONS_LIST]).toBe(lists + 1);
+  });
+
+  it('spends one extra probe on announcements that land while a loaded peer is being probed', async () => {
+    failure = null;
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    failure = NOT_REACHED;
+    await advance(10 * 60_000);
+    const probes = await advanceToNextProbe();
+
+    announce();
+    announce();
+    await advance(2 * DIAL_MS + 5_000);
+    expect(traffic('old')[SUBSCRIBE]).toBe(probes + 2);
+  });
+
+  it.each([
+    { state: 'not loaded yet', loaded: false },
+    { state: 'already loaded', loaded: true },
+  ])('waits until it is shown again when hidden before the announcement lands mid-probe ($state)', async ({ loaded }) => {
+    if (loaded) failure = null;
+    const { rerender } = renderHook(
+      (active: boolean) => useDeviceLinkRemoteProjects(active, 'sidebar'),
+      { initialProps: true },
+    );
+    await settle();
+    expect(connected().includes('old')).toBe(loaded);
+    failure = NOT_REACHED;
+    await advance(10 * 60_000);
+    const probes = await advanceToNextProbe();
+    const lists = traffic('old')[SESSIONS_LIST];
+
+    rerender(false);
+    announce();
+    failure = null;
+    await advance(FIVE_MINUTES);
+    expect(traffic('old')[SUBSCRIBE]).toBe(probes + 1);
+    expect(traffic('old')[SESSIONS_LIST]).toBe(lists);
+
+    rerender(true);
+    await advanceUntil(() => traffic('old')[SESSIONS_LIST] > lists, 15_000);
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+  });
+
+  it('recovers by itself when no announcement arrives', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    await advance(5 * 60_000);
+
+    failure = null;
+    await advance(150_000);
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+  });
+
+  it('keeps the full retry when the local link is what failed', async () => {
+    failure = LOCAL_LINK_DOWN;
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    await advance(2 * 60_000);
+    expect(traffic('old')[SESSIONS_LIST]).toBeGreaterThan(1);
   });
 });

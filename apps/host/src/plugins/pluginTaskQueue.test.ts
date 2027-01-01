@@ -219,7 +219,7 @@ async function setup(t: TestContext) {
       },
     };
   };
-  const common = { pluginId, client: dbClient, readSession, modelRouteSources };
+  const common = { pluginId, client: dbClient, readSession, modelRouteSources, getGhost: () => null };
   const create = () => preparePluginTaskCreation({
     ...common, check: execution.capture(), execution,
     request: { type: 'tasks-request', kind: 'create', title: 'Local', requestKey: 'create-local', route },
@@ -229,7 +229,7 @@ async function setup(t: TestContext) {
     ...common, request, queue: execution.tasks!.queue(), check: execution.capture(),
     readLiveSession: id => maker.getSession(id) ?? undefined,
   })();
-  const submit = (requestKey: string, body: Partial<typeof media> = media) => action({
+  const submit = (requestKey: string, body: Partial<typeof media> & Pick<Extract<TaskAction, { kind: 'send' }>, 'relay'> = media) => action({
     type: 'tasks-request', kind: 'send', taskId, expectedRevision: revision, text, requestKey, ...body,
   });
   const cancel = (runId: string) => action({ type: 'tasks-request', kind: 'cancel', runId, requestKey: 'stop-' + runId });
@@ -254,6 +254,7 @@ async function setup(t: TestContext) {
     taskId, create, created, submit, cancel, receipt, observe, waitFor, bind, maker, rejectedPaths, published,
     patch: (id: string, patch: Record<string, unknown>) => execution.sessionPatched!(id, patch),
     sends: () => sends, queue: () => queue,
+    hide: () => db.prepare('UPDATE sessions SET hidden_at = 1000 WHERE id = ?').run(taskId),
     message: (id: string) => message.get(taskId, id) as { role: string; content: string } | undefined,
     async reopen() {
       await queue.dispose();
@@ -405,5 +406,29 @@ test('plugin queue rebind does not infer settlement, resend or consume unrelated
   assert.equal((await f.cancel(waiting.runId)).status, 'cancelled');
   assert.deepEqual(await ids(), [manual.clientId]);
   assert.equal(f.message(waiting.inputMessageId), undefined);
+  assert.equal(f.sends(), 1);
+});
+
+for (const hidden of [false, true]) test(`a guest whose name shows nothing is still a guest after the Host restarts with their message waiting${hidden ? ' in a hidden task' : ''}`, async t => {
+  const f = await setup(t);
+  if (hidden) f.hide();
+  const unprintable = '\u0001';
+  const from = (id: string, isOwner: boolean) => ({
+    relay: { platform: 'wechat', chatType: 'group' as const, sender: { id, name: unprintable, isOwner } },
+  });
+  const active = await f.submit('active', {});
+  await f.waitFor(active.runId, 'running');
+  const waiting = [];
+  for (const [key, body] of [
+    ['guest', from('id-guest', false)], ['unnamed guest', from(unprintable, false)], ['owner', from('id-owner', true)], ['plugin', {}],
+  ] as const) waiting.push(await f.submit(key, body));
+  await f.queue().stop(f.taskId, { keepQueue: true, pauseQueue: true });
+  await f.reopen();
+  assert.equal((await f.queue().getProjection(f.taskId)).queuePaused, true);
+  const { pending } = await f.queue().pluginTaskQueue().inspect(f.taskId);
+  const restored = waiting.map(run => pending.find((item: { clientId: string }) => item.clientId === run.inputMessageId));
+  assert.deepEqual(restored.map(item => [item.text, item.channelGuestInput ?? null, item.autoReviewUserText ?? null]),
+    [[text, true, null], [text, true, null], [text, null, text], [text, null, text]]);
+  assert.deepEqual(restored.map(item => item.sourcePlugin.relay?.sender.name ?? null), ['id-guest', null, 'id-owner', null]);
   assert.equal(f.sends(), 1);
 });

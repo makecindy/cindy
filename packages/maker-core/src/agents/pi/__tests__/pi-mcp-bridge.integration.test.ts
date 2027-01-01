@@ -169,12 +169,13 @@ function latestToolResultContent(request: Record<string, unknown>): string {
 
 function scriptedAnthropicTurn(requestBody: string): string {
   const toolResultCount = countToolResults(requestBody);
-  if (requestBody.includes('retry buddy reply after args2')) {
+  const misplacedKey = /retry buddy reply after (args2|args_level)/.exec(requestBody)?.[1];
+  if (misplacedKey) {
     const entry = { server: 'cindy_helper', tool: 'call_tool' };
     if (toolResultCount === 0) return anthropicToolTurn(1, 'cindy_mcp_list_tools', entry);
     const reply = { target_session_id: 'buddy-reference-fixture-0', message: 'ok' };
     if (toolResultCount === 1) return anthropicToolTurn(2, 'cindy_mcp_call_tool', {
-      ...entry, args: { name: 'send_to_session', args2: reply },
+      ...entry, args: { name: 'send_to_session', [misplacedKey]: misplacedKey === 'args2' ? reply : null },
     });
     if (toolResultCount === 2 && latestToolResultContent(JSON.parse(requestBody)).includes('args.args')) {
       return anthropicToolTurn(3, 'cindy_mcp_call_tool', {
@@ -1318,16 +1319,19 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     if (recipients) expect(latestToolResultContent(requests.at(-1)!)).toContain('queued');
   });
 
-  it.each(['ask', 'bypassPermissions'] as const)('delivers only the corrected buddy reply after args2 (%s)', { timeout: 90_000 }, async mode => {
+  it.each([
+    ['args2', 'ask'], ['args2', 'bypassPermissions'], ['args_level', 'ask'],
+  ] as const)('delivers only the corrected buddy reply after %s (%s)', { timeout: 90_000 }, async (key, mode) => {
     buddyReferenceDeliveries.length = 0;
     buddyWireCalls.length = 0;
     const approvals: unknown[] = [];
     const { requests } = await runOneTurn(mode, async request => {
       if (request.kind === 'permission') approvals.push(request.input);
       return { kind: 'permission', behavior: 'allow' };
-    }, 'controls', 'retry buddy reply after args2', false, 'buddy-retry-' + mode);
+    }, 'controls', 'retry buddy reply after ' + key, false, 'buddy-retry-' + key + '-' + mode);
     const corrected = { name: 'send_to_session', args: { target_session_id: 'buddy-reference-fixture-0', message: 'ok' } };
-    expect(latestToolResultContent(requests[2])).toMatch(/send_to_session.*args2.*args[.]args/);
+    expect(latestToolResultContent(requests[2])).toMatch(/send_to_session.*args[.]args/);
+    expect(latestToolResultContent(requests[2])).toContain(`Received args.${key} instead of args.args.`);
     expect(buddyWireCalls).toEqual([corrected]);
     expect(approvals).toEqual(mode === 'ask' ? [corrected] : []);
     expect(buddyReferenceDeliveries).toEqual([{ targetSessionId: 'buddy-reference-fixture-0', message: 'ok' }]);

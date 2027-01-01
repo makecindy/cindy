@@ -208,6 +208,7 @@ cindy.onHostMessage(function (msg) {
   }
   if (msg.name === 'did-session-updated') {
     // 任务标题在本机落库后变化(用户重命名、首轮自动起名、AI 改名都算)。
+    // 自动起名若直接取自首条消息或附件名,不会投递。
     // msg.data = { sessionId, workdir?, changes: { title } }。改名成同名也会投递。
     // 典型用法:刷新统计面板里的任务名缓存,不必等下一轮对话再重查。
     return;
@@ -308,7 +309,7 @@ cindy.onHostMessage(function (msg) {
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude Code | `PreCompact`、`PostCompact` 带 `trigger`，`Stop` 带 `stop_hook_active`，`StopFailure` 带错误分类 `error`。使用当前 SDK 提供的事件。      |
 | Codex       | `contextCompaction`，当前轮的 `turn/completed` 带 `status`，原生 `error` 带 `willRetry`。                                                |
-| Pi          | `auto_retry_start` 可带 `attempt`，`auto_retry_end` 带 `success`，`compaction_start`，`compaction_end` 和 `agent_settled` 带 `aborted`。 |
+| Pi          | `auto_retry_start` 可带 `attempt`，`auto_retry_end` 带 `success`，`compaction_start`，`compaction_end` 带 `aborted`，本仓宿主另附 `success`（旧宿主缺少 `success` 时压缩成败未知），`agent_settled` 带 `aborted`。 |
 
 此主题用于观察。消息、压缩摘要、转录路径、原生错误详情和模型凭据不进入事件。
 主动重试任务或手动压缩可调用 [`control_session`](plugin-queue-control.md)。

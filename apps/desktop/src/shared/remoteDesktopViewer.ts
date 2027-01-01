@@ -22,6 +22,7 @@ export const REMOTE_VIEWER = {
   LOCALE: 'remote-desktop-viewer:locale',
   FULLSCREEN: 'remote-desktop-viewer:fullscreen',
   RESIZE: 'remote-desktop-viewer:resize',
+  FLOATING: 'remote-desktop-viewer:floating',
   INPUT_FOCUS: 'remote-desktop-viewer:input-focus',
   PREFERENCES: 'remote-desktop-viewer:preferences',
   SAFETY: 'remote-desktop-viewer:safety',
@@ -30,6 +31,10 @@ export const REMOTE_VIEWER = {
   RESOLUTION: 'remote-desktop-viewer:resolution',
   CHANNEL_REQUEST: 'remote-desktop-viewer:channel-request',
   CHANNEL_REPLY: 'remote-desktop-viewer:channel-reply',
+  ACTIVE_TARGETS: 'remote-desktop-viewer:active-targets',
+  ACTIVE_TARGETS_CHANGED: 'remote-desktop-viewer:active-targets-changed',
+  SYSTEM_KEY: 'remote-desktop-viewer:system-key',
+  SHORTCUT_PERMISSION: 'remote-desktop-viewer:shortcut-permission',
 } as const;
 
 export const LIVE_SCREEN_EMBED = {
@@ -62,7 +67,7 @@ export interface LiveScreenEmbedBridge {
     generation: number,
     id: string,
     outcome: RemoteViewerChannelOutcome,
-  ): Promise<void>;
+  ): Promise<boolean | void>;
   onActive(listener: (payload: { embedId: string; state: RemoteViewerState }) => void): () => void;
   onChannelRequest(
     listener: (payload: { embedId: string } & RemoteViewerChannelRequest) => void,
@@ -119,6 +124,8 @@ export interface RemoteViewerPreferences {
   idleTimeoutMinutes: number;
   connectionRoute: RemoteDesktopConnectionRoute;
   localIme: boolean;
+  smartKeyMapping: boolean;
+  captureSystemShortcuts: boolean;
 }
 export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   audio: true,
@@ -129,7 +136,36 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   connectionRoute: 'auto',
   localIme: false,
+  smartKeyMapping: true,
+  captureSystemShortcuts: true,
 };
+const DESKTOP_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
+export function isCrossPlatformKeyMapping(
+  viewerPlatform: string | undefined,
+  hostPlatform: string | undefined,
+): boolean {
+  return (
+    typeof viewerPlatform === 'string' &&
+    typeof hostPlatform === 'string' &&
+    DESKTOP_PLATFORMS.has(viewerPlatform) &&
+    DESKTOP_PLATFORMS.has(hostPlatform) &&
+    (viewerPlatform === 'darwin') !== (hostPlatform === 'darwin')
+  );
+}
+export type RemoteViewerShortcutCaptureStatus = 'idle' | 'active' | 'permission' | 'unavailable';
+export type RemoteViewerSystemKeyEvent =
+  | {
+      kind: 'key';
+      code: string;
+      down: boolean;
+      ctrl: boolean;
+      alt: boolean;
+      shift: boolean;
+      meta: boolean;
+      repeat?: boolean;
+    }
+  | { kind: 'escape' }
+  | { kind: 'status'; status: RemoteViewerShortcutCaptureStatus };
 export interface RemoteViewerSafety {
   privacyActive: boolean;
   notice: string | null;
@@ -163,6 +199,13 @@ export function parseRememberedViewerResolution(value: unknown): RememberedViewe
     : null;
 }
 
+export type RemoteViewerOutcome<T> = { result: T } | { ended: string };
+
+export function unwrapViewerOutcome<T>(outcome: RemoteViewerOutcome<T>): T {
+  if ('ended' in outcome) throw new Error(`[PRECONDITION_FAILED] ${outcome.ended}`);
+  return outcome.result;
+}
+
 export interface RemoteViewerChannelRequest {
   generation: number;
   id: string;
@@ -187,7 +230,15 @@ export interface RemoteViewerCredentialState {
   biometricAvailable: boolean;
   biometricVerification: boolean;
 }
+export const FLOATING_VIEWER_BAR_HEIGHT = 34;
+export type FloatingViewerCommand =
+  | { kind: 'enter'; aspect: number }
+  | { kind: 'leave' }
+  | { kind: 'opacity'; percent: number }
+  | { kind: 'ignoreMouse'; enabled: boolean };
+
 export interface RemoteDesktopViewerApi {
+  floating?(generation: number, command: FloatingViewerCommand): Promise<void>;
   state(): Promise<RemoteViewerState>;
   request(
     generation: number,
@@ -210,6 +261,8 @@ export interface RemoteDesktopViewerApi {
   onLocale(listener: (locale: string) => void): () => void;
   onCloseRequested(listener: (generation: number) => void): () => void;
   onHidden?(listener: (hidden: boolean) => void): () => void;
+  onSystemKey?(listener: (event: RemoteViewerSystemKeyEvent) => void): () => void;
+  openShortcutPermission?(): Promise<boolean>;
   inputFocus(generation: number, focused: boolean): Promise<void>;
   preferences?(
     generation: number,
@@ -218,7 +271,7 @@ export interface RemoteDesktopViewerApi {
   safety?(generation: number, retry?: boolean): Promise<RemoteViewerSafety>;
   clipboardSync?(generation: number, intent?: ClipboardSyncIntent): Promise<RemoteViewerSafety>;
   onChannelRequest?(listener: (request: RemoteViewerChannelRequest) => void): () => void;
-  channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<void>;
+  channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<boolean | void>;
   resolution?(
     generation: number,
     displayId: string,

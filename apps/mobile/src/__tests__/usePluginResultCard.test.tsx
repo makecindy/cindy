@@ -422,6 +422,28 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(h.get).toHaveBeenCalledTimes(3);
     h.link.connectionEpoch += 1; await render(); expect(h.get).toHaveBeenCalledTimes(4);
   });
+  it('sends one read when two views of the same card refresh on foreground or reconnect', async () => {
+    const foreground = new Set<(state: string) => void>();
+    h.appState.addEventListener.mockImplementation((_event, cb) => { foreground.add(cb); return { remove: () => foreground.delete(cb) }; });
+    const seen: Array<string | undefined> = [];
+    function View({ index }: { index: number }) {
+      seen[index] = usePluginResultCard('mac', 's', 'c').blocks?.[0].fallbackMarkdown; return null;
+    }
+    const show = () => act(async () => { root!.render([0, 1].map(index => createElement(View, { key: index, index }))); });
+    const move = (state: string) => act(async () => { h.appState.currentState = state; for (const cb of [...foreground]) cb(state); });
+    root = createRoot(document.createElement('div'));
+    await show();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.get.mockResolvedValue(result('foreground'));
+    await move('background'); await move('active');
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual(['foreground', 'foreground']);
+    h.get.mockResolvedValue(result('reconnected'));
+    h.link.status = 'offline'; await show();
+    h.link.status = 'online'; await show();
+    expect(h.get).toHaveBeenCalledTimes(3);
+    expect(seen).toEqual(['reconnected', 'reconnected']);
+  });
   it('skips the forced reload for an inactive blip without a missed push', async () => {
     await render();
     expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
@@ -493,6 +515,33 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(h.get).toHaveBeenCalledTimes(2);
     await act(async () => release(result('first')));
     expect(current.blocks?.[0].fallbackMarkdown).toBe('done');
+  });
+  it.each(['initial load', 'background catch-up'])('keeps periodic PR refresh after a repeated active event during %s', async (phase) => {
+    vi.useFakeTimers();
+    const live = { display: { title: 'GitHub' }, blocks: [
+      { id: 'actions', primitive: 'plugin-card-actions', fallbackMarkdown: 'PR card', data: { prStatus: [{ key: 'o/r#1', fallback: [] }] } },
+    ] };
+    let release!: (value: typeof live) => void;
+    if (phase === 'background catch-up') h.get.mockResolvedValueOnce(result('before background'));
+    h.get.mockImplementationOnce(() => new Promise(resolve => { release = resolve; })).mockResolvedValue(live);
+    await render();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    if (phase === 'background catch-up') {
+      h.appState.currentState = 'background';
+      await act(async () => { h.foreground?.('background'); });
+      h.appState.currentState = 'active';
+      await act(async () => { h.foreground?.('active'); });
+    }
+    const readsBeforeRepeatedActive = phase === 'background catch-up' ? 2 : 1;
+    expect(h.get).toHaveBeenCalledTimes(readsBeforeRepeatedActive);
+    await act(async () => { h.foreground?.('active'); });
+    expect(h.get).toHaveBeenCalledTimes(readsBeforeRepeatedActive);
+    await act(async () => release(live));
+    expect(current.blocks?.[0]?.fallbackMarkdown).toBe('PR card');
+    await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+    expect(h.get).toHaveBeenCalledTimes(readsBeforeRepeatedActive);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(h.get).toHaveBeenCalledTimes(readsBeforeRepeatedActive + 1);
   });
   it('keeps the PR status poll scheduled through an inactive blip that needs no reload', async () => {
     vi.useFakeTimers();

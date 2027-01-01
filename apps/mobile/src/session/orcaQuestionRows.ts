@@ -1,22 +1,24 @@
-import { useMemo, useRef } from 'react';
-import { useStableValue } from '@/utils/useStableValue';
-import { mapContentEqual } from '@/utils/valueEquality';
-import { remoteSessionStore, useRemoteDeviceDirectory } from './remoteSessionStore';
+import type { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteSession } from './types';
 
-type SessionSignals = Pick<typeof remoteSessionStore,
+export type OrcaQuestionSignals = Pick<typeof remoteSessionStore,
   'getPendingInteractions' | 'getSessionLiveActivity'>
   & Partial<Pick<typeof remoteSessionStore, 'hasKnownPendingInteractions'>>;
 
+function isUnhandledInteraction(kind: string | undefined): boolean {
+  return kind === 'permission' || kind === 'plan_review' || kind === 'input_handoff';
+}
+
 export function projectOrcaQuestionRows(
   sessions: readonly RemoteSession[],
-  signals: SessionSignals,
+  signals: OrcaQuestionSignals,
   canReadSignals?: (session: RemoteSession) => boolean,
   showOrphanRemoteWorkers = false,
   isLeadAvailable?: (session: RemoteSession) => boolean,
 ) {
   const pendingCounts = new Map<string, number>();
   const workerTargets = new Map<string, RemoteSession>();
+  const approvalTargets = new Map<string, RemoteSession>();
   const visibleWorkers = new Set<string>();
   const leads = new Map(sessions.filter(s => s.orcaRole === 'lead' && s.status === 'active').map(s => [s.id, s]));
   const ownQuestions = new Set<string>();
@@ -42,9 +44,21 @@ export function projectOrcaQuestionRows(
         || (session.orcaHasPendingQuestion ??
           (live?.phase === 'needs-interaction' && (!live.interactionKind || live.interactionKind === 'ask_user_question'))));
     const questions = pending.filter(item => item.request.kind === 'ask_user_question').length || Number(waiting);
+    if (showOrphanRemoteWorkers && !remote && session.orcaRole === 'worker' && !questions
+        && live?.phase === 'needs-interaction' && isUnhandledInteraction(live.interactionKind)) {
+      const answeredHere = pending.length === 0 && signals.hasKnownPendingInteractions?.(session.id, device);
+      if (answeredHere) continue;
+      const approvals = pending.filter(item => isUnhandledInteraction(item.request.kind)).length || 1;
+      if (!lead) {
+        visibleWorkers.add(session.id);
+        pendingCounts.set(session.id, Math.max(approvals, pending.length));
+      } else if (isLeadAvailable?.(lead) !== false) {
+        pendingCounts.set(lead.id, (pendingCounts.get(lead.id) ?? 0) + approvals);
+        if (!approvalTargets.has(lead.id)) approvalTargets.set(lead.id, session);
+      }
+      continue;
+    }
     if (listRemoteWorker) {
-      const isUnhandledInteraction = (kind: string | undefined) =>
-        kind === 'permission' || kind === 'plan_review' || kind === 'input_handoff';
       const hasUnhandledInteraction = pending.some(item => isUnhandledInteraction(item.request.kind))
         || (!pendingIsKnown && live?.phase === 'needs-interaction' && isUnhandledInteraction(live.interactionKind));
       const hasUnhandledError = live?.phase === 'error' && live.attention !== false;
@@ -74,24 +88,12 @@ export function projectOrcaQuestionRows(
     pendingCounts.set(lead.id, (pendingCounts.get(lead.id) ?? 0) + questions);
     if (!workerTargets.has(lead.id)) workerTargets.set(lead.id, session);
   }
+  for (const [id, worker] of approvalTargets) {
+    const lead = leads.get(id)!;
+    const leadIsWaiting = signals.getPendingInteractions(id, lead.deviceLinkDeviceId).length > 0
+      || signals.getSessionLiveActivity(id, lead.deviceLinkDeviceId)?.phase === 'needs-interaction';
+    if (!workerTargets.has(id) && !leadIsWaiting) workerTargets.set(id, worker);
+  }
   for (const id of ownQuestions) workerTargets.delete(id);
   return { pendingCounts, workerTargets, visibleWorkers };
-}
-
-export function useOrcaQuestionRows(
-  sessions: readonly RemoteSession[],
-  homeStatusVersion: number,
-  isLeadVisible: (session: RemoteSession) => boolean,
-) {
-  const devices = useRemoteDeviceDirectory();
-  const rows = useMemo(() => {
-    const offline = new Set(devices?.devices.filter(device => device.online === false).map(device => device.deviceId));
-    return projectOrcaQuestionRows(sessions, remoteSessionStore, undefined, true, row =>
-      isLeadVisible(row) && !offline.has(row.deviceLinkDeviceId ?? '') && !offline.has(row.canonicalDeviceId ?? ''));
-  }, [sessions, homeStatusVersion, devices, isLeadVisible]);
-  const pendingInteractionIndex = useStableValue(rows.pendingCounts, mapContentEqual);
-  const visibleWorkerIds = useStableValue(rows.visibleWorkers, (a, b) => a.size === b.size && [...a].every(id => b.has(id)));
-  const workerTargets = useRef(rows.workerTargets);
-  workerTargets.current = rows.workerTargets;
-  return { pendingInteractionIndex, visibleWorkerIds, workerTargets };
 }

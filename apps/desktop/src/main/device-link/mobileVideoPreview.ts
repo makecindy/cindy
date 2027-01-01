@@ -1,22 +1,101 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, open, readFile, rm, stat, type FileHandle } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rename, rm, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { DeviceFileResult } from '@cindy/device-link';
+import { createLogger } from '../logger.js';
 import { readFileVersion } from './fileVersion.js';
+import { findFfmpegBinary } from './videoCompatCacheCore.js';
 
 type Quality = NonNullable<DeviceFileResult['playbackPreview']>;
 type Preview = { bytes: Buffer; version: string; quality: Quality };
-type Encoder = (input: string, output: string, quality: Quality) => Promise<void>;
+export type VideoPreviewEncodeMeta = { duration: number; size: number; timeoutMs: number };
+type Encoder = (input: string, output: string, quality: Quality, meta?: VideoPreviewEncodeMeta) => Promise<void>;
+const MAX_PREVIEW_BYTES = 16 * 1024 * 1024;
+const TOTAL_TRANSCODE_BUDGET_MS = 22_000;
+const PRIMARY_ENCODE_TIMEOUT_MS = 18_000;
+const FALLBACK_MIN_BUDGET_MS = 6_000;
+const AVCONVERT_MIN_BUDGET_MS = 4_000;
+const CLEAR_ENCODE_TIMEOUT_MS = 8_000;
+const CLEAR_PRESET = 'PresetMediumQuality';
+const COPY_CHUNK_BYTES = 2 * 1024 * 1024;
+const AVCONVERT_BIN = '/usr/bin/avconvert';
+const log = createLogger('device-link:videoPreview');
 const run = promisify(execFile);
-const encode: Encoder = async (input, output, quality) => {
-  await run('/usr/bin/avconvert', [
-    '--source', input, '--output', output, '--preset',
-    quality === 'compact' ? 'PresetLowQuality' : 'PresetMediumQuality',
-  ], { timeout: 16_000, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 });
-};
+
+export function createMacVideoPreviewEncoder(deps: {
+  findFfmpeg?: () => Promise<string | null>;
+  runExec?: (file: string, args: readonly string[], options: { timeout: number; killSignal: NodeJS.Signals; maxBuffer: number }) => Promise<unknown>;
+} = {}): Encoder {
+  const resolveFfmpeg = deps.findFfmpeg ?? findFfmpegBinary;
+  const exec = deps.runExec ?? ((file, args, options) => run(file, args, options));
+  let clearTooSlowFrom = Infinity;
+  return async (input, output, quality, meta) => {
+    const deadline = performance.now() + (meta?.timeoutMs ?? TOTAL_TRANSCODE_BUDGET_MS);
+    const remaining = () => Math.floor(deadline - performance.now());
+    const maxBytes = meta ? Math.min(MAX_PREVIEW_BYTES, Math.floor(meta.size * 0.7)) : MAX_PREVIEW_BYTES;
+    const ffmpeg = await resolveFfmpeg().catch(() => null);
+    if (ffmpeg) {
+      const audioKbps = quality === 'compact' ? 64 : 96;
+      const budgetKbps = meta && meta.duration > 0
+        ? Math.floor((maxBytes * 0.84 * 8) / meta.duration / 1000) - audioKbps
+        : (quality === 'compact' ? 350 : 900);
+      const videoKbps = quality === 'compact'
+        ? Math.max(180, Math.min(350, budgetKbps))
+        : Math.max(250, Math.min(900, budgetKbps));
+      const maxEdge = quality === 'compact' ? 480 : 720;
+      const timeout = Math.min(PRIMARY_ENCODE_TIMEOUT_MS, Math.max(1_000, remaining()));
+      try {
+        await exec(ffmpeg, [
+          '-y', '-nostdin', '-v', 'error', '-protocol_whitelist', 'file',
+          '-i', input,
+          '-map', '0:v:0', '-map', '0:a:0?',
+          '-vf', `scale='min(${maxEdge},iw)':'min(${maxEdge},ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2`,
+          '-c:v', 'h264_videotoolbox',
+          '-b:v', `${videoKbps}k`,
+          '-maxrate', `${Math.round(videoKbps * 1.4)}k`,
+          '-bufsize', `${Math.round(videoKbps * 2.8)}k`,
+          '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', `${audioKbps}k`,
+          '-movflags', '+faststart',
+          '-f', 'mp4',
+          output,
+        ], { timeout, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 });
+        return;
+      } catch (error) {
+        await rm(output, { force: true }).catch(() => undefined);
+        if (remaining() < AVCONVERT_MIN_BUDGET_MS) throw error;
+      }
+    }
+    const convert = async (preset: string, extension: 'm4v' | 'mp4', timeout: number) => {
+      const converted = `${output}.${extension}`;
+      try {
+        await exec(AVCONVERT_BIN, [
+          '--source', input, '--output', converted, '--preset', preset, '--replace',
+        ], { timeout, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 });
+        if (preset === CLEAR_PRESET && (await stat(converted)).size > maxBytes) throw new Error('PREVIEW_TOO_LARGE');
+        await rename(converted, output);
+      } catch (error) {
+        await rm(converted, { force: true }).catch(() => undefined);
+        throw error;
+      }
+    };
+    const duration = meta?.duration ?? 0;
+    if (quality === 'mobile' && duration < clearTooSlowFrom && remaining() >= CLEAR_ENCODE_TIMEOUT_MS + FALLBACK_MIN_BUDGET_MS) {
+      try {
+        await convert(CLEAR_PRESET, 'mp4', CLEAR_ENCODE_TIMEOUT_MS);
+        return;
+      } catch (error) {
+        if ((error as { killed?: unknown } | null)?.killed === true) clearTooSlowFrom = duration;
+      }
+    }
+    await convert(quality === 'compact' ? 'PresetAppleM4VCellular' : 'PresetAppleM4VWiFi', 'm4v', Math.max(1_000, remaining()));
+  };
+}
+
+const encode: Encoder = createMacVideoPreviewEncoder();
 
 async function movieDuration(file: FileHandle, size: number) {
   const header = Buffer.alloc(64);
@@ -47,15 +126,16 @@ async function movieDuration(file: FileHandle, size: number) {
   return 0;
 }
 
-async function transcode(file: FileHandle, size: number, quality: Quality, encoder: Encoder) {
+async function transcode(file: FileHandle, size: number, quality: Quality, encoder: Encoder): Promise<{ bytes: Buffer; quality: Quality } | undefined> {
   const duration = await movieDuration(file, size);
   if (!(duration >= 3 && duration <= 150) || size * 8 / duration < (quality === 'compact' ? 650_000 : 1_600_000)) return;
+  const startedAt = performance.now();
   const dir = await mkdtemp(join(tmpdir(), 'cindy-playback-'));
   try {
     const input = join(dir, 'input.mp4'), output = join(dir, 'preview.mp4');
     const copy = await open(input, 'wx', 0o600);
     try {
-      const chunk = Buffer.alloc(512 * 1024);
+      const chunk = Buffer.alloc(COPY_CHUNK_BYTES);
       for (let pos = 0; pos < size;) {
         const read = await file.read(chunk, 0, Math.min(size - pos, chunk.length), pos);
         if (!read.bytesRead) return;
@@ -63,15 +143,40 @@ async function transcode(file: FileHandle, size: number, quality: Quality, encod
         pos += read.bytesRead;
       }
     } finally { await copy.close(); }
-    await encoder(input, output, quality);
-    const result = await stat(output);
-    if (!result.isFile() || result.size < 1024 || result.size > Math.min(16 * 1024 * 1024, size * 0.7)) return;
-    const verified = await open(output, 'r');
-    try {
-      const seconds = await movieDuration(verified, result.size);
-      if (!Number.isFinite(seconds) || Math.abs(seconds - duration) > 0.5) return;
-    } finally { await verified.close(); }
-    return await readFile(output);
+    const attempt = async (targetQuality: Quality, timeoutMs: number): Promise<Buffer | undefined> => {
+      const began = performance.now();
+      const report = (outcome: string, outputBytes?: number) => log[outcome === 'ready' ? 'info' : 'warn']('video preview', {
+        outcome, quality: targetQuality, sourceBytes: size, durationSeconds: Math.round(duration),
+        outputBytes, ms: Math.round(performance.now() - began),
+      });
+      await rm(output, { force: true }).catch(() => undefined);
+      try {
+        await encoder(input, output, targetQuality, { duration, size, timeoutMs });
+      } catch (error) {
+        report((error as { killed?: unknown } | null)?.killed === true ? 'timeout' : 'encoder_failed');
+        return;
+      }
+      const result = await stat(output).catch(() => undefined);
+      if (!result?.isFile() || result.size < 1024) { report('no_output'); return; }
+      if (result.size > Math.min(MAX_PREVIEW_BYTES, size * 0.7)) { report('too_large', result.size); return; }
+      const verified = await open(output, 'r');
+      try {
+        const seconds = await movieDuration(verified, result.size);
+        if (!Number.isFinite(seconds) || Math.abs(seconds - duration) > 0.5) { report('wrong_length', result.size); return; }
+      } finally { await verified.close(); }
+      report('ready', result.size);
+      return await readFile(output);
+    };
+    const primary = await attempt(quality, PRIMARY_ENCODE_TIMEOUT_MS);
+    if (primary) return { bytes: primary, quality };
+    if (quality === 'mobile') {
+      const remaining = TOTAL_TRANSCODE_BUDGET_MS - (performance.now() - startedAt);
+      if (remaining >= FALLBACK_MIN_BUDGET_MS) {
+        const fallback = await attempt('compact', Math.floor(remaining));
+        if (fallback) return { bytes: fallback, quality: 'compact' };
+      }
+    }
+    return;
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -100,13 +205,20 @@ export function createVideoPreviewCache(encoder: Encoder | undefined) {
       cache.delete(idle[0]);
     }
     const prepare = async (): Promise<Preview | undefined> => {
-      const bytes = await transcode(file, size, quality, encoder).catch(() => undefined);
-      if (!bytes) return;
+      const encoded = await transcode(file, size, quality, encoder).catch(() => undefined);
+      if (!encoded) return;
       if ((await readFileVersion(file, path, await file.stat(), sourceVersion)).version !== version)
         throw new Error('FILE_PEER_CHANGED');
-      const item: Preview = { bytes, quality, version: createHash('sha256').update(key).update(bytes).digest('hex') };
-      const timer = setTimeout(() => cache.delete(key), 10 * 60_000).unref();
-      cache.set(key, { preview: item, usedAt: performance.now(), timer });
+      const actualKey = JSON.stringify([scope, version, encoded.quality]);
+      const item: Preview = {
+        bytes: encoded.bytes,
+        quality: encoded.quality,
+        version: createHash('sha256').update(actualKey).update(encoded.bytes).digest('hex'),
+      };
+      const existing = cache.get(actualKey);
+      if (existing) clearTimeout(existing.timer);
+      const timer = setTimeout(() => cache.delete(actualKey), 10 * 60_000).unref();
+      cache.set(actualKey, { preview: item, usedAt: performance.now(), timer });
       return item;
     };
     const value = prepare().finally(() => { inflight = undefined; });

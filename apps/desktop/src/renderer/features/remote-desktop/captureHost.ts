@@ -26,6 +26,8 @@ import {
   DESKTOP_ROUTE_CANDIDATE_TYPES,
   DESKTOP_ROUTE_NETWORK_TYPES,
   DESKTOP_ROUTE_PROTOCOLS,
+  DiagnosticRepeatLimiter,
+  SLOW_HOST_HEARTBEAT_MS,
   type DesktopHostCandidateCounts,
   type DesktopHostConnectionState,
   type DesktopHostDiagnostic,
@@ -114,6 +116,7 @@ import {
   desktopVideoFramerate,
   desktopVideoProfile,
   withDesktopBitrateHints,
+  withOpusStereoHints,
 } from '../../../shared/remoteDesktopQuality';
 import { nativeCaptureStream } from './nativeCaptureStream';
 import { PortalCaptureStream } from './portalCaptureStream';
@@ -191,6 +194,7 @@ async function preferHardwareVideoCodecs(
 }
 
 export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
+  const slowHeartbeats = new DiagnosticRepeatLimiter();
   const portal = new PortalCaptureStream(() => {
     stop();
     void api.stop().catch(() => {});
@@ -451,7 +455,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         const current = generation;
         const owner = gpu;
         void owner
-          .resume(120)
+          .resume()
           .then((kept) => {
             if (current !== generation || owner !== gpu) return false;
             if (kept) {
@@ -580,9 +584,15 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           if (current === generation) void applyEncoder?.();
         };
         const captureFps = Math.max(60, fps);
+        const displayAudio: MediaTrackConstraints = {
+          channelCount: { ideal: 2 },
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        };
         const capture = (withAudio = command.settings?.audio === true && !command.nativeAudio) =>
           navigator.mediaDevices.getDisplayMedia({
-            audio: withAudio,
+            audio: withAudio ? displayAudio : false,
             video: {
               frameRate: { ideal: captureFps, max: captureFps },
             },
@@ -1572,6 +1582,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                   return;
                 }
                 requests++;
+                const receivedAt = performance.now();
                 void api
                   .request(lease, request.request)
                   .then(
@@ -1588,6 +1599,19 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                   )
                   .then((reply) => {
                     send(reply);
+                    const repliedAt = performance.now();
+                    const elapsedMs = Math.round(repliedAt - receivedAt);
+                    const record =
+                      request.request.op === 'heartbeat' && elapsedMs >= SLOW_HOST_HEARTBEAT_MS
+                        ? slowHeartbeats.admit('heartbeat', repliedAt)
+                        : null;
+                    if (record)
+                      reportDiagnostic({
+                        event: 'slow-heartbeat',
+                        ...(command.attemptId ? { attemptId: command.attemptId } : {}),
+                        elapsedMs,
+                        ...record,
+                      });
                     if (
                       request.request.op === 'switchDisplay' &&
                       reply.ok &&
@@ -1709,7 +1733,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             })();
           };
         }
-        await rtc.setLocalDescription(await rtc.createAnswer());
+        const answer = await rtc.createAnswer();
+        const answerSdp = typeof answer.sdp === 'string' ? withOpusStereoHints(answer.sdp) : undefined;
+        await rtc.setLocalDescription(answerSdp !== undefined && answerSdp !== answer.sdp ? { type: answer.type, sdp: answerSdp } : answer);
         if (current !== generation) throw new Error('DESKTOP_VIDEO_STOPPED');
         if (preferred) {
           await updateVideoSenders((parameters) => {

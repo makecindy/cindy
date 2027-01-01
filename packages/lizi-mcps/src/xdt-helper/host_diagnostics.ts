@@ -14,6 +14,7 @@ export interface HostDiagnosticsLogArgs {
 }
 
 export interface HostDiagnosticsToolCallbacks {
+  crossDeviceAvailable?: boolean;
   getPluginRuntimeStatus(
     args: { device?: string; pluginId?: string },
     context: LiziMcpSessionContext,
@@ -40,18 +41,27 @@ export function registerHostDiagnosticsTools(
   callbacks: HostDiagnosticsToolCallbacks,
   current: () => LiziMcpSessionContext,
 ): void {
+  const crossDevice = callbacks.crossDeviceAvailable !== false;
+  const localOnly = '仅支持本机；当前宿主尚不支持作为发起端跨电脑查询诊断（其它电脑在线也一样）；重连或升级其它电脑均无效。';
+  const deviceDescription = crossDevice
+    ? '目标电脑 deviceId（取自 list_machines）；省略或传 "local" 查本机。'
+    : '省略或传 "local" 查本机；当前宿主尚不支持作为发起端跨电脑查询诊断。';
   registry.register({
     name: 'get_plugin_runtime_status',
     category: 'cindy',
     description:
-      '只读查看宿主的插件运行态与主日志位置（含启用/批准状态、页面态、Node worker、执行引擎进程数、harnessSpawnBlocked 启动闸状态、logDir 与 currentMainLogPath）。默认查本机（返回 scope="local"）；传 device=<deviceId>（取自 list_machines）可查同账号已授权在线电脑（返回 scope="remote"）。绝不返回凭证或环境变量。',
+      '只读查看宿主的插件运行态与主日志位置（含启用/批准状态、页面态、Node worker、执行引擎进程数、harnessSpawnBlocked 启动闸状态、logDir 与 currentMainLogPath）。' +
+      (crossDevice
+        ? '默认查本机（返回 scope="local"）；传 device=<deviceId>（取自 list_machines）可查同账号已授权在线电脑（返回 scope="remote"）。'
+        : localOnly) +
+      '绝不返回凭证或环境变量。',
     inputShape: {
       device: z
         .string()
         .min(1)
         .max(128)
         .optional()
-        .describe('目标电脑 deviceId（取自 list_machines）；省略或传 "local" 查本机。'),
+        .describe(deviceDescription),
       plugin_id: z
         .string()
         .min(1)
@@ -82,14 +92,17 @@ export function registerHostDiagnosticsTools(
     name: 'read_host_logs',
     category: 'cindy',
     description:
-      '只读查看宿主脱敏后的主日志尾部（仅限 main-<YYYY-MM-DD>.log，绝不读取会话对话或原始调试日志，所有敏感字段与密钥均已脱敏，单次最多 200 条 / 32KB）。默认查本机（返回 scope="local"）；传 device=<deviceId>（取自 list_machines）可跨电脑排查同账号在线电脑的故障（返回 scope="remote"）。',
+      '只读查看宿主脱敏后的主日志尾部（仅限 main-<YYYY-MM-DD>.log，绝不读取会话对话或原始调试日志，所有敏感字段与密钥均已脱敏，单次最多 200 条 / 32KB）。' +
+      (crossDevice
+        ? '默认查本机（返回 scope="local"）；传 device=<deviceId>（取自 list_machines）可跨电脑排查同账号在线电脑的故障（返回 scope="remote"）。'
+        : localOnly),
     inputShape: {
       device: z
         .string()
         .min(1)
         .max(128)
         .optional()
-        .describe('目标电脑 deviceId（取自 list_machines）；省略或传 "local" 查本机。'),
+        .describe(deviceDescription),
       date: z
         .string()
         .regex(/^\d{4}-\d{2}-\d{2}$/, 'date 必须为 YYYY-MM-DD 格式')

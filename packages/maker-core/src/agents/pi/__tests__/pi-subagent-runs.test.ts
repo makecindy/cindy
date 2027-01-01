@@ -2847,6 +2847,22 @@ describe('PI durable subagent run store', () => {
     ]);
   });
 
+  it('keeps JSONL separators inside a message across transcript pages', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174004';
+    await writeStatus(root, status(runId));
+    const texts = ['one\u2028two\u2029three', 'next'];
+    const transcript = texts.map((message, at) => JSON.stringify({
+      type: 'cindy.subagent.control', at: at + 100, control: { action: 'steer', message },
+    })).join('\r\n');
+    await writeFile(path.join(root, runId, 'transcript.jsonl'), transcript);
+    const first = await readPiSubagentTranscriptPage(root, runId, { limit: 1 });
+    expect(first.entries.map(entry => entry.content)).toEqual([texts[0]]);
+    expect(first.nextCursor).toBeDefined();
+    const next = await readPiSubagentTranscriptPage(root, runId, { cursor: first.nextCursor });
+    expect(next.entries.map(entry => entry.content)).toEqual([texts[1]]);
+  });
+
   it('pages normalized transcript entries from a UUID-contained run', async () => {
     const root = await makeRoot();
     const runId = '123e4567-e89b-42d3-a456-426614174004';

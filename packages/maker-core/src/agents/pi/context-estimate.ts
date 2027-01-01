@@ -1,5 +1,7 @@
 import type { ContextTextEstimate } from '@cindy/maker-shared/session-controls';
 
+export const CINDY_PI_WINDOW_STATUS = 'cindy:request-window';
+
 export interface PiPromptSource {
   source: string;
   text: string;

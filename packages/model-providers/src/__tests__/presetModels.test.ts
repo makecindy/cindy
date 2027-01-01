@@ -30,17 +30,27 @@ describe("预设推荐模型单一清单", () => {
       expect(preset?.runtimes[agent]).not.toHaveProperty("modelsUrl");
     }
   });
-  it("Open Design 通过现有 Chat 兼容展开，不声明未经证实的原生协议与型号", () => {
+  it("Open Design 为 Claude Code 显式提供 Messages，Codex 和 Pi 保留 Chat，三者共用模型发现地址", () => {
     const source = rawPresets.find((preset) => preset.id === "open-design");
-    expect(source).toMatchObject({ models: [], runtimes: {
-      codex: { baseUrl: "https://amr-link.open-design.ai/v1", modelsUrl: "https://amr-link.open-design.ai/v1/models", wireProtocol: "openai-chat" },
-      pi: { baseUrl: "https://amr-link.open-design.ai/v1", modelsUrl: "https://amr-link.open-design.ai/v1/models", wireProtocol: "openai-chat" },
-    }});
-    expect(Object.keys(source!.runtimes as object).sort()).toEqual(["codex", "pi"]);
-    expect(source).not.toHaveProperty("authMethod");
     const preset = BUNDLED_CATALOG.presets?.find(({ id }) => id === "open-design");
+    const endpoints = {
+      baseUrl: "https://amr-link.open-design.ai/v1",
+      modelsUrl: "https://amr-link.open-design.ai/v1/models",
+    };
+    const runtimes = {
+      "claude-code": {
+        baseUrl: "https://amr-link.open-design.ai",
+        modelsUrl: endpoints.modelsUrl,
+        wireProtocol: "anthropic-messages",
+      },
+      codex: { ...endpoints, wireProtocol: "openai-chat" },
+      pi: { ...endpoints, wireProtocol: "openai-chat" },
+    };
+    expect(source).toMatchObject({ models: [], runtimes });
+    expect(Object.keys(source!.runtimes as object).sort()).toEqual(["claude-code", "codex", "pi"]);
+    expect(source).not.toHaveProperty("authMethod");
     for (const agent of ["claude-code", "codex", "pi"] as const) {
-      expect(preset?.runtimes[agent]).toMatchObject({ baseUrl: "https://amr-link.open-design.ai/v1", modelsUrl: "https://amr-link.open-design.ai/v1/models", wireProtocol: "openai-chat", models: [] });
+      expect(preset?.runtimes[agent]).toMatchObject({ ...runtimes[agent], models: [] });
     }
   });
   it("随包预设只在顶层写一份清单，不再按引擎各写一份", () => {

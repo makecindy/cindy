@@ -16,7 +16,7 @@ function readGuestDelegation(value: unknown): boolean {
   return !!value && typeof value === 'object' && (value as Partial<SharedTaskSettings>).guestDelegation === true;
 }
 
-export function SharedTaskGuestDelegationSetting() {
+export function SharedTaskGuestDelegationSetting({ readOnly = false }: { readOnly?: boolean }) {
   const { t } = useTranslation();
   const guestDelegation = useSettingDefinition(sharedTasksSettings.guestDelegation);
   const [state, setState] = useState<GuestDelegationState>({ phase: 'loading' });
@@ -53,7 +53,7 @@ export function SharedTaskGuestDelegationSetting() {
 
   const save = (next: boolean) => {
     const account = window.electronAPI?.sharedTask?.account;
-    if (!account || state.phase !== 'ready' || state.saving || saving.current) return;
+    if (readOnly || !account || state.phase !== 'ready' || state.saving || saving.current) return;
     const previous = state.enabled;
     const saveRevision = ++revision.current;
     saving.current = true;
@@ -92,7 +92,7 @@ export function SharedTaskGuestDelegationSetting() {
           {...guestDelegation.controlProps}
           aria-labelledby={titleId}
           aria-describedby={saveFailed ? `${hintId} ${errorId}` : hintId}
-          disabled={state.phase !== 'ready' || state.saving}
+          disabled={readOnly || state.phase !== 'ready' || state.saving}
           checked={state.phase === 'ready' && state.enabled}
           onCheckedChange={save}
         />

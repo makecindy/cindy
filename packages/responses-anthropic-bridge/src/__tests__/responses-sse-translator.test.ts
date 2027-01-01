@@ -59,6 +59,57 @@ describe('Anthropic SSE → Responses translation', () => {
     });
   });
 
+  it('keeps a stopped block final without suppressing a different block', () => {
+    const t = translator();
+    t.push({ type: 'message_start', message: { id: 'msg_replay' } });
+    const first = {
+      type: 'content_block_start', index: 0,
+      content_block: { type: 'tool_use', id: 'call_first', name: 'lookup', input: { n: 1 } },
+    };
+    t.push(first);
+    const stop = { type: 'content_block_stop', index: 0 };
+    expect(t.push(stop)).toContainEqual(expect.objectContaining({
+      type: 'response.output_item.done',
+      item: expect.objectContaining({ call_id: 'call_first', arguments: '{"n":1}' }),
+    }));
+
+    t.push({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } });
+    expect(t.push({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '0' } })).toEqual([]);
+    expect(t.push(first)).toEqual([]);
+    expect(t.push(stop)).toEqual([]);
+    expect(t.push({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'next' } })).toContainEqual(
+      expect.objectContaining({ type: 'response.output_text.delta', delta: 'next' }),
+    );
+    t.push({ type: 'content_block_stop', index: 1 });
+    expect(t.push({ type: 'message_stop' })).toContainEqual(expect.objectContaining({
+      type: 'response.completed',
+      response: expect.objectContaining({
+        output: [
+          expect.objectContaining({ type: 'function_call', call_id: 'call_first', arguments: '{"n":1}' }),
+          expect.objectContaining({ type: 'message', content: [expect.objectContaining({ text: 'next' })] }),
+        ],
+      }),
+    }));
+  });
+
+  it('preserves sequential content blocks from legacy streams that omit indexes', () => {
+    const t = translator();
+    t.push({ type: 'message_start', message: { id: 'msg_legacy' } });
+    for (const text of ['one', 'two']) {
+      t.push({ type: 'content_block_start', content_block: { type: 'text', text: '' } });
+      t.push({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
+      t.push({ type: 'content_block_stop' });
+    }
+    expect(t.push({ type: 'message_stop' })).toContainEqual(expect.objectContaining({
+      type: 'response.completed',
+      response: expect.objectContaining({
+        output: ['one', 'two'].map(text => expect.objectContaining({
+          content: [expect.objectContaining({ text })],
+        })),
+      }),
+    }));
+  });
+
   it('restores custom tool input from the compatibility wrapper', () => {
     const t = new AnthropicSseTranslator('claude', {
       byWireName: new Map([[
@@ -316,6 +367,33 @@ describe('Anthropic SSE → Responses translation', () => {
       thinking: 'hmm',
       signature: 'sig_123456789',
     }));
+  });
+
+  it('fails unrelated JSON envelopes without promoting their payload to message output', () => {
+    for (const value of [
+      {}, { type: 'list', data: [] },
+      { type: 'message_start', message: { type: 'message', content: [] } },
+      { type: 'message_batch', processing_status: 'in_progress', content: [{ type: 'text', text: 'not a reply' }] },
+      { type: 'message', content: null },
+    ]) {
+      const events = translator().pushJson(value);
+      expect(events.map((event) => (event as { type: string }).type)).toEqual([
+        'response.created', 'response.in_progress', 'response.failed',
+      ]);
+    }
+  });
+
+  it('keeps content arrays from untyped gateways and valid empty Messages distinct from errors', () => {
+    for (const message of [
+      { id: 'msg_legacy', content: [{ type: 'text', text: 'legacy' }], stop_reason: 'end_turn' },
+      { id: 'msg_empty', type: 'message', content: [], stop_reason: 'end_turn' },
+    ]) {
+      expect(translator().pushJson(message).at(-1)).toMatchObject({ type: 'response.completed' });
+    }
+    expect(translator().pushJson({ type: 'message', content: [], stop_reason: 'refusal' }).at(-1))
+      .toMatchObject({ type: 'response.incomplete', response: { incomplete_details: { reason: 'content_filter' } } });
+    expect(translator().pushJson({ type: 'error', error: { message: 'provider detail' } }).at(-1))
+      .toMatchObject({ type: 'response.failed', response: { error: { message: 'provider detail' } } });
   });
 
   it('starts the Responses lifecycle before reporting an upstream error frame', () => {

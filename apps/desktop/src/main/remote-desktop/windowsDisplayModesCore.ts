@@ -291,30 +291,41 @@ export class WindowsDisplayModesManager {
     try {
       const binary = await this.resolveBinary();
       if (!binary) throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
-      const saved = this.savedRestore.get(displayId);
+      let saved = this.savedRestore.get(displayId);
 
       if (options.restoringOriginal) {
-        if (saved && encodeWindowsModeId(saved.width, saved.height) === modeId) {
-          beforeChange();
-          await this.execChange(binary, restoreArgs(saved));
+        let parsed: ParsedWindowsDisplayModes | undefined;
+        if (saved) {
+          if (rect) {
+            try {
+              parsed = await this.readParsed(rect);
+            } catch {
+              parsed = undefined;
+            }
+          }
+          if (parsed && saved.device.toLowerCase() !== parsed.device.toLowerCase()) {
+            this.savedRestore.delete(displayId);
+            throw new Error('DESKTOP_DISPLAY_CHANGED');
+          }
+          if (encodeWindowsModeId(saved.width, saved.height) === modeId) {
+            beforeChange();
+            await this.execChange(binary, restoreArgs(saved));
+            return;
+          }
           this.savedRestore.delete(displayId);
-          return;
+          throw new Error('DESKTOP_DISPLAY_CHANGED');
         }
-        if (!rect) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
-        const parsed = await this.readParsed(rect);
-        if (!parsed.modes.some((mode) => mode.id === modeId)) {
-          throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
-        }
-        beforeChange();
-        await this.execChange(binary, ['--display-mode', parsed.device, modeId]);
-        this.savedRestore.delete(displayId);
-        return;
+        throw new Error('DESKTOP_DISPLAY_CHANGED');
       }
 
       if (!rect) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
       const parsed = await this.readParsed(rect);
       if (!parsed.modes.some((mode) => mode.id === modeId)) {
         throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+      }
+
+      if (saved && saved.device.toLowerCase() !== parsed.device.toLowerCase()) {
+        throw new Error('DESKTOP_DISPLAY_CHANGED');
       }
 
       const matchingSavedOriginal =
@@ -326,15 +337,22 @@ export class WindowsDisplayModesManager {
         this.savedRestore.set(displayId, parsed.restore);
       }
 
+      let changeIssued = false;
       try {
         beforeChange();
+        changeIssued = true;
         if (matchingSavedOriginal && saved) {
           await this.execChange(binary, restoreArgs(saved));
         } else {
           await this.execChange(binary, ['--display-mode', parsed.device, modeId]);
         }
       } catch (error) {
-        if (options.temporary && !saved) {
+        if (options.temporary && !saved && changeIssued) {
+          try {
+            await this.readParsed(rect);
+          } catch {
+          }
+        } else if (options.temporary && !saved) {
           this.savedRestore.delete(displayId);
         }
         throw error;

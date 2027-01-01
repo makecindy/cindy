@@ -35,19 +35,20 @@ export function expandLocalHomeWorkingDir(
     pathApi?: Pick<typeof path, 'resolve' | 'sep'>;
   },
 ): string {
-  const trimmed = raw.trim();
+  const pathApi = options?.pathApi ?? path;
+  const input = pathApi.sep === '\\' ? raw.trim() : raw.trimStart();
+  const isHome = input.trimEnd() === '~';
   if (
-    /[\r\n\0]/.test(trimmed) ||
-    (trimmed !== '~' && !trimmed.startsWith('~/') && !trimmed.startsWith('~\\'))
+    /[\r\n\0]/.test(input) ||
+    (!isHome && !input.startsWith('~/') && !input.startsWith('~\\'))
   ) {
     return raw;
   }
   const home = (options?.homeDir ?? os.homedir()).trim();
   if (!home) return raw;
-  const pathApi = options?.pathApi ?? path;
   const separators = pathApi.sep === '\\' ? /^[/\\]+/ : /^\/+/;
-  const rest = trimmed === '~' ? '' : trimmed.slice(2).replace(separators, '');
-  return rest ? pathApi.resolve(home, rest) : pathApi.resolve(home);
+  const rest = isHome ? '' : input.slice(2).replace(separators, '');
+  return rest.trim() ? pathApi.resolve(home, rest) : pathApi.resolve(home);
 }
 
 export interface RemoteWorkingDirGuardContext {

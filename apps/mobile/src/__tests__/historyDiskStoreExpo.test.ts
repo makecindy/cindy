@@ -1,3 +1,4 @@
+import { startStallWork } from '@/debug/stallWork';
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -67,15 +68,18 @@ describe('Expo history disk IO', () => {
   it('keeps writes and original disk errors independent of a failing diagnostic clock', async () => {
     const io = createHistoryDiskIO();
     observeCrashWork(() => undefined);
+    const work = startStallWork(() => performance.now());
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => { throw new Error('clock unavailable'); });
     try {
       await io.write('view-clock.json', 'first');
       expect(await io.read('view-clock.json')).toBe('first');
+      expect(work.take()).toBeUndefined();
       state.failWrite = true;
       await expect(io.write('view-clock.json', 'second')).rejects.toThrow('write failed');
       expect(await io.read('view-clock.json')).toBe('first');
       expect([...state.files.keys()].some(path => path.endsWith('.tmp'))).toBe(false);
     } finally {
+      work.stop();
       clock.mockRestore();
       observeCrashWork();
     }
@@ -274,4 +278,28 @@ describe('Expo history disk IO', () => {
     await io.write('entry.json', '{"items":[1,2,3]}');
     expect(writeAsStringAsync).toHaveBeenCalledTimes(4);
   });
+  it('writes every time for a store that already skips unchanged content itself', async () => {
+    const io = createHistoryDiskIO('chat-history-v1', { storage: 'cache', skipIdenticalWrites: false });
+    await io.write('room.json', '{"version":1}');
+    await io.write('room.json', '{"version":1}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(2);
+    expect(await io.read('room.json')).toBe('{"version":1}');
+  });
+});
+
+it('counts synchronous file operations but excludes time in the asynchronous write', async () => {
+  let now = 0;
+  const io = createHistoryDiskIO();
+  const work = startStallWork(() => ++now);
+  writeAsStringAsync.mockImplementationOnce(() => { now += 5000; });
+  try {
+    await io.write('view-timing.json', 'text');
+    expect(await io.files()).toContain('view-timing.json');
+    expect(await io.read('view-timing.json')).toBe('text');
+    const elapsed = work.take()?.history_fs;
+    expect(elapsed).toBeGreaterThan(0);
+    expect(elapsed).toBeLessThan(5000);
+  } finally {
+    work.stop();
+  }
 });

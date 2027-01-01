@@ -199,6 +199,20 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
     ]);
   });
 
+  it('加载不了的中转地址不进图集', () => {
+    const pending = [{
+      type: 'message',
+      key: 'u2',
+      message: {
+        clientId: 'u2',
+        role: 'user',
+        content: 'hi',
+        images: [{ url: 'cindy-oss-attach://m/pending' }, { url: 'xdt-image://sess/up.png' }],
+      } as never,
+    }] satisfies RenderItem[];
+    expect(collectSessionImageSrcs(pending, undefined).map((g) => g.src)).toEqual(['xdt-image://sess/up.png']);
+  });
+
   it('device 远程会话输出与 rewriteToRemoteMediaOrigin 逐条一致(lightbox src 匹配前提)', () => {
     const origin: RemoteMediaOrigin = { kind: 'device', deviceId: 'dev-A' };
     const out = collectSessionImageSrcs(items, origin).map((g) => g.src);
@@ -728,13 +742,23 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
         );
       };
 
-      const imageBlock = (src: string) =>
+      const imageBlock = (src: string, caption: string) =>
         '```cindy-ui\n' +
-        JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'pic', kind: 'image', props: { src, alt: 'same' } }) +
+        JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'pic', kind: 'image', props: { src, alt: 'same', caption } }) +
         '\n```';
-      const blocks = mount(`${imageBlock(a)}\n\nbetween\n\n${imageBlock(a)}`);
+      const before = imageBlock(a, 'Before <b>literal</b>');
+      const after = imageBlock(a, 'After');
+      const blocks = mount(`${before}\n\n${before}\n\n${after}\n\n![Control](${b})`);
       fireEvent.click(screen.getAllByRole('button', { name: 'same' })[1]!);
-      expect(screen.getByText('2 / 2')).toBeTruthy();
+      expect(screen.getByText('2 / 4')).toBeTruthy();
+      const viewerCaption = () => document.querySelector('[data-lightbox-layer] footer p');
+      expect(viewerCaption()?.textContent).toBe('Before <b>literal</b>');
+      expect(viewerCaption()?.childElementCount).toBe(0);
+      const next = screen.getByRole('button', { name: i18n.t('chat.media.nextImage') });
+      fireEvent.click(next);
+      expect(viewerCaption()?.textContent).toBe('After');
+      fireEvent.click(next);
+      expect(viewerCaption()).toBeNull();
       blocks.unmount();
 
       const first = mount(repeated);
@@ -765,5 +789,28 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
       delete (window as unknown as { electronAPI?: unknown }).electronAPI;
       _clearSmartResolveCache();
     }
+  });
+
+  it('没有任务画廊的富文本回复，点开图片也显示当前说明', () => {
+    const src = 'https://example.com/chart.png';
+    const content = '```cindy-ui\n' +
+      JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'pic', kind: 'image', props: { src, alt: 'Chart', caption: 'Quarterly <b>sales</b>' } }) +
+      '\n```';
+    render(
+      React.createElement(ChatSessionFileProvider, {
+        value: { sessionId: 'task', workingDir: '/work', origin: LOCAL_FILE_ORIGIN, localConfirmed: true },
+        children: React.createElement(MarkdownRenderer, {
+          renderRichAnswers: true,
+          content,
+          workingDir: '/work',
+          currentSessionId: 'task',
+          allowPrivilegedLinks: false,
+        }),
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Chart' }));
+    const viewerCaption = document.querySelector('[data-lightbox-layer] footer p');
+    expect(viewerCaption?.textContent).toBe('Quarterly <b>sales</b>');
+    expect(viewerCaption?.childElementCount).toBe(0);
   });
 });

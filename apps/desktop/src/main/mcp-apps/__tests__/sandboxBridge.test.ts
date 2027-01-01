@@ -734,3 +734,129 @@ it('delivers the direct wrapper notifications in order without letting the App f
   );
   expect(f.fetch.mock.calls.filter(([, input]) => [38, 39].includes(JSON.parse(input.body).message?.id))).toEqual([]);
 });
+
+it('hands the page a refusal that came back with its message and keeps the card running', async () => {
+  const f = fixture();
+  const reply = { jsonrpc: '2.0', id: 7, error: { code: -32000, message: 'MCP_APP_HOST_BUSY' } };
+  f.handlers.get('message')!({ source: f.frame.contentWindow, origin: resourceOrigin, data: { jsonrpc: '2.0', id: 7, method: 'tools/call' } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(f.fetch.mock.calls[1][1].body)).toMatchObject({ op: 'message' });
+  f.pending[1](Response.json({ reply }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledExactlyOnceWith(reply, resourceOrigin);
+  expect(f.parent.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'ui/notifications/sandbox-failed' }), '*');
+});
+
+it('drops a late refusal for a page that reloaded or a card that stopped', async () => {
+  const reply = { jsonrpc: '2.0', id: 7, error: { code: -32000, message: 'MCP_APP_HOST_BUSY' } };
+  const initialize = { jsonrpc: '2.0', id: 1, method: 'ui/initialize' };
+  for (const end of ['reload', 'stop']) {
+    const f = fixture();
+    const page = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, origin: resourceOrigin, data });
+    const answer = async (index: number, body: unknown) => { f.pending[index](Response.json(body)); await vi.advanceTimersByTimeAsync(0); };
+    page(initialize); await vi.advanceTimersByTimeAsync(0); await answer(1, {});
+    page({ jsonrpc: '2.0', method: 'ui/notifications/initialized' }); await vi.advanceTimersByTimeAsync(0); await answer(2, {});
+    page({ jsonrpc: '2.0', id: 7, method: 'tools/call' }); await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.parse(f.fetch.mock.calls[3][1].body).message.id).toBe(7);
+    if (end === 'reload') page(initialize);
+    else f.pending[0]({ ok: false, json: async () => ({}) });
+    await vi.advanceTimersByTimeAsync(0);
+    await answer(3, { reply });
+    expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalledWith(reply, resourceOrigin);
+  }
+});
+
+it('gates ui/message on browser userActivation with a single-use async grace window cleared on pause, reload, or timeout', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const page = (data: unknown) => receive({ source: f.frame.contentWindow, origin: resourceOrigin, data });
+  const sendMessage = (id: number) => ({
+    jsonrpc: '2.0', id, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: `msg-${id}` }] },
+  });
+  const forwarded = () => f.fetch.mock.calls
+    .map(([, input]) => JSON.parse(input.body))
+    .filter((input: { op?: string }) => input.op === 'message')
+    .map((input: { message?: { id?: number; method?: string } }) => input.message?.id);
+
+  page({ type: 'cindy:resource-interaction' });
+  page(sendMessage(1));
+  expect(forwarded()).toEqual([]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, resourceOrigin);
+
+  f.userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 2, method: 'ui/update-model-context', params: {} });
+  f.userActivation.isActive = false;
+  vi.advanceTimersByTime(6_000);
+  page(sendMessage(3));
+  page(sendMessage(4));
+  expect(forwarded()).toEqual([2, 3]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 4, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, resourceOrigin);
+
+  f.userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 5, method: 'ui/update-model-context', params: {} });
+  f.userActivation.isActive = false;
+  vi.advanceTimersByTime(10_001);
+  page(sendMessage(6));
+  expect(forwarded()).toEqual([2, 3, 5]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 6, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, resourceOrigin);
+
+  f.userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 7, method: 'ui/update-model-context', params: {} });
+  f.userActivation.isActive = false;
+  receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: true } });
+  receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: false } });
+  page(sendMessage(8));
+  expect(forwarded()).toEqual([2, 3, 5, 7]);
+
+  f.userActivation.isActive = true;
+  page({ jsonrpc: '2.0', id: 9, method: 'ui/update-model-context', params: {} });
+  f.userActivation.isActive = false;
+  page({ jsonrpc: '2.0', id: 10, method: 'ui/initialize', params: {} });
+  f.pending.at(-1)!(Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  page(sendMessage(11));
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 11, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, resourceOrigin);
+
+  f.userActivation.isActive = true;
+  page(sendMessage(12));
+  page(sendMessage(13));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10, 12, 13]);
+
+  page({ type: 'cindy:resource-interaction' });
+  f.userActivation.isActive = false;
+  vi.advanceTimersByTime(6_000);
+  page(sendMessage(14));
+  page(sendMessage(15));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10, 12, 13, 14]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 15, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, resourceOrigin);
+
+  f.parent.postMessage.mockClear();
+  page({ type: 'cindy:resource-activation' });
+  page(sendMessage(16));
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10, 12, 13, 14]);
+  f.userActivation.isActive = true;
+  page({ type: 'cindy:resource-activation' });
+  f.userActivation.isActive = false;
+  expect(f.parent.postMessage).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(6_000);
+  page(sendMessage(17));
+  page(sendMessage(18));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(forwarded()).toEqual([2, 3, 5, 7, 9, 10, 12, 13, 14, 17]);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith({
+    jsonrpc: '2.0', id: 18, error: { code: -32000, message: 'MCP_APP_USER_ACTION_REQUIRED' },
+  }, resourceOrigin);
+});

@@ -101,7 +101,7 @@ import { createServerTaskBadgeSync, type TaskBadgeSnapshot } from '@/notificatio
 import { readAndroidPushAvailability, setAndroidPushAvailability } from '../notifications/androidPushAvailability';
 import { readChatBackgroundEnabled } from '../notifications/chatBackground';
 
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const REGISTERED_KEY = 'cindy.push.registered';
 const PENDING_KEY = 'cindy.push.pendingUnregister';
@@ -941,6 +941,40 @@ describe('push notification realm routing', () => {
     expect(restoredCall?.[1]?.body).toMatchObject({ taskBadgeVersion: 1 });
   });
 
+  it('scopes the selected-device task badge to the registering account', async () => {
+    const { saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+    const apiFetch = vi.fn().mockResolvedValue({ registered: true, deliveryConfigured: true });
+    const preferenceOwner = JSON.stringify([undefined, undefined, undefined, 'fixture-user']);
+    const accountKey = getMobileAuthOwner().accountKey;
+    setPushTaskBadgePreferenceOwner(preferenceOwner);
+    await writePushEnabled(true);
+
+    await saveHomeViewPreferences({
+      selectedDevice: { deviceId: 'device-d', name: 'D' },
+      selectedDeviceOwner: accountKey,
+    });
+    await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+    expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+      .not.toHaveProperty('taskBadgeVersion');
+
+    apiFetch.mockClear();
+    await saveHomeViewPreferences({ selectedDevice: null });
+    await expect(syncPushRegistration({ enabled: true, apiFetch, skipConfirmed: true })).resolves.toBe('registered');
+    expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+      .toMatchObject({ taskBadgeVersion: 1 });
+
+    setMobileAuthOwner('other-user', 'cn');
+    setPushTaskBadgePreferenceOwner(JSON.stringify([undefined, undefined, undefined, 'other-user']));
+    apiFetch.mockClear();
+    await saveHomeViewPreferences({
+      selectedDevice: { deviceId: 'device-d', name: 'D' },
+      selectedDeviceOwner: accountKey,
+    });
+    await expect(syncPushRegistration({ enabled: true, apiFetch })).resolves.toBe('registered');
+    expect(apiFetch.mock.calls.find(([path]) => path === '/api/device-link/push-token')?.[1]?.body)
+      .toMatchObject({ taskBadgeVersion: 1 });
+  });
+
   it('omits taskBadgeVersion when owner-scoped project filter is active or preference read fails', async () => {
     const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
     const { saveHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
@@ -996,7 +1030,7 @@ describe('push notification realm routing', () => {
         scope: 'network',
         args: ['push registration', { stage: 'failed', code: 'AGENT_NET_NOTIFICATION_KEYCHAIN_FAILED:UPDATE:-34018' }],
       }));
-      expect(shouldDeferAutomaticPushRegistration()).toBe(false);
+      await expect(shouldDeferAutomaticPushRegistration()).resolves.toBe(false);
     } finally {
       setMobileDebugSink(undefined);
       installMobileAgentNetPush({

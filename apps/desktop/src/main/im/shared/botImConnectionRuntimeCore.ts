@@ -6,6 +6,8 @@ import { BLUEBUBBLES_SECRET_KEYS } from '@cindy/im';
 
 import type { TeammateGroupBinding, TeammateGroupRequest } from '@cindy/mcps';
 import type { FeishuIM } from '@cindy/im';
+import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
 import { withBotProfileLocks } from '../../maker-ipc/botProfileLock';
 import { throwIpcError } from '../../utils/ipcValidate';
 import {
@@ -203,6 +205,12 @@ function observeConfiguration<T extends BotImTransportInstance['im']>(im: T, ms:
   });
 }
 
+export function watchConnectionConflict(transport: BotImTransportInstance, ms = 0): BotImTransportInstance {
+  if (ms <= 0) return transport;
+  const observed = observeConfiguration(transport.im, ms);
+  return new Proxy(transport, { get: (target, key) => key === 'im' ? observed : Reflect.get(target, key) });
+}
+
 export interface LiveInstance {
   record: BotImConnectionRecord;
   transport: BotImTransportInstance;
@@ -234,10 +242,14 @@ export function createBotImConnectionRuntimeCore(warn: (message: string) => void
     }
   }
 
-  async function releaseInstance(live: LiveInstance, requireClosed = false): Promise<void> {
-    if (!requireClosed) live.offStatus();
+  async function releaseInstance(live: LiveInstance, requireClosed = false, detachFirst = false): Promise<void> {
+    if (detachFirst) {
+      live.offStatus();
+      live.transport.orchestrator.unregister();
+      if (instances.get(live.record.id) === live) instances.delete(live.record.id);
+    } else if (!requireClosed) live.offStatus();
     const closed = await closeBotTransport(live);
-    if (requireClosed && !closed) return;
+    if (detachFirst || (requireClosed && !closed)) return;
     if (requireClosed) live.offStatus();
     live.transport.orchestrator.unregister();
     if (instances.get(live.record.id) === live) instances.delete(live.record.id);
@@ -347,40 +359,45 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
       assertCanConnect();
       if (live && instances.get(record.id) !== live) throwIpcError('PRECONDITION_FAILED', 'IM_RETIRED');
     };
-    const created = regionalTeammates.create(current, () => requireDeps().create(record, current));
+    const created = runOutsideTaskActionContext(() =>
+      runOutsideDeviceLinkInvokeContext(() =>
+        regionalTeammates.create(current, () => requireDeps().create(record, current))));
     const transport = regionalTeammates.protect(created, current);
-    const offStatus = transport.im.onStatusChange((status) => {
-      const original = live;
-      if (retiring || !original || instances.get(record.id) !== original) return;
-      try { check(); } catch { return; }
-      const routingIdentity = routingIdentityOf(transport, status);
-      if (routingIdentity && original.record.botContextId !== routingIdentity) {
-        void track(ports.updateRoutingIdentity(record.id, routingIdentity, () => {
-          check();
-          if (retiring || instances.get(record.id) !== live) throwIpcError('PRECONDITION_FAILED', 'IM_RETIRED');
-        }))
-          .then((next) => {
-            if (next) original.record = next;
-          })
-          .catch((err) => {
-            log.warn(`bot im connection ${record.id}: persist botContextId failed: ${String(err)}`);
-          });
-      }
-      broadcastChanged();
-    });
+    const offStatus = runOutsideTaskActionContext(() =>
+      runOutsideDeviceLinkInvokeContext(() =>
+        transport.im.onStatusChange((status) => {
+          const original = live;
+          if (retiring || !original || instances.get(record.id) !== original) return;
+          try { check(); } catch { return; }
+          const routingIdentity = routingIdentityOf(transport, status);
+          if (routingIdentity && original.record.botContextId !== routingIdentity) {
+            void track(ports.updateRoutingIdentity(record.id, routingIdentity, () => {
+              check();
+              if (retiring || instances.get(record.id) !== live) throwIpcError('PRECONDITION_FAILED', 'IM_RETIRED');
+            }))
+              .then((next) => {
+                if (next) original.record = next;
+              })
+              .catch((err) => {
+                log.warn(`bot im connection ${record.id}: persist botContextId failed: ${String(err)}`);
+              });
+          }
+          broadcastChanged();
+        })));
     live = { record, transport, offStatus };
     instances.set(record.id, live);
     return live;
   }
 
-  async function startBotImConnections(): Promise<void> {
+  async function startBotImConnections(skipIds?: ReadonlySet<string>): Promise<void> {
     assertCanConnect();
     if (!deps) return;
     const start = Promise.all(listBotImConnections().map(async (record) => {
-      if (instances.has(record.id) || publishing.has(record.id)) return;
+      if (instances.has(record.id) || publishing.has(record.id) || skipIds?.has(record.id)) return;
       try {
         const live = instantiate(record);
-        await live.transport.im.init();
+        await runOutsideTaskActionContext(() =>
+          runOutsideDeviceLinkInvokeContext(() => live.transport.im.init()));
       } catch (err) {
         log.error(`bot im connection ${record.id} (${record.channel}) start failed: ${String(err)}`);
       }
@@ -507,11 +524,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
       const live = instantiate(record);
       const request = addRequest.getStore();
       if (request?.id === record.id) request.live = live;
-      const transport = live.transport;
-      const ms = request?.conflictWindowMs;
-      if (!ms || ms <= 0) return transport;
-      const observed = observeConfiguration(transport.im, ms);
-      return new Proxy(transport, { get: (target, key) => key === 'im' ? observed : Reflect.get(target, key) });
+      return watchConnectionConflict(live.transport, request?.conflictWindowMs);
     },
     release: async id => {
       const original = addRequest.getStore()?.live;
@@ -774,11 +787,11 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
       if (instances.has(record.id)) throwIpcError('PRECONDITION_FAILED', 'CONNECTION_ALREADY_RUNNING');
       return instantiate(record, check).transport;
     },
-    releaseInstance: async (id: string, transport: BotImTransportInstance) => {
+    releaseInstance: async (id: string, transport: BotImTransportInstance, bestEffort = false) => {
       const live = instances.get(id);
       if (live?.transport !== transport) return;
-      await releaseInstance(live, true);
-      if (instances.get(id) === live) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+      await releaseInstance(live, !bestEffort, bestEffort);
+      if (!bestEffort && instances.get(id) === live) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
     },
     __testing: { instances, purgeSecrets, toView },
   };

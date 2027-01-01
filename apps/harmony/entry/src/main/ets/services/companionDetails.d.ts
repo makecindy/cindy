@@ -18,8 +18,36 @@ export interface CompanionPanelAction {
   label: string;
   destructive: boolean;
   disabled: boolean;
+  confirmation: CompanionActionConfirmation | null;
   fields: CompanionFormField[];
 }
+
+export interface CompanionActionConfirmation {
+  title: string;
+  body: string;
+  confirmLabel: string;
+}
+
+export interface CompanionActionSnapshot {
+  panelId: string;
+  actionId: string;
+  host: string;
+  botId: string;
+  revision: string;
+  payload: Record<string, string | boolean>;
+}
+
+export interface CompanionMemoryEditSnapshot {
+  resourceId: string;
+  revision: string;
+  title: string;
+  body: string;
+}
+
+export declare function isCompanionActionReady(fields: CompanionFormField[], values: Record<string, string | boolean>): boolean;
+export declare function companionActionConfirmation(action: { label?: string; confirmation?: Partial<CompanionActionConfirmation> | null }): CompanionActionConfirmation;
+export declare function companionActionDecision(confirmation: CompanionActionConfirmation | null, confirmationOpen: boolean, confirmed?: boolean): 'confirm' | 'ignore' | 'execute';
+export declare function companionActionSnapshotMatches(expected: CompanionActionSnapshot, current: CompanionActionSnapshot): boolean;
 
 export interface CompanionListEntry {
   id: string;
@@ -78,6 +106,9 @@ export interface CompanionMemoryDetail {
   subtitle: string;
   timestamp: number;
   editActionId: string;
+  editConfirmationTitle: string;
+  editConfirmationBody: string;
+  editConfirmationLabel: string;
   deleteActionId: string;
   deleteLabel: string;
   deleteConfirmTitle: string;
@@ -198,6 +229,7 @@ export declare class CompanionDetailsService {
     actionId: string,
     input?: Record<string, string | boolean>,
     expectedRevision?: string,
+    panelId?: string,
   ): Promise<CompanionActionReceipt>;
   memoryList(hostId: string, listResourceId?: string, query?: string): Promise<CompanionMemoryListResult>;
   memoryDetail(hostId: string, entryResourceId: string): Promise<CompanionMemoryDetail>;

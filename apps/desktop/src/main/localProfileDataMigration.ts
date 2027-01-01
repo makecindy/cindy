@@ -1,4 +1,4 @@
-import fs from 'original-fs';
+import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
@@ -10,6 +10,8 @@ import {
 } from './localDb/betterSqliteFactory.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
+import { UnmigratedGuestCheckoutError, type GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
+import { ownerScopedPath } from './dataOwnerPath.js';
 import { createLogger } from './logger.js';
 import {
   discardUnpublishedProviderKeys,
@@ -19,6 +21,7 @@ import {
 } from './secrets/localProviderKeyAdoption.js';
 import { recordModelVisibilityAdoption } from './localDb/modelVisibilityAdoption.js';
 import {
+  assertCopiedProjectScheduleBindings,
   pruneGuestAdoptionSnapshot,
   type GuestAdoptionDbSelection,
 } from './localDb/guestAdoptionSnapshot.js';
@@ -47,6 +50,8 @@ export interface LocalProfileDataMigrationFs {
     file: string,
     selection: GuestAdoptionDbSelection,
     onProgress?: (fraction: number) => void,
+    workspaces?: readonly GuestAdoptionWorkspace[],
+    guestPartnerRoot?: string,
   ): Promise<void>;
   consolidateDatabase?(file: string): Promise<void>;
   rename?(source: string, target: string): Promise<void>;
@@ -56,7 +61,10 @@ export type LocalProfileDatabaseAdoptionPhase = 'copying' | 'pruning' | 'publish
 
 export interface LocalProfileDatabaseAdoptionOptions {
   selection?: GuestAdoptionDbSelection;
+  workspaces?: readonly GuestAdoptionWorkspace[];
   replaceEmptyTarget?: (targetDb: string) => boolean | Promise<boolean>;
+  confirmSelection?: () => void;
+  grantProviderKeysOnClaim?: boolean;
   onProgress?: (phase: LocalProfileDatabaseAdoptionPhase, fraction: number) => void;
 }
 
@@ -76,7 +84,7 @@ export type LocalProfileDataMigrationResult =
   | { status: 'target-exists' }
   | { status: 'claimed-by-other-owner' }
   | { status: 'adopted'; sourceDb: string; targetDb: string }
-  | { status: 'failed'; error: string };
+  | { status: 'failed'; error: string; reason?: 'unmigrated-checkout' };
 
 const realFs: LocalProfileDataMigrationFs = {
   pathExists: async (file) => {
@@ -136,7 +144,9 @@ const realFs: LocalProfileDataMigrationFs = {
             });
           } catch {
           }
-          await fs.promises.rm(pending, { force: true }).catch(() => undefined);
+          await removePendingDatabaseCopyMarker(pending, realFs.removeIfExists).catch(
+            () => undefined,
+          );
         }
         throw error;
       }
@@ -170,14 +180,14 @@ const realFs: LocalProfileDataMigrationFs = {
         attemptId,
         phase: 'published',
       });
-      await fs.promises.rm(pending, { force: true }).catch(() => undefined);
+      await removePendingDatabaseCopyMarker(pending, realFs.removeIfExists).catch(() => undefined);
     } finally {
       await targetHandle?.close().catch(() => undefined);
       await sourceHandle?.close().catch(() => undefined);
     }
   },
   removeIfExists: (file) => fs.promises.rm(file, { force: true }),
-  pruneDatabase: (file, selection, onProgress) => pruneGuestAdoptionSnapshot(file, selection, onProgress),
+  pruneDatabase: pruneGuestAdoptionSnapshot,
   consolidateDatabase: async (file) => {
     const db = createBetterSqliteDatabase(file, { fileMustExist: true });
     try {
@@ -414,6 +424,14 @@ function updatePendingDatabaseCopyMarker(
   atomicWriteFileSync(pending, `${JSON.stringify(marker)}\n`);
   flushFile(pending);
   syncMarkerDirectory(pending);
+}
+
+async function removePendingDatabaseCopyMarker(
+  pending: string,
+  removeIfExists: LocalProfileDataMigrationFs['removeIfExists'],
+): Promise<void> {
+  await removeIfExists(`${pending}.bak`);
+  await removeIfExists(pending);
 }
 
 function parsePendingDatabaseCopyMarker(raw: string): PendingDatabaseCopyMarker | null {
@@ -856,6 +874,8 @@ async function recoverIncompleteDatabasePublication(
   targetDb: string,
 ): Promise<DatabasePublicationRecovery> {
   const pending = `${targetDb}${DB_COPY_PENDING_SUFFIX}`;
+  const removePending = (): Promise<void> =>
+    removePendingDatabaseCopyMarker(pending, deps.fs.removeIfExists);
   const raw = readAtomicFileSync(pending);
   if (raw === null) return 'clean';
   const marker = parsePendingDatabaseCopyMarker(raw);
@@ -864,7 +884,7 @@ async function recoverIncompleteDatabasePublication(
   const targetState = await databaseFileGroupState(deps, targetDb);
   if (marker.phase === 'claiming') {
     if (targetState.mainExists || targetState.sidecarExists) return 'ambiguous';
-    await deps.fs.removeIfExists(pending);
+    await removePending();
     return 'clean';
   }
   if (marker.phase === 'published') {
@@ -873,12 +893,12 @@ async function recoverIncompleteDatabasePublication(
         await deps.fs.removeIfExists(`${targetDb}${suffix}`);
       }
     }
-    await deps.fs.removeIfExists(pending);
+    await removePending();
     return 'clean';
   }
 
   if (marker.phase === 'raced') {
-    await deps.fs.removeIfExists(pending).catch(() => undefined);
+    await removePending().catch(() => undefined);
     return 'clean';
   }
 
@@ -886,8 +906,18 @@ async function recoverIncompleteDatabasePublication(
   for (const suffix of DB_SIDECAR_SUFFIXES) {
     await deps.fs.removeIfExists(`${targetDb}${suffix}`);
   }
-  await deps.fs.removeIfExists(pending);
+  await removePending();
   return 'clean';
+}
+
+export function hasPendingLocalProfileDatabasePublication(
+  ownerId: string,
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+): boolean {
+  const normalizedOwnerId = ownerId.trim();
+  if (!normalizedOwnerId || normalizedOwnerId === LOCAL_PROFILE_DATA_OWNER_ID) return false;
+  const pending = `${localProfileDatabasePath(deps, normalizedOwnerId)}${DB_COPY_PENDING_SUFFIX}`;
+  return fs.existsSync(pending) || fs.existsSync(`${pending}.bak`);
 }
 
 export async function recoverLocalProfileDatabasePublication(
@@ -1017,6 +1047,7 @@ async function copyDatabaseAtomically(
   targetDb: string,
   owner: string,
   options: LocalProfileDatabaseAdoptionOptions = {},
+  preparePublication?: () => Promise<void>,
 ): Promise<boolean> {
   const { selection, onProgress } = options;
   await cleanupTemps(deps, targetDb);
@@ -1032,8 +1063,14 @@ async function copyDatabaseAtomically(
     }
     if (selection) {
       if (!deps.fs.pruneDatabase) throw new Error('guest adoption snapshot pruning is unavailable');
-      await deps.fs.pruneDatabase(dbTmp, selection, (fraction) => onProgress?.('pruning', fraction));
+      const reportPruning = (fraction: number) => onProgress?.('pruning', fraction);
+      if (selection.schedules || selection.partners) {
+        const guestPartnerRoot = ownerScopedPath(deps.userDataDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots');
+        await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces, guestPartnerRoot);
+      } else if (options.workspaces?.length) await deps.fs.pruneDatabase(dbTmp, selection, reportPruning, options.workspaces);
+      else await deps.fs.pruneDatabase(dbTmp, selection, reportPruning);
     }
+    await preparePublication?.();
     onProgress?.('publishing', 0);
     try {
       const grant = selection?.customProviders === false
@@ -1139,10 +1176,20 @@ export async function adoptLocalProfileDatabase(
   > | null = null;
   try {
     lockDb = await acquireLocalProfileMigrationLock(marker);
-    const reservation = reserveLocalProfileDataOwnerWhileLocked(normalizedOwnerId, marker, false);
-    if (reservation.status === 'owned-by-other') return { status: 'claimed-by-other-owner' };
-    if (reservation.status === 'failed') {
-      throw new Error('failed to reserve local profile owner');
+    const reserve = () => reserveLocalProfileDataOwnerWhileLocked(
+      normalizedOwnerId, marker, false, options.grantProviderKeysOnClaim,
+    );
+    if (options.confirmSelection) {
+      recoverPendingLocalProfileMigrationMarker(marker);
+      const claim = readLocalProfileDataOwner(deps);
+      if (claim.status === 'claimed' && claim.ownerId !== normalizedOwnerId) return { status: 'claimed-by-other-owner' };
+      if (claim.status === 'unreadable' || fs.existsSync(`${marker}.release`)) {
+        throw new Error('failed to verify local profile owner before guest adoption');
+      }
+    } else {
+      const reservation = reserve();
+      if (reservation.status === 'owned-by-other') return { status: 'claimed-by-other-owner' };
+      if (reservation.status === 'failed') throw new Error('failed to reserve local profile owner');
     }
     const recovery = await recoverIncompleteDatabasePublication(deps, targetDb);
     if (recovery === 'ambiguous') {
@@ -1150,6 +1197,10 @@ export async function adoptLocalProfileDatabase(
         status: 'failed',
         error: 'database copy publication has an unproven target owner',
       };
+    }
+    if (options.workspaces?.length) {
+      assertCopiedProjectScheduleBindings(options.workspaces,
+        ownerScopedPath(deps.userDataDir, LOCAL_PROFILE_DATA_OWNER_ID, 'bots'));
     }
     const targetState = await databaseFileGroupState(deps, targetDb);
     if (targetState.sidecarExists && !targetState.mainExists) {
@@ -1199,13 +1250,28 @@ export async function adoptLocalProfileDatabase(
     if (guardedDeps.hasExclusiveSourceAccess && !guardedDeps.hasExclusiveSourceAccess()) {
       throw new Error('local profile database adoption deferred: concurrent live instance');
     }
-    if (replaceEmptyTarget) await setAsideEmptyTargetDatabase(deps, targetDb);
     const adopted = await copyDatabaseAtomically(
       guardedDeps,
       sourceDb,
       targetDb,
       normalizedOwnerId,
       options,
+      async () => {
+        if (replaceEmptyTarget && !await options.replaceEmptyTarget?.(targetDb)) {
+          throw new Error('target database is no longer empty');
+        }
+        if (guardedDeps.hasExclusiveSourceAccess && !guardedDeps.hasExclusiveSourceAccess()) {
+          throw new Error('local profile database adoption deferred: concurrent live instance');
+        }
+        if (options.confirmSelection) {
+          const reservation = reserve();
+          if (reservation.status === 'failed' || reservation.status === 'owned-by-other') {
+            throw new Error('failed to reserve local profile owner');
+          }
+          options.confirmSelection();
+        }
+        if (replaceEmptyTarget) await setAsideEmptyTargetDatabase(deps, targetDb);
+      },
     );
     return adopted ? { status: 'adopted', sourceDb, targetDb } : { status: 'target-exists' };
   } catch (error) {
@@ -1213,6 +1279,7 @@ export async function adoptLocalProfileDatabase(
     return {
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),
+      ...(error instanceof UnmigratedGuestCheckoutError ? { reason: 'unmigrated-checkout' as const } : {}),
     };
   } finally {
     if (lockDb) releaseLocalProfileMigrationLock(lockDb);

@@ -1,7 +1,7 @@
 import { isPassiveSharedUserDataInstance } from '../authManager.js';
 import { selectDesktopCodexAuth, sshCodexAuthActions, type SshCodexAuthExecutor } from './sshCodexAuthCore.js';
 import { createSshKeyOperations, captureSshAgentSession } from './sshKeyOperationsCore.js';
-import { captureLocalSshDocument, assertSshDocument, assertSshOwner, statRemotePath, listRemoteDir, withReadySshHost } from './sshConnectedPathCore.js';
+import { captureLocalSshDocument, assertSshDocument, assertSshOwner, probeRemoteDirectoryPath, statRemotePath, listRemoteDir, withReadySshHost } from './sshConnectedPathCore.js';
 import { cleanupPiDaemons } from './piCleanupCore.js';
 import { createSshUpgradeSessions } from './remoteSshUpgradeCore.js';
 import { isDeviceHost, projectSshHost, redactHostLocalPaths, type HostSnapshotWithPrefs } from './remoteSshSnapshotCore.js';
@@ -1341,7 +1341,8 @@ function startNetworkRecovery(): void {
     const retried = pool?.retryAfterNetworkChange() ?? [];
     if (retried.length > 0) log.info('ssh network recovery', { reason, hosts: retried });
   };
-  const stopWatch = watchNetworkChanges(() => retry('network'));
+  const onNetworkChange = () => retry('network');
+  const stopWatch = watchNetworkChanges(onNetworkChange, { onTunnelAddressesChanged: onNetworkChange });
   const onResume = () => {
     nudgeNetworkWatch();
     retry('resume');
@@ -1779,7 +1780,11 @@ export function registerRemoteSshIpc(): void {
 
 export async function probeRemoteWorkingDirectory(hostId: string, inputPath: string): Promise<string> {
   await ensureRemoteHostReady(hostId);
-  const result = await statRemotePath(requireConnectedHost(hostId), inputPath);
+  const result = await probeRemoteDirectoryPath(requireConnectedHost(hostId), inputPath);
+  if (result.kind === 'missing')
+    throw Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' });
+  if (result.kind === 'inaccessible')
+    throw Object.assign(new Error('Remote working directory is inaccessible'), { code: 'EACCES' });
   if (result.kind !== 'dir') throw new Error('Remote working directory is unavailable');
   return result.resolvedPath;
 }
@@ -1805,7 +1810,7 @@ printf '%s\\n' "$abs"
   if (result.exitCode !== 0) {
     throw new Error(`bash exit=${result.exitCode}: ${result.stderr.trim().slice(0, 200) || '(no stderr)'}`);
   }
-  const resolvedPath = result.stdout.trim().split(/\r?\n/).pop() ?? '';
+  const resolvedPath = result.stdout.replace(/\r?\n$/, '').split(/\r?\n/).pop() ?? '';
   if (!resolvedPath) {
     throw new Error('mkdir succeeded but resolved path is empty');
   }

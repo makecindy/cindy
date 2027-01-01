@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
-import { createElement, type ReactNode } from 'react';
+import { createElement, type KeyboardEvent, type ReactNode } from 'react';
 const tagsPanel = vi.hoisted(() => ({ renders: 0, disabled: undefined as boolean | undefined }));
 const elements = vi.hoisted(() => ({ created: 0 }));
+const renameInput = vi.hoisted(() => ({
+  onChangeText: undefined as undefined | ((text: string) => void),
+  onSubmitEditing: undefined as undefined | ((event: { nativeEvent: { text: string } }) => void),
+  value: undefined as string | undefined,
+}));
+const menuPlatform = vi.hoisted(() => ({ value: 'android' as 'android' | 'ios' }));
 const sheetLifecycle = vi.hoisted(() => ({
+  dismiss: undefined as (() => void) | undefined,
+  requestClose: undefined as (() => void) | undefined,
   commits: [] as { visible: boolean; body: boolean }[],
   closed: undefined as (() => void) | undefined,
   host: null as HTMLElement | null,
@@ -60,11 +68,31 @@ vi.mock("react-native", async () => {
   }) =>
     createElement("div", { onClick: onPress, "data-testid": testID, "aria-label": accessibilityLabel }, children);
   return {
-    Platform: { OS: 'android' },
+    Platform: { get OS() { return menuPlatform.value; } },
     View: view,
     Pressable: view,
     Text: view,
-    TextInput: view,
+    TextInput: ({ testID, onChangeText, onSubmitEditing, value }: {
+      testID?: string;
+      onChangeText?: typeof renameInput.onChangeText;
+      onSubmitEditing?: typeof renameInput.onSubmitEditing;
+      value?: string;
+    }) => {
+      if (testID === 'session.renameInput') {
+        renameInput.onChangeText = onChangeText;
+        renameInput.onSubmitEditing = onSubmitEditing;
+        renameInput.value = value;
+      }
+      return createElement('input', {
+        'data-testid': testID,
+        value,
+        readOnly: true,
+        onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+          const text = event.currentTarget.getAttribute('data-native-submit-text');
+          if (event.key === 'Enter' && text !== null) onSubmitEditing?.({ nativeEvent: { text } });
+        },
+      });
+    },
     FlatList: ({ data, renderItem }: any) => createElement("div", null, data.map((item: any, index: number) => createElement("div", { key: index }, renderItem({ item, index })))),
     ActivityIndicator: () => null,
     Alert: { alert: vi.fn() },
@@ -142,10 +170,17 @@ vi.mock("@/components/MobilePrimitives", async () => {
         createElement("button", { key: action.testID, "data-testid": action.testID, onClick: action.onPress }))),
   };
 });
+vi.mock('@/session/SessionDetailsNative', () => ({
+  SessionDetailsNative: ({ children, footer }: { children?: ReactNode; footer?: ReactNode }) => <>{children}{footer}</>,
+  SessionDetailsNativeActions: () => null,
+  SessionDetailsNativeHeading: () => null,
+}));
 vi.mock("@/session/SheetModal", async () => {
   const { useLayoutEffect } = await import("react");
   return {
-    SheetModal: ({ children, onClosed, visible }: { children: ReactNode; onClosed?: () => void; visible?: boolean }) => {
+    SheetModal: ({ children, onClosed, onBackdropPress, onRequestClose, visible }: { children: ReactNode; onClosed?: () => void; onBackdropPress?: () => void; onRequestClose?: () => void; visible?: boolean }) => {
+      sheetLifecycle.dismiss = onBackdropPress;
+      sheetLifecycle.requestClose = onRequestClose;
       useLayoutEffect(() => {
         sheetLifecycle.commits.push({
           visible: !!visible,
@@ -218,6 +253,12 @@ async function renderSheet(props: SessionMenuSheetProps) {
 }
 
 beforeEach(() => {
+  menuPlatform.value = 'android';
+  sheetLifecycle.dismiss = undefined;
+  sheetLifecycle.requestClose = undefined;
+  renameInput.onChangeText = undefined;
+  renameInput.onSubmitEditing = undefined;
+  renameInput.value = undefined;
   tagsPanel.renders = 0;
   tagsPanel.disabled = undefined;
   elements.created = 0;
@@ -304,4 +345,161 @@ it('builds the body in the same commit in which a sheet that never opened become
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+it('saves the final native keyboard edit from task details even before change is rendered', async () => {
+  const onRename = vi.fn();
+  const onClose = vi.fn();
+  const { root } = await renderSheet(baseProps({ initialView: 'rename', onRename, onClose }));
+  try {
+    expect(renameInput.value).toBe('Task');
+    await act(async () => renameInput.onChangeText?.('中文草'));
+    expect(renameInput.value).toBe('中文草');
+    await act(async () => renameInput.onSubmitEditing?.({ nativeEvent: { text: '  中文终稿 📝  ' } }));
+    expect(onRename).toHaveBeenCalledExactlyOnceWith('中文终稿 📝');
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally { await act(async () => root.unmount()); }
+});
+
+it('does not save stale task detail text after the keyboard sends an empty final name', async () => {
+  const onRename = vi.fn();
+  const { root } = await renderSheet(baseProps({ initialView: 'rename', onRename }));
+  try {
+    await act(async () => renameInput.onChangeText?.('Discarded edit'));
+    await act(async () => renameInput.onSubmitEditing?.({ nativeEvent: { text: '  ' } }));
+    expect(onRename).not.toHaveBeenCalled();
+  } finally { await act(async () => root.unmount()); }
+});
+
+it('keeps the last emitted native edit when tapping the task detail rename button in the same batch', async () => {
+  const onRename = vi.fn();
+  const { host, root } = await renderSheet(baseProps({ initialView: 'rename', onRename }));
+  try {
+    const save = host.querySelector<HTMLButtonElement>('[data-testid="session.renameButton"]')!;
+    expect(save).toBeDefined();
+    await act(async () => {
+      renameInput.onChangeText?.('最后一笔');
+      save.click();
+    });
+    expect(onRename).toHaveBeenCalledExactlyOnceWith('最后一笔');
+  } finally { await act(async () => root.unmount()); }
+});
+
+it('still saves the explicit generated task detail title through the button', async () => {
+  const onRename = vi.fn();
+  const onRegenerateTitle = vi.fn(async () => ({ title: 'Generated title' }));
+  const { host, root } = await renderSheet(baseProps({ initialView: 'rename', onRename, onRegenerateTitle }));
+  try {
+    await act(async () => host.querySelector<HTMLElement>('[data-testid="session.renameAiButton"]')!.click());
+    expect(renameInput.value).toBe('Generated title');
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.renameButton"]')!.click());
+    expect(onRename).toHaveBeenCalledExactlyOnceWith('Generated title');
+  } finally { await act(async () => root.unmount()); }
+});
+
+
+it.each(['android', 'ios'] as const)('consumes the current rename exactly once when native Done and footer arrive together (%s)', async platform => {
+  menuPlatform.value = platform;
+  const onRename = vi.fn();
+  const onClose = vi.fn();
+  const { host, root } = await renderSheet(baseProps({ initialView: 'rename', onRename, onClose }));
+  try {
+    const footer = host.querySelector<HTMLButtonElement>('[data-testid="session.renameButton"]')!;
+    expect(footer).toBeTruthy();
+    await act(async () => renameInput.onChangeText?.('Last rendered draft'));
+    await act(async () => {
+      renameInput.onSubmitEditing?.({ nativeEvent: { text: '  按键提交的终稿  ' } });
+      footer.click();
+      footer.click();
+    });
+    expect(onRename.mock.calls).toEqual([['按键提交的终稿']]);
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally { await act(async () => root.unmount()); }
+});
+
+it('keeps manual editing authoritative even when generation and typing arrive together', async () => {
+  let complete!: (value: { title: string }) => void;
+  const pending = new Promise<{ title: string }>(resolve => { complete = resolve; });
+  const onRegenerateTitle = vi.fn(() => pending);
+  const onRename = vi.fn();
+  const { host, root } = await renderSheet(baseProps({ initialView: 'rename', onRegenerateTitle, onRename }));
+  try {
+    const ai = host.querySelector<HTMLElement>('[data-testid="session.renameAiButton"]')!;
+    await act(async () => {
+      ai.click();
+      ai.click();
+      renameInput.onChangeText?.('Keep these typed words');
+    });
+    expect(onRegenerateTitle).toHaveBeenCalledOnce();
+    await act(async () => complete({ title: 'Outdated generated title' }));
+    expect(renameInput.value).toBe('Keep these typed words');
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="session.renameButton"]')!.click());
+    expect(onRename).toHaveBeenCalledExactlyOnceWith('Keep these typed words');
+  } finally { await act(async () => root.unmount()); }
+});
+
+it.each(['dismiss', 'requestClose'] as const)('retires the old native submit on %s and keeps a newly opened task editable', async close => {
+  const onRename = vi.fn();
+  const onClose = vi.fn();
+  const props = baseProps({ initialView: 'rename', onRename, onClose });
+  const h = await renderSheet(props);
+  try {
+    const retiredSubmit = renameInput.onSubmitEditing!;
+    await act(async () => {
+      sheetLifecycle[close]?.();
+      retiredSubmit({ nativeEvent: { text: 'Old pane immediate' } });
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onRename).not.toHaveBeenCalled();
+    await h.close();
+    await h.render({ session: { ...props.session, id: 'new-task', title: 'New task' }, visible: true });
+    expect(renameInput.value).toBe('New task');
+    await act(async () => retiredSubmit({ nativeEvent: { text: 'Old pane late' } }));
+    expect(onRename).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+    await act(async () => renameInput.onSubmitEditing?.({ nativeEvent: { text: 'Valid new task rename' } }));
+    expect(onRename).toHaveBeenCalledExactlyOnceWith('Valid new task rename');
+    expect(onClose).toHaveBeenCalledTimes(2);
+  } finally { await act(async () => h.root.unmount()); }
+});
+
+
+it.each([
+  { platform: 'android', next: 'same task' },
+  { platform: 'android', next: 'other task' },
+  { platform: 'ios', next: 'other task' },
+] as const)('gives a new $platform editor its own native targets when opening the $next before dismissal', async ({ platform, next }) => {
+  menuPlatform.value = platform;
+  const oldRename = vi.fn();
+  const newRename = vi.fn();
+  const props = baseProps({ initialView: 'rename', onRename: oldRename });
+  const h = await renderSheet(props);
+  const input = () => h.host.querySelector<HTMLInputElement>('[data-testid="session.renameInput"]')!;
+  const footer = () => h.host.querySelector<HTMLButtonElement>('[data-testid="session.renameButton"]')!;
+  try {
+    const oldInput = input();
+    const oldFooter = footer();
+    await act(async () => renameInput.onChangeText?.('Unsubmitted title'));
+    expect(input()).toBe(oldInput);
+    expect(footer()).toBe(oldFooter);
+    await h.render({ visible: false });
+    expect(input()).toBe(oldInput);
+    await h.render({
+      visible: true,
+      session: next === 'same task' ? props.session : { ...props.session, id: 'other-task', title: 'Other task' },
+      onRename: newRename,
+    });
+    oldInput.setAttribute('data-native-submit-text', 'Queued text from the retired editor');
+    await act(async () => {
+      oldInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      oldFooter.click();
+    });
+    expect(oldRename).not.toHaveBeenCalled();
+    expect(newRename).not.toHaveBeenCalled();
+    expect(input()).not.toBe(oldInput);
+    expect(footer()).not.toBe(oldFooter);
+    input().setAttribute('data-native-submit-text', 'Intentionally saved new title');
+    await act(async () => input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(newRename).toHaveBeenCalledExactlyOnceWith('Intentionally saved new title');
+  } finally { await act(async () => h.root.unmount()); }
 });

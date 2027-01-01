@@ -24,6 +24,8 @@ export interface RequestTransform {
 export interface RecoveryRule {
   id: string;
   enabled: () => boolean;
+  statusCodes?: readonly number[];
+  boundedErrorBody?: true;
   matches: (decodedErrorBodyText: string) => boolean;
   strip: (body: Buffer) => Buffer | null;
   unrecoverableCode?: (body: Buffer) => string | null;

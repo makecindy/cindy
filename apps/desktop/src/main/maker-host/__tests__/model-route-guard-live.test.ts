@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DeviceLinkError } from '@cindy/device-link';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../model-visibility-mirror.js';
 
 const h = vi.hoisted(() => ({
   catalog: { modelRegistry: {} },
@@ -10,9 +12,7 @@ const h = vi.hoisted(() => ({
 
 
 vi.mock('@cindy/model-providers', async (importOriginal) => ({
-  findCatalogModel: (await importOriginal<typeof import('@cindy/model-providers')>()).findCatalogModel,
-  connectedProvidersForAgent: (await importOriginal<typeof import('@cindy/model-providers')>()).connectedProvidersForAgent,
-  actualSourceIdForModel: (await importOriginal<typeof import('@cindy/model-providers')>()).actualSourceIdForModel,
+  ...(await importOriginal<typeof import('@cindy/model-providers')>()),
   effectiveSourceIdForModel: h.effectiveSourceIdForModel,
   getModel: vi.fn(() => null),
   isExclusiveXaiModelId: (model: string | null | undefined) =>
@@ -53,6 +53,15 @@ import {
 } from '../model-route-guard-live.js';
 
 describe('scheduled remote model catalog', () => {
+  it.each(['codex', 'claude-code'] as const)('reports remote %s catalog timeouts as route unavailability', async agentKind => {
+    const error = new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch');
+    const readProviders = vi.fn().mockRejectedValue(error);
+    await expect(resolveScheduledModelSelectionLive({
+      agentKind, agentDeviceId: 'other-device', model: 'remote-model', providerId: null, effort: null, fastMode: false,
+    }, readProviders)).rejects.toThrow('Scheduled remote model route unavailable: unreachable');
+    expect(readProviders).toHaveBeenCalledOnce();
+  });
+
   it('resolves only the selected computer catalog and preserves its axes', async () => {
     vi.clearAllMocks();
     h.readDeviceProviderViews.mockResolvedValue([{ id: 'shared-provider', connected: true, agents: ['pi'], routing: { pi: {} },
@@ -106,7 +115,29 @@ describe('resolveDefaultScheduleRoute', () => {
     );
   });
 
+  afterEach(clearModelVisibilityMirror);
+
+  it.each([true, false])('uses only visible Pi defaults when Flash visibility is %s', async (flashVisible) => {
+    setModelVisibilityMirror({
+      'pi:mimo-token-plan:mimo-v2.6-pro-ultraspeed': false,
+      'pi:mimo-token-plan:mimo-v2.6-flash': flashVisible,
+    });
+    h.listProviders.mockResolvedValue([{
+      id: 'mimo-token-plan', name: 'MiMo Token Plan', connected: true, source: 'user',
+      auth: { method: 'apiKey' },
+      agents: ['pi'], routing: { pi: {} }, models: { pi: [
+        { id: 'mimo-v2.6-pro-ultraspeed', sortOrder: 0, newSessionDefault: ['pi'] },
+        { id: 'mimo-v2.6-flash', sortOrder: 1 },
+      ] },
+    }]);
+
+    await expect(resolveDefaultScheduleRoute('pi', 'mimo-token-plan')).resolves.toEqual(
+      flashVisible ? { model: 'mimo-v2.6-flash', providerId: 'mimo-token-plan' } : null,
+    );
+  });
+
   it('uses a trusted provider snapshot so scheduler fire can claim native subscriptions', async () => {
+    setModelVisibilityMirror({ 'claude-code:anthropic:claude-first-fire': false });
     await expect(
       resolveDefaultScheduleRoute('claude-code', null, 'claude-first-fire'),
     ).resolves.toEqual({ model: 'claude-first-fire', providerId: 'anthropic' });

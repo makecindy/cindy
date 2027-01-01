@@ -203,7 +203,11 @@ import {
   SimulatedAppleWatchVoiceClient,
 } from '@/watch-voice/simulator';
 import { watchVoiceAudioBridge } from '@/watch-voice/watchAudioHandle';
-import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+import {
+  WatchVoiceBridge,
+  buildWatchTranscriptItems,
+} from '@/watch-voice/WatchVoiceBridge';
+import type { MobileVoiceCallSnapshot } from '@/voice-call/MobileVoiceCallController';
 
 function makeSinePcm16(sampleCount: number, amplitude: number, sampleRate = 16_000): Uint8Array {
   const samples = new Int16Array(sampleCount);
@@ -473,6 +477,200 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
         ? [id, id, 'watch-init-' + id] : [id, 'watch-init-' + id, 'watch-init-' + id]);
     },
   );
+
+  it('reports a failed defaults read as not sent before any Host write', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Test' } as const;
+    const receipts: Array<{ ok: boolean; error?: string }> = [];
+    const writes: string[] = [];
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    h.invoke.mockImplementation(async (_device, channel, args, options) => {
+      if (channel === 'maker:get-new-maker-defaults') {
+        const error = new DeviceLinkError('INVOKE_TIMEOUT', 'defaults timed out');
+        error.inFlight = true;
+        throw error;
+      }
+      if (channel === 'maker:create-session' || channel === 'maker:input:enqueue') {
+        writes.push(channel === 'maker:create-session' ? args[0].id : args[1].clientId);
+        options?.onRequestWritten?.();
+        return channel === 'maker:create-session' ? { id } : { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(writes).toEqual([]);
+    expect(receipts).toEqual([expect.objectContaining({ ok: false, error: 'create_failed' })]);
+  });
+
+  it('reports a failed session lookup after create as a message failure, not unconfirmed', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Test' } as const;
+    const receipts: Array<{ ok: boolean; error?: string; session?: { id: string; status?: string } }> = [];
+    const writes: string[] = [];
+    let lookupFailed = true;
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    h.invoke.mockImplementation(async (_device, channel, args, options) => {
+      if (channel === 'maker:get-new-maker-defaults') return { model: 'default' };
+      if (channel === 'maker:create-session') {
+        writes.push(args[0].id);
+        options?.onRequestWritten?.();
+        return { id };
+      }
+      if (channel === 'local-db:sessions:get') {
+        if (lookupFailed) {
+          const error = new DeviceLinkError('INVOKE_TIMEOUT', 'lookup timed out');
+          error.inFlight = true;
+          throw error;
+        }
+        return { id, agentKind: 'cc', workingDir: '/repo', model: 'default' };
+      }
+      if (channel === 'maker:input:enqueue') {
+        writes.push(args[1].clientId);
+        options?.onRequestWritten?.();
+        return { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(writes).toEqual([id]);
+    expect(receipts).toEqual([expect.objectContaining({
+      ok: false, error: 'send_failed', session: expect.objectContaining({ id, deviceId: 'pc', status: 'idle' }),
+    })]);
+    lookupFailed = false;
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(receipts.at(-1)).toMatchObject({ ok: true, session: { id, status: 'running' } });
+    expect(writes).toEqual([id, 'watch-init-' + id]);
+  });
+
+  it('finishes an accepted dispatch when the watch becomes unreachable while reading defaults', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Inspect build' } as const;
+    const check = { type: 'check_dispatch', deviceId: 'pc', clientRequestId: id } as const;
+    const defaults = Promise.withResolvers<{ model: string }>();
+    const receipts: Array<Record<string, unknown>> = [];
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    const writes: string[] = [];
+    h.invoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:get-new-maker-defaults') return defaults.promise;
+      if (channel === 'maker:create-session') {
+        writes.push(args[0].id);
+        return { id: args[0].id };
+      }
+      if (channel === 'local-db:sessions:get') {
+        return { id: args[0], agentKind: 'cc', workingDir: '/repo', model: 'host-default' };
+      }
+      if (channel === 'maker:input:enqueue') {
+        writes.push(args[1].clientId);
+        return { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:get-new-maker-defaults')).toHaveLength(1);
+    await act(async () => {
+      bus.setLinkState({ reachable: false });
+      defaults.resolve({ model: 'host-default' });
+    });
+    expect(receipts).toEqual([]);
+    expect(writes).toEqual([id, 'watch-init-' + id]);
+    await act(async () => {
+      bus.setLinkState({ reachable: true });
+      bus.sendCommandFromWatch(check);
+    });
+    expect(receipts).toEqual([
+      expect.objectContaining({ ok: true, clientRequestId: id, session: expect.objectContaining({ id, deviceId: 'pc' }) }),
+    ]);
+    expect(writes).toEqual([id, 'watch-init-' + id]);
+    expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:get-new-maker-defaults')).toHaveLength(1);
+  });
+
+  it('finishes enqueueing the first message when the watch becomes unreachable during the session lookup', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Inspect build' } as const;
+    const check = { type: 'check_dispatch', deviceId: 'pc', clientRequestId: id } as const;
+    const lookup = Promise.withResolvers<void>();
+    const receipts: Array<Record<string, unknown>> = [];
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    const writes: string[] = [];
+    h.invoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:get-new-maker-defaults') return { model: 'host-default' };
+      if (channel === 'maker:create-session') {
+        writes.push(args[0].id);
+        return { id: args[0].id };
+      }
+      if (channel === 'local-db:sessions:get') {
+        await lookup.promise;
+        return { id: args[0], agentKind: 'cc', workingDir: '/repo', model: 'host-default' };
+      }
+      if (channel === 'maker:input:enqueue') {
+        writes.push(args[1].clientId);
+        return { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(writes).toEqual([id]);
+    expect(h.invoke.mock.calls.some(([, channel]) => channel === 'local-db:sessions:get')).toBe(true);
+    await act(async () => {
+      bus.setLinkState({ reachable: false });
+      lookup.resolve();
+    });
+    expect(receipts.filter((receipt) => receipt.ok === false)).toEqual([]);
+    expect(writes).toEqual([id, 'watch-init-' + id]);
+    await act(async () => {
+      bus.setLinkState({ reachable: true });
+      bus.sendCommandFromWatch(check);
+    });
+    expect(receipts).toEqual([
+      expect.objectContaining({ ok: true, clientRequestId: id, session: expect.objectContaining({ id, deviceId: 'pc' }) }),
+    ]);
+    expect(writes.filter((written) => written === 'watch-init-' + id)).toHaveLength(1);
+  });
+
+  it('keeps a missing-model dispatch failure terminal', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Inspect build' } as const;
+    const check = { type: 'check_dispatch', deviceId: 'pc', clientRequestId: id } as const;
+    const receipts: Array<Record<string, unknown>> = [];
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    const writes: string[] = [];
+    h.invoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:get-new-maker-defaults') return {};
+      if (channel === 'maker:create-session') {
+        writes.push(args[0].id);
+        return { id: args[0].id };
+      }
+      if (channel === 'maker:input:enqueue') {
+        writes.push(args[1].clientId);
+        return { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(writes).toEqual([]);
+    expect(receipts).toMatchObject([{ ok: false, error: 'create_failed' }]);
+    await act(async () => { bus.sendCommandFromWatch(check); });
+    expect(receipts).toMatchObject([
+      { ok: false, error: 'create_failed' },
+      { ok: false, error: 'create_failed' },
+    ]);
+    expect(writes).toEqual([]);
+  });
 
   it.each(['hangup', 'timeout'] as const)('settles a pending Watch dial on %s and ignores late work', async (outcome) => {
     const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
@@ -1396,5 +1594,71 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       call: { callId, level: nextLevel },
     });
     watch.dispose();
+  });
+
+  it('preserves multiple handoffs per turn in buildWatchTranscriptItems and merges updates for the same handoff id', () => {
+    const baseSnapshot: MobileVoiceCallSnapshot = {
+      phase: 'listening',
+      callId: 'call-watch-multi',
+      mode: 'realtime',
+      muted: false,
+      level: 0,
+      transcript: '',
+      modelName: 'Cindy Realtime',
+      voice: 'marin',
+      reconnecting: null,
+      speakerFiltered: false,
+      exitCountdown: null,
+      error: null,
+      callRecord: {
+        callId: 'call-watch-multi',
+        startedAt: 1_000,
+        turns: [
+          { id: 'u1', role: 'user', text: '帮我看一下构建状态', at: 1_100 },
+          {
+            id: 'u2',
+            role: 'user',
+            text: '查一下明天的天气，再给小王发消息说会议改到三点',
+            at: 2_100,
+          },
+        ],
+        handoffs: [
+          { id: 'voice-task:call-watch-multi:u1', inputId: 'u1', text: '帮我看一下构建状态', state: 'sending' },
+          { id: 'voice-task:call-watch-multi:u1', inputId: 'u1', text: '帮我看一下构建状态', state: 'accepted' },
+          { id: 'voice-task:call-watch-multi:u2', inputId: 'u2', text: '查一下明天的天气', state: 'failed' },
+          { id: 'voice-task:call-watch-multi:2:u2', inputId: 'u2', text: '给小王发消息说会议改到三点', state: 'sending' },
+          { id: 'voice-task:call-watch-multi:2:u2', inputId: 'u2', text: '给小王发消息说会议改到三点', state: 'accepted' },
+          { id: 'voice-task:call-watch-multi:orphan', inputId: 'missing', text: '补发任务一', state: 'completed' },
+          { id: 'voice-task:call-watch-multi:2:orphan', inputId: 'missing', text: '补发任务二', state: 'failed' },
+        ],
+      },
+    };
+
+    const { items } = buildWatchTranscriptItems(baseSnapshot, true);
+    expect(
+      items.map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        text: item.text,
+        handoffState: item.handoffState,
+      })),
+    ).toEqual([
+      { id: 'voice-task:call-watch-multi:2:orphan', kind: 'task', text: '补发任务二', handoffState: 'failed' },
+      { id: 'voice-task:call-watch-multi:orphan', kind: 'task', text: '补发任务一', handoffState: 'completed' },
+      {
+        id: 'voice-task:call-watch-multi:2:u2',
+        kind: 'task',
+        text: '给小王发消息说会议改到三点',
+        handoffState: 'accepted',
+      },
+      { id: 'voice-task:call-watch-multi:u2', kind: 'task', text: '查一下明天的天气', handoffState: 'failed' },
+      {
+        id: 'u2',
+        kind: 'user',
+        text: '查一下明天的天气，再给小王发消息说会议改到三点',
+        handoffState: undefined,
+      },
+      { id: 'u1', kind: 'user', text: '帮我看一下构建状态', handoffState: 'accepted' },
+    ]);
   });
 });

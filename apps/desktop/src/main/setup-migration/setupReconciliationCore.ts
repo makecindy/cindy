@@ -1,7 +1,12 @@
 import type { SetupMigrationResult } from '../../shared/setupMigration.js';
+import { collaborationPortableOptions } from '../maker-host/collaborationSettingsStoreCore.js';
 import type { SetupApplyDeps, SetupApplyInput } from './apply.js';
 import type { SetupReadBack } from './setupExecutionCore.js';
-import { splitSettingsValues } from './plan.js';
+import { completePortableSettingsValues, splitSettingsValues } from './plan.js';
+
+export function settingsValuesForImport(id: string, values: Record<string, unknown>) {
+  return id === 'collaboration' ? collaborationPortableOptions.filter(values) : completePortableSettingsValues(id, values);
+}
 
 function codeOf(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
@@ -14,7 +19,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   const results: SetupMigrationResult[] = [];
   const targets = new Map<string, string>();
   const execution = deps.execution;
-  const resumedSettings = new Map<string, string[]>();
+  const resumedSettings = new Map<string, Record<string, unknown>>();
   if (!execution) return { keys, results, targets, resumedSettings };
 
   const handled = new Set<string>();
@@ -56,7 +61,8 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
     if (keys.has(item.key) && item.state === 'ready' && item.localTransfer && execution.pending(item.key)) {
       let resumed = false;
       try {
-        resumed = await execution.resume(item.key, async () => !await deps.findSkill(item.name));
+        resumed = await execution.resume(item.key, async () =>
+          !await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name)));
       } catch {
         await execution.check();
       }
@@ -69,7 +75,7 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
     let disable: string | null = null;
     const finishDisable = !item.enabledOnSource && input.keys.has(item.key) && execution.importedAwaitingDisable(item.key);
     await reconcile(item.key, target, async () => {
-      const skill = await deps.findSkill(item.name);
+      const skill = await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name));
       const unversionedLocal = item.catalogScope === null && item.version === null;
       if (!skill || skill.catalogScope !== item.catalogScope || !(skill.version === item.version || unversionedLocal)) return false;
       if (skill.enabled === item.enabledOnSource) return true;
@@ -94,27 +100,33 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
   }
   for (const item of plan.settings) {
     if (!keys.has(item.key) && item.state !== 'present') continue;
-    const values = snapshot.settings.find(group => group.id === item.id)?.values;
-    await reconcile(item.key, JSON.stringify(values ?? null), async recorded => {
+    const source = snapshot.settings.find(group => group.id === item.id)?.values;
+    const values = source && settingsValuesForImport(item.id, source);
+    await reconcile(item.key, JSON.stringify(source ?? null), async recorded => {
       const group = deps.settingsGroup(item.id);
       if (!values || !Object.keys(values).length || !group) return false;
       let matchesLockedState = false;
-      let remaining = false;
+      let previous: Record<string, unknown> | undefined;
+      let edited = false;
       const changed = await group.applyPatch(local => {
         deps.assertCurrent();
         const { apply, kept } = splitSettingsValues(values, local);
         if (recorded) {
-          matchesLockedState = Object.keys(values).every(name => !recorded.has(name) ||
-            (Object.prototype.hasOwnProperty.call(local, name) && !kept.includes(name)));
-          remaining = Object.keys(apply).length > 0;
+          const names = Object.keys(values).filter(name => recorded.has(name));
+          edited = names.some(name => kept.includes(name));
+          matchesLockedState = names.every(name => Object.hasOwn(local, name)) &&
+            (!edited || (item.id === 'appShortcuts' && recorded.settled));
+          if (matchesLockedState && Object.keys(apply).length) {
+            previous = Object.fromEntries(names.map(name => [name, local[name]]));
+          }
         } else {
           matchesLockedState = !Object.keys(apply).length && !kept.length;
         }
         return {};
       }, deps.assertCurrent);
       const confirmed = changed === false && matchesLockedState;
-      if (confirmed && remaining && recorded) {
-        resumedSettings.set(item.key, Object.keys(values).filter(name => recorded.has(name)));
+      if (confirmed && (previous || edited)) {
+        if (previous) resumedSettings.set(item.key, previous);
         return 'resume';
       }
       return confirmed;

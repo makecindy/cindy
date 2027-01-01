@@ -7,18 +7,30 @@ import {
   type PluginNativeIntent,
   type PluginPageConfirm,
   type PluginPagePoll,
+  parsePluginComputerPreviewIntent,
 } from '@cindy/device-link';
+import { ghostCardPendingNotice, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 import { readGhostCardFormChange } from '@cindy/maker-shared/ghost-card-form';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { openPluginPreviewInSidebar } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { i18n } from '@/i18n';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { toast } from '@/lib/toast';
+import { openRemoteComputerPreview } from './remoteComputerPreview';
 import { classifyRemotePluginPreviewUrl } from '../../shared/remotePluginPreview';
 import type { GhostCardModelSelection } from '../../shared/ghost';
 import { extractIpcError } from '../../shared/ipcError';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity';
-import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshGhostCardPending, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
+import {
+  getGhostCardEntry,
+  getGhostCardPending,
+  isRemoteCardSessionRetained,
+  isUnloadedRemoteCard,
+  refreshGhostCardPending,
+  refreshRemoteCard,
+  subscribeGhostCards,
+  type GhostRemoteCardSource,
+} from './ghostCardStore';
 import {
   __resetRemoteCardIdentityForTest,
   readRemoteCardIdentity,
@@ -34,13 +46,40 @@ export interface GhostCardActionInput {
   mailAttachment?: { url: string; name: string };
 }
 
+const CLICK_REPORT_WAIT_MS = 1_000;
+
+function watchLocalClick(callId: string, actionId: string) {
+  const previousClickId = getGhostCardPending(callId)?.clickId;
+  const report = Promise.withResolvers<void>();
+  let clickId: string | undefined;
+  let settled = false;
+  const stop = subscribeGhostCards(push => {
+    const pending = push?.callId === callId ? push.pending : null;
+    if (!pending || pending.clickId === previousClickId || pending.actionId !== actionId) return;
+    clickId = pending.clickId;
+    if (!ghostCardPendingNotice(pending)) return;
+    settled = true;
+    report.resolve();
+  });
+  const isSettled = async (view: GhostCardPendingView | undefined): Promise<boolean> => {
+    if (settled) return true;
+    if (!view || !ghostCardPendingNotice(view) || view.clickId === previousClickId || view.actionId !== actionId) return false;
+    const timer = setTimeout(report.resolve, CLICK_REPORT_WAIT_MS);
+    await report.promise;
+    clearTimeout(timer);
+    return settled || clickId === view.clickId;
+  };
+  return { isSettled, stop };
+}
+
 export async function dispatchGhostCardAction(
   callId: string,
   actionId: string,
   input: GhostCardActionInput = {},
-): Promise<{ ok: boolean; pending?: true; retryAfter?: Promise<boolean> }> {
+): Promise<{ ok: boolean; pending?: true; settled?: true; retryAfter?: Promise<boolean> }> {
   const entry = getGhostCardEntry(callId);
   const owner = getDataOwnerGeneration();
+  let click: ReturnType<typeof watchLocalClick> | undefined;
   try {
     if (entry?.status === 'ready' && entry.remote) {
       return await dispatchRemote(callId, entry.ghostId, entry.html, entry.remote, actionId, input);
@@ -51,9 +90,16 @@ export async function dispatchGhostCardAction(
     if (!api?.dispatchCardAction) return { ok: false };
     const args: unknown[] = [input.prompt, input.formValues, input.formChange, input.modelSelection];
     while (args.length && args[args.length - 1] === undefined) args.pop();
+    if (input.recoverPending) click = watchLocalClick(callId, actionId);
     const result = await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
-    if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner) && await refreshGhostCardPending(callId))
-      return { ok: false, pending: true };
+    if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner)) {
+      let view: GhostCardPendingView | undefined;
+      const retryAfter = refreshGhostCardPending(callId, target => { view = target; });
+      if (await retryAfter) return { ok: false, pending: true };
+      const settled = await click?.isSettled(view) ? { settled: true as const } : {};
+      if (input.prompt !== undefined) return { ok: false, ...settled, retryAfter };
+      return { ...result, ...settled };
+    }
     return result;
   } catch (error) {
     if (input.recoverPending && !(entry?.status === 'ready' && entry.remote)
@@ -61,6 +107,8 @@ export async function dispatchGhostCardAction(
       return { ok: false, retryAfter: refreshGhostCardPending(callId) };
     }
     return { ok: false };
+  } finally {
+    click?.stop();
   }
 }
 
@@ -338,7 +386,7 @@ function startPolling(key: string, lease: Lease, callId: string): void {
       inFlight = false;
     }
     if (!active()) return;
-    if (!current() || Date.now() > deadline()) return stopPolling(key);
+    if (!current()) return stopPolling(key);
     const notices = (result?.notifications ?? []).filter((item) => {
       if (!item || typeof item.id !== 'string' || typeof item.text !== 'string') return false;
       if (!item.text.trim() || poller.seenNotices.has(item.id)) return false;
@@ -350,6 +398,7 @@ function startPolling(key: string, lease: Lease, callId: string): void {
       return true;
     });
     if (notices.length) whenVisible(() => deliverRemoteCardNotices(lease, notices, whenVisible));
+    if (Date.now() > deadline()) return stopPolling(key);
     const intents = result?.intents;
     if (intents) {
       const pendingIds = new Set(intents.map((intent) => intent?.id));
@@ -404,6 +453,20 @@ async function openRemoteCardPreview(lease: Lease, intent: PreviewIntent): Promi
     void invokePlugin(lease.deviceId, lease.pluginId, 'intent:ack', { pageId: lease.pageId, intentId: intent.id }).catch(() => undefined);
   };
   if (!isCardInteractionCurrent(lease)) return;
+  const computer = parsePluginComputerPreviewIntent(intent.computer);
+  if (computer) {
+    lease.previewIntents.set(intent.id, 'handled');
+    const result = await openRemoteComputerPreview({
+      deviceId: lease.deviceId, sessionId, pluginId: lease.pluginId, name: intent.ghostName, preview: computer,
+      fromCard: { isCurrent: () => isCardInteractionCurrent(lease), tunnelSessionId: computer.sessionId },
+    });
+    if (result.status !== 'failed' || intent.url === computer.url) {
+      ack();
+      if (result.status === 'failed' && isCardInteractionCurrent(lease)) toast.error(result.message);
+      return;
+    }
+    if (!isCardInteractionCurrent(lease)) return;
+  }
   const destination = classifyRemotePluginPreviewUrl(intent.url);
   lease.previewIntents.set(intent.id, destination === 'loopback' ? 'relay' : 'handled');
   let url: string;

@@ -18,6 +18,7 @@ const authState = vi.hoisted(() => ({
 const officialFeishuVisible = vi.hoisted(() => ({ value: true }));
 const officialWecomVisible = vi.hoisted(() => ({ value: false }));
 const officialDingtalkVisible = vi.hoisted(() => ({ value: false }));
+const officialTaptapVisible = vi.hoisted(() => ({ value: false }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
 const wechatState = vi.hoisted(() => ({ configured: false }));
 const telegramState = vi.hoisted(() => ({ configured: true }));
@@ -60,7 +61,8 @@ vi.mock('../HookConnectionsSection', () => ({
       const feishu = { ...visible, visible: officialFeishuVisible.value };
       const wecom = { ...visible, visible: officialWecomVisible.value };
       const dingtalk = { ...visible, visible: officialDingtalkVisible.value };
-      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, wecom, dingtalk, x: visible });
+      const taptap = { ...visible, visible: officialTaptapVisible.value };
+      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, wecom, dingtalk, taptap, x: visible });
     }, [onSummary]);
     return show && show !== 'list' ? <div data-testid={`official-${show}`} /> : null;
   },
@@ -132,6 +134,7 @@ describe('ImBotSection', () => {
     officialFeishuVisible.value = true;
     officialWecomVisible.value = false;
     officialDingtalkVisible.value = false;
+    officialTaptapVisible.value = false;
     officialShows.length = 0;
     telegramState.configured = true;
     wechatState.configured = false;
@@ -148,6 +151,26 @@ describe('ImBotSection', () => {
     expect(row.textContent).toContain('settings.wechatBot.status.connected');
     expect(row.textContent).toContain('settings.imBot.replyTarget.summary');
     expect(row.textContent).toContain('newChat.takeoverMask.desktopOnly');
+  });
+
+  it('directs configured WeChat users back to the existing bot instead of offering a dedicated buddy bot', () => {
+    wechatState.configured = true;
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wechat"]')!);
+    fireEvent.click(document.querySelector('[data-im-bot-row="add"]')!);
+
+    expect(screen.getByText('settings.imBot.ways.wechatOnlyOne').closest('[aria-disabled="true"]')).toBeTruthy();
+    expect(screen.queryByText('settings.imBot.ways.personalOnlyOne')).toBeNull();
+    fireEvent.click(backButton());
+    fireEvent.click(document.querySelector('[data-im-bot-row="personal"]')!);
+    expect(screen.getByTestId('personal-wechat')).toBeTruthy();
+  });
+
+  it('still opens WeChat setup from the scan prompt before connecting', () => {
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wechat"]')!);
+    fireEvent.click(screen.getByText('settings.imBot.ways.personalSetupHint.wechat'));
+    expect(screen.getByTestId('personal-wechat')).toBeTruthy();
   });
 
   it('lists every chat app once, connected ones first; an app page lists its bots and each bot opens its own page', () => {
@@ -167,6 +190,7 @@ describe('ImBotSection', () => {
     expect(botRows()).toEqual(['personal', 'add']);
 
     fireEvent.click(document.querySelector('[data-im-bot-row="add"]')!);
+    expect(screen.getByText('settings.imBot.ways.personalOnlyOne')).toBeTruthy();
     fireEvent.click(screen.getByText('settings.imBot.ways.official'));
     expect(screen.getByTestId('official-telegram')).toBeTruthy();
 
@@ -274,6 +298,35 @@ describe('ImBotSection', () => {
     fireEvent.click(screen.getByText('settings.imBot.ways.official'));
     expect(screen.getByTestId('official-dingtalk')).toBeTruthy();
     expect(officialShows).toContain('dingtalk');
+  });
+
+  it('leaves TapTap out of the app list while its endpoint is not published', () => {
+    renderWithSearch();
+
+    expect(appRows()).toContain('discord');
+    expect(appRows()).not.toContain('taptap');
+  });
+
+  it('lists TapTap once published and offers only the official bot', () => {
+    officialTaptapVisible.value = true;
+    renderWithSearch();
+    const row = document.querySelector('[data-im-bot-app="taptap"]')!;
+    expect(row.textContent).toContain('settings.imBot.apps.taptap');
+    expect(row.textContent).toContain('settings.imBot.list.hint.taptap');
+    fireEvent.click(row);
+
+    expect(screen.queryByText('settings.imBot.ways.personalSetupTitle')).toBeNull();
+    fireEvent.click(screen.getByText('settings.imBot.ways.official'));
+    expect(screen.getByTestId('official-taptap')).toBeTruthy();
+    expect(officialShows).toContain('taptap');
+  });
+
+  it('opens the official TapTap page from its search result', () => {
+    officialTaptapVisible.value = true;
+    renderWithSearch('imBot.cindy.taptap');
+
+    expect(screen.getByTestId('official-taptap')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /^settings\.imBot\.apps\.taptap · settings\.imBot\.ways\.official/ })).toBeTruthy();
   });
 
   it('opens the official DingTalk (organization) page from its search result', () => {
@@ -456,14 +509,29 @@ describe('ImBotSection', () => {
     expect(screen.queryByTestId('official-feishu')).toBeNull();
   });
 
-  it('auto-opens the companion connection dialog in Settings when targeted by imConn, preserving Telegram groups and removal', async () => {
+  it('auto-opens the companion connection dialog in Settings when targeted by imConn, preserving unified chat settings and removal', async () => {
     const remove = vi.fn(async () => ({ connections: [], archivedSessionIds: [] }));
-    const listGroups = vi.fn(async () => ({
-      connectionId: 'tg-1',
-      groups: [{ chatId: '-1001', chatName: 'Release Room', activation: 'mention' }],
+    const imChatSettingsList = vi.fn(async () => ({
+      channel: 'telegram' as const,
+      connected: true,
+      source: 'local' as const,
+      listError: null,
+      chats: [
+        { chatId: '@dm', kind: 'dm' as const, name: null, avatarUrl: null, project: null, route: null, permissionMode: null, members: false, membersPaused: false, memberLimit: 10 },
+        { chatId: '-1001', kind: 'group' as const, name: 'Release Room', avatarUrl: null, project: null, route: null, permissionMode: null, members: false, memberPermission: 'default' as const, groupActivation: 'mention' as const, membersPaused: false, memberLimit: 10 },
+      ],
+      projects: [],
+      channelProject: null,
+      companionDefaults: { botId: 'bot-1', name: 'Mia', route: null, permissionMode: 'auto' as const },
     }));
     Object.assign(window, {
       electronAPI: {
+        maker: {
+          imChatSettingsList,
+          imChatSettingsSet: vi.fn(),
+          imChatSettingsResumeMembers: vi.fn(),
+          imDefaultSettingsGet: vi.fn(async () => null),
+        },
         botImConnection: {
           list: vi.fn(async () => ({
             connections: [
@@ -478,8 +546,6 @@ describe('ImBotSection', () => {
               },
             ],
           })),
-          listGroups,
-          setGroupActivation: vi.fn(async () => ({ connectionId: 'tg-1', groups: [] })),
           remove,
           onChanged: () => () => undefined,
         },
@@ -494,6 +560,7 @@ describe('ImBotSection', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('@mia_bot');
     expect(await screen.findByText('Release Room')).toBeTruthy();
+    expect(imChatSettingsList).toHaveBeenCalledWith('telegram', { refresh: false, connectionId: 'tg-1' });
     expect(screen.getByRole('button', { name: 'bots.channels.removeAria' })).toBeTruthy();
   });
 });

@@ -4,6 +4,8 @@ import type Database from 'better-sqlite3';
 import { isSqliteCorruption } from '../client/sqliteCorruption.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
+import { installScheduleIndexWriteCounters } from '../scheduleIndexWrites.js';
+import { registerUnicodeLower } from '../registerUnicodeLower.js';
 import type {
   LogEvent,
   VecStatusEvent,
@@ -216,10 +218,12 @@ export function createWorkerDatabase(
   const db = new DatabaseCtor(dbPath, dbOpts);
   try {
     applyPragmas(db);
+    registerUnicodeLower(db);
     registerCjkSeg(db);
     assertCjkSegRegistered(db);
     ensureCjkFtsTempTriggersInstalled(db);
     installHistorySessionWriteCounters(db);
+    installScheduleIndexWriteCounters(db);
 
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVecAtPath(db, opts.sqliteVecExtPath);

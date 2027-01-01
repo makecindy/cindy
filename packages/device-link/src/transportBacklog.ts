@@ -1,14 +1,38 @@
 import { PUSH_FORWARD_ALLOWLIST, REMOTE_INVOKE_ALLOWLIST } from './allowlist.js';
+import { DIRECT_LINK_SIGNAL } from './directNegotiation.js';
+import { IM_SCHEDULER_PUSH_CHANNEL } from './discordSchedulerProtocol.js';
+import { PLUGIN_SYNC_CHANNEL } from './pluginSyncProtocol.js';
 import type { Envelope } from './protocol.js';
 import { parseProviderSharePeer } from './providerSharePeer.js';
+import { REMOTE_PLUGIN_CATALOG_CHANNEL, REMOTE_PLUGIN_RECEIPT_CHANNEL } from './remotePluginCall.js';
+import { DL_REMOTE_TERMINAL_EVENT_CHANNEL } from './remoteTerminal.js';
 import { parseSharedTaskPeer } from './sharedTaskPeer.js';
+import { SSH_ACCESS_ANNOUNCE_CHANNEL } from './sshAccess.js';
 import { PROVIDER_SHARE_INSIGHTS_DIAGNOSTIC_CHANNEL, shortDeviceRef } from './stallDiagnostics.js';
+import { FILE_BROWSER_EVENT_CHANNEL, MAKER_EVENT_BATCH_CHANNEL } from './topics.js';
+import { DL_VOICE_CALL_EVENT_CHANNEL } from './voiceCall.js';
 
 export const BACKLOG_WARN_MESSAGES = 48;
 export const BACKLOG_WARN_BYTES = 4 * 1024 * 1024;
 export const BACKLOG_WARN_INTERVAL_MS = 30_000;
 const TOP_CHANNELS = 6;
 const TOP_PEERS = 5;
+
+const PROTOCOL_BACKLOG_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  MAKER_EVENT_BATCH_CHANNEL,
+  FILE_BROWSER_EVENT_CHANNEL,
+  IM_SCHEDULER_PUSH_CHANNEL,
+  PLUGIN_SYNC_CHANNEL,
+  REMOTE_PLUGIN_CATALOG_CHANNEL,
+  REMOTE_PLUGIN_RECEIPT_CHANNEL,
+  SSH_ACCESS_ANNOUNCE_CHANNEL,
+  DL_VOICE_CALL_EVENT_CHANNEL,
+  DL_REMOTE_TERMINAL_EVENT_CHANNEL,
+  DIRECT_LINK_SIGNAL,
+  'device-link:remote-control-consent',
+  'device-link:voice:dictionary:snapshot',
+  'device-link:voice:dictionary:sync-state',
+]);
 
 export interface BacklogEntry {
   bytes: number;
@@ -24,7 +48,9 @@ export interface BacklogPeer {
 export function isBacklogChannel(channel: unknown): channel is string {
   return typeof channel === 'string'
     && (channel === PROVIDER_SHARE_INSIGHTS_DIAGNOSTIC_CHANNEL
-      || REMOTE_INVOKE_ALLOWLIST.has(channel) || PUSH_FORWARD_ALLOWLIST.has(channel));
+      || REMOTE_INVOKE_ALLOWLIST.has(channel)
+      || PUSH_FORWARD_ALLOWLIST.has(channel)
+      || PROTOCOL_BACKLOG_PUSH_CHANNELS.has(channel));
 }
 
 function knownChannel(channel: unknown): string {

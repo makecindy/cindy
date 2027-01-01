@@ -104,11 +104,27 @@ async function fixture(t: TestContext, limits?: Parameters<typeof createHostShar
 test('allocation has no production importers or global writers', () => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
-    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') &&
+    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-direct-allocation|createHostShareDirectAllocation|createShareDirectAllocationCore/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(readers.sort(), ['agent/wave4/providerShareDirectAllocationCore.ts',
-    'assembly/provider-share-direct-allocation.ts'].map(file => path.normalize(file)));
+    'assembly/provider-share-direct-allocation.ts', 'assembly/provider-share-direct-guest.ts'].map(file => path.normalize(file)));
+});
+
+test('reports direct allocation eligibility only after member policy checks pass', async t => {
+  const f = await fixture(t);
+  const decisions: boolean[] = [];
+  const observe = (delegable: boolean) => { decisions.push(delegable); };
+  f.state.model = false;
+  assert.equal(await f.direct.allocate(peer, request, observe), null);
+  assert.deepEqual(decisions, []);
+  f.state.model = true;
+  f.state.delegated = false;
+  assert.equal(await f.direct.allocate(peer, request, observe), null);
+  assert.deepEqual(decisions, [false]);
+  f.state.delegated = true;
+  assert.ok(await f.direct.allocate(peer, request, observe));
+  assert.deepEqual(decisions, [false, true]);
 });
 
 test('records before delivery and commits only after policy and grant', async t => {
@@ -142,6 +158,44 @@ test('release matches the generation, preserves history and refuses a relay of n
   await cold.acceptRelay(peer, sessionId, false);
   assert.equal(await cold.locate(peer, locate), null);
 });
+
+for (const boundary of ['caps', 'authorize'] as const) {
+  test('keeps a historical assignment across eviction during ' + boundary, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const f = await fixture(t);
+    const first = await f.allocate();
+    await f.direct.release(peer, release(first));
+    t.mock.timers.tick(120 * 86_400_000 - 1);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const pause = async () => {
+      entered.resolve();
+      await resume.promise;
+    };
+    if (boundary === 'caps') {
+      const caps = f.ports.caps;
+      f.ports.caps = async (...args) => { await pause(); return caps(...args); };
+    } else {
+      f.ports.authorize = async () => { await pause(); throw new Error('authorization failed'); };
+    }
+    const cold = f.start().direct;
+    const pending = cold.allocate(peer, request);
+    await Promise.race([entered.promise, pending]);
+    t.mock.timers.tick(1);
+    await f.open().flush();
+    const during = await f.start().direct.locate(peer, locate);
+    resume.resolve();
+    const result = await pending;
+    assert.deepEqual(during, { deviceId: 'first' });
+    if (boundary === 'caps') {
+      assert.equal(result?.deviceId, 'first');
+      assert.notEqual(result?.generation, first);
+    } else {
+      assert.equal(result, null);
+      assert.equal(await f.start().direct.locate(peer, locate), null);
+    }
+  });
+}
 
 test('only the current generation updates running load after restart', async t => {
   const f = await fixture(t);
@@ -239,6 +293,57 @@ test('a lost grant reply is revoked before freeing a slot', async t => {
   assert.deepEqual(f.calls.slice(-2), ['pair', 'release-device:first']);
 });
 
+test('durable allocation leaves cleanup with the ledger if the owner changes before the reply', async t => {
+  const f = await fixture(t);
+  const settled: boolean[] = [];
+  const delegationSource = 'private:' + 'a'.repeat(64);
+  f.ports.authorize = async () => ({
+    generation: randomUUID(), expiresAt: Date.now() + 60_000, delegationSource,
+    settleRegistration(saved) { settled.push(saved); },
+  });
+  f.scope.openUsage = check => {
+    const store = f.open(check);
+    const register = store.registerDirectReceiptRoute;
+    store.registerDirectReceiptRoute = async route => {
+      const epoch = await register(route);
+      f.state.owner++;
+      return epoch;
+    };
+    return store;
+  };
+  assert.equal(await f.direct.allocate(peer, request), null);
+  assert.deepEqual(f.active().map(row => [row.delegationSource, row.committedAt]), [[delegationSource, undefined]]);
+  assert.deepEqual(settled, [true]);
+  assert.ok(!f.calls.includes('grant-1'));
+});
+
+test('journal recovery replaces the issuing source before delivery and keeps it on restart', async t => {
+  const f = await fixture(t);
+  const previous = 'private:' + 'b'.repeat(64);
+  const renewed = 'legacy:' + 'c'.repeat(64);
+  const settled: boolean[] = [];
+  const issue = (delegationSource: string) => ({
+    generation: randomUUID(), expiresAt: Date.now() + 60_000, delegationSource,
+    settleRegistration(saved: boolean) { settled.push(saved); },
+  });
+  f.ports.authorize = async () => issue(previous);
+  await f.allocate();
+  f.scope.transport.grant = async () => { throw new Error('lost'); };
+  assert.equal(await f.direct.allocate(peer, request), null);
+  assert.deepEqual(f.active().map(row => row.delegationSource), [previous, previous]);
+  const next = issue(renewed);
+  f.scope.transport.renew = async () => next;
+  f.scope.transport.grant = async route => {
+    assert.deepEqual(settled, [true, true, true]);
+    assert.equal(route.delegationSource, renewed);
+    assert.equal(f.active().find(row => row.generation === next.generation)?.delegationSource, renewed);
+  };
+  await f.start().state.journal.reconcile();
+  const route = await f.start().state.journal.restore(f.active()[0]!);
+  assert.equal(route?.generation, next.generation);
+  assert.equal(route?.delegationSource, renewed);
+});
+
 test('an interrupted replacement leaves the journal to repair its previous generation', async t => {
   const f = await fixture(t);
   const first = await f.allocate();
@@ -293,6 +398,21 @@ test('a relay waits for allocation to settle on the same queue', async t => {
   assert.equal(await f.direct.locate(peer, locate), null);
   assert.equal(f.active().length, 0);
   assert.ok(f.calls.includes('revoke-' + generation));
+});
+
+test('ordinary relay retains its location while revocation crosses the pruning deadline', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = await fixture(t);
+  await f.allocate();
+  let revoked = false;
+  f.scope.transport.revoke = async () => {
+    t.mock.timers.tick(120 * 86_400_000);
+    await f.open().flush();
+    revoked = true;
+  };
+  await f.direct.acceptRelay(peer, sessionId, false);
+  assert.equal(revoked, true);
+  assert.equal(await f.direct.locate(peer, locate), null);
 });
 
 test('a queued allocation cannot follow the same member into a new epoch', async t => {
@@ -441,7 +561,11 @@ for (const valid of [true, false]) {
     const f = await fixture(t);
     const previous = await f.allocate();
     const failed = randomUUID();
-    f.ports.authorize = async () => ({ generation: failed, expiresAt: Date.now() + 60_000 });
+    const settled: boolean[] = [];
+    f.ports.authorize = async () => ({
+      generation: failed, expiresAt: Date.now() + 60_000,
+      settleRegistration(saved) { settled.push(saved); },
+    });
     f.scope.openUsage = check => {
       const store = f.open(check);
       store.registerDirectReceiptRoute = async () => {
@@ -455,6 +579,7 @@ for (const valid of [true, false]) {
     assert.deepEqual(f.calls.filter(call => call.startsWith('revoke-') || call === 'pair'),
       valid ? ['revoke-' + failed] : ['revoke-' + failed, 'pair']);
     assert.deepEqual(f.active().map(route => route.generation), [previous]);
+    assert.deepEqual(settled, [false]);
     const restored = await f.start().state.journal.restore(f.active()[0]!);
     assert.equal(restored?.generation, valid ? previous : undefined);
   });

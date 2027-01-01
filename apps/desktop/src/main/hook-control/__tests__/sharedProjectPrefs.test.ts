@@ -343,4 +343,22 @@ describe('sharedProjectPrefs', () => {
     moveWorkspacePrefsToRenamed([{ from: 'old-name', to: 'new-name' }]);
     expect(listSharedProjectPrefs().map((row) => [row.workspace, row.model])).toEqual([['new-name', 'm1']]);
   });
+
+  it('worktreeMode stays local-only, survives rename, and clears back to blank when reset', () => {
+    setSharedProjectPref('p4repo', { worktreeMode: 'direct' });
+    expect(getSharedProjectPref('p4repo').worktreeMode).toBe('direct');
+    expect(listSharedProjectPrefs()).toEqual([
+      expect.objectContaining({ workspace: 'p4repo', worktreeMode: 'direct' }),
+    ]);
+    expect(projectSharedOntoChannel('feishu', [null])).toBe(false);
+    expect(listWorkspacePrefs('feishu')).toEqual([]);
+
+    moveWorkspacePrefsToRenamed([{ from: 'p4repo', to: 'p4repo-renamed' }]);
+    expect(getSharedProjectPref('p4repo-renamed').worktreeMode).toBe('direct');
+    expect(getSharedProjectPref('p4repo').worktreeMode).toBeUndefined();
+
+    setSharedProjectPref('p4repo-renamed', { worktreeMode: null });
+    expect(getSharedProjectPref('p4repo-renamed').worktreeMode).toBeUndefined();
+    expect(listSharedProjectPrefs()).toEqual([]);
+  });
 });

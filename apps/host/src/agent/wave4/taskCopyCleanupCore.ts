@@ -4,7 +4,7 @@ import { copyDigest } from '../../../../desktop/src/main/task-migration/copyRece
 import type { RestoredBindings } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
 import { maxRepository } from '../../../../desktop/src/main/task-migration/taskGitCore.js';
 import { TaskCopyPeerDiscardError } from '../../device-link/taskCopyPeerAttachmentCore.js';
-import { readBindingBasis } from './taskBindingsCore.js';
+import { readBindingBasis, validGoalBeforeStop } from './taskBindingsCore.js';
 import type { OutgoingCopy, TaskSettlement } from './taskSendCore.js';
 
 export const peerExpiresParts = (error: unknown) => error instanceof TaskCopyPeerDiscardError && error.peerExpires;
@@ -23,6 +23,7 @@ function checksumFor(record: OutgoingCopy, owner: string, progress: Progress) {
     ...(record.peerGit !== undefined ? [record.peerGit] : []),
     ...(record.peerImages !== undefined ? [record.peerImages] : []),
     ...(record.peerBindings !== undefined || record.bindingBasis !== undefined ? [record.peerBindings ?? null, record.bindingBasis ?? null] : []),
+    ...(record.goalBeforeStop !== undefined ? [record.goalBeforeStop] : []),
   ])).digest('hex');
 }
 
@@ -89,6 +90,7 @@ function checkManifest(record: PendingCopy, owner: string) {
 export function checkBindingMark(record: OutgoingCopy) {
   if (record.peerBindings !== undefined && (!record.move || !/^[a-f0-9]{64}$/.test(record.peerBindings) || !record.bindingBasis))
     invalid();
+  if (record.goalBeforeStop !== undefined && (!record.move || !validGoalBeforeStop(record.goalBeforeStop))) invalid();
   if (record.bindingBasis === undefined) return;
   if (!record.move) invalid();
   try {
@@ -104,7 +106,8 @@ export async function settleTaskCopy(input: {
   finishMove?(record: OutgoingCopy, check: () => void, restored?: RestoredBindings): Promise<Partial<OutgoingCopy> | void>;
   beforeResend?(): Promise<() => void>;
 }): Promise<OutgoingCopy> {
-  const { record, settlement, owner, signal } = input;
+  const { settlement, owner, signal } = input;
+  const { error, ...record } = input.record;
   const preSend = () => {
     signal.throwIfAborted();
     input.check();
@@ -116,8 +119,14 @@ export async function settleTaskCopy(input: {
   if (plan && settlement.peer !== record.targetDeviceId) invalid();
   const resend = input.retry && !input.cancel && plan && !plan.outcome ? plan.receive : undefined;
   if (resend && !input.beforeResend) invalid();
-  const { stage, restored } = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend, resend && input.beforeResend);
+  if (resend && error) input.publish(record);
+  const result = await settlement.settle(input.cancel && !plan?.outcome, preSend, record, resend, resend && input.beforeResend);
   preSend();
+  if (!result.stage) {
+    input.publish({ ...record, error: result.refusal });
+    throw new Error(result.refusal);
+  }
+  const { stage, restored } = result;
   if (plan) {
     if ((plan.outcome && plan.outcome !== stage) || (Array.isArray(plan.files) && stage !== 'cancelled')) invalid();
     const save = (next: number) => input.publish(withCopyCleanup(record, owner, { files: plan.files, next, outcome: stage }));
