@@ -109,6 +109,16 @@ interface RetainedProject {
   verifiedCopyIdentities?: Record<string, string>;
 }
 
+const MAX_RETAINED_PROJECT_RECEIPT_BYTES = 1024 * 1024;
+
+function serializeRetainedProject(project: RetainedProject): string {
+  const payload = JSON.stringify(project);
+  if (Buffer.byteLength(payload, 'utf8') > MAX_RETAINED_PROJECT_RECEIPT_BYTES) {
+    throw new Error('RETAINED_PROJECT_RECEIPT_TOO_LARGE');
+  }
+  return payload;
+}
+
 function parseRetainedProject(text: string): RetainedProject {
   let project: RetainedProject = { target: text };
   if (text.startsWith('{')) {
@@ -476,7 +486,7 @@ export async function promoteBotWorkspaceToProject(
       ? [oldProjectDir]
       : [oldProjectDir, canonicalOldProjectDir];
   const receiptPath = path.join(home, '.cindy-retained-project');
-  const receipt = await readBoundedFileNoFollow(receiptPath, 16_384, {
+  const receipt = await readBoundedFileNoFollow(receiptPath, MAX_RETAINED_PROJECT_RECEIPT_BYTES, {
     containWithin: realHome, rejectHardLinks: true, nonBlocking: true,
   }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return undefined;
@@ -594,7 +604,9 @@ export async function promoteBotWorkspaceToProject(
       const copiedAcrossDevices = await moveDirectory(oldProjectDir, claimed.target, deps.assertCurrent, project => {
         atomicWriteFileSync(
           receiptPath,
-          JSON.stringify(verifiedCopyIdentities ? { ...project, verifiedCopyIdentities } : project),
+          serializeRetainedProject(
+            verifiedCopyIdentities ? { ...project, verifiedCopyIdentities } : project,
+          ),
           { durable: true },
         );
       });
