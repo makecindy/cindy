@@ -2541,6 +2541,113 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(canonicalDeviceId, sessionKey)?.localAttachments ?? []).toEqual([]);
   });
 
+  it('materializes host-confirmed attachments on draft-preserving rebind GET before releasing cached sources', async () => {
+    const aliasDeviceId = 'dev-rebind-mat-alias';
+    const canonicalDeviceId = 'dev-rebind-mat-canon';
+    const sessionKey = 'sess-rebind-mat';
+    const photoRef = buildAttachmentOssRef({
+      ossKey: 'uploads/rebind-mat.png',
+      mimeType: 'image/png',
+      originalName: 'rebind-mat.png',
+      size: 2048,
+      sha256: 'e'.repeat(64),
+    });
+    const materializedUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const photo: RemoteSerializedAttachment = {
+      id: 'att-rebind-mat',
+      name: 'rebind-mat.png',
+      mimeType: 'image/png',
+      ext: '.png',
+      category: 'image',
+      size: 2048,
+      path: photoRef,
+      url: photoRef,
+    };
+    const callOrder: string[] = [];
+    const releasePhoto = vi.fn(() => { callOrder.push('release'); });
+    let text = 'unsent phone text';
+    let visible: RemoteSerializedAttachment[] = [];
+    const onAttachmentMaterialized = vi.fn((attachmentId: string, materialized: RemoteSerializedAttachment) => {
+      callOrder.push('materialize');
+      visible = visible.map((item) =>
+        item.id === attachmentId
+          ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
+          : item,
+      );
+    });
+    let resolveOldAdd!: (value: unknown) => void;
+    const invoke = vi.fn(async (targetDeviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        if (targetDeviceId === aliasDeviceId) {
+          return { sessionKey, draft: null, revision: 0 };
+        }
+        return {
+          sessionKey,
+          revision: 2,
+          draft: {
+            sessionKey,
+            text: 'older desktop text',
+            revision: 2,
+            updatedAt: 200,
+            attachments: [{
+              id: photo.id,
+              name: photo.name,
+              mimeType: photo.mimeType,
+              size: photo.size,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: materializedUrl,
+              addedAt: 200,
+            }],
+          },
+        };
+      }
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL && targetDeviceId === aliasDeviceId) {
+        const mut = args[0] as { op: string };
+        if (mut.op === 'addAttachment') {
+          return new Promise((resolve) => { resolveOldAdd = resolve; });
+        }
+      }
+      return { applied: true, revision: 2, draft: null };
+    });
+
+    const hook = mountHook({
+      deviceId: aliasDeviceId, sessionKey, connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => visible,
+      onApplyRemoteText: next => { text = next; },
+      onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { visible = []; },
+      onAttachmentMaterialized,
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    visible = [photo];
+    act(() => {
+      hook.current.syncUploadedAttachment(photo, () => ({
+        candidate: { kind: 'image', uri: 'file:///stage/rebind-mat.png', name: 'rebind-mat.png', size: photo.size, mimeType: photo.mimeType },
+        retain: () => releasePhoto,
+        release: releasePhoto,
+      }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    hook.rerender({ deviceId: canonicalDeviceId, connected: true, preserveLocalDraftOnRebind: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    resolveOldAdd?.({ applied: true, revision: 2, draft: null });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    expect(text).toBe('unsent phone text');
+    expect(onAttachmentMaterialized).toHaveBeenCalledWith(
+      photo.id,
+      expect.objectContaining({ id: photo.id, path: materializedUrl, url: materializedUrl }),
+    );
+    expect(visible[0]?.path).toBe(materializedUrl);
+    expect(visible[0]?.url).toBe(materializedUrl);
+    expect(releasePhoto).toHaveBeenCalledOnce();
+    expect(callOrder).toEqual(['materialize', 'release']);
+    expect(readSyncedComposerDraftSync(canonicalDeviceId, sessionKey)?.localAttachments ?? []).toEqual([]);
+  });
+
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {
     const text = 'check attachments';
     const attachments: RemoteSerializedAttachment[] = [];

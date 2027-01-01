@@ -2015,14 +2015,56 @@ export function useSyncedComposerDraft(
               const visibleHostAttachments = parsed.draft.attachments.filter(
                 (item) => !pendingRemovedIdsRef.current.has(item.id),
               );
-              const hostIds = new Set(visibleHostAttachments.map((item) => item.id));
+              const hostById = new Map(
+                visibleHostAttachments.map((item) => [item.id, composerDraftAttachmentToMobile(item)] as const),
+              );
+              const hostIds = new Set(hostById.keys());
               syncedAttachmentIdsRef.current = hostIds;
               cachedHostAttachmentsRef.current = visibleHostAttachments.map((item) => ({ ...item }));
               noteDraftPresence(parsed.draft.text, visibleHostAttachments);
               if (hostIds.size > 0) {
-                updateLocalComposerDraftAttachments(deviceId, sessionKey, (current) =>
-                  current.filter((item) => !hostIds.has(item.attachment.id)),
-                );
+                const currentAttachments = optionsRef.current.getCurrentAttachments();
+                const currentIds = new Set(currentAttachments.map((item) => item.id));
+                const materializedIds = new Set<string>();
+                if (optionsRef.current.onAttachmentMaterialized) {
+                  for (const [id, hostItem] of hostById) {
+                    if (!hostItem.path) continue;
+                    materializedIds.add(id);
+                    if (currentIds.has(id)) {
+                      optionsRef.current.onAttachmentMaterialized(id, hostItem);
+                    }
+                  }
+                } else {
+                  let updated = false;
+                  const materialized = currentAttachments.map((item) => {
+                    const hostItem = hostById.get(item.id);
+                    if (!hostItem?.path) return item;
+                    const nextItem: RemoteSerializedAttachment = {
+                      ...item,
+                      path: hostItem.path,
+                      ...(hostItem.url ? { url: hostItem.url } : {}),
+                    };
+                    if (jsonValuesEqual(item, nextItem)) return item;
+                    updated = true;
+                    return nextItem;
+                  });
+                  for (const [id, hostItem] of hostById) {
+                    if (hostItem.path) materializedIds.add(id);
+                  }
+                  if (updated) {
+                    applyingRemoteRef.current = true;
+                    try {
+                      optionsRef.current.onApplyRemoteAttachments(materialized);
+                    } finally {
+                      applyingRemoteRef.current = false;
+                    }
+                  }
+                }
+                if (materializedIds.size > 0) {
+                  updateLocalComposerDraftAttachments(deviceId, sessionKey, (current) =>
+                    current.filter((item) => !materializedIds.has(item.attachment.id)),
+                  );
+                }
               }
             } else {
               noteClearedAt(parsed.clearedAt);
