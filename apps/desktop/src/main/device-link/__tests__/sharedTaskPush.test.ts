@@ -12,7 +12,11 @@ vi.mock('../settings-store.desktop', () => ({
 }));
 
 import { __testing, setSessionsSubscribedListener, pushSessionActivityToController } from '../dispatch.desktop';
-import { applyPersistedAttachments } from '../../maker-ipc/attachmentReplay.js';
+import {
+  applyPersistedAttachments,
+  persistedAttachmentError,
+  resolveRestoredAttachmentRefs,
+} from '../../maker-ipc/attachmentReplay.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import * as pluginEnginesIpc from '../../maker-ipc/pluginEnginesIpc';
 import { isOrcaWorkerActivityPayload, SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
@@ -584,6 +588,32 @@ describe('shared task guests never see the owner private message sources', () =>
     }
     expect(replies.get('guest-steer')).toEqual({ ok: true, result: true });
     expect(replies.get('own-enqueue').result.recovery.item.files[0]).toMatchObject({ path: hostPdfPath, url: hostPdfUrl });
+
+    const newOssRef = 'xdt-oss-attach://new-image-key?name=extra.png';
+    const guestEdited: AgentInputQueuedMessage = {
+      ...guestPush.pendingQueue[0],
+      text: 'edited attachments',
+      persistedContent: JSON.stringify({
+        text: 'edited attachments',
+        files: [{ name: 'report.pdf', path: pdfRef, url: pdfRef }],
+        images: [{ url: imageRef }, { url: newOssRef }],
+      }),
+      files: [
+        ...guestPush.pendingQueue[0].files,
+        { id: 'i2', name: 'extra.png', path: newOssRef, url: newOssRef, category: 'image', ext: '.png', size: 10, mimeType: 'image/png' },
+      ],
+    };
+    const resolved = resolveRestoredAttachmentRefs(projectedClone, guestEdited);
+    expect(resolved.files?.[0]).toMatchObject({ path: hostPdfPath, url: hostPdfUrl });
+    expect(resolved.files?.[1]).toMatchObject({ path: hostImagePath2, url: hostImageUrl2, pathOrigin: 'desktop-host' });
+    expect(resolved.files?.[2]).toMatchObject({ path: newOssRef, url: newOssRef });
+    expect(resolved.files?.[2]).not.toHaveProperty('pathOrigin');
+    expect(JSON.parse(resolved.persistedContent)).toEqual({
+      text: 'edited attachments',
+      files: [{ name: 'report.pdf', path: hostPdfPath, url: hostPdfUrl }],
+      images: [{ url: hostImageUrl2 }, { url: newOssRef }],
+    });
+    expect(await persistedAttachmentError(resolved)).toContain('ATTACHMENT_SOURCE_UNAVAILABLE');
   });
 });
 

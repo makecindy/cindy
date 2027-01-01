@@ -4,7 +4,7 @@ import {
   redactMemoryReadReceiptsForSharedGuest,
 } from '@cindy/maker-shared/memory-reads';
 import { queueItemVisibleText } from '@cindy/maker-shared/queue';
-import { restoreSentAttachmentRefs } from '../maker-ipc/attachmentReplay.js';
+import { restoreSentAttachmentRefs } from './persistedAttachmentOrigins.js';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
 
 const HOOK_SCHEDULE_ID_PREFIX = 'hook:';

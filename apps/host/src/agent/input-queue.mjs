@@ -19,6 +19,7 @@ import { holdError, markProfileHold, releaseFailure } from './profile-hold.ts';
 import { createPluginTaskQueue, pluginTaskOutcome } from './pluginTaskQueueCore.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { resolveRestoredAttachmentRefs } from '../../../desktop/src/main/maker-ipc/attachmentReplay.ts';
 import { createSessionRewindStop } from '../../../desktop/src/main/maker-ipc/sessionRewindStop.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
@@ -2811,8 +2812,8 @@ export function createInputQueue(deps) {
             stored = await deps.readSession(id);
             assertEditAdmitted();
           }
-          const edited = { ...(request ? queueEditBase(old) : old), ...item, clientId,
-            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
+          const edited = resolveRestoredAttachmentRefs(old, { ...(request ? queueEditBase(old) : old), ...item, clientId,
+            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent });
           const remoteHostId = stored.remoteHostId || old.createOpts.remoteHostId;
           if (remoteHostId) assertSshInputFields(edited);
           const composed = composeInput(edited, stored);

@@ -22,7 +22,8 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isStructuredUserContentObject } from '../../shared/messageContentShape.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import {
-  ACCEPTED_ATTACHMENT_REPLAY, applyPersistedAttachments, persistedAttachmentError, type OnInputPersisted,
+  ACCEPTED_ATTACHMENT_REPLAY, applyPersistedAttachments, persistedAttachmentError,
+  preservePersistedAttachmentOrigins, type OnInputPersisted,
 } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
@@ -6897,6 +6898,7 @@ export class AgentInputCoordinator {
       }
       replacement.retrySourceClientId = current.retrySourceClientId;
       replacement.replayOf = current.replayOf;
+      preservePersistedAttachmentOrigins(current, replacement);
     }
     return replacement;
   }

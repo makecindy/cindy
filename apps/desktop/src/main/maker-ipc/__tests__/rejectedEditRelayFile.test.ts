@@ -9,6 +9,8 @@ import { MAKER_INVOKE } from '../channels.js';
 import { createInputEnqueueHarness, createInputSteerHarness } from './inputEnqueueHarness.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { QueuedAttachmentOwnershipRegistry } from '../queuedAttachmentOwnership.js';
+import { applyPersistedAttachments, resolveRestoredAttachmentRefs } from '../attachmentReplay.js';
+import { redactInputProjectionForSharedGuest } from '../../device-link/sharedTaskMessageOrigin.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from '../makerSendTransaction.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -133,6 +135,7 @@ async function queuedRelayImage(onTestFinished: (cleanup: () => Promise<void>) =
       requireQueuedMessage: (value: AgentInputQueuedMessage) => value,
       materializeQueuedOssAttachmentsDeferred: normalizer.materializeQueuedOssAttachmentsDeferred,
       collectQueuedAttachmentRefs: normalizer.collectQueuedAttachmentRefs,
+      resolveRestoredAttachmentRefs,
       hydrateQueuedAgentReferences: hydrate,
       stampTurnUiLanguage: (value: AgentInputQueuedMessage) => value,
       getResolvedMainLocale: () => 'en',
@@ -253,6 +256,63 @@ describe('a queued edit that is not applied', () => {
     await h.edit(h.message(h.ref, 'Look closer'));
     expect(h.pending()[0]?.text).toBe('Look closer');
     await vi.waitFor(() => expect(h.relay.size).toBe(0));
+    await h.finishTurn();
+    expect(h.delivered).toEqual([[bytes]]);
+  });
+
+  it('reuses committed host files when a guest edits a requeued persisted row after OSS cleanup', async ({ onTestFinished }) => {
+    const h = await queuedRelayImage(onTestFinished);
+    const persisted = await h.edit(h.message(h.ref, 'Look'));
+    const storedRow = (h.queue as unknown as {
+      states: Map<string, { pendingQueue: AgentInputQueuedMessage[] }>;
+    }).states.get(sid)!.pendingQueue[0]!;
+    expect(persisted.pendingQueue[0]?.files?.[0]?.url).toMatch(/^cindy-media:\/\/blobs\//);
+    const localUrl = storedRow.files![0]!.url!;
+    const localAbsPath = storedRow.files![0]!.path!;
+    const originalMessage = h.message(h.ref, 'Look');
+    storedRow.files = originalMessage.files;
+    storedRow.chatMessage = originalMessage.chatMessage;
+    storedRow.persistedContent = originalMessage.persistedContent;
+    applyPersistedAttachments(
+      storedRow,
+      JSON.stringify({ text: 'Look', images: [{ url: localUrl, mimeType: 'image/png', originalName: 'a.png' }] }),
+      new Map([[h.ref, { url: localUrl, absPath: localAbsPath }]]),
+    );
+    await vi.waitFor(() => expect(h.relay.size).toBe(0));
+    h.beforeDownload.mockClear();
+
+    const guestProjection = redactInputProjectionForSharedGuest(h.queue.getProjection(sid));
+    const guestRow = guestProjection.pendingQueue[0]!;
+    expect(guestRow.files?.[0]?.url).toBe(h.ref);
+    expect(guestRow.files?.[0]?.path).toBe(h.ref);
+    expect(guestRow.files?.[0]?.pathOrigin).toBeUndefined();
+
+    const editedFromGuest: AgentInputQueuedMessage = {
+      ...guestRow,
+      text: 'Look closer guest edit',
+      persistedContent: JSON.stringify({
+        text: 'Look closer guest edit',
+        images: [{ url: h.ref, mimeType: 'image/png', originalName: 'a.png' }],
+      }),
+      chatMessage: {
+        ...guestRow.chatMessage,
+        content: 'Look closer guest edit',
+      },
+    };
+    const afterEdit = await h.edit(editedFromGuest);
+    expect(h.beforeDownload).not.toHaveBeenCalled();
+    expect(afterEdit.pendingQueue[0]?.text).toBe('Look closer guest edit');
+    expect(afterEdit.pendingQueue[0]?.files?.[0]?.url).toBe(localUrl);
+    expect(afterEdit.pendingQueue[0]?.files?.[0]?.path).toBe(localAbsPath);
+    expect(afterEdit.pendingQueue[0]?.files?.[0]?.pathOrigin).toBe('desktop-host');
+
+    const nextGuestProjection = redactInputProjectionForSharedGuest(afterEdit);
+    expect(nextGuestProjection.pendingQueue[0]?.files?.[0]?.url).toBe(h.ref);
+    expect(nextGuestProjection.pendingQueue[0]?.files?.[0]?.path).toBe(h.ref);
+    expect(nextGuestProjection.pendingQueue[0]?.files?.[0]?.pathOrigin).toBeUndefined();
+    expect(nextGuestProjection.pendingQueue[0]?.persistedContent).toContain(h.ref);
+    expect(nextGuestProjection.pendingQueue[0]?.persistedContent).not.toContain(localAbsPath);
+
     await h.finishTurn();
     expect(h.delivered).toEqual([[bytes]]);
   });
