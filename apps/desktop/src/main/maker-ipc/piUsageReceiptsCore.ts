@@ -58,7 +58,7 @@ export function isPiReceiptPayload(value: unknown): value is PiReceiptPayload {
     && v.settlementId.length <= 128 && Array.isArray(v.receipts);
 }
 
-export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload, context: TurnUsageContext): void {
+export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload, context: TurnUsageContext | Promise<TurnUsageContext>): void {
   const sessionId = session.id;
   let owner = owners.get(session);
   const account = turnUsageAdmission.getStore();
@@ -70,7 +70,10 @@ export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload,
     owners.set(session, owner);
   }
   const execution = session.agentDeviceId ? 'peer' : session.remoteHostId ? 'ssh' : 'local';
-  trackPiUsageWrite(persistPiUsageReceipts(owner, sessionId, usage, context, execution));
+  const target = owner;
+  trackPiUsageWrite(context instanceof Promise
+    ? context.then(resolved => persistPiUsageReceipts(target, sessionId, usage, resolved, execution))
+    : persistPiUsageReceipts(target, sessionId, usage, context, execution));
 }
 
 const RECOVERY_YIELD_INTERVAL = 25;
@@ -82,7 +85,8 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     changed: (hasCost: boolean) => void }): Promise<void> {
   const { db, scope, contexts } = owner;
   const tokenCurrency = confirmedOwnerCurrency(owner) ?? LEDGER_CURRENCY_FALLBACK;
-  context = contexts.get(usage.settlementId) ?? context;
+  const earlier = contexts.get(usage.settlementId);
+  if (earlier && !earlier.deviceProviderPending) context = earlier;
   contexts.set(usage.settlementId, context);
   if (contexts.size > 64) contexts.delete(contexts.keys().next().value!);
   let initialReferencePricing: ReturnType<typeof getReferenceModelPricing> | null | undefined;
@@ -110,7 +114,7 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     const { route, billing } = piModelBilling(context, model);
     const subscription = route === 'subscription';
     const unpriced = value.unpriced === true;
-    const needsPricing = !unpriced && (route !== 'provider-api' || context.accessKind === 'managed');
+    const needsPricing = !unpriced && route !== 'unknown' && (route !== 'provider-api' || context.accessKind === 'managed');
     const rowCurrency = (subscription ? subscriptionCurrencyFor(model) : undefined) ?? tokenCurrency;
     const row: PiUsageWrite = {
       attribution: execution === 'local' ? tokenAttribution(billing, context)

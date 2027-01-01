@@ -4612,9 +4612,14 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  it.each(['claude-code', 'pi'] as const)('never charges a %s turn whose lending computer did not say how it is billed', async source => {
+  it.each([
+    ['claude-code', undefined], ['pi', undefined],
+    ['claude-code', { auth: { method: 'apiKey' }, access: { kind: 'api' } }],
+    ['pi', { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } }],
+  ] as const)('never charges a %s turn whose lending computer did not say how it is billed (local provider with the same id: %o)', async (source, local) => {
     const h = harness(undefined, source);
     borrow(h, 'team-source', 'api');
+    if (local) effects.fn('getActiveCatalog').mockReturnValue({ providers: [{ id: 'team-source', name: 'Local', ...local }] });
     loaded.mockRejectedValue(new Error('offline'));
     h.emit(event('status', { isRunning: true }, { source }));
     h.emit(source === 'pi' ? event('done', { usage: usage('pi') }, { source }) : claudeDone(1));
@@ -4624,6 +4629,41 @@ describe('usage through the production event pipeline', () => {
     }));
     for (const name of ['recordTurnSpend', 'recordSessionTurnSpend', 'recordSchedulerTurnCost'])
       expect(effects.fn(name), name).not.toHaveBeenCalled();
+    await h.dispose();
+  });
+
+  it.each(['arrives', 'fails'] as const)('files borrowed Pi receipts once the lending computer catalog %s', async outcome => {
+    const h = harness(undefined, 'pi');
+    borrow(h, 'second-claude', 'subscription');
+    const writes = vi.fn<(name: string, rows: PiUsageWrite[]) => Promise<{ changed: boolean }>>(async () => ({ changed: true }));
+    effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+    let settle!: () => void;
+    loaded.mockImplementation(deviceId => new Promise<void>((resolve, reject) => {
+      settle = () => {
+        if (outcome === 'fails') return reject(new Error('offline'));
+        rememberDeviceProviders(deviceId, [borrowedView('second-claude',
+          { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } })]);
+        resolve();
+      };
+    }));
+    const receiptUsage = { ...usage('pi'), settlementId: 'borrowed', receipts: [{ ...segment, recordedAt: Date.now(), id: 'pi:1' }] };
+    h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+    h.emit(event('account_usage', { type: 'pi/request_usage', usage: receiptUsage }, { source: 'pi' }));
+    await microtasks();
+    expect(writes).not.toHaveBeenCalled();
+    settle();
+    await flushSessionPiTurnUsage();
+    h.emit(event('done', { usage: receiptUsage }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    expect(loaded).toHaveBeenCalledOnce();
+    const rows = writes.mock.calls.flatMap(call => call[1]);
+    expect(rows.every(row => row.actualCost === false)).toBe(true);
+    if (outcome === 'arrives') {
+      expect(new Set(rows.map(row => row.model))).toEqual(new Set([expect.stringContaining('#billing=subscription')]));
+      expect(rows.some(row => (row.amount ?? 0) > 0)).toBe(true);
+    } else {
+      expect(rows.every(row => row.amount === 0 && !row.pricingPayload && !row.model.includes('#billing='))).toBe(true);
+    }
     await h.dispose();
   });
 

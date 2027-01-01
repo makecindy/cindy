@@ -1,6 +1,6 @@
 import { recordCompanyPiRoots } from '../usage/companyPiReceipts.js';
 import { takeCompanyTurn } from '../usage/companyTokenFacts.js';
-import { piModelBilling, settleSessionTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { awaitSessionTurnUsageContext, piModelBilling, settleSessionTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -68,7 +68,7 @@ export function recordSessionPiTurnUsage(
   const raw = (event.data as { usage?: unknown } | undefined)?.usage;
   const identified = event.source === 'pi' && isPiReceiptPayload(raw);
   if (identified) {
-    const context = settleSessionTurnUsageContext(session, 'pi', deps.turnUsageContextBySession.get(session.id));
+    const context = awaitSessionTurnUsageContext(session, 'pi', deps.turnUsageContextBySession.get(session.id));
     recordPiUsageReceipts(session, raw, context);
     if (event.type === 'account_usage') return;
     if (event.type !== 'done' && !isTerminalAgentErrorEvent(event)) return;
