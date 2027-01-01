@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { withNodeTestBudget } from "../shared/node-test-budget.mjs";
 import { acquireLocalWorkBudget } from "../shared/local-work-budget.mjs";
 import {
@@ -986,6 +986,124 @@ test("CLI blocks cleanup and receipt writes when sandbox marker is removed, dir 
         fs.rmSync(hardlinkSandbox, { recursive: true, force: true });
       }
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CLI tolerates zero-inode filesystems while still blocking host directories and direct marker overwrite", () => {
+  const root = makeTempDir("cindy-iso-zero-ino-");
+  const preloadPath = path.join(root, "zero-ino-preload.mjs");
+  fs.writeFileSync(
+    preloadPath,
+    [
+      "import fs from 'node:fs';",
+      "const zero = (st) => {",
+      "  if (st && typeof st.ino === 'bigint') Object.defineProperty(st, 'ino', { value: 0n, configurable: true });",
+      "  return st;",
+      "};",
+      "for (const name of ['statSync', 'lstatSync', 'fstatSync']) {",
+      "  const orig = fs[name];",
+      "  fs[name] = function wrapped(...args) { return zero(orig.apply(this, args)); };",
+      "}",
+    ].join("\n"),
+    "utf8",
+  );
+  const preloadUrl = pathToFileURL(preloadPath).href;
+  const env = cleanBaseEnv();
+  try {
+    const slimBox = path.join(root, "slim-box");
+    const slimReceipt = path.join(root, "slim-receipt.json");
+    const slimRun = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        preloadUrl,
+        RUNNER_PATH,
+        "--sandbox",
+        slimBox,
+        "--cleanup",
+        "slim",
+        "--receipt",
+        slimReceipt,
+        "--",
+        process.execPath,
+        "-e",
+        "process.exit(0)",
+      ],
+      { env, encoding: "utf8" },
+    );
+    assert.equal(slimRun.status, 0, slimRun.stderr);
+    assert.equal(fs.existsSync(slimReceipt), true);
+    const parsedReceipt = JSON.parse(fs.readFileSync(slimReceipt, "utf8"));
+    assert.equal(parsedReceipt.exitCode, 0);
+
+    const allBox = path.join(root, "all-box");
+    const allReceipt = path.join(root, "all-receipt.json");
+    const allRun = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        preloadUrl,
+        RUNNER_PATH,
+        "--sandbox",
+        allBox,
+        "--cleanup",
+        "all",
+        "--receipt",
+        allReceipt,
+        "--",
+        process.execPath,
+        "-e",
+        "process.exit(0)",
+      ],
+      { env, encoding: "utf8" },
+    );
+    assert.equal(allRun.status, 0, allRun.stderr);
+    assert.equal(fs.existsSync(allBox), false);
+    assert.equal(fs.existsSync(allReceipt), true);
+
+    const hostDirRun = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        preloadUrl,
+        RUNNER_PATH,
+        "--sandbox",
+        os.tmpdir(),
+        "--cleanup",
+        "slim",
+        "--",
+        process.execPath,
+        "-e",
+        "process.exit(0)",
+      ],
+      { env, encoding: "utf8" },
+    );
+    assert.equal(hostDirRun.status, EXIT_ISOLATION_STOP);
+    assert.match(hostDirRun.stderr, /host directory/);
+
+    const markerOverwriteRun = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        preloadUrl,
+        RUNNER_PATH,
+        "--sandbox",
+        slimBox,
+        "--cleanup",
+        "slim",
+        "--receipt",
+        path.join(slimBox, SANDBOX_MARKER_FILENAME),
+        "--",
+        process.execPath,
+        "-e",
+        "process.exit(0)",
+      ],
+      { env, encoding: "utf8" },
+    );
+    assert.equal(markerOverwriteRun.status, EXIT_ISOLATION_STOP);
+    assert.match(markerOverwriteRun.stderr, /--receipt cannot overwrite sandbox marker/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

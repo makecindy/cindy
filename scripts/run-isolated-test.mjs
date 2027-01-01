@@ -269,6 +269,25 @@ function readBigIntLstat(targetPath) {
   }
 }
 
+function hasReliableFileIdentity(stat) {
+  return Boolean(
+    stat &&
+      typeof stat.dev === "bigint" &&
+      stat.dev !== 0n &&
+      typeof stat.ino === "bigint" &&
+      stat.ino !== 0n,
+  );
+}
+
+function sameFileIdentity(a, b) {
+  return (
+    hasReliableFileIdentity(a) &&
+    hasReliableFileIdentity(b) &&
+    a.dev === b.dev &&
+    a.ino === b.ino
+  );
+}
+
 function isProtectedHostDirectory(resolvedPath, existingStat = null, platform = process.platform) {
   const protectedDirs = [];
   for (const candidate of [os.tmpdir(), os.homedir()]) {
@@ -278,10 +297,11 @@ function isProtectedHostDirectory(resolvedPath, existingStat = null, platform = 
     protectedDirs.push(resolvedCandidate);
   }
   if (!existingStat || existingStat.isSymbolicLink() || !existingStat.isDirectory()) return false;
+  if (!hasReliableFileIdentity(existingStat)) return false;
   for (const candidate of protectedDirs) {
     try {
       const candidateStat = fs.statSync(candidate, { bigint: true });
-      if (candidateStat.dev === existingStat.dev && candidateStat.ino === existingStat.ino) {
+      if (sameFileIdentity(candidateStat, existingStat)) {
         return true;
       }
     } catch {}
@@ -468,7 +488,8 @@ function assertOwnedSandboxDirectory(sandboxRoot, expectedIdentity = null) {
   }
   if (
     expectedIdentity &&
-    (st.dev !== expectedIdentity.dev || st.ino !== expectedIdentity.ino)
+    hasReliableFileIdentity(expectedIdentity) &&
+    !sameFileIdentity(st, expectedIdentity)
   ) {
     throw createIsolationError(
       "ISOLATION_INVALID_SANDBOX",
@@ -499,10 +520,6 @@ function removeOwnedSandboxDirectory(sandboxRoot, { expectedIdentity = null } = 
   assertOwnedSandboxDirectory(root, expectedIdentity);
   removeNoFollow(root);
   return { removedRoot: root };
-}
-
-function sameFileIdentity(a, b) {
-  return Boolean(a && b && a.dev === b.dev && a.ino === b.ino);
 }
 
 function assertSafeReceiptPath(receiptPath, sandboxRoot, cleanup) {
