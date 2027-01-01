@@ -159,6 +159,7 @@ export interface PiProviderTransportOptions {
   headers?: Record<string, string>;
   env?: Record<string, string>;
   onPayload?: (payload: unknown) => unknown;
+  acceptAlternateContextErrors?: boolean;
   fetchImpl: typeof fetch;
 }
 
@@ -366,10 +367,12 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
           try {
             const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-            const error = (parsed as Record<string, unknown>).error;
+            const payload = parsed as Record<string, unknown>;
+            const error = options.acceptAlternateContextErrors && !('error' in payload) ? payload : payload.error;
             if (!error || typeof error !== 'object' || Array.isArray(error)) return;
             const { code, type } = error as Record<string, unknown>;
-            if (code === 'context_length_exceeded' || type === 'context_length_exceeded') {
+            if (code === 'context_length_exceeded' || type === 'context_length_exceeded'
+              || (options.acceptAlternateContextErrors && (code === 'context_length' || type === 'context_length'))) {
               rejectionReason = 'context_length_exceeded';
             }
           } catch { }
