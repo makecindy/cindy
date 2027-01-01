@@ -619,14 +619,14 @@ int main(int argc, char **argv) {
     while ((newline = memchr(buffer, '\n', used))) {
       size_t length = (size_t)(newline - buffer);
       bool applied = batch(buffer, length, !validate);
-      if (!applied && (!use_portal || stopping)) {
+      if (!applied && use_portal && !stopping) {
+        release_all();
+        session_failed = false;
+      }
+      if ((!applied && !use_portal) || (use_portal && stopping)) {
         ok = false;
         stopping = 1;
         break;
-      }
-      if (!applied) {
-        release_all();
-        session_failed = false;
       }
       if (use_x11) XSync(xdisplay, False);
       if (!validate && !use_x11 && !session && wl_display_roundtrip(display) < 0) {
@@ -647,6 +647,7 @@ int main(int argc, char **argv) {
     }
   }
   if (use_portal) {
+    portal_tick();
     if (!portal_closed) release_all();
     portal_close();
     if (portal_closed) return PORTAL_USER_STOPPED;

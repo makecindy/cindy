@@ -443,11 +443,12 @@ static bool portal_receive(struct portal_offer *offer, const char *type, size_t 
   complete = false;
   while (bytes) {
     if (used == capacity) {
-      unsigned char *grown = capacity < limit ? realloc(bytes, capacity * 2) : NULL;
+      size_t wanted = MIN(capacity * 2, limit + 1);
+      unsigned char *grown = capacity < wanted ? realloc(bytes, wanted) : NULL;
       if (!grown)
         break;
       bytes = grown;
-      capacity *= 2;
+      capacity = wanted;
     }
     ssize_t n = read(fds[0], bytes + used, capacity - used);
     if (n > 0)
@@ -489,7 +490,7 @@ static bool portal_save(struct portal_selection *selection, gint64 until) {
   struct portal_offer *offer = selection->offer;
   if (!offer)
     return true;
-  bool has_png = false, unreadable = false;
+  bool has_png = false, unreadable = false, kept = false;
   size_t total = 0;
   for (int i = 0; i < offer->count; i++)
     has_png |= !strcmp(offer->types[i], "image/png");
@@ -502,20 +503,21 @@ static bool portal_save(struct portal_selection *selection, gint64 until) {
       if (portal_type_rank(offer->types[i], has_png) != rank)
         continue;
       if (!portal_receive(offer, offer->types[i], limit, until, &data, &size)) {
-        unreadable |= size < limit;
+        unreadable |= size <= limit;
         continue;
       }
       char *type = strdup(offer->types[i]);
       if (!type) {
         free(data);
-        return selection->saved_count > 0;
+        return kept;
       }
       selection->saved[selection->saved_count].type = type;
       selection->saved[selection->saved_count].data = data;
       selection->saved[selection->saved_count++].size = size;
       total += size;
+      kept |= rank > 0;
     }
-  return selection->saved_count || !unreadable;
+  return kept || !unreadable;
 }
 static void portal_own(int index, bool text) {
   struct portal_selection *selection = &portal_selections[index];
@@ -579,22 +581,26 @@ static bool portal_move(double x, double y) {
                                      x * (portal_streams[portal_stream].width - 1),
                                      y * (portal_streams[portal_stream].height - 1)));
 }
+static bool portal_press(const char *method, uint32_t code, bool down) {
+  bool sent = portal_notify(method, g_variant_new("(oa{sv}iu)", portal_session, NULL,
+                                                  (gint32)code, (guint32)down));
+  if (!sent && !down)
+    stopping = 1;
+  return sent;
+}
 static bool portal_button(uint32_t code, bool down) {
-  return portal_notify("NotifyPointerButton",
-                       g_variant_new("(oa{sv}iu)", portal_session, NULL,
-                                     (gint32)code, (guint32)down));
+  return portal_press("NotifyPointerButton", code, down);
 }
 static bool portal_key(uint32_t code, bool down) {
-  return portal_notify("NotifyKeyboardKeycode",
-                       g_variant_new("(oa{sv}iu)", portal_session, NULL,
-                                     (gint32)code, (guint32)down));
+  return portal_press("NotifyKeyboardKeycode", code, down);
 }
 static bool portal_scroll(double dx, double dy) {
   return portal_notify("NotifyPointerAxis",
                        g_variant_new("(oa{sv}dd)", portal_session, NULL, dx, -dy));
 }
 static bool portal_tap(uint32_t code) {
-  return portal_key(code, true) && portal_key(code, false);
+  bool pressed = portal_key(code, true);
+  return portal_key(code, false) && pressed;
 }
 static bool portal_save_selections(void) {
   if (wl_display_roundtrip(display) < 0)

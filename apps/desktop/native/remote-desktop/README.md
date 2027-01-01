@@ -177,7 +177,8 @@ revoked, 6 ended by the user from the system tray. Only a definite answer from t
 permission store counts as revoked; if the store cannot be read the token is kept.
 A pending restore is always awaited, because the portal spends the token first and
 returns it with its answer. One refused input batch ends control, not the session,
-which also carries the picture.
+which also carries the picture. A key or button release that cannot be
+confirmed does end the session, so nothing stays held down.
 
 Capture follows the PipeWire serial, since a node id is reused once its stream
 ends, and never reconnects to another source when a monitor goes away. Monitors are

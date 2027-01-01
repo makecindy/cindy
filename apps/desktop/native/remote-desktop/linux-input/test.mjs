@@ -139,6 +139,30 @@ test('native input rejects invalid batches before applying any event', () => {
       const result = run(input);
       assert.notEqual(result.stdout, 'ready\nok\n');
     }
+    const flags = spawnSync('pkg-config', [
+      '--cflags', '--libs',
+      'wayland-client', 'xkbcommon', 'json-c', 'x11', 'xtst', 'gio-unix-2.0',
+    ], { encoding: 'utf8', timeout: 10000 });
+    if (flags.status === 0) {
+      const binary = path.join(output, 'portal-input-test');
+      const compile = spawnSync(process.env.CC || 'cc', [
+        '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-O1',
+        '-fsanitize=address,undefined',
+        '-DCINDY_GNOME', '-I', output,
+        fileURLToPath(new URL('./portal-input-test.c', import.meta.url)),
+        ...['virtual-keyboard-unstable-v1', 'wlr-virtual-pointer-unstable-v1', 'ext-data-control-v1']
+          .map((name) => path.join(output, name + '.c')),
+        ...flags.stdout.trim().split(/\s+/), '-lm', '-o', binary,
+      ], { encoding: 'utf8', timeout: 30000 });
+      assert.equal(compile.status, 0, compile.stderr);
+      const portal = spawnSync(binary, [], {
+        encoding: 'utf8',
+        timeout: 8000,
+        env: { ...process.env, ASAN_OPTIONS: 'detect_leaks=0' },
+      });
+      assert.equal(portal.status, 0, portal.stdout + portal.stderr);
+      assert.match(portal.stdout, /^PASS:/);
+    }
   } finally {
     fs.rmSync(output, { recursive: true, force: true });
   }
