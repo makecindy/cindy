@@ -809,6 +809,7 @@ export type LiziMcpCallerKind = 'root' | 'descendant' | 'unknown';
 
 export interface LiziMcpSessionContext {
   agentKind: string;
+  providerId?: string;
   claudeToolSearch?: string;
   workingDir: string;
   deviceId?: string;
