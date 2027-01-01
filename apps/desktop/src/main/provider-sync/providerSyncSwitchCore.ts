@@ -72,6 +72,7 @@ export function createProviderSyncSwitch(ports: ProviderSyncSwitchPorts): Provid
   let on = false;
   let known = false;
   let reading: Promise<void> | null = null;
+  let written = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let changeTimer: ReturnType<typeof setTimeout> | null = null;
   let failures = 0;
@@ -109,6 +110,7 @@ export function createProviderSyncSwitch(ports: ProviderSyncSwitchPorts): Provid
     on = false;
     known = false;
     reading = null;
+    written = 0;
     failures = 0;
     lastFailure = null;
     clearTimers();
@@ -170,11 +172,17 @@ export function createProviderSyncSwitch(ports: ProviderSyncSwitchPorts): Provid
 
   function read(at: number): Promise<void> {
     if (reading) return reading;
+    const wrote = written;
+    let stale = false;
     const task = (async () => {
       try {
         const row = await ports.preferences.read(PROVIDER_SYNC_SWITCH_KEY, () => {
           if (!current(at)) throw new AccountPreferenceError('ACCOUNT_CHANGED');
         });
+        if (written !== wrote) {
+          stale = true;
+          return;
+        }
         settle(at, parseProviderSyncSwitch(row.value)?.on === true);
       } catch (error) {
         if (!current(at)) return;
@@ -185,6 +193,7 @@ export function createProviderSyncSwitch(ports: ProviderSyncSwitchPorts): Provid
       }
     })().finally(() => {
       if (reading === task) reading = null;
+      if (stale && current(at)) void read(at);
     });
     if (at === epoch) reading = task;
     return task;
@@ -237,6 +246,7 @@ export function createProviderSyncSwitch(ports: ProviderSyncSwitchPorts): Provid
         if (existing?.on === value) return undefined;
         return providerSyncSwitchValue(value, Math.max(ports.now(), (existing?.updatedAt ?? 0) + 1), by);
       }, assertCurrent);
+      if (current(at)) written += 1;
       settle(at, value);
       ports.log.info('provider sync switch changed', { on: value });
       return state();

@@ -184,6 +184,25 @@ describe('recording providers only while the account switch is on', () => {
     expect(c.server.log.filter((line) => line === 'POST providers.sync.v1').length).toBe(writes);
   });
 
+  it('ignores a switch read that was already on its way when the switch was changed here', async () => {
+    const c = computer();
+    c.server.put(PROVIDER_SYNC_SWITCH_KEY, { v: 1, on: true, updatedAt: START, updatedBy: 'laptop-2' });
+    let release: () => void = () => undefined;
+    let held = false;
+    c.server.onReply(async ({ method }) => {
+      if (method !== 'GET' || held) return;
+      held = true;
+      await new Promise<void>((resolve) => { release = resolve; });
+    });
+    c.use.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await c.toggle.set(false);
+    release();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect([c.toggle.state().on, (c.server.value(PROVIDER_SYNC_SWITCH_KEY) as { on: boolean }).on]).toEqual([false, false]);
+    expect(c.use.running()).toBe(false);
+  });
+
   it('does not save the switch to another account when the account changes on the way out', async () => {
     const c = computer();
     c.use.start();
