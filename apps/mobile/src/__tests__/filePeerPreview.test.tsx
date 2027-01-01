@@ -1007,6 +1007,97 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     },
   );
 
+  it.each([
+    'changed', 'unchanged', 'other-format', 'metadata-failed', 'original-current', 'original-refreshed', 'newer-write',
+  ] as const)(
+    'checks a legacy cache pair after a versionless inline thumbnail refresh (%s)',
+    async (scenario) => {
+      const peer = installDesktopPeerMock('modern');
+      const url = `xdt-file://open?path=%2Fworkspace%2Flegacy-inline-${scenario}.png`;
+      const original = { kind: 'image' as const, url };
+      const thumbnail = { ...original, thumbnail: true };
+      const diskSource = (u: string) => remoteMediaDiskSource(h.userId, 'desktop-1', u);
+      const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+      const nextOriginal = PNG_BYTES.map((byte, i) => i === 4 ? byte + 1 : byte);
+      const newerOriginal = PNG_BYTES.map((byte, i) => i === 4 ? byte + 2 : byte);
+      const nextThumb = scenario === 'unchanged'
+        ? WEBP_PREVIEW_BYTES
+        : WEBP_PREVIEW_BYTES.map((byte, i) => i === 12 ? byte + 1 : byte);
+      const cachedOriginal = scenario === 'original-current' ? nextOriginal : PNG_BYTES;
+      const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+      const digest = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
+      const disk = await sharedRemoteMediaDiskCache();
+      const unrelatedSource = diskSource(`xdt-file://open?path=%2Fworkspace%2Funrelated-${scenario}.png`);
+      expect(await disk.storeBytes(unrelatedSource, base64(PNG_BYTES), 'image/png', digest(PNG_BYTES))).toBe(true);
+      expect(await disk.storeBytes(
+        diskSource(url), base64(cachedOriginal), 'image/png', digest(cachedOriginal),
+      )).toBe(true);
+      expect(await disk.storeBytes(
+        'thumb\u0000' + diskSource(url), base64(WEBP_PREVIEW_BYTES),
+        scenario === 'other-format' ? 'image/png' : 'image/webp', digest(base64(WEBP_PREVIEW_BYTES)),
+      )).toBe(true);
+      peer.replaceImage(scenario === 'unchanged' ? PNG_BYTES : nextOriginal, nextThumb);
+      let offline = false;
+      const openChat = () => createCachedRemoteMediaQueue(() => ({
+        deviceId: 'desktop-1',
+        fetchRemoteMedia: async (u, opts) => {
+          if (offline) throw new Error('DEVICE_OFFLINE');
+          if (opts?.metadataOnly) {
+            if (scenario === 'metadata-failed') throw new Error('DEVICE_OFFLINE');
+            if (scenario === 'newer-write') {
+              await disk.storeBytes(
+                diskSource(url), base64(newerOriginal), 'image/png', digest(newerOriginal), undefined, 'inline',
+              );
+            }
+          }
+          if (opts?.thumbnail && !opts.metadataOnly) {
+            return { ossKey: '', mimeType: 'image/webp', size: nextThumb.length, inlineBase64: base64(nextThumb) };
+          }
+          return maker.fetchRemoteMedia(u, opts);
+        },
+        apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+        diskSource,
+      }));
+
+      const online = openChat();
+      try {
+        if (scenario === 'original-refreshed') await online.queue.request(original);
+        const preview = await online.queue.request(thumbnail);
+        expect(preview.url.startsWith('file://')).toBe(true);
+        expect(h.fsFiles.get(preview.url)).toEqual(nextThumb);
+      } finally {
+        online.releaseAll();
+      }
+
+      offline = true;
+      const offlineChat = openChat();
+      try {
+        expect(h.fsFiles.get((await offlineChat.queue.request(thumbnail)).url)).toEqual(nextThumb);
+        if (scenario === 'changed') {
+          await expect(offlineChat.queue.request(original)).rejects.toThrow('DEVICE_OFFLINE');
+        } else {
+          const expected = scenario === 'original-refreshed' ? nextOriginal
+            : scenario === 'newer-write' ? newerOriginal : cachedOriginal;
+          expect(h.fsFiles.get((await offlineChat.queue.request(original)).url)).toEqual(expected);
+        }
+      } finally {
+        offlineChat.releaseAll();
+      }
+      const unrelated = await disk.lookup(unrelatedSource);
+      expect(h.fsFiles.get(unrelated!.uri)).toEqual(PNG_BYTES);
+
+      if (scenario === 'changed') {
+        offline = false;
+        const reopened = openChat();
+        try {
+          expect(h.fsFiles.get((await reopened.queue.request(original)).url)).toEqual(nextOriginal);
+        } finally {
+          reopened.releaseAll();
+        }
+      }
+    },
+  );
+
   it.each(['unchanged', 'changed', 'metadata-failed'] as const)(
     'verifies source before invalidating original when switching from filePeer preview to versionless inline thumbnail (%s)',
     async (outcome) => {

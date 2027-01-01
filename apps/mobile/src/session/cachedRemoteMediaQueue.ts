@@ -231,7 +231,7 @@ export function createCachedRemoteMediaQueue(
       const previousImage = async (source: string, sourceVersion?: string): Promise<PreviousImage | null> => {
         if (!mutable || !diskCache) return null;
         const previous = await diskCache.lookup(source).catch(() => null);
-        if (!previous || source !== thumbDiskSource || !sourceVersion || previous.sourceVersion || previous.versionKind) {
+        if (!previous || source !== thumbDiskSource || previous.sourceVersion || previous.versionKind) {
           return previous;
         }
         const legacyThumbHash = await sha256MobileAttachmentFile(previous.uri, previous.size).catch(() => undefined);
@@ -249,6 +249,13 @@ export function createCachedRemoteMediaQueue(
         const existing = await diskCache.lookup(counterpart).catch(() => null);
         if (!existing) return;
         const counterpartVersion = existing.sourceVersion;
+        const legacyThumbChanged = async (refreshedRevision: string | undefined): Promise<boolean> => {
+          if (!previous?.legacyThumbHash || existing.versionKind) return false;
+          const refreshed = await diskCache.lookup(source, refreshedRevision).catch(() => null);
+          if (!refreshed || refreshed.mimeType !== previous.mimeType) return false;
+          const hash = await sha256MobileAttachmentFile(refreshed.uri, refreshed.size).catch(() => undefined);
+          return !!hash && hash !== previous.legacyThumbHash;
+        };
         let stale = false;
         if (sourceVersion) {
           const previousSourceVersion = previous?.sourceVersion;
@@ -256,12 +263,8 @@ export function createCachedRemoteMediaQueue(
             stale = counterpartVersion !== sourceVersion;
           } else if (previousSourceVersion) {
             stale = previousSourceVersion !== sourceVersion;
-          } else if (previous?.legacyThumbHash && !existing.versionKind && existing.version !== sourceVersion) {
-            const refreshed = await diskCache.lookup(source, sourceVersion).catch(() => null);
-            if (refreshed && refreshed.mimeType === previous.mimeType) {
-              const hash = await sha256MobileAttachmentFile(refreshed.uri, refreshed.size).catch(() => undefined);
-              stale = !!hash && hash !== previous.legacyThumbHash;
-            }
+          } else if (existing.version !== sourceVersion) {
+            stale = await legacyThumbChanged(sourceVersion);
           }
         } else if (counterpartVersion) {
           const sameVersionlessRevision = Boolean(
@@ -277,6 +280,9 @@ export function createCachedRemoteMediaQueue(
             const currentVersion = await fetchSourceVersion().catch(() => undefined);
             stale = !!currentVersion && currentVersion !== counterpartVersion;
           }
+        } else if (await legacyThumbChanged(revision)) {
+          const currentVersion = await fetchSourceVersion().catch(() => undefined);
+          stale = !!currentVersion && currentVersion !== existing.version;
         }
         if (stale) await diskCache.remove(counterpart, existing).catch(() => undefined);
       };
