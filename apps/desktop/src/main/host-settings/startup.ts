@@ -9,11 +9,8 @@ export function createOwnerBoundStartupSignal(signals: (AbortSignal | undefined)
 }
 
 type HostPersonalizationStart = Pick<CreateSessionOptions,
-  'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning' | 'startupUserPromptRevision'>;
-
-export function composesSavedUserPrompt(candidate: string, saved: string): boolean {
-  return saved.length === 0 || candidate === saved || candidate.startsWith(saved + '\n');
-}
+  'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning' | 'startupUserPromptRevision'>
+  & { userPromptRevision?: string };
 
 export async function captureHostPersonalization(opts: HostPersonalizationStart): Promise<void> {
   const snapshot = await readStartupPersonalization();
@@ -21,12 +18,17 @@ export async function captureHostPersonalization(opts: HostPersonalizationStart)
     ? snapshot.userPrompt
     : opts.userPrompt;
   opts.userPrompt = userPrompt;
-  if (opts.startupUserPromptRevision === undefined && composesSavedUserPrompt(userPrompt, snapshot.userPrompt)) {
-    opts.startupUserPromptRevision = snapshot.revision;
+  if (opts.startupUserPromptRevision === undefined) {
+    const suppliedRevision = opts.userPromptRevision;
+    opts.startupUserPromptRevision = typeof snapshot.revision === 'string' && (
+      suppliedRevision === snapshot.revision
+      || (suppliedRevision === undefined && userPrompt === snapshot.userPrompt)
+    ) ? snapshot.revision : undefined;
   }
   opts.hostStartupPreferences = {
     userPrompt,
     makerMemoryEnabled: opts.makerMemoryEnabled,
     displayReasoning: opts.displayReasoning,
   };
+  delete opts.userPromptRevision;
 }

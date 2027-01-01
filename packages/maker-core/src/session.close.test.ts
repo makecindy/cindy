@@ -219,6 +219,59 @@ describe('Session close lifecycle', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it('defers a soft retirement while a plan-mode change is in flight on an otherwise idle runtime', async () => {
+    const planChange = createDeferred();
+    const setPlanMode = vi.fn(() => planChange.promise);
+    const close = vi.fn(async () => undefined);
+    const session = new Session({
+      id: 'session-plan-inflight',
+      agentKind: 'claude-code',
+      workDir: '/repo',
+      handle: {
+        id: 'thread-plan-inflight',
+        agentKind: 'claude-code',
+        model: 'm',
+        close,
+        setPlanMode,
+        getPlanMode: () => false,
+        setInteractionResolver() {},
+      } as unknown as AgentSessionHandle,
+      capabilities: {
+        planMode: { supported: true },
+      } as never,
+      logger: createLogger() as never,
+      startupUserPromptRevision: 'rev-1',
+    });
+
+    const change = session.setPlanMode(true);
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    expect(close).not.toHaveBeenCalled();
+
+    planChange.resolve();
+    await change;
+    expect(setPlanMode).toHaveBeenCalledOnce();
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('flushes a pending MCP sync when a soft retirement stays deferred on background-busy runtime', async () => {
+    const { session, handle } = liveTurn(false);
+    const syncMcpServers = vi.fn(async (_opts?: { signal?: AbortSignal }): Promise<{ status: 'synced'; added: string[]; removed: string[] }> => ({
+      status: 'synced', added: [], removed: [],
+    }));
+    (handle as unknown as { syncMcpServers: typeof syncMcpServers }).syncMcpServers = syncMcpServers;
+    (handle as unknown as { listBackgroundTasks: () => unknown[] }).listBackgroundTasks = () => [{ id: 'bg-1' }];
+    const release = session.acquireTurnLease();
+    expect(await session.syncMcpServers(2)).toEqual({ status: 'deferred' });
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+
+    release();
+
+    await vi.waitFor(() => expect(syncMcpServers).toHaveBeenCalledOnce());
+    expect(syncMcpServers.mock.calls[0]?.[0]).toBeUndefined();
+    expect(handle.close).not.toHaveBeenCalled();
+  });
+
   it('lets a message racing the retirement probe win, then retires at the next settle', async () => {
     const { session, handle, queue, seen, idle } = liveTurn();
     let releaseProbe: (busy: boolean) => void = () => {};

@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ensureUserPromptReady, getUserPrompt, getUserPromptSnapshot, readLegacyUserPrompt, setUserPrompt, setUserPromptOwner, subscribeUserPromptSnapshot } from '@/lib/userPromptStore';
+import { ensureUserPromptReady, getUserPrompt, getUserPromptRevision, getUserPromptSnapshot, readLegacyUserPrompt, setUserPrompt, setUserPromptOwner, subscribeUserPromptSnapshot } from '@/lib/userPromptStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 beforeEach(() => {
@@ -110,11 +110,23 @@ describe('userPromptStore legacy migration', () => {
     const unsubscribe = subscribeUserPromptSnapshot(changed);
     setDataOwnerGeneration('owner-b');
     expect(getUserPrompt()).toBe('');
+    expect(getUserPromptRevision()).toBeUndefined();
     expect(() => readLegacyUserPrompt()).toThrow('PERSONALIZATION_OWNER_CHANGED');
     expect(getUserPromptSnapshot()).toEqual({ status: 'pending', value: '', revision: null });
     expect(changed).toHaveBeenCalled();
     unsubscribe();
     await expect(ensureUserPromptReady()).rejects.toThrow('PERSONALIZATION_OWNER_CHANGED');
+  });
+
+  it('exposes the saved revision only while the ready snapshot belongs to the current owner', async () => {
+    setDataOwnerGeneration('owner-a');
+    setUserPromptOwner('owner-a');
+    await ensureUserPromptReady();
+    expect(getUserPromptRevision()).toBe(getUserPromptSnapshot().revision);
+    await setUserPrompt('next', getUserPromptRevision()!);
+    expect(getUserPromptRevision()).toBe('saved');
+    setDataOwnerGeneration('owner-b');
+    expect(getUserPromptRevision()).toBeUndefined();
   });
 
   it('does not report an old owner save as successful after an account change', async () => {

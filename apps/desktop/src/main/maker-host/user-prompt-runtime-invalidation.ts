@@ -47,20 +47,31 @@ async function clearCodexHistoryMarker(sessionId: string, assertCurrent: AssertC
   }
 }
 
+export const COLD_MARKER_SWEEP_SUPERSEDED = 'codex product-prompt marker sweep superseded';
+
 interface ColdCodexMarkerSweep {
+  readonly maker: UserPromptInvalidationMaker;
+  scan: Promise<void>;
   settled: Promise<void>;
   rerun: () => Promise<void>;
   outcome: () => ColdCodexMarkerSweepOutcome;
-  retryAfterLiveWriteFailure: (ids: readonly string[]) => Promise<void>;
+  trackLiveClear: (id: string, clearing: Promise<void>) => Promise<void>;
+  unconfirmed: () => ReadonlySet<string>;
 }
 
 interface ColdCodexMarkerSweepOutcome {
   cleared: number;
   failedIds: string[];
+  writeFailedIds: string[];
   error: unknown;
 }
 
 let coldCodexMarkerSweep: ColdCodexMarkerSweep | null = null;
+const pendingCodexMarkerInvalidations = new Set<string>();
+
+function supersededError(): Error {
+  return new Error(COLD_MARKER_SWEEP_SUPERSEDED);
+}
 
 async function sweepColdCodexMarkers(
   maker: UserPromptInvalidationMaker,
@@ -71,11 +82,27 @@ async function sweepColdCodexMarkers(
   const listed = await listCodexSessionsWithProductPromptMarker();
   const markerCandidates = [...new Set([...listed, ...unconfirmedIds])];
   const failedIds: string[] = [];
+  const writeFailedIds: string[] = [];
   let firstError: unknown = null;
   let cleared = 0;
   for (const id of markerCandidates) {
     assertCurrent?.();
     if (liveIds.has(id) && !unconfirmedIds.includes(id)) continue;
+    if (unconfirmedIds.includes(id)) {
+      pendingCodexMarkerInvalidations.add(id);
+      try {
+        await clearCodexHistoryMarker(id, assertCurrent);
+        cleared += 1;
+        pendingCodexMarkerInvalidations.delete(id);
+      } catch (error) {
+        assertCurrent?.();
+        writeFailedIds.push(id);
+        failedIds.push(id);
+        firstError ??= error;
+        log.warn(`failed to confirm codex product-prompt marker for ${id}`, describeError(error));
+      }
+      continue;
+    }
     let meta: Awaited<ReturnType<Maker['getSessionMeta']>>;
     try {
       meta = await maker.getSessionMeta(id);
@@ -91,69 +118,103 @@ async function sweepColdCodexMarkers(
       cleared += 1;
     } catch (error) {
       assertCurrent?.();
+      writeFailedIds.push(id);
       failedIds.push(id);
       firstError ??= error;
       log.warn(`failed to clear cold codex product-prompt marker for ${id}`, describeError(error));
     }
   }
-  return { cleared, failedIds, error: firstError };
+  return { cleared, failedIds, writeFailedIds, error: firstError };
 }
 
 function startColdCodexMarkerSweep(
   maker: UserPromptInvalidationMaker,
   assertCurrent: AssertCurrent,
 ): ColdCodexMarkerSweep {
-  let lastOutcome: ColdCodexMarkerSweepOutcome = { cleared: 0, failedIds: [], error: null };
+  let lastOutcome: ColdCodexMarkerSweepOutcome = { cleared: 0, failedIds: [], writeFailedIds: [], error: null };
   let inFlight: Promise<void> | null = null;
-  let unconfirmedIds = new Set<string>();
+  let unconfirmedIds = new Set(pendingCodexMarkerInvalidations);
+  let liveClears: Promise<void>[] = [];
+  let superseded = false;
   const run = (): Promise<void> => {
+    liveClears = [];
     const liveIds = new Set(maker.listActiveSessions().map((session) => session.id));
     for (const id of unconfirmedIds) liveIds.delete(id);
     const unconfirmed = [...unconfirmedIds];
     return sweepColdCodexMarkers(maker, assertCurrent, liveIds, unconfirmed).then((outcome) => {
       lastOutcome = outcome;
-      unconfirmedIds = new Set(outcome.failedIds);
+      unconfirmedIds = new Set(outcome.writeFailedIds);
       if (outcome.error !== null) throw outcome.error;
     });
+  };
+  const settleAll = (): Promise<void> => {
+    const tracked = liveClears;
+    return Promise.all([sweep.scan, ...tracked]).then(() => undefined);
   };
   const rerun = (): Promise<void> => {
     if (!inFlight) {
       inFlight = run().finally(() => {
         inFlight = null;
       });
-      sweep.settled = inFlight;
-      void inFlight.catch(() => undefined);
+      sweep.scan = inFlight;
+      sweep.settled = settleAll();
+      void sweep.scan.catch(() => undefined);
+      void sweep.settled.catch(() => undefined);
     }
-    return inFlight;
-  };
-  const retryAfterLiveWriteFailure = (ids: readonly string[]): Promise<void> => {
-    if (ids.length === 0) return sweep.settled;
-    sweep.settled = sweep.settled.then(async () => {
-      const stillUnconfirmed: string[] = [];
-      for (const id of ids) {
-        assertCurrent?.();
-        try {
-          await clearCodexHistoryMarker(id, assertCurrent);
-          lastOutcome = { ...lastOutcome, cleared: lastOutcome.cleared + 1 };
-        } catch (error) {
-          stillUnconfirmed.push(id);
-          lastOutcome = { ...lastOutcome, failedIds: [...lastOutcome.failedIds, id] };
-          log.warn(`failed to confirm codex product-prompt marker for live session ${id}`, describeError(error));
-        }
-      }
-      unconfirmedIds = new Set(stillUnconfirmed);
-      if (stillUnconfirmed.length > 0) throw lastOutcome.error ?? new Error('codex product-prompt marker unconfirmed');
-    });
-    void sweep.settled.catch(() => undefined);
     return sweep.settled;
   };
+  const trackLiveClear = (id: string, clearing: Promise<void>): Promise<void> => {
+    pendingCodexMarkerInvalidations.add(id);
+    const tracked = clearing.then(
+      () => {
+        pendingCodexMarkerInvalidations.delete(id);
+        unconfirmedIds.delete(id);
+      },
+      (error: unknown) => {
+        unconfirmedIds.add(id);
+        lastOutcome = { ...lastOutcome, failedIds: [...lastOutcome.failedIds.filter((failed) => failed !== id), id] };
+        throw error;
+      },
+    );
+    liveClears.push(tracked);
+    sweep.settled = settleAll();
+    void sweep.settled.catch(() => undefined);
+    return tracked;
+  };
   const sweep: ColdCodexMarkerSweep = {
+    maker,
     settled: Promise.resolve(),
+    scan: Promise.resolve(),
     rerun,
     outcome: () => lastOutcome,
-    retryAfterLiveWriteFailure,
+    trackLiveClear,
+    unconfirmed: () => unconfirmedIds,
   };
   rerun();
+  return sweep;
+}
+
+function supersedeColdCodexMarkerSweep(reason: string): void {
+  const sweep = coldCodexMarkerSweep;
+  if (!sweep) return;
+  coldCodexMarkerSweep = null;
+  void sweep.scan.catch(() => undefined);
+  sweep.settled = Promise.reject(supersededError());
+  void sweep.settled.catch(() => undefined);
+  log.info(`cold codex product-prompt marker sweep superseded: ${reason}`);
+}
+
+function ensureColdCodexMarkerSweep(
+  maker: UserPromptInvalidationMaker,
+  assertCurrent: AssertCurrent,
+): ColdCodexMarkerSweep {
+  if (coldCodexMarkerSweep && coldCodexMarkerSweep.maker === maker) {
+    coldCodexMarkerSweep.rerun();
+    return coldCodexMarkerSweep;
+  }
+  if (coldCodexMarkerSweep) supersedeColdCodexMarkerSweep('maker replaced');
+  const sweep = startColdCodexMarkerSweep(maker, assertCurrent);
+  coldCodexMarkerSweep = sweep;
   return sweep;
 }
 
@@ -163,12 +224,18 @@ export async function whenColdCodexMarkerSweepSettled(): Promise<void> {
   try {
     await sweep.settled;
   } catch {
+    if (coldCodexMarkerSweep !== sweep) throw supersededError();
     await sweep.rerun();
   }
 }
 
 export function resetColdCodexMarkerSweep(): void {
-  coldCodexMarkerSweep = null;
+  supersedeColdCodexMarkerSweep('owner boundary');
+}
+
+export function resetColdCodexMarkerSweepForTests(): void {
+  supersedeColdCodexMarkerSweep('test boundary');
+  pendingCodexMarkerInvalidations.clear();
 }
 
 let lastUserPromptInvalidation: Promise<void> = Promise.resolve();
@@ -215,8 +282,7 @@ async function runUserPromptInvalidation(
     .listActiveSessions()
     .filter((session) => session.startupUserPromptRevision !== null)
     .filter((session) => revision == null || session.startupUserPromptRevision !== revision);
-  const sweep = startColdCodexMarkerSweep(maker, assertCurrent);
-  coldCodexMarkerSweep = sweep;
+  const sweep = ensureColdCodexMarkerSweep(maker, assertCurrent);
   const markerFailures = new Set<string>();
   const metadataFailures = new Set<string>();
   const eligibleFlags = await Promise.all(
@@ -243,7 +309,7 @@ async function runUserPromptInvalidation(
     eligible.map(async (session: Session) => {
       if (session.agentKind === 'codex') {
         try {
-          await clearCodexHistoryMarker(session.id, assertCurrent);
+          await sweep.trackLiveClear(session.id, clearCodexHistoryMarker(session.id, assertCurrent));
         } catch (error) {
           markerFailures.add(session.id);
           log.warn(
@@ -261,7 +327,7 @@ async function runUserPromptInvalidation(
     }),
   );
   const coldSweepFailed = !(await sweep
-    .retryAfterLiveWriteFailure([...markerFailures])
+    .settled
     .then(
       () => true,
       (error: unknown) => {

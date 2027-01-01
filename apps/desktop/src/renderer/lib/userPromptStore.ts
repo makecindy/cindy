@@ -94,6 +94,13 @@ export function getUserPrompt(): string {
   return isPromptOwnerCurrent() && snapshot.status === 'ready' ? snapshot.value : '';
 }
 
+export function getUserPromptRevision(): string | undefined {
+  const snapshot = cache.getSnapshot();
+  return isPromptOwnerCurrent() && snapshot.status === 'ready' && typeof snapshot.revision === 'string'
+    ? snapshot.revision
+    : undefined;
+}
+
 export async function setUserPrompt(next: string, revision: string): Promise<void> {
   if (!isPromptOwnerCurrent()) throw new Error('PERSONALIZATION_OWNER_CHANGED');
   await cache.save(next, revision);

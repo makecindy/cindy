@@ -12,6 +12,7 @@ export interface MakerSessionCreateOpts extends CreateSessionOptions {
   orcaRole?: 'lead' | 'worker' | null;
   codexHistoryHasProductPrompt?: boolean;
   userPrompt?: string;
+  userPromptRevision?: string;
   makerMemoryEnabled?: boolean;
   extraDirs?: string[];
   writableDirs?: string[];

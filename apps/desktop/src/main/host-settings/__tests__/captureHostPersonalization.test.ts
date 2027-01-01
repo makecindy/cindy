@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { captureHostPersonalization, composesSavedUserPrompt } from '../startup.js';
+import { captureHostPersonalization } from '../startup.js';
 
 const personalization = vi.hoisted(() => ({
   readStartupPersonalization: vi.fn(),
@@ -11,7 +11,8 @@ vi.mock('../personalization.js', () => personalization);
 import type { CreateSessionOptions } from '@cindy/maker-core';
 
 type Start = Pick<CreateSessionOptions,
-  'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning' | 'startupUserPromptRevision'>;
+  'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning' | 'startupUserPromptRevision'>
+  & { userPromptRevision?: string };
 
 function start(overrides: Partial<Start> = {}): Start {
   return { makerMemoryEnabled: false, displayReasoning: 'off', ...overrides };
@@ -29,12 +30,27 @@ describe('captureHostPersonalization', () => {
     expect(opts.hostStartupPreferences?.userPrompt).toBe('saved');
   });
 
-  it('调用方组合了角色 briefing 时仍钉住权威 revision（Goal 恢复 Orca）', async () => {
+  it('调用方随文本传来匹配的 revision 时钉住该 revision', async () => {
     personalization.readStartupPersonalization.mockResolvedValue({ userPrompt: 'saved', revision: 'rev-3' });
-    const opts = start({ userPrompt: 'saved\n\nROLE BRIEFING' });
+    const opts = start({ userPrompt: 'saved', userPromptRevision: 'rev-3' });
     await captureHostPersonalization(opts);
-    expect(opts.userPrompt).toBe('saved\n\nROLE BRIEFING');
+    expect(opts.userPrompt).toBe('saved');
     expect(opts.startupUserPromptRevision).toBe('rev-3');
+  });
+
+  it('调用方传来的 revision 已过时时即使文本以新保存值开头也不钉（Codex P2）', async () => {
+    personalization.readStartupPersonalization.mockResolvedValue({ userPrompt: 'saved', revision: 'rev-3' });
+    const opts = start({ userPrompt: 'saved\n\nstale continuation', userPromptRevision: 'rev-2' });
+    await captureHostPersonalization(opts);
+    expect(opts.userPrompt).toBe('saved\n\nstale continuation');
+    expect(opts.startupUserPromptRevision).toBeUndefined();
+  });
+
+  it('调用方未带 revision 且文本与保存值不相等时不靠前缀推断', async () => {
+    personalization.readStartupPersonalization.mockResolvedValue({ userPrompt: 'saved', revision: 'rev-3' });
+    const opts = start({ userPrompt: 'saved\n\nmore' });
+    await captureHostPersonalization(opts);
+    expect(opts.startupUserPromptRevision).toBeUndefined();
   });
 
   it('调用方传入与已保存提示词无关的内容时不宣称 revision', async () => {
@@ -45,24 +61,18 @@ describe('captureHostPersonalization', () => {
     expect(opts.startupUserPromptRevision).toBeUndefined();
   });
 
+  it('权威快照尚未就绪时不钉 revision', async () => {
+    personalization.readStartupPersonalization.mockResolvedValue({ userPrompt: '', revision: null });
+    const opts = start({ userPrompt: '', userPromptRevision: 'rev-3' });
+    await captureHostPersonalization(opts);
+    expect(opts.startupUserPromptRevision).toBeUndefined();
+  });
+
   it('调用方已显式给出 revision 时不覆盖', async () => {
     personalization.readStartupPersonalization.mockResolvedValue({ userPrompt: 'saved', revision: 'rev-3' });
     const opts = start({ userPrompt: 'older', startupUserPromptRevision: 'rev-1' });
     await captureHostPersonalization(opts);
     expect(opts.userPrompt).toBe('older');
     expect(opts.startupUserPromptRevision).toBe('rev-1');
-  });
-});
-
-describe('composesSavedUserPrompt', () => {
-  it('相等或以换行分隔的追加块视为包含已保存提示词', () => {
-    expect(composesSavedUserPrompt('saved', 'saved')).toBe(true);
-    expect(composesSavedUserPrompt('saved\n\nmore', 'saved')).toBe(true);
-    expect(composesSavedUserPrompt('anything', '')).toBe(true);
-  });
-
-  it('前缀相同但非整段追加、或内容无关时不视为包含', () => {
-    expect(composesSavedUserPrompt('saved-longer', 'saved')).toBe(false);
-    expect(composesSavedUserPrompt('unrelated', 'saved')).toBe(false);
   });
 });

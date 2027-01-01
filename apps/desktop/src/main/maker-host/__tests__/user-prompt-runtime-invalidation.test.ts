@@ -8,6 +8,7 @@ import {
 import {
   invalidateLocalUserPromptRuntimes,
   resetColdCodexMarkerSweep,
+  resetColdCodexMarkerSweepForTests,
   whenColdCodexMarkerSweepSettled,
   whenUserPromptInvalidationSettled,
 } from '../user-prompt-runtime-invalidation.js';
@@ -67,6 +68,7 @@ function fakeMaker(
 
 describe('invalidateLocalUserPromptRuntimes', () => {
   beforeEach(() => {
+    resetColdCodexMarkerSweepForTests();
     listCodexMarker.mockReset().mockResolvedValue([]);
     writeCodexMarker.mockReset().mockResolvedValue(undefined);
   });
@@ -192,9 +194,10 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     const result = await invalidateLocalUserPromptRuntimes(maker);
     expect(maker.closeCalls.map((call) => call.id)).toEqual([]);
     expect(result.failedSessionIds).toEqual(['cx-1']);
-    expect(result.coldSweepFailed).toBe(false);
-    expect(writeCodexMarker).toHaveBeenCalledTimes(3);
+    expect(result.coldSweepFailed).toBe(true);
+    expect(writeCodexMarker).toHaveBeenCalledTimes(2);
     await expect(whenColdCodexMarkerSweepSettled()).resolves.toBeUndefined();
+    expect(writeCodexMarker).toHaveBeenCalledTimes(3);
   });
 
   it('leaves the barrier unconfirmed when the retried live marker write keeps failing (Codex P2)', async () => {
@@ -384,5 +387,55 @@ describe('invalidateLocalUserPromptRuntimes', () => {
   it('清单读取正常时 coldSweepFailed 为 false', async () => {
     const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
     expect(result.coldSweepFailed).toBe(false);
+  });
+
+  it('barrier covers a live marker clear still inside its built-in retry window (Codex P2)', async () => {
+    writeCodexMarker.mockRejectedValueOnce(new Error('marker write failed'));
+    const maker = fakeMaker([fakeSession('cx-1', 'codex')]);
+    let settled = false;
+    void whenColdCodexMarkerSweepSettled().then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    expect(result.coldSweepFailed).toBe(false);
+    await Promise.resolve();
+    await vi.waitFor(() => {
+      expect(settled).toBe(true);
+    });
+    expect(writeCodexMarker).toHaveBeenCalledTimes(2);
+    expect(maker.closeCalls.map((call) => call.id)).toEqual(['cx-1']);
+  });
+
+  it('a failed live marker write stays in the ledger across owner boundaries until retried clear confirms it (Codex P2)', async () => {
+    writeCodexMarker.mockRejectedValue(new Error('marker write failed'));
+    const accountA = fakeMaker([fakeSession('cx-1', 'codex')]);
+    const resultA = await invalidateLocalUserPromptRuntimes(accountA);
+    expect(resultA.failedSessionIds).toEqual(['cx-1']);
+    expect(resultA.coldSweepFailed).toBe(true);
+    await expect(whenColdCodexMarkerSweepSettled()).rejects.toThrow('marker write failed');
+    resetColdCodexMarkerSweep();
+    writeCodexMarker.mockResolvedValue(undefined);
+    const accountB = fakeMaker([]);
+    const resultB = await invalidateLocalUserPromptRuntimes(accountB);
+    expect(resultB.coldSweepFailed).toBe(false);
+    expect(resultB.failedSessionIds).toEqual([]);
+    expect(writeCodexMarker).toHaveBeenLastCalledWith('cx-1', false);
+    expect(accountB.closeCalls).toEqual([]);
+  });
+
+  it('superseded sweeps reject waiting admissions instead of resolving against the previous owner (Codex P2)', async () => {
+    listCodexMarker.mockRejectedValue(new Error('account A storage unavailable'));
+    const accountA = fakeMaker([]);
+    await invalidateLocalUserPromptRuntimes(accountA);
+    const waiting = whenColdCodexMarkerSweepSettled();
+    resetColdCodexMarkerSweep();
+    listCodexMarker.mockResolvedValue([]);
+    await invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    await expect(waiting).rejects.toThrow('superseded');
   });
 });

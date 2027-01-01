@@ -1731,9 +1731,15 @@ export class Session {
       });
       return;
     }
-    if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) return;
+    if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) {
+      this.flushPendingMcpSyncIfSettled();
+      return;
+    }
     void this.hasLiveBackgroundWork().then((providerBusy) => {
-      if (providerBusy || !this.canRetireAfterProbeWindow()) return;
+      if (providerBusy || !this.canRetireAfterProbeWindow()) {
+        this.flushPendingMcpSyncIfSettled();
+        return;
+      }
       return this.close();
     }).catch((error) => {
       this.logger.warn('runtime retirement close failed', { error: String(error) });
@@ -1845,6 +1851,7 @@ export class Session {
     return this.status !== 'active' || this.closePromise !== null || this.isTurnRunning()
       || this.hasUnsettledTurn()
       || this.retirementContinuationGeneration === this.turnGeneration
+      || this.planModeChangesInFlight > 0
       || this.hasPendingHostOperation();
   }
 

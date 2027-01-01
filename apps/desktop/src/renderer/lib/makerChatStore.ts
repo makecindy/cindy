@@ -270,7 +270,7 @@ import { extractIpcError, extractRemoteOptionalReadMiss, hostProfileHoldI18nKey 
 import { parseLocalSourceMissing, safeAttachmentDisplayName } from '../../shared/attachmentSafety';
 import { createIpcError } from '../../shared/ipc-errors';
 import { tryBeginAgentSendDispatch } from '@/lib/agentSwitchCoordinator';
-import { getUserPrompt } from '@/lib/userPromptStore';
+import { getUserPrompt, getUserPromptRevision } from '@/lib/userPromptStore';
 import { isUserPromptReady } from '@/lib/userPromptGate';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import {
@@ -17051,7 +17051,7 @@ export function buildCreateOptsForCurrentSession(
     planMode: opts?.planMode ?? current.planModeEnabled,
     ...(opts?.planMode !== undefined && current.agentKind !== 'acp' ? { preservePlanMode: true } : {}),
     displayReasoning: 'summarized',
-    ...(isUserPromptReady() ? { userPrompt: getUserPrompt() } : {}),
+    ...(isUserPromptReady() ? { userPrompt: getUserPrompt(), userPromptRevision: getUserPromptRevision() } : {}),
     ...(deviceLinkRemote ? {} : { makerMemoryEnabled: getMakerMemoryEnabled() }),
     ...(current.remoteHostId ? { remoteHostId: current.remoteHostId } : {}),
     ...(opts?.vendorOptions ? { vendorOptions: opts.vendorOptions } : {}),
