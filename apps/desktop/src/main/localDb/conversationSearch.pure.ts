@@ -396,6 +396,8 @@ function keywordRanges(text: string, query: string): Array<{ start: number; end:
       };
       if (next.end > next.start && !ranges.some((range) => rangesOverlap(range, next))) {
         ranges.push(next);
+        // The snippet only needs the earliest match, and a single token is scanned in order.
+        if (tokens.length === 1) return ranges;
       }
       index = lowerText.indexOf(lowerToken, index + lowerToken.length);
     }

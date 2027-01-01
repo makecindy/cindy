@@ -34,6 +34,11 @@ function session(
 }
 
 describe('conversationSearch.pure', () => {
+  it('keeps the earliest match in the preview for long single-token searches', () => {
+    const result = normalizeConversationContentPreview('assistant', '🎒 First XYZ ' + 'filler XYZ '.repeat(15500), 'xyz', 64);
+    expect(result.snippet?.startsWith('🎒 First XYZ ')).toBe(true);
+    expect(result.keywordMatchedVisibleText).toBe(true);
+  });
   it('preserves findings and code indentation for result cards while search stays one line', () => {
     const findings = '## Findings\n\n- P1: Discount\n- P2: Shipping\n\n```ts\nif (ready) {\n  ship();\n}\n```';
     for (const content of [findings, JSON.stringify([
