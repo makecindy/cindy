@@ -170,6 +170,29 @@ describe('useSyncedComposerDraft', () => {
     expect(attachments).toEqual([]);
   });
 
+  it('does not bring back an attachment removed here when the computer still lists it', async () => {
+    const sessionKey = 'removing';
+    const photo = { id: 'photo', name: 'photo.png', ext: 'png', size: 12, category: 'image',
+      mimeType: 'image/png', mediaUrl: 'cindy-media://photo.png', addedAt: 1 } as ComposerDraftAttachment;
+    const draft = { sessionKey, text: '', attachments: [photo], revision: 1, updatedAt: 1 };
+    const invoke = vi.fn(async (_deviceId: string, channel: string) =>
+      channel === COMPOSER_DRAFT_GET_CHANNEL ? { sessionKey, draft, revision: 1 } : new Promise(() => {}),
+    );
+    let attachments: RemoteSerializedAttachment[] = [];
+    const hook = mountHook({
+      deviceId: 'mac', sessionKey, connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => attachments,
+      onApplyRemoteText: vi.fn(), onApplyRemoteAttachments: next => { attachments = next; },
+      onRemoteCleared: vi.fn(),
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(attachments).toHaveLength(1);
+    attachments = [];
+    await act(async () => { hook.current.syncRemovedAttachment('photo'); });
+    act(() => emitPush('mac', { sessionKey, op: 'addAttachment', revision: 2, updatedAt: 2, draft: { ...draft, revision: 2 } }));
+    expect(attachments).toEqual([]);
+  });
+
   it('keeps unsent edits during transport rebind and accepts subsequent live changes on the new link', async () => {
     const sessionKey = 'companion-main';
     let text = 'unsent on phone';

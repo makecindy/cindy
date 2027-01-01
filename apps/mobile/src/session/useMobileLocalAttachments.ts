@@ -59,6 +59,13 @@ export interface UseMobileLocalAttachmentsOptions {
 }
 
 const PASTE_PLACEHOLDER_TIMEOUT_MS = 60_000;
+let attachmentOrderBatchSeq = 0;
+
+function withAttachmentBatchOrder(candidates: readonly MobileLocalAttachmentUploadCandidate[]): MobileLocalAttachmentUploadCandidate[] {
+  if (candidates.length <= 1) return [...candidates];
+  const batchId = `picker-${++attachmentOrderBatchSeq}`;
+  return candidates.map((candidate, index) => (candidate.incomingShareOrder ? candidate : { ...candidate, incomingShareOrder: { batchId, index } }));
+}
 
 async function deleteLocalUris(uris: readonly string[]): Promise<void> {
   await Promise.all(uris.map((uri) => (
@@ -425,7 +432,7 @@ export function useMobileLocalAttachments(
             optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
           }
           if (accepted.length === 0) return;
-          enqueueUploads(accepted, { token: optionsRef.current.getAccessToken() });
+          enqueueUploads(withAttachmentBatchOrder(accepted), { token: optionsRef.current.getAccessToken() });
           optionsRef.current.onPicked?.();
           return;
         }
@@ -465,7 +472,7 @@ export function useMobileLocalAttachments(
             size: asset.fileSize ?? 0, mimeType: asset.mimeType || undefined };
         });
       if (candidates.length === 0 || !isAttachmentScopeActive()) return;
-      enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() });
+      enqueueUploads(withAttachmentBatchOrder(candidates), { token: optionsRef.current.getAccessToken() });
       unclaimedPickerUris = unclaimedPickerUris.slice(limit);
       optionsRef.current.onPicked?.();
     } catch (error) {
@@ -574,7 +581,7 @@ export function useMobileLocalAttachments(
       if (uris.length > claimed.remainingSlots) {
         optionsRef.current.onError(t('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
       }
-      enqueueUploads(acceptedUris.map((uri, index) => {
+      enqueueUploads(withAttachmentBatchOrder(acceptedUris.map((uri, index) => {
         const classified = classifyPastedImageUri(uri);
         const ownsLocalFile = isComposerPastedImageUri(uri);
         return {
@@ -589,7 +596,7 @@ export function useMobileLocalAttachments(
           },
           cleanupLocalUris: ownsLocalFile ? cleanupPastedImageLocalUris : undefined,
         };
-      }), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
+      })), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
     } catch (err) {
       if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
     }
