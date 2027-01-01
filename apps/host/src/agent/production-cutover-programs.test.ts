@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import os, { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -57,12 +57,38 @@ async function startUnderLaunchd(t: TestContext, file: string, code = IDLE) {
     child.once('spawn', () => { process.stdout.write(String(child.pid)); child.unref(); });
   `, file, code], { stdio: ['ignore', 'pipe', 'inherit'] });
   const closed = once(parent, 'close');
-  const [data] = await once(parent.stdout, 'data');
+  const [data] = await Promise.race([
+    once(parent.stdout, 'data'),
+    closed.then(([exitCode]) => assert.fail(`${file} could not be started (launcher exit code ${exitCode})`)),
+  ]);
   const pid = Number(String(data));
   assert.ok(pid > 1);
   cleanup(t).groups.push(pid);
   await closed;
   return { pid, stop: () => stopGroup(pid) };
+}
+
+function isRunning(pid: number) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+async function waitForProgram(t: TestContext, pid: number, expected: string, ready: () => boolean) {
+  const explain = () => t.diagnostic(`program ${pid} is still running but never ${expected}`);
+  t.signal.addEventListener('abort', explain, { once: true });
+  try {
+    while (!ready()) {
+      if (!isRunning(pid) && !ready()) assert.fail(`program ${pid} exited before it ${expected}`);
+      // real-wait: another process makes this condition true
+      await delay(50, undefined, { signal: t.signal });
+    }
+  } finally { t.signal.removeEventListener('abort', explain); }
+}
+
+async function childStartedBy(t: TestContext, pid: number, file: string) {
+  await waitForProgram(t, pid, 'recorded the process it started', () => existsSync(file) && readFileSync(file, 'utf8') !== '');
+  const child = Number(readFileSync(file, 'utf8'));
+  assert.ok(child > 1, `program ${pid} could not start its own process`);
+  return child;
 }
 
 async function computer(t: TestContext, prepare?: (profile: string) => void | Promise<void>) {
@@ -106,7 +132,7 @@ async function computer(t: TestContext, prepare?: (profile: string) => void | Pr
       const started = await startUnderLaunchd(t, file, code);
       pids.add(started.pid);
       const row = only((await capture()).before).get(started.pid);
-      assert.equal(row?.parent, 1);
+      assert.equal(row?.parent, 1, `${file} is not running under launchd; it may have exited while starting`);
       return started;
     },
     include(pid: number) { pids.add(pid); },
@@ -133,16 +159,14 @@ test('an editor built on Electron may open more of its own processes while the p
   const editor = program(apps, 'Editor.app/Contents/MacOS/Electron', 'Editor.app/Contents/Info.plist');
   const mine = await computer(t);
   const child = join(apps, 'child');
-  await mine.run(editor, `setTimeout(() => {
+  const started = await mine.run(editor, `setTimeout(() => {
     const child = require('node:child_process').spawn(process.execPath, ['-e', '${IDLE}'], { stdio: 'ignore' });
     require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid));
   }, 3500); process.once('SIGTERM', () => process.exit()); ${IDLE}`);
   // real-wait: a program counts as already running only when ps shows it started over a second ago
   await delay(2200);
   const startup = await mine.begin();
-  // real-wait: another process creates this file
-  while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
-  mine.include(Number(readFileSync(child, 'utf8')));
+  mine.include(await childStartedBy(t, started.pid, child));
   await mine.finish(startup);
 });
 
@@ -202,10 +226,18 @@ test('a service installed inside the profile and started during the check is sti
 
 const SERVICE = 'remote-desktop-service/state/CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon';
 
+function sharedNodeLibraries() {
+  const { sharedObjects } = process.report.getReport() as unknown as { sharedObjects: string[] };
+  return sharedObjects.filter(file => /^libnode\./.test(basename(file)));
+}
+
 function installService(root: string, name = SERVICE) {
   const file = join(root, name);
   mkdirSync(dirname(file), { recursive: true });
   copyFileSync(process.execPath, file, constants.COPYFILE_FICLONE);
+  for (const library of sharedNodeLibraries()) {
+    copyFileSync(library, join(dirname(file), basename(library)), constants.COPYFILE_FICLONE);
+  }
   return file;
 }
 
@@ -230,10 +262,7 @@ test("Cindy's remote service restarted by launchd during the check does not ask 
   const startup = await mine.begin();
   const started = await mine.run(service, `const child = require('node:child_process').spawn(${JSON.stringify(worker)}, ['-e', '${IDLE}'], { stdio: 'ignore' });
     require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid)); ${IDLE}`);
-  // real-wait: another process creates this file
-  while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
-  const pid = Number(readFileSync(child, 'utf8'));
-  mine.include(pid);
+  mine.include(await childStartedBy(t, started.pid, child));
   mine.launchd(launchdRunning(service, started.pid));
   await mine.finish(startup);
 });
@@ -242,16 +271,14 @@ test('an older remote service that was already running before the check does not
   let service = '';
   const mine = await computer(t, profile => { service = installService(profile, 'remote-desktop-service/state/node'); });
   const child = join(temporary(t, 'cutover-service-'), 'child');
-  await mine.run(service, `setTimeout(() => {
+  const started = await mine.run(service, `setTimeout(() => {
     const child = require('node:child_process').spawn(process.execPath, ['-e', '${IDLE}'], { stdio: 'ignore' });
     require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid));
   }, 3500); ${IDLE}`);
   // real-wait: a program counts as already running only when ps shows it started over a second ago
   await delay(2200);
   const startup = await mine.begin();
-  // real-wait: another process creates this file
-  while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
-  mine.include(Number(readFileSync(child, 'utf8')));
+  mine.include(await childStartedBy(t, started.pid, child));
   await mine.finish(startup);
 });
 
@@ -284,10 +311,7 @@ test("another Cindy program started by the remote service is still refused", mac
   const startup = await mine.begin();
   const started = await mine.run(service, `const child = require('node:child_process').spawn(${JSON.stringify(host)}, ['-e', '${IDLE}'], { stdio: 'ignore' });
     require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid)); ${IDLE}`);
-  // real-wait: another process creates this file
-  while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
-  const pid = Number(readFileSync(child, 'utf8'));
-  mine.include(pid);
+  mine.include(await childStartedBy(t, started.pid, child));
   mine.launchd(launchdRunning(service, started.pid));
   await assert.rejects(mine.finish(startup), RESTART);
 });
@@ -298,8 +322,7 @@ test('the remote service is refused once it changes the profile', mac, async t =
   const settings = join(mine.profile, 'settings.json');
   const startup = await mine.begin();
   const started = await mine.run(service, `require('node:fs').writeFileSync(${JSON.stringify(settings)}, '{"changed":true}'); ${IDLE}`);
-  // real-wait: another process writes this file
-  while (!readFileSync(settings, 'utf8').includes('changed')) await delay(20);
+  await waitForProgram(t, started.pid, 'changed the profile', () => readFileSync(settings, 'utf8').includes('changed'));
   mine.launchd(launchdRunning(service, started.pid));
   await assert.rejects(mine.finish(startup), RESTART);
 });
@@ -334,13 +357,12 @@ test('a child of an old Cindy that is still writing the profile is refused', mac
   const startup = await mine.begin();
   const writer = await mine.run(program(temporary(t, 'cutover-writer-'), 'bin/agent'),
     `setInterval(() => require('node:fs').writeFileSync(${JSON.stringify(settings)}, String(Date.now())), 20); ${IDLE}`);
-  // real-wait: another process writes this file
-  while (lstatSync(settings, { bigint: true }).mtimeNs === started) await delay(20);
+  await waitForProgram(t, writer.pid, 'wrote to the profile', () => lstatSync(settings, { bigint: true }).mtimeNs !== started);
   try { await assert.rejects(mine.finish(startup), RESTART); }
   finally {
     writer.stop();
     // real-wait: launchd, not this process, reaps the program
-    while (spawnSync('/bin/ps', ['-p', String(writer.pid)]).status === 0) await delay(20);
+    while (spawnSync('/bin/ps', ['-p', String(writer.pid)]).status === 0) await delay(20, undefined, { signal: t.signal });
   }
 });
 
@@ -481,9 +503,7 @@ test('clean shutdown with a running remote service still records clean_exit when
   const startup = await mine.begin();
   const started = await mine.run(service, `const child = require('node:child_process').spawn(${JSON.stringify(worker)}, ['-e', '${IDLE}'], { stdio: 'ignore' });
     require('node:fs').writeFileSync(${JSON.stringify(child)}, String(child.pid)); ${IDLE}`);
-  // real-wait: another process creates this file
-  while (!existsSync(child) || !readFileSync(child, 'utf8')) await delay(50);
-  mine.include(Number(readFileSync(child, 'utf8')));
+  mine.include(await childStartedBy(t, started.pid, child));
   mine.launchd(launchdRunning(service, started.pid));
 
   let shutdownLaunchctlCalls = 0;
