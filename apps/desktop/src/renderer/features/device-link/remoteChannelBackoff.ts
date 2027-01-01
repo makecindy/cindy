@@ -122,8 +122,26 @@ function acceptAppReply(deviceId: string, attempt: PeerUpstreamAttemptFence): bo
   return true;
 }
 
+const appAnsweredListeners = new Set<(deviceId: string) => void>();
+
+export function subscribeAppAnswered(listener: (deviceId: string) => void): () => void {
+  appAnsweredListeners.add(listener);
+  return () => { appAnsweredListeners.delete(listener); };
+}
+
+function notifyAppAnswered(deviceId: string): void {
+  for (const listener of appAnsweredListeners) listener(deviceId);
+}
+
 export function noteAppReplySuccess(deviceId: string, attempt: PeerUpstreamAttemptFence): void {
-  if (acceptAppReply(deviceId, attempt)) appNotRunningDevicesStore.clear(deviceId);
+  if (!acceptAppReply(deviceId, attempt)) return;
+  appNotRunningDevicesStore.clear(deviceId);
+  notifyAppAnswered(deviceId);
+}
+
+export function noteAppPush(deviceId: string): void {
+  clearPeerUpstreamDisconnected(deviceId);
+  notifyAppAnswered(deviceId);
 }
 
 export function noteAppReplyFailure(deviceId: string, error: unknown, attempt: PeerUpstreamAttemptFence): boolean {

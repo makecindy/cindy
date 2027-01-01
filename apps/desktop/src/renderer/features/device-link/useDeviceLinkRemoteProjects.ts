@@ -56,6 +56,7 @@ import {
   capturePeerUpstreamAttempt,
   clearAllPeerUpstreamDisconnected,
   clearPeerUpstreamDisconnected,
+  noteAppPush,
   isPeerUpstreamDisconnected,
   isPeerSteadilyUnavailableError,
   isPeerUpgradingError,
@@ -1555,14 +1556,14 @@ export function useDeviceLinkRemoteProjects(
         const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(push.deviceId);
         if (remoteProjectAliases.acceptChanged(push.deviceId, push.ownerStamp, localOwnerStamp,
           () => canBootstrap(push.deviceId, lifecycleEpoch))) {
-          clearPeerUpstreamDisconnected(push.deviceId);
+          noteAppPush(push.deviceId);
           wakeArchivedRetriesRef.current();
           void refreshAliases(push.deviceId, true);
         }
         return;
       }
       if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
-      clearPeerUpstreamDisconnected(push.deviceId);
+      noteAppPush(push.deviceId);
       wakeArchivedRetriesRef.current();
       if (push.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) {
         if (push.ownerStamp) void refreshRecentWorkdirs(push.deviceId, true);

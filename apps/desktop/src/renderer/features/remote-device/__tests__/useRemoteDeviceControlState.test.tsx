@@ -5,7 +5,7 @@ import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { APP_NOT_RUNNING_CONFIRM_MS } from '@cindy/maker-shared/app-not-running-devices';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
-import { clearPeerUpstreamDisconnected } from '@/features/device-link/remoteChannelBackoff';
+import { clearAllPeerUpstreamDisconnected, clearPeerUpstreamDisconnected, noteAppPush } from '@/features/device-link/remoteChannelBackoff';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import type { DeviceLinkDeviceView } from '../../../../shared/deviceLinkIpc';
 import { useRemoteDeviceControlState } from '../useRemoteDeviceControlState';
@@ -189,7 +189,7 @@ it('drops the last task count once the app is known to be closed, but keeps remo
 });
 
 it.each([
-  ['a push', async () => clearPeerUpstreamDisconnected('mac')],
+  ['a push', async () => noteAppPush('mac')],
   ['its task list', async () => { await refreshRemoteDeviceSessions('mac', 'Mac', { maxAttempts: 1 }); }],
 ])('reads the task count again as soon as %s shows the app is back', async (_name, comeBack) => {
   failure = CLOSED;
@@ -210,7 +210,7 @@ it('keeps asking for the task count until it is answered, then stops', async () 
   const view = renderHook(() => useRemoteDeviceControlState(devices));
   await advance(APP_NOT_RUNNING_CONFIRM_MS);
   failure = '[DEVICE_LINK_INVOKE_TIMEOUT] timeout';
-  act(() => clearPeerUpstreamDisconnected('mac'));
+  act(() => noteAppPush('mac'));
   await advance(30_000);
   failure = null;
   statusReply = async () => status(0);
@@ -238,7 +238,7 @@ it.each([
   await advance(100);
   expect(marked()).toEqual(['mac']);
   failure = '[DEVICE_LINK_INVOKE_TIMEOUT] timeout';
-  act(() => clearPeerUpstreamDisconnected('mac'));
+  act(() => noteAppPush('mac'));
   await advance(30_000);
   expect(view.result.current.activityById.mac?.runningTasks).toBeNull();
   failure = null;
@@ -247,20 +247,44 @@ it.each([
   expect(view.result.current.activityById.mac?.runningTasks).toBe(2);
 });
 
-it('asks again when another push arrives while the task count is being read', async () => {
+it('asks again on a later push when an earlier push overtook the task count', async () => {
   failure = CLOSED;
   const view = renderHook(() => useRemoteDeviceControlState(devices));
   await advance(APP_NOT_RUNNING_CONFIRM_MS);
   failure = null;
   statusReply = () => new Promise((resolve) => setTimeout(() => resolve(status(0)), 1_000));
-  act(() => clearPeerUpstreamDisconnected('mac'));
+  const asked = statusReads();
+  act(() => noteAppPush('mac'));
   await advance(500);
-  act(() => clearPeerUpstreamDisconnected('mac'));
-  await advance(30_000);
+  act(() => noteAppPush('mac'));
+  await advance(1_000);
+  act(() => noteAppPush('mac'));
+  await advance(0);
+  expect(statusReads()).toBe(asked + 1);
   statusReply = null;
-  act(() => view.result.current.refreshActive());
+  await advance(15_000);
+  act(() => noteAppPush('mac'));
   await advance(0);
   expect(view.result.current.activityById.mac?.runningTasks).toBe(2);
+  await advance(15_000);
+  act(() => noteAppPush('mac'));
+  await advance(0);
+  expect(statusReads()).toBe(asked + 2);
+});
+
+it.each([
+  ['the computer goes offline or is removed', () => clearPeerUpstreamDisconnected('mac')],
+  ['the account changes', () => clearAllPeerUpstreamDisconnected()],
+])('sends nothing when the mark is cleared because %s', async (_name, clear) => {
+  failure = CLOSED;
+  renderHook(() => useRemoteDeviceControlState(devices));
+  await advance(APP_NOT_RUNNING_CONFIRM_MS);
+  expect(marked()).toEqual(['mac']);
+  const asked = invoke.mock.calls.length;
+  act(clear);
+  await advance(60_000);
+  expect(marked()).toEqual([]);
+  expect(invoke).toHaveBeenCalledTimes(asked);
 });
 
 it('stops checking once the device page closes', async () => {

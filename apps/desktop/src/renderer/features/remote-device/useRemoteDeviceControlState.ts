@@ -19,6 +19,7 @@ import {
   latestAppReplySentOrder,
   noteAppReplyFailure,
   noteAppReplySuccess,
+  subscribeAppAnswered,
 } from '@/features/device-link/remoteChannelBackoff';
 import { toast } from '@/lib/toast';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
@@ -53,7 +54,7 @@ export function useRemoteDeviceControlState(
   const probeEpochRef = useRef<Map<string, number>>(new Map());
   const inflightEpochRef = useRef<Map<string, number>>(new Map());
   const runningTasksRef = useRef<Map<string, { sentOrder: number; count: number | null }>>(new Map());
-  const awaitingTaskCountRef = useRef<Set<string>>(new Set());
+  const awaitingTaskCountRef = useRef<Map<string, number>>(new Map());
   const confirmTimersRef = useRef<Map<string, number>>(new Map());
   const lastFocusRefreshRef = useRef(0);
   const prevLocalViewerIdsRef = useRef<Set<string>>(new Set());
@@ -153,11 +154,15 @@ export function useRemoteDeviceControlState(
       for (const deviceId of new Set([...previous, ...marked])) {
         if (previous.has(deviceId) === marked.has(deviceId)) continue;
         setRunningTasks(deviceId, latestAppReplySentOrder(deviceId), null);
-        awaitingTaskCountRef.current.add(deviceId);
-        if (!marked.has(deviceId)) queueMicrotask(() => readAwaitedTaskCountRef.current(deviceId));
+        awaitingTaskCountRef.current.set(deviceId, -Infinity);
       }
     });
   }, [setRunningTasks]);
+
+  useEffect(
+    () => subscribeAppAnswered((deviceId) => queueMicrotask(() => readAwaitedTaskCountRef.current(deviceId))),
+    [],
+  );
 
   const readMachineStatus = useCallback(
     async (deviceId: string): Promise<void> => {
@@ -290,8 +295,10 @@ export function useRemoteDeviceControlState(
   );
 
   readAwaitedTaskCountRef.current = (deviceId) => {
-    if (!mountedRef.current || !awaitingTaskCountRef.current.has(deviceId)) return;
+    const lastReadAt = awaitingTaskCountRef.current.get(deviceId);
+    if (!mountedRef.current || lastReadAt === undefined || Date.now() - lastReadAt < PROBE_COOLDOWN_MS) return;
     if (!probeTargetsRef.current.some((item) => item.deviceId === deviceId)) return;
+    awaitingTaskCountRef.current.set(deviceId, Date.now());
     void readMachineStatus(deviceId);
   };
 
