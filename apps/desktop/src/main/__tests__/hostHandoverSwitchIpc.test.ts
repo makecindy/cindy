@@ -35,6 +35,7 @@ let beta: boolean;
 let chosen: boolean;
 let started: boolean;
 let failed: boolean;
+let outsideApplications: boolean;
 const tempDirs: string[] = [];
 const makeTempDir = () => {
   const dir = mkdtempSync(join(tmpdir(), 'handover-switch-ipc-'));
@@ -47,6 +48,7 @@ const current = (offered = true) => ({
   beta: () => beta,
   chosen: () => chosen,
   started: () => started,
+  outsideApplications: () => outsideApplications,
   withdrawn: () => false,
   failed: () => failed,
   abandon: vi.fn(),
@@ -55,7 +57,7 @@ const current = (offered = true) => ({
 const call = (name: string, value?: unknown) => mocks.handlers.get(`update-host-switch-${name}`)!({}, value);
 
 beforeEach(() => {
-  open = chosen = started = failed = false;
+  open = chosen = started = failed = outsideApplications = false;
   beta = true;
   mocks.userData = '';
   mocks.handlers.clear();
@@ -115,6 +117,21 @@ it('tells that the switch waits for the next start only while it is on', () => {
   expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'unsent' });
   mocks.postponedReason.mockReturnValue('busy');
   expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'busy' });
+  expect(call('set', false)).toEqual({ enabled: false, failed: false, postponed: false });
+});
+
+it('reports not-in-applications ahead of other postpone reasons while enabled and not yet started', () => {
+  mocks.installed.mockReturnValue(current());
+  registerHandoverSwitchIpc(true);
+  outsideApplications = true;
+  expect(call('get')).toEqual({ enabled: false, failed: false, postponed: false });
+  expect(call('set', true)).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'not-in-applications' });
+  mocks.postponed.mockReturnValue(true);
+  mocks.postponedReason.mockReturnValue('busy');
+  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'not-in-applications' });
+  started = true;
+  expect(call('get')).toEqual({ enabled: true, failed: false, postponed: true, postponedReason: 'busy' });
+  started = false;
   expect(call('set', false)).toEqual({ enabled: false, failed: false, postponed: false });
 });
 

@@ -218,7 +218,7 @@ describe('runQuitDisposers', () => {
     return imRegistration;
   }
 
-  it.each(['recheck', 'both', 'mismatch', 'legacy', 'routines', 'custom-version', 'postponed', 'success', 'retire', 'launch', 'withdrawn', 'withdrawn-late'])(
+  it.each(['recheck', 'both', 'mismatch', 'legacy', 'routines', 'custom-version', 'postponed', 'outside-applications', 'success', 'retire', 'launch', 'withdrawn', 'withdrawn-late'])(
     'settles IM once before post-async cleanup during handover (%s)', async mode => {
       vi.useFakeTimers();
       const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
@@ -238,7 +238,7 @@ describe('runQuitDisposers', () => {
       let withdrawn = mode === 'withdrawn';
       const pendingManagedRetirement = vi.fn(() => {
         if (mode === 'recheck' || mode === 'both') throw refused;
-        return ['mismatch', 'legacy', 'routines', 'custom-version', 'postponed'].includes(mode) ? undefined : proceed;
+        return ['mismatch', 'legacy', 'routines', 'custom-version', 'postponed', 'outside-applications'].includes(mode) ? undefined : proceed;
       });
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
@@ -255,7 +255,7 @@ describe('runQuitDisposers', () => {
       const cliRestoreSelection = vi.fn();
       const deps = {
         onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
-        hasManagedRetirement: () => !['legacy', 'routines', 'custom-version', 'postponed'].includes(mode),
+        hasManagedRetirement: () => !['legacy', 'routines', 'custom-version', 'postponed', 'outside-applications'].includes(mode),
         managedSwitchPostponed: () => mode === 'postponed',
         prepareCustomVersionForHandoverWithRollback: () => ({
           ready: mode !== 'custom-version',
@@ -265,7 +265,7 @@ describe('runQuitDisposers', () => {
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
         app: { isPackaged: true, getPath: () => watchdogTmpDir, hasSingleInstanceLock: () => true },
         isAppSessionBoundaryPending: () => false,
-        installedHandoverSwitch: () => ({ withdrawn: () => withdrawn }), reopenAfterFailedSwitch,
+        installedHandoverSwitch: () => ({ withdrawn: () => withdrawn, outsideApplications: () => mode === 'outside-applications' }), reopenAfterFailedSwitch,
         getActiveAppSession: () => ({ dataOwnerId: 'synthetic', generation: 1 }),
         fs: { existsSync: () => mode === 'launch' },
         path: { join },
@@ -276,7 +276,7 @@ describe('runQuitDisposers', () => {
       onQuit('after-im', after, 'post-async');
       const quitting = runQuitDisposers();
       await vi.advanceTimersByTimeAsync(0);
-      const ordinary = ['recheck', 'both', 'mismatch', 'routines', 'custom-version', 'postponed', 'withdrawn'].includes(mode);
+      const ordinary = ['recheck', 'both', 'mismatch', 'routines', 'custom-version', 'postponed', 'outside-applications', 'withdrawn'].includes(mode);
       expect(stopImConnection.mock.calls).toEqual([[ordinary ? 'quit' : 'profile-handover']]);
       expect(after).not.toHaveBeenCalled();
       expect(proceed).not.toHaveBeenCalled();
