@@ -412,7 +412,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
     const since = { waitingForTurn: Date.now() };
     const busy = members.some((member) => isMemberBusy(member.id));
     const queued = await hasQueuedInput(scope, members);
-    if (!partial && (await hasUnreadableQueue(scope, members))) throw new Error('MIGRATION_TASK_QUEUED');
+    await refuseUnreadableQueue(scope, members, partial);
     if (busy)
       return queued
         ? { ...since, waitingFor: 'queue', ...(partial ? { mayCarryQueue: true as const } : {}) }
@@ -433,10 +433,10 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       if ((await persistedQueuedInputState(scope, member.id)) === 'queued') return true;
     return false;
   }
-  async function hasUnreadableQueue(scope: Scope, members: SourceSession[]): Promise<boolean> {
+  async function refuseUnreadableQueue(scope: Scope, members: SourceSession[], partial: boolean): Promise<void> {
+    if (partial) return;
     for (const member of members)
-      if ((await persistedQueuedInputState(scope, member.id)) === 'corrupt') return true;
-    return false;
+      if ((await persistedQueuedInputState(scope, member.id)) === 'corrupt') throw new Error('MIGRATION_TASK_QUEUED');
   }
   function isMemberBusy(sessionId: string): boolean {
     return (
@@ -683,6 +683,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           throw new Error('MIGRATION_UNSUPPORTED');
         const external = caps.externalTranscripts === true;
         const partial = !!record.move && caps.anyModel === true;
+        await refuseUnreadableQueue(scope, members, partial);
         record.packed = partial ? { partial: true } : {};
         const packingLess = (step: string, error?: unknown) =>
           log.warn('task move leaves something behind', {
@@ -773,6 +774,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         await sourceBoundary!.drain();
         if (JSON.stringify(await inspectSource()) !== sourceRevision)
           throw new Error('MIGRATION_SOURCE_CHANGED');
+        await refuseUnreadableQueue(scope, members, partial);
         const queued = partial ? await queuedInputForMove(scope, members) : undefined;
         const left: LeftBehind = {
           ...(projectsLeft.length ? { projects: projectsLeft.slice(0, MAX_LISTED_PROJECTS) } : {}),
@@ -1151,7 +1153,14 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           live.committing = false;
           live.progress = undefined;
           await cleanupOutgoing(copyScope, r);
-          Object.assign(r, { ...lighter, stage: 'preparing' });
+          Object.assign(r, {
+            ...lighter,
+            stage: 'preparing',
+            confirming: undefined,
+            error: undefined,
+            errorPath: undefined,
+            errorSize: undefined,
+          });
           saveOutgoing(scope, { ...r, kind: 'outgoing' });
         };
         const pack = async (r: MigrationHandoff) => {
@@ -1258,17 +1267,21 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       .finally(() => {
         running.delete(key);
         const at = Date.now();
-        const checks = moveChecks.get(key)?.count ?? 0;
-        if (attempted) moveChecks.set(key, { at, count: check ? checks + 1 : 0 });
-        else if (check) moveChecks.set(key, { at, count: checks });
+        const checks = checksFor(scope, record)?.count ?? 0;
+        if (attempted) moveChecks.set(key, { at, count: check ? checks + 1 : 0, moveId: record.id });
+        else if (check) moveChecks.set(key, { at, count: checks, moveId: record.id });
         else stalledSince.set(`${scope.root}:${record.id}`, at);
         notifyMove(record);
         if (resumed) void waitingMoves.settle(resumed);
       });
   }
+  function checksFor(scope: Scope, record: MigrationHandoff): MoveChecks | undefined {
+    const checks = moveChecks.get(`${scope.root}:${record.sessionId}`);
+    return checks?.moveId === record.id ? checks : undefined;
+  }
   function interruptedBeforeSending(scope: Scope, record: MigrationHandoff): boolean {
     if (record.stage !== 'preparing' || record.waitingForTurn) return false;
-    if (moveChecks.has(`${scope.root}:${record.sessionId}`)) return false;
+    if (checksFor(scope, record)) return false;
     const key = `${scope.root}:${record.id}`;
     const since = stalledSince.get(key) ?? Date.now();
     stalledSince.set(key, since);
@@ -1276,7 +1289,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   }
   function dueMoveCheck(scope: Scope, record: MigrationHandoff): MoveCheck | null {
     if (record.stage !== 'transferring' || (record.error && !record.confirming)) return null;
-    return nextMoveCheck(moveChecks.get(`${scope.root}:${record.sessionId}`), Date.now());
+    return nextMoveCheck(checksFor(scope, record), Date.now());
   }
 
   async function finalizeMove(scope: Scope, id: string, sessionId: string): Promise<void> {

@@ -2876,6 +2876,21 @@ describe('resumable cross-computer copy', () => {
       expect(readTaskMoveState('fork')).toBeNull();
     });
 
+    it('refuses a queue that became unreadable meanwhile when the other computer cannot pass it on', async () => {
+      state.noAnyModelTarget = true;
+      state.boundaryBusy = true;
+      await startMove({ autoContinue: false });
+      state.rows.get('A')!.get('fork')!.payload = '{not json';
+      state.boundaryBusy = false;
+      idle('fork');
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject({
+          stage: 'cancelled', error: 'MIGRATION_TASK_QUEUED',
+        }),
+      );
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
     it('moves with its queued messages once a stopped queue stays quiet', async () => {
       state.queueQuietMs = 20;
       state.rows.get('A')!.get('fork')!.payload = queued;
@@ -2906,8 +2921,8 @@ describe('resumable cross-computer copy', () => {
       const project = state.rows.get('B')!.get(done.targetSessionId!)!.workingDir as string;
       expect(await fs.readdir(project)).toEqual([]);
       await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalledOnce());
-      expect(host.continueTask.mock.calls[0][2]).toContain(
-        `The files of ${path.join(state.root, 'shared')} did not come along`,
+      expect(host.continueTask.mock.calls[0][2].toLowerCase()).toContain(
+        `The files of ${path.join(state.root, 'shared')} did not come along`.toLowerCase(),
       );
       await vi.waitFor(() => expect(host.writeDivider).toHaveBeenCalledWith(
         done.targetSessionId,

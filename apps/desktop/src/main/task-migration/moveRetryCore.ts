@@ -15,6 +15,7 @@ export type MoveCheck = 'receipt' | 'resend';
 export interface MoveChecks {
   at: number;
   count: number;
+  moveId?: string;
 }
 
 export function nextMoveCheck(checks: MoveChecks | undefined, now: number): MoveCheck | null {
