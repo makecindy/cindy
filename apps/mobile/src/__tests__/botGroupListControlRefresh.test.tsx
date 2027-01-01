@@ -355,7 +355,7 @@ vi.mock('@/session/useMobileLocalAttachments', () => ({
   useMobileLocalAttachments: () => ({
     pendingUploads: [], pastePlaceholderCount: 0, getUploadedAttachmentId: () => undefined,
     addImages: vi.fn(), addDocument: vi.fn(), addPastedImages: vi.fn(), beginPastePlaceholders: vi.fn(),
-    failPastePlaceholders: vi.fn(), clearPastePlaceholders: vi.fn(), enqueueUploads: vi.fn(), removePendingUpload: vi.fn(), retryPendingUpload: vi.fn(),
+    failPastePlaceholders: vi.fn(), settlePastePlaceholders: vi.fn(), enqueueUploads: vi.fn(), removePendingUpload: vi.fn(), retryPendingUpload: vi.fn(),
     waitForPendingUploads: vi.fn(), releaseUploadedSources: vi.fn(), getPendingUploadCount: () => 0, insertUploadedAttachment: (c: any[]) => c,
   }),
 }));

@@ -298,21 +298,23 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     }
   });
 
-  it('clears in-flight paste placeholders silently without firing the timeout error', async () => {
-    vi.useFakeTimers();
-    try {
-      const harness = mount('session-a');
-      act(() => harness.latest().beginPastePlaceholders(2));
-      expect(harness.latest().pastePlaceholderCount).toBe(2);
-      const waitPromise = harness.latest().waitForPendingUploads();
-      act(() => harness.latest().clearPastePlaceholders());
-      expect(harness.latest().pastePlaceholderCount).toBe(0);
-      await expect(waitPromise).resolves.toEqual({ failedCount: 0, abandoned: false });
-      act(() => { vi.advanceTimersByTime(61_000); });
-      expect(harness.options.onError).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+  it('settles one paste batch at a time without the failure message so a later batch keeps its placeholder', async () => {
+    const harness = mount('session-a');
+    act(() => harness.latest().beginPastePlaceholders(2));
+    act(() => harness.latest().beginPastePlaceholders(1));
+    expect(harness.latest().pastePlaceholderCount).toBe(3);
+    let settled = false;
+    const waitPromise = harness.latest().waitForPendingUploads().then((result) => { settled = true; return result; });
+    act(() => harness.latest().settlePastePlaceholders());
+    expect(harness.latest().pastePlaceholderCount).toBe(1);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    act(() => harness.latest().settlePastePlaceholders());
+    expect(harness.latest().pastePlaceholderCount).toBe(0);
+    await expect(waitPromise).resolves.toEqual({ failedCount: 0, abandoned: false });
+    act(() => harness.latest().settlePastePlaceholders());
+    expect(harness.latest().pastePlaceholderCount).toBe(0);
+    expect(harness.options.onError).not.toHaveBeenCalled();
   });
 
   it('puts selected photos in the tray and closes the context panel before their originals load', async () => {
