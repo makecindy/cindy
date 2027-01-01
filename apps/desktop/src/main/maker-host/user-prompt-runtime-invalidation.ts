@@ -58,7 +58,6 @@ interface ColdCodexMarkerSweep {
   outcome: () => ColdCodexMarkerSweepOutcome;
   trackLiveClear: (id: string, clearing: Promise<void>) => Promise<void>;
   unconfirmed: () => ReadonlySet<string>;
-  whenCurrentScan: (prepare: () => Promise<void>) => Promise<void>;
   supersede: () => void;
 }
 
@@ -140,13 +139,6 @@ function startColdCodexMarkerSweep(
   let unconfirmedIds = new Set(pendingCodexMarkerInvalidations);
   let liveClears: Promise<void>[] = [];
   let scanGeneration = 0;
-  const whenCurrentScan = (prepare: () => Promise<void>): Promise<void> => {
-    const generation = scanGeneration;
-    return Promise.resolve().then(() => {
-      if (scanGeneration === generation) return prepare();
-      throw supersededError();
-    });
-  };
   const run = (): Promise<void> => {
     liveClears = [];
     const runGeneration = ++scanGeneration;
@@ -154,10 +146,15 @@ function startColdCodexMarkerSweep(
       assertCurrent?.();
       if (scanGeneration !== runGeneration) throw supersededError();
     };
+    const whenRunCurrent = (prepare: () => Promise<void>): Promise<void> =>
+      Promise.resolve().then(() => {
+        if (scanGeneration === runGeneration) return prepare();
+        throw supersededError();
+      });
     const liveIds = new Set(maker.listActiveSessions().map((session) => session.id));
     for (const id of unconfirmedIds) liveIds.delete(id);
     const unconfirmed = [...unconfirmedIds];
-    return sweepColdCodexMarkers(maker, assertRunCurrent, liveIds, unconfirmed, whenCurrentScan).then((outcome) => {
+    return sweepColdCodexMarkers(maker, assertRunCurrent, liveIds, unconfirmed, whenRunCurrent).then((outcome) => {
       assertRunCurrent();
       lastOutcome = outcome;
       unconfirmedIds = new Set(outcome.writeFailedIds);
@@ -206,7 +203,6 @@ function startColdCodexMarkerSweep(
     outcome: () => lastOutcome,
     trackLiveClear,
     unconfirmed: () => unconfirmedIds,
-    whenCurrentScan,
     supersede: () => {
       scanGeneration += 1;
     },

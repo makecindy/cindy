@@ -38,12 +38,12 @@ describe('captureHostPersonalization', () => {
     expect(opts.startupUserPromptRevision).toBe('rev-3');
   });
 
-  it('调用方传来的 revision 已过时时即使文本以新保存值开头也不钉（Codex P2）', async () => {
+  it('调用方传来的 revision 已过时时仍保留它以便下一次保存判定失效', async () => {
     personalization.readStartupPersonalization.mockResolvedValue({ userPrompt: 'saved', revision: 'rev-3' });
     const opts = start({ userPrompt: 'saved\n\nstale continuation', userPromptRevision: 'rev-2' });
     await captureHostPersonalization(opts);
     expect(opts.userPrompt).toBe('saved\n\nstale continuation');
-    expect(opts.startupUserPromptRevision).toBeUndefined();
+    expect(opts.startupUserPromptRevision).toBe('rev-2');
   });
 
   it('调用方未带 revision 且文本与保存值不相等时不靠前缀推断', async () => {
@@ -61,11 +61,11 @@ describe('captureHostPersonalization', () => {
     expect(opts.startupUserPromptRevision).toBeUndefined();
   });
 
-  it('权威快照尚未就绪时不钉 revision', async () => {
+  it('权威快照尚未就绪时仍保留调用方传入的 revision', async () => {
     personalization.readStartupPersonalization.mockResolvedValue({ userPrompt: '', revision: null });
     const opts = start({ userPrompt: '', userPromptRevision: 'rev-3' });
     await captureHostPersonalization(opts);
-    expect(opts.startupUserPromptRevision).toBeUndefined();
+    expect(opts.startupUserPromptRevision).toBe('rev-3');
   });
 
   it('调用方已显式给出 revision 时不覆盖', async () => {

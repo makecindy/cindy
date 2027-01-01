@@ -20,10 +20,10 @@ export async function captureHostPersonalization(opts: HostPersonalizationStart)
   opts.userPrompt = userPrompt;
   if (opts.startupUserPromptRevision === undefined) {
     const suppliedRevision = opts.userPromptRevision;
-    opts.startupUserPromptRevision = typeof snapshot.revision === 'string' && (
-      suppliedRevision === snapshot.revision
-      || (suppliedRevision === undefined && userPrompt === snapshot.userPrompt)
-    ) ? snapshot.revision : undefined;
+    opts.startupUserPromptRevision = typeof suppliedRevision === 'string'
+      ? suppliedRevision
+      : typeof snapshot.revision === 'string' && userPrompt === snapshot.userPrompt
+        ? snapshot.revision : undefined;
   }
   opts.hostStartupPreferences = {
     userPrompt,
