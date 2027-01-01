@@ -6,6 +6,7 @@ import { GROUP_MENTION_GEOMETRY_STAGES, GROUP_MENTION_QA_IDS, groupMentionQaFixt
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import { getActiveAppSession, LOCAL_DATA_OWNER_ID } from '../appSessionState.js';
 import { isUiMockDataEnabled } from '../localDb/uiMockSeed.js';
+import { watchPath } from '../pathWatch.js';
 import type { BotGroupDetail, BotGroupMessageView, ChatServerApi } from '../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from './botGroupChatService.js';
 
@@ -89,7 +90,7 @@ function withPersonalMentionUiMock(service: BotGroupChatService, deps: BotGroupC
   const watched = readMentionStage();
   if (watched !== undefined) {
     const directory = path.join(app.getPath('userData'), 'ui-mock');
-    const watcher = fs.watch(directory, { persistent: false }, (_event, file) => {
+    const watcher = watchPath(directory, { persistent: false }, (_event, file) => {
       if (file !== 'group-mentions.json') return;
       const stage = readMentionStage();
       if (stage === undefined) return;

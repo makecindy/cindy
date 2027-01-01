@@ -21,6 +21,7 @@ vi.mock('../../logger', () => ({
 
 import { BrowserWindow } from 'electron';
 
+import { setPathWatchBackend } from '../../pathWatch';
 import { watchOmarchyTheme } from '../omarchy';
 import { broadcastLocalThemes, startOmarchyThemeSync } from '../register';
 
@@ -62,6 +63,21 @@ describe('Omarchy 换主题实时推送', () => {
     } finally {
       watcher?.close();
     }
+  });
+
+  it('监听恢复后不知道漏了哪个文件时重新读取主题，其他文件不触发', () => {
+    switchOmarchyTheme();
+    let notify: (event: string, filename: string | null) => void = () => undefined;
+    const watcher = { close: vi.fn(), on: vi.fn(), once: vi.fn(), off: vi.fn() };
+    const restore = setPathWatchBackend((_target, _options, listener) => { notify = listener; return watcher as never; });
+    try {
+      const onSwitch = vi.fn();
+      watchOmarchyTheme(onSwitch);
+      notify('rename', 'wallpaper');
+      expect(onSwitch).not.toHaveBeenCalled();
+      notify('rename', null);
+      expect(onSwitch).toHaveBeenCalledOnce();
+    } finally { restore(); }
   });
 
   it.skipIf(cannotDenyAccess)('监听启动失败只记日志，不中断注册', () => {

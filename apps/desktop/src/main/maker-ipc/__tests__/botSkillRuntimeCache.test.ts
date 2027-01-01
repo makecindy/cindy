@@ -4,6 +4,7 @@ import os, { platform } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cachedBotSkillRuntime, disposeBotSkillRuntimeCache, invalidateBotSkillRuntime } from '../botSkillRuntimeCache';
+import { setPathWatchBackend } from '../../pathWatch';
 import { projectBotSkillMounts } from '../botSkillRuntimeProjection';
 
 const warn = vi.hoisted(() => vi.fn());
@@ -50,6 +51,31 @@ it('finishes owner disposal and detaches its listener when a watcher never emits
     watcher.emit('close');
     vi.useRealTimers();
   }
+});
+
+it('rebuilds instead of reusing a result while the Skill folder is not being watched', async () => {
+  const watchers: Array<EventEmitter & { live: boolean; close(): void }> = [];
+  const restore = setPathWatchBackend(() => {
+    const watcher = Object.assign(new EventEmitter(), { live: true, close() { watcher.emit('close'); } });
+    watchers.push(watcher);
+    return watcher;
+  });
+  try {
+    await fs.writeFile(path.join(root, 'SKILL.md'), 'fixture');
+    const build = vi.fn(async () => ({ ...projection('fixture'), artifacts: [] }));
+    await cachedBotSkillRuntime(root, build);
+    await cachedBotSkillRuntime(root, build);
+    expect(build).toHaveBeenCalledTimes(1);
+    const opened = watchers.length;
+    watchers[0]!.live = false;
+    await cachedBotSkillRuntime(root, build);
+    await cachedBotSkillRuntime(root, build);
+    expect(build).toHaveBeenCalledTimes(3);
+    watchers[0]!.live = true;
+    await cachedBotSkillRuntime(root, build);
+    expect(build).toHaveBeenCalledTimes(3);
+    expect(watchers).toHaveLength(opened);
+  } finally { restore(); }
 });
 
 it('keeps query artifacts separate from runtime mounts and invalidates both on a Skill write', async () => {

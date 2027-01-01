@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createModelRequestIdentity, MODEL_REQUEST_USAGE } from '@cindy/maker-core/tool-lifecycle';
 
@@ -35,6 +34,7 @@ import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixtur
 import { createGhostSessionNotifier } from '../ghostTaskObserversCore.js';
 import { createSubscriptionGatewayReader } from '../runtimePluginHostCore.js';
 import { GhostNotificationIndex } from '../ghostNotificationIndex.js';
+import { setPathWatchBackend, type PathWatchBackend } from '../../pathWatch.js';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
 import { decodeCursor } from '@cindy/mcps/history-cursor';
 import { GHOST_COMPOSER_STATE_TOPIC, GHOST_COMPOSER_STATE_EVENT, type GhostComposerState } from '@cindy/plugin-protocol';
@@ -743,7 +743,8 @@ const TURN_DATA = { sessionId: 's1', agent: 'claude-code' };
 
 describe('asynchronous notification discovery', () => {
   it.each(['created', 'archived', 'switched', 'updated'] as const)('scans once per %s event without filesystem watchers', async (kind) => {
-    const watch = vi.spyOn(fs, 'watch').mockImplementation(() => { throw new Error('watch unavailable'); });
+    const watch = vi.fn<PathWatchBackend>(() => { throw new Error('watch unavailable'); });
+    const restoreWatch = setPathWatchBackend(watch);
     const subscriber = ghost('a', { topics: ['session'] });
     const scan = vi.fn(async () => [subscriber]);
     const index = new GhostNotificationIndex({ roots: () => [process.cwd()], scan });
@@ -766,7 +767,7 @@ describe('asynchronous notification discovery', () => {
       expect(scan).toHaveBeenCalledTimes(2);
     } finally {
       index.dispose();
-      watch.mockRestore();
+      restoreWatch();
     }
   });
 

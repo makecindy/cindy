@@ -99,6 +99,20 @@ export { app, wire };`,
   assert.equal(bad.filter((h) => h.rule === 'sharedCoreNoElectron').length, 4);
 });
 
+test('noMainProcessFsWatch keeps directory watches out of the desktop main process', () => {
+  const count = (rel, code) => scanFileSource(rel, code).filter((h) => h.rule === 'noMainProcessFsWatch').length;
+  const direct = `import { watch as observe, promises as io } from 'node:fs';
+import fs from 'fs';
+import * as all from 'node:fs/promises';
+fs.watch('a'); all.watch('b'); io.watch('c'); fs['watch']('d'); fs.promises.watch('e');
+new WorkdirWatchManager(() => {});`;
+  assert.equal(count('apps/desktop/src/main/foo.ts', direct), 7);
+  assert.equal(count('apps/desktop/src/main/pathWatch.ts', direct), 0);
+  assert.equal(count('apps/host/src/foo.ts', direct), 0);
+  assert.equal(count('apps/desktop/src/main/foo.ts', `import fs, { watchFile, type FSWatcher } from 'node:fs';
+fs.watchFile('a', () => {}); relay.watch(1); new WorkdirWatchManager(() => {}, watchPath);`), 0);
+});
+
 test('browserWindowSecurity accepts createSecureWebPreferences and rejects missing, weakened, or trailing-spread overrides', () => {
   const goodFactory = scanFileSource(
     'apps/desktop/src/main/w.ts',

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { promises as fs, statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from 'node:fs';
+import { promises as fs, statSync, unwatchFile, watchFile, type Stats } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -24,6 +24,7 @@ import {
   type PiPackageView,
 } from '../../shared/piPackages.js';
 import { createLogger } from '../logger.js';
+import { watchPath, type PathWatcher } from '../pathWatch.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import {
@@ -148,7 +149,7 @@ let lastNotifiedRuntimeChangeToken: string | null | undefined;
 let lastExternallyNotifiedRuntimeChangeToken: string | null | undefined;
 let changeTokenReadInFlight: Promise<void> | undefined;
 let changeTokenReadQueued = false;
-let changeTokenDirectoryWatcher: FSWatcher | undefined;
+let changeTokenDirectoryWatcher: PathWatcher | undefined;
 let changeTokenDirectoryIdentity: string | undefined;
 const changeTokenWatchListener = () => {
   detachReplacedChangeTokenDirectoryWatcher();
@@ -375,10 +376,10 @@ function stopPiPackageChangeTokenWatcher(): void {
 
 function watchPiPackageChangeTokenDirectory(): void {
   if (!changeTokenWatcherActive || changeTokenDirectoryWatcher) return;
-  let watcher: FSWatcher;
+  let watcher: PathWatcher;
   const directoryName = path.basename(packageHome());
   try {
-    watcher = watch(packageHome(), { persistent: false }, (_event, fileName) => {
+    watcher = watchPath(packageHome(), { persistent: false }, (_event, fileName) => {
       const name = fileName ? String(fileName) : null;
       if (name === directoryName) {
         if (changeTokenDirectoryWatcher === watcher) {
