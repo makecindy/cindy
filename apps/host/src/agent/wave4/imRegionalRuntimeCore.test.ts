@@ -730,6 +730,10 @@ test('SSE disconnect during take startup failure still retires cleanly so Deskto
   const f = await fixture(t);
   f.state.fail = true;
   const takePromise = f.a.request('take');
+  await eventually(async () => {
+    const taken = f.gate.ledgerTail();
+    assert.ok(taken?.epoch === 2 && taken.holder === 'host');
+  });
   f.a.stop();
   await assert.rejects(takePromise);
 
