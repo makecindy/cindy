@@ -12,6 +12,7 @@ import { trackTaskExecutionProcess } from '../process-monitor/codex-process-regi
 import { gitPathOutput } from '../worktree/gitPathOutput.js';
 import { ensureManagedWorktreeExcluded } from '../worktree/managedWorktreeExclude.js';
 import type { DeviceShareAction, DeviceShareWorkspace } from './deviceShareCore.js';
+import { isInsideCanonicalRoot } from './deviceSharePathCore.js';
 
 function unavailable(): never { throw new Error('DEVICE_SHARE_WORKSPACE_UNAVAILABLE'); }
 
@@ -347,7 +348,7 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     const cwd = await directory(projectRoot ?? value);
     if (projectRoot && (!path.isAbsolute(value) || !inside(cwd, value))) unavailable();
     const task = projectRoot ? await directory(value) : cwd;
-    if (projectRoot && (cwd !== projectRoot || !inside(cwd, task) || !policy.directories.includes(cwd))) unavailable();
+    if (projectRoot && (cwd !== projectRoot || !isInsideCanonicalRoot(cwd, task) || !policy.directories.includes(cwd))) unavailable();
     if (!projectRoot && process.platform === 'linux' && (cwd !== value || !policy.directories.includes(value))) unavailable();
     if (!worktreeId) return { cwd: task };
     if (!/^[a-f0-9]{64}$/.test(worktreeId)) unavailable();
@@ -374,7 +375,7 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     if (result.code !== 0) unavailable();
     const nested = await directory(path.join(worktreeProjectRoot, relative));
     if (await directory(target) !== target || await directory(worktreeProjectRoot) !== worktreeProjectRoot
-      || !inside(worktreeProjectRoot, nested)) unavailable();
+      || !isInsideCanonicalRoot(worktreeProjectRoot, nested)) unavailable();
     return { cwd: nested, worktreeProjectRoot };
   },
   async run(value, action, root, signal, restrictReads = false) {
@@ -383,7 +384,7 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     if (action.kind === 'shell') {
       const win = process.platform === 'win32';
       const shellDir = action.cwd ? await directory(action.cwd) : cwd;
-      if (!inside(cwd, shellDir)) unavailable();
+      if (!isInsideCanonicalRoot(cwd, shellDir)) unavailable();
       const program = win ? await resolveInstalledPowerShell() : '/bin/sh';
       if (!program) unavailable();
       const result = await execute(shellDir, root, program,
@@ -400,11 +401,11 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     if (process.platform !== 'win32' && process.platform !== 'darwin') unavailable();
     if (restrictReads) {
       if (action.kind !== 'read' && action.kind !== 'list' && action.kind !== 'stat') unavailable();
-      if (await directory(root) !== root || !inside(root, cwd)) unavailable();
+      if (await directory(root) !== root || !isInsideCanonicalRoot(root, cwd)) unavailable();
       const target = path.resolve(cwd, action.path);
       if (!inside(root, target)) unavailable();
       const resolved = await realpath(target);
-      if (!inside(root, resolved)) unavailable();
+      if (!isInsideCanonicalRoot(root, resolved)) unavailable();
       signal.throwIfAborted();
       return { text: await nativeFile(cwd, { ...action, path: resolved }, signal) };
     }
