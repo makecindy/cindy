@@ -27,13 +27,13 @@ import {
   __testing as dataOwnerTesting,
 } from '@/contexts/dataOwnerGeneration';
 import type { Message, Session } from '@/lib/ccAgent.types';
+import { closeUnclosedCodeFences } from '@/lib/markdownCodeFences';
 import {
   ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
   formatAsyncQuestionSupplement,
 } from '@cindy/maker-shared/interaction';
 import {
   buildExportableMarkdownSections,
-  closeUnclosedCodeFences,
   exportSessionMarkdown,
   formatExportableMarkdownSection,
 } from '../sessionMarkdownExport';
@@ -970,12 +970,20 @@ describe('exportSessionMarkdown', () => {
     expect(saved).not.toContain('\\\\[1');
   });
 
-  it('renders entity-like attachment names literally in exported markdown', async () => {
+  it.each([
+    { scenario: 'no body', body: '', renderedBody: '' },
+    { scenario: 'plain body', body: 'Please review', renderedBody: '<p>Please review</p>\n' },
+    {
+      scenario: 'unclosed code fence',
+      body: '```ts\nconst x = 1;',
+      renderedBody: '<pre><code class="language-ts">const x = 1;\n</code></pre>\n',
+    },
+  ])('renders entity-like attachment names in exported Markdown with $scenario', async ({ body, renderedBody }) => {
     mocks.listMessagesFor.mockResolvedValueOnce([
       makeMessage({
         role: 'user',
         content: {
-          text: '',
+          text: body,
           files: [
             { name: 'a&amp;b.txt', path: '/private/entity.txt' },
             { name: 'a&b.txt', path: '/private/ordinary.txt' },
@@ -987,6 +995,6 @@ describe('exportSessionMarkdown', () => {
     expect(await exportSessionMarkdown('session-1', t)).toBe('ok');
     const saved = mocks.saveMarkdownFile.mock.calls[0][0].content;
     expect(saved).toContain('a&amp;amp;b.txt · a&b.txt');
-    expect(await marked.parse(saved)).toContain('<p>a&amp;amp;b.txt · a&amp;b.txt</p>');
+    expect(await marked.parse(saved)).toContain(`${renderedBody}<p>a&amp;amp;b.txt · a&amp;b.txt</p>`);
   });
 });
