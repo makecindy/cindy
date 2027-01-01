@@ -629,3 +629,8 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 - 仅当提供方能确认生图请求没有发出时才带 `notSent: true`，使用方据此显示明确失败。缺少该字段时一律按结果未知处理，不自动重试。组内转发沿用执行电脑给出的结论，不自行补上。
 - `sharedImageFailure.ts` 的 `REFUSED_BEFORE_DISPATCH` 只能列出仅在发请求之前出现的原因。以后若在请求发出之后再做授权或额度检查，必须改为明确记录请求是否已发出，不能继续按原因推断。
 - 旧提供方只返回 `state`，新使用方保持“未能确认结果”；旧使用方忽略新字段，行为不变。
+
+## TapTap 账号关联确认
+
+- TapTap 没有私信，关联码只能公开发在论坛里，所以由电脑确认账号。服务端推送 `awaiting_confirmation`，带发码用户的 `principalId`、`principalName`，`actions` 含新值 `confirm`；桌面端用新增的 `provider.bind.confirm`（`{requestId, provider, attemptId, principalId}`）确认，服务端回 `confirmed` 或 `expired`。其他渠道的关联流程不变。
+- 双方都声明 `provider:taptap` 才使用；`actions` 不含 `confirm` 时桌面端不发送。旧桌面端没有入口，也不会连接。服务端没有开启时 `/taptap` 返回 404，桌面端只显示连接失败。

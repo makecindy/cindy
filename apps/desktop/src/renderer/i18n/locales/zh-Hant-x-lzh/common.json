@@ -8636,6 +8636,45 @@
             "copied": "關聯碼已錄",
             "hint": "於釘釘中將關聯碼私遣予組織之 {{appName}} 機器人，或遣 /bind 並附關聯碼。"
           }
+        },
+        "taptap": {
+          "description": "關聯 TapTap 名籍，於 TapTap 論壇 @Cindy，差事即行於汝之電腦。",
+          "disabledHint": "開此開關，點「關聯 TapTap」：以汝之 TapTap 名籍於論壇 @Cindy 並附關聯碼，再返此處確認名籍。",
+          "toggleAria": "啟閉 TapTap 連線",
+          "connect": "關聯 TapTap",
+          "cancel": "罷關聯",
+          "retry": "重關聯",
+          "unlink": "解綁 TapTap",
+          "unlinkConfirmTitle": "解綁 TapTap 乎？",
+          "unlinkConfirmDescription": "解綁之後，TapTap 不能再向此臺裝置派差事；本地之案與他渠道不受影響。",
+          "linkedHint": "於論壇 @Cindy 並書所求，差事即行於此機。論壇唯回一語為告，其果與待汝答者皆在 Cindy 中。",
+          "status": {
+            "checking": "方察伺服器支援…",
+            "unavailable": "此伺服器尚未開放",
+            "disabled": "已停",
+            "none": "未綁",
+            "pending": "請於 TapTap 論壇 @Cindy 並附關聯碼",
+            "awaiting_confirmation": "關聯碼已至，請核是否汝之名籍",
+            "confirmed": "已關聯 {{user}}",
+            "denied": "關聯已拒",
+            "expired": "關聯碼已逾期",
+            "failed": "關聯未成",
+            "revoked": "關聯已解",
+            "superseded": "已關聯至他臺裝置",
+            "codeContested": "數個 TapTap 名籍皆發此關聯碼，此碼已廢，請重關聯"
+          },
+          "bindCode": {
+            "label": "關聯碼",
+            "copy": "錄關聯碼",
+            "copied": "關聯碼已錄",
+            "hint": "於 TapTap 帖或評中 @Cindy 並附此關聯碼，再返此處確認名籍。此碼人皆可見，唯於此機確認後方生效；他人所予之碼勿發。"
+          },
+          "account": {
+            "label": "發此關聯碼之 TapTap 名籍",
+            "id": "TapTap ID",
+            "hint": "確認之後，此名籍於論壇 @Cindy，差事即行於此機；先前所關聯之機則斷。若非汝之名籍，點「罷關聯」。",
+            "confirm": "確認關聯"
+          }
         }
       },
       "summary": {
@@ -9140,6 +9179,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "企業微信（組織）",
         "providerDingtalk": "釘釘（組織）",
+        "providerTaptap": "TapTap",
         "requireConnected": "連上 {{provider}} 後方可修（先於上方開啟相應開關，候其連線成功）。",
         "offlineLocal": "{{provider}} 暫連不上，變更存於此機；連上後同步至言談中之模型卡。",
         "requireBinding": "須先完成 {{provider}} 名籍關聯，方可修。",
@@ -9490,6 +9530,7 @@
           "both": "官方機器人，或汝自建之機器人",
           "slack": "用 Cindy 官方機器人，登 Slack 即可",
           "x": "用 Cindy 官方之號，許之則於 X 上應汝",
+          "taptap": "用 Cindy 官方機器人，於 TapTap 論壇 @Cindy 即可派差事",
           "wechat": "掃碼以連汝之微信",
           "personal": "用汝自建之機器人"
         },
@@ -9504,7 +9545,8 @@
         "wechat": "微信",
         "feishu": "飛書 / Lark",
         "wecom": "企業微信",
-        "dingtalk": "釘釘"
+        "dingtalk": "釘釘",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Cindy 官方機器人",
