@@ -443,13 +443,13 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       const deadline = performance.now() + 5000;
       while (unexpected(await sample({ known: withTrustedRemote(known) }), known)) {
         check();
-        if (performance.now() >= deadline) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+        if (performance.now() >= deadline) throw new AdmissionError('WRITER_RESTART_REQUIRED', 'await-quiet-timeout');
         await delay(100, undefined, { signal: abort });
       }
       check();
     };
     const awaitQuietSinceStartup = async (known = snapshot.before) => {
-      if (snapshot.registered !== guard.initial) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+      if (snapshot.registered !== guard.initial) throw new AdmissionError('WRITER_RESTART_REQUIRED', 'registration-changed');
       await awaitQuiet(known);
     };
     const verifyReceipt = () => {
@@ -498,7 +498,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         async assertRebootWindowCovered() {
           verifyReceipt();
           if (!snapshot.quietSinceBoot || snapshot.retired.boot === snapshot.boot.boot)
-            throw new AdmissionError('WRITER_RESTART_REQUIRED');
+            throw new AdmissionError('WRITER_RESTART_REQUIRED', 'quiet-since-boot');
           await awaitQuietSinceStartup();
         },
         async transports() {

@@ -1,4 +1,4 @@
-import { profileWitnessScope } from '../profileHandoverRecoveryCore';
+import { exitRebootError, profileWitnessScope } from '../profileHandoverRecoveryCore';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -1034,3 +1034,133 @@ posix('Windows profile alias has one recovery scope across spellings', async () 
   const f = await windowsAlias();
   expect(profileWitnessScope(f.sourceAlias, 'win32')).toBe(profileWitnessScope(f.source, 'win32'));
 });
+
+posix.each(['darwin', 'win32'] as const)(
+  'first-start Pass-2 exit-75 after adoption with a fresh %s witness returns REBOOT instead of VERIFY',
+  async platform => {
+    const f = await fixture(platform);
+    const context = f.ports.current();
+    f.ports.waitForDesktopExit = async () => { throw new Error('exit interrupted'); };
+    expect(await f.launch()).toEqual({ stage: 'exit' });
+    const retired = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    await once(retired, 'exit');
+    f.state.singleton = false;
+    const binding = managedBinding(context);
+    const plan = { ...context, target: f.target, sourceScope: cutoverScope(f.source), argument: '--handover-to-host' as const };
+    const scope = profileWitnessScope(f.source, platform);
+    const freshFingerprint = 'b'.repeat(64);
+    let failPass2 = true;
+    const writePendingAdoption = () => {
+      const ledger = new DatabaseSync(join(f.target, 'writer-admission.sqlite'));
+      try {
+        ledger.exec('PRAGMA journal_mode=DELETE; CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)');
+        ledger.prepare("INSERT INTO handover VALUES(1, 'pending', ?)").run(f.target);
+      } finally { ledger.close(); }
+      writeFileSync(join(f.target, 'writer-admission.adopted.json'), JSON.stringify({ version: 1, profile: f.target }));
+    };
+    const writeCurrentBootWitness = (bootId: string, fingerprint: string) => {
+      const db = new DatabaseSync(f.file);
+      try {
+        if (platform === 'win32') {
+          const row = db.prepare('SELECT receipt FROM windows_reboot WHERE id=1').get() as { receipt: string };
+          db.prepare('INSERT OR REPLACE INTO windows_reboot VALUES(1,?,?,?,?,?,NULL)')
+            .run(row.receipt, scope, context.machine, bootId, fingerprint);
+        } else {
+          db.prepare('INSERT OR REPLACE INTO reboot(id,scope,machine,boot,fingerprint) VALUES(1,?,?,?,?)')
+            .run(scope, context.machine, bootId, fingerprint);
+        }
+      } finally { db.close(); }
+    };
+    const coordinate = () => runManagedCoordinator(f.ports.current(), retired.pid!, binding, {
+      async preflight(signal) {
+        const status = await f.ports.preflight(plan, signal);
+        return status.code === 'WRITER_RESTART_REQUIRED' ? 75 : 1;
+      },
+      async start() {
+        if (failPass2) {
+          failPass2 = false;
+          f.events.push('start-pass2-fail');
+          writePendingAdoption();
+          writeCurrentBootWitness(f.ports.current().boot, freshFingerprint);
+          return { pid: process.pid + 50022, exitCode: 75, signalCode: null };
+        }
+        await f.ports.start(plan, new AbortController().signal);
+        return { pid: f.endpoint.pid, exitCode: null, signalCode: null };
+      },
+    });
+
+    // Boot 1: preflight records witness and asks for reboot.
+    expect(await coordinate()).toBe('REBOOT');
+
+    // Boot 2: first start reaches Pass 2 after pending+adopted.json, records boot_2 witness and exits 75.
+    f.reboot();
+    if (platform === 'win32') vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+    expect(await coordinate()).toBe('REBOOT');
+    const routeErr = await managedRoute(f.ports.current(), 'REBOOT').catch((e: unknown) => e);
+    expect(routeErr).toBeInstanceOf(AdmissionError);
+    expect(recoveryMessage(routeErr as AdmissionError, key => key)).toContain('[PH-REBOOT]');
+    // Reopening on the same boot before rebooting still asks for REBOOT without starting Host.
+    expect(await coordinate()).toBe('REBOOT');
+    expect(f.events.filter(x => x === 'start-pass2-fail')).toHaveLength(1);
+
+    // Boot 3: after reboot, Host starts cleanly and returns CLIENT.
+    f.reboot();
+    if (platform === 'win32') vi.setSystemTime(Date.now() + 60_000);
+    // Point witness fingerprint to real profile for boot 3 admission in fixture.
+    f.ports.start = async () => {
+      f.events.push('start-boot3');
+      const token = randomUUID();
+      await writeFile(join(f.target, 'host-api-token'), token);
+      await writeFile(join(f.target, 'host-endpoint.json'), JSON.stringify(f.endpoint));
+      const srv = createServer((req, res) => {
+        const nonce = String(req.headers['x-cindy-challenge']);
+        if (!proofMatches(req.headers['x-cindy-proof'], cutoverProof(token, 'client', cutoverScope(f.target), f.endpoint, nonce))) {
+          res.writeHead(403).end();
+          return;
+        }
+        res.writeHead(204, { 'x-cindy-proof': cutoverProof(token, 'host', cutoverScope(f.target), f.endpoint, nonce) }).end();
+      });
+      srv.listen(cutoverSocket(cutoverScope(f.target), f.endpoint.instanceId));
+      await once(srv, 'listening');
+      dispose.push(async () => { srv.close(); srv.closeAllConnections(); await once(srv, 'close'); });
+      f.state.host = 'running';
+    };
+    expect(await coordinate()).toBe('CLIENT');
+  },
+);
+
+posix.each(['stale-witness', 'missing-witness', 'bad-exit-code', 'endpoint-present'] as const)(
+  'first-start Pass-2 failure after adoption fails closed to VERIFY when %s',
+  async mode => {
+    const f = await fixture('darwin');
+    await f.prepare();
+    const input = f.ports.current();
+    const scope = profileWitnessScope(f.source, 'darwin');
+    f.ports.start = async () => {
+      f.events.push('start');
+      const ledger = new DatabaseSync(join(f.target, 'writer-admission.sqlite'));
+      try {
+        ledger.exec('PRAGMA journal_mode=DELETE; CREATE TABLE handover(minimum INTEGER NOT NULL, state TEXT NOT NULL, profile TEXT NOT NULL)');
+        ledger.prepare("INSERT INTO handover VALUES(1, 'pending', ?)").run(f.target);
+      } finally { ledger.close(); }
+      writeFileSync(join(f.target, 'writer-admission.adopted.json'), JSON.stringify({ version: 1, profile: f.target }));
+      const db = new DatabaseSync(f.file);
+      try {
+        if (mode === 'missing-witness') {
+          db.exec('DELETE FROM reboot');
+        } else if (mode !== 'stale-witness') {
+          db.prepare('INSERT OR REPLACE INTO reboot(id,scope,machine,boot,fingerprint) VALUES(1,?,?,?,?)')
+            .run(scope, input.machine, input.boot, 'c'.repeat(64));
+        }
+      } finally { db.close(); }
+      if (mode === 'endpoint-present') {
+        writeFileSync(join(f.target, 'host-endpoint.json'), JSON.stringify(f.endpoint));
+      }
+    };
+    f.ports.waitForAdmission = async () => {
+      throw exitRebootError(mode === 'bad-exit-code' ? 76 : 75);
+    };
+
+    expect(await f.launch()).toEqual({ stage: 'startup' });
+  },
+);

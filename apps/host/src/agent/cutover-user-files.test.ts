@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import fs, { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { linkSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,8 +17,12 @@ import { admitHostProfile } from './handover-admission.js';
 import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
 import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 
-type Meanwhile = (moment: 'before the databases are locked' | 'after the databases are locked') => void;
-type Computer = { profile: string; openCindy(meanwhile?: Meanwhile): Promise<void>; restart(): void };
+type Meanwhile = (
+  moment: 'before the databases are locked' | 'after the databases are locked',
+  cutover: Cutover['cutover'],
+) => Promise<void> | void;
+type OpenOptions = { suppressPostCloseWitness?: boolean };
+type Computer = { profile: string; openCindy(meanwhile?: Meanwhile, options?: OpenOptions): Promise<void>; restart(): void };
 type Cutover = NonNullable<Awaited<ReturnType<typeof openProductionCutover>>>;
 
 const RESTART = { code: 'WRITER_RESTART_REQUIRED' };
@@ -93,15 +97,20 @@ function whenRead(t: TestContext, file: string, then: () => void) {
   return () => { mock.mock.restore(); syncBuiltinESMExports(); };
 }
 
-async function startAndQuit(profile: string, drizzle: string, live: Cutover, meanwhile: Meanwhile = () => {}) {
+async function startAndQuit(profile: string, drizzle: string, live: Cutover, meanwhile: Meanwhile = () => {}, options?: OpenOptions) {
   let checks = 0;
   try {
-    const occupancy = await admitHostProfile(profile, drizzle, { ...live.cutover, async verifyRetirement(...args) {
-      if (++checks === 2) meanwhile('after the databases are locked');
-      const evidence = await live.cutover.verifyRetirement(...args);
-      if (checks === 1) meanwhile('before the databases are locked');
-      return evidence;
-    } });
+    const cutover = {
+      ...live.cutover,
+      ...(options?.suppressPostCloseWitness ? { rememberRestartWitness: undefined } : {}),
+      async verifyRetirement(...args: Parameters<Cutover['cutover']['verifyRetirement']>) {
+        if (++checks === 2) await meanwhile('after the databases are locked', live.cutover);
+        const evidence = await live.cutover.verifyRetirement(...args);
+        if (checks === 1) await meanwhile('before the databases are locked', live.cutover);
+        return evidence;
+      },
+    };
+    const occupancy = await admitHostProfile(profile, drizzle, cutover);
     try {
       await live.checkpoint();
       await live.finishClean(() => occupancy.release());
@@ -116,7 +125,7 @@ async function mac(t: TestContext): Promise<Computer> {
   return {
     profile,
     restart() { boot = 'darwin:' + randomUUID(); },
-    async openCindy(meanwhile) {
+    async openCindy(meanwhile, options) {
       const startup = await captureCutoverStartup(profile, true);
       assert.ok(startup && !('linux' in startup));
       await startAndQuit(profile, drizzle, (await openProductionCutover(profile, {
@@ -124,7 +133,7 @@ async function mac(t: TestContext): Promise<Computer> {
       }, async () => {
         const lock = new AbortController();
         return { signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
-      }, async () => new Map()))!, meanwhile);
+      }, async () => new Map()))!, meanwhile, options);
     },
   };
 }
@@ -157,9 +166,9 @@ async function windows(t: TestContext): Promise<Computer> {
       boot.boot = 'win32:' + randomUUID();
       started = Date.now() - 1000;
     },
-    async openCindy(meanwhile) {
+    async openCindy(meanwhile, options) {
       const startup = await captureCutoverStartup(profile, true, { enabled: true, ports });
-      await startAndQuit(profile, drizzle, (await openProductionCutover(profile, startup))!, meanwhile);
+      await startAndQuit(profile, drizzle, (await openProductionCutover(profile, startup))!, meanwhile, options);
     },
   };
 }
@@ -406,6 +415,88 @@ for (const [name, start, skip] of [
       await assert.rejects(computer.openCindy(), RESTART, edit);
       computer.restart();
     }
+    await computer.openCindy();
+  });
+
+  test(`${name}: before takeover, single-link .DS_Store files are skipped during first takeover`, { skip }, async t => {
+    const computer = await start(t);
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    for (const folder of ['owners', 'owners/a/bots/b', 'cindy-versions/versions', 'cindy-versions/versions/v'])
+      writeFileSync(join(computer.profile, folder, '.DS_Store'), 'Finder before boot 2');
+    await computer.openCindy(moment => {
+      if (moment === 'before the databases are locked') writeFileSync(join(computer.profile, 'owners/a/.DS_Store'), 'Finder pass 1');
+      if (moment === 'after the databases are locked') writeFileSync(join(computer.profile, 'owners/a/bots/.DS_Store'), 'Finder pass 2');
+    });
+    assert.equal(isHostProfileAdopted(computer.profile), true);
+  });
+
+  test(`${name}: before takeover, symlink and hard-linked .DS_Store still block takeover`, { skip }, async t => {
+    const guarded = await start(t);
+    const link = join(guarded.profile, 'owners', '.DS_Store');
+    symlinkSync(join(guarded.profile, 'settings.json'), link);
+    await assert.rejects(guarded.openCindy(), REFUSED, 'symlink .DS_Store');
+    rmSync(link);
+
+    await assert.rejects(guarded.openCindy(), RESTART);
+    guarded.restart();
+    linkSync(join(guarded.profile, 'settings.json'), link);
+    await assert.rejects(guarded.openCindy(), { ...RESTART, reason: 'fingerprint-changed' }, 'hard-linked .DS_Store');
+    rmSync(link);
+
+    const customHardLink = join(guarded.profile, 'cindy-versions/versions/v', '.DS_Store');
+    linkSync(join(guarded.profile, 'settings.json'), customHardLink);
+    await assert.rejects(guarded.openCindy(), REFUSED, 'hard-linked .DS_Store inside cindy-versions');
+    rmSync(customHardLink);
+  });
+
+  test(`${name}: first takeover Pass-2 failure closes WAL locks before recording witness so one reboot completes takeover`, { skip }, async t => {
+    const computer = await start(t);
+    const db = new DatabaseSync(join(computer.profile, 'cindy-owner.db'));
+    try {
+      db.exec("PRAGMA journal_mode=WAL; INSERT INTO messages VALUES('wal-seed');");
+    } finally { db.close(); }
+    await assert.rejects(computer.openCindy(), { ...RESTART, reason: 'witness-missing-or-same-boot' });
+    computer.restart();
+    let sawWalShm = false;
+    await assert.rejects(computer.openCindy(moment => {
+      if (moment === 'after the databases are locked') {
+        sawWalShm = Boolean(lstatSync(join(computer.profile, 'cindy-owner.db-shm'), { throwIfNoEntry: false }));
+        writeFileSync(join(computer.profile, 'settings.json'), '{"changed":"during-pass-2"}');
+      }
+    }), { ...RESTART, reason: 'recheck-fingerprint' });
+    assert.equal(sawWalShm, true, 'WAL -shm exists while fenceDatabases holds the lock');
+    assert.equal(isHostProfileAdopted(computer.profile), true);
+    assert.equal(lstatSync(join(computer.profile, 'cindy-owner.db-shm'), { throwIfNoEntry: false }), undefined,
+      'WAL -shm is closed before the post-close witness is recorded');
+    computer.restart();
+    await computer.openCindy();
+  });
+
+  test(`${name}: recording a witness before closing WAL database locks forces an extra reboot on the next boot`, { skip }, async t => {
+    const computer = await start(t);
+    const db = new DatabaseSync(join(computer.profile, 'cindy-owner.db'));
+    try {
+      db.exec("PRAGMA journal_mode=WAL; INSERT INTO messages VALUES('wal-seed');");
+    } finally { db.close(); }
+    await assert.rejects(computer.openCindy(), RESTART);
+    computer.restart();
+    let recordedBeforeClose = false;
+    await assert.rejects(computer.openCindy(async (moment, cutover) => {
+      if (moment === 'after the databases are locked') {
+        writeFileSync(join(computer.profile, 'settings.json'), '{"changed":"before-lock-close"}');
+        assert.ok(lstatSync(join(computer.profile, 'cindy-owner.db-shm'), { throwIfNoEntry: false }),
+          'WAL -shm must still exist while database locks are open');
+        await cutover.rememberRestartWitness!(false);
+        recordedBeforeClose = true;
+      }
+    }, { suppressPostCloseWitness: true }), { ...RESTART, reason: 'recheck-fingerprint' });
+    assert.equal(recordedBeforeClose, true);
+    assert.equal(lstatSync(join(computer.profile, 'cindy-owner.db-shm'), { throwIfNoEntry: false }), undefined);
+    computer.restart();
+    await assert.rejects(computer.openCindy(), { ...RESTART, reason: 'fingerprint-changed' },
+      'pre-close witness hashed transient -shm and forces an extra reboot');
+    computer.restart();
     await computer.openCindy();
   });
 }

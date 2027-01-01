@@ -6,9 +6,11 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { AdmissionError, admissionDiagnosticCode, type AdmissionDiagnosticCode } from './handover-error.js';
+import {
+  AdmissionError, admissionDiagnosticCode, type AdmissionDiagnosticCode, type AdmissionRestartReason,
+} from './handover-error.js';
 
-export { AdmissionError, admissionDiagnosticCode, type AdmissionDiagnosticCode };
+export { AdmissionError, admissionDiagnosticCode, type AdmissionDiagnosticCode, type AdmissionRestartReason };
 
 export const WRITER_ADMISSION_LEDGER_FILE = 'writer-admission.sqlite';
 export const WRITER_ADMISSION_MARKER_FILE = 'writer-admission.adopted.json';

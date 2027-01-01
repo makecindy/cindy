@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, realpathSync, type BigIntStats } from 'node:fs'
 import { readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import Database from 'better-sqlite3';
-import { acquireHostAdmission, AdmissionError } from '@cindy/maker-core/handover-gate';
+import { acquireHostAdmission, AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import { prepareMigrationRuntimeManifest, readMigrationStartVersion } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { linuxCutoverPaths, linuxDesktopTarget } from '../../../desktop/src/main/linuxCutoverBinding.js';
@@ -33,6 +33,7 @@ export interface ProfileCutover {
   assertCurrent(): void;
   prepareProfile?(profile: string): Promise<ImportedProfile>;
   sealRetirement?(): void;
+  rememberRestartWitness?(hostOwned?: boolean): Promise<void>;
 }
 
 function accountFile(path: string) {
@@ -49,6 +50,8 @@ function accountFileIdentity(path: string): string {
 export async function admitHostProfile(profile: string, drizzleDir: string, cutover?: ProfileCutover, held?: () => boolean) {
   const scan = createDesktopScanner(profile, undefined, undefined, { requireAdmissionClient: true });
   let imported: ImportedProfile | undefined;
+  let verifyCalls = 0;
+  let lastHostOwned = false;
   const locks: Database.Database[] = [];
   const accountDatabases = new Map<string, string>();
   const indexes = new Map<string, NonNullable<ReturnType<LockedWalIndex>>>();
@@ -61,6 +64,8 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
   const occupancy = await acquireHostAdmission(profile, {
     assertWritable: () => cutover?.assertCurrent(),
     async verifyRetirement(root, hostOwned) {
+      verifyCalls += 1;
+      lastHostOwned = hostOwned === true;
       if (!cutover) throw new AdmissionError('HANDOVER_UNVERIFIED');
       cutover.assertCurrent();
       if (await realpath(cutover.target) !== root) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -139,6 +144,17 @@ export async function admitHostProfile(profile: string, drizzleDir: string, cuto
     },
   }, cutover !== undefined).finally(() => {
     try { for (const db of locks) db.close(); } finally { accountDatabases.clear(); indexes.clear(); }
+  }).catch(async error => {
+    if (
+      error instanceof AdmissionError &&
+      error.code === 'WRITER_RESTART_REQUIRED' &&
+      verifyCalls >= 2 &&
+      cutover?.rememberRestartWitness &&
+      isHostProfileAdopted(profile)
+    ) {
+      try { await cutover.rememberRestartWitness(lastHostOwned); } catch {}
+    }
+    throw error;
   });
   try {
     if (occupancy.admission) {

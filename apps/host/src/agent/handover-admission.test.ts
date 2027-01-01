@@ -830,8 +830,11 @@ for (const scenario of fenceScenarios) {
       finally { ledger.close(); }
       assert.throws(() => enterLegacyWriter(profile), { code: 'HOST_PROFILE_ADOPTED' });
       if (!succeeds) {
+        const expectedBoot = ['missing shm', 'symlink', 'hardlink', 'replaced database'].includes(scenario)
+          ? original.boot.boot
+          : reboot.boot.boot;
         const receipt = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
-        try { assert.equal(receipt.prepare('SELECT boot FROM reboot').get()?.boot, original.boot.boot); }
+        try { assert.equal(receipt.prepare('SELECT boot FROM reboot').get()?.boot, expectedBoot); }
         finally { receipt.close(); }
       }
     }
