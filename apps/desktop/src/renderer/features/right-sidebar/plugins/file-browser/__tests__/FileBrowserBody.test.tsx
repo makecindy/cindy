@@ -42,7 +42,7 @@ function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state
   return render(<Tab />);
 }
 
-it('opens project search only in the visible browser and keeps document focus local', async () => {
+function stubProjectSearchBrowser() {
   vi.stubGlobal('electronAPI', {
     fileBrowser: {
       listDir: async () => [], startWatch: async () => ({ ok: true }), stopWatch: vi.fn(), onEvent: () => () => {},
@@ -53,6 +53,56 @@ it('opens project search only in the visible browser and keeps document focus lo
     onSelectionContextMenuAddToChat: () => () => {},
   });
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+}
+
+it.each([
+  ['keyboard', 'directory'],
+  ['forwarded', 'directory'],
+  ['keyboard', 'file'],
+  ['forwarded', 'file'],
+])('routes %s project search to the focused %s group', async (source, kind) => {
+  stubProjectSearchBrowser();
+  const view = render(<>
+    {['left', 'right'].map(tabId => (
+      <FileBrowserBody key={tabId} active shellVisible state={{ selectedFilePath: kind === 'file' ? 'a.txt' : null }}
+        ctx={{ sessionId: 'split', tabId, remoteHostId: null, deviceLinkDeviceId: null, workdir: '/split-' + kind,
+          patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }} />
+    ))}
+  </>);
+  try {
+    const trees = view.getAllByRole('button', { name: i18n.t('ccAgent.workdirBrowse.projectTree') });
+    const searches = view.container.querySelectorAll<HTMLInputElement>('[data-workdir-search-input]');
+    const targets = kind === 'file'
+      ? await waitFor(() => {
+        const editors = view.container.querySelectorAll<HTMLElement>('.cm-content');
+        expect(editors).toHaveLength(2);
+        return editors;
+      })
+      : view.getAllByPlaceholderText(i18n.t('ccAgent.workdirBrowse.filterDirectory'));
+    const metaKey = getAppShortcutPlatform() === 'darwin';
+    for (const index of [1, 0]) {
+      act(() => targets[index].focus());
+      expect(document.activeElement).toBe(targets[index]);
+      if (source === 'keyboard') {
+        expect(fireEvent.keyDown(targets[index], { key: 'F', code: 'KeyF', shiftKey: true, metaKey, ctrlKey: !metaKey })).toBe(false);
+      } else {
+        act(() => { expect(dispatchForwardedAppShortcut('search-in-project')).toBe(true); });
+      }
+      expect(trees[index].getAttribute('aria-expanded')).toBe('true');
+      expect(trees[1 - index].getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(searches[index]);
+      fireEvent.click(trees[index]);
+    }
+    act(() => targets[0].focus());
+    fireEvent.click(view.getAllByText(i18n.t('ccAgent.workdirBrowse.searchPanel.placeholderSearch'))[1]);
+    expect(document.activeElement).toBe(searches[1]);
+  } finally {
+    view.unmount();
+  }
+});
+
+it('opens project search only in the visible browser and keeps document focus local', async () => {
+  stubProjectSearchBrowser();
   const panels = (active: number, shellVisible = true) => <>
     {[null, 'a.txt'].map((selectedFilePath, index) => (
       <FileBrowserBody key={index} state={{ selectedFilePath }} active={active === index} shellVisible={shellVisible}

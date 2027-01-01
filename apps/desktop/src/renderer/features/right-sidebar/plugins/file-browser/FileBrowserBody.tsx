@@ -537,7 +537,12 @@ function FileBrowserBodyWithWorkdir({
     setFocusRequest(value => value + 1);
     return true;
   }, [visible]);
-  useAppShortcut('search-in-project', openProjectSearch, {
+  const handleProjectSearchShortcut = useCallback(() => {
+    const focusedBrowser = document.activeElement?.closest('[data-project-search-owner]');
+    if (focusedBrowser && focusedBrowser !== containerRef.current) return false;
+    return openProjectSearch();
+  }, [openProjectSearch]);
+  useAppShortcut('search-in-project', handleProjectSearchShortcut, {
     enabled: visible && (!activeRelPath || (renderingHtml && !externalFile)),
     stopImmediate: true,
   });
@@ -563,6 +568,7 @@ function FileBrowserBodyWithWorkdir({
   return (
     <div
       ref={containerRef}
+      data-project-search-owner={visible ? '' : undefined}
       className={cn(
         'relative flex h-full min-h-0 w-full flex-col overflow-hidden',
         isTreeDragging && 'cursor-col-resize select-none',
@@ -650,7 +656,7 @@ function FileBrowserBodyWithWorkdir({
                 content={activeContent}
                 jumpQuery={pendingJump?.query}
                 jumpLine={pendingJump?.line}
-                onOpenProjectSearch={openProjectSearch}
+                onOpenProjectSearch={handleProjectSearchShortcut}
                 onSearchJumpConsumed={() => setSearchJump(null)}
                 allowEdit={!externalFile}
                 onSaved={externalFile ? undefined : fileContent.setLocal}
