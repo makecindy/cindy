@@ -425,15 +425,17 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
   });
 
   it.each([
+    { request: 'auto', settlement: 'gpt-5.5', opaqueModelIds: [], outputTokensDelta: 100_000 },
+    { request: 'auto', settlement: 'gpt-5.5', opaqueModelIds: ['gpt-5.5'], outputTokensDelta: 100_000 },
     { request: 'auto', settlement: 'gpt-5.5', opaqueModelIds: [] },
     { request: 'gpt-5.5', settlement: 'auto', opaqueModelIds: [] },
     { request: 'auto', settlement: 'gpt-5.5', opaqueModelIds: ['gpt-5.5'] },
     { request: 'gpt-5.5', settlement: 'auto', opaqueModelIds: ['auto'] },
-  ])('keeps a cost-only $settlement settlement separate from the $request token quote %#', ({ request, settlement, opaqueModelIds }) => {
+  ])('keeps an independent $settlement settlement separate from the $request token quote %#', ({ request, settlement, opaqueModelIds, outputTokensDelta = 0 }) => {
     const result = resolveClaudeTurnCostSinks(
       [
         delta({ model: request, inputTokensDelta: 1_000_000, costUsdDelta: 1 }),
-        delta({ model: settlement, costUsdDelta: 2 }),
+        delta({ model: settlement, costUsdDelta: 2, outputTokensDelta }),
       ],
       {
         anthropic: {
@@ -463,13 +465,14 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
     expect(result.estimatedTurnMoney).toMatchObject({ amount: 1, kind: 'value-estimate' });
     if (opaqueModelIds.length > 0) {
       expect(result.turnMoney).toBeNull();
-      expect(result.perModel).toHaveLength(1);
+      expect(result.perModel).toHaveLength(outputTokensDelta ? 2 : 1);
+      if (outputTokensDelta) expect(result.perModel[1]).toMatchObject({ unpriced: true, deltas: { outputTokens: outputTokensDelta } });
       return;
     }
     expect(result.turnMoney).toMatchObject({ amount: 2, currency: 'USD', kind: 'actual-cost' });
     expect(result.perModel).toMatchObject([
       { source: 'reference', deltas: { inputTokens: 1_000_000 }, money: { amount: 1 } },
-      { source: 'sdk', deltas: { inputTokens: 0 }, money: { amount: 2 } },
+      { source: 'sdk', deltas: { inputTokens: 0, outputTokens: outputTokensDelta }, money: { amount: 2 } },
     ]);
     expect(result.perModel.some(item => item.unpriced)).toBe(false);
   });
@@ -684,6 +687,18 @@ it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
         },
       },
     });
+    const override: ModelPriceQuote = {
+      ...quote('auto', 1, 5), providerId: 'anthropic', source: 'user-override',
+    };
+    expect(estimateClaudeSubscriptionTurnValue(result.perModel, {
+      anthropic: { auto: override },
+    })).toMatchObject({ amount: 0.1, kind: 'value-estimate' });
+    expect(estimateClaudeSubscriptionTurnValue(result.perModel, {
+      anthropic: {
+        auto: override,
+        'claude-opus-5-5': { ...override, modelId: 'claude-opus-5-5', inputPerMtok: 3 },
+      },
+    })).toMatchObject({ amount: 0.3, kind: 'value-estimate' });
     const directBridgeResult = resolveClaudeTurnCostSinks(
       [delta({ model: 'auto', inputTokensDelta: 100_000 })],
       null,

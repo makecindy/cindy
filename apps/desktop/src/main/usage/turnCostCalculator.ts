@@ -165,7 +165,7 @@ type AutoUsageModelAlias = {
   to: string;
   delta: ModelUsageDeltaEntry;
   sdkComplete: boolean;
-  costOnlySettlement?: ModelUsageDeltaEntry;
+  independentSettlement?: ModelUsageDeltaEntry;
 };
 
 function usageDeltaTokens(delta: ModelUsageDeltaEntry): TurnTokenDeltas {
@@ -241,8 +241,9 @@ function autoUsageModelAlias(
     : selectedDelta.costUsdDelta + observedDelta.costUsdDelta;
   return {
     ...alias,
-    costOnlySettlement: duplicate ? undefined : [selectedDelta, observedDelta].find(
-      delta => modelUsageTokenCount(delta) === 0 && delta.costUsdDelta > 0,
+    independentSettlement: duplicate ? undefined : [selectedDelta, observedDelta].find(
+      delta => delta.costUsdDelta > 0 && (modelUsageTokenCount(delta) === 0 ||
+        (delta === observedDelta && matchesSelected)),
     ),
     sdkComplete: duplicate ? costUsdDelta > 0 : [selectedDelta, observedDelta].every(
       delta => modelUsageTokenCount(delta) === 0 || delta.costUsdDelta > 0,
@@ -1027,23 +1028,29 @@ export function resolveClaudeTurnCostSinks(
     const residual = aliasRows.find(item => item.segments?.length === 0);
     const sdkRow = aliasRows.find(item => item.source === 'sdk');
     if (sdkRow && !autoModelAlias.sdkComplete) (residual ?? sdkRow).unpriced = true;
-    if (!sdkRow && residual) residual.unpriced = true;
-    if (!sdkRow && autoModelAlias.costOnlySettlement) {
-      const settlement = autoModelAlias.costOnlySettlement;
+    if (!sdkRow && autoModelAlias.independentSettlement) {
+      const settlement = autoModelAlias.independentSettlement;
       const tokens = usageDeltaTokens(settlement);
       const resolved = resolveTurnCost({
         rawModel: autoModelAlias.to,
         pricingModel: autoModelAlias.from,
         tokens,
         sdkCostDelta: settlement.costUsdDelta,
-        pricing,
+        pricing: null,
         context,
       });
       if (resolved.source === 'sdk' && resolved.money) {
-        perModel.push({ ...resolved, pricingModel: autoModelAlias.from, deltas: tokens, segments: [] });
+        if (residual && modelUsageTokenCount(settlement) > 0) {
+          residual.source = resolved.source;
+          residual.money = resolved.money;
+          if (!usageTokenDeltasEqual(residual.deltas, tokens)) residual.unpriced = true;
+        } else {
+          perModel.push({ ...resolved, pricingModel: autoModelAlias.from, deltas: tokens, segments: [] });
+        }
         actualMoney.push(resolved.money);
       }
     }
+    if (!sdkRow && residual && residual.source !== 'sdk') residual.unpriced = true;
   }
   const actualByCurrency = sumMoneyByCurrency(actualMoney);
   return {
@@ -1054,6 +1061,16 @@ export function resolveClaudeTurnCostSinks(
   };
 }
 
+export function resolveClaudeSubscriptionQuote(
+  item: Pick<ResolvedModelCost, 'model' | 'pricingModel'>,
+  lookup: (model: string) => ModelPriceQuote | undefined,
+): ModelPriceQuote | undefined {
+  const primary = lookup(item.pricingModel ?? item.model);
+  if (!item.pricingModel || item.pricingModel === item.model || primary?.source === 'user-override') return primary;
+  const selected = lookup(item.model);
+  return selected?.source === 'user-override' ? selected : primary;
+}
+
 export function estimateClaudeSubscriptionTurnValue(
   perModel: ResolvedModelCost[],
   pricing: ModelPricingCatalog | null | undefined = undefined,
@@ -1062,7 +1079,9 @@ export function estimateClaudeSubscriptionTurnValue(
   for (const item of perModel) {
     const pricingModel = item.pricingModel ?? item.model;
     if (!isAnthropicModel(pricingModel) || item.money?.amount) continue;
-    const quote = getModelPriceQuote(pricing, 'anthropic', pricingModel, 'claude-code');
+    const quote = resolveClaudeSubscriptionQuote(item, model =>
+      getModelPriceQuote(pricing, 'anthropic', model, 'claude-code'),
+    );
     if (!quote) continue;
     const segments = item.segments ?? [];
     const observed = sumTurnUsageSegments(segments);

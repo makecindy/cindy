@@ -36,6 +36,7 @@ import {
   normalizeTurnUsageSegments,
   normalizeModelIdForPricing,
   hasNonStandardObservedSegment,
+  resolveClaudeSubscriptionQuote,
   resolveClaudeTurnCostSinks,
   sumTurnUsageSegments,
   type BillingRoute,
@@ -359,9 +360,11 @@ export function recordSessionClaudeTurnUsage(
           const isSubscriptionValueRow = m.source === 'subscription';
           const pricingModel = m.pricingModel ?? m.model;
           const subscriptionQuote = isSubscriptionValueRow
-            ? ((sessionProviderForBilling
-                ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, pricingModel, pricing, undefined, undefined, 'claude-code')
-                : undefined) ?? getSubscriptionValuePriceFor('claude-code', pricingModel, pricing))
+            ? resolveClaudeSubscriptionQuote(m, model =>
+                (sessionProviderForBilling
+                  ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, model, pricing, undefined, undefined, 'claude-code')
+                  : undefined) ?? getSubscriptionValuePriceFor('claude-code', model, pricing),
+              )
             : undefined;
           const hasNonStandardObservedSegmentForTurn = hasNonStandardObservedSegment(
             claudeUsageSegments,
