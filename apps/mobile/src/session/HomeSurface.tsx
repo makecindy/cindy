@@ -416,10 +416,9 @@ import {
   readHomeSessionList,
   resolveHomeDeviceSyncIds,
   runHomeDeviceSyncBatch,
-  applySessionsSubscriptionOutcome,
   type HomeDeviceConnectionState,
 } from '@/session/homeDeviceSync';
-import { onSessionsSubscriptionOutcome } from '@/device-link/sessionsSubscriptionOutcome';
+import { useHomeDeviceConnectionUpdates } from '@/session/useHomeDeviceConnectionUpdates';
 import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
 import { releaseYieldingHome, useYieldToOpeningBody } from '@/session/homeYield';
 import { createHomeListFreshness, planHomeListFocusReturn } from '@/session/homeListFreshness';
@@ -1235,13 +1234,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setDeviceOptionsTarget(null);
   }, [accountGeneration]);
 
-  const updateDeviceConnectionState = useCallback((deviceId: string, state: HomeDeviceConnectionState) => {
-    setDeviceConnectionStates((current) => updateHomeDeviceConnectionState(current, deviceId, state));
-  }, []);
-
-  useEffect(() => onSessionsSubscriptionOutcome((deviceId, outcome) => {
-    setDeviceConnectionStates((current) => applySessionsSubscriptionOutcome(current, deviceId, outcome));
-  }), []);
+  const updateDeviceConnectionState = useHomeDeviceConnectionUpdates(setDeviceConnectionStates, homeSyncTargetDeviceIdsRef);
 
   const isCurrentHomeSyncTarget = useCallback((deviceId: string, generation?: number) => {
     const selected = selectedDeviceIdRef.current;
@@ -7595,20 +7588,6 @@ function homeConnectionTitle(status: 'online' | 'connecting' | 'stopped', t: TFu
   if (status === 'connecting') return t('devices.list.connection.connecting');
   if (status === 'stopped') return t('devices.list.connection.disconnected');
   return '';
-}
-
-function updateHomeDeviceConnectionState(
-  current: Record<string, HomeDeviceConnectionState>,
-  deviceId: string,
-  state: HomeDeviceConnectionState,
-): Record<string, HomeDeviceConnectionState> {
-  if (state === 'idle') {
-    if (!(deviceId in current)) return current;
-    const { [deviceId]: _removed, ...next } = current;
-    return next;
-  }
-  if (current[deviceId] === state) return current;
-  return { ...current, [deviceId]: state };
 }
 
 function pruneHomeDeviceConnectionStates(

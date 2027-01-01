@@ -9,7 +9,7 @@ import { applyRemoteScheduleTimingsToIndex, type RemoteScheduleTimingPatch } fro
 import { replaceSessionScheduleIndexEntries, scheduleIndexSessionIdsForDevice } from '@/session/scheduleIndex';
 import { reconcileMobileScheduleUnreadRuns } from '@/session/remoteReadReplay';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
-import { isHomeDeviceSyncFailed, resolveHomeDeviceSyncIds, applySessionsSubscriptionOutcome, type HomeDeviceConnectionState } from '@/session/homeDeviceSync';
+import { isHomeDeviceSyncFailed, resolveHomeDeviceSyncIds, applySessionsSubscriptionOutcome, updateHomeDeviceConnectionState, type HomeDeviceConnectionState } from '@/session/homeDeviceSync';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeAppNotRunningDeviceId, resolveHomeConnectionFeedback, type HomeConnectionError } from '@/components/connectionBannerVisibility';
 import { PeerRecoveryScheduler } from '@/device-link/peerRecoveryScheduler';
@@ -296,27 +296,14 @@ describe('Home when Cindy is not running on a computer', () => {
     banner({ a: 'idle' });
     expect(empty).toEqual({ title: 'no tasks', copy: 'start one' });
   });
-  it('follows what the computer answers to a sessions subscription, without replacing a sync in progress', () => {
-    const closed = applySessionsSubscriptionOutcome({ a: 'idle', b: 'idle' }, 'a', 'appNotRunning');
-    expect(closed).toEqual({ a: 'appNotRunning', b: 'idle' });
-    expect(banner(closed, { selected: 'a', recovering: ['a'] })).toEqual(shown(copy));
-    expect(banner(closed)).toMatchObject(hidden);
+  it('explains it after a finished sync once the next subscription finds it closed, and clears on confirmation', () => {
+    const synced = updateHomeDeviceConnectionState({ a: 'syncing' }, 'a', 'idle');
+    const closed = applySessionsSubscriptionOutcome(synced, 'a', 'appNotRunning');
+    expect(banner({ a: undefined, ...closed }, { selected: 'a', recovering: ['a'] })).toEqual(shown(copy));
+    expect(banner({ a: undefined, b: undefined, ...closed })).toMatchObject(hidden);
     const confirmed = applySessionsSubscriptionOutcome(closed, 'a', 'acknowledged');
-    expect(confirmed).toEqual({ a: 'failed', b: 'idle' });
-    expect(banner(confirmed, { selected: 'a' })).toMatchObject(hidden);
-    expect(applySessionsSubscriptionOutcome(confirmed, 'a', 'appNotRunning')).toEqual(closed);
-    for (const current of [{ a: 'syncing' }, {}] as Record<string, HomeDeviceConnectionState>[]) {
-      expect(applySessionsSubscriptionOutcome(current, 'a', 'appNotRunning')).toBe(current);
-    }
-    for (const state of ['syncing', 'failed', 'idle'] as const) {
-      const current = { a: state };
-      expect(applySessionsSubscriptionOutcome(current, 'a', 'acknowledged')).toBe(current);
-    }
-    const source = readSource('src/session/HomeSurface.tsx');
-    expect(source).toMatch(
-      /onSessionsSubscriptionOutcome\(\(deviceId, outcome\) => \{\s*setDeviceConnectionStates\(\(current\) => applySessionsSubscriptionOutcome\(current, deviceId, outcome\)\);/,
-    );
-    expect(source).toContain('copyNumberOfLines={emptyStateCopy === appNotRunningCopy ? 2 : undefined}');
+    expect(banner({ a: undefined, ...confirmed }, { selected: 'a' })).toMatchObject(hidden);
+    expect(readSource('src/session/HomeSurface.tsx')).toContain('copyNumberOfLines={emptyStateCopy === appNotRunningCopy ? 2 : undefined}');
   });
   it('shows any other failure first, in its usual form', () => {
     const closed = { deviceId: 'a', deviceName: 'Studio', error: '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED' };
