@@ -229,6 +229,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   available(deviceId: string): boolean { return !this.stopped && !!this.live(deviceId); }
+  peerRttMs(deviceId: string): number | null { return this.options.rttMs?.(deviceId) ?? null; }
   sessionStreamId(deviceId: string): string | null {
     const session = this.stopped ? null : this.live(deviceId);
     return session && this.streamIdFor(session);
@@ -573,7 +574,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   async invoke(dst: string, payload: InvokePayload, timeoutMs?: number,
     options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
-      cancelWhileQueued?: AbortSignal; playbackDemand?: () => boolean; onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
+      cancelWhileQueued?: AbortSignal; playbackDemand?: () => boolean; onRequestWritten?: () => void; singleHistoryRead?: boolean; requireConnected?: boolean; onResultProgress?: () => void }): Promise<InvokeResultPayload> {
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
     if (!this.live(dst)) throw linkNotOpenError('no Agent-Net session with the target');
     const queuedAt = performance.now();
@@ -622,6 +623,11 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         const playbackDemand = !scoped && options?.diagnosticSource === 'mobile' && isMediaPlaybackRead(tagged)
           && (options.background === false || (options.background === undefined && options.playbackDemand?.()));
         const backgroundLane = (fileBlock && !playbackDemand) || isRemoteAgentUploadChunk(tagged);
+        if (options?.requireConnected && this.live(dst)?.canStartRequest?.() === false) {
+          const error = new DeviceLinkError('NOT_CONNECTED', 'session relay disconnected before dispatch');
+          error.inFlight = false;
+          throw error;
+        }
         const raw = await this.request(
           dst,
           outboundPayload,
@@ -633,6 +639,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           noteRequestWritten,
           isMediaPlaybackRead(tagged) ? !!playbackDemand : options?.background !== true,
           admissionMs,
+          options?.singleHistoryRead,
+          options?.onResultProgress,
         );
         admissionMs = 0;
         const result = transfer ? await transfer.decode(raw) : raw;
@@ -647,8 +655,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           return { retry: 'full-timeout', error };
         }
       };
-      let outcome = await attempt(false, wireTimeoutMs);
-      if (outcome.retry) {
+      let outcome = await attempt(options?.singleHistoryRead === true, wireTimeoutMs);
+      if (outcome.retry && !options?.singleHistoryRead) {
         const remainingMs = effectiveSlotBudgetMs - Math.round(performance.now() - sentAt);
         if (outcome.retry === 'full-timeout' || remainingMs >= 100) {
           checkBeforeRetry();
@@ -1014,6 +1022,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     onWritten?: () => void,
     foregroundRead = false,
     admissionMs = 0,
+    singleHistoryRead = false,
+    onResultProgress?: () => void,
   ): Promise<InvokeResultPayload> {
     let session = this.live(dst);
     if (!session) throw linkNotOpenError('no Agent-Net session with the target');
@@ -1076,7 +1086,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         const finishRead = fileRead ? fileWatch?.finish : this.watchRead(dst, peer, activeSession, channel);
         try {
           const pending = activeSession.request(channel, requestArgs, { id, timeoutMs: Math.max(1, Math.round(deadline - performance.now())), background,
-            unordered: idempotentRead, ...(fileWatch ? { onResultProgress: fileWatch.progress } : finishRead ? { onResultStarted: finishRead } : {}),
+            unordered: idempotentRead,
+            ...(!fileWatch && finishRead ? { onResultStarted: finishRead } : {}),
+            ...(fileWatch ? { onResultProgress: fileWatch.progress } : onResultProgress ? { onResultProgress } : {}),
             ...(lane ? { lane } : {}), ...(resumeOnlyReplay ? { extra: { ...extra, agentNetResumeOnly: true } }
               : Object.keys(extra).length ? { extra } : {}) });
           setUnderlyingControls?.({
@@ -1101,7 +1113,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
             outcome = { ok: false, error: { code: 'INVOKE_TIMEOUT', message: result.error.message } };
           }
         }
-        if (outcome.ok || cancelledByCaller) break;
+        if (outcome.ok || cancelledByCaller || singleHistoryRead) break;
         if (expiredBeforeDelivery(outcome) && attempt === 0 && !isScopedPeer(dst) && isPeerResetRetryableReadChannel(channel)
           && !this.stopped && !peer.outboundClosed && this.live(dst) === activeSession && peer.generation === generation
           && performance.now() - startedAt < effectiveTimeoutMs / 2) {

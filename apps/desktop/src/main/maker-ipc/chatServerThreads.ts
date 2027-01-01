@@ -9,6 +9,7 @@ import {
   readBotGroupThreadShareCard,
   stripBotGroupAttachmentLinks,
 } from '../../shared/botGroupChat.js';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline.js';
 
 export interface ThreadMessage {
   id: string; seq: string; authorId: string; deleted: boolean; threadRootId: string | null;
@@ -50,23 +51,22 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   const failures = new Map<string, number>();
   const roomRateLimitWakeups = new Map<string, number>();
   const pendingRetries = new Map<string, Map<string, number>>();
-  const retryTimers = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>();
+  const retryTimers = new Map<string, { at: number; timer: () => void }>();
   function armRetry(roomId: string) {
     const pending = pendingRetries.get(roomId);
     const armed = retryTimers.get(roomId);
     const at = pending?.size ? Math.min(...pending.values()) : undefined;
     if (armed && armed.at === at) return;
-    if (armed) { clearTimeout(armed.timer); retryTimers.delete(roomId); }
+    if (armed) { armed.timer(); retryTimers.delete(roomId); }
     if (at === undefined) return;
-    const timer = setTimeout(() => {
+    const timer = scheduleUnrefDeadline(() => {
       retryTimers.delete(roomId);
       let due = false;
       for (const [cacheKey, deadline] of pending!) if (deadline <= Date.now()) { pending!.delete(cacheKey); due = true; }
       if (!pending!.size) pendingRetries.delete(roomId);
       if (due) io.filled(roomId);
       armRetry(roomId);
-    }, Math.max(0, at - Date.now()));
-    timer.unref?.();
+    }, at);
     retryTimers.set(roomId, { at, timer });
   }
   function scheduleRetry(roomId: string, cacheKey: string, opts?: { minAt?: number; keepCooldownAfterGiveUp?: boolean }) {
@@ -97,7 +97,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
     if (pendingRetries.get(roomId)?.delete(cacheKey)) armRetry(roomId);
   }
   function cancelRetries() {
-    for (const { timer } of retryTimers.values()) clearTimeout(timer);
+    for (const { timer } of retryTimers.values()) timer();
     retryTimers.clear(); pendingRetries.clear(); failures.clear(); roomRateLimitWakeups.clear();
   }
 
@@ -402,7 +402,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       invalidatedIds.delete(roomId);
       roomRateLimitWakeups.delete(roomId);
       const armed = retryTimers.get(roomId);
-      if (armed) { clearTimeout(armed.timer); retryTimers.delete(roomId); }
+      if (armed) { armed.timer(); retryTimers.delete(roomId); }
       pendingRetries.delete(roomId);
       for (const cacheKey of previews.keys()) if (cacheKey.startsWith(prefix)) previews.delete(cacheKey);
       for (const cacheKey of summaryPages.keys()) if (cacheKey.startsWith(prefix)) summaryPages.delete(cacheKey);

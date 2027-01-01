@@ -218,6 +218,25 @@ describe('overrides normalization and effective merge', () => {
     }
   });
 
+  it('registers reopen-closed-tab with Mod+Shift+T default, rebindable, yielding to user bindings', () => {
+    const def = getAppShortcutDefinition('reopen-closed-tab');
+    expect(def.rebindable).toBe(true);
+    expect(def.yieldsToUserBindings).toBe(true);
+    expect(def.group).toBe('workspace');
+    expect(getEffectiveAppShortcuts({}, 'darwin').get('reopen-closed-tab')).toEqual([
+      combo('KeyT', { meta: true, shift: true }),
+    ]);
+    for (const platform of ['win32', 'linux']) {
+      expect(getEffectiveAppShortcuts({}, platform).get('reopen-closed-tab')).toEqual([
+        combo('KeyT', { ctrl: true, shift: true }),
+      ]);
+    }
+    expect(
+      getEffectiveAppShortcuts({ 'open-browser-tab': combo('KeyT', { meta: true, shift: true }) }, 'darwin')
+        .get('reopen-closed-tab'),
+    ).toEqual([]);
+  });
+
   it('drops unknown ids, invalid combos and platform-unavailable ids', () => {
     const normalized = normalizeAppShortcutOverrides(
       {

@@ -24,7 +24,9 @@ import type { ImChannelAdapter, ImChannelName, ImSessionNamespace } from './type
 import { personalChannelProjectDefaults, personalChannelProjectDir } from './imProjectPorts';
 import { isPersonalChannel, type PersonalChannel } from './personalChannelStore';
 import { withImChatOverrides } from './chatOverrides';
-import { createPersonalGuestGate } from './guestGate';
+import { imChatMembersAllowed, readImChatSettings } from './chatSettingsStore';
+import { imChatSource } from './chatSources';
+import { createPersonalGuestGate, imCompanionSettingsKey } from './guestGate';
 import { imText } from './imText';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { IM_CHAT_MEMBER_QUEUE_LIMIT, isImChatSettingsChannel } from '../../../shared/imChatSettings';
@@ -47,6 +49,7 @@ export interface CreateImOrchestratorOptions {
   instanceKey?: string;
   inboundSource?: 'teammate' | 'personal';
   companionBotId?: string | ((chatId?: string) => string | null);
+  guestFallbackAllowed?: (botContextId: string, chatId: string) => boolean;
   mirrorLocalTurns?: () => boolean;
 }
 
@@ -357,12 +360,13 @@ export function createImOrchestrator(
     );
   }
 
-  const channelProject = typeof options.companionBotId !== 'string' && isPersonalChannel(adapter.channel)
+  const isDedicatedCompanion = typeof options.companionBotId === 'string' || options.inboundSource === 'teammate';
+  const channelProject = !isDedicatedCompanion && isPersonalChannel(adapter.channel)
     ? adapter.channel : null;
-  const chatChannel = typeof options.companionBotId !== 'string' && isImChatSettingsChannel(adapter.channel)
-    ? adapter.channel : null;
+  const chatChannel = isImChatSettingsChannel(adapter.channel) ? adapter.channel : null;
+  const personalChatChannel = !isDedicatedCompanion && chatChannel ? chatChannel : null;
   const companionReplies = () => typeof options.companionBotId === 'function' && Boolean(options.companionBotId());
-  const chatSessions = chatChannel ? withImChatOverrides(chatChannel, adapter.sessions, companionReplies) : adapter.sessions;
+  const chatSessions = personalChatChannel ? withImChatOverrides(personalChatChannel, adapter.sessions, companionReplies) : adapter.sessions;
   const sessions = channelProject ? withPersonalChannelProject(channelProject, chatSessions) : chatSessions;
   const repo = createImSessionRepo(adapter.config, sessions, {
     projectSwitching: adapter.projectSwitching === true,
@@ -380,6 +384,18 @@ export function createImOrchestrator(
       ? { channelProjectDefaultsFor: (workingDir: string) => personalChannelProjectDefaults(channelProject, workingDir) }
       : {}),
   });
+  const isMemberAllowedForChat = chatChannel
+    ? (botContextId: string, chatId: string, companionId: string | null): boolean => {
+        const settingsBotId = imCompanionSettingsKey(botContextId, companionId);
+        const stored = readImChatSettings(chatChannel, settingsBotId, chatId);
+        if (typeof stored?.members === 'boolean') return stored.members;
+        if (options.guestFallbackAllowed) return options.guestFallbackAllowed(botContextId, chatId);
+        if (!isDedicatedCompanion && !companionId && imChatSource(chatChannel)?.members) {
+          return imChatSource(chatChannel)!.members!.get(chatId);
+        }
+        return imChatMembersAllowed(chatChannel, settingsBotId, chatId);
+      }
+    : undefined;
   const turnRunner = createTurnRunner(adapter, repo, cards, {
     acquirePendingAgentSwitch: (sessionId, opts) =>
       opts?.channelOwned
@@ -419,7 +435,14 @@ export function createImOrchestrator(
     ...(options.companionBotId
       ? { companion: runtime.companionRoutes?.(options.companionBotId) }
       : {}),
-    ...(chatChannel ? { personalGuests: { queueLimit: IM_CHAT_MEMBER_QUEUE_LIMIT } } : {}),
+    ...(chatChannel
+      ? {
+          personalGuests: {
+            queueLimit: IM_CHAT_MEMBER_QUEUE_LIMIT,
+            isMemberAllowed: isMemberAllowedForChat,
+          },
+        }
+      : {}),
   });
   const unregisterVendorOptionsResolver = registerSwitchedSessionVendorOptionsResolver(
     (sessionId) => turnRunner.vendorOptionsForSession(sessionId),
@@ -431,7 +454,12 @@ export function createImOrchestrator(
   const runInbound: typeof dispatch = dispatch && ((channel, operation) => dispatch(channel, operation, source));
   const attachMessageHandler = createMessageHandler(adapter, slash, turnRunner, {
     runInbound,
-    guestGate: chatChannel ? createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) : undefined,
+    guestGate: chatChannel
+      ? createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused'), {
+          ...(options.companionBotId !== undefined ? { companionBotId: options.companionBotId } : {}),
+          ...(options.guestFallbackAllowed ? { fallbackAllowed: options.guestFallbackAllowed } : {}),
+        })
+      : undefined,
   });
 
   const offMessage = attachMessageHandler(adapter.im);

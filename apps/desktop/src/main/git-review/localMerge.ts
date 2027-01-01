@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { preflightDivergedMergeTree, withBranchMutation } from '../worktree/branchSync.js';
 import { runLocalGit } from './gitRunner.js';
+import { revalidateActiveSelectedReviewRepo } from './multiRepoCore.js';
 import type { GitReviewDeps, LocalMergeResult } from './types.js';
 
 type Dependencies = Pick<GitReviewDeps, 'resolveScope' | 'isSessionRunning'>;
@@ -63,8 +65,11 @@ export async function localMerge(
     if (checkout === root) return { kind: 'blocked' };
 
     async function inspect(dir: string): Promise<LocalMergeResult> {
-      if (lease !== undefined && (await sourceRoot(deps, sessionId) !== dir || await checkoutFor(dir, ref) !== checkout))
-        return { kind: 'stale' };
+      if (lease !== undefined) {
+        await revalidateActiveSelectedReviewRepo(sessionId);
+        if (await sourceRoot(deps, sessionId) !== dir || await checkoutFor(dir, ref) !== checkout)
+          return { kind: 'stale' };
+      }
       const sourceRef = await read(dir, 'symbolic-ref', 'HEAD');
       if (!sourceRef.startsWith('refs/heads/') || sourceRef === ref) return { kind: 'blocked' };
       const oid = (name: string) => read(dir, 'show-ref', '--verify', '--hash', name);
@@ -116,10 +121,13 @@ export async function localMerge(
           await oid(sourceRef) !== sourceOid || await oid(ref) !== targetOid) return { kind: 'stale' };
       if (await deps.isSessionRunning?.(sessionId)) return { kind: 'running' };
       if (checkout) {
-        await runLocalGit([
-          '-c', 'branch.' + target + '.mergeOptions=', 'merge', '--ff-only', '--no-squash',
-          '--no-autostash', '--no-overwrite-ignore', sourceOid,
-        ], { cwd: checkout, settleAfterExit: true });
+        await trackManualTeammateWrite(
+          { path: checkout },
+          () => runLocalGit([
+            '-c', 'branch.' + target + '.mergeOptions=', 'merge', '--ff-only', '--no-squash',
+            '--no-autostash', '--no-overwrite-ignore', sourceOid,
+          ], { cwd: checkout, settleAfterExit: true }),
+        );
         if (await oid(ref) !== sourceOid) return { kind: 'blocked' };
       } else {
         await runLocalGit(['update-ref', '--no-deref', ref, sourceOid, targetOid], { cwd: dir, settleAfterExit: true });

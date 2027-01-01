@@ -116,9 +116,9 @@ export function wrapMigrationFs(
     },
     ...(base.pruneDatabase
       ? {
-          pruneDatabase: async (file, selection, onProgress) => {
+          pruneDatabase: async (file, selection, onProgress, workspaces, guestPartnerRoot) => {
             assertWritable();
-            await base.pruneDatabase!(file, selection, onProgress);
+            await base.pruneDatabase!(file, selection, onProgress, workspaces, guestPartnerRoot);
             assertWritable();
           },
         }
@@ -206,6 +206,12 @@ export function createHostGuestAdoptionDeps(options: HostGuestAdoptionDepsOption
     },
     adoptDatabase: async (ownerId, adoptOptions) => {
       assertWritable();
+      if (adoptOptions.confirmSelection) {
+        return adoptLocalProfileDatabase(ownerId, migrationDeps, {
+          ...adoptOptions,
+          grantProviderKeysOnClaim: adoptOptions.selection?.customProviders !== false,
+        });
+      }
       const sourceDb = localProfileDatabasePath(migrationDeps, LOCAL_PROFILE_DATA_OWNER_ID);
       const claim = readLocalProfileDataOwner(migrationDeps);
       if (fs.existsSync(sourceDb) && claim.status === 'unclaimed' && adoptOptions.selection?.customProviders !== false) {
@@ -254,6 +260,7 @@ async function settleLegacyAdoptedTarget(
 
 export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoordinatorPorts) {
   let tail: Promise<void> = Promise.resolve();
+  let activeOperations = 0;
   let clientCapability: 'unknown' | 'supported' | 'legacy' = 'unknown';
   let awaitingOwnerId: string | null = null;
   let recoveryPending = false;
@@ -263,10 +270,15 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
   let disposed = false;
 
   const serialize = <T>(run: () => Promise<T>): Promise<T> => {
+    activeOperations += 1;
     const operation = tail.then(run);
-    tail = operation.then(() => undefined, () => undefined);
+    tail = operation.then(
+      () => { activeOperations -= 1; },
+      () => { activeOperations -= 1; },
+    );
     return operation;
   };
+  const isBusy = () => activeOperations > 0;
   const cancelFallbackTimer = () => {
     cancelTimer?.();
     cancelTimer = null;
@@ -568,7 +580,7 @@ export function createHostGuestAdoptionCoordinator(ports: HostGuestAdoptionCoord
     reset();
   };
 
-  return { prepareCloudOwner, ensureReadyForClient, onClientAttachment, onNativeClientChanged, shouldDeferDefaultBot, reset, dispose };
+  return { prepareCloudOwner, ensureReadyForClient, onClientAttachment, onNativeClientChanged, shouldDeferDefaultBot, isBusy, reset, dispose };
 }
 
 export async function runHostEmptyCloudAdoptionBoundary<T>(ports: {

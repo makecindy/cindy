@@ -420,7 +420,8 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
     const exactCatalogUrl = !res.redirected && (!res.url || res.url === url);
     const voightCatalog = exactCatalogUrl && url === 'https://gateway.voight.xyz/v1/models';
     const modelScopeCatalog = exactCatalogUrl && url === 'https://api-inference.modelscope.cn/v1/models';
-    const publicCatalog = voightCatalog || modelScopeCatalog;
+    const arkaCatalog = exactCatalogUrl && url === 'https://api.builditomi.com/v1/models';
+    const publicCatalog = voightCatalog || modelScopeCatalog || arkaCatalog;
     const emptyCatalogAllowed = publicCatalog || url === 'https://ollama.com/v1/models'
       || url === 'https://inference.hinoki.security/v1/models';
     const catalogError = emptyCatalogAllowed && json !== null && typeof json === 'object'

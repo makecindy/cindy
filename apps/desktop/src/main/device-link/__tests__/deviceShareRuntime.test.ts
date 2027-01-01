@@ -1,25 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { CreateSessionOptions, Session } from '@cindy/maker-core';
 import { DeviceShareHost } from '../deviceShareCore.js';
-import { prepareDeviceShareBinding, readDeviceShareBinding } from '../deviceShareBindingCore.js';
+import { sharedWorkspaceForGhost, releaseDeviceShareBinding, prepareDeviceShareBinding, readDeviceShareBinding } from '../deviceShareBindingCore.js';
 import { createDeviceShareSessionPorts, closeDeviceShareSession, prepareDeviceShareSession } from '../deviceShareSessionCore.js';
 
 vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-client') }));
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cb of cleanups.splice(0).reverse()) cb(); });
 
-async function fixture() {
+async function fixture(projectRoot?: string) {
   const profile = mkdtempSync(path.join(tmpdir(), 'share-native-'));
   cleanups.push(() => rmSync(profile, { recursive: true, force: true }));
   const id = randomUUID();
-  const input = { op: 'prepare', shareId: 's', clientId: id, workingDir: '/project', useWorktree: false, permissionMode: 'ask' } as const;
+  const input = { op: 'prepare', shareId: 's', clientId: id, workingDir: '/project', projectRoot, useWorktree: false, permissionMode: 'ask' } as const;
   const guest = { shareId: 's', memberId: 'm', memberVersion: 1, guestSubject: 'guest', isCurrent: () => true };
   const run = vi.fn(async () => ({ text: 'remote result', exitCode: 0 }));
-  const host = new DeviceShareHost(path.join(profile, 'remote'), { open: async dir => dir, run }, () => true);
+  const host = new DeviceShareHost(path.join(profile, 'remote'), { open: async cwd => ({ cwd }), run }, () => true);
   host.update('s', { directories: ['/project'], worktree: 'optional', maxPermissionMode: 'ask' });
   const remote = await host.handle(guest, input);
   const binding = prepareDeviceShareBinding(profile, input, remote);
@@ -32,6 +32,36 @@ async function fixture() {
 }
 
 describe('native shared workspace', () => {
+  it('resumes from the original Host binding only after fresh context is available', async () => {
+    const { opts, id, ports, binding, run } = await fixture('/project');
+    const anotherHost = { ...ports, profile: path.join(ports.profile, 'another-host') };
+    await expect(prepareDeviceShareSession(id, opts, anotherHost)).rejects.toThrow('DEVICE_SHARE_BINDING_UNAVAILABLE');
+    expect(ports.invoke).not.toHaveBeenCalled();
+    ports.invoke.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ documents: [], isGitRepo: false, canRequestWrite: true });
+    await expect(prepareDeviceShareSession(id, opts, ports)).rejects.toThrow('offline');
+    expect(opts.deviceHosted).toBeUndefined();
+    expect(ports.invoke).toHaveBeenCalledOnce();
+    await prepareDeviceShareSession(id, opts, ports);
+    expect(ports.invoke).toHaveBeenLastCalledWith('s', { op: 'context', workspaceId: binding.workspaceId });
+    expect(opts.deviceHosted?.workingDir).toBe(binding.workingDir);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('keeps a replacement session live when the prior context request fails late', async () => {
+    const { opts, id, ports } = await fixture('/project');
+    let fail!: (error: Error) => void;
+    ports.invoke.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockResolvedValueOnce({ documents: [], isGitRepo: false, canRequestWrite: true });
+    const previous = prepareDeviceShareSession(id, opts, ports);
+    closeDeviceShareSession(opts);
+    const replacement = prepareDeviceShareSession(id, opts, ports);
+    fail(new Error('offline'));
+    await expect(previous).rejects.toThrow('offline');
+    await replacement;
+    expect(opts.deviceHosted).toBeDefined();
+  });
+
   it('rejects stale responses and stops dispatching after the owner changes', async () => {
     let current = true;
     const invoke = vi.fn(async () => { current = false; return 'stale'; });
@@ -43,6 +73,27 @@ describe('native shared workspace', () => {
     await expect(ports.invoke('share', {})).rejects.toThrow('DEVICE_SHARE_UNAVAILABLE');
     expect(invoke).toHaveBeenCalledOnce();
   });
+  it('removes an empty local placeholder on deletion without making the path locally executable', async () => {
+    const { ports, binding, id } = await fixture();
+    await releaseDeviceShareBinding(ports.profile, id, ports.invoke);
+    expect(() => readDeviceShareBinding(ports.profile, id, binding.localDir)).toThrow();
+    expect(ports.invoke).not.toHaveBeenCalled();
+  });
+  it('discards the binding and alias independently of retained native history', async () => {
+    const { ports, binding, id } = await fixture();
+    const storage = path.join(binding.localDir, '.cindy-device-share');
+    mkdirSync(storage);
+    writeFileSync(path.join(storage, 'history'), 'private');
+    const removeAlias = vi.fn(async () => undefined);
+    await releaseDeviceShareBinding(ports.profile, id, ports.invoke, removeAlias);
+    expect(removeAlias).toHaveBeenCalledOnce();
+    expect(existsSync(binding.localDir + '.json')).toBe(false);
+    expect(existsSync(path.join(storage, 'history'))).toBe(true);
+    expect(sharedWorkspaceForGhost(ports.profile, id, binding.localDir)).toBeUndefined();
+    writeFileSync(binding.localDir + '.json', 'invalid');
+    expect(sharedWorkspaceForGhost(ports.profile, id, binding.localDir)).toBeUndefined();
+  });
+
   it('hydrates a native task after restart and rejects mismatched directories and session identities', async () => {
     const { ports, binding, input, id, remote } = await fixture();
     expect(prepareDeviceShareBinding(ports.profile, input, remote)).toEqual(binding);
@@ -57,6 +108,7 @@ describe('native shared workspace', () => {
   it('routes the native MCP call through confirmation and never falls back after revocation', async () => {
     const { opts, id, ports, host, run } = await fixture();
     await prepareDeviceShareSession(id, opts, ports);
+    expect(opts).toMatchObject({ makerMemorySwitchOwned: true, makerMemoryEnabled: false });
     const hosted = opts.deviceHosted!;
     const call = async () => {
       const result = await fetch(hosted.tunnelUrl + '/mcp/cindy_exec', {

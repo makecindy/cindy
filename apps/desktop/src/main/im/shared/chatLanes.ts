@@ -28,6 +28,8 @@ export function imChatIdOfLane(channel: ImChatSettingsChannel, userId: string): 
         } catch {
           return null;
         }
+      case 'imessage':
+        return isImChatId('imessage', userId) ? userId : null;
     }
   })();
   return chatId && isImChatId(channel, chatId) ? chatId : null;

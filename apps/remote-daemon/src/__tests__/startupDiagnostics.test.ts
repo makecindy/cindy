@@ -15,6 +15,7 @@ vi.mock('../edge/daemonServer.js', () => ({
 vi.mock('../edge/edgeManager.js', () => ({
   RemoteDaemonEdgeManager: class {
     async startFromEnvOrStore() {}
+    async yieldNetwork() {}
   },
 }));
 vi.mock('../platform/defaultAdapter.js', () => ({ createDefaultPlatformAdapter: vi.fn() }));

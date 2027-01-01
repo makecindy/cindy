@@ -719,6 +719,8 @@ function renderInline(inline: MobileMarkdownInline, ctx: RenderContext = {}): st
   switch (inline.type) {
     case 'text':
       return escapeHtml(inline.text);
+    case 'break':
+      return '<br>';
     case 'link': {
       if (!/^https?:\/\//i.test(inline.url)) {
         const session = parseSessionDeepLinkUrl(inline.url);

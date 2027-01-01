@@ -944,3 +944,26 @@ describe('mobile Orca collaboration mutations', () => {
   });
 });
 
+it.each([
+  ['stays closed', Infinity, 3],
+  ['is opened again within seconds', 2, 3],
+])('confirms a new worker with at most two retries when the app %s', async (_case, failures, reads) => {
+  vi.useFakeTimers();
+  try {
+    let calls = 0;
+    const listWorkers = vi.fn(async () => {
+      if (calls++ < failures) throw new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED');
+      return [{ id: 'w-1', sessionId: 'new', role: 'Reviewer', label: 'reviewer' }];
+    });
+    const maker = fakeMaker({ orca: {
+      enable: vi.fn(async () => { throw new Error('[INVOKE_TIMEOUT] timed out'); }), listWorkers,
+    } });
+    const settled = enableOrcaTeam(maker, 'lead-1', { workerAgent: 'codex' } as never).then(
+      (value) => value, (error: Error) => error.message);
+    await vi.runAllTimersAsync();
+    expect(await settled).toEqual(failures === Infinity ? '[INVOKE_TIMEOUT] timed out' : { workerSessionId: 'new' });
+    expect(listWorkers).toHaveBeenCalledTimes(reads);
+  } finally {
+    vi.useRealTimers();
+  }
+});

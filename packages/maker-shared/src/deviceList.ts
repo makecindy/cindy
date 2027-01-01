@@ -1,3 +1,4 @@
+import { isHostDeviceId, resolveExecutionTarget, switchesSessionHost } from './executionTarget.js';
 import {
   presentationDate,
   presentationText,
@@ -70,7 +71,16 @@ export interface DeviceListPresentation {
 }
 
 export function isControllableDevice(device: DeviceListDeviceLike): boolean {
-  return device.online && device.remoteControlEnabled && !device.isSelf && isCindyApp(device.app) && !isMobilePlatform(device.platform);
+  return canOpenHost(device, deviceAccessState(device));
+}
+
+function canOpenHost(device: DeviceListDeviceLike, state: DeviceAccessState): boolean {
+  if (!isCindyApp(device.app) || isMobilePlatform(device.platform)) return false;
+  const result = resolveExecutionTarget(
+    { deviceLinkDeviceId: device.deviceId },
+    state === 'ready' || state === 'busy' ? 'ready' : 'unavailable',
+  );
+  return result.status === 'ready' && switchesSessionHost(result.target);
 }
 
 export function isCindyApp(app: string | null | undefined): boolean {
@@ -95,9 +105,9 @@ export function toDeviceListItems<TDevice extends DeviceListDeviceLike>(
   localizer?: PresentationLocalizer,
 ): DeviceListItem<TDevice>[] {
   return devices
-    .map((device) => toDeviceListItem(device, now, revokedDevices, localizer))
-    .filter((item) => item.state !== 'self' && isCindyApp(item.device.app) && !isMobilePlatform(item.device.platform))
-    .map((item, index) => ({ index, item }))
+    .filter((device) => !device.isSelf && isHostDeviceId(device.deviceId)
+      && isCindyApp(device.app) && !isMobilePlatform(device.platform))
+    .map((device, index) => ({ index, item: toDeviceListItem(device, now, revokedDevices, localizer) }))
     .sort((a, b) => compareDeviceListItems(a.item, b.item) || a.index - b.index)
     .map(({ item }) => item);
 }
@@ -141,7 +151,7 @@ export function toDeviceListItem<TDevice extends DeviceListDeviceLike>(
   return {
     device,
     state,
-    canOpen: isControllableDevice(device) && (state === 'ready' || state === 'busy'),
+    canOpen: canOpenHost(device, state),
     statusLabel: deviceStatusLabel(state, localizer),
     statusDetail: deviceStatusDetail(device, state, now, localizer),
   };

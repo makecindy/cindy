@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { RotateCw, Settings, Square } from 'lucide-react';
 
 interface Props {
-  status: 'reconnecting' | 'host-offline' | 'degraded' | 'suspect-stall' | 'identity-untrusted' | 'sync-halted';
+  status: 'reconnecting' | 'host-offline' | 'degraded' | 'suspect-stall' | 'identity-untrusted' | 'sync-halted' | 'app-not-running';
   issue?: DeviceLinkConnectionIssuePayload | null;
   onResync: () => void;
   onFinalize?: () => void;
@@ -15,7 +15,7 @@ export function RemoteSessionBanner({ status, issue, onResync, onFinalize, onOpe
   const { t } = useTranslation();
   const activeIssue = status === 'reconnecting' ? (issue ?? null) : null;
   const dotColor =
-    status === 'host-offline' || status === 'identity-untrusted' || status === 'sync-halted' || activeIssue
+    status === 'host-offline' || status === 'identity-untrusted' || status === 'sync-halted' || status === 'app-not-running' || activeIssue
       ? 'var(--remote-status-disconnected)'
       : 'var(--remote-status-progress)';
   const label = activeIssue
@@ -30,7 +30,9 @@ export function RemoteSessionBanner({ status, issue, onResync, onFinalize, onOpe
             ? t('ccAgent.remoteSession.degraded')
             : status === 'sync-halted'
               ? t('ccAgent.remoteSession.syncHalted')
-              : t('ccAgent.remoteSession.suspectStall');
+              : status === 'app-not-running'
+                ? t('ccAgent.remoteSession.appNotRunning')
+                : t('ccAgent.remoteSession.suspectStall');
   const pulse =
     !activeIssue &&
     (status === 'reconnecting' || status === 'degraded' || status === 'suspect-stall');
@@ -61,7 +63,7 @@ export function RemoteSessionBanner({ status, issue, onResync, onFinalize, onOpe
           {t('ccAgent.remoteSession.openRemoteSettings')}
         </Button>
       )}
-      {status === 'suspect-stall' && onFinalize && (
+      {(status === 'suspect-stall' || status === 'app-not-running') && onFinalize && (
         <Button
           variant="secondary"
           size="sm"
@@ -75,7 +77,7 @@ export function RemoteSessionBanner({ status, issue, onResync, onFinalize, onOpe
           {t('ccAgent.remoteSession.finalizeStuck')}
         </Button>
       )}
-      {(status === 'suspect-stall' || status === 'sync-halted') && (
+      {(status === 'suspect-stall' || status === 'sync-halted' || status === 'app-not-running') && (
         <Button
           variant="secondary"
           size="sm"

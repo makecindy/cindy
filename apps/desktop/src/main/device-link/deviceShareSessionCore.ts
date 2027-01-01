@@ -1,5 +1,8 @@
+import { isScopedPeer } from '@cindy/device-link';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { randomUUID } from 'node:crypto';
 import type { CreateSessionOptions, InteractionRequest, Session } from '@cindy/maker-core';
+import { sharedContextSchema } from './deviceShareContextCore.js';
 import { readDeviceShareBinding } from './deviceShareBindingCore.js';
 import { attachDeviceShareTools, createDeviceShareTunnel } from '../remote-agent/host/deviceShareTunnelCore.js';
 
@@ -42,15 +45,23 @@ export function closeDeviceShareSession(options: object) {
 export async function prepareDeviceShareSession(id: string, options: CreateSessionOptions, ports: DeviceShareSessionPorts) {
   const binding = readDeviceShareBinding(ports.profile, id, options.workingDir);
   if (!binding) return;
-  if (options.agentDeviceId || options.remoteHostId || options.botRuntimeProfile || options.agentKind === 'acp' ||
+  const modelDeviceId = options.agentDeviceId;
+  if (modelDeviceId && (!binding.projectRoot || isScopedPeer(modelDeviceId) || isProviderShareAgentDeviceId(modelDeviceId)
+    || options.agentKind !== 'pi' && options.agentKind !== 'claude-code')) throw Error('DEVICE_SHARE_CONFLICTING_EXECUTOR');
+  if (options.remoteHostId || options.botRuntimeProfile || options.agentKind === 'acp' ||
     options.reviewMode || options.readOnlyTools || options.imProjectQuery || options.deviceHosted || leases.has(options))
     throw new Error('DEVICE_SHARE_CONFLICTING_EXECUTOR');
   const controller = new AbortController();
   const { signal } = controller;
   leases.set(options, controller);
   try {
+    const context = binding.projectRoot ? sharedContextSchema.parse(await ports.invoke(binding.shareId,
+      { op: 'context', workspaceId: binding.workspaceId })) : undefined;
+    signal.throwIfAborted();
     const tunnel = await createDeviceShareTunnel({
-      binding, agentKind: options.agentKind, signal,
+      binding: { ...binding, canRequestWrite: context?.canRequestWrite, isGitRepo: context?.isGitRepo,
+        projectContext: context && JSON.stringify({ projectRoot: binding.projectRoot, documents: context.documents }) },
+      agentKind: options.agentKind, signal, modelDeviceId,
       async invoke(shareId, request) {
         if (shareId !== binding.shareId || signal.aborted && (request as { op?: string })?.op !== 'cancel')
           throw new Error('DEVICE_SHARE_CLOSED');
@@ -81,11 +92,15 @@ export async function prepareDeviceShareSession(id: string, options: CreateSessi
       },
     });
     signal.throwIfAborted();
+    options.makerMemorySwitchOwned = true;
+    options.makerMemoryEnabled = false;
+    delete options.makerMemoryIndexSnapshot;
+    options.ghostRosterSnapshot = '';
     options.extraDirs = [];
     options.writableDirs = [];
     attachDeviceShareTools(options, tunnel);
   } catch (error) {
-    closeDeviceShareSession(options);
+    if (leases.get(options) === controller) closeDeviceShareSession(options);
     throw error;
   }
 }

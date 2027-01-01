@@ -195,7 +195,7 @@ import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/m
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
-import { modelGroupFailureCooldown } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
+import { modelGroupCooldownTrigger, modelGroupFailureCooldown, recordModelGroupCandidateFailure } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
 import {
   recoverScheduledGroupBeforeSend,
   runModelGroupBeforeSend,
@@ -212,6 +212,7 @@ interface HostPendingSwitchOptions {
   signal?: AbortSignal;
   scheduled?: boolean;
   clientId?: string;
+  retryClientId?: string;
   nextInputChars?: number;
   hasImages?: boolean;
   autoResume?: boolean;
@@ -323,7 +324,12 @@ export interface HostRuntimeStartPorts {
     workingDir: string | undefined,
     agentKind: string,
     remoteHostId: string | null | undefined,
-    options?: { suppressMissingBroadcast?: boolean },
+    options?: {
+      suppressMissingBroadcast?: boolean;
+      allowMissingRecovery?: boolean;
+      preferFallbackOnMissing?: boolean;
+      assertWritable?: () => void;
+    },
   ): Promise<boolean>;
   synthesizeOrcaVendorOptionsFromDb(sessionId: string, opts: object): Promise<unknown>;
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
@@ -659,6 +665,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     setPendingHandoff: (sessionId, handoff, expectedGeneration, replay, opts) =>
       deps.pendingHandoff.set(sessionId, handoff, expectedGeneration, replay, opts),
     readPendingHandoffGeneration: sessionId => deps.pendingHandoff.readGeneration(sessionId),
+    prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId, preflightOpts) =>
+      deps.inputQueue.startPorts().checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, {
+        suppressMissingBroadcast: true,
+        allowMissingRecovery: true,
+        ...(preflightOpts?.preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
+        ...(preflightOpts?.assertWritable ? { assertWritable: preflightOpts.assertWritable } : {}),
+      }),
     bootstrapSwitchedSession: createSwitchedSessionBootstrap(explicitPorts<Parameters<typeof createSwitchedSessionBootstrap>[0]>({
       getActiveAppSession,
       buildCreateOptsWithStderr: opts => deps.inputQueue.startPorts().buildCreateOptsWithStderr(opts),
@@ -673,8 +686,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       readSessionExtraDirsFromDb: sessionId => deps.inputQueue.startPorts().readSessionExtraDirsFromDb(sessionId),
       directoryGrantsForRuntime,
       readSessionWritableDirsFromDb: sessionId => deps.inputQueue.startPorts().readSessionWritableDirsFromDb(sessionId),
-      prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId) =>
-        deps.inputQueue.startPorts().checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, { suppressMissingBroadcast: true }),
+      prepareWorkingDirForStart: (sessionId, workingDir, agentKind, remoteHostId, preflightOpts) =>
+        deps.inputQueue.startPorts().checkWorkDirExists(sessionId, workingDir, agentKind, remoteHostId, {
+          suppressMissingBroadcast: true,
+          allowMissingRecovery: true,
+          ...(preflightOpts?.preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
+          ...(preflightOpts?.assertWritable ? { assertWritable: preflightOpts.assertWritable } : {}),
+        }),
       ensureRemoteReadyForSessionStart: params => deps.inputQueue.startPorts().ensureRemoteReadyForSessionStart(params),
       bootstrapSession: (opts, assertAccess, nativeHistoryResume) =>
         deps.inputQueue.startPorts().bootstrapSession(opts, assertAccess, nativeHistoryResume),
@@ -1007,6 +1025,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       await applyPendingAgentSwitchIfIdle(switchDeps, sessionId, {
         signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision, bootstrapAfterSwitch,
         scheduled: options?.scheduled, inputClientId: options?.clientId,
+        ...(options?.retryClientId ? { retryClientId: options.retryClientId } : {}),
         accountReplay: deps.inputQueue.accountSelectionReplay(sessionId, options?.clientId),
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
@@ -1098,7 +1117,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getMakerIfReady: () => deps.getMakerIfReady(),
     broadcastSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   }));
-  const commitSessionPermissionMode = (sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) =>
+  const commitSessionPermissionMode = (
+    sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>, reportUnsupportedPiPermissionMode?: true,
+  ) =>
     commitSessionPermissionModeWith(explicitPorts<Parameters<typeof commitSessionPermissionModeWith>[0]>({
       maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked,
       broadcastSessionPatched: (patchedSessionId, patch) => broadcastSessionPatched(patchedSessionId, patch),
@@ -1109,7 +1130,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }),
       markRemoteSettingPersistedInsideHandler: () => {},
       log: deps.log,
-    }), sessionId, mode, remote, beforeMutation);
+    }), sessionId, mode, remote, beforeMutation, reportUnsupportedPiPermissionMode);
   const setSessionPermissionMode = createSetSessionPermissionMode(explicitPorts<Parameters<typeof createSetSessionPermissionMode>[0]>({ commitSessionPermissionMode }));
   const setSessionPlanMode = createSetSessionPlanMode(explicitPorts<Parameters<typeof createSetSessionPlanMode>[0]>({
     maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked, persistSessionFields,
@@ -1140,17 +1161,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     agentSwitchDeps,
     performSessionAgentSwitch,
     releaseProviderGroup: undefined,
-    onCandidateFailed: (failed, error) => {
-      const cooldown = modelGroupFailureCooldown(error);
-      if (!cooldown) return;
-      recordRouteSourceFailure(activeOwnerScopeKey(), {
-        agentKind: makerToDbEngineKind(failed.agentKind),
-        providerId: failed.providerId,
-        model: failed.model,
-        agentDeviceId: failed.agentDeviceId,
-        accountId: failed.accountId,
-      }, cooldown.kind, { ...(cooldown.providerWide ? { providerWide: true } : {}) });
-    },
+    onCandidateFailed: (failed, error) => recordModelGroupCandidateFailure(activeOwnerScopeKey(), failed, error),
     runtimeSelectionRequiresModelWindowConfirmation: result =>
       result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
     log: deps.log,
@@ -1435,6 +1446,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             fastMode,
             applyNow: true,
             skipBootstrap,
+            ...(options?.scheduled ? { preferFallbackOnMissing: true } : {}),
             configStaged: true,
             preserveModelGroupBinding: true,
             assertSelectionCurrent: assertRoute,
@@ -1458,6 +1470,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           if (!cooldown) return;
           recordRouteSourceFailure(activeOwnerScopeKey(), target, cooldown.kind, {
             ...(cooldown.providerWide ? { providerWide: true } : {}),
+            diagnostic: {
+              origin: 'before-send-candidate',
+              trigger: modelGroupCooldownTrigger({ reason: 'LAZY_CREATE_FAILED', message }),
+            },
           });
         },
         commitRoutePick: (decisionId) => modelGroups.commitTurnRoutePick(decisionId),
@@ -1593,8 +1609,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       return result;
     },
-    commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
-      commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
+    commitSessionPermissionModeForControl: (
+      sessionId: string, mode: string, beforeMutation?: () => Promise<void>, reportUnsupportedPiPermissionMode?: true,
+    ) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation, reportUnsupportedPiPermissionMode),
     assertReviewSettingsUnlocked,
     async applyPluginRoute(id: string, route: GhostModelRoute, assertVerdict: () => void, assertTurn: () => void) {
       const sameOwner = captureRouteOwner();

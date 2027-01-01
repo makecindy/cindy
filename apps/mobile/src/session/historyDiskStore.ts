@@ -39,7 +39,25 @@ function stringJsonBytes(value: string, limit: number): number {
   return bytes;
 }
 
-function measureHistoryValueBytes(value: unknown, limit: number, mode: 'upper' | 'exact' | 'heap', depth = 0): number {
+const SNAPSHOT_ENTRY_DEPTH = 2;
+export type HistoryEntrySizes = Record<'upper' | 'exact', WeakMap<object, number>>;
+
+export function createHistoryEntrySizes(): HistoryEntrySizes {
+  return { upper: new WeakMap(), exact: new WeakMap() };
+}
+
+function snapshotEntryBytes(entry: object, limit: number, mode: 'upper' | 'exact', sizes: HistoryEntrySizes): number {
+  let bytes = sizes[mode].get(entry);
+  if (bytes === undefined) {
+    bytes = measureHistoryValueBytes(entry, HISTORY_DISK_ITEM_BYTES, mode, SNAPSHOT_ENTRY_DEPTH);
+    sizes[mode].set(entry, bytes);
+  }
+  return bytes > limit ? Infinity : bytes;
+}
+
+function measureHistoryValueBytes(
+  value: unknown, limit: number, mode: 'upper' | 'exact' | 'heap', depth = 0, sizes?: HistoryEntrySizes,
+): number {
   if (limit <= 0 || depth > 64) return Infinity;
   if (typeof value === 'string') {
     if (mode !== 'exact') {
@@ -49,8 +67,9 @@ function measureHistoryValueBytes(value: unknown, limit: number, mode: 'upper' |
     return stringJsonBytes(value, limit);
   }
   if (!value || typeof value !== 'object') return 32;
+  if (sizes && mode !== 'heap' && depth === SNAPSHOT_ENTRY_DEPTH) return snapshotEntryBytes(value, limit, mode, sizes);
   let bytes = 16;
-  const add = (child: unknown) => { bytes += measureHistoryValueBytes(child, limit - bytes, mode, depth + 1) + 16; };
+  const add = (child: unknown) => { bytes += measureHistoryValueBytes(child, limit - bytes, mode, depth + 1, sizes) + 16; };
   if (value instanceof Map) {
     for (const [key, child] of value) { add(key); add(child); if (bytes > limit) return Infinity; }
   } else if (value instanceof Set || Array.isArray(value)) {
@@ -69,18 +88,18 @@ export function estimateHistoryHeapBytes(value: unknown, limit: number): number 
   return measureHistoryValueBytes(value, limit, 'heap');
 }
 
-export function historyUpperBoundBytes(value: unknown, limit: number, depth = 0): number {
-  return measureHistoryValueBytes(value, limit, 'upper', depth);
+export function historyUpperBoundBytes(value: unknown, limit: number, depth = 0, sizes?: HistoryEntrySizes): number {
+  return measureHistoryValueBytes(value, limit, 'upper', depth, sizes);
 }
 
-export function historyValueBytes(value: unknown, limit: number, depth = 0): number {
-  const fast = historyUpperBoundBytes(value, limit, depth);
+export function historyValueBytes(value: unknown, limit: number, depth = 0, sizes?: HistoryEntrySizes): number {
+  const fast = historyUpperBoundBytes(value, limit, depth, sizes);
   if (fast <= limit) return fast;
-  return measureHistoryValueBytes(value, limit, 'exact', depth);
+  return measureHistoryValueBytes(value, limit, 'exact', depth, sizes);
 }
 
-export function historyExactValueBytes(value: unknown, limit: number, depth = 0): number {
-  return measureHistoryValueBytes(value, limit, 'exact', depth);
+export function historyExactValueBytes(value: unknown, limit: number, depth = 0, sizes?: HistoryEntrySizes): number {
+  return measureHistoryValueBytes(value, limit, 'exact', depth, sizes);
 }
 export interface HistoryDiskIO {
   read(name: string): Promise<string | null>;

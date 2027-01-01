@@ -1,6 +1,7 @@
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { isCsvPath, isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
+import { isDocxPath } from '@/features/cc-agent/workdir-browse/lib/docxExt';
 import { isDroppedFilePreviewSupported } from '@/features/right-sidebar/plugins/file-browser/dropExternalFile';
 import { isSafetyDowngradedAttachment } from '@/lib/chatAttachmentSave';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
@@ -18,7 +19,8 @@ export function isDirectSidebarFileCandidate(filePath: string): boolean {
     kind === 'pdf' ||
     kind === 'diagram' ||
     isXlsxPath(filePath) ||
-    isCsvPath(filePath)
+    isCsvPath(filePath) ||
+    isDocxPath(filePath)
   );
 }
 

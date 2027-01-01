@@ -5,7 +5,7 @@ import {
   type CatalogModel,
   type ProviderView,
 } from '@cindy/model-providers';
-import { normalizeModelSpeeds, type FastMode, type ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
+import { normalizeModelSpeeds, offersFastMode, type FastMode, type ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
 import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
 
 export const PLUGIN_ENGINE_AGENT_KIND = 'acp' as const;
@@ -763,4 +763,203 @@ export function inheritedSessionSpeed(
   fastMode: boolean | 'ultrafast' | undefined,
 ): { fastMode?: boolean | 'ultrafast'; carriedFastMode?: boolean | 'ultrafast' } {
   return agentKind === 'acp' ? { carriedFastMode: fastMode } : { fastMode };
+}
+
+export interface PluginEngineCatalogModel {
+  id: string;
+  efforts?: readonly string[];
+  speeds?: readonly string[];
+}
+
+export interface PluginEngineCatalogCandidate {
+  providerId: string;
+  available: boolean;
+  models: readonly PluginEngineCatalogModel[];
+}
+
+export interface InheritedPluginEngineSelection {
+  providerId: string;
+  model: string;
+  effort?: PluginEngineEffort;
+}
+
+type ParsedPluginEngineStorage =
+  | { kind: 'public'; ghostId: string }
+  | { kind: 'local'; ghostId: string }
+  | { kind: 'org'; org: string; ghostId: string };
+
+function parsePluginEngineStorage(storagePart: string): ParsedPluginEngineStorage | null {
+  if (storagePart.startsWith('_root__')) {
+    const ghostId = storagePart.slice('_root__'.length);
+    return ghostId ? { kind: 'public', ghostId } : null;
+  }
+  if (storagePart.startsWith('_ns__')) {
+    const rest = storagePart.slice('_ns__'.length);
+    const separator = rest.indexOf('__');
+    if (separator <= 0 || separator + 2 >= rest.length || rest.indexOf('__', separator + 2) !== -1) {
+      return null;
+    }
+    const namespace = rest.slice(0, separator);
+    const ghostId = rest.slice(separator + 2);
+    return namespace === 'local'
+      ? { kind: 'local', ghostId }
+      : { kind: 'org', org: namespace, ghostId };
+  }
+  return storagePart ? { kind: 'public', ghostId: storagePart } : null;
+}
+
+function parsePluginEngineIdentity(providerId: string): { storage: ParsedPluginEngineStorage; suffix: string } | null {
+  const key = pluginEngineKeyFromProviderId(providerId);
+  if (!key) return null;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+  const hostSuffix = hostProviderId ? `@${hostProviderId}` : '';
+  const separator = key.lastIndexOf(':');
+  if (separator <= 0 || separator >= key.length - 1) return null;
+  const storage = parsePluginEngineStorage(key.slice(0, separator));
+  const rawHarness = key.slice(separator + 1);
+  if (!storage || !rawHarness) return null;
+  return { storage, suffix: `${rawHarness}${hostSuffix}` };
+}
+
+function isCompatibleFallbackPluginStorage(
+  caller: ParsedPluginEngineStorage,
+  candidate: ParsedPluginEngineStorage,
+): boolean {
+  if (caller.ghostId !== candidate.ghostId) return false;
+  if (caller.kind === 'org' || candidate.kind === 'org') {
+    return caller.kind === 'org' && candidate.kind === 'org' && caller.org === candidate.org;
+  }
+  return true;
+}
+
+export function matchPluginEngineByProviderId<T extends { providerId: string }>(
+  candidates: readonly T[],
+  callerProviderId: string | null | undefined,
+  options?: { allowFallbackKey?: boolean },
+): T | undefined {
+  const targetId = typeof callerProviderId === 'string' ? callerProviderId.trim() : '';
+  if (!targetId || !pluginEngineKeyFromProviderId(targetId)) return undefined;
+  const exact = candidates.find((candidate) => candidate.providerId === targetId);
+  if (exact || !options?.allowFallbackKey) return exact;
+  const caller = parsePluginEngineIdentity(targetId);
+  if (!caller) return undefined;
+  const sameEngine = candidates.filter((candidate) => {
+    const parsed = parsePluginEngineIdentity(candidate.providerId);
+    return parsed !== null
+      && parsed.storage.ghostId === caller.storage.ghostId
+      && parsed.suffix === caller.suffix;
+  });
+  if (sameEngine.length !== 1) return undefined;
+  const sole = parsePluginEngineIdentity(sameEngine[0]!.providerId)!;
+  return isCompatibleFallbackPluginStorage(caller.storage, sole.storage) ? sameEngine[0] : undefined;
+}
+
+export function pluginEngineCatalogCandidateFromView(view: PluginEngineView): PluginEngineCatalogCandidate {
+  const available = isPluginEngineSelectable(view)
+    && view.boundByokModels === undefined
+    && !isPureHostRoutedPluginEngine(view)
+    && (view.defaultModelAllowed !== false || view.models.length > 0);
+  const disabled = view.disabledModels?.length ? new Set(view.disabledModels.map((item) => item.id)) : null;
+  const models: PluginEngineCatalogModel[] = [
+    ...(view.defaultModelAllowed === false || disabled?.has(PLUGIN_ENGINE_DEFAULT_MODEL)
+      ? []
+      : [{ id: PLUGIN_ENGINE_DEFAULT_MODEL }]),
+    ...view.models
+      .filter((model) => !disabled?.has(model.id))
+      .map((model) => ({
+        id: model.id,
+        ...(model.efforts?.length ? { efforts: model.efforts } : {}),
+        ...(model.speeds?.length ? { speeds: model.speeds } : {}),
+      })),
+  ];
+  return { providerId: view.providerId, available, models };
+}
+
+export function findPluginEngineCatalogModel(
+  models: readonly PluginEngineCatalogModel[],
+  modelId: string,
+): PluginEngineCatalogModel | undefined {
+  let fallback: PluginEngineCatalogModel | undefined;
+  for (const item of models) {
+    if (!item || typeof item !== 'object' || item.id !== modelId) continue;
+    if ((Array.isArray(item.efforts) && item.efforts.length > 0) || (Array.isArray(item.speeds) && item.speeds.length > 0)) {
+      return item;
+    }
+    fallback ??= item;
+  }
+  return fallback;
+}
+
+export function resolveInheritedPluginEngineSelection(params: {
+  callerProviderId: string | null | undefined;
+  callerModel?: string | null;
+  callerEffort?: string | null;
+  requestedModel?: string;
+  requestedEffort?: string;
+  requestedFast?: boolean | 'ultrafast';
+  requireSupportedEffort?: boolean;
+  requireSupportedFast?: boolean;
+  candidates: readonly PluginEngineCatalogCandidate[];
+  allowFallbackKey: boolean;
+}): InheritedPluginEngineSelection | null {
+  if (!Array.isArray(params.candidates)) return null;
+  const availableCandidates = params.candidates.filter(
+    (candidate): candidate is PluginEngineCatalogCandidate =>
+      Boolean(candidate)
+      && typeof candidate === 'object'
+      && candidate.available === true
+      && typeof candidate.providerId === 'string'
+      && Array.isArray(candidate.models)
+      && pluginEngineKeyFromProviderId(candidate.providerId) !== null,
+  );
+  const matched = matchPluginEngineByProviderId(availableCandidates, params.callerProviderId, {
+    allowFallbackKey: params.allowFallbackKey,
+  });
+  if (!matched) return null;
+
+  const validModels = matched.models.filter(
+    (item): item is PluginEngineCatalogModel =>
+      Boolean(item) && typeof item === 'object' && typeof item.id === 'string' && item.id.length > 0,
+  );
+  const callerModel = params.callerModel?.trim() || '';
+  let selectedEntry: PluginEngineCatalogModel | undefined;
+  if (params.requestedModel !== undefined) {
+    const trimmed = params.requestedModel.trim();
+    if (!trimmed) return null;
+    selectedEntry = findPluginEngineCatalogModel(validModels, trimmed);
+  } else {
+    selectedEntry = (callerModel ? findPluginEngineCatalogModel(validModels, callerModel) : undefined)
+      ?? findPluginEngineCatalogModel(validModels, PLUGIN_ENGINE_DEFAULT_MODEL);
+  }
+  if (!selectedEntry) return null;
+
+  if (params.requireSupportedFast && params.requestedFast !== undefined) {
+    const speeds = normalizeModelSpeeds(selectedEntry.speeds);
+    if (!offersFastMode(speeds, params.requestedFast)) return null;
+  }
+
+  const offeredEfforts = Array.isArray(selectedEntry.efforts)
+    ? selectedEntry.efforts.filter(isPluginEngineEffort)
+    : [];
+  let effort: PluginEngineEffort | undefined;
+  if (params.requestedEffort !== undefined) {
+    if (isPluginEngineEffort(params.requestedEffort) && offeredEfforts.includes(params.requestedEffort)) {
+      effort = params.requestedEffort;
+    } else if (params.requireSupportedEffort) {
+      return null;
+    }
+  } else if (
+    callerModel
+    && selectedEntry.id === callerModel
+    && isPluginEngineEffort(params.callerEffort)
+    && offeredEfforts.includes(params.callerEffort)
+  ) {
+    effort = params.callerEffort;
+  }
+
+  return {
+    providerId: matched.providerId,
+    model: selectedEntry.id,
+    ...(effort ? { effort } : {}),
+  };
 }

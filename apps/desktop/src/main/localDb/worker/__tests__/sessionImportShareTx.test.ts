@@ -18,6 +18,7 @@ function createTables(db: Database.Database): void {
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       provider_id TEXT,
+      agent_device_id TEXT,
       status TEXT NOT NULL DEFAULT 'active',
       sdk_session_id TEXT,
       total_token_usage INTEGER NOT NULL DEFAULT 0,
@@ -197,6 +198,19 @@ describe('tx session.importShare', () => {
     expect(messages.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
     expect(messages.map((m) => m.agent_kind)).toEqual(['cc', 'codex', null]);
     expect(messages[2].rewind_at).toBe(1700000000400);
+  });
+
+  it('remembers which computer provides the model of a moved task', () => {
+    const local = validArgs();
+    tx(db, local);
+    const borrowed = validArgs();
+    Object.assign(borrowed.args.session, { id: 'moved', agentDeviceId: 'laptop', sdkSessionId: null });
+    borrowed.args.messages = [];
+    tx(db, borrowed);
+    expect(db.prepare('SELECT id, agent_device_id, status FROM sessions ORDER BY id').all()).toEqual([
+      { id: 'moved', agent_device_id: 'laptop', status: 'active' },
+      { id: 'new-session-1', agent_device_id: null, status: 'active' },
+    ]);
   });
 
   it('rolls back a peer import and the first attachment grant if the second blob changed', () => {

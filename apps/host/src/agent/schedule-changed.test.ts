@@ -74,7 +74,7 @@ for (const { name, reply, expected } of [
     setSessionProvider('task-1', 'fixture-api');
     const usage = createHostUsageRecording({
       pricing: { getGatewayModelPricing: async () => null, getGatewayModelPricingForModel: async () => null, getGatewayAccountCurrency: async () => 'USD' },
-      isOpenAiSubscriptionProviderId: () => false, readGatewayKey: () => null, codexProxyAuthInjection: () => 'env-key', isProfileHeld: () => false,
+      isOpenAiSubscriptionProviderId: () => false, readGatewayKey: () => null, loadDeviceProviders: async () => undefined, codexProxyAuthInjection: () => 'env-key', isProfileHeld: () => false,
     });
     cleanup.after(() => usage.close());
     const changes = collectScheduleChanges(stop => cleanup.after(stop));

@@ -253,7 +253,7 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending };
   const route = createHostIpcRoute(options.hostExecution
     ? { ...routeDeps, ...nativeInternalRoute({ bindings: attachNativeInternalBindings(bindings, [family], ctx) }),
-      unsupported: [...HOST_IPC_ENTRIES, { channel: 'ghosts:live-screen-view:resolve' }].map(item => item.channel).filter(channel => !Object.hasOwn(bindings, channel)) }
+      unsupported: [...HOST_IPC_ENTRIES, { channel: 'ghosts:live-screen-view:resolve' }, { channel: 'remote-desktop:host-service' }].map(item => item.channel).filter(channel => !Object.hasOwn(bindings, channel)) }
     : { ...routeDeps, entries });
   const routeEntries = options.hostExecution ? HOST_IPC_ROUTE_ENTRIES : entries;
 
@@ -1123,8 +1123,17 @@ test('Cindy file imports publish the approved bytes once and read back after a l
   }
   await rejected(f.a.invoke(cindy, { ticket: f.ui.lastTicket }));
   await fs.writeFile(filename, 'replaced');
-  assert.deepEqual(await f.importFile(f.issue()), { type: 'invalid' });
-  assert.equal(f.ui.broadcasts, 1);
+  let repairPublishes = 0;
+  f.ui.before = async action => {
+    if (action === 'publish') repairPublishes++;
+  };
+  assert.deepEqual(await f.importFile(f.issue()), { type: 'theme', names: ['Mist'] });
+  assert.equal((await read(filename)).colors.surface, '#ffffff');
+  assert.deepEqual((await read(f.index)).themes, [{ id: 'mist', packageSha256: digest, themePath: 'light.json' }]);
+  assert.equal(repairPublishes, 1);
+  assert.equal(f.ui.approvals, 2);
+  assert.equal(f.ui.broadcasts, 2);
+  assert.equal(elapsed.length, 1);
 });
 
 test('Cindy file pending claim and ordinary path bind the selected plugin digest without installing', async t => {
@@ -3352,7 +3361,7 @@ test('setup apply held on Host after the plugin result returns the role and neve
   assert.equal(again.secrets?.state, 'ready');
   const rest = ['secrets', 'ssh:box'];
   const answer = await fresh.apply({ planId: again.planId, keys: rest, approvedPluginKeys: [] });
-  assert.deepEqual(answer.results, rest.map(key => ({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' })));
+  assert.deepEqual(answer.results, ['ssh:box', 'secrets'].map(key => ({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' })));
   assert.deepEqual([remote.installs, remote.keys, [...remote.builtin.keys()], remote.hosts.length, f.effects.confirms],
     [1, 1, [], 0, 1]);
   assert.deepEqual([f.effects.desktopPlugins, f.effects.sshKeys, f.effects.desktopKeys], [0, 0, []]);
