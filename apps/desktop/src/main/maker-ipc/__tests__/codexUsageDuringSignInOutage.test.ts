@@ -138,6 +138,7 @@ describe.each(['openai', 'second'])('ChatGPT quota of %s after its access token 
     expect(capacityRecords(providerId)).toBe(records);
 
     Object.assign(service, { renewal: 200, used: 55 });
+    vi.setSystemTime(START + 11 * MINUTE + 5_000);
     await getChatgptBridgeAuth(providerId);
     expect(await readQuotaAt(providerId, 12)).toBe(55);
   });
@@ -300,6 +301,7 @@ it('keeps the quota of a login that renews after the service wrongly reported it
   await getChatgptBridgeAuth('openai');
   Object.assign(service, { renewal: 200, rotates: false });
   clearChatgptBridgeCredentialCache();
+  vi.setSystemTime(START + 11 * MINUTE + 5_000);
   await getChatgptBridgeAuth('openai');
   expect(await readQuotaAt('openai', 12)).toBe(40);
   expect(await readQuotaAt('openai', 70)).toBe(40);

@@ -25,6 +25,7 @@ import { useNavigationReady } from '@/utils/useGuardedPush';
 import { reduceStack, stackState } from './navigationFixture';
 
 const h = vi.hoisted(() => ({ reduceMotion: false, collapsed: false, push: vi.fn(), List: null as any, Other: null as any }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ status: 'online', connectionEpoch: 1 }) }));
 vi.mock('react-native', () => ({
   Keyboard: { dismiss() {} }, Platform: { OS: 'android' }, Alert: { alert: vi.fn() },
   View: ({ children }: any) => <div>{children}</div>,

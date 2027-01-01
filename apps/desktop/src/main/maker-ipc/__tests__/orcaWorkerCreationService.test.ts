@@ -2635,6 +2635,28 @@ describe('OrcaWorkerCreationService', () => {
     }));
   });
 
+  it.each(['requested', 'remembered', 'inherited'] as const)(
+    'keeps %s Fast off while the Grok account has not reported it', async source => {
+      const { service, deps } = createDeps({
+        getAvailableModels: vi.fn(() => [{ id: 'xai/grok-4.7', efforts: ['high'], defaultEffort: 'high', supportsFastMode: undefined }]),
+        getWorkerDefaults: vi.fn(() => ({ model: 'xai/grok-4.7', providerId: 'grok-work',
+          ...(source === 'remembered' ? { fastMode: true } : {}) })),
+        getLeadSessionRow: vi.fn(async () => ({
+          id: 'lead-1', agentKind: 'codex' as const, workspaceKind: 'project' as const, workingDir: '/repo',
+          model: 'xai/grok-4.7', effort: 'high', permissionMode: 'default', fastMode: source === 'inherited',
+          providerId: 'grok-work', remoteHostId: null,
+        })),
+        getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
+          codex: [{ id: 'grok-work', name: 'Work', models: ['xai/grok-4.7'], fastModels: [] }],
+        })),
+      });
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1', role: 'reviewer', agent: 'codex', label: 'reviewer',
+        ...(source === 'requested' ? { fast: true } : {}),
+      })).resolves.toMatchObject({ ok: true, resolved: { model: 'xai/grok-4.7', fastMode: false } });
+      expect(deps.buildCreateOptsWithStderr).toHaveBeenCalledWith(expect.objectContaining({ fastMode: false }));
+    });
+
   it('honors an explicit fast request for a Pi worker on a fast-capable model', async () => {
     const { deps, service } = createDeps({
       getAvailableModels: vi.fn((agent: AgentKind) => (
