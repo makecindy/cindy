@@ -977,4 +977,123 @@ describe('VoiceKeyboardRunner', () => {
     expect(native.armBackgroundAudio).toHaveBeenCalledTimes(1);
     expect(states.at(-1)?.armedUntilMs).toBe(armedUntil);
   });
+
+  it('rejects expired queued start commands without arming or opening the microphone', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    const createSession = vi.fn();
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession,
+      maxStartCommandAgeMs: 5_000,
+      now: () => 2_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-stale',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_900_000,
+    });
+
+    expect(createSession).not.toHaveBeenCalled();
+    expect(native.armBackgroundAudio).not.toHaveBeenCalled();
+    expect(captureEvents).toEqual([]);
+    expect(states.at(-1)?.phase).toBe('idle');
+    expect(states.at(-1)?.commandId).toBe('utt-stale');
+  });
+
+  it('aborts startup and retries undelivered terminal state with throttled diagnostics when publishState fails', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    const debugEntries: Array<{ level: string; scope: string; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => {
+      debugEntries.push({ level, scope, args });
+    });
+    let allowPublish = false;
+    (native.publishState as ReturnType<typeof vi.fn>).mockImplementation((json: string) => {
+      if (!allowPublish) return false;
+      states.push(JSON.parse(json) as VoiceKeyboardState);
+      return true;
+    });
+    const startSpy = vi.fn(async () => undefined);
+    const fakeSession: MobileVoiceControllerSession = {
+      start: startSpy,
+      stop: vi.fn(async () => '重要交付文本'),
+      cancel: vi.fn(async () => undefined),
+      currentDraft: vi.fn(() => ''),
+    };
+    let currentTime = 1_000_000;
+
+    try {
+      const runner = new VoiceKeyboardRunner({
+        native,
+        isAuthenticated: () => true,
+        getAccessToken: async () => 'token',
+        refreshAccessToken: async () => 'token',
+        apiFetch: vi.fn(),
+        createSession: () => fakeSession,
+        now: () => currentTime,
+      });
+
+      await runner.handleCommand({
+        id: 'utt-write-fail-start',
+        action: 'start',
+        deliveryMode: 'refine',
+        targetLanguage: 'auto',
+        sentAtMs: currentTime,
+      });
+
+      expect(startSpy).not.toHaveBeenCalled();
+      expect(captureEvents).toEqual([true, false]);
+
+      allowPublish = true;
+      currentTime += 1_000;
+      await runner.handleCommand({
+        id: 'utt-retry-commit',
+        action: 'start',
+        deliveryMode: 'refine',
+        targetLanguage: 'auto',
+        sentAtMs: currentTime,
+      });
+
+      allowPublish = false;
+      currentTime += 6_000;
+      await runner.handleCommand({
+        id: 'utt-retry-commit',
+        action: 'stop',
+        deliveryMode: 'refine',
+        targetLanguage: 'auto',
+        sentAtMs: currentTime,
+      });
+
+      expect(states.some((s) => s.phase === 'committed')).toBe(false);
+
+      allowPublish = true;
+      currentTime += 500;
+      await runner.handleCommand({
+        id: 'ping-recover',
+        action: 'ping',
+        deliveryMode: 'refine',
+        targetLanguage: 'auto',
+        sentAtMs: currentTime,
+      });
+
+      expect(states.at(-1)?.phase).toBe('committed');
+      expect(states.at(-1)?.commandId).toBe('utt-retry-commit');
+      expect(states.at(-1)?.finalText).toBe('重要交付文本');
+
+      const publishLogs = debugEntries.filter(
+        (entry) => entry.scope === 'voice' && entry.args[0] === 'voice_keyboard_state_publish_failed',
+      );
+      expect(publishLogs).toHaveLength(2);
+      expect(JSON.stringify(publishLogs)).not.toContain('重要交付文本');
+    } finally {
+      setMobileDebugSink(undefined);
+    }
+  });
 });

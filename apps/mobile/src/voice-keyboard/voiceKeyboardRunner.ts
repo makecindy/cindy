@@ -45,10 +45,13 @@ export interface VoiceKeyboardRunnerDeps {
   ensureMicrophonePermission?: () => Promise<boolean>;
   armDurationSeconds?: number;
   refinementIdleTimeoutMs?: number;
+  maxStartCommandAgeMs?: number;
   now?: () => number;
 }
 
 const DEFAULT_MODE_SWITCH_REFINE_IDLE_TIMEOUT_MS = 8_000;
+const DEFAULT_MAX_START_COMMAND_AGE_MS = 5_000;
+const PUBLISH_FAILURE_LOG_THROTTLE_MS = 5_000;
 
 interface ActiveCapture {
   commandId: string;
@@ -77,17 +80,21 @@ export class VoiceKeyboardRunner {
   private lifecycle: CaptureLifecycle = { kind: 'idle' };
   private pendingTeardown: Promise<void> | null = null;
   private lastTerminalState: VoiceKeyboardState | null = null;
+  private undeliveredTerminalState: VoiceKeyboardState | null = null;
+  private lastPublishFailureLogAtMs = -Infinity;
   private inFlightArm: Promise<number> | null = null;
   private armGeneration = 0;
   private captureGeneration = 0;
   private lastHandledCommandKey: string | null = null;
   private readonly armDurationSeconds: number;
   private readonly refinementIdleTimeoutMs: number;
+  private readonly maxStartCommandAgeMs: number;
   private readonly now: () => number;
 
   constructor(private readonly deps: VoiceKeyboardRunnerDeps) {
     this.armDurationSeconds = deps.armDurationSeconds ?? VOICE_KEYBOARD_DEFAULT_ARM_SECONDS;
     this.refinementIdleTimeoutMs = deps.refinementIdleTimeoutMs ?? DEFAULT_MODE_SWITCH_REFINE_IDLE_TIMEOUT_MS;
+    this.maxStartCommandAgeMs = deps.maxStartCommandAgeMs ?? DEFAULT_MAX_START_COMMAND_AGE_MS;
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -206,6 +213,7 @@ export class VoiceKeyboardRunner {
     const session = this.sessionFromLifecycle(this.lifecycle);
     this.lifecycle = { kind: 'idle' };
     this.lastTerminalState = null;
+    this.undeliveredTerminalState = null;
     if (session) {
       await this.runTeardown(session);
     } else if (this.pendingTeardown) {
@@ -292,6 +300,14 @@ export class VoiceKeyboardRunner {
       }));
       return;
     }
+    if (this.undeliveredTerminalState) {
+      this.publish({
+        ...this.undeliveredTerminalState,
+        armedUntilMs: armedUntilMs || this.undeliveredTerminalState.armedUntilMs,
+        updatedAtMs: this.now(),
+      });
+      return;
+    }
     this.publish(createVoiceKeyboardState({
       armedUntilMs,
       phase: 'idle',
@@ -299,7 +315,23 @@ export class VoiceKeyboardRunner {
     }));
   }
 
+  private isExpiredQueuedCommand(command: VoiceKeyboardCommand): boolean {
+    if (!Number.isFinite(command.sentAtMs)) return true;
+    return this.now() - command.sentAtMs > this.maxStartCommandAgeMs;
+  }
+
   private async startCapture(command: VoiceKeyboardCommand): Promise<void> {
+    if (this.isExpiredQueuedCommand(command)) {
+      logMobileVoice('warn', 'voice_keyboard_stale_start_rejected', {
+        stage: 'start',
+        code: 'command_expired',
+        ageMs: Number.isFinite(command.sentAtMs) ? Math.round(this.now() - command.sentAtMs) : -1,
+      });
+      if (this.lifecycle.kind === 'idle') {
+        this.publishIdle(command.id);
+      }
+      return;
+    }
     if (!this.deps.isAuthenticated()) {
       this.publishError(command.id, 'Please sign in to Cindy first.');
       return;
@@ -309,6 +341,7 @@ export class VoiceKeyboardRunner {
     const priorTeardown = this.pendingTeardown;
     if (this.lastTerminalState?.commandId !== command.id) {
       this.lastTerminalState = null;
+      this.undeliveredTerminalState = null;
     }
     this.lifecycle = { kind: 'starting', commandId: command.id, generation };
 
@@ -461,13 +494,19 @@ export class VoiceKeyboardRunner {
     capture.session = session;
     this.lifecycle = { kind: 'listening', capture };
 
-    this.publish(createVoiceKeyboardState({
+    const listeningPublished = this.publish(createVoiceKeyboardState({
       armedUntilMs,
       phase: 'listening',
       commandId: command.id,
       targetLanguage: command.targetLanguage,
       updatedAtMs: this.now(),
     }));
+    if (!listeningPublished) {
+      this.captureGeneration += 1;
+      this.lifecycle = { kind: 'idle' };
+      this.deps.native.setAudioCaptureActive(false);
+      return;
+    }
 
     try {
       await session.start();
@@ -702,6 +741,7 @@ export class VoiceKeyboardRunner {
   private async cancelCapture(commandId: string): Promise<void> {
     if (!commandId || this.lastTerminalState?.commandId === commandId) {
       this.lastTerminalState = null;
+      this.undeliveredTerminalState = null;
     }
     if (this.lifecycle.kind === 'idle') {
       this.deps.native.setAudioCaptureActive(false);
@@ -727,6 +767,14 @@ export class VoiceKeyboardRunner {
   }
 
   private async translateText(command: VoiceKeyboardCommand): Promise<void> {
+    if (this.isExpiredQueuedCommand(command)) {
+      logMobileVoice('warn', 'voice_keyboard_stale_translate_rejected', {
+        stage: 'translate_text',
+        code: 'command_expired',
+        ageMs: Number.isFinite(command.sentAtMs) ? Math.round(this.now() - command.sentAtMs) : -1,
+      });
+      return;
+    }
     if (!this.deps.isAuthenticated()) {
       this.publishError(command.id, 'Please sign in to Cindy first.');
       return;
@@ -809,10 +857,27 @@ export class VoiceKeyboardRunner {
     }));
   }
 
-  private publish(state: VoiceKeyboardState): void {
-    if ((state.phase === 'committed' || state.phase === 'error') && state.commandId) {
+  private publish(state: VoiceKeyboardState): boolean {
+    const isTerminal = (state.phase === 'committed' || state.phase === 'error') && Boolean(state.commandId);
+    if (isTerminal) {
       this.lastTerminalState = state;
     }
-    this.deps.native.publishState(JSON.stringify(state));
+    const delivered = this.deps.native.publishState(JSON.stringify(state));
+    if (!delivered) {
+      if (isTerminal) {
+        this.undeliveredTerminalState = state;
+      }
+      const nowMs = this.now();
+      if (nowMs - this.lastPublishFailureLogAtMs >= PUBLISH_FAILURE_LOG_THROTTLE_MS) {
+        this.lastPublishFailureLogAtMs = nowMs;
+        logMobileVoice('warn', 'voice_keyboard_state_publish_failed', {
+          stage: state.phase,
+          code: 'publish_state_failed',
+        });
+      }
+    } else if (isTerminal && this.undeliveredTerminalState?.commandId === state.commandId) {
+      this.undeliveredTerminalState = null;
+    }
+    return delivered;
   }
 }

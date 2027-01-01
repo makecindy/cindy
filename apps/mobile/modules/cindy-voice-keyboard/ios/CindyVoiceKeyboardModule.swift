@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import Foundation
+import OSLog
 
 public final class CindyVoiceKeyboardModule: Module {
   private static let directoryName = "voice-keyboard"
@@ -8,7 +9,11 @@ public final class CindyVoiceKeyboardModule: Module {
   private static let stateFileName = "state.json"
   private static let commandNotification = "com.xd.cindy.voice-keyboard.command"
   private static let stateNotification = "com.xd.cindy.voice-keyboard.state"
+  private static let publishErrorLogThrottleSeconds: TimeInterval = 5
 
+  private let logger = Logger(subsystem: "app.cindy.voice-keyboard", category: "ipc")
+  private let logLock = NSLock()
+  private var lastStatePublishErrorLogAt: TimeInterval = 0
   private let keepAlive = VoiceKeyboardKeepAlive()
   private var observingDarwin = false
 
@@ -124,6 +129,21 @@ public final class CindyVoiceKeyboardModule: Module {
     )
   }
 
+  private func logStatePublishFailure(stage: String, domain: String, code: Int) {
+    let now = Date().timeIntervalSinceReferenceDate
+    logLock.lock()
+    let shouldLog = lastStatePublishErrorLogAt == 0
+      || now - lastStatePublishErrorLogAt >= Self.publishErrorLogThrottleSeconds
+    if shouldLog {
+      lastStatePublishErrorLogAt = now
+    }
+    logLock.unlock()
+    guard shouldLog else { return }
+    logger.error(
+      "voice_keyboard_state_publish_failed stage=\(stage, privacy: .public) domain=\(domain, privacy: .public) code=\(code, privacy: .public)"
+    )
+  }
+
   deinit {
     unregisterDarwinObserver()
   }
@@ -181,10 +201,23 @@ public final class CindyVoiceKeyboardModule: Module {
     }
 
     Function("publishState") { (json: String) -> Bool in
-      guard let url = self.fileURL(Self.stateFileName) else { return false }
+      guard let url = self.fileURL(Self.stateFileName) else {
+        self.logStatePublishFailure(
+          stage: "container_unavailable",
+          domain: "CindyVoiceKeyboard",
+          code: -1
+        )
+        return false
+      }
       do {
         try Data(json.utf8).write(to: url, options: .atomic)
       } catch {
+        let nsError = error as NSError
+        self.logStatePublishFailure(
+          stage: "write_state",
+          domain: nsError.domain,
+          code: nsError.code
+        )
         return false
       }
       let center = CFNotificationCenterGetDarwinNotifyCenter()
