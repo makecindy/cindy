@@ -614,7 +614,7 @@ function workspaceScheduleCommandRebinder(
       if (!physicalSource || !physicalTarget || inPhysicalGuestWorkspace(physicalTarget) ||
           physicalSource !== realLocalPath(path.resolve(source))) throw unavailableScheduleBinding();
       try {
-        if (!lstatSync(target).isFile()) throw unavailableScheduleBinding();
+        if (!lstatSync(target, { bigint: true }).isFile()) throw unavailableScheduleBinding();
       } catch {
         throw unavailableScheduleBinding();
       }

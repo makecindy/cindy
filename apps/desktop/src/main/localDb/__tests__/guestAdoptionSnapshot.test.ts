@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, promises as fsPromises, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -226,8 +226,8 @@ afterAll(() => {
 });
 
 describe('guest adoption snapshot', () => {
-  it.runIf(process.platform !== 'win32')('keeps an extensionless executable and its arguments on the adopted workspace', async () => {
-    const userData = path.join(dir, 'extensionless-schedule');
+  it.runIf(process.platform !== 'win32').each(['link', 'EXDEV', 'ENOTSUP'])('keeps an extensionless executable and its arguments on the adopted workspace (%s)', async (copyMethod) => {
+    const userData = path.join(dir, 'extensionless-schedule-' + copyMethod);
     const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');
     const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace');
     const script = path.join(guest, 'job fixture');
@@ -236,6 +236,12 @@ describe('guest adoption snapshot', () => {
     const fixture = (label: string) => `#!${process.execPath}\nconsole.log(JSON.stringify({ protocol: 'cindy-script/1', type: 'complete', resultText: ${JSON.stringify(label)} + ':' + process.argv.slice(2).join(':') }))\n`;
     mkdirSync(guest, { recursive: true });
     writeFileSync(script, fixture('guest'), { mode: 0o700 });
+    const readme = path.join(guest, 'readme');
+    writeFileSync(readme, 'non-executable', { mode: 0o600 });
+    mkdirSync(owner, { recursive: true });
+    const existing = path.join(owner, 'existing');
+    writeFileSync(path.join(guest, 'existing'), 'guest-existing', { mode: 0o700 });
+    writeFileSync(existing, 'account-existing', { mode: 0o600 });
     const target = freshDb();
     const db = createBetterSqliteDatabase(target);
     try {
@@ -249,11 +255,46 @@ describe('guest adoption snapshot', () => {
         notify: { desktop: false, feishu: false },
       });
       expect(saved.scriptConfig?.command).toBe(command);
+      const adoptedScript = path.join(owner, 'job fixture');
+      const adoptedReadme = path.join(owner, 'readme');
+      let readmeStage: Parameters<typeof fsPromises.link>[0] | undefined;
+      let reportedReadmeMode: bigint | undefined;
+      const nativeStat = fsPromises.stat.bind(fsPromises);
+      const stat = vi.spyOn(fsPromises, 'stat').mockImplementation(async (...args) => {
+        const result = await nativeStat(...args);
+        if (args[0] === readmeStage && typeof result.mode === 'bigint') {
+          result.mode |= 0o7000n;
+          reportedReadmeMode = result.mode & 0o7777n;
+        }
+        return result;
+      });
+      const open = vi.spyOn(fsPromises, 'open');
+      const nativeLink = fsPromises.link.bind(fsPromises);
+      const link = vi.spyOn(fsPromises, 'link').mockImplementation(async (stage, destination) => {
+        if (destination === adoptedScript) {
+          expect(path.dirname(String(stage))).toBe(ownerScopedPath(userData, 'owner-a', 'guest-adoption-staging'));
+          expect(lstatSync(stage).mode & 0o777).toBe(0o700);
+        }
+        if (copyMethod !== 'link' && (destination === adoptedScript || destination === adoptedReadme)) {
+          if (destination === adoptedReadme) readmeStage = stage;
+          throw Object.assign(new Error('fixture'), { code: copyMethod });
+        }
+        await nativeLink(stage, destination);
+      });
       const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
         projects: false, memory: false, partners: true,
+      }).then((copied) => {
+        if (copyMethod !== 'link') {
+          expect(reportedReadmeMode).toBe(0o7600n);
+          expect(open).toHaveBeenCalledWith(adoptedReadme, 'wx', 0o600);
+        }
+        return copied;
+      }).finally(() => {
+        link.mockRestore();
+        stat.mockRestore();
+        open.mockRestore();
       });
       await pruneGuestAdoptionSnapshot(target, ALL, undefined, workspaces);
-      const adoptedScript = path.join(owner, 'job fixture');
       writeFileSync(adoptedScript, fixture('account'));
       const schedule = scheduleToCamel(drizzle(db).select().from(schedules).get()!);
       const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
@@ -261,6 +302,14 @@ describe('guest adoption snapshot', () => {
         runId: 'fixture-direct', firedAt: 1, signal: new AbortController().signal,
       })).toMatchObject({ resultText: `account:literal arg:${unrelated}` });
       expect(schedule.scriptConfig?.command).toBe(shellQuotePath(adoptedScript) + suffix);
+      expect(lstatSync(adoptedScript).mode & 0o7777).toBe(0o700);
+      expect(lstatSync(adoptedReadme).mode & 0o7777).toBe(0o600);
+      expect(readFileSync(adoptedReadme, 'utf8')).toBe('non-executable');
+      expect(lstatSync(readme).mode & 0o7777).toBe(0o600);
+      expect(readFileSync(readme, 'utf8')).toBe('non-executable');
+      expect(lstatSync(existing).mode & 0o7777).toBe(0o600);
+      expect(readFileSync(existing, 'utf8')).toBe('account-existing');
+      expect(lstatSync(script).mode & 0o7777).toBe(0o700);
       expect(readFileSync(script, 'utf8')).toBe(fixture('guest'));
     } finally {
       db.close();

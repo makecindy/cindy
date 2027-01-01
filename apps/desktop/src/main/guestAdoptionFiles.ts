@@ -179,10 +179,11 @@ async function copyExclusively(
 ): Promise<boolean> {
   journal.checkWritable();
   await journal.record({ copy: target, stage, mode: 'creating' });
+  const mode = process.platform === 'win32' ? undefined : Number((await fs.promises.stat(stage, { bigint: true })).mode & 0o777n);
   journal.checkWritable();
   let handle: fs.promises.FileHandle;
   try {
-    handle = await fs.promises.open(target, 'wx');
+    handle = await fs.promises.open(target, 'wx', mode);
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') return false;
     throw error;
@@ -306,9 +307,9 @@ async function hasExternalGitAlternates(metadata: string): Promise<boolean> {
   const objects = path.join(metadata, 'objects');
   const info = path.join(objects, 'info');
   const alternates = path.join(info, 'alternates');
-  if (await pathExists(objects) && !(await fs.promises.lstat(objects)).isDirectory()) return true;
+  if (await pathExists(objects) && !(await fs.promises.lstat(objects, { bigint: true })).isDirectory()) return true;
   if (!await pathExists(alternates)) return false;
-  if (!(await fs.promises.lstat(info)).isDirectory()) return true;
+  if (!(await fs.promises.lstat(info, { bigint: true })).isDirectory()) return true;
   const raw = await readGitText(alternates);
   if (raw === null) return true;
   for (const entry of raw.split(/\r?\n/)) {
@@ -323,7 +324,7 @@ async function hasExternalGitAlternates(metadata: string): Promise<boolean> {
     try {
       for (const segment of segments) {
         directory = path.join(directory, segment);
-        if (!(await fs.promises.lstat(directory)).isDirectory()) return true;
+        if (!(await fs.promises.lstat(directory, { bigint: true })).isDirectory()) return true;
       }
       if (await pathExists(path.join(alternate, 'info', 'alternates'))) return true;
     } catch (error) {
