@@ -1600,7 +1600,7 @@ import {
 } from './orcaManualInterrupt.js';
 import { tryInjectProjectContext } from './projectContextInject.js';
 import { buildCreateSessionLogFields, registerMakerSessionCreateHandler } from './sessionCreateHandler.js';
-import { createTurnEndRecorder, readTurnStopNote, type EndedTurnEvent } from './turnEndRecorder.js';
+import { createOrderedTurnEndSaver, createTurnEndRecorder, readTurnStopNote, type EndedTurnEvent } from './turnEndRecorder.js';
 import { saveTurnEndRecord } from '../localDb/turnEndRecords.js';
 import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { confirmSessionStop, receiveExplicitStop, observeExplicitAbort, type StopDiagnostic } from './explicitStopDiagnostics.js';
@@ -5043,11 +5043,11 @@ export function broadcastSessionCreated(
 const turnEndLog = createLogger('turn-end');
 const turnEndRecorder = createTurnEndRecorder({
   getSession: (sessionId) => getMaker().getSession(sessionId),
-  save: (sessionId, record, barrier) => {
-    const client = getDbClient();
-    const save = () => saveTurnEndRecord(client, sessionId, record);
-    void barrier.then(save, save).catch(() => turnEndLog.warn('Could not save how the turn ended'));
-  },
+  save: createOrderedTurnEndSaver(
+    () => getDbClient(),
+    (client, sessionId, record) => saveTurnEndRecord(client, sessionId, record),
+    () => turnEndLog.warn('Could not save how the turn ended'),
+  ),
   log: (message) => turnEndLog.info(message),
 });
 

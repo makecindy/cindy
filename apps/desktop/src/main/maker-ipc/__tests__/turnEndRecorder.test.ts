@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TurnEndRecord } from '@cindy/maker-shared/turn-end';
 
-import { createTurnEndRecorder, readTurnStopNote, type EndedTurnEvent } from '../turnEndRecorder.js';
+import { createOrderedTurnEndSaver, createTurnEndRecorder, readTurnStopNote, type EndedTurnEvent } from '../turnEndRecorder.js';
 import { summarizeTurnEnd } from '../turnEndSummary.js';
 
 const macbook = { deviceId: 'macbook', platform: 'desktop', name: 'MacBook Pro' } as const;
@@ -199,5 +199,36 @@ describe('turn end recorder', () => {
     withdraw();
     end();
     expect(saved.map(({ reason, trigger }) => [reason, trigger])).toEqual([['stopped', 'stop-button']]);
+  });
+});
+
+describe('ordered turn end saving', () => {
+  it('writes a session\'s records in the order they were recorded even when an earlier one is slow', async () => {
+    const written: string[] = [];
+    let releaseFirst = () => {};
+    const firstBarrier = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const save = createOrderedTurnEndSaver(() => undefined, async (_owner, _id, record) => { written.push(record.reason); }, vi.fn());
+    save('task', { reason: 'completed', endedAt: 1 }, firstBarrier);
+    save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve());
+    save('other', { reason: 'error', endedAt: 3 }, Promise.resolve());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(written).toEqual(['error']);
+    releaseFirst();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(written).toEqual(['error', 'completed', 'stopped']);
+  });
+
+  it('keeps saving after a failed write and reports it', async () => {
+    const written: string[] = [];
+    const failed = vi.fn();
+    const save = createOrderedTurnEndSaver(() => undefined, async (_owner, _id, record) => {
+      if (record.reason === 'completed') throw new Error('locked');
+      written.push(record.reason);
+    }, failed);
+    save('task', { reason: 'completed', endedAt: 1 }, Promise.resolve());
+    save('task', { reason: 'stopped', endedAt: 2 }, Promise.resolve());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(written).toEqual(['stopped']);
+    expect(failed).toHaveBeenCalledTimes(1);
   });
 });

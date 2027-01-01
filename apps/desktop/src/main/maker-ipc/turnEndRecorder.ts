@@ -91,6 +91,25 @@ export function classifyTurnEnd(
   return { reason: 'completed', endedAt };
 }
 
+export function createOrderedTurnEndSaver<Owner = void>(
+  captureOwner: () => Owner,
+  write: (owner: Owner, sessionId: string, record: TurnEndRecord) => Promise<unknown>,
+  onFailure: () => void,
+): TurnEndRecorderDeps['save'] {
+  const tails = new Map<string, Promise<void>>();
+  return (sessionId, record, barrier) => {
+    const owner = captureOwner();
+    const run = () => write(owner, sessionId, record);
+    const tail = (tails.get(sessionId) ?? Promise.resolve())
+      .then(() => barrier.then(run, run))
+      .then(() => undefined, onFailure);
+    tails.set(sessionId, tail);
+    void tail.then(() => {
+      if (tails.get(sessionId) === tail) tails.delete(sessionId);
+    });
+  };
+}
+
 export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
   const pendingStops = new Map<string, { turnKey: string; notes: TurnStopNote[] }>();
   const recordedTurns = new Map<string, { turnKey: string; provisional: boolean }>();
