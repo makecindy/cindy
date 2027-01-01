@@ -1,9 +1,9 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import util from 'node:util';
-import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { BoundedLogWriter } from './bounded-log-writer.js';
-import { readWindowsDesktopProcessIdentityNative } from './desktopProcessIdentity.js';
 import { CcDebugRawTailer } from './cc-debug-raw-tailer.js';
 
 import { LOG_RETENTION_DAYS } from '../shared/logRetention';
@@ -47,7 +47,6 @@ const WARN_FOLD_MAX_KEYS = 64;
 const MAIN_LOG_RESERVE_PREFIX = '.main-log-reserve-';
 const MAIN_LOG_RESERVE_INSTANCE_UNKNOWN = '0';
 const PROCESS_START_IDENTITY_TOLERANCE_MS = 2_000;
-const DARWIN_START_IDENTITY_TTL_MS = 10_000;
 let mainLogDayByteLimit = MAX_MAIN_LOG_BYTES_PER_DAY;
 let mainLogBudgetDateKey = '';
 let mainLogBudgetBytes = 0;
@@ -1275,7 +1274,91 @@ type ProcessStartIdentity =
   | { status: 'missing' }
   | { status: 'unavailable' };
 
-const darwinStartIdentityCache = new Map<number, { key: string; at: number }>();
+type NativeCall = (...args: unknown[]) => number | bigint;
+interface NativeLibrary {
+  func(signature: string): NativeCall;
+}
+interface KoffiBinding {
+  load(name: string): NativeLibrary;
+  errno(value?: number): number;
+}
+interface WindowsStartApi {
+  openProcess: NativeCall;
+  closeHandle: NativeCall;
+  getLastError: NativeCall;
+  setLastError: NativeCall;
+  getProcessTimes: NativeCall;
+}
+interface DarwinLibprocApi {
+  procPidinfo: (...args: unknown[]) => number;
+  errno(value?: number): number;
+}
+
+const WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const WINDOWS_ERROR_INVALID_PARAMETER = 87;
+const WINDOWS_TO_UNIX_EPOCH_TICKS = 116444736000000000n;
+const MAX_WINDOWS_PID = 0xffffffff;
+const DARWIN_PROC_PIDTBSDINFO = 3;
+const DARWIN_PROC_BSDINFO_SIZE = 136;
+const DARWIN_PROC_BSDINFO_PID_OFFSET = 12;
+const DARWIN_PROC_BSDINFO_START_SEC_OFFSET = 120;
+const DARWIN_PROC_BSDINFO_START_USEC_OFFSET = 128;
+const DARWIN_ESRCH = 3;
+
+let koffiBinding: KoffiBinding | null | undefined;
+let windowsStartApi: WindowsStartApi | null | undefined;
+let darwinLibprocApi: DarwinLibprocApi | null | undefined;
+
+function loadKoffi(): KoffiBinding | null {
+  if (koffiBinding !== undefined) return koffiBinding;
+  koffiBinding = null;
+  try {
+    const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+    koffiBinding = createRequire(filename)('koffi') as KoffiBinding;
+  } catch {
+    koffiBinding = null;
+  }
+  return koffiBinding;
+}
+
+function loadWindowsStartApi(): WindowsStartApi | null {
+  if (windowsStartApi !== undefined) return windowsStartApi;
+  windowsStartApi = null;
+  if (process.platform !== 'win32') return windowsStartApi;
+  const ffi = loadKoffi();
+  if (!ffi) return windowsStartApi;
+  try {
+    const kernel32 = ffi.load('kernel32.dll');
+    windowsStartApi = {
+      openProcess: kernel32.func('uintptr_t OpenProcess(uint32_t, int, uint32_t)'),
+      closeHandle: kernel32.func('int CloseHandle(uintptr_t)'),
+      getLastError: kernel32.func('uint32_t GetLastError()'),
+      setLastError: kernel32.func('void SetLastError(uint32_t)'),
+      getProcessTimes: kernel32.func('int GetProcessTimes(uintptr_t, void *, void *, void *, void *)'),
+    };
+  } catch {
+    windowsStartApi = null;
+  }
+  return windowsStartApi;
+}
+
+function loadDarwinLibprocApi(): DarwinLibprocApi | null {
+  if (darwinLibprocApi !== undefined) return darwinLibprocApi;
+  darwinLibprocApi = null;
+  if (process.platform !== 'darwin') return darwinLibprocApi;
+  const ffi = loadKoffi();
+  if (!ffi) return darwinLibprocApi;
+  try {
+    const lib = ffi.load('/usr/lib/libproc.dylib');
+    darwinLibprocApi = {
+      procPidinfo: lib.func('int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize)') as (...args: unknown[]) => number,
+      errno: (value?: number) => (value === undefined ? ffi.errno() : ffi.errno(value)),
+    };
+  } catch {
+    darwinLibprocApi = null;
+  }
+  return darwinLibprocApi;
+}
 
 function parseLinuxStartTicks(raw: string): string | null {
   const close = raw.lastIndexOf(')');
@@ -1295,46 +1378,60 @@ function probeLinuxProcessStart(pid: number): ProcessStartIdentity {
 }
 
 function probeWindowsProcessStart(pid: number): ProcessStartIdentity {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_WINDOWS_PID) return { status: 'missing' };
+  const api = loadWindowsStartApi();
+  if (!api) return { status: 'unavailable' };
   try {
-    const result = readWindowsDesktopProcessIdentityNative(pid);
-    if (result.status === 'missing') return { status: 'missing' };
-    if (result.status === 'ok') return { status: 'found', key: `m${Math.round(result.identity.startedAtMs)}` };
-    return { status: 'unavailable' };
+    api.setLastError(0);
+    const handle = api.openProcess(WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (!handle || BigInt(handle) === 0n) {
+      return Number(api.getLastError()) === WINDOWS_ERROR_INVALID_PARAMETER
+        ? { status: 'missing' }
+        : { status: 'unavailable' };
+    }
+    try {
+      const creation = Buffer.alloc(8);
+      const exit = Buffer.alloc(8);
+      const kernel = Buffer.alloc(8);
+      const user = Buffer.alloc(8);
+      if (!api.getProcessTimes(handle, creation, exit, kernel, user)) return { status: 'unavailable' };
+      if (exit.readBigUInt64LE(0) !== 0n) return { status: 'missing' };
+      const ticks = creation.readBigUInt64LE(0);
+      if (ticks <= WINDOWS_TO_UNIX_EPOCH_TICKS) return { status: 'unavailable' };
+      const ms = Number((ticks - WINDOWS_TO_UNIX_EPOCH_TICKS) / 10_000n);
+      return Number.isSafeInteger(ms) && ms > 0 ? { status: 'found', key: `m${ms}` } : { status: 'unavailable' };
+    } finally {
+      api.closeHandle(handle);
+    }
   } catch {
     return { status: 'unavailable' };
   }
 }
 
 function probeDarwinProcessStart(pid: number): ProcessStartIdentity {
+  const api = loadDarwinLibprocApi();
+  if (!api) return { status: 'unavailable' };
   try {
-    const stdout = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
-      encoding: 'utf8',
-      timeout: 2_000,
-      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' },
-    });
-    const value = stdout.trim().replace(/\s+/g, ' ');
-    const parsed = value ? Date.parse(`${value} UTC`) : NaN;
-    return Number.isFinite(parsed) ? { status: 'found', key: `m${Math.round(parsed)}` } : { status: 'unavailable' };
-  } catch (err) {
-    return (err as { status?: number }).status === 1 ? { status: 'missing' } : { status: 'unavailable' };
+    const buffer = Buffer.alloc(DARWIN_PROC_BSDINFO_SIZE);
+    api.errno(0);
+    const size = api.procPidinfo(pid, DARWIN_PROC_PIDTBSDINFO, 0, buffer, DARWIN_PROC_BSDINFO_SIZE);
+    if (size < DARWIN_PROC_BSDINFO_SIZE || buffer.readUInt32LE(DARWIN_PROC_BSDINFO_PID_OFFSET) !== pid) {
+      return api.errno() === DARWIN_ESRCH ? { status: 'missing' } : { status: 'unavailable' };
+    }
+    const seconds = Number(buffer.readBigUInt64LE(DARWIN_PROC_BSDINFO_START_SEC_OFFSET));
+    const micros = Number(buffer.readBigUInt64LE(DARWIN_PROC_BSDINFO_START_USEC_OFFSET));
+    if (!Number.isFinite(seconds) || seconds <= 0 || !Number.isFinite(micros)) return { status: 'unavailable' };
+    return { status: 'found', key: `m${Math.round(seconds * 1000 + micros / 1000)}` };
+  } catch {
+    return { status: 'unavailable' };
   }
 }
 
 function probeProcessStartIdentity(pid: number): ProcessStartIdentity {
   if (!processLooksAlive(pid)) return { status: 'missing' };
   if (process.platform === 'linux') return probeLinuxProcessStart(pid);
+  if (process.platform === 'darwin') return probeDarwinProcessStart(pid);
   if (process.platform === 'win32') return probeWindowsProcessStart(pid);
-  if (process.platform === 'darwin') {
-    const now = Date.now();
-    const cached = darwinStartIdentityCache.get(pid);
-    if (cached && now - cached.at >= 0 && now - cached.at < DARWIN_START_IDENTITY_TTL_MS) {
-      return { status: 'found', key: cached.key };
-    }
-    const probe = probeDarwinProcessStart(pid);
-    if (probe.status === 'found') darwinStartIdentityCache.set(pid, { key: probe.key, at: now });
-    else darwinStartIdentityCache.delete(pid);
-    return probe;
-  }
   return { status: 'unavailable' };
 }
 
