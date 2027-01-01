@@ -501,6 +501,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
 
 export async function handlePiProviderRequest(
   fetchImpl: typeof fetch, body: ResponsesRequest, res: ServerResponse,
+  beforeResponse?: () => void,
 ): Promise<void> {
   const abort = new AbortController();
   const closed = () => abort.abort();
@@ -512,6 +513,7 @@ export async function handlePiProviderRequest(
     if (!response.body) throw new Error('Native provider returned no response');
     if (body.stream !== true) {
       const text = await response.text();
+      beforeResponse?.();
       const terminal = text.split('\n\n').map(frame => frame.split('\n').find(line => line.startsWith('data: ')))
         .filter((line): line is string => !!line).map(line => JSON.parse(line.slice(6)))
         .find(event => ['response.completed', 'response.incomplete', 'response.failed'].includes(event.type));
@@ -520,9 +522,12 @@ export async function handlePiProviderRequest(
       res.end(JSON.stringify(terminal.response));
       return;
     }
-    res.writeHead(response.status, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     const reader = response.body.getReader();
     try {
+      const first = beforeResponse ? await reader.read() : undefined;
+      beforeResponse?.();
+      res.writeHead(response.status, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      if (first && !first.done && !res.write(first.value)) await once(res, 'drain', { signal: abort.signal });
       while (!res.destroyed) {
         const next = await reader.read();
         if (next.done) break;
