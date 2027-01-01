@@ -1,9 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { createIpcError } from '../../../../shared/ipc-errors';
+import { resolvePluginEngineFastMode, resolvePluginEngineSessionSwitchFastMode } from '@/lib/pluginEngineSelection';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { modelGroupCandidateKey, type ModelGroupBindSessionRequest } from '../../../../shared/modelGroups';
+import { isPluginEngineSwitchSourceAllowed } from '../../../../shared/pluginEngines';
 import * as owner from '@/contexts/dataOwnerGeneration';
 import * as coordinator from '@/lib/agentSwitchCoordinator';
 import * as local from '@/features/model-groups/modelGroupsClient';
@@ -61,6 +63,7 @@ function setup(
     },
     modelGroupsTaskDeviceId: device, modelGroupsConfig: null, sessionNavigationVersionRef: { current: 1 },
     resolveDeviceModelGroup: resolve, resolveModelGroup: resolve, setDetachedBindingKey: vi.fn(),
+    recordToolRoute: vi.fn(),
     noteSafetyRefusalModelSwitched: vi.fn(), toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() }, t: (key: string) => key,
     stageSessionModelGroup: vi.fn(async () => ({ staged: true })),
     isPluginEngineEffort: () => false, sessionManagedKey: 'original', clearStagedSafetyRefusalModelSwitch: vi.fn(),
@@ -86,11 +89,12 @@ function setupPluginRoute(device: string | null, mode: string) {
     ...ctx, mapIpcErrorToI18nKey, modelSwitchErrorText, resolveModelGroup: resolve, resolveDeviceModelGroup: resolve,
     session: { ...session, status: mode === 'archived' ? 'archived' : 'active' },
     pluginEngineDeviceId: device, pluginEngineAgentDeviceId: null, pluginEngineTask: true,
-    pluginEngineOnTaskComputer: true, pluginEngineSwitchEligible: mode !== 'archived' && mode !== 'readOnly',
+    pluginEngineOnTaskComputer: true, pluginEngineSwitchEligible: mode !== 'readOnly',
     readOnly: mode === 'readOnly', remoteWritesBlocked: mode === 'offline',
     makerApiFor: () => api, makerApiForDevice: () => api, refreshServerSession: vi.fn(),
     makerChatStore: { getAgentSwitchIntent: () => mode === 'cancel' },
     switchablePluginEngines: [], resolvePluginEngineSessionSwitchEffort: () => undefined,
+    pluginEngine: null, resolvePluginEngineFastMode, resolvePluginEngineSessionSwitchFastMode,
     runningSessionPluginEngineChoice: null, activeSessionPluginEngineChoice: null,
     log: { warn: vi.fn() },
     t: (key: string, params?: { reason?: string }) => params?.reason ?? key,
@@ -109,7 +113,7 @@ it.each([
   if (mode === 'error') api.setModel.mockRejectedValueOnce(new Error('offline'));
   const release = mode === 'sending' ? coordinator.beginAgentSendDispatch('target')
     : mode === 'busy' ? coordinator.beginAgentSwitchOperation('target') : undefined;
-  const applied = mode === 'same' || mode === 'change';
+  const applied = mode === 'same' || mode === 'change' || mode === 'archived';
   expect(await pick(selection)).toBe(applied);
   release?.();
   expect(resolve).toHaveBeenCalledTimes(Number(!release));
@@ -124,9 +128,17 @@ it.each([
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ confirmBinding: true, route: expect.objectContaining({ model }) }));
   }
   if (mode === 'offline') expect(ctx.toast.warning).toHaveBeenCalledWith('ccAgent.remoteSession.actionsUnavailable');
-  if (mode === 'archived') expect(ctx.toast.warning).toHaveBeenCalledWith('modelGroups.picker.taskGone');
   if (mode === 'error') expect(ctx.toast.warning).toHaveBeenCalledWith('newChat.pluginEngines.modelChangeFailed');
   expect(coordinator.hasPendingAgentSwitchOperation('target')).toBe(false);
+});
+
+it.each([
+  ['active', 'desktop', false, true], ['archived', 'desktop', false, true],
+  ['archived', 'desktop', true, false], ['archived', 'review', false, false],
+])('offers plugin engines regardless of archiving (%s, %s, readOnly %s)', (status, source, readOnly, eligible) => {
+  expect(callback('pluginEngineSwitchEligible', {
+    pluginEngineOnTaskComputer: true, sessionId: 'target', readOnly, session: { status, source }, isPluginEngineSwitchSourceAllowed,
+  })).toBe(eligible);
 });
 
 it('allows a retry after losing the send race during route resolution', async () => {
@@ -164,6 +176,7 @@ it('stages a built-in route without switching the running plugin', async () => {
   });
   expect(await pick(selection)).toBe(true);
   expect(stageSessionModelGroup).toHaveBeenCalledExactlyOnceWith('target', selection, {});
+  expect(ctx.recordToolRoute).toHaveBeenCalledExactlyOnceWith(selection, offer.model);
   expect(ctx.pluginEngineSwitchSelectRef.current).not.toHaveBeenCalled();
   expect(ctx.toast.warning).not.toHaveBeenCalled();
   expect(bind).not.toHaveBeenCalled();
@@ -193,6 +206,7 @@ it.each([
   const { ctx, pick, bind } = setup(null, { current, target });
   expect(await pick(selection)).toBe(true);
   expect(ctx.stageSessionModelGroup).toHaveBeenCalledTimes(Number(staged));
+  expect(ctx.recordToolRoute).toHaveBeenCalledTimes(Number(staged));
   expect(ctx.pluginEngineSwitchSelectRef.current).toHaveBeenCalledTimes(Number(!staged));
   expect(bind).toHaveBeenCalledTimes(Number(!staged));
 });

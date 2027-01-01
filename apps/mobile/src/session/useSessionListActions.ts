@@ -79,6 +79,7 @@ export function canMarkSessionUnread(
     liveActivity: ReturnType<typeof remoteSessionStore.getSessionLiveActivity>;
     runStatus?: ReturnType<typeof remoteSessionStore.getSessionRunStatus>;
     hasUnreadScheduleRuns?: boolean;
+    hasPendingInteraction?: boolean;
   },
 ): boolean {
   if (!session || session.status !== 'active' || session.source === 'plugin-page') return false;
@@ -88,7 +89,7 @@ export function canMarkSessionUnread(
     && (session._count !== undefined
       ? session._count.messages === 0
       : !session.lastTurnEndedAt && !session.userSendAt);
-  if (emptyDraft || state.isOffline || state.hasUnreadScheduleRuns) return false;
+  if (emptyDraft || state.isOffline || state.hasUnreadScheduleRuns || state.hasPendingInteraction) return false;
   if (state.runStatus?.isRunning || state.runStatus?.sideTaskRunning) return false;
   if (
     state.liveActivity
@@ -523,6 +524,17 @@ export function useSessionListActions(options?: {
       }
       return;
     }
+    const captureInboxChoice = () => {
+      const write = sessionMetaWriteGuard.begin(session.id, [], ['status', 'snoozedUntil']);
+      const readIntent = () => {
+        const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
+        const intent = getMobileOfflineInboxIntent(devices?.rpcDeviceId, session.id);
+        return JSON.stringify([intent?.kind, intent?.createdAt, intent?.snoozedUntil]);
+      };
+      const intentAtCapture = readIntent();
+      return () => write.isLatest() && readIntent() === intentAtCapture;
+    };
+    let isInboxChoiceUnchanged = captureInboxChoice();
     void patchSession(
       session,
       swipeActionPatch(action),
@@ -538,6 +550,7 @@ export function useSessionListActions(options?: {
         return isLatest() && confirmArchiveWithSchedules(t, names);
       } : undefined,
       () => {
+        isInboxChoiceUnchanged = captureInboxChoice();
         haptic.resetFreshness();
         options.onApplied?.();
       },
@@ -550,6 +563,10 @@ export function useSessionListActions(options?: {
           (options.inboxComplete || isInboxModeRef.current()) &&
           isOfflineInboxTransientError(err)
         ) {
+          if (!isInboxChoiceUnchanged()) {
+            settleAndAdvance(false);
+            return;
+          }
           const queued = applyOfflineInboxAction(session, 'complete');
           if (queued) {
             void queued.then((succeeded) => {
@@ -1277,6 +1294,12 @@ export function useSessionListActions(options?: {
       runStatus: actionSheetSession ? remoteSessionStore.getSessionRunStatus(actionSheetSession.id) : undefined,
       hasUnreadScheduleRuns: actionSheetSession
         ? (getCachedUnreadRunIdsRef.current?.(actionSheetSession.id)?.length ?? 0) > 0
+        : false,
+      hasPendingInteraction: actionSheetSession
+        ? remoteSessionStore.getPendingInteractions(
+            actionSheetSession.id,
+            actionSheetSession.deviceLinkDeviceId ?? actionSheetSession.canonicalDeviceId,
+          ).length > 0
         : false,
     }),
     markSessionUnread,

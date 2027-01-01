@@ -2,11 +2,15 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { desktopDaemonTarget, macDaemonNode } from '../../scripts/desktop-target.mjs';
 import {
+  buildMediaWithAssembly,
   buildNativeMediaCargoEnv,
   buildNativeMediaCargoPlan,
+  hasOpenh264Assembly,
   macH264CaptureClangArgs,
   macNativeMediaTargets,
   macViewerDisplayClangArgs,
+  openh264BuildDir,
+  requiresOpenh264Assembly,
   resolveCargoExecutable,
   resolveNativeMediaCargoTarget,
 } from '../../scripts/build-native-media.mjs';
@@ -189,5 +193,79 @@ describe('build-native-media cargo targeting', () => {
       ),
     ).toBe(profileCargo);
     expect(resolveCargoExecutable('linux', '/home/user', {}, () => true)).toBe('cargo');
+  });
+});
+
+describe('OpenH264 x86 assembly', () => {
+  const buildScript = (name: string, outDir: string) =>
+    JSON.stringify({ reason: 'build-script-executed', package_id: `registry+index#${name}@0.9.10`, out_dir: outDir });
+  const cargoOutput = [
+    JSON.stringify({ reason: 'compiler-artifact', package_id: 'registry+index#openh264-sys2@0.9.10' }),
+    buildScript('serde', '/target/serde/out'),
+    buildScript('openh264-sys2', '/target/openh264/out'),
+    '',
+  ].join('\n');
+
+  const build = (accelerated: boolean[], missing?: string) => {
+    const calls: string[][] = [];
+    const run = (command: string, args: string[]) => {
+      calls.push([command, ...args]);
+      if (command === missing) throw new Error('ENOENT');
+      return cargoOutput;
+    };
+    const start = () => buildMediaWithAssembly({
+      cargoExecutable: 'cargo',
+      mediaArgs: ['build', '--release', '--locked'],
+      cwd: '/repo/native-media',
+      env: {},
+      run: run as never,
+      isAccelerated: (dir: string) => {
+        expect(dir).toBe('/target/openh264/out');
+        return accelerated.shift()!;
+      },
+    });
+    return { calls, start };
+  };
+  const compile = ['cargo', 'build', '--release', '--locked', '--message-format=json-render-diagnostics'];
+  const clean = ['cargo', 'clean', '--release', '-p', 'openh264-sys2'];
+
+  it('is required only where the software encoder is the only encoder and needs NASM', () => {
+    expect(requiresOpenh264Assembly('linux', 'x64')).toBe(true);
+    expect(requiresOpenh264Assembly('linux', 'arm64')).toBe(false);
+    expect(requiresOpenh264Assembly('win32', 'x64')).toBe(false);
+    expect(requiresOpenh264Assembly('darwin', 'x64')).toBe(false);
+  });
+
+  it('stops before compiling when NASM is missing', () => {
+    const { calls, start } = build([], 'nasm');
+    expect(start).toThrow('NASM is required');
+    expect(calls).toEqual([['nasm', '-v']]);
+  });
+
+  it('keeps an accelerated build and rebuilds a cached one that lacks assembly', () => {
+    const fresh = build([true]);
+    fresh.start();
+    expect(fresh.calls).toEqual([['nasm', '-v'], compile]);
+
+    const stale = build([false, true]);
+    stale.start();
+    expect(stale.calls).toEqual([['nasm', '-v'], compile, clean, compile]);
+  });
+
+  it('refuses to ship an encoder that still lacks assembly after a clean rebuild', () => {
+    const { calls, start } = build([false, false]);
+    expect(start).toThrow('without x86 assembly');
+    expect(calls).toHaveLength(4);
+  });
+
+  it('checks both the shared and the encoder library', () => {
+    const libraries = (common: string, encoder: string) => (file: string) =>
+      Buffer.from(file === path.join('/out', 'libopenh264_common.a') ? common : encoder);
+    const check = (common: string, encoder: string) =>
+      hasOpenh264Assembly('/out', libraries(common, encoder) as never);
+    expect(check('WelsCPUId', 'WelsQuant4x4_sse2')).toBe(true);
+    expect(check('WelsCPUFeatureDetect', 'WelsQuant4x4_sse2')).toBe(false);
+    expect(check('WelsCPUId', 'WelsQuant4x4_c')).toBe(false);
+    expect(() => openh264BuildDir(buildScript('serde', '/target/serde/out'))).toThrow('did not report');
   });
 });

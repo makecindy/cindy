@@ -53,7 +53,7 @@ export type TaskMigrationRequest =
       targetProject: string | null;
       resources: MigrationResources;
     }
-  | { action: "caps" }
+  | { action: "caps"; peerMove?: 1 }
   | { action: "move-project"; sessionId: string; workingDir: string | null }
   | {
       action: "start";
@@ -114,10 +114,12 @@ export interface TaskMigrationView {
   teamMigration?: true;
   externalTranscripts?: true;
   gitMove?: true;
+  anyModel?: true;
   errorSize?: { needed: number; limit: number };
   taskMove?: true;
   moving?: true;
   waitingForTurn?: true;
+  waitingFor?: "queue" | "directory";
   confirming?: true;
   targetDeviceName?: string;
   pausedBindings?: TaskMoveBinding[];
@@ -127,6 +129,8 @@ export interface TaskMigrationView {
     running: boolean;
     bindings: TaskMoveBinding[];
     blocked?: string;
+    anyModel?: true;
+    queued?: true;
   };
 }
 
@@ -175,7 +179,8 @@ export function parseTaskMigrationRequest(
       sessionId: r.sessionId,
       workingDir: r.workingDir as string | null,
     };
-  if (r.action === "caps") return { action: "caps" };
+  if (r.action === "caps")
+    return r.peerMove === 1 ? { action: "caps", peerMove: 1 } : { action: "caps" };
   if (
     r.action === "preflight" &&
     project(r.targetProject) &&

@@ -38,7 +38,7 @@ import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import { localAppToolPolicy, takeOverLocalAgentVisibleSession } from '../../../desktop/src/main/local-agent/visibleSessions.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
-import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, isScheduledDeviceAgentTask } from '../agent/send-preflight.js';
+import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, isDeviceAgentTask } from '../agent/send-preflight.js';
 import { createHostMessageStore } from '../message-store.js';
 import { createHostAgentHandoffPending } from '../agent/handoff-pending.js';
 
@@ -704,8 +704,8 @@ test('the production execution guard rejects grouped providers and existing grou
 test('the current Host task gate cannot substitute a scheduled device for a visible application', () => {
   for (const agentDeviceId of ['device', 'share:guest']) {
     const task = { agentDeviceId, source: null };
-    assert.equal(isScheduledDeviceAgentTask(task), false);
-    assert.throws(() => assertHostTaskExecutionSupported(task, false, false, isScheduledDeviceAgentTask(task)),
+    assert.equal(isDeviceAgentTask(task), false);
+    assert.throws(() => assertHostTaskExecutionSupported(task, false, false, isDeviceAgentTask(task)),
       /remote execution/);
   }
 });

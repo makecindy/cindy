@@ -417,6 +417,89 @@ describe('Pi Google AI Ultra', () => {
     expect(optionalThinkingNative.models[0]).not.toHaveProperty('requiredThinkingDefault');
   });
 
+  it('does not mistake a synthesized fallback or previous bundled projection for a server catalog when re-projected', () => {
+    const fallbackProjected = withPiGoogleAiUltra({ version: 'fixture', providers: [] });
+    const olderPiModels = [
+      {
+        id: 'gemini-4-hydrogen',
+        name: 'Gemini 4 Hydrogen',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ];
+    expect(
+      withPiGoogleAiUltra(fallbackProjected, olderPiModels).providers[0]!.models.pi?.map(m => m.id),
+    ).toEqual(['gemini-4-hydrogen', 'gemini-4-neon']);
+    expect(
+      buildPiGoogleAiUltraProvider(
+        { file: '/fixture/auth.json', assertCurrent: () => undefined },
+        olderPiModels,
+        fallbackProjected,
+      ).models.map(m => m.id),
+    ).toEqual(['gemini-4-hydrogen', 'gemini-4-neon']);
+
+    const newerPiModels = [
+      {
+        id: 'gemini-5-preview',
+        name: 'Gemini 5 Preview',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 2_000_000,
+        maxTokens: 131_072,
+      },
+    ];
+    expect(
+      withPiGoogleAiUltra(fallbackProjected, newerPiModels).providers[0]!.models.pi?.map(m => m.id),
+    ).toEqual(['gemini-5-preview']);
+
+    const serverCatalog = {
+      version: 'server-v1',
+      providers: [
+        {
+          id: 'google-ai-ultra',
+          name: 'Google AI Ultra (Pi)',
+          source: 'builtin' as const,
+          agents: ['pi'] as Array<'pi'>,
+          auth: { method: 'oauth' as const },
+          routing: { pi: { upstream: 'https://generativelanguage.googleapis.com/v1beta', authStrategy: 'oauth-passthrough' as const } },
+          models: {
+            pi: [
+              {
+                id: 'gemini-5-server',
+                name: 'Gemini 5 Server',
+                contextWindow: 2_000_000,
+                maxOutput: 131_072,
+                efforts: ['low', 'medium', 'high'] as Array<'low' | 'medium' | 'high'>,
+                defaultEffort: 'medium' as const,
+                reasoning: true,
+                defaultEnabled: true,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const firstMerged = withPiGoogleAiUltra(serverCatalog, olderPiModels);
+    const secondMerged = withPiGoogleAiUltra(firstMerged, newerPiModels);
+    expect(secondMerged.providers[0]!.models.pi?.map(m => m.id)).toEqual([
+      'gemini-5-preview',
+      'gemini-5-server',
+    ]);
+  });
+
   it('merges server-published google-ai-ultra catalog with Pi bundled models without leaking or resurrecting retired entries', () => {
     const bundled = [
       {

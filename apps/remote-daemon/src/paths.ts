@@ -36,6 +36,7 @@ export interface RemoteDaemonPaths {
 }
 
 const VALID_VERSION_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const CONTENT_TAG = /\.r[0-9a-f]{12}$/;
 const WINDOWS_RESERVED_BASENAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 export function isSafeVersionString(version: string): boolean {
@@ -88,6 +89,14 @@ export function buildRemoteDaemonPaths(
     upgradeStateFile: p.join(stateDir, 'upgrade-state.json'),
     logsDir: p.join(resolved, 'logs'),
   };
+}
+
+export function contentTaggedVersion(version: string, sha256: string): string {
+  return `${version}.r${sha256.slice(0, 12)}`;
+}
+
+export function releaseVersionOf(version: string): string {
+  return version.replace(CONTENT_TAG, '');
 }
 
 export function versionDirectoryFor(paths: RemoteDaemonPaths, version: string): string {

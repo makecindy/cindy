@@ -5,9 +5,14 @@ import * as path from 'node:path';
 import { Readable } from 'node:stream';
 
 import { isSvgPreviewUrl } from '../shared/svgPreviewUrl';
+import { isVideoCoverUrl } from '../shared/videoCoverUrl';
 import { svgPreviewResponder } from './cindy-media/svgPreview.desktop';
+import { videoCoverResponse } from './cindy-media/videoCover';
+import { loadVideoCover } from './cindy-media/videoCover.desktop';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from './filePathPolicy';
 import { createLogger } from './logger';
+import { isUnkeyedNetworkFile } from './networkFileKey';
+import { localMediaUrlPaths } from '../shared/localMediaUrl';
 import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
 
 const log = createLogger('localFileProtocol');
@@ -96,12 +101,12 @@ export function registerLocalFileProtocolHandler(svgPreviews = svgPreviewRespond
   protocol.handle(SCHEME, async (request) => {
     try {
       const url = new URL(request.url);
-      const decoded = url.searchParams.get('path');
-      if (!decoded) return new Response(null, { status: 400 });
+      const [decoded, conflicting] = localMediaUrlPaths(request.url);
+      if (!decoded || conflicting) return new Response(null, { status: 400 });
 
       const isAbsolute =
         decoded.startsWith('/') || WIN_ABS_RE.test(decoded);
-      if (!isAbsolute) return new Response(null, { status: 403 });
+      if (!isAbsolute || isUnkeyedNetworkFile(url, decoded)) return new Response(null, { status: 403 });
 
       const resolved = path.resolve(decoded);
       const normalizedInput = path.normalize(decoded);
@@ -145,6 +150,10 @@ export function registerLocalFileProtocolHandler(svgPreviews = svgPreviewRespond
 
       if (ext === '.svg' && isSvgPreviewUrl(request.url)) {
         return await svgPreviews.fromFile(realPath, `${stat.mtimeMs}:${stat.size}`);
+      }
+
+      if (isVideoCoverUrl(request.url)) {
+        return await videoCoverResponse(() => loadVideoCover(realPath));
       }
 
       const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream';

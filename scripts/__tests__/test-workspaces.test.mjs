@@ -89,6 +89,8 @@ import {
 	detectCiChanges,
 	docsOnlyCiChanges,
 	fullCiChanges,
+	HOST_MACOS_TAKEOVER_FILES,
+	HOST_SHARD_COUNTS,
 	hostMatrix,
 	hostTargetedMatrix,
 } from "../ci-changes.mjs";
@@ -444,6 +446,42 @@ test("Pull requests run macOS Host shards only for macOS-specific or dependency 
 	assert.equal(JSON.parse(fullCiChanges().host_matrix).include.some((leg) => leg.os === "macos-latest"), true);
 });
 
+test("Changes to takeover, profile checks, Host shutdown and the remote desktop service run macOS Host tests", () => {
+	const usesMacos = (...files) => {
+		const changes = classifyCiChanges(files);
+		assert.equal(changes.host_mode, "full", files.join());
+		return JSON.parse(changes.host_matrix).include.filter((leg) => leg.os === "macos-latest").length;
+	};
+	for (const file of [
+		"apps/host/src/agent/retirement-coordinator.ts", "apps/host/src/agent/production-cutover.ts",
+		"apps/host/src/agent/profile-coexistence.ts", "apps/host/src/finish-host-shutdown.ts",
+		"apps/desktop/src/main/host-cutover-launch.ts", "apps/desktop/src/main/profileHandoverLauncher.ts",
+		"apps/remote-daemon/src/service/macStandby.ts", "apps/host/src/agent/restart-without-exit-record.test.ts",
+	]) assert.ok(HOST_MACOS_TAKEOVER_FILES.has(file), file);
+	for (const file of HOST_MACOS_TAKEOVER_FILES) {
+		assert.ok(fs.existsSync(path.join(ROOT, file)), file);
+		assert.equal(usesMacos("apps/host/src/main.ts", file), HOST_SHARD_COUNTS["macos-latest"], file);
+		if (!file.endsWith(".test.ts")) {
+			assert.equal(usesMacos(file), HOST_SHARD_COUNTS["macos-latest"], file);
+			continue;
+		}
+		const alone = classifyCiChanges([file]);
+		assert.equal(alone.host_mode, "targeted", file);
+		assert.deepEqual(JSON.parse(alone.host_targeted_matrix).os, ["ubuntu-latest", "windows-latest", "macos-latest"], file);
+	}
+	const unrelated = [
+		"apps/host/src/agent/linux-production-cutover.ts", "apps/host/src/agent/windows-production-cutover.ts",
+		"apps/host/src/agent/hostStopCore.ts", "apps/desktop/src/main/host-ipc-proxy.ts",
+		"apps/desktop/src/main/hostWindowRoleCore.ts", "apps/remote-daemon/src/service/windowsStandby.ts",
+	];
+	for (const file of unrelated) assert.equal(usesMacos(file), 0, file);
+	assert.equal(usesMacos(...unrelated), 0);
+	assert.deepEqual(
+		JSON.parse(classifyCiChanges(["apps/host/src/agent/production-cutover-linux.test.ts"]).host_targeted_matrix).os,
+		["ubuntu-latest", "windows-latest"],
+	);
+});
+
 test("CI selection changes keep runner tests and guards without scheduling unrelated app suites", () => {
 	const selector = "scripts/ci-changes.mjs";
 	const tests = [
@@ -645,6 +683,45 @@ test("database CI gates sources outside localDb that DB-tier tests import direct
 	const discordRuns = databaseTestRuns(ROOT, files, os.tmpdir(), [discordSource]);
 	assert.ok(discordRuns[2].selected.includes(discordTest));
 	assert.ok(discordRuns[2].pnpmArgs.includes("src/main/im/discord/context.ts"));
+});
+
+test("database CI gates desktop files and shared packages imported directly by localDb sources", () => {
+	const files = readAllFiles(path.join(ROOT, "apps/desktop")).map(file => `apps/desktop/${file}`);
+	const entrypoints = databaseEntrypoints(files, ROOT);
+	const fullDbFiles = databaseTestRuns(ROOT, files, os.tmpdir())[1].selected;
+
+	const sharedPkgSource = "packages/maker-shared/src/agentCapabilities.ts";
+	assert.equal(classifyCiChanges([sharedPkgSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([sharedPkgSource], entrypoints), true);
+	const sharedPkgRuns = databaseTestRuns(ROOT, files, os.tmpdir(), [sharedPkgSource]);
+	assert.deepEqual(sharedPkgRuns.map(run => run.tier), ["migration", "db"]);
+	assert.deepEqual(sharedPkgRuns[1].selected, fullDbFiles);
+
+	const aliasedPkgSource = "packages/lizi-mcps/src/index.ts";
+	assert.equal(classifyCiChanges([aliasedPkgSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([aliasedPkgSource], entrypoints), true);
+
+	const sharedPkgTest = "packages/maker-shared/src/__tests__/agentCapabilities.test.ts";
+	assert.equal(classifyCiChanges([sharedPkgTest]).database_maybe, false);
+
+	const unrelatedPkgSource = "packages/frontmatter/src/index.ts";
+	assert.equal(classifyCiChanges([unrelatedPkgSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([unrelatedPkgSource], entrypoints), false);
+	assert.equal(needsDatabaseTests(["packages/maker-shared-other/src/index.ts"], entrypoints), false);
+
+	const localDbDep = "apps/desktop/src/shared/botProjectMode.ts";
+	assert.equal(classifyCiChanges([localDbDep]).database_maybe, true);
+	assert.equal(needsDatabaseTests([localDbDep], entrypoints), true);
+	const localDbDepRuns = databaseTestRuns(ROOT, files, os.tmpdir(), [localDbDep]);
+	assert.deepEqual(localDbDepRuns.map(run => run.tier), ["migration", "db", "db-related"]);
+	assert.ok(localDbDepRuns[2].pnpmArgs.includes("src/shared/botProjectMode.ts"));
+
+	const localDbSource = "apps/desktop/src/main/localDb/conversationSearch.ts";
+	assert.equal(classifyCiChanges([localDbSource]).database_maybe, true);
+	assert.equal(needsDatabaseTests([localDbSource], entrypoints), true);
+
+	const rendererEntry = "apps/desktop/src/renderer/main.tsx";
+	assert.equal(needsDatabaseTests([rendererEntry], entrypoints), false);
 });
 
 test("database CI compares each event base to the checked-out head and preserves removed paths", () => {
@@ -996,13 +1073,25 @@ test("real agent integration tests are explicit tiers outside unit", () => {
 	assert.deepEqual(desktop.tiers.e2e.include, [
 		"src/main/maker-host/__tests__/*.e2e.test.ts",
 		"src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts",
-		"src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts",
-		"src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts",
-		"src/main/remote-agent/__tests__/startupProbe.e2e.test.ts",
+		"src/main/remote-agent/__tests__/*.e2e.test.ts",
 	]);
 	const terraProxyTest = "apps/desktop/src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts";
 	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.e2e, [terraProxyTest]), [terraProxyTest]);
 	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.unit, [terraProxyTest]), []);
+});
+
+test("desktop e2e tier runs every desktop e2e test file", () => {
+	const desktop = manifest.workspaces.find(
+		(workspace) => workspace.cwd === "apps/desktop",
+	);
+	const files = readAllFiles(path.join(ROOT, "apps/desktop")).map(file => `apps/desktop/${file}`);
+	const e2eFiles = files.filter((file) => /\.e2e\.test\.tsx?$/.test(file));
+	assert.ok(e2eFiles.length > 0);
+	assert.deepEqual(
+		selectFilesForTier(desktop, desktop.tiers.e2e, files).filter((file) => !file.endsWith("/codexTerraProxy.integration.test.ts")).sort(),
+		e2eFiles.sort(),
+	);
+	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.unit, e2eFiles), []);
 });
 
 test("Pi RPC lifecycle stays in unit while binary resource discovery stays in integration", () => {
@@ -2849,6 +2938,28 @@ test("buildPnpmArgs rejects selected files outside the workspace", () => {
 			),
 		/Selected test file is outside workspace packages\/orca-workflow: packages\/other\/src\/foo\.test\.ts/,
 	);
+});
+
+test("Vitest and its runner share the same timer state within each workspace", () => {
+	for (const cwd of ["apps/desktop", "packages/frontmatter"]) {
+		const workspace = createRequire(path.join(ROOT, cwd, "package.json"));
+		const vitest = createRequire(workspace.resolve("vitest/package.json"));
+		const runner = createRequire(vitest.resolve("@vitest/runner/package.json"));
+		assert.equal(runner.resolve("@vitest/utils"), vitest.resolve("@vitest/utils"), cwd);
+	}
+});
+
+test("Windows uses the Vitest CLI declared by the selected workspace", (t) => {
+	const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-cli-")));
+	t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+	const vitest = path.join(workspace, "node_modules", "vitest");
+	fs.mkdirSync(vitest, { recursive: true });
+	fs.writeFileSync(path.join(vitest, "package.json"), JSON.stringify({
+		exports: { "./package.json": "./package.json" },
+		bin: { vitest: "./cli.mjs" },
+	}));
+	const invocation = resolveTestInvocation(["--dir", workspace, "exec", "vitest", "run"], { platform: "win32" });
+	assert.deepEqual(invocation.args, [path.join(vitest, "cli.mjs"), "run"]);
 });
 
 test("Windows long Vitest arguments reach the test process without cmd truncation", async () => {

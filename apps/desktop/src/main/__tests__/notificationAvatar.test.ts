@@ -1,81 +1,90 @@
-import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
-import { NOTIFY_AVATAR_JPEG_MAX_LENGTH } from '@cindy/device-link';
-import type { PortraitFingerprintTable } from '../../shared/companionPortraitFingerprint';
-import { PORTRAIT_FINGERPRINT_SAMPLE_SIZE, matchPortraitFingerprint, portraitFingerprintSample } from '../../shared/companionPortraitFingerprint';
-import fingerprints from '../../renderer/features/bots/animated-avatar/portraitFingerprints.json';
+import { notificationPayload } from '@cindy/agent-net-protocol';
+import { LIVE_BLACK_CAT_AVATAR } from '../../shared/botAvatarValue';
+import { buildBotGroupNotifyPayload, buildSessionNotifyPayload } from '../device-link/mobileNotify';
 
 const readAvatarFile = vi.hoisted(() => vi.fn());
 vi.mock('node:fs/promises', () => ({ readFile: readAvatarFile }));
 vi.mock('../cindy-media/blobStore.desktop', () => ({ resolveSafe: vi.fn(() => ({ absPath: '/managed/avatar.png' })) }));
-vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => '/app' } }));
 import { encodeNotificationAvatar, notificationAvatar } from '../notificationAvatar';
 
-const DESKTOP_ROOT = path.resolve(import.meta.dirname, '../../..');
-const PORTRAIT_INDICES = Array.from({ length: 26 }, (_, index) => index);
-const JPEG_TARGET_LENGTH = 960;
-
-function pickerExport(index: number): Promise<Buffer> {
-  if (index === 0) return sharp(path.join(DESKTOP_ROOT, 'src/renderer/assets/bot-presets/cindy.png')).resize(256, 256).png().toBuffer();
-  const cell = index - 1;
-  return sharp(path.join(DESKTOP_ROOT, 'resources/teammate-portrait-gallery.png'))
-    .extract({ left: (cell % 5) * 314, top: Math.floor(cell / 5) * 314, width: 314, height: 314 })
-    .resize(256, 256).png().toBuffer();
-}
-
-function managedUrl(seed: string): string {
-  return `cindy-media://blobs/${seed.repeat(64)}.png`;
-}
-
 describe('notification avatars', () => {
+  it('sends only the known live cat as a bundled JPEG within the notification budget', async () => {
+    readAvatarFile.mockClear();
+    const avatar = await notificationAvatar(LIVE_BLACK_CAT_AVATAR);
+    assert(avatar?.kind === 'jpeg');
+    expect(avatar.value.length).toBeLessThanOrEqual(960);
+    const metadata = await sharp(Buffer.from(avatar.value, 'base64')).metadata();
+    expect(metadata.format).toBe('jpeg');
+    expect(metadata.width).toBe(metadata.height);
+    expect(metadata.width).toBeLessThanOrEqual(72);
+    expect(await notificationAvatar(`${LIVE_BLACK_CAT_AVATAR}/unknown`)).toBeUndefined();
+    expect(readAvatarFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the live cat within the signed Agent-Net budget at the last 80-character preview', async () => {
+    const uuid = '00000000-0000-4000-8000-000000000001';
+    const desktop = 'a'.repeat(64);
+    const reply = buildSessionNotifyPayload({
+      sessionId: uuid, selfDeviceId: desktop, kind: 'done', title: '极简黑猫', reply: true,
+      fallbackBody: 'Done', detail: '好'.repeat(80), teammateBotId: uuid,
+      teammateAvatar: await notificationAvatar(LIVE_BLACK_CAT_AVATAR),
+    });
+    expect(reply.sender?.avatar?.kind).toBe('jpeg');
+    const text = notificationPayload(`private:${uuid}`, desktop, 'b'.repeat(64), uuid, 1_800_000_000_000, {
+      ...reply, recipientId: uuid, notificationId: uuid,
+    });
+    const signatureBytes = 64;
+    expect(Buffer.byteLength(text) + signatureBytes).toBeLessThanOrEqual(1_889);
+  });
+
+  it('pairs a versioned cache key with one bounded fallback for session and group notifications', async () => {
+    const value = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const pixels = Buffer.alloc(256 * 256 * 3);
+    for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 197 + (i >> 5) * 53) % 256;
+    readAvatarFile.mockResolvedValueOnce(await sharp(pixels, { raw: { width: 256, height: 256, channels: 3 } }).png().toBuffer());
+    const teammateAvatar = await notificationAvatar(value);
+    assert(teammateAvatar);
+    const uuid = '00000000-0000-4000-8000-000000000001';
+    const opts = { sessionId: uuid, selfDeviceId: 'host', title: '伙伴', kind: 'done' as const, reply: true,
+      teammateBotId: uuid, teammateAvatar, avatarOwner: JSON.stringify(['global', 'owner']), avatarTransport: 'agent-net' as const,
+      detail: '好'.repeat(80), fallbackBody: 'Done' };
+    const { sender } = buildSessionNotifyPayload(opts);
+    const key = '7c3bf7e4583ec8c947f25845269f2b4d';
+    expect(sender?.avatarKey).toBe(key);
+    expect(buildBotGroupNotifyPayload({ ...opts, groupId: uuid, eventId: uuid, body: 'Reply' }).sender).toEqual(sender);
+    expect(JSON.stringify(sender)).not.toContain('cindy-media');
+    expect(Object.keys(sender!.avatar!).sort()).toEqual(['kind', 'value']);
+    for (const avatarTransport of ['device-link', 'daemon', undefined] as const) {
+      const fallback = { ...opts, avatarTransport };
+      const value = avatarTransport === 'daemon' ? teammateAvatar.compactValue ?? teammateAvatar.value : teammateAvatar.value;
+      const expected = { id: sender?.id, avatar: { kind: 'jpeg', value } };
+      expect(buildSessionNotifyPayload(fallback).sender).toStrictEqual(expected);
+      expect(buildBotGroupNotifyPayload({ ...fallback, groupId: uuid, eventId: uuid, body: 'Reply' }).sender).toStrictEqual(expected);
+    }
+    expect(buildSessionNotifyPayload({ ...opts, teammateAvatar: undefined }).sender).toEqual({ id: sender?.id });
+    expect(buildSessionNotifyPayload({ ...opts, avatarOwner: 'other' }).sender?.avatarKey).not.toBe(key);
+    const swapped = buildSessionNotifyPayload({ ...opts, teammateAvatar: { ...teammateAvatar, mediaVersion: value.replace('aaa', 'bbb') } });
+    expect(swapped.sender?.id).toBe(sender?.id);
+    expect(swapped.sender?.avatarKey).not.toBe(key);
+    const desktop = 'a'.repeat(64);
+    const reply = buildSessionNotifyPayload({ ...opts, selfDeviceId: desktop });
+    expect(reply.sender?.avatarKey).not.toBe(key);
+    const jpeg = reply.sender!.avatar!.value;
+    expect(jpeg.length).toBeLessThanOrEqual(640);
+    expect((await sharp(Buffer.from(jpeg, 'base64')).metadata()).format).toBe('jpeg');
+    const signed = notificationPayload(`private:${uuid}`, desktop, 'b'.repeat(64), uuid, 1_800_000_000_000,
+      { ...reply, notificationId: uuid, recipientId: uuid });
+    expect(Buffer.byteLength(signed) + 64).toBeLessThanOrEqual(1_889);
+  });
+
   it('carries bundled identities and emoji without a network lookup', async () => {
     expect(await notificationAvatar('cindy://avatar/preset/cindy')).toEqual({ kind: 'preset', value: 'cindy' });
     expect(await notificationAvatar('🐸')).toEqual({ kind: 'symbol', value: '🐸' });
     expect(await notificationAvatar('cindy://avatar/unknown')).toBeUndefined();
     expect(await notificationAvatar('https://example.com/avatar.jpg')).toBeUndefined();
     expect(await notificationAvatar('/private/avatar.jpg')).toBeUndefined();
-  });
-
-  it('names every built-in portrait saved as an image and keeps a JPEG for older phones within the encrypted budget', async () => {
-    for (const index of PORTRAIT_INDICES.slice(1)) {
-      readAvatarFile.mockResolvedValueOnce(await pickerExport(index));
-      const avatar = await notificationAvatar(managedUrl('d'));
-      expect(avatar).toMatchObject({ kind: 'jpeg', builtin: `portrait-${index}` });
-      expect((await sharp(Buffer.from(avatar!.value, 'base64')).metadata()).format).toBe('jpeg');
-      const { relayValue, ...encrypted } = avatar!;
-      expect(relayValue!.length).toBeLessThanOrEqual(NOTIFY_AVATAR_JPEG_MAX_LENGTH);
-      const relayWidth = (await sharp(Buffer.from(relayValue!, 'base64')).metadata()).width;
-      expect(relayWidth).toBe(index === 19 ? 56 : 72);
-      expect(JSON.stringify(encrypted).length).toBeLessThanOrEqual(
-        JSON.stringify({ kind: 'jpeg', value: 'x'.repeat(JPEG_TARGET_LENGTH) }).length,
-      );
-    }
-  });
-
-  it('sends the Cindy portrait saved as an image as the preset every phone already bundles', async () => {
-    readAvatarFile.mockResolvedValueOnce(await pickerExport(0));
-    expect(await notificationAvatar(managedUrl('e'))).toEqual({ kind: 'preset', value: 'cindy' });
-  });
-
-  it('ships phone artwork matching the portrait each identifier names', async () => {
-    for (const index of PORTRAIT_INDICES) {
-      const file = index === 0 ? 'src/renderer/assets/bot-presets/cindy.png' : `../mobile/assets/notification-portraits/portrait-${index}.jpg`;
-      const { data, info } = await sharp(path.join(DESKTOP_ROOT, file))
-        .resize(PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE).ensureAlpha().raw()
-        .toBuffer({ resolveWithObject: true });
-      expect(matchPortraitFingerprint(portraitFingerprintSample(data, info.width, info.height), fingerprints as PortraitFingerprintTable))
-        .toMatchObject({ index, source: 'animated' });
-    }
-  });
-
-  it('names the live black cat and sends its still portrait to older phones', async () => {
-    const still = await sharp(path.join(DESKTOP_ROOT, 'resources/companion-preset-avatars/blackcat.jpg')).toBuffer();
-    readAvatarFile.mockResolvedValueOnce(still);
-    const avatar = await notificationAvatar('cindy://avatar/live/blackcat');
-    expect(readAvatarFile.mock.lastCall?.[0]).toBe(path.join('/app', 'resources', 'companion-preset-avatars', 'blackcat.jpg'));
-    expect(avatar).toMatchObject({ kind: 'jpeg', builtin: 'blackcat' });
-    expect(avatar!.value.length).toBeLessThanOrEqual(JPEG_TARGET_LENGTH);
   });
 
   it('keeps a reply deliverable when the managed avatar is unavailable', async () => {
@@ -112,7 +121,6 @@ describe('notification avatars', () => {
     readAvatarFile.mockResolvedValueOnce(input);
     const result = await notificationAvatar(`cindy-media://blobs/${'c'.repeat(64)}.png`);
     expect(result?.kind).toBe('jpeg');
-    expect(result).not.toHaveProperty('builtin');
     expect(result!.value.length).toBeLessThanOrEqual(2048);
     const { data, info } = await sharp(Buffer.from(result!.value, 'base64')).raw().toBuffer({ resolveWithObject: true });
     expect(info).toMatchObject({ width: 72, height: 72, channels: 3 });

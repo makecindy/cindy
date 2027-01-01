@@ -1,6 +1,7 @@
 import { useCarPlayLaunchGate } from '@/carplay/useCarPlayLaunchGate';
 import { CarPlayCompanionBridge } from '@/carplay/CarPlayCompanionBridge';
 import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
+import { VoiceKeyboardBridge } from '@/voice-keyboard/VoiceKeyboardBridge';
 import { OwnedSharedTasksProvider } from '@/session/OwnedSharedTasksProvider';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
 import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
@@ -11,12 +12,15 @@ import { readComposerEntry } from '@/session/composerMorph';
 import { RecentMessageHistoriesProvider } from '@/session/RecentMessageHistories';
 import { McpAppViewsProvider } from '@/session/McpAppViews';
 import { ResidentHomeListProvider } from '@/session/ResidentHomeList';
+import { SessionPaneMotionProvider } from '@/session/sessionPaneMotion';
+import { sessionPanesCanSlide } from '@/session/NativeResidentHistory';
 import { HomeRosterStoreProvider } from '@/session/HomeRosterContext';
 import { PluginPromptReadsProvider } from '@/plugins/PluginPromptReadsContext';
 import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { FileDownloadBridge } from '@/session/FileDownloadBridge';
 import { CloudComputerEntryPrefetchBridge } from '@/device-link/CloudComputerEntryPrefetchBridge';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
@@ -55,12 +59,8 @@ import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { dismissStackToRoot } from '@/utils/navigationReset';
-import {
-  clearQrAddAccountSession,
-  startQrAddAccountSession,
-  takeQrLoginIntentForNavigation,
-  usePendingQrLoginIntent,
-} from '@/auth/qrLoginIntent';
+import { clearQrAddAccountSession, usePendingQrLoginIntent } from '@/auth/qrLoginIntent';
+import { useQrLoginLinkNavigation } from '@/auth/useQrLoginLinkNavigation';
 import { useLoginFirstLaunchLight } from '@/auth/loginFirstLaunchGate';
 import { loginText } from '@/auth/loginMessages';
 import { resolveStartupSplashHandoff } from '@/auth/startupSplashContinuity';
@@ -135,8 +135,13 @@ import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
 import { getHomeDeviceDirectoryScopeKey, prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { prefetchChatHistoryDisk } from '@/chat/chatHistoryStore';
 import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
-import { useMobileOnboardingState } from '@/onboarding/mobileOnboardingStore';
+import {
+  resolveMobileOnboardingRedirect,
+  useMobileOnboardingState,
+} from '@/onboarding/mobileOnboardingStore';
+import { useUnassignedIncomingShareBatches } from '@/session/incomingShare';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
@@ -191,6 +196,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
       <Stack.Screen name="automations/index" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="automations/[deviceId]" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="settings/wallpaper" options={{ fullScreenGestureEnabled: false }} />
       <Stack.Screen name="sessions/new" options={({ route }) => ({
         animation: readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph) ? 'none' : 'default',
       })} />
@@ -217,7 +223,7 @@ function NavigationGate() {
   const pendingSharedTaskInvitation = usePendingSharedTaskInvitationIntent();
   const pendingRelayJoin = Boolean(usePendingRelayJoinIntent()?.link);
   const pendingQrLogin = usePendingQrLoginIntent();
-  const { t } = useTranslation();
+  const hasPendingIncomingShare = useUnassignedIncomingShareBatches().length > 0;
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
@@ -254,6 +260,7 @@ function NavigationGate() {
       const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : auth.user.id;
       prefetchCachedHomeListState(auth.user.id, scopeKey);
       prefetchHistoryDiskIndex();
+      prefetchChatHistoryDisk();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
 
@@ -300,18 +307,29 @@ function NavigationGate() {
   }, [auth.initialized, auth.isAuthenticated, pendingQrLogin, pendingRelayJoin, pendingSharedTaskInvitation, router, segments]);
 
   useEffect(() => {
-    if (!auth.initialized || !auth.isAuthenticated || mobileOnboardingState === 'loading') return;
-    const inOnboarding = segments.join('/') === 'onboarding';
-    const blockedByIntent = Boolean(pendingSharedTaskInvitation || pendingRelayJoin || pendingQrLogin);
-    if (mobileOnboardingState === 'eligible' && !inOnboarding && !blockedByIntent) {
+    const blockedByIntent = Boolean(
+      pendingSharedTaskInvitation ||
+        pendingRelayJoin ||
+        pendingQrLogin ||
+        hasPendingIncomingShare,
+    );
+    const redirect = resolveMobileOnboardingRedirect({
+      initialized: auth.initialized,
+      isAuthenticated: auth.isAuthenticated,
+      onboardingState: mobileOnboardingState,
+      segments,
+      blockedByIntent,
+    });
+    if (redirect === '/onboarding') {
       dismissStackToRoot(router);
       router.replace('/onboarding');
-    } else if (mobileOnboardingState !== 'eligible' && inOnboarding) {
+    } else if (redirect === '/') {
       router.replace('/');
     }
   }, [
     auth.initialized,
     auth.isAuthenticated,
+    hasPendingIncomingShare,
     mobileOnboardingState,
     pendingQrLogin,
     pendingRelayJoin,
@@ -331,18 +349,7 @@ function NavigationGate() {
     }
   }, [segments]);
 
-  useEffect(() => {
-    if (!auth.initialized || auth.recoveringSession || !pendingQrLogin) return;
-    const intent = takeQrLoginIntentForNavigation(pendingQrLogin.id, auth.isAuthenticated);
-    if (!intent) return;
-    if (!intent.payload) {
-      Alert.alert(t('settings.qrLogin.wrongCode'));
-      return;
-    }
-    startQrAddAccountSession();
-    void auth.beginQrLogin(intent.payload);
-    if (segments[0] !== 'add-account') router.push('/add-account');
-  }, [auth, pendingQrLogin, router, segments, t]);
+  useQrLoginLinkNavigation();
 
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.accountDeletionRestored) return;
@@ -371,7 +378,8 @@ function NavigationGate() {
       ) : null}
       <RemoteDesktopHost>
         <McpAppViewsProvider>
-        <RecentMessageHistoriesProvider key={auth.accountGeneration}>
+        <SessionPaneMotionProvider key={auth.accountGeneration} enabled={sessionPanesCanSlide}>
+        <RecentMessageHistoriesProvider>
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
         <PluginPromptReadsProvider>
@@ -382,6 +390,7 @@ function NavigationGate() {
         </HomeRosterStoreProvider>
         </ResidentHomeListProvider>
         </RecentMessageHistoriesProvider>
+        </SessionPaneMotionProvider>
         </McpAppViewsProvider>
       </RemoteDesktopHost>
       <TaskArchiveUndoHost />
@@ -540,10 +549,12 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
     <AuthProvider>
       <AuthHandoffBridge />
       <PushNotificationsBridge />
+      <VoiceKeyboardBridge />
       <DeviceLinkProvider>
         <NotificationActionBridge />
         <TaskBadgeBridge />
         <PeerFileTransport />
+        <FileDownloadBridge />
         <PrecreatedWorktreeRecoveryBridge />
         <MobileOutboxBridge />
         <StructuredDiagnosticsBridge />

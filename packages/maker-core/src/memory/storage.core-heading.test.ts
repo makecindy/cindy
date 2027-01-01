@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MemoryStorage } from './storage.js';
-import { DEFAULT_MEMORY_CONFIG, PROJECT_MEMORY_HARD_BYTES } from './types.js';
+import { DEFAULT_MEMORY_CONFIG, MemoryError, PROJECT_MEMORY_HARD_BYTES } from './types.js';
 
 let dir: string;
 let storage: MemoryStorage;
@@ -20,6 +20,12 @@ afterEach(async () => {
 
 describe('native core memory heading', () => {
   const cases = [
+    {
+      name: 'mixed spacing after empty and invalid headings',
+      body: ['#\t  ', '#No separator', '# ' + ' '.repeat(4096) + 'Draft\u2028continued', ' #\t  Real heading\t ', 'Notes'].join('\r\n'),
+      title: 'Real heading',
+      heading: ' #\t  Real heading\t ',
+    },
     { name: 'backticks only', body: ['```markdown', '# Example heading', '```'].join('\n'), title: 'MEMORY', heading: null },
     { name: 'tildes only', body: ['Intro', '  ~~~markdown', '# Example heading', '  ~~~'].join('\n'), title: 'MEMORY', heading: null },
     { name: 'unclosed fence', body: ['```markdown', '# Example heading', '~~~', '# Another example'].join('\n'), title: 'MEMORY', heading: null },
@@ -148,5 +154,66 @@ describe('native topic note heading', () => {
       title: 'Longer title', description: 'Body', body,
     })).rejects.toMatchObject({ code: 'shard-too-large' });
     expect(await fs.readFile(path.join(dir, 'max-note.md'), 'utf8')).toBe(body);
+  });
+});
+
+describe('updating shards with missing or malformed frontmatter', () => {
+  it.each([
+    ['partial frontmatter', '---\ntitle: Draft\n---\nold body\n'],
+    ['plain markdown without frontmatter', '# Draft\nold body\n'],
+    ['malformed YAML frontmatter', '---\ntitle: a: b: c\n---\nold body\n'],
+  ])('updates and appends native-edit project shards over %s', async (_label, existingRaw) => {
+    await fs.writeFile(path.join(dir, 'project_notes.md'), existingRaw, 'utf8');
+    await storage.write({
+      type: 'project',
+      name: 'project_notes.md',
+      title: 'Updated Notes',
+      description: 'Updated description',
+      body: 'new body',
+      mode: 'update',
+    });
+    expect(await storage.read('project_notes.md')).toMatchObject({
+      frontmatter: { title: 'Updated Notes', description: 'Updated description', type: 'project' },
+      body: 'new body',
+    });
+
+    await fs.writeFile(path.join(dir, 'project_notes.md'), existingRaw, 'utf8');
+    await storage.write({
+      type: 'project',
+      name: 'project_notes.md',
+      title: 'Appended Notes',
+      description: 'Appended description',
+      body: 'extra line',
+      mode: 'append',
+    });
+    const appended = await storage.read('project_notes.md');
+    expect(appended.body).toContain('old body');
+    expect(appended.body).toContain('extra line');
+  });
+
+  it('overwrites legacy shards with missing or malformed frontmatter on mode update and classifies malformed YAML on read', async () => {
+    const legacyDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-legacy-frontmatter-'));
+    try {
+      const legacy = new MemoryStorage(legacyDir, DEFAULT_MEMORY_CONFIG, undefined, false);
+      await legacy.init(legacyDir);
+      await fs.writeFile(path.join(legacyDir, 'project_broken.md'), '---\ntitle: a: b: c\n---\nold\n', 'utf8');
+      await expect(legacy.read('project_broken.md')).rejects.toSatisfy(
+        (error: unknown) => error instanceof MemoryError && error.code === 'invalid-frontmatter',
+      );
+      await legacy.write({
+        type: 'project',
+        name: 'project_broken.md',
+        title: 'Repaired',
+        description: 'Repaired description',
+        body: 'clean body',
+        mode: 'update',
+      });
+      expect(await legacy.read('project_broken.md')).toMatchObject({
+        frontmatter: { title: 'Repaired', description: 'Repaired description', type: 'project' },
+        body: 'clean body',
+      });
+    } finally {
+      await fs.rm(legacyDir, { recursive: true, force: true });
+    }
   });
 });

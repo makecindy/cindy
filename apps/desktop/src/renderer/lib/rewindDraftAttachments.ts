@@ -7,6 +7,7 @@ import {
 } from '@/lib/fileTypes';
 import type { FileRef, ImageRef } from '@/lib/imageRef';
 import { toEditableAnnotatedAttachment } from '@/lib/annotationRestore';
+import { isRewritableMediaUrl, rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
 
 export type RewindDraftImage =
   | (ImageRef & {
@@ -50,7 +51,24 @@ function imageName(image: RewindDraftImage, index: number): string {
   return image.originalName || fallback;
 }
 
-function fileAttachmentFromRef(file: FileRef): AttachedFile | null {
+function withRemoteImageMeta(
+  file: AttachedFile,
+  rawUrl: string,
+  remoteDeviceId?: string | null,
+): AttachedFile {
+  if (!remoteDeviceId || !isRewritableMediaUrl(rawUrl)) return file;
+  const displayUrl = rewriteToRemoteMedia(rawUrl, remoteDeviceId);
+  return {
+    ...file,
+    url: displayUrl,
+    remoteTargetDeviceId: remoteDeviceId,
+    remoteMediaUrl: rawUrl,
+    remoteMaterializedSourceUrl: displayUrl,
+    remoteMaterializedSourcePath: rawUrl,
+  };
+}
+
+function fileAttachmentFromRef(file: FileRef, remoteDeviceId?: string | null): AttachedFile | null {
   const name = file.name || basename(file.path);
   const ext = extractExt(name);
   const category = ext ? categorizeFile(ext) : (categorizeByFilename(name) ?? 'file');
@@ -65,12 +83,20 @@ function fileAttachmentFromRef(file: FileRef): AttachedFile | null {
     category,
     mimeType: getMimeType(ext, category),
     stagedPathShared: true,
+    ...(remoteDeviceId
+      ? {
+          remoteTargetDeviceId: remoteDeviceId,
+          remoteStagedPath: file.path,
+          remoteMaterializedSourcePath: file.path,
+        }
+      : {}),
   };
 }
 
 export function buildRewindDraftAttachments(input: {
   images?: readonly RewindDraftImage[];
   files?: readonly FileRef[];
+  remoteDeviceId?: string | null;
 }): AttachedFile[] {
   const attachments: AttachedFile[] = [];
 
@@ -89,29 +115,39 @@ export function buildRewindDraftAttachments(input: {
     };
 
     if ('url' in image && image.annotationSourceUrl && image.annotationStrokes?.length) {
-      attachments.push({
-        ...toEditableAnnotatedAttachment(common, {
-          sourceUrl: image.annotationSourceUrl,
-          strokes: image.annotationStrokes,
-        }),
-        cacheUrlShared: true,
-      });
+      attachments.push(
+        withRemoteImageMeta(
+          {
+            ...toEditableAnnotatedAttachment(common, {
+              sourceUrl: image.annotationSourceUrl,
+              strokes: image.annotationStrokes,
+            }),
+            cacheUrlShared: true,
+          },
+          image.annotationSourceUrl,
+          input.remoteDeviceId,
+        ),
+      );
       continue;
     }
     attachments.push(
       'url' in image
-        ? {
-            ...common,
-            url: image.url,
-            cacheUrlShared: true,
-            ...(image.baseAnnotated ? { baseAnnotated: true } : {}),
-          }
+        ? withRemoteImageMeta(
+            {
+              ...common,
+              url: image.url,
+              cacheUrlShared: true,
+              ...(image.baseAnnotated ? { baseAnnotated: true } : {}),
+            },
+            image.url,
+            input.remoteDeviceId,
+          )
         : { ...common, base64: image.base64 },
     );
   }
 
   for (const file of input.files ?? []) {
-    const attachment = fileAttachmentFromRef(file);
+    const attachment = fileAttachmentFromRef(file, input.remoteDeviceId);
     if (attachment) attachments.push(attachment);
   }
 
@@ -157,6 +193,7 @@ export function probeImageSource(
 export async function dropMissingAnnotationSources<T extends RewindDraftImage>(
   images: readonly T[],
   probe: (url: string) => Promise<boolean> = probeImageSource,
+  remoteDeviceId?: string | null,
 ): Promise<T[]> {
   return Promise.all(
     images.map(async (image) => {
@@ -165,7 +202,11 @@ export async function dropMissingAnnotationSources<T extends RewindDraftImage>(
       }
       let exists = true;
       try {
-        exists = await probe(image.annotationSourceUrl);
+        exists = await probe(
+          remoteDeviceId
+            ? rewriteToRemoteMedia(image.annotationSourceUrl, remoteDeviceId)
+            : image.annotationSourceUrl,
+        );
       } catch {
         exists = true;
       }
@@ -186,10 +227,11 @@ export interface RewindSourceProbe<T extends RewindDraftImage> {
 export function startRewindSourceProbe<T extends RewindDraftImage>(
   images: readonly T[],
   probe: (url: string) => Promise<boolean> = probeImageSource,
+  remoteDeviceId?: string | null,
 ): RewindSourceProbe<T> {
   let resolved: readonly T[] | null = null;
   if (hasRestorableAnnotationSources(images)) {
-    void dropMissingAnnotationSources(images, probe).then((checked) => {
+    void dropMissingAnnotationSources(images, probe, remoteDeviceId).then((checked) => {
       resolved = checked;
     });
   }

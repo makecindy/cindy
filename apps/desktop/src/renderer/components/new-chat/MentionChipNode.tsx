@@ -107,7 +107,7 @@ function MentionChipNodeView({ node, selected }: NodeViewProps) {
       return;
     }
     let cancelled = false;
-    void resolvePastedSessionMessageText(target.sessionId, target.messageClientId)
+    void resolvePastedSessionMessageText(target.sessionId, target.messageClientId, target.deviceId)
       .then((text) => {
         if (!cancelled) setTooltip(text?.trim() || fallback);
       })

@@ -206,6 +206,7 @@ export async function patchMeta(
       window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:patch-meta', [
         sessionId,
         patch,
+        ...(patch.title !== undefined ? [{ titleRepeatsInput: false }] : []),
       ]) as Promise<Session>,
     );
   }

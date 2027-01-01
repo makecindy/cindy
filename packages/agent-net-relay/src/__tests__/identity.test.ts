@@ -154,6 +154,7 @@ it('binds certificate roles, transport keys, delegation expiry and the guest ide
   for (const modification of [{ role: 'member' }, { transportKey: guest.transportKey }, { privateKey: 'unexpected-field' }]) {
     expect(verifyCertificate(publicBytes(root), { ...certificate, ...modification })).toBe(false);
   }
+  expect(() => createDelegation(owner, certificate, { kind: 'device-share', resourceId: 'host', guest })).toThrow('INVALID_DELEGATION_SCOPE');
   const delegation = createDelegation(owner, certificate, { kind: 'provider-share', resourceId: 'provider', guest, lifetimeMs: 60_000 });
   expect(verifyDelegation(publicBytes(root), delegation)).toBe(true);
   expect(verifyDelegation(publicBytes(root), delegation, delegation.expiresAt)).toBe(false);

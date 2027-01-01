@@ -7,6 +7,7 @@ import {
   PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers,
 } from '../agent/wave4/providerGroup/boundedSourceCore.js';
 import { readDeviceProviderCatalog } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
+import { readHostProviderShareReserve } from '../../../desktop/src/main/device-link/providerShareReserveRuntime.js';
 import { PROVIDER_GROUP_IPC } from '../../../desktop/src/shared/providerGroup.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -14,6 +15,7 @@ import { refuseApprovalWatch, refuseUntilShareCutover } from '../agent/wave4/pro
 import { createProviderGroupWriterSlot, type ProviderGroupWriterSlot } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
 import type { GroupDeviceAccess, GroupDeviceLink } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 import type { HostNativeHistoryLink } from '../agent/wave4/nativeHistoryRelocateCore.js';
+import { linkRevocation } from '../device-link/hostShareRevocationCore.js';
 import {
   createHostProviderGroupExecution, HOST_PROVIDER_GROUP_DORMANT_PREREQUISITES, type HostProviderGroupExecutionPrerequisites,
 } from './provider-group-execution.js';
@@ -29,11 +31,11 @@ import type { HostSubscriptionAccountFactsSource, SubscriptionAccountFactsOwner 
 import { hostProviderGroupPoolSources, type HostPoolSchedulingDeps } from './provider-group-pool-sources.js';
 import { createHostProviderGroupRemote, createHostProviderGroupRemoteSource, type HostProviderGroupRemoteSources } from './provider-group-remote.js';
 import { createHostNativeHistoryRelocator, type HostNativeHistoryRelocateSources } from './native-history-relocate.js';
-import { wireProviderGroup, type ProviderGroupWiringServices, type ProviderGroupWiringSources } from './provider-group-wiring.js';
+import { wireProviderGroupServices, type ProviderGroupWiringServices, type ProviderGroupWiringSources } from './provider-group-wiring.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
 export const HOST_PROVIDER_GROUP_OWNER_NOTES = {
-  role: '7a-2 分组切换的 Host 装配：一份写者槽与分组存储、一份只读分享端口、一个转分享执行者和属主运行时（wireProviderGroup），加上 7a-1 的执行枢纽与原生历史搬迁器；main.ts 只调这里，生命周期经 wiring 钩子。',
+  role: '7a-2 分组切换的 Host 装配：一份写者槽与分组存储、一份只读分享端口、一个转分享执行者和属主运行时（wireProviderGroupServices），加上 7a-1 的执行枢纽与原生历史搬迁器；main.ts 只调这里，生命周期经 wiring 钩子。',
   writer: '分组文件与绑定文件只经这里的存储写，写权由分组属主绑定的写者策略给出；写者绑定或释放、换号、边界结束时通知转分享执行者补跑。',
   execution: '执行枢纽的 current 读属主运行时当前 bundle 的 execution（D4 C 包）；执行来源由枢纽按前置口拼出，前置口任一为 null 就不交给运行时，bundle 不建执行者。',
   remote: '远控管理沿 Host 设备链接发出；读对方目录用桌面同款 readDeviceProviderCatalog。经 Host 的远控建链在发往对方电脑之前就被拒绝，审批窗口登记回调同样拒绝。',
@@ -48,7 +50,7 @@ export const HOST_PROVIDER_GROUP_OWNER_NOTES = {
   deviceAuthorization: '远端发起的轮次由 #24107 的设备授权（createHostProviderGroupDeviceAuthorization）把关，这里用属主自己的 deviceLink 建，执行前置口里不再接受外面给的授权。执行核心在每个检查点把 execute 入口的 input.source 原对象交给它。授权函数始终在，不再决定有没有执行来源：每次检查现取 device link，取不到就按 TASK_ACTION_AUTHORIZATION_EXPIRED 拒绝，所以 device link 晚就绪、置空或重建都不用重新装配，本机轮次不经授权。',
   gate: '执行核心只在显式生产门打开时才建（executionGateCore）：门在 openExecution 里先于前置口判定一次，没传门或门关着就回 undefined，前置口都不读；生产 main.ts 不传门。测试要执行核心时显式交一个打开的门。',
   prerequisites: '执行来源按 bundle 打开时现读（openExecution）：acquireAccount、sessionSwitch 和设备授权在每个 bundle 打开时读一次，运行时 hostRuntimeCore 的 moves 判断和执行核心用的是同一份。acquireAccount 取不到时这个 bundle 没有执行核心，不放行；下一个 bundle 再读。',
-  login: '登录命令核实成功后调 pool.loginVerified(provider, accountId)，对齐桌面 subscription-accounts/runtime.ts：按 quota-reset 作废该账号事实，混合池据此清这个账号位的冷却，同号重登也清。被动出现的 login 通知不清冷却，分配器不改。Host 目前没有登录命令（maker:subscription-accounts 对账号变更回 UNSUPPORTED_CAPABILITY），所以这个入口还没有调用方。',
+  login: '登录命令核实成功后调 pool.loginVerified(provider, accountId)，对齐桌面 subscription-accounts/runtime.ts：按 quota-reset 作废该账号事实，混合池据此清这个账号位的冷却，同号重登也清。被动出现的 login 通知不清冷却，分配器不改。Host 的登录命令（subscriptionAccountCommandsCore）登录成功或移除账号后，经 shareSubscriptionAccountUse 登记的 clearCooling 走同一条路清冷却。',
   accounts: '分组执行的账号分配（D3 createHostProviderGroupAccountAllocation）在这里接到三个注入口：accountFacts 工厂交给它包一层，池子拿到的事实来源就是分配器读的那一个；pool 的 allocator 与 memoryCooling、执行前置口的 acquireAccount 都取它的，调用方另给的 acquireAccount 不再使用。没有 pool 输入或账号事实工厂时池子不建，分配器收不到事实来源，acquireAccount 回 null，bundle 没有执行核心，失败即拒绝。分配器随属主关闭，在池子关闭之后关，属主关闭会等它把已排队的冷却清除写完（有上界）；换属主由它自己按属主作用域关旧建新，退役不关它。',
   inbound: '对端电脑的 provider-group:remote 由 store.remote.handler 交给 Host 设备链接登记一次；属主装配时接上按 bundle 取当前入站的来源，关闭时撤下。',
 } as const;
@@ -89,6 +91,7 @@ export type HostProviderGroupAccountFactsFactory = (owner: SubscriptionAccountFa
 export interface HostProviderGroupOwnerAccountAllocation {
   accountFacts(factory: HostProviderGroupAccountFactsFactory): HostProviderGroupAccountFactsFactory;
   readonly acquireAccount: HostProviderGroupExecutionPrerequisites['acquireAccount'];
+  canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void, reservePercent?: number): Promise<boolean>;
   readonly allocator: NonNullable<HostPoolSchedulingDeps['allocator']>;
   readonly memoryCooling: NonNullable<HostPoolSchedulingDeps['memoryCooling']>;
   close(): void | Promise<void>;
@@ -103,8 +106,8 @@ export interface HostProviderGroupShareExecutionPort {
 }
 
 export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringSources,
-  'hostUsageService' | 'goal' | 'companionShadow' | 'withAvailabilityPolicyMutation'> {
-  codexRuntime(): (NonNullable<ReturnType<ProviderGroupWiringSources['codexRuntime']>> & HostCodexHistorySource) | null;
+  'hostUsageService' | 'fastPolicies' | 'goal' | 'companionShadow' | 'withAvailabilityPolicyMutation'> {
+  codexRuntime(): HostCodexHistorySource | null;
   nativeHistoryLink(): HostNativeHistoryLink | null;
   deviceLink(): Link | null;
   isProfileHeld(): boolean;
@@ -120,6 +123,7 @@ export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringS
   readonly accounts?: HostProviderGroupOwnerAccountAllocation;
   shareExecution?(): HostProviderGroupShareExecutionPort | null;
   readonly executionGate?: ProviderGroupExecutionGate;
+  readonly recoveryLease?: ProviderExecutionSources['recoveryLease'];
 }
 
 type AccountInjected = Pick<HostProviderGroupOwnerSources, 'pool' | 'accountFacts' | 'executionPrerequisites' | 'accounts'>;
@@ -138,7 +142,7 @@ export function hostProviderGroupOwnerAccountSources<T extends AccountInjected>(
 }
 
 export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupStore, 'execution'>,
-  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate' | 'shareExecution'>, pool: HostPoolSchedulingSources | null,
+  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate' | 'shareExecution' | 'recoveryLease'>, pool: HostPoolSchedulingSources | null,
 ): () => ProviderExecutionSources | undefined {
   const current = createHostProviderGroupDeviceAuthorization({ deviceLink: () => sources.deviceLink() });
   const assertDeviceAuthorized: ProviderExecutionSources['assertDeviceAuthorized'] = (peer, channel, sessionId, source) => {
@@ -151,7 +155,8 @@ export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupSto
     ? () => sources.shareExecution!()?.handoff ?? null
     : prerequisites.shareHandoff;
   return () => (providerGroupExecutionOpen(sources.executionGate)
-    ? store.execution.executionSources({ ...prerequisites, ...(shareHandoff ? { shareHandoff } : {}), deviceAuthorization: () => assertDeviceAuthorized },
+    ? store.execution.executionSources({ ...prerequisites, ...(shareHandoff ? { shareHandoff } : {}),
+      ...(sources.recoveryLease ? { recoveryLease: sources.recoveryLease } : {}), deviceAuthorization: () => assertDeviceAuthorized },
       sessionId => sources.isMakerTurnRunning(sessionId), pool?.readBoundSubscriptionBelowReserve)
     : undefined);
 }
@@ -308,7 +313,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
   let relocator: ReturnType<typeof createHostNativeHistoryRelocator> | undefined;
   let reshare: ReturnType<typeof createHostGroupReshare> | undefined;
   let pool: HostProviderGroupOwnerPool | null = null;
-  let wired: ReturnType<typeof wireProviderGroup> | null = null;
+  let wired: ReturnType<typeof wireProviderGroupServices> | null = null;
   let detach: (() => void) | undefined;
   let continuity: ReturnType<typeof createHostProviderGroupContinuity> | undefined;
   let detachContinuity: (() => void) | undefined;
@@ -408,7 +413,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
       relocator: activeRelocator,
       routeChanged: (sessionId, route) => services.eventHub.publish({ type: 'session_changed', sessionId, patch: route }),
     });
-    wired = wireProviderGroup(services, {
+    wired = wireProviderGroupServices(services, {
       storage,
       writer,
       deviceLink: () => activeSources.deviceLink(),
@@ -423,7 +428,10 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
             const link = activeSources.deviceLink();
             return link ? remoteLinks(link) : null;
           },
-          revocation: () => activeSources.deviceLink()?.settingsRevocation ?? null,
+          revocation: () => {
+            const link = activeSources.deviceLink();
+            return link && linkRevocation(link);
+          },
           async readDeviceCatalog(agentDeviceId) {
             const link = activeSources.deviceLink() ?? unreachable();
             return (await readDeviceProviderCatalog(remoteLink(link).invokeRemote, agentDeviceId, { groupMember: true })).views;
@@ -433,7 +441,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
         },
       }),
       hostUsageService: activeSources.hostUsageService,
-      codexRuntime: activeSources.codexRuntime,
+      fastPolicies: activeSources.fastPolicies,
       ...(activeSources.goal ? { goal: activeSources.goal } : {}),
       ...(activeSources.companionShadow ? { companionShadow: activeSources.companionShadow } : {}),
     });
@@ -460,6 +468,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
       acceptReportedUsage: (controller, report, admit) => (activeSources.partyUsage?.()
         ?? throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot record usage reports from linked computers yet')).acceptReport(controller, report, admit),
       ...(activePool ? { readBoundSubscriptionBelowReserve: activePool.readBoundSubscriptionBelowReserve } : {}),
+      readLocalReservePercent: readHostProviderShareReserve,
       continuity: activeContinuity,
     }));
     activeReshare.start();
@@ -502,6 +511,24 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
     pool: activePool,
     providerGroupCommand: activeWired.providerGroupCommand,
     providerGroup: activeWired.providerGroup,
+    execution: activeWired.execution,
+    shareGroupGuestRelay() {
+      const bundle = activeWired.bundle();
+      if (!bundle) return null;
+      return {
+        identity: bundle,
+        ownerScope: () => bundle.runtime.ownerScope(),
+        readGroup: (providerId: string) => storage.groups.readProviderGroup(providerId),
+        resolveMembers: (providerId: string, group: Parameters<typeof bundle.runtime.directory.resolveMembers>[1]) =>
+          bundle.runtime.directory.resolveMembers(providerId, group),
+        reshareAllows: (agentDeviceId: string, reshareKey: string) => activeReshare.allows(agentDeviceId, reshareKey),
+        noteReshareDenied: (agentDeviceId: string, reshareKey: string) => activeReshare.noteDenied(agentDeviceId, reshareKey),
+        reshareNeedsUpdate: (agentDeviceId: string) => activeReshare.needsUpdate(agentDeviceId),
+        bindFastPolicy: bundle.command.dispatchFastPolicy,
+        canSwitchSubscriptionAccount: (providerId: string, hostSessionId: string, model: string, check: () => void, reservePercent: number) =>
+          activeSources.accounts?.canSwitchAccount?.(providerId, hostSessionId, model, check, reservePercent) ?? Promise.resolve(false),
+      };
+    },
     sync(): void {
       activeShares.sync();
       activeWired.sync();

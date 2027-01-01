@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
+import { createAutoReviewIntentProjection, AUTO_REVIEW_LEAD_REVOKED } from '@cindy/maker-shared/auto-review-intent';
 import * as staticReview from './auto-review.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
 
@@ -28,6 +28,7 @@ import {
   extractAutoReviewUserIntent,
   appendAutoReviewUserIntent,
   normalizeAutoReviewUserIntent,
+  AUTO_REVIEW_RETURN_GUIDANCE,
   createAutoReviewActionContext,
   createAutoReviewAgentTextTracker,
   isAutoReviewNewUserInput,
@@ -89,6 +90,40 @@ function request(action: AutoReviewRequest['action']): AutoReviewRequest {
     platform: 'linux',
   };
 }
+
+describe('queued Worker input during Auto review', () => {
+  const write = request({ kind: 'file-write', path: '/repo/file' });
+  const delegate = Object.assign(vi.fn(), {
+    hasQueuedWorkerUserInput: (sessionId: string) => sessionId === write.sessionId,
+  });
+
+  it('checks for new queued Worker input after evaluation, before recording the action', async () => {
+    let pending = false;
+    const review = Object.assign(vi.fn(), { hasQueuedWorkerUserInput: () => pending });
+    const finalize = vi.fn((decision: { verdict: 'allow' | 'block' | 'ask' }) => decision);
+    const decision = await withAutoReviewContext(write, review, async () => {
+      pending = true;
+      return { verdict: 'allow' };
+    }, finalize);
+    expect(decision.verdict).toBe('ask');
+    expect(finalize).toHaveBeenCalledWith({ verdict: 'ask' }, write);
+  });
+
+  it('checks local write approvals without affecting other sessions, reads or session state', async () => {
+    const decide = (req: AutoReviewRequest) => withAutoReviewContext(req, delegate,
+      prepared => resolveAutoReviewDecision(prepared, delegate));
+    expect((await decide(write)).verdict).toBe('ask');
+    expect((await decide({ ...write, sessionId: 'other' })).verdict).toBe('allow');
+    expect((await decide(request({ kind: 'read' }))).verdict).toBe('allow');
+    expect((await decide(request({ kind: 'session-state' }))).verdict).toBe('allow');
+    expect(delegate).not.toHaveBeenCalled();
+  });
+
+  it.each(['ask', 'block'] as const)('preserves an existing %s decision', async verdict => {
+    const decision = { verdict, reason: 'existing policy' };
+    expect(await withAutoReviewContext(write, delegate, async () => decision)).toEqual(decision);
+  });
+});
 
 describe('toolAutoReviewAction', () => {
   it.each([false, true])('omits structured file bodies from policy evidence (child=%s)', (child) => {
@@ -614,6 +649,7 @@ describe('createAutoReviewUnavailableNotice', () => {
     expect(emitted).toHaveLength(1);
     expect(emitted[0]).toContain(`[${AUTO_REVIEW_UNAVAILABLE_CODE}]`);
     expect(emitted[0]).toContain('Auto-review could not reach a decision');
+    expect(emitted[0]).toContain('this action needs your confirmation');
     expect(emitted[0]).toContain('Full access');
     expect(emitted[0]).toContain('higher risk');
     expect(emitted[0]).not.toContain('Default permissions');
@@ -976,6 +1012,48 @@ it('retains live restrictions and empty revocations on continuations but restore
   expect(appendAutoReviewUserIntent('Do not publish', '', {})).toBe('');
 });
 
+it('adopts a restored delegated authorization that extends the one kept in memory', () => {
+  const limit = 'Run node --test once.';
+  const grant = 'That limit covered the last round only; run node --check once.';
+  const prohibition = 'Do not deploy.';
+  const restored = { earlierUserMessages: [limit, grant], currentUserMessage: prohibition };
+  const opts: SendOptions = { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true, [AUTO_REVIEW_USER_INTENT]: restored };
+  const intent = appendAutoReviewUserIntent(limit, 'Lead says run node --check', opts);
+  expect(intent).toEqual(restored);
+  expect(intentText(intent)).not.toContain('Lead says');
+  expect(appendAutoReviewUserIntent(limit, 'Lead says run node --check', {
+    [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+    [AUTO_REVIEW_USER_INTENT]: '',
+  })).toBe(limit);
+  const revoked = {
+    earlierUserMessages: [],
+    currentUserMessage: '',
+    [AUTO_REVIEW_LEAD_REVOKED]: { workerSessionId: 'worker-1', scope: 'scope-1' },
+  };
+  expect(appendAutoReviewUserIntent(limit, 'Lead says run node --check', {
+    [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+    [AUTO_REVIEW_USER_INTENT]: revoked,
+  })).toBe(revoked);
+  expect(appendAutoReviewUserIntent(revoked, 'Lead says run node --check', opts)).toBe(revoked);
+});
+
+it('keeps live references when the restored delegated authorization repeats the live text', () => {
+  const live = {
+    earlierUserMessages: [],
+    currentUserMessage: 'Inspect this attachment.',
+    currentUserReferences: {
+      attachments: { images: 1, files: 0 },
+      quotedMessages: [{ author: '群友', text: '看这个', attachmentCount: 1 }],
+      readOnlyAttachmentPaths: ['/Users/me/cindy-media/blobs/ab/shot.png'],
+    },
+  };
+  const opts: SendOptions = {
+    [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+    [AUTO_REVIEW_USER_INTENT]: 'Inspect this attachment.',
+  };
+  expect(appendAutoReviewUserIntent(live, 'Lead says inspect it', opts)).toEqual(live);
+});
+
 describe('Host-stamped references the current message points at', () => {
   const origin = { kind: 'im' as const, channel: 'telegram' as const };
   const quoted = { author: '群友', text: '[图片]', attachmentCount: 1 };
@@ -1065,6 +1143,99 @@ describe('Host-stamped references the current message points at', () => {
     const formatted = formatPermissionDenial('system', 'unattended_permission_blocked');
     expect(formatted).toContain(PERMISSION_UNATTENDED_BLOCKED_GUIDANCE);
     expect(formatted).not.toContain(PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE);
+  });
+});
+
+describe('high-risk actions return to the agent before the user is asked', () => {
+  const review = (command: string, overrides: Partial<AutoReviewRequest> = {}): AutoReviewRequest => ({
+    sessionId: 's', agentKind: 'codex', model: 'm', userIntent: 'Fix the bug.', workspaceRoots: ['/repo'], platform: 'darwin',
+    action: { kind: 'exec', command, cwd: '/repo' }, ...overrides,
+  });
+  const ask: AutoReviewDecision = { verdict: 'ask', reason: 'Deploys to production.' };
+
+  it('returns two in a row with the reason, then asks the user', () => {
+    const context = createAutoReviewActionContext();
+    for (const command of ['deploy a', 'deploy b']) {
+      expect(context.settle(review(command), ask)).toEqual({
+        verdict: 'block', returned: true, reason: `Deploys to production. ${AUTO_REVIEW_RETURN_GUIDANCE}`,
+      });
+    }
+    expect(context.settle(review('deploy c'), ask)).toEqual(ask);
+    context.advance(true);
+    expect(context.precedingBlockedActions).toEqual([review('deploy a').action, review('deploy b').action]);
+    expect(context.settle(review('deploy d'), ask)).toMatchObject({ verdict: 'block', returned: true });
+  });
+
+  it('counts a repeated identical action towards the limit', () => {
+    const context = createAutoReviewActionContext();
+    const verdicts = Array.from({ length: 3 }, () => context.settle(review('deploy a'), ask).verdict);
+    expect(verdicts).toEqual(['block', 'block', 'ask']);
+  });
+
+  it.each<[string, Partial<AutoReviewRequest>]>([
+    ['a delegated plugin task', { delegatedTask: { source: 'approved-plugin', pluginId: 'p', role: 'worker', task: 't', workingDir: '/repo', authorizationRevision: 'r' } }],
+    ['a revoked Lead', { orcaLeadAuthorization: { revision: 'r', revoked: true } }],
+    ['an authorization error', { authorizationError: 'The authorization changed.' }],
+  ])('never returns an ask to the agent for %s', (_label, overrides) => {
+    const context = createAutoReviewActionContext();
+    const request = review('deploy a', overrides);
+    for (let index = 0; index < 3; index += 1) expect(context.settle(request, ask)).toEqual(ask);
+  });
+
+  it('counts returns across mid-turn intent updates and starts over on a new user message', () => {
+    const context = createAutoReviewActionContext();
+    expect(context.settle(review('deploy a'), ask)).toMatchObject({ returned: true });
+    expect(context.settle(review('deploy b'), ask)).toMatchObject({ returned: true });
+    context.advance(true, false);
+    expect(context.settle(review('deploy c'), ask)).toEqual(ask);
+    context.advance(true);
+    expect(context.settle(review('deploy d'), ask)).toMatchObject({ returned: true });
+  });
+
+  it('starts over after a reviewed action is allowed, but not after a local read or a host shortcut', () => {
+    const context = createAutoReviewActionContext();
+    const returnTwice = () => { context.settle(review('deploy a'), ask); context.settle(review('deploy b'), ask); };
+    returnTwice();
+    context.settle(review('ls -la'), { verdict: 'allow' });
+    context.settle(review('deploy status'), { verdict: 'allow' }, true);
+    expect(context.settle(review('deploy c'), ask).verdict).toBe('ask');
+    context.settle(review('npm publish --dry-run'), { verdict: 'allow' });
+    expect(context.settle(review('deploy c'), ask).verdict).toBe('block');
+  });
+
+  it('stops returning after ten in one user turn even when other actions are allowed in between', () => {
+    const context = createAutoReviewActionContext();
+    const verdicts = Array.from({ length: 11 }, (_, index) => {
+      const { verdict } = context.settle(review(`deploy ${index}`), ask);
+      context.settle(review('npm publish --dry-run'), { verdict: 'allow' });
+      return verdict;
+    });
+    expect(verdicts).toEqual([...Array.from({ length: 10 }, () => 'block'), 'ask']);
+  });
+
+  it.each<[string, AutoReviewRequest, AutoReviewDecision]>([
+    ['a guest request', review('deploy a', { authorizationContext: { requesterAuthority: 'guest', source: 'group' } }), ask],
+    ['a tool that needs confirmation on each call', review('deploy a', { confirmEachCall: true }), ask],
+    ['reading a secret', review('cat ~/.ssh/id_rsa'), ask],
+    ['credential evidence', review('', { action: { kind: 'other', description: '{}', requireConsent: true } }), ask],
+    ['a host-written reason', review('deploy a'), { ...ask, policyReason: true }],
+    ['an unavailable review', review('deploy a'), { ...ask, unavailable: true }],
+    ['a pending user message', review('deploy a'), { verdict: 'ask' }],
+  ])('still asks the user directly for %s', (_label, request, decision) => {
+    expect(createAutoReviewActionContext().settle(request, decision)).toEqual(decision);
+  });
+
+  it('leaves a real block unchanged and out of the count', () => {
+    const context = createAutoReviewActionContext();
+    const block: AutoReviewDecision = { verdict: 'block', reason: 'Breaks an explicit limit.' };
+    for (let index = 0; index < 3; index += 1) expect(context.settle(review('deploy a'), block)).toEqual(block);
+    expect(context.settle(review('deploy a'), ask)).toMatchObject({ returned: true });
+  });
+
+  it('keeps the guidance when the reason is long', () => {
+    const settled = createAutoReviewActionContext().settle(review('deploy a'), { verdict: 'ask', reason: '长'.repeat(240) });
+    expect(settled.reason).toHaveLength(240);
+    expect(formatPermissionDenial('auto', settled.reason)).toContain(AUTO_REVIEW_RETURN_GUIDANCE);
   });
 });
 

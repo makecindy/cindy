@@ -42,7 +42,6 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/assets/app-icons/**",
 	"apps/mobile/assets/icon.png",
 	"apps/mobile/assets/bot-presets/cindy.webp",
-	"apps/mobile/assets/notification-portraits/**",
 ]);
 
 export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
@@ -71,11 +70,11 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/assets/login/**",
 	"apps/desktop/src/renderer/assets/bot-presets/**",
 	"apps/desktop/resources/legacy-teammate-avatars/**",
-	"apps/desktop/resources/companion-preset-avatars/**",
 	"apps/desktop/resources/mac-permission-locales.json",
 	"apps/desktop/native/menubar/**",
 	"apps/desktop/native/agent-island/**",
 	"apps/desktop/src/renderer/vendor/drawio/**",
+	"apps/desktop/src/main/remote-desktop/__tests__/windowsViewerHost.ts",
 ]);
 
 export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
@@ -116,7 +115,6 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/features/plugin/lib/pluginMarketPresentation.ts",
 	"apps/desktop/src/renderer/state/workerCreationPrefs.ts",
 	"apps/desktop/src/renderer/vendor/tapdb/**",
-	"apps/desktop/src/renderer/features/bots/animated-avatar/portraitFingerprints.json",
 	"apps/desktop/src/renderer/i18n/locales/**",
 	"apps/desktop/src/renderer/i18n/crossLocaleStrings.generated.json",
 	"apps/desktop/src/renderer/assets/login/wordmark.png",
@@ -193,9 +191,11 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
 	"apps/host/scripts/host-shard-plan.ts",
+	"apps/host/scripts/host-shard-steps.ts",
 	"apps/host/scripts/host-windows-startup-mutex-tests.txt",
 	"apps/host/scripts/regression-durations.ts",
 	"apps/host/scripts/test-regressions.ts",
+	"apps/host/src/loaders/test-file-timing.mjs",
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
 	"packages/lizi-mcps/src/browser/result-cache.ts",
@@ -215,7 +215,7 @@ const FULL_CI_ROOT_FILES = new Set([
 
 export const HOST_SHARD_COUNTS = Object.freeze({
 	"ubuntu-latest": 8,
-	"windows-latest": 14,
+	"windows-latest": 16,
 	"macos-latest": 12,
 });
 
@@ -227,6 +227,40 @@ export const HOST_MACOS_PATTERNS = Object.freeze([
 	"packages/remote-credentials-native/**",
 	"patches/**",
 	"tools/**",
+]);
+
+export const HOST_MACOS_TAKEOVER_FILES = new Set([
+	"apps/desktop/src/main/concurrentInstanceScan.ts",
+	"apps/desktop/src/main/host-cutover-launch.ts",
+	"apps/desktop/src/main/localDb/schemaMigrationBootIdentity.ts",
+	"apps/desktop/src/main/processIdentity.ts",
+	"apps/desktop/src/main/profileHandoverLauncher.ts",
+	"apps/host/src/agent/handover-admission.ts",
+	"apps/host/src/agent/managedSkillLinksCore.ts",
+	"apps/host/src/agent/platform-startup-barrier.ts",
+	"apps/host/src/agent/production-cutover.ts",
+	"apps/host/src/agent/profile-coexistence.ts",
+	"apps/host/src/agent/profile-scan-pool.ts",
+	"apps/host/src/agent/profile-scan-worker.ts",
+	"apps/host/src/agent/profileLinksCore.ts",
+	"apps/host/src/agent/reboot-witness.ts",
+	"apps/host/src/agent/retirement-coordinator.ts",
+	"apps/host/src/agent/userFilesCore.ts",
+	"apps/host/src/assembly/windows-shutdown.ts",
+	"apps/host/src/finish-host-shutdown.ts",
+	"apps/remote-daemon/src/credentials/recovery.ts",
+	"apps/remote-daemon/src/service/macStandby.ts",
+	"apps/remote-daemon/src/service/platformService.ts",
+	"apps/host/src/agent/cutover-g3-client-writes.test.ts",
+	"apps/host/src/agent/cutover-recovery-state.test.ts",
+	"apps/host/src/agent/cutover-user-files.test.ts",
+	"apps/host/src/agent/handover-admission.test.ts",
+	"apps/host/src/agent/production-cutover-programs.test.ts",
+	"apps/host/src/agent/production-cutover-wiring.test.ts",
+	"apps/host/src/agent/restart-disk-number.test.ts",
+	"apps/host/src/agent/restart-without-exit-record.test.ts",
+	"apps/host/src/agent/shared-skills-shutdown-process.test.ts",
+	"apps/host/src/agent/wave4/mediaCleanupParticipantsCore.test.ts",
 ]);
 
 const HOST_MACOS_NAME_RE = /(?:darwin|macos|launchd|launchagent|launch-agent|keychain)|\.(?:swift|mm?|plist)$/i;
@@ -282,6 +316,7 @@ export function needsMacosHost(file) {
 	if (isDesktopOnlyScript(file)) return false;
 	return (
 		FULL_CI_ROOT_FILES.has(file) ||
+		HOST_MACOS_TAKEOVER_FILES.has(file) ||
 		/^apps\/[^/]+-bin\//.test(file) ||
 		matchesAny(file, HOST_MACOS_PATTERNS) ||
 		(/^(?:apps\/(?:host|desktop)|packages)\//.test(file) && HOST_MACOS_NAME_RE.test(file))
@@ -714,7 +749,7 @@ export function classifyCiChanges(files, options = {}) {
 		}
 		for (const dep of dependents) {
 			if (dep === "apps/desktop") {
-				requireDesktopFull();
+				requireDesktopFull({ includeDatabaseMaybe: true });
 				requireHostFull();
 			} else if (dep === "apps/mobile") {
 				requireMobileFull();

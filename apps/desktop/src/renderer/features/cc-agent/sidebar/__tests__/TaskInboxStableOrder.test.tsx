@@ -96,35 +96,29 @@ const sources = {
   },
 };
 
-it.each(['local', 'remote'] as const)('keeps %s tasks in place while follow-ups run, then moves one on a new result', (source) => {
+it.each(['local', 'remote'] as const)('moves a %s task to Working while a follow-up runs and back to the same place when it ends', (source) => {
   const { patch, push } = sources[source];
   const first = task('first', { ...patch, lastActivityAt: ago(30) });
   const second = task('second', { ...patch, lastActivityAt: ago(60) });
+  const third = task('third', { ...patch, lastActivityAt: ago(70) });
   const watched = task('watched', { ...patch, lastActivityAt: ago(40), inboxHandledAt: ago(35) });
   const quiet = task('quiet', { ...patch, lastActivityAt: ago(90), inboxHandledAt: ago(80) });
-  const view = show([first, second, watched, quiet]);
-  const settled = { pending: ['first', 'second'], working: ['watched', 'quiet'] };
+  const view = show([first, second, third, watched, quiet]);
+  const settled = { pending: ['first', 'second', 'third'], working: ['watched', 'quiet'] };
   expect(view.ids()).toEqual(settled);
 
-  for (const id of ['second', 'quiet']) {
-    push(id, { phase: 'running', startedAtMs: NOW, autoRunStartedAtMs: NOW });
-    expect(view.ids()).toEqual(settled);
-    push(id, { phase: 'completed' });
-    expect(view.ids()).toEqual(settled);
-  }
+  push('second', { phase: 'running', startedAtMs: NOW });
+  expect(view.ids()).toEqual({ pending: ['first', 'third'], working: ['watched', 'second', 'quiet'] });
+  push('second', { phase: 'completed' });
+  expect(view.ids()).toEqual(settled);
 
-  view.update([first, { ...second, lastActivityAt: ago(0) }, watched, quiet]);
-  expect(view.ids()).toEqual({ ...settled, pending: ['second', 'first'] });
-});
+  push('quiet', { phase: 'running', startedAtMs: NOW });
+  expect(view.ids()).toEqual(settled);
+  push('quiet', { phase: 'completed' });
+  expect(view.ids()).toEqual(settled);
 
-it.each(['local', 'remote'] as const)('moves a %s task to Working as soon as the user starts a turn', (source) => {
-  const { patch, push } = sources[source];
-  const asked = task('asked', { ...patch, lastActivityAt: ago(60) });
-  const view = show([asked]);
-  push('asked', { phase: 'running', startedAtMs: NOW, autoRunStartedAtMs: NOW });
-  expect(view.ids()).toEqual({ pending: ['asked'], working: [] });
-  push('asked', { phase: 'running', startedAtMs: NOW });
-  expect(view.ids()).toEqual({ pending: [], working: ['asked'] });
+  view.update([first, { ...second, lastActivityAt: ago(0) }, third, watched, quiet]);
+  expect(view.ids()).toEqual({ ...settled, pending: ['second', 'first', 'third'] });
 });
 
 it('orders a silent automation by when it was created instead of moving it up after every run', () => {

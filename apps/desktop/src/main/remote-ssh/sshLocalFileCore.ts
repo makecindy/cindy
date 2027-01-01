@@ -40,16 +40,21 @@ export function captureKeyDirectory(directory: string) {
   return Object.assign(check, { physical, checkEntries: () => check(undefined, true) });
 }
 
-function captureRegularFile(file: string, allowHardLinks: boolean, checkAlias?: () => void) {
+function captureRegularFile(file: string, allowHardLinks: boolean, checkAlias?: () => void, normalizeChangedPath = false) {
   const directory = captureKeyDirectory(path.dirname(file));
   const physicalFile = path.join(directory.physical, path.basename(file));
   const selected = entry(physicalFile);
   const matches = (stat: fs.BigIntStats) => stat.isFile() && stat.ino !== 0n &&
     (allowHardLinks ? stat.nlink >= 1n : stat.nlink === 1n) && version(stat) === version(selected);
   const check = () => {
-    checkAlias?.();
-    directory();
-    if (!matches(entry(physicalFile))) changedSshSelection();
+    try {
+      checkAlias?.();
+      directory();
+      if (!matches(entry(physicalFile))) changedSshSelection();
+    } catch (error) {
+      if (normalizeChangedPath && isChangedPathError(error)) changedSshSelection();
+      throw error;
+    }
   };
   check();
   async function withAttestation<T>(admit: () => void, use: (attest: (fd: number) => Promise<boolean>) => Promise<T>) {
@@ -227,11 +232,20 @@ function captureCodexAuthChain(startPath: string): PinnedCodexAuthChain | null {
   }
 }
 
+function captureCodexRegularFile(file: string, allowHardLinks: boolean, checkAlias?: () => void) {
+  try {
+    return captureRegularFile(file, allowHardLinks, checkAlias, true);
+  } catch (error) {
+    if (isChangedPathError(error)) changedSshSelection();
+    throw error;
+  }
+}
+
 export function captureCodexAuthFile(file: string, systemFile: string) {
   const alias = lstatOptional(file);
   if (!alias) return null;
   if (!alias.isSymbolicLink() && !alias.isFile()) changedSshSelection();
-  if (!alias.isSymbolicLink() && alias.nlink === 1n) return captureSshLocalFile(file);
+  if (!alias.isSymbolicLink() && alias.nlink === 1n) return captureCodexRegularFile(file, false);
 
   const systemChain = captureCodexAuthChain(systemFile);
   if (!systemChain) {
@@ -251,7 +265,7 @@ export function captureCodexAuthFile(file: string, systemFile: string) {
       fileChain.verify();
       if (fileChain !== systemChain) systemChain.verify();
     };
-    return captureRegularFile(systemChain.physicalFile, true, verifyAlias);
+    return captureCodexRegularFile(systemChain.physicalFile, true, verifyAlias);
   }
 
   if (!sameObject(alias, systemChain.targetStat)) changedSshSelection();
@@ -283,5 +297,5 @@ export function captureCodexAuthFile(file: string, systemFile: string) {
     systemChain.verify();
     if (!sameObject(alias, systemChain.targetStat)) changedSshSelection();
   };
-  return captureRegularFile(systemChain.physicalFile, true, verifyAlias);
+  return captureCodexRegularFile(systemChain.physicalFile, true, verifyAlias);
 }

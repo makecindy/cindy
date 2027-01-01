@@ -16,12 +16,17 @@ import { createDesktopDeviceLinkSettingsStore, observeDesktopControlSettings } f
 import { deviceLinkSettingsObservation, openSettingsObservation } from '../../../desktop/src/main/device-link/settingsObservationClientCore.js';
 import { createDesktopSettingsObservationSource } from '../../../desktop/src/main/device-link/settingsObservationSourceCore.js';
 import type { createHostDeviceLink } from '../device-link.js';
+import { createEventHub } from '../events.mjs';
 import { createHostDocumentRegistry } from '../ipc/document-lifetime.js';
 import { owner } from '../test-support/provider-group-fixture.js';
 import { SHARE_CATALOG, shareDirectoryFixture, until } from '../test-support/share-directory-fixture.js';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { hostOutbound } from '../outbound.mjs';
+import { createHostServerApi } from '../server-api.js';
 import { deviceLinkSettingsObservationFamily } from './device-link-settings-observation.js';
 import { settingsObservationRuntimeFor } from './device-link-settings-observation-runtime.js';
+import { createHostProviderShareBoundary, type HostShareBoundaryLink } from './provider-share-boundary.js';
+import { createHostShareLifecycle } from './provider-share-lifecycle.js';
 import {
   createHostSettingsObservationLinksFor, wireDeviceLinkSettingsObservation, type DeviceLinkSettingsObservationServices,
 } from './wiring/device-link-settings-observation.js';
@@ -202,7 +207,7 @@ async function linked(t: TestContext, options: { enabled?: boolean; authority?: 
   }
   const reader = () => f.current()!.settingsRevocation!;
   return {
-    ...f, desk, state, subscriptions, desktopProfile, source, openWindow, reader, links: () => links!, runtime: () => runtime!,
+    ...f, desk, state, subscriptions, desktopProfile, source, openWindow, reader, links: () => links!, runtime: () => runtime!, services: () => services!,
     async stopLink() {
       const link = f.current();
       links!.stop(link);
@@ -779,4 +784,106 @@ test('Desktop settings changes reach subscribers across links: a window by itsel
   await f.desk.setDeviceControlEnabled('unrelated-device', false);
   assert.deepEqual([take(), disposing], [[], 2]);
   assert.throws(() => f.links().onDesktopSettingsCommitted(() => {}), /PRECONDITION_FAILED/);
+});
+
+test('a real link and the real Desktop observation feed the share boundary: missed or confirmed encryption round trips end the earlier generation, unrelated writes do not', { timeout: 60_000 }, async t => {
+  const f = await linked(t, { runtime: true, instance: randomUUID() });
+  if (!f.trusted) return;
+  t.mock.method(hostOutbound, 'outboundFetch', async (_url: string, _request: RequestInit, dispatch?: () => void) => {
+    dispatch?.();
+    return Response.json({ shares: [] });
+  });
+  const link: HostShareBoundaryLink = f.current()!;
+  let ports = 0;
+  const counted = (off: () => unknown) => {
+    ports++;
+    return () => { ports--; off(); };
+  };
+  const watched: HostShareBoundaryLink = {
+    relay: link.relay,
+    settings: { ...link.settings, onDeviceLinkSettingChanged: listener => counted(link.settings.onDeviceLinkSettingChanged(listener)) },
+  };
+  const supply = createHostProviderShareBoundary({
+    services: {
+      profileDir: f.profile, account: { authenticated: true, realm: 'global' }, currentDeviceId: 'this-mac', eventHub: createEventHub(),
+      profileHolds: f.services().profileHolds, profileWritableListeners: new Set(),
+      inputQueue: { isHeldForDesktop: () => f.state.held, profileHoldGeneration: f.holdGeneration },
+    },
+    deviceLink: () => watched,
+    onDeviceLinkReplaced: () => () => {},
+    onDesktopSettingsCommitted: listener => counted(f.runtime().onDesktopSettingsCommitted(listener)),
+  });
+  t.after(() => supply.close());
+  const lifecycle = createHostShareLifecycle({
+    ...supply.lifecycle, userDataDir: f.profile, onMembershipChange: () => () => {},
+    effects: {
+      activeControllers: () => [], async forgetDirect() { return false; }, async abortControllers() {}, async purgeControllers() {},
+      async pruneReshares() {}, async reconcileLinked() {}, async withWriter(work) { await work(() => {}); },
+    },
+    lists: {
+      ...supply.lifecycle.lists,
+      serverApi: createHostServerApi({ token: () => 'synthetic-boundary-token', refresh: async () => false, invalidate: async () => {}, locale: () => 'en' }),
+    },
+    owned: { ...supply.lifecycle.owned, remoteControlEnabled: () => true, providerRemote: () => true },
+    directory: { revocation: () => null, read: async () => { throw new Error('Unexpected directory read'); } },
+  });
+  t.after(() => lifecycle.stop());
+  await lifecycle.start();
+  let announced = 0;
+  supply.lifecycle.onBoundary(() => { announced++; });
+  const generation = async () => {
+    await lifecycle.refresh();
+    const live = lifecycle.live();
+    assert.ok(live);
+    assert.equal(live.current(), true);
+    announced = 0;
+    return live;
+  };
+  const roundTrip = async () => {
+    await f.desk.writeDeviceLinkSetting('agentNetOnlyEncrypted', true);
+    await f.desk.writeDeviceLinkSetting('agentNetOnlyEncrypted', false);
+  };
+
+  let earlier = await generation();
+  await roundTrip();
+  await hostWrites(f, f.current()!);
+  assert.ok(announced > 0, 'the round trip before any window connected was announced');
+  assert.equal(earlier.current(), false);
+
+  earlier = await generation();
+  const win = f.openWindow();
+  assert.deepEqual([announced, earlier.current()], [0, true]);
+  await roundTrip();
+  await hostWrites(f, f.current()!);
+  assert.ok(announced > 0, 'the round trip hidden behind a Host write was announced');
+  assert.equal(earlier.current(), false);
+
+  earlier = await generation();
+  const observation = await win.observe();
+  await f.desk.setDeviceControlEnabled('unrelated-device', false);
+  await observation.settled();
+  assert.deepEqual([announced, earlier.current()], [0, true]);
+  await roundTrip();
+  await observation.settled();
+  assert.ok(announced > 0, 'the confirmed round trip was announced');
+  assert.equal(earlier.current(), false);
+
+  earlier = await generation();
+  win.drop();
+  assert.deepEqual([announced, earlier.current()], [0, true]);
+  await roundTrip();
+  assert.equal(announced, 0);
+  f.openWindow(2);
+  assert.ok(announced > 0, 'the round trip during the interruption was announced when the window came back');
+  assert.equal(earlier.current(), false);
+
+  earlier = await generation();
+  assert.equal(ports, 2);
+  supply.close();
+  assert.equal(ports, 0);
+  assert.equal(earlier.current(), false);
+  announced = 0;
+  await roundTrip();
+  f.openWindow(3);
+  assert.equal(announced, 0);
 });

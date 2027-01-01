@@ -642,6 +642,114 @@ describe('HybridAsrProvider', () => {
     await hybrid.stop();
   });
 
+  it.each(['stable', 'partial'] as const)(
+    'submits speech recorded while offline when cloud reconnects after the recovery deadline (local %s)', async mode => {
+      vi.useFakeTimers();
+      const recoverGate = deferred();
+      const cloud = new FakeAsrProvider();
+      cloud.recover = vi.fn(() => recoverGate.promise);
+      cloud.flushImpl = async () => { cloud.emit({ type: 'stable', text: '带电脑', at: 60 }); };
+      const local = new FakeAsrProvider();
+      const preview = '明天上午开会记得带电脑';
+      const complete = mode === 'stable' ? `${preview}。` : preview;
+      local.flushImpl = async () => {
+        if (mode === 'partial') await new Promise<void>(() => undefined);
+        local.emit({ type: 'stable', text: complete, at: 70 });
+      };
+      const hybrid = new HybridAsrProvider({ cloud, local, localFlushBudgetMs: 80 });
+      const finals: string[] = [];
+      hybrid.onEvent(event => { if (event.type === 'stable') finals.push(event.text); });
+      const submitted: string[] = [];
+      const controller = new VoiceInputController({
+        asr: hybrid,
+        logger: new VoiceTimelineLogger(() => undefined),
+        callbacks: {
+          onDraftChanged: () => undefined,
+          onSubmitted: text => { submitted.push(text); return undefined; },
+        },
+      });
+      await controller.start();
+      controller.appendAudio(makeChunk());
+      local.emit({ type: 'partial', text: '明天上午开会', at: 10 });
+      cloud.emit({ type: 'partial', text: '明早要开会了', at: 20 });
+      cloud.emit({ type: 'disconnected', at: 30 });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(hybrid.getStatus()).toMatchObject({ activeSource: 'local', cloudFailed: true });
+
+      controller.appendAudio(makeChunk());
+      local.emit({ type: 'partial', text: preview, at: 40 });
+      cloud.emit({ type: 'connected', at: 50 });
+      recoverGate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hybrid.getStatus()).toMatchObject({
+        activeSource: 'local', cloudReady: true, cloudFailed: false, fallbackReason: 'cloud_disconnected',
+      });
+
+      const stopping = controller.stop();
+      await vi.advanceTimersByTimeAsync(80);
+      await stopping;
+      expect(local.chunks).toHaveLength(2);
+      expect(finals).toEqual([complete]);
+      expect(submitted).toEqual([complete]);
+      expect(cloud.recover).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('emits nothing and leaves no timer when cancelled at stop after a late cloud reconnect', async () => {
+    vi.useFakeTimers();
+    const recoverGate = deferred();
+    const localGate = deferred();
+    const cloud = new FakeAsrProvider();
+    cloud.recover = () => recoverGate.promise;
+    const local = new FakeAsrProvider();
+    local.flushImpl = () => localGate.promise;
+    const hybrid = new HybridAsrProvider({ cloud, local });
+    const finals: string[] = [];
+    hybrid.onEvent(event => { if (event.type === 'stable') finals.push(event.text); });
+    await hybrid.start();
+    cloud.emit({ type: 'partial', text: '明早要开会了', at: 10 });
+    cloud.emit({ type: 'disconnected', at: 20 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    local.emit({ type: 'partial', text: '明天上午开会记得带电脑', at: 30 });
+    cloud.emit({ type: 'connected', at: 40 });
+    recoverGate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const flushing = hybrid.flushAudio();
+    await vi.advanceTimersByTimeAsync(0);
+    await hybrid.stop();
+    localGate.resolve();
+    await flushing;
+    expect(finals).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('still submits the cloud final when reconnect finishes within the recovery deadline', async () => {
+    vi.useFakeTimers();
+    const recoverGate = deferred();
+    const cloud = new FakeAsrProvider();
+    cloud.recover = () => recoverGate.promise;
+    cloud.flushImpl = async () => { cloud.emit({ type: 'stable', text: '明早开会，记得带电脑。', at: 60 }); };
+    const local = new FakeAsrProvider();
+    local.flushImpl = async () => { local.emit({ type: 'stable', text: '明天上午开会记得带电脑', at: 70 }); };
+    const hybrid = new HybridAsrProvider({ cloud, local });
+    const finals: string[] = [];
+    hybrid.onEvent(event => { if (event.type === 'stable') finals.push(event.text); });
+    await hybrid.start();
+    cloud.emit({ type: 'partial', text: '明早开会', at: 10 });
+    cloud.emit({ type: 'disconnected', at: 20 });
+    await vi.advanceTimersByTimeAsync(2_999);
+    cloud.emit({ type: 'connected', at: 30 });
+    recoverGate.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+
+    await hybrid.flushAudio();
+    expect(finals).toEqual(['明早开会，记得带电脑。']);
+    expect(hybrid.getStatus()).toMatchObject({ activeSource: 'cloud', cloudFailed: false });
+    expect(vi.getTimerCount()).toBe(0);
+    await hybrid.stop();
+  });
+
   it('stays cloud-only cleanly when local fails to start and rejects only when both fail', async () => {
     const cloud = new FakeAsrProvider();
     cloud.flushImpl = async () => {

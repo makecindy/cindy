@@ -5,6 +5,7 @@ import path from 'node:path';
 import { discoverImportSources, inspectImportSource } from '../sources.js';
 import { takeOverImportedBot, type ImportBotRecord } from '../botTakeover.js';
 import type { ImportedImBotTarget } from '../imBotConnections.js';
+import { CompanionImportError } from '../types.js';
 
 const FAKE = `
 const fs = require('node:fs'), path = require('node:path');
@@ -48,11 +49,11 @@ async function setup(kind: 'hermes' | 'openclaw', config: Record<string, unknown
   if (options.parked) await fs.writeFile(path.join(state, 'gateway.parked'), '');
   const key = options.profile ? `${options.profile}:telegram` : 'telegram';
   await fs.writeFile(path.join(host, 'gateway_state.json'), JSON.stringify({ pid: process.pid, platforms: { [key]: { state: options.live ? 'connected' : 'disconnected', writer_pid: process.pid } } }));
+  await fs.writeFile(path.join(bin, `${kind}.cjs`), FAKE);
   if (process.platform === 'win32') {
-    await fs.writeFile(path.join(bin, `${kind}.cjs`), FAKE);
     await fs.writeFile(path.join(bin, `${kind}.cmd`), `@echo off\r\n"${process.execPath}" "%~dp0${kind}.cjs" %*\r\n`);
   } else {
-    await fs.writeFile(path.join(bin, kind), `#!${process.execPath}\n${FAKE}`, { mode: 0o700 });
+    await fs.writeFile(path.join(bin, kind), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o700 });
   }
   const readers = { home: root, env: { ...(process.platform === 'win32' ? process.env : {}), PATH: path.join(root, 'empty-path') }, readCronDatabase: async () => [] };
   const source = (await discoverImportSources(readers)).find(item => item.agentId === (options.profile ?? (kind === 'hermes' ? 'default' : 'main')))!;
@@ -130,6 +131,23 @@ it('retries a gateway restart that did not succeed instead of waiting on it fore
   expect(await t.run(record)).toBeUndefined();
   expect((await t.calls()).filter(call => call === 'gateway restart')).toHaveLength(2);
   expect(t.target.connect).toHaveBeenCalledTimes(1);
+});
+
+it.each(['unreachable', 'self'] as const)('keeps the source off while our own connection may still exist (%s) and settles on the next try', async left => {
+  const t = await setup('hermes', { name: 'Ada' }, { env: telegramEnv });
+  t.target.connect.mockResolvedValueOnce('IMPORT_IM_BOT_CONNECT_FAILED');
+  t.target.existing.mockReturnValueOnce(undefined).mockImplementationOnce(() => {
+    if (left === 'self') return 'self';
+    throw new CompanionImportError('IMPORT_IM_UNAVAILABLE');
+  });
+  await expect(t.run()).rejects.toMatchObject({ code: 'IMPORT_IM_UNAVAILABLE' });
+  expect(t.saves.at(-1)).toMatchObject({ phase: 'stopped' });
+  expect((await t.readConfig()).platforms.telegram.enabled).toBe(false);
+  t.target.existing.mockReturnValue('self');
+  expect(await t.run(t.saves.at(-1))).toBeUndefined();
+  expect(t.saves.at(-1)).toMatchObject({ phase: 'connected' });
+  expect(t.target.connect).toHaveBeenCalledTimes(1);
+  expect(await t.calls()).toEqual(['config set platforms.telegram.enabled false']);
 });
 
 it('finishes an interrupted rollback and re-stops a source that came back on, never serving both sides', async () => {

@@ -13,6 +13,14 @@ import {
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { fuzzyMatch, type FuzzyMatchResult } from '../../shared/fuzzyMatch.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
+import {
+  isOrcaCommunicationObject,
+  isSingleKeyTextObject,
+  isSingleTextBlockObject,
+  isStructuredAssistantContentObject,
+  isStructuredContentBlockArray,
+  isStructuredUserContentObject,
+} from '../../shared/messageContentShape.js';
 
 export type FuzzyTitleMatch = FuzzyMatchResult;
 
@@ -200,8 +208,9 @@ export function normalizeConversationContentPreview(
   query: string,
   max = 180,
   agentMeta?: string | null,
+  options?: { alreadyProjected?: boolean },
 ): NormalizedConversationContentPreview {
-  const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta);
+  const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta, options);
   const anchor = primaryKeywordRange(visibleText, query);
   const snippet = anchor ? visibleSnippet(visibleText, anchor, max) : null;
   return {
@@ -211,17 +220,87 @@ export function normalizeConversationContentPreview(
   };
 }
 
-export function visibleMessageTextForConversationSearch(role: string, content: unknown, agentMeta?: string | null): string {
-  const text = visibleMessageText(role, content);
+export function visibleMessageTextForConversationSearch(
+  role: string,
+  content: unknown,
+  agentMeta?: string | null,
+  options?: { alreadyProjected?: boolean },
+): string {
+  const text = visibleMessageText(role, content, options);
   const meta = tryParseJsonLike(agentMeta ?? '') as { origin?: { kind?: unknown } } | null;
   const displayText = role === 'user' && meta?.origin?.kind === 'session'
     ? forwardedRequestDisplayText(text) : text;
   return displayText.replace(/\s+/g, ' ').trim();
 }
 
-export function visibleMessageText(role: string, content: unknown, options?: { preserveWhitespace?: boolean }): string {
-  const parsed = typeof content === 'string' ? tryParseJsonLike(content) : content;
-  const rawText = roleVisibleText(role, parsed);
+function tryUnwrapSerializedJsonString(value: string): string | null {
+  if (
+    value.length < 2 ||
+    value[0] !== '"' ||
+    value[value.length - 1] !== '"' ||
+    value !== value.trim()
+  ) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return typeof parsed === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function roleVisibleTextFromParsedString(role: string, raw: string, parsed: unknown): string {
+  if (role === 'user') {
+    if (
+      isStructuredUserContentObject(parsed) ||
+      isOrcaCommunicationObject(parsed) ||
+      isSingleTextBlockObject(parsed) ||
+      isStructuredContentBlockArray(parsed)
+    ) {
+      return userVisibleText(parsed);
+    }
+    return isSyntheticTriggerText(raw) ? '' : raw;
+  }
+  if (role === 'assistant') {
+    if (isStructuredContentBlockArray(parsed)) {
+      return textBlocksText(parsed);
+    }
+    if (isSingleTextBlockObject(parsed) || isSingleKeyTextObject(parsed)) {
+      return parsed.text;
+    }
+    if (isStructuredAssistantContentObject(parsed)) {
+      return assistantVisibleText(parsed);
+    }
+    return raw;
+  }
+  return roleVisibleText(role, parsed);
+}
+
+export function visibleMessageText(
+  role: string,
+  content: unknown,
+  options?: { preserveWhitespace?: boolean; alreadyProjected?: boolean },
+): string {
+  let rawText: string;
+  if (typeof content === 'string') {
+    if (options?.alreadyProjected) {
+      rawText = roleVisibleText(role, content);
+    } else {
+      const unwrapped = tryUnwrapSerializedJsonString(content);
+      if (unwrapped !== null) {
+        rawText = role === 'user' && isSyntheticTriggerText(unwrapped) ? '' : unwrapped;
+      } else {
+        const parsed = tryParseJsonLike(content);
+        rawText =
+          parsed === content
+            ? roleVisibleText(role, content)
+            : roleVisibleTextFromParsedString(role, content, parsed);
+      }
+    }
+  } else {
+    rawText = roleVisibleText(role, content);
+  }
   const text = role === 'assistant' ? stripInternalWebCitations(rawText) : rawText;
   return options?.preserveWhitespace ? text : text.trim();
 }
@@ -339,53 +418,45 @@ function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16:
   return { lowerText: foldConversationSearchCase(text), foldOffsetToOrig16 };
 }
 
-function findRangesForTokens(
-  text: string,
-  tokens: readonly string[],
-): Array<{ start: number; end: number }> {
-  if (tokens.length === 0 || !text) return [];
-  const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
-  const ranges: Array<{ start: number; end: number }> = [];
-  for (const token of tokens) {
-    const lowerToken = foldConversationSearchCase(token);
-    if (!lowerToken) continue;
-    let index = lowerText.indexOf(lowerToken);
-    while (index >= 0) {
-      const start = foldOffsetToOrig16[index];
-      const endRaw = foldOffsetToOrig16[index + lowerToken.length - 1];
-      if (start === undefined || endRaw === undefined) break;
-      const end = endRaw + origEndLen(text, endRaw);
-      const next = { start, end };
-      if (next.end > next.start && !ranges.some((range) => rangesOverlap(range, next))) {
-        ranges.push(next);
-      }
-      index = lowerText.indexOf(lowerToken, index + lowerToken.length);
-    }
-  }
-  return ranges.sort((a, b) => a.start - b.start);
-}
+type KeywordRange = { start: number; end: number };
 
-function primaryKeywordRange(text: string, query: string): { start: number; end: number } | null {
+function primaryKeywordRange(text: string, query: string): KeywordRange | null {
   if (!text) return null;
   const parsed = parseConversationSearchQuery(query);
-  if (parsed.explicit) {
-    const explicitTokens = [
-      ...new Set(parsed.terms.map((term) => term.text).filter((termText) => termText.length > 0)),
-    ].sort((a, b) => b.length - a.length);
-    return findRangesForTokens(text, explicitTokens)[0] ?? null;
-  }
-  const tokens = extractCompoundSearchTokens(query)
-    .sort((a, b) => b.length - a.length);
+  const tokens = parsed.explicit
+    ? [...new Set(parsed.terms.map((term) => term.text))]
+    : extractCompoundSearchTokens(query);
   if (tokens.length === 0) return null;
+  const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
+
+  function firstRangeForToken(token: string): KeywordRange | null {
+    const lowerToken = foldConversationSearchCase(token);
+    const index = lowerText.indexOf(lowerToken);
+    if (index < 0) return null;
+    const start = foldOffsetToOrig16[index];
+    const endRaw = foldOffsetToOrig16[index + lowerToken.length - 1];
+    if (start === undefined || endRaw === undefined) return null;
+    return { start, end: endRaw + origEndLen(text, endRaw) };
+  }
+
   const trimmed = query.trim();
-  if (trimmed && !tokens.includes(trimmed)) {
-    const exactHit = findRangesForTokens(text, [trimmed])[0];
+  if (!parsed.explicit && !tokens.includes(trimmed)) {
+    const exactHit = firstRangeForToken(trimmed);
     if (exactHit) return exactHit;
   }
-  return findRangesForTokens(text, tokens)[0] ?? null;
+
+  let anchor: KeywordRange | null = null;
+  for (const token of tokens.sort((a, b) => b.length - a.length)) {
+    const hit = firstRangeForToken(token);
+    if (hit && (!anchor || hit.end <= anchor.start)) {
+      anchor = hit;
+      if (anchor.start === 0) break;
+    }
+  }
+  return anchor;
 }
 
-function visibleSnippet(text: string, range: { start: number; end: number }, max: number): string {
+function visibleSnippet(text: string, range: KeywordRange, max: number): string {
   const chars = [...text];
   if (chars.length <= max) return text;
   const hitStartCp = utf16ToCodePointIndex(text, range.start);
@@ -409,10 +480,6 @@ function utf16ToCodePointIndex(text: string, utf16: number): number {
     cp += 1;
   }
   return cp;
-}
-
-function rangesOverlap(a: { start: number; end: number }, b: { start: number; end: number }): boolean {
-  return a.start < b.end && b.start < a.end;
 }
 
 function extractText(value: unknown): string {

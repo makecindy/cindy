@@ -1,5 +1,8 @@
-import { answerKey, describePermissionAction, encodeMultiSelectAnswer, normalizeAskQuestions } from '@cindy/maker-shared/interaction';
+import {
+  answerKey, describePermissionAction, encodeMultiSelectAnswer, normalizeAskQuestions, permissionPreviewTextWithin,
+} from '@cindy/maker-shared/interaction';
 import type { PluginCompanionAnswer, PluginCompanionInteractionDetail } from '../../shared/pluginCompanions.js';
+import { permissionPreviewLocalizer } from '../im/shared/permissionPreviewLocalizer.js';
 import { summarizeInteraction } from '../mcp-integrations/taskPhase.js';
 import { companionInteractionKind } from './companionLiveLocalCore.js';
 
@@ -40,7 +43,8 @@ export function companionInteractionDetail(raw: unknown, ref: string): PluginCom
     const action = describePermissionAction(toolName, record(request.input));
     return {
       ref, kind, action: action.kind === 'mcp' ? 'tool' : action.kind, tool: text(request.displayName, 400) || text(request.title, 400) || toolName,
-      subject: action.subject ? text(action.subject, 400) : null, preview: text(action.preview, PREVIEW_MAX),
+      subject: action.subject ? text(action.subject, 400) : null,
+      preview: permissionPreviewTextWithin(action, { maxLength: PREVIEW_MAX, localizer: permissionPreviewLocalizer }),
       allowHere: permissionShownWhole(action.kind, request.input) && Array.from(action.preview).length <= PLUGIN_COMPANION_CONFIRM_MAX,
     };
   }

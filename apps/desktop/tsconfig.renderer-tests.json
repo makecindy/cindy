@@ -1,0 +1,16 @@
+// 渲染器测试分片之一：src/renderer/__tests__ 里除 .tsx 以外的测试。拆分原因与实测数据见 tsconfig.renderer.json 开头。
+// 三个渲染器测试分片都要把 src/renderer 的 .d.ts 放在 include 第一位：packages/lizi-mcps 也声明了
+// ImportMeta.glob，先出现的声明生效，放后面会让 import.meta.glob 取到错误的类型。
+// quota-tray-panel.tsx 声明了全局的 window.quotaTray，不是每片的测试都会引用它，所以显式列出。
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/renderer/**/*.d.ts",
+    "src/renderer/quota-tray-panel.tsx",
+    "*.d.ts",
+    "src/renderer/__tests__/**/*"
+  ],
+  "exclude": [
+    "src/renderer/__tests__/**/*.tsx"
+  ]
+}

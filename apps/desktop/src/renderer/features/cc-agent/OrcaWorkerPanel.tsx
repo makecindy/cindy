@@ -29,6 +29,7 @@ import { EditWorkerPopover } from './EditWorkerPopover';
 import { RemoteWorkerSessionPane } from './RemoteWorkerSessionPane';
 import { WorkerListToolbar } from './RolePillDropdown';
 import { workerDeviceName } from './workerArchive';
+import { getWorkerDisplayIdentity } from './workerLabel';
 import { useOrcaWorkerSelection } from './hooks/useOrcaWorkerSelection';
 import { useWorkerAgentDevices } from './hooks/useWorkerAgentDevices';
 import { getLeadWorkerCreationDialog, useOrcaWorkerCreationDialog } from './useOrcaWorkerCreationDialog';
@@ -183,6 +184,8 @@ export function OrcaWorkerPanel({
     if (pinned) return pinned;
     return workers.find((w) => w.workerId !== shownWorker.workerId) ?? null;
   }, [shownWorker, splitWorkerId, workers]);
+  const shownWorkerName = secondaryWorker && shownWorker ? getWorkerDisplayIdentity(shownWorker, workers, t).name : null;
+  const secondaryWorkerName = secondaryWorker ? getWorkerDisplayIdentity(secondaryWorker, workers, t).name : null;
   const handlePanelSwitchFocus = useCallback((workerId: string) => {
     if (shownWorker && secondaryWorker?.workerId === workerId) {
       setSplitWorkerId(shownWorker.workerId);
@@ -385,7 +388,7 @@ export function OrcaWorkerPanel({
                     className="h-4 w-4 text-10"
                   />
                 ) : null}
-                <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
+                <span className="min-w-0 truncate">{shownWorkerName}</span>
                 {shownWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
                     · {workerDeviceName(t, shownWorker.executionDevice)}
@@ -416,7 +419,7 @@ export function OrcaWorkerPanel({
                     className="h-4 w-4 text-10"
                   />
                 ) : null}
-                <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
+                <span className="min-w-0 truncate">{shownWorkerName}</span>
                 {shownWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
                     · {workerDeviceName(t, shownWorker.executionDevice)}
@@ -456,7 +459,7 @@ export function OrcaWorkerPanel({
                     className="h-4 w-4 text-10"
                   />
                 ) : null}
-                <span className="min-w-0 truncate">{secondaryWorker.bot?.name ?? secondaryWorker.role}</span>
+                <span className="min-w-0 truncate">{secondaryWorkerName}</span>
                 {secondaryWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
                     · {workerDeviceName(t, secondaryWorker.executionDevice)}

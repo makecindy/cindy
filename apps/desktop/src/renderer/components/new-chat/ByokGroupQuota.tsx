@@ -3,11 +3,11 @@ import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { localizedModelName } from '@/lib/modelDisplayNames';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 import { cn } from '@/lib/utils';
 import { ModelIconMark } from './ModelIconMark';
-import { groupQuotaAmount, groupQuotaMeter } from './byokGroupQuotaPresentation';
+import { groupQuotaAmount, groupQuotaMeter, isGroupQuotaProvider } from './byokGroupQuotaPresentation';
 import type { ByokGroupQuotaSnapshot, ByokQuotaGroup } from '../../../shared/modelAccess';
-import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 
 const toneClass = {
   ok: 'bg-[var(--status-success)]',
@@ -140,8 +140,7 @@ function QuotaDetails({ group, currency, consoleUsageUrl, hideName }: Pick<Quota
 
 function QuotaModels({ group, providers, rowSource, showName, bothPeriods }: Pick<QuotaProps, 'group' | 'providers' | 'rowSource'> & { showName: boolean; bothPeriods?: boolean }) {
   const { t } = useTranslation();
-  const organizationProviders = providers.filter(provider =>
-    provider.source === 'organization' && !isSourceRouteProviderId(provider.id));
+  const quotaProviders = providers.filter(isGroupQuotaProvider);
   return (
     <section className="mt-3 border-t border-[var(--border-default)] pt-2">
       <p className="truncate text-[var(--text-secondary)]" title={group.name}>
@@ -150,8 +149,9 @@ function QuotaModels({ group, providers, rowSource, showName, bothPeriods }: Pic
       </p>
       <ul className="mt-1 max-h-24 space-y-1 overflow-y-auto">
         {group.modelIds.map((id, index) => {
-          const matches = organizationProviders.flatMap(provider => {
-            const model = Object.values(provider.models).flat().find(item => item.id === id);
+          const matches = quotaProviders.flatMap(provider => {
+            const model = Object.values(provider.models).flat().find(item => item.id === id)
+              ?? provider.byokPluginModels?.find(item => item.id === id);
             return model ? [{ provider, model }] : [];
           });
           const rowMatch = id === rowSource.modelId
@@ -159,7 +159,7 @@ function QuotaModels({ group, providers, rowSource, showName, bothPeriods }: Pic
             : undefined;
           const { provider, model } = rowMatch ?? (matches.length === 1 ? matches[0] : undefined) ?? {};
           const name = localizedModelName(model?.name ?? group.models[index] ?? id, t);
-          const label = provider ? provider.name + ' · ' + name : name;
+          const label = provider ? providerDisplayName(provider, t) + ' · ' + name : name;
           return <li key={id} className="flex min-w-0 items-center gap-1.5" title={label}>
             {provider && <ModelIconMark providerId={provider.id} name={provider.name} icon={model?.icon} routing={provider.routing}
               logoKind={provider.logoKind} customIcon={provider.customIcon} withMargin={false} dense />}

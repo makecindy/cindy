@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import { createLogger } from '../logger';
 import { gitExec, type GitExecOpts, type GitExecResult } from './gitExec';
 import { runWithLowPriorityGit } from './gitPriority';
@@ -18,6 +19,7 @@ const STATE_FILE_NAME = 'multibox-auto-update.json';
 export const DEFAULT_MULTIBOX_UPDATE_STARTUP_DELAY_MS = 45_000;
 export const DEFAULT_MULTIBOX_UPDATE_INTERVAL_MS = 6 * 60 * 60_000;
 const UPDATE_COMMAND_TIMEOUT_MS = 120_000;
+const ABORT_KILL_GRACE_MS = 200;
 const BASE_FAILURE_BACKOFF_MS = 60 * 60_000;
 const MAX_FAILURE_BACKOFF_MS = 24 * 60 * 60_000;
 
@@ -99,8 +101,9 @@ async function readState(stateDir: string | null | undefined): Promise<MultiboxA
 async function writeState(
   stateDir: string | null | undefined,
   state: MultiboxAutoUpdateState,
+  signal: AbortSignal,
 ): Promise<void> {
-  if (!stateDir) return;
+  if (!stateDir || signal.aborted) return;
   const target = getMultiboxAutoUpdateStatePath(stateDir);
   const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -145,6 +148,7 @@ function computeFailureBackoffMs(failures: number): number {
 }
 
 let inFlightCheck: Promise<MultiboxAutoUpdateOutcome> | null = null;
+let closing = new AbortController();
 
 export function runMultiboxAutoUpdateCheck(
   options: RunMultiboxAutoUpdateOptions = {},
@@ -165,6 +169,7 @@ async function runMultiboxAutoUpdateCheckInner(
     return { status: 'disabled' };
   }
 
+  const { signal } = closing;
   const now = options.now ?? (() => Date.now());
   const currentTime = now();
   const checkIntervalMs = options.checkIntervalMs ?? DEFAULT_MULTIBOX_UPDATE_INTERVAL_MS;
@@ -186,13 +191,13 @@ async function runMultiboxAutoUpdateCheckInner(
 
   const probe = options.probeVersion
     ? await options.probeVersion()
-    : await probeMultiboxVersion(os.homedir(), { forceRefresh: true });
+    : await probeMultiboxVersion(os.homedir(), { forceRefresh: true, signal });
   if (!probe.available) {
     await writeState(options.stateDir, {
       ...(prevState ?? {}),
       lastCheckedAt: currentTime,
       consecutiveFailures: 0,
-    });
+    }, signal);
     return { status: 'not-installed' };
   }
 
@@ -201,6 +206,8 @@ async function runMultiboxAutoUpdateCheckInner(
     const result = await runWithLowPriorityGit(() =>
       execGit(['multibox', 'update'], os.homedir(), {
         timeoutMs: UPDATE_COMMAND_TIMEOUT_MS,
+        signal,
+        abortKillGraceMs: ABORT_KILL_GRACE_MS,
         repairSafeDirectory: false,
         extraEnv: {
           LC_ALL: 'C',
@@ -217,7 +224,7 @@ async function runMultiboxAutoUpdateCheckInner(
       upgraded = true;
       invalidateMultiboxProbeCache();
       if (!options.probeVersion) {
-        const refreshed = await probeMultiboxVersion(os.homedir(), { forceRefresh: true });
+        const refreshed = await probeMultiboxVersion(os.homedir(), { forceRefresh: true, signal });
         if (refreshed.version) toVersion = refreshed.version;
       }
     }
@@ -228,7 +235,7 @@ async function runMultiboxAutoUpdateCheckInner(
       ...(toVersion ? { lastVersion: toVersion } : {}),
       consecutiveFailures: 0,
     };
-    await writeState(options.stateDir, nextState);
+    await writeState(options.stateDir, nextState, signal);
 
     if (upgraded) {
       log.info('[multibox:auto-update] upgraded git-multibox', {
@@ -251,7 +258,7 @@ async function runMultiboxAutoUpdateCheckInner(
       consecutiveFailures,
       backoffUntil,
       lastError: message,
-    });
+    }, signal);
     log.info('[multibox:auto-update] update check postponed', {
       consecutiveFailures,
       backoffMinutes: Math.round((backoffUntil - currentTime) / 60_000),
@@ -266,19 +273,18 @@ const MIN_COOLDOWN_RESUME_DELAY_MS = 1_000;
 
 interface SchedulerHandle {
   options: StartMultiboxAutoUpdateOptions;
-  timer: ReturnType<typeof setTimeout> | null;
+  cancelTimer: (() => void) | null;
 }
 
 let activeScheduler: SchedulerHandle | null = null;
 
 function scheduleNext(handle: SchedulerHandle, delayMs: number): void {
   if (activeScheduler !== handle) return;
-  if (handle.timer !== null) clearTimeout(handle.timer);
-  handle.timer = setTimeout(() => {
-    handle.timer = null;
+  handle.cancelTimer?.();
+  handle.cancelTimer = scheduleUnrefTimeout(() => {
+    handle.cancelTimer = null;
     void runScheduledPass(handle);
   }, Math.max(0, delayMs));
-  handle.timer.unref?.();
 }
 
 async function computeNextDelayMs(
@@ -345,16 +351,23 @@ export function startMultiboxAutoUpdate(options: StartMultiboxAutoUpdateOptions)
   const startupDelayMs = options.startupDelayMs ?? DEFAULT_MULTIBOX_UPDATE_STARTUP_DELAY_MS;
   const handle: SchedulerHandle = {
     options,
-    timer: null,
+    cancelTimer: null,
   };
+  if (closing.signal.aborted) closing = new AbortController();
   activeScheduler = handle;
   scheduleNext(handle, Math.max(0, startupDelayMs));
 }
 
 export function stopMultiboxAutoUpdate(): void {
   if (!activeScheduler) return;
-  if (activeScheduler.timer !== null) clearTimeout(activeScheduler.timer);
+  activeScheduler.cancelTimer?.();
   activeScheduler = null;
+}
+
+export async function closeMultiboxAutoUpdate(): Promise<void> {
+  stopMultiboxAutoUpdate();
+  closing.abort();
+  await inFlightCheck?.catch(() => undefined);
 }
 
 export function maybeTriggerMultiboxAutoUpdate(): void {

@@ -1,11 +1,18 @@
 import type { requestFeishuAppRegistration, requestWecomAppRegistration } from '@cindy/im';
-import type { BotImConnectionListPayload, BotImFeishuRegistrationStatus, BotImWecomRegistrationStatus } from '../../../desktop/src/shared/botImConnection.js';
+import type { BotImConnectionAddInput, BotImConnectionListPayload, BotImFeishuRegistrationStatus, BotImWecomRegistrationStatus } from '../../../desktop/src/shared/botImConnection.js';
+import { connectionViewOf } from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
+import { buildBotImConnectionChatSource } from '../../../desktop/src/main/im/shared/botImChatSourceCore.js';
+import { listBotImConnections, personalFeishuReply, readBotImConnection } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { registerHostBotImChatSourceResolver } from './imChatSettingsCore.js';
 import {
-  SECRET_KEYS_BY_CHANNEL, createTeammateImRuntime, type BotImRuntimePorts, type TeammateTransportPorts,
+  SECRET_KEYS_BY_CHANNEL, createTeammateImRuntime, watchConnectionConflict, type BotImRuntimePorts, type TeammateTransportPorts,
 } from '../../../desktop/src/main/im/shared/botImConnectionRuntimeCore.js';
 
+import type { ImportedImBotPorts } from '../../../desktop/src/main/bot-import/imBotConnectionsCore.js';
 import type { PersonalAdoptionPorts } from '../../../desktop/src/main/im/shared/botImPersonalAdoptionCore.js';
-import { createBotImConnectionAdd } from '../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
+import {
+  createBotImConnectionAdd, type BotImConnectionAddOptions, type BotImConnectionAddPorts,
+} from '../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
 import { removeConnection } from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
 import { clearPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { createTeammateSources, serializeTeammateChange } from './im-teammate-sources.js';
@@ -61,6 +68,22 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
   };
   let delivered: RegionalTeamDelivery | undefined;
   const runtime = createTeammateImRuntime({ ...ports, captureWriter: () => checkOwner }, bots);
+  const unregisterBotImChatSource = registerHostBotImChatSourceResolver(
+    (channel, connectionId) => {
+      check();
+      return buildBotImConnectionChatSource(
+        {
+          readRecord: readBotImConnection,
+          live: (id) => { check(); return runtime.live(id); },
+          listKnownGroups: (record) => { check(); return runtime.listKnownGroups(record); },
+          setGroupActivation: (id, chatId, mode) => { check(); return runtime.setBotImConnectionGroupMode(id, chatId, mode); },
+        },
+        channel,
+        connectionId,
+      );
+    },
+    check,
+  );
   let changes: Promise<void> = Promise.resolve();
   function runChange<T>(operation: (assertCurrent: () => void) => Promise<T>) {
     check();
@@ -95,15 +118,60 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
       if (scope.split('\u0000')[0] === owner) (delivered ?? registration).wecomStatus(scope, status);
     },
     runChange,
+    importedBot(write: () => void): ImportedImBotPorts {
+      const guard = () => { current(); write(); };
+      guard();
+      const add = connectionAdder(createTeammateSources(team, guard, guard, checkDelivery).connections, guard, checkDelivery);
+      return {
+        find(channel, identity) { guard(); return runtime.findBotImConnectionByIdentity(channel, identity); },
+        async assertAddable(input) { guard(); await runtime.assertBotImConnectionAddable(input); guard(); },
+        add: (input, { rejectConflictWithinMs, ...options }) => add(input, options, rejectConflictWithinMs),
+      };
+    },
     setWechatCompanionBinding: (...args: Parameters<typeof runtime.setWechatCompanionBinding>) =>
       runChange(() => runtime.setWechatCompanionBinding(...args)),
-    startBotImConnections() { check(); return runtime.startBotImConnections(); },
+    removeWechatCompanionBinding: (update: () => void, isCurrent: () => boolean) => {
+      check();
+      return bots.removeWechatCompanionBinding(update, isCurrent);
+    },
+    startBotImConnections(skipIds?: ReadonlySet<string>) { check(); return runtime.startBotImConnections(skipIds); },
     async beginBotImRetirement() {
       retiring = true;
+      unregisterBotImChatSource();
       await Promise.all([changes, runtime.beginBotImRetirement()]);
     },
-    stopBotImConnections: () => runtime.stopBotImConnections(true),
+    stopBotImConnections: () => {
+      unregisterBotImChatSource();
+      return runtime.stopBotImConnections(true);
+    },
   };
+  const valid = (check: () => void) => { try { check(); return true; } catch { return false; } };
+  const connectionAdder = (connections: BotImConnectionAddPorts, guard: () => void, receipt: () => void) =>
+    (input: BotImConnectionAddInput, options: BotImConnectionAddOptions, conflictWindowMs?: number) => serializeTeammateChange(() => {
+      let committed = false;
+      const committedListPayload = () => {
+        receipt();
+        const reply = personalFeishuReply();
+        return {
+          connections: listBotImConnections().map(record => connectionViewOf(record, team.liveCommitted(record.id))),
+          ...(reply ? { personalFeishuReply: reply } : {}),
+        };
+      };
+      const add = createBotImConnectionAdd({
+        ...connections,
+        listPayload: () => committed ? committedListPayload() : connections.listPayload(),
+        broadcast() {
+          if (!committed) { connections.broadcast(); return; }
+          if (!valid(receipt)) return;
+          team.broadcastCommitted(committedListPayload());
+        },
+        instantiate(record) {
+          guard();
+          return watchConnectionConflict(team.instantiate(record, () => committed ? current() : guard()), conflictWindowMs);
+        },
+      });
+      return add.add(input, { ...options, assertCommittedOwner() { receipt(); committed = true; } });
+    });
   const bind = bindings.get(registration);
   if (bind) {
     if (!regionalTerm) throw new Error('IM_TERM_UNAVAILABLE');
@@ -118,6 +186,7 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
         const receipt = () => { delivery(); deliver(); };
         guard();
         const { connections, personal } = createTeammateSources(team, guard, guard, receipt);
+        const add = connectionAdder(connections, guard, receipt);
         return {
           keys: SECRET_KEYS_BY_CHANNEL, secrets: regionalTerm.secrets(guard),
           assertWritable: guard, activeOwnerScopeKey: ports.activeOwnerScopeKey,
@@ -135,17 +204,7 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
             await runtime.assertBotImConnectionAddable(input, options);
             guard();
           },
-          addBotImConnection: (input, options) => serializeTeammateChange(() => {
-            let committed = false;
-            const add = createBotImConnectionAdd({
-              ...connections,
-              instantiate(record) {
-                guard();
-                return team.instantiate(record, () => committed ? current() : guard());
-              },
-            });
-            return add.add(input, { ...options, assertCommittedOwner() { receipt(); committed = true; } });
-          }),
+          addBotImConnection: (input, options) => add(input, options),
           removeBotImConnection: id => serializeTeammateChange(() => removeConnection(personal.removal, id)),
           clearPersonalChannelChoice(channel) { guard(); return clearPersonalChannelChoice(channel); },
         };

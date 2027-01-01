@@ -1,3 +1,4 @@
+import type { ProviderShareAccessPort } from '../../../desktop/src/main/device-link/dispatch.js';
 import {
   createShareRecoveryRetry,
   type ShareRecoveryRetryOptions,
@@ -84,7 +85,7 @@ export type ConnectedGuests = ShareGuestGateView & { refresh(reason?: string): P
 
 export interface BoundGuests {
   lifecycle: { effects: ShareMemberEffects };
-  admission: { view: ShareGuestGateView; state(): { phase: string }; recover(): Promise<void> };
+  admission: { view: ShareGuestGateView; readonly access?: ProviderShareAccessPort; state(): { phase: string }; recover(): Promise<void> };
   guest: Required<Pick<RemoteAgentHostDeps, 'providerAccess' | 'bindGuestProviderRoute' | 'captureGuestExecution' | 'reshare'>>;
   bind(gate: { lifecycle: ConnectedGuests; open(): boolean; readSequence(): number }): void;
   settled(): Promise<void>;
@@ -110,6 +111,7 @@ export interface ShareAssemblyInputs<W extends ServiceWriter, G extends AccountG
     owner: string; device: string; signal: AbortSignal;
   }): Standby;
   recovery?: Pick<ShareRecoveryRetryOptions, 'timers' | 'delaysMs' | 'maxSignalRetries'>;
+  ready?(): void;
 }
 
 interface ServiceInputs<W extends ServiceWriter, G extends AccountGrant, P, C extends ServiceCommand>
@@ -388,7 +390,10 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
         return false;
       }).then(ok => {
         if (token !== revision) return ok;
-        if (ok) retry.succeeded();
+        if (ok) {
+          retry.succeeded();
+          deps.ready?.();
+        }
         else if (!fromRetry) retry.failed();
         return ok;
       }).finally(() => {
@@ -484,6 +489,9 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       },
       reconciled() {
         try { return reconciled(); } catch { return false; }
+      },
+      reachable() {
+        try { check(); return deps.online(); } catch { return false; }
       },
       guest() {
         if (!guests || !reconciled() || guests.admission.state().phase !== 'ready') unavailable();

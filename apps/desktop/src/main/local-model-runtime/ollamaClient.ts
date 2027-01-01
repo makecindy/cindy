@@ -198,6 +198,7 @@ export async function fetchOllamaShow(
     throw new OllamaHttpError('http', `ollama /api/show failed (${response.status})`);
   }
   const body = (await response.json()) as {
+    serving_context_length?: unknown;
     model_info?: Record<string, unknown>;
     details?: { context_length?: number };
     thinking?: unknown;
@@ -209,9 +210,12 @@ export async function fetchOllamaShow(
     ? body.capabilities.filter((value): value is string => typeof value === 'string')
     : undefined;
   const requires = typeof body.requires === 'string' ? body.requires : undefined;
+  const serving = body.serving_context_length;
   const fromDetails = body.details?.context_length;
   let contextLength: number | undefined;
-  if (typeof fromDetails === 'number' && fromDetails > 0) {
+  if (typeof serving === 'number' && Number.isSafeInteger(serving) && serving > 0) {
+    contextLength = serving;
+  } else if (typeof fromDetails === 'number' && fromDetails > 0) {
     contextLength = fromDetails;
   } else {
     for (const [key, value] of Object.entries(body.model_info ?? {})) {

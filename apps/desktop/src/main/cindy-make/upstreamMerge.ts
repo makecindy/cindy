@@ -6,7 +6,7 @@ import type {
   MakeFeatureMergePlan,
 } from '../../shared/cindyMakeMerge.js';
 import { CINDY_PERSONAL_BRANCH, makeSourceCheckoutPath, makeSourceRoot } from './sourcePaths.js';
-import { removeMergeWorktreeResidue } from './mergeCleanupResidue.js';
+import { removeMergeWorktreeResidue, unlinkIgnoredWorkspaceLinks } from './mergeCleanupResidue.js';
 import { PERSONAL_TRACKING_REF } from './personalRemote.js';
 import { uncarriedChanges } from './carriedChanges.js';
 
@@ -17,6 +17,7 @@ import {
   type ContentGit,
 } from './sourceContent.js';
 import {
+  assertNoConflictMarkers,
   assertNoGitOperation,
   commitLocalFiles,
   commitPersonalFiles,
@@ -199,6 +200,11 @@ export async function cleanupMergedCandidate(
       tip = normalized.commit;
       await retainLegacyTip();
     } else await assertNoGitOperation(git, worktree);
+    if (
+      process.platform === 'win32' &&
+      !(await unlinkIgnoredWorkspaceLinks(worktree, git, canCleanup))
+    )
+      return false;
     try {
       await git(['-c', 'core.longpaths=true', 'worktree', 'remove', worktree], source);
     } catch (error) {
@@ -217,6 +223,57 @@ export async function cleanupMergedCandidate(
   if (tip) await git(['update-ref', '--no-deref', '-d', branchRef, tip], source);
   else if (await branchTip()) return false;
   return true;
+}
+
+async function restorePersonalUpstreamBaseline(
+  source: string,
+  state: CindyMakeMergeState,
+  git: MergeGit,
+): Promise<void> {
+  if (state.feature || !rebases(state)) return;
+  const written = state.remote?.base ?? state.upstreamCommit;
+  if (!COMMIT.test(written)) return;
+  const current = (
+    await git(
+      ['rev-parse', '--verify', '--quiet', PERSONAL_UPSTREAM_REF + '^{commit}'],
+      source,
+    ).catch((error) => {
+      if ((error as { exitCode?: number }).exitCode === 1) return '';
+      throw error;
+    })
+  ).trim();
+  if (current !== written) return;
+  const isAncestor = async (ancestor: string, descendant: string) => {
+    try {
+      await git(['merge-base', '--is-ancestor', ancestor, descendant], source);
+      return true;
+    } catch (error) {
+      if ((error as { exitCode?: number }).exitCode === 1) return false;
+      throw error;
+    }
+  };
+  if (await isAncestor(written, 'HEAD')) return;
+  if (!state.baselineCommit || !COMMIT.test(state.baselineCommit) || !state.baselineTree) return;
+  const head = (await git(['rev-parse', 'HEAD'], source)).trim();
+  if (head !== state.baselineCommit) return;
+  const indexTree = (await git(['write-tree'], source)).trim();
+  if (indexTree !== state.baselineTree) return;
+  const diskTree = await snapshotContent(git, source);
+  if (diskTree !== state.baselineTree) return;
+  const previous =
+    !state.remote &&
+    state.rebaseBase &&
+    COMMIT.test(state.rebaseBase) &&
+    (await isAncestor(state.rebaseBase, 'HEAD'))
+      ? state.rebaseBase
+      : (
+          await git(['merge-base', 'HEAD', written], source).catch((error) => {
+            if ((error as { exitCode?: number }).exitCode === 1) return '';
+            throw error;
+          })
+        ).trim();
+  if (!COMMIT.test(previous) || previous === written) return;
+  await git(['update-ref', PERSONAL_UPSTREAM_REF, previous, written], source);
 }
 
 export async function cancelUpstreamMerge(
@@ -260,12 +317,16 @@ export async function cancelUpstreamMerge(
         throw error;
       })
     ).trim();
-    if (!tip) return;
+    if (!tip) {
+      await restorePersonalUpstreamBaseline(source, state, git);
+      return;
+    }
   }
   if (!COMMIT.test(tip)) throw mergeError('unavailable');
   const worktrees = await git(['worktree', 'list', '--porcelain', '-z'], source);
   if (worktrees.split('\0').includes('branch ' + branchRef)) throw mergeError('busy');
   await git(['update-ref', '--no-deref', '-d', branchRef, tip], source);
+  await restorePersonalUpstreamBaseline(source, state, git);
 }
 
 export async function discardFeatureMerge(
@@ -320,6 +381,7 @@ export async function discardFeatureMerge(
     return false;
   if (!(await unregistered())) return false;
   if (tip) await git(['update-ref', '--no-deref', '-d', branchRef, tip], source);
+  await restorePersonalUpstreamBaseline(source, state, git);
   return true;
 }
 
@@ -382,7 +444,7 @@ export async function applyUpstreamMerge(
       if (missing.length) throw missingError(missing, result.commit);
     }
     try {
-      await git(['diff', '--check', state.upstreamCommit, result.commit], worktree);
+      await assertNoConflictMarkers(git, worktree, state.upstreamCommit, result.commit);
     } catch {
       throw mergeError('checksFailed');
     }
@@ -432,7 +494,7 @@ export async function applyUpstreamMerge(
     state.baselineTree ??
     (await git(['rev-parse', state.baselineCommit + '^{tree}'], worktree)).trim();
   try {
-    await git(['diff', '--check', before, tree], worktree);
+    await assertNoConflictMarkers(git, worktree, before, tree);
   } catch {
     throw mergeError('checksFailed');
   }
@@ -460,7 +522,7 @@ export async function applyUpstreamMerge(
   if (!isCurrent()) throw mergeError('busy');
   if (sourceTree !== tree) await applyContent(git, source, before, tree);
   await git(['update-ref', PERSONAL_UPSTREAM_REF, state.upstreamCommit], source);
-  const adopted = await commitPersonalFiles(git, source);
+  const adopted = await commitPersonalFiles(git, source, { adoptRecordedUpstream: true });
   return {
     ...state,
     status: 'merged',
@@ -606,7 +668,7 @@ export async function applyFeatureMerge(
   )
     throw mergeError('baselineChanged');
   await git(['merge-base', '--is-ancestor', state.baselineCommit!, candidate.commit], source);
-  await git(['diff', '--check', state.baselineTree!, candidate.tree], source);
+  await assertNoConflictMarkers(git, source, state.baselineTree!, candidate.tree);
   if (!isCurrent()) throw mergeError('busy');
   await git(
     ['update-ref', 'refs/cindy-make/features/' + state.id + '/after', candidate.commit],
@@ -823,7 +885,6 @@ async function startRebaseCandidate(
         'rebase.updateRefs=false',
         'rebase',
         '--no-autostash',
-        '--no-update-refs',
         '--signoff',
         '--onto',
         state.upstreamCommit,
