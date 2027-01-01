@@ -139,6 +139,11 @@ export function noteAppReplySuccess(deviceId: string, attempt: PeerUpstreamAttem
   notifyAppAnswered(deviceId);
 }
 
+export function notePermanentRejection(deviceId: string, attempt: PeerUpstreamAttemptFence): void {
+  if (acceptAppReply(deviceId, attempt)) appNotRunningDevicesStore.clear(deviceId);
+  clearPeerUpstreamBackoff(deviceId);
+}
+
 export function noteAppPush(deviceId: string): void {
   clearPeerUpstreamDisconnected(deviceId);
   notifyAppAnswered(deviceId);
@@ -204,6 +209,10 @@ export function clearPeerUpstreamDisconnected(deviceId: string, answered?: PeerU
     latestAppReplySentOrders.set(deviceId, ++appRequestSentSeq);
     appNotRunningDevicesStore.clear(deviceId);
   }
+  clearPeerUpstreamBackoff(deviceId);
+}
+
+export function clearPeerUpstreamBackoff(deviceId: string): void {
   const wasDisconnected = peerUpstreamDisconnectedByDevice.delete(deviceId);
   peerUpstreamGenerations.set(deviceId, ++peerUpstreamGenerationSeq);
   if (wasDisconnected) {

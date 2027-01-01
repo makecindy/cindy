@@ -55,8 +55,10 @@ import {
 import {
   capturePeerUpstreamAttempt,
   clearAllPeerUpstreamDisconnected,
+  clearPeerUpstreamBackoff,
   clearPeerUpstreamDisconnected,
   noteAppPush,
+  notePermanentRejection,
   isPeerUpstreamDisconnected,
   isPeerSteadilyUnavailableError,
   isPeerUpgradingError,
@@ -803,7 +805,7 @@ export function useDeviceLinkRemoteProjects(
           }
           if (isPermanentRemoteRejection(err)) {
             sessionsSubscribeRetry.delete(deviceId);
-            clearPeerUpstreamDisconnected(deviceId, upstreamFence);
+            notePermanentRejection(deviceId, upstreamFence);
           } else {
             sessionsSubscribeRetry.add(deviceId);
             if (isPeerUpstreamDisconnected(deviceId)) {
@@ -1563,7 +1565,9 @@ export function useDeviceLinkRemoteProjects(
         return;
       }
       if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
-      noteAppPush(push.deviceId);
+      const catalogExpired = readProviderMetadataContinuity(push.payload)?.remainingMs === 0;
+      if (catalogExpired) clearPeerUpstreamBackoff(push.deviceId);
+      else noteAppPush(push.deviceId);
       wakeArchivedRetriesRef.current();
       if (push.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) {
         if (push.ownerStamp) void refreshRecentWorkdirs(push.deviceId, true);
@@ -1669,7 +1673,7 @@ export function useDeviceLinkRemoteProjects(
         return;
       }
       if (!isModelCatalogSourceChange(push.channel) && push.channel !== PROVIDER_GROUP_IPC.CHANGED) return;
-      if (readProviderMetadataContinuity(push.payload)?.remainingMs === 0) {
+      if (catalogExpired) {
         void refreshRemoteCatalogSnapshot(push.deviceId, push.payload, { retireOnly: true });
         return;
       }

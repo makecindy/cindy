@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { appNotRunningDevicesStore } from '@/features/device-link/appNotRunningDevicesStore';
 import { clearAllPeerUpstreamDisconnected, clearPeerUpstreamDisconnected, noteAppPush } from '@/features/device-link/remoteChannelBackoff';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import type { DeviceLinkDeviceView } from '../../../../shared/deviceLinkIpc';
 import { useRemoteDeviceControlState } from '../useRemoteDeviceControlState';
 
@@ -43,6 +44,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   appNotRunningDevicesStore.clearAll();
+  revokedDevicesStore.clearAll();
   vi.useRealTimers();
 });
 
@@ -285,6 +287,28 @@ it.each([
   await advance(60_000);
   expect(marked()).toEqual([]);
   expect(invoke).toHaveBeenCalledTimes(asked);
+});
+
+it('stops asking a computer that revoked access and asks again once access is back', async () => {
+  failure = CLOSED;
+  const view = renderHook(() => useRemoteDeviceControlState(devices));
+  await advance(APP_NOT_RUNNING_CONFIRM_MS);
+  act(() => {
+    clearPeerUpstreamDisconnected('mac');
+    revokedDevicesStore.markRevoked('mac');
+  });
+  const asked = invoke.mock.calls.length;
+  await advance(30_000);
+  act(() => view.result.current.refreshActive());
+  await advance(0);
+  expect(invoke).toHaveBeenCalledTimes(asked);
+  failure = null;
+  act(() => {
+    revokedDevicesStore.clearRevoked('mac');
+    view.result.current.refreshActive();
+  });
+  await advance(0);
+  expect(view.result.current.activityById.mac?.runningTasks).toBe(2);
 });
 
 it('stops checking once the device page closes', async () => {

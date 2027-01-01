@@ -21,6 +21,7 @@ import {
   noteAppReplySuccess,
   subscribeAppAnswered,
 } from '@/features/device-link/remoteChannelBackoff';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { toast } from '@/lib/toast';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import { isUnsupportedControlError, remoteControlErrorMessage } from './remoteControlErrors';
@@ -297,6 +298,7 @@ export function useRemoteDeviceControlState(
   readAwaitedTaskCountRef.current = (deviceId) => {
     const lastReadAt = awaitingTaskCountRef.current.get(deviceId);
     if (!mountedRef.current || lastReadAt === undefined || Date.now() - lastReadAt < PROBE_COOLDOWN_MS) return;
+    if (revokedDevicesStore.has(deviceId)) return;
     if (!probeTargetsRef.current.some((item) => item.deviceId === deviceId)) return;
     awaitingTaskCountRef.current.set(deviceId, Date.now());
     void readMachineStatus(deviceId);
@@ -419,7 +421,8 @@ export function useRemoteDeviceControlState(
     for (const target of probeTargetsRef.current) {
       const known = activityRef.current[target.deviceId];
       const active = known && (known.sessions.length > 0 || (known.runningTasks ?? 0) > 0);
-      if (active || appNotRunning.has(target.deviceId) || awaitingTaskCountRef.current.has(target.deviceId)) void probeDevice(target);
+      const awaiting = awaitingTaskCountRef.current.has(target.deviceId) && !revokedDevicesStore.has(target.deviceId);
+      if (active || appNotRunning.has(target.deviceId) || awaiting) void probeDevice(target);
     }
   }, [probeDevice]);
 
