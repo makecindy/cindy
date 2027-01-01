@@ -13124,6 +13124,44 @@ describe('AgentInputCoordinator send transaction', () => {
     },
   );
 
+  it('does not run a stopped pre-persist turn again when the stop keeps the queue without pausing it', async () => {
+    const h = createHarness();
+    h.setAgentKind('acp');
+    const sid = 'pre-persist-stop-keep-queue-unpaused';
+    const first = makeItem('m1-stopped', 'stopped message');
+    const tail = makeItem('m2-tail', 'queued follow-up');
+    const materializeStarted = deferred<void>();
+    const materializeGate = deferred<void>();
+    const abortGate = deferred<void>();
+
+    h.sendToAgent.mockImplementationOnce(async (_id, _message, _opts, sendOpts) => {
+      materializeStarted.resolve();
+      await materializeGate.promise;
+      expect(sendOpts.signal?.aborted).toBe(true);
+      return sessionDispatchFailure(`SEND/${sid}/materialize`);
+    });
+    h.abortSession.mockImplementationOnce(async () => {
+      await abortGate.promise;
+    });
+    h.reconcileTurnIdle.mockReturnValue(true);
+
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, first);
+    await materializeStarted.promise;
+    h.coordinator.enqueue(sid, tail);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: false });
+
+    abortGate.resolve();
+    await flush();
+    materializeGate.resolve();
+    await flush();
+
+    const messagesSent = h.sendToAgent.mock.calls.map((call) => (call[1] as { content?: string }).content);
+    expect(messagesSent).not.toContain(undefined);
+    expect(messagesSent.filter((content) => content === 'stopped message')).toHaveLength(1);
+    expect(latestProjection(h.projections).pendingQueue.map((item) => item.clientId)).not.toContain(first.clientId);
+  });
+
   it('returns an unpersisted stopped turn to the paused queue once sendToAgent confirms cancellation after vendor turn reservation', async () => {
     const h = createHarness();
     h.setAgentKind('acp');

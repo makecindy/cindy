@@ -12746,6 +12746,9 @@ export class AgentInputCoordinator {
         this.notifyUndispatchedUserTurn(sessionId, member, 'cancelled');
       } else if (
         active.stopPreservedQueue === true &&
+        // Only a stop that also paused the queue keeps the stopped message; without the
+        // pause, putting it back at the front would let the drain run it again.
+        active.stopPauseResumeEpoch !== undefined &&
         !active.persisting &&
         !isRemoteExecBackgroundWakeupClientId(member.clientId)
       ) {

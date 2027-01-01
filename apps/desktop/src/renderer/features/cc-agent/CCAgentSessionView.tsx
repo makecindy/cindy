@@ -2858,9 +2858,11 @@ function CCAgentSessionContent({
   const requestRecovery = useCallback(async (run: () => Promise<unknown>) => {
     if (!sessionId) return;
     setRecoveringSessionId(sessionId);
+    const endRecoveryWindow = makerChatStore.beginRecoveryWindow(sessionId);
     try {
       await run();
     } finally {
+      endRecoveryWindow();
       setRecoveringSessionId((current) => current === sessionId ? null : current);
     }
   }, [sessionId]);

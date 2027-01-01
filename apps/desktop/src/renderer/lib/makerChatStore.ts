@@ -4146,6 +4146,8 @@ function setTimeoutRecoveryState(sessionId: string, next: 'ready' | 'stopped' | 
     if (!record.timeoutRecovery) continue;
     pauseChanged ||= (record.timeoutRecovery === 'stopped') !== (next === 'stopped');
     record.timeoutRecovery = next;
+    // Continuing (resume or a new message) drops a pending stop on a recovered send.
+    if (next !== 'stopped') record.stopOnArrival = undefined;
   }
   if (!pauseChanged) return;
   lightSnapshotCache.delete(sessionId);
@@ -18932,8 +18934,32 @@ function settleLocalEnqueue(sessionId: string, entry: LocalEnqueue): void {
 function stopSendsOnArrival(sessionId: string, opts: StopSessionOpts): void {
   for (const entry of localEnqueuesInFlight.get(sessionId) ?? []) entry.stopOnArrival = opts;
   for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
-    if (!record.accepted && !record.localDelivery && !record.timeoutRecovery) record.stopOnArrival = opts;
+    // A held ('stopped') record is already paused by an earlier stop; every other unaccepted send
+    // (including unconfirmed or timed-out ones) can still be accepted later and must be stopped then.
+    if (!record.accepted && record.timeoutRecovery !== 'stopped') record.stopOnArrival = opts;
   }
+}
+
+// Continue/Retry show Stop while the view is still preparing the recovery (for example rebuilding
+// the subscription session). A Stop pressed in that window must cancel the recovery, not race it.
+const recoveryWindows = new Map<string, { count: number; stopped: boolean }>();
+
+function beginRecoveryWindow(sessionId: string): () => void {
+  const entry = recoveryWindows.get(sessionId) ?? { count: 0, stopped: false };
+  if (entry.count === 0) entry.stopped = false;
+  entry.count += 1;
+  recoveryWindows.set(sessionId, entry);
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    entry.count -= 1;
+    if (entry.count <= 0 && recoveryWindows.get(sessionId) === entry) recoveryWindows.delete(sessionId);
+  };
+}
+
+function isRecoveryStopped(sessionId: string): boolean {
+  return recoveryWindows.get(sessionId)?.stopped === true;
 }
 
 function forgetStopsOnArrival(sessionId: string): void {
@@ -18950,6 +18976,8 @@ function stopArrivedSend(sessionId: string, clientId: string, opts: StopSessionO
 
 function stopSession(sessionId: string, opts?: StopSessionOpts): void {
   if (!sessionId) return;
+  const recoveryEntry = recoveryWindows.get(sessionId);
+  if (recoveryEntry) recoveryEntry.stopped = true;
   stopSendsOnArrival(sessionId, {
     keepQueue: opts?.keepQueue,
     pauseQueue: opts?.pauseQueue,
@@ -19350,7 +19378,7 @@ function retryLastError(
   expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
   opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
 ): Promise<void> {
-  if (!sessionId) return Promise.resolve();
+  if (!sessionId || isRecoveryStopped(sessionId)) return Promise.resolve();
   const clickedState = sessions.get(sessionId);
   const hostReceipt = hostErrorReceiptRequired(sessionId);
   const expectedTailRecoveryId = hostReceipt && !clickedState?.errorPersistId
@@ -21313,7 +21341,11 @@ import { isContinuationMessage, parseInputHandoffEndRecord } from '@cindy/maker-
 export { UI_ACTION_TRIGGER_PREFIX };
 
 function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
+  if (isRecoveryStopped(sessionId)) return Promise.resolve();
   _disposedLiveErrorIntents.delete(sessionId);
+  // Tracked from the start (including session lookup) so a Stop pressed while the continuation is
+  // still being prepared or sent is applied when it arrives instead of being lost.
+  const localEnqueue = trackLocalEnqueue(sessionId, '');
   const state = getOrCreateState(sessionId);
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
   const triggerApi = remoteDeviceId ? makerApiForDevice(remoteDeviceId) : makerApiFor(sessionId);
@@ -21326,6 +21358,7 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
       return null;
     })
     .then((session) => {
+      if (localEnqueue.stopOnArrival) return;
       if (!session?.workingDir) {
         const sendDirect = (ackInterruptedTurnOnDispatch = false) =>
           triggerApi
@@ -21337,6 +21370,7 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
               if (result.accepted === false) {
                 throw new Error(result.reason ?? 'Maker send was not accepted before dispatch');
               }
+              if (localEnqueue.stopOnArrival) requestSessionStop(sessionId, localEnqueue.stopOnArrival);
             });
         if (syntheticTriggerKind(prompt) !== 'continue') return sendDirect();
         return sendDirect(true).then(() => {
@@ -21367,6 +21401,7 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
           : {}),
         ...(session.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
       };
+      localEnqueue.clientId = queued.clientId;
       markLocalSentUserMessage(sessionId, queued.clientId);
       if (!sessions.get(sessionId)?.agentStatus.isRunning) markSessionStarting(sessionId, queued.clientId);
       const operation = beginInputProjectionOperation(sessionId, remoteDeviceId);
@@ -21374,6 +21409,9 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
         .enqueue(sessionId, queued, { sendAtMs: Date.now() })
         .then((projection) => {
           applyInputProjectionOperationResponse(sessionId, operation, projection);
+          if (localEnqueue.stopOnArrival && isDataOwnerGenerationCurrent(operation.dataOwner)) {
+            stopArrivedSend(sessionId, queued.clientId, localEnqueue.stopOnArrival);
+          }
         }, (err) => {
           if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
           throw err;
@@ -21382,7 +21420,8 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
     .catch((err) => {
       log.warn('sendUiTrigger failed', err);
       throw err instanceof Error ? err : new Error(String(err));
-    });
+    })
+    .finally(() => settleLocalEnqueue(sessionId, localEnqueue));
 }
 
 function sendUiTrigger(sessionId: string, prompt: string): Promise<void> {
@@ -21757,6 +21796,7 @@ export const makerChatStore = {
   steerQueuedMessage,
   resendBlockedMessage,
   sendUiTrigger,
+  beginRecoveryWindow,
   stopSession,
   popQueueTail,
   setQueueExpanded,
