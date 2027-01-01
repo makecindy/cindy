@@ -12,7 +12,7 @@ import { deviceSharePolicySchema, type DeviceShareList, type DeviceShareView } f
 import { readDeviceShareSource } from '../../../../desktop/src/main/device-link/deviceShareManagementCore.js';
 import { captureSharedTaskNetwork } from '../shared-task-network.js';
 import { openHostGuestClient } from '../../shared-tasks.js';
-import { agentNetShareOriginKey, createHostAgentNetShareRoutes } from './agentNetShareRoutesCore.js';
+import { afterVaultChange, agentNetShareOriginKey, createHostAgentNetShareRoutes } from './agentNetShareRoutesCore.js';
 import type { DeviceShareRecovery } from './deviceShareOwnerCore.js';
 
 const api = '/api/device-link/device-shares';
@@ -244,6 +244,7 @@ export function createDeviceShareGuest(p: {
     const pending = [...sources.values()];
     const unread: string[] = [];
     let partial = false;
+    let available = false;
     let cursor = 0;
     await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
       while (cursor < pending.length) {
@@ -253,7 +254,8 @@ export function createDeviceShareGuest(p: {
         const rows = await listing;
         ctx.check();
         current();
-        if (!rows) partial = true;
+        if (rows) available = true;
+        else partial = true;
         for (const row of rows ?? []) {
           if (ctx.vault.route('device-share', row.shareId)) continue;
           const saved = ctx.vault.rememberGuest({ ...source, hostDeviceId: row.hostDeviceId, resourceId: row.shareId }, row.memberId);
@@ -261,7 +263,6 @@ export function createDeviceShareGuest(p: {
         }
       }
     }));
-    let available = false;
     const views: DeviceShareView[] = [];
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(known.length, 4) }, async () => {
@@ -282,7 +283,10 @@ export function createDeviceShareGuest(p: {
         const row = rows.find(m => m.shareId === route.resourceId);
         if (!row || !matches(route, row)) {
           slots.get(route.resourceId)?.dispose();
-          ctx.vault.retireGuest('device-share', route.resourceId);
+          afterVaultChange(() => {
+            const latest = ctx.vault.route('device-share', route.resourceId);
+            if (latest?.memberId === route.memberId && latest?.seed === route.seed) ctx.vault.retireGuest('device-share', route.resourceId);
+          });
           continue;
         }
         const peerId = deviceShareHostPeer(row.shareId, row.hostDeviceId);
