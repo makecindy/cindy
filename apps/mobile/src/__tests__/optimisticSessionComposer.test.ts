@@ -27,8 +27,9 @@ describe('mobile optimistic composer while session is not ready', () => {
   it('waits for committed draft ownership recovery before submitting the visible draft', () => {
     const source = readSource(SCREEN);
     const send = source.slice(source.indexOf('  async function send(options:'));
-    expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeGreaterThan(0);
-    expect(send.indexOf('if (!composerDraftHydrated) return;')).toBeLessThan(send.indexOf('const documentAtSend ='));
+    const hydratedGate = send.indexOf('if (!composerDraftHydrated || !confirmNewInputTarget(true)) return;');
+    expect(hydratedGate).toBeGreaterThan(0);
+    expect(hydratedGate).toBeLessThan(send.indexOf('const documentAtSend ='));
     const recovery = source.match(/void reconcileMobileOutboxDrafts[^\n]*/)?.[0];
     expect(recovery).toBe("void reconcileMobileOutboxDrafts(sessionId, deviceId, t('session.screen.operationFailed')).then((recoveredSendAt) => Promise.all([");
   });
@@ -180,7 +181,9 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(source).toContain('const useDurableOutbox = outboxEligible && !earlyLocalCommand && !earlyDesktopCommand && !legacyPlanRequiresLiveDispatch');
     expect(source).toContain('if (!dispatchBlockedAtSend && !currentSession.workingDir) {');
     const branch = source.slice(source.indexOf('if (useLocalOutbox) {'));
-    expect(branch.indexOf('await mobileDurableOutbox.add(record)')).toBeLessThan(branch.indexOf('applyComposerDocument(documentAfterOptimisticClear)'));
+    const persist = branch.indexOf('await mobileDurableOutbox.add(record, undefined, guardBeforeWrite)');
+    expect(persist).toBeGreaterThanOrEqual(0);
+    expect(persist).toBeLessThan(branch.indexOf('applyComposerDocument(documentAfterOptimisticClear)'));
   });
 
   it('keeps legacy Plan out of deferred delivery without affecting the modern Plan path', () => {
