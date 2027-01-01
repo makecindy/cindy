@@ -43,12 +43,27 @@ it('leaves the task logs final and stays on the same day once the logs are seale
     await remove(...args);
     removing--;
   });
+  let trimming = 0;
+  const unlink = fs.promises.unlink.bind(fs.promises);
+  vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+    trimming++;
+    // real-wait: hold a real removal of an expired task log open while the logs are being sealed
+    await delay(200);
+    await unlink(file);
+    trimming--;
+  });
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 31, 23, 59, 50) });
   initLogger({ isDev: false, level: 'trace', logDir: root });
+  const expired = ['2020-01-01.ndjson', '2020-01-02.ndjson'].map((name) => path.join(sessions, session(0), name));
+  fs.mkdirSync(path.join(sessions, session(0)), { recursive: true });
+  for (const file of expired) fs.writeFileSync(file, '{}\n');
   for (let index = 0; index < 40; index++) createLogger(`maker/s:${session(index)}`).info('running');
+  await vi.waitFor(() => expect(trimming).toBe(1));
   await vi.waitFor(() => expect(removing).toBe(1));
   await sealLogsForExit();
   expect(removing).toBe(0);
+  expect(trimming).toBe(0);
+  expect(expired.filter((file) => fs.existsSync(file))).toHaveLength(1);
   const removed = removal.mock.calls.length;
   expect(removed).toBeLessThan(60);
   const sealed = tree(sessions);

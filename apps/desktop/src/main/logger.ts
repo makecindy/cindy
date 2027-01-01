@@ -125,6 +125,7 @@ const sessionSlots = new Map<string, DailySlot>();
 const sessionStreams = new Set<fs.WriteStream>();
 let logsSealed = false;
 let sessionCleanup: Promise<void> | undefined;
+const dailyCleanups = new Set<Promise<void>>();
 let logRootDir = '';
 let userDataLogsPointerDir = '';
 const CURRENT_MAIN_LOG_POINTER = 'current.log';
@@ -528,6 +529,7 @@ async function cleanupOldDailyLogs(dir: string, prefix: string, ext: string): Pr
   try { files = await fs.promises.readdir(dir); } catch { return; }
   const cutoff = Date.now() - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   for (const f of files) {
+    if (logsSealed) return;
     if (!f.startsWith(prefix) || !f.endsWith(ext)) continue;
     const dateStr = f.slice(prefix.length, f.length - ext.length);
     const t = Date.parse(`${dateStr}T00:00:00`);
@@ -990,7 +992,8 @@ function ensureDailySlot(slot: DailySlot, now: Date): void {
     reportSlotFailure(slot, 'open', err);
   }
   if (slot === mainSlot && !slot.sentinelWritten) writeRecordFormatSentinel(slot);
-  void cleanupOldDailyLogs(slot.dir, slot.prefix, slot.ext);
+  const cleanup = cleanupOldDailyLogs(slot.dir, slot.prefix, slot.ext).finally(() => { dailyCleanups.delete(cleanup); });
+  dailyCleanups.add(cleanup);
 }
 
 function sessionAgentSlot(sessionId: string): DailySlot | null {
@@ -1019,7 +1022,7 @@ function sessionAgentSlot(sessionId: string): DailySlot | null {
 export async function sealLogsForExit(): Promise<void> {
   logsSealed = true;
   sessionSlots.clear();
-  await Promise.all([sessionCleanup, ...[...sessionStreams].map(stream => new Promise<void>(resolve => {
+  await Promise.all([sessionCleanup, ...dailyCleanups, ...[...sessionStreams].map(stream => new Promise<void>(resolve => {
     stream.once('close', resolve);
     stream.end();
   }))]);
