@@ -7,7 +7,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { withOpenedShareKey } from '@/lib/localPathResolver';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { freshMediaUrl } from '../../../../../shared/mediaReload';
-import { isRemoteMediaUrl } from '../../../../../shared/remoteMediaUrl';
+import { isRemoteMediaUrl, toRequestedRemoteMediaUrl } from '../../../../../shared/remoteMediaUrl';
 import type { SidebarMediaPreview } from '../../../../../shared/sidebarMediaPreview';
 import type { TabKindBodyProps } from '../../types';
 
@@ -147,7 +147,7 @@ export function MediaPreviewTabBody({
             onClick={() => setActualSize(!actualSize)}
           >
             <img
-              src={src}
+              src={toRequestedRemoteMediaUrl(src)}
               alt={state.name}
               className={actualSize ? 'max-w-none' : 'h-full w-full object-contain'}
               onError={() => setFailed(true)}

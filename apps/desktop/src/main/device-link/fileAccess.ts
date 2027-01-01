@@ -58,6 +58,7 @@ export function readRemoteDeviceFile(
     fallback?: () => Promise<DeviceFileResult>;
     assertCacheCurrent?: () => void;
     yieldsToReads?: boolean;
+    scheduleRevalidation?: (revalidate: () => Promise<void>) => void;
   } = {},
 ) {
   const normalizedPreview = options.preview ? parseFilePeerPreview(options.preview) : undefined;
@@ -169,6 +170,7 @@ export function readRemoteDeviceFile(
         }
         remember(result);
       },
+      scheduleRevalidation: options.scheduleRevalidation,
     },
     inline: () => fetch(true),
     revalidate: () => fetch(true, true),

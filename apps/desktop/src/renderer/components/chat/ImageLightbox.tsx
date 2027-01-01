@@ -57,6 +57,7 @@ import {
   nextRemoteMediaManualRetryToken,
   parseRemoteMediaUrl,
   toRemoteMediaManualRetryUrl,
+  toRequestedRemoteMediaUrl,
 } from '../../../shared/remoteMediaUrl';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { openFileInSidebarFileBrowser } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
@@ -1525,7 +1526,7 @@ function ImageLightboxContent({
         <img
           key={`${retryVersion}:${itemImage.revision}:${previewImgSrc === undefined}`}
           ref={imgRef}
-          src={previewImgSrc}
+          src={previewImgSrc && toRequestedRemoteMediaUrl(previewImgSrc)}
           alt=""
           draggable={false}
           style={{

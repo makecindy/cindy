@@ -20,6 +20,7 @@ import {
   parseRemoteMediaUrl,
   stripRemoteMediaPreview,
   stripRemoteMediaRetry,
+  toRequestedRemoteMediaUrl,
 } from '../../../../shared/remoteMediaUrl';
 
 vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
@@ -414,13 +415,13 @@ describe('shared production image interactions', () => {
     const remoteSrc = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, managed);
     render(<ImageLightbox src={remoteSrc} onClose={vi.fn()} />);
     const img = document.querySelector('[data-lightbox-layer] img')!;
-    expect(img.getAttribute('src')).toBe(remoteSrc);
+    expect(img.getAttribute('src')).toBe(toRequestedRemoteMediaUrl(remoteSrc));
     fireEvent.error(img);
     fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.retry') }));
     await waitFor(() => {
       const retried = document.querySelector('[data-lightbox-layer] img')?.getAttribute('src') ?? '';
       expect(parseRemoteMediaManualRetry(retried)).toBeTruthy();
-      expect(stripRemoteMediaRetry(retried)).toBe(remoteSrc);
+      expect(stripRemoteMediaRetry(retried)).toBe(toRequestedRemoteMediaUrl(remoteSrc));
     });
     fireEvent.click(screen.getByRole('button', { name: label('chat.media.saveAs') }));
     await waitFor(() => expect(save).toHaveBeenCalledWith({ url: remoteSrc }));
