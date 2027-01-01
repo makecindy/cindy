@@ -587,7 +587,7 @@ export function registerVoiceConversationIpc(deps: {
         const selection = value === null ? null : normalizeVoiceConversationSelection(value);
         if (selection === undefined) throwIpcError('INVALID_PARAMS', 'Invalid speech selection');
         if (selection?.speed !== undefined) resolveSpeechConnection(catalogDeps(), selection);
-        patch.conversationSelections = updateCompanionVoicePreference(settings, botId, selection);
+        Object.assign(patch, updateCompanionVoicePreference(settings, botId, selection));
       }
       if (sentencePlayback !== undefined) {
         if (sentencePlayback !== null && typeof sentencePlayback !== 'boolean')

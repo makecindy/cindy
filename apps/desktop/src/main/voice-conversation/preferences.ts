@@ -377,7 +377,7 @@ export function updateCompanionVoicePreference(
   settings: VoiceInputSettings,
   botId: string,
   selection: VoiceConversationSelection | null,
-): Record<string, VoiceConversationSelection | null> {
+): Partial<VoiceInputSettings> {
   const map = normalizeVoiceConversationPreferences(settings.conversationSelections);
   if (selection || settings.conversationSelection)
     Object.defineProperty(map, botId, {
@@ -387,7 +387,16 @@ export function updateCompanionVoicePreference(
       writable: true,
     });
   else delete map[botId];
-  return map;
+  const patch: Partial<VoiceInputSettings> = { conversationSelections: map };
+  if (!selection) return patch;
+  const overrides = normalizeCompanionVoiceOverrides(settings.companionVoiceOverrides);
+  if (!Object.hasOwn(overrides, botId) || !overrides[botId].speechVoice) return patch;
+  const override = overrides[botId];
+  delete override.speechVoice;
+  delete override.speechModelKey;
+  delete override.speechProtocol;
+  if (!Object.keys(override).length) delete overrides[botId];
+  return { ...patch, companionVoiceOverrides: overrides };
 }
 
 const KNOWN_OPENAI_REALTIME_VOICES = new Set(

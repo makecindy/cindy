@@ -256,7 +256,9 @@ it.each([false, true])('uses saved speech settings for reply synthesis (prior vo
   await call('set-global-speech', base);
   if (prior) await call('set-companion-override', 'bot', { speechVoice: 'coral', speechProtocol: 'openai' });
   await call('set-preference', 'bot', saved);
-  await expect(call('preference', 'bot')).resolves.toMatchObject({ selection: saved });
+  const pref = await call('preference', 'bot');
+  expect(pref).toMatchObject({ selection: saved });
+  expect(pref).not.toHaveProperty('companionOverride');
   h.queryOne.mockResolvedValueOnce({ content: 'Saved answer', agentMeta: '{"turnCompleted":true}' });
   vi.mocked(outboundFetch).mockResolvedValueOnce(new Response(new Uint8Array([0, 1]), {
     headers: { 'Content-Type': 'audio/pcm' },
@@ -274,6 +276,23 @@ it.each([false, true])('uses saved speech settings for reply synthesis (prior vo
   } finally {
     await bridge.handleInvoke('phone', { op: 'end', callId: 'read' }, push);
   }
+});
+
+it('clears only the saved companion speech override and preserves realtime and sentence settings', async () => {
+  const realtime = {
+    mode: 'realtime', realtimeVoice: 'marin', realtimeProtocol: 'openai-realtime', realtimeModelKey: 'live',
+  };
+  const speech = { speechVoice: 'coral', speechProtocol: 'openai', speechModelKey: 'old' };
+  await call('set-companion-override', 'bot', { ...realtime, ...speech });
+  await call('set-companion-override', 'other', speech);
+  await call('set-preference', 'bot', undefined, false);
+  await expect(call('preference', 'bot')).resolves.toMatchObject({ companionOverride: { ...realtime, ...speech } });
+  const saved = { modelId: 'voice-test', voice: 'nova' };
+  await call('set-preference', 'bot', saved);
+  const pref = await call('preference', 'bot');
+  expect(pref).toMatchObject({ selection: saved, sentencePlayback: false });
+  expect(pref).toHaveProperty('companionOverride', realtime);
+  await expect(call('preference', 'other')).resolves.toMatchObject({ companionOverride: speech });
 });
 
 it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {

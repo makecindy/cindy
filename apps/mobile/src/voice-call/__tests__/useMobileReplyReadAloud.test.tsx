@@ -75,9 +75,10 @@ it.each([false, true])('stops earlier reply playback and ignores late audio (pla
   ]);
 });
 
-async function deliver(index: number) {
+async function deliver(index: number, samples = 1) {
   await act(async () => { h.subscribe.mock.calls[index][0]('phone-host', { callId: 'call', event: {
-    type: 'realtime-audio-chunk', seq: 0, pcmBase64: 'AAA=', sampleRate: 24000, itemId: String(index), done: true,
+    type: 'realtime-audio-chunk', seq: 0, pcmBase64: Buffer.alloc(samples * 2).toString('base64'),
+    sampleRate: 24000, itemId: String(index), done: true,
   } }); });
 }
 
@@ -118,15 +119,18 @@ it('starts each segment before requesting just one successor and waits for host 
   expect(current()?.messageId).toBeNull();
 });
 
-it('finishes the playing segment and reports a failed prefetch once without retrying', async () => {
+it('lets a long segment finish after prefetch fails without pinging the ended call', async () => {
+  vi.useFakeTimers();
   h.subscribe.mockReturnValue(() => {});
   const { current, invoke, failed } = await mount(true);
   invoke.mockImplementation(async (_device, _channel, [req]) => {
-    if (req.op === 'read-segment' && req.index === 1) throw new Error('call_ended');
+    if (req.op === 'ping' || (req.op === 'read-segment' && req.index === 1)) throw new Error('call_ended');
     return { count: 3 };
   });
   await act(async () => { void current()?.start('reply'); });
-  await deliver(0);
+  await deliver(0, 24000 * 35);
+  await act(async () => { await vi.advanceTimersByTimeAsync(35000); });
+  expect(current()?.messageId).toBe('reply');
   expect(h.release).not.toHaveBeenCalled();
   expect(failed).not.toHaveBeenCalled();
   await finish(0);
@@ -135,6 +139,36 @@ it('finishes the playing segment and reports a failed prefetch once without retr
   expect(invoke.mock.calls.map(call => call[2][0].op)).toEqual([
     'probe', 'open-reply', 'read-segment', 'read-segment', 'end',
   ]);
+});
+
+it.each(['resolve', 'reject'])('ignores a pending ping that settles after prefetch fails (%s)', async outcome => {
+  vi.useFakeTimers();
+  h.subscribe.mockReturnValue(() => {});
+  const { current, invoke, failed } = await mount(true);
+  let finishPing = () => {};
+  const pending = new Promise<void>(resolve => { finishPing = resolve; });
+  invoke.mockImplementation(async (_device, _channel, [req]) => {
+    if (req.op === 'ping') {
+      await pending;
+      if (outcome === 'reject') throw new Error('call_ended');
+    }
+    return { count: 3 };
+  });
+  await act(async () => { void current()?.start('reply'); });
+  await deliver(0, 24000 * 35);
+  await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+  expect(invoke.mock.calls.at(-1)?.[2][0].op).toBe('ping');
+  await act(async () => {
+    h.subscribe.mock.calls[1][0]('phone-host', { callId: 'call', event: { type: 'ended' } });
+  });
+  await act(async () => { finishPing(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+  expect(invoke.mock.calls.filter(call => call[2][0].op === 'ping')).toHaveLength(1);
+  expect(h.release).not.toHaveBeenCalled();
+  expect(failed).not.toHaveBeenCalled();
+  await finish(0);
+  expect(failed).toHaveBeenCalledOnce();
+  expect(current()?.messageId).toBeNull();
 });
 
 it.each(['stop', 'page', 'disconnect', 'record'])('discards queued and late audio on %s', async reason => {

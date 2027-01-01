@@ -26,7 +26,7 @@ it('persists each companion independently, preserves legacy inheritance, and del
   const update = (id: string, value: typeof a | null) => {
     settings = normalizeVoiceInputSettings({
       ...settings,
-      conversationSelections: updateCompanionVoicePreference(settings, id, value),
+      ...updateCompanionVoicePreference(settings, id, value),
     });
   };
   update('bot-a', a);
@@ -149,7 +149,7 @@ it('resolves a later full speech selection after reload and still follows subseq
     settings, botId, realtimeModels: [], speechModels: models,
   }).speechSelection;
   settings = normalizeVoiceInputSettings(JSON.parse(JSON.stringify({
-    ...settings, conversationSelections: updateCompanionVoicePreference(settings, 'bot', saved),
+    ...settings, conversationSelections: { bot: saved },
   })));
   expect(resolve('bot')).toMatchObject(saved);
   expect(resolve('other')).toMatchObject({ ...global, voice: 'coral' });
@@ -240,7 +240,7 @@ it.each(['qwen-tts', 'dashscope-tts'] as const)(
     expect(companionVoicePreference(settings, 'native').selection).toEqual(choice);
     const reset = normalizeVoiceInputSettings({
       ...settings,
-      conversationSelections: updateCompanionVoicePreference(settings, 'native', null),
+      ...updateCompanionVoicePreference(settings, 'native', null),
     });
     expect(companionVoicePreference(reset, 'native').selection).toBeNull();
     expect(companionVoicePreference(reset, 'existing').selection).toEqual(b);

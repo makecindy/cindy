@@ -70,13 +70,15 @@ export function useMobileReplyReadAloud(options: {
       setPlayback(null);
       if (opened) await end();
     } };
+    let prefetchFailed = false;
+    const needsLease = () => active.current === run && !prefetchFailed;
     const renewLease = async () => {
-      if (active.current !== run) return;
+      if (!needsLease()) return;
       try {
         await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [{ op: 'ping', callId }], { noResultCache: true });
-        if (active.current === run) keepalive = setTimeout(renewLease, REMOTE_VOICE_CALL_PING_INTERVAL_MS);
+        if (needsLease()) keepalive = setTimeout(renewLease, REMOTE_VOICE_CALL_PING_INTERVAL_MS);
       } catch {
-        if (active.current === run) {
+        if (needsLease()) {
           failed.current();
           await run.stop();
         }
@@ -115,7 +117,11 @@ export function useMobileReplyReadAloud(options: {
             if (index + 1 >= count) return;
             next = Promise.resolve(transferred)
               .then(() => active.current === run ? receive(index + 1) : null)
-              .catch(() => null);
+              .catch(() => {
+                prefetchFailed = true;
+                clearTimeout(keepalive);
+                return null;
+              });
           },
         });
         cancelPlayer = playing.cancel;
