@@ -546,7 +546,7 @@ vi.mock('@/session/useMobileLocalAttachments', () => ({
     return {
       pendingUploads, pastePlaceholderCount: 0, getUploadedAttachmentId: () => undefined,
       addImages: h.local.addImages, addDocument: h.local.addDocument, addPastedImages: h.local.addPastedImages,
-      beginPastePlaceholders: h.local.beginPastePlaceholders, failPastePlaceholders: h.local.failPastePlaceholders, settlePastePlaceholders: h.local.settlePastePlaceholders, enqueueUploads: h.local.enqueueUploads,
+      beginPastePlaceholders: h.local.beginPastePlaceholders, failPastePlaceholders: h.local.failPastePlaceholders, clearPastePlaceholders: h.local.clearPastePlaceholders, enqueueUploads: h.local.enqueueUploads,
       removePendingUpload: h.local.removePendingUpload, retryPendingUpload: vi.fn(),
       waitForPendingUploads: h.local.wait, releaseUploadedSources: h.local.release, getPendingUploadCount: () => pendingUploads.length,
       insertUploadedAttachment: (current: any[], attachment: any) => [...current, attachment],
@@ -760,7 +760,7 @@ beforeEach(() => {
   h.local = {
     options: null, setPending: null,
     addImages: vi.fn(), addDocument: vi.fn(), addPastedImages: vi.fn(), enqueueUploads: vi.fn(),
-    beginPastePlaceholders: vi.fn(), failPastePlaceholders: vi.fn(), settlePastePlaceholders: vi.fn(),
+    beginPastePlaceholders: vi.fn(), failPastePlaceholders: vi.fn(), clearPastePlaceholders: vi.fn(),
     removePendingUpload: vi.fn(), release: vi.fn(), wait: vi.fn(async () => ({ failedCount: 0 })),
   };
   h.confirm.mockResolvedValue(true);
@@ -3259,17 +3259,23 @@ describe('group attachments', () => {
     expect(byId('botGroup.composer.more')?.disabled).toBe(true);
   });
 
-  it.each(['completes', 'fails'] as const)('settles an in-flight paste placeholder when the composer goes offline before the paste %s', async (outcome) => {
+  it.each(['completes', 'fails'] as const)('clears in-flight paste placeholders when the composer goes offline before the paste %s', async (outcome) => {
     h.chat.server = true;
     const data = group({ supportsAttachments: true });
     await render(data, 'ready', 'm1', '');
     await act(async () => h.row.onPasteImagesLoading(1));
     expect(h.local.beginPastePlaceholders).toHaveBeenCalledWith(1);
+    expect(h.local.clearPastePlaceholders).not.toHaveBeenCalled();
     h.chat.online = false;
     await render(data, 'ready', 'm1', '');
-    if (outcome === 'completes') await act(async () => h.row.onPasteImages(['file:///cache/cindy-composer-paste-late.png']));
-    else await act(async () => h.row.onPasteImagesLoadFailed());
-    expect(h.local.settlePastePlaceholders).toHaveBeenCalledOnce();
+    expect(h.local.clearPastePlaceholders).toHaveBeenCalledOnce();
+    if (outcome === 'completes') {
+      await act(async () => h.row.onPasteImages(['file:///cache/cindy-composer-paste-late.png']));
+      expect(h.deleted).toEqual(['file:///cache/cindy-composer-paste-late.png']);
+    } else {
+      await act(async () => h.row.onPasteImagesLoadFailed());
+    }
+    expect(h.local.clearPastePlaceholders).toHaveBeenCalledOnce();
     expect(h.local.failPastePlaceholders).not.toHaveBeenCalled();
     expect(h.local.addPastedImages).not.toHaveBeenCalled();
   });

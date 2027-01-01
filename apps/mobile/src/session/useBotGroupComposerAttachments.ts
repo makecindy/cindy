@@ -156,7 +156,7 @@ export function useBotGroupComposerAttachments({ deviceId, upload, onPicked }: {
     getPendingUploadCount,
     beginPastePlaceholders: local.beginPastePlaceholders,
     failPastePlaceholders: local.failPastePlaceholders,
-    settlePastePlaceholders: local.settlePastePlaceholders,
+    clearPastePlaceholders: local.clearPastePlaceholders,
     dropPastedImages,
     removeAttachment,
     removePendingUpload: local.removePendingUpload,

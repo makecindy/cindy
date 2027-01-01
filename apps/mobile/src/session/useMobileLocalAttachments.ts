@@ -92,7 +92,7 @@ export interface UseMobileLocalAttachmentsResult {
   imageSelectionRevision: number;
   beginPastePlaceholders: (count: number) => void;
   failPastePlaceholders: () => void;
-  settlePastePlaceholders: () => void;
+  clearPastePlaceholders: () => void;
   addImages: (source: 'library' | 'camera') => Promise<void>;
   addDocument: () => Promise<void>;
   addPastedImages: (uris: string[]) => Promise<void>;
@@ -394,10 +394,22 @@ export function useMobileLocalAttachments(
     optionsRef.current.onError(t('composer.upload.clipboardReadFailed'));
   };
 
-  const settlePastePlaceholders = () => {
-    if (!isAttachmentScopeActive()) return;
-    shiftPastePlaceholderBatch();
-  };
+  const clearPastePlaceholders = useCallback(() => {
+    if (
+      pastePlaceholderBatchesRef.current.length === 0
+      && !pastePlaceholderTimerRef.current
+      && pastePlaceholderWaitersRef.current.length === 0
+    ) return;
+    pastePlaceholderBatchesRef.current = [];
+    setPastePlaceholderCount(0);
+    if (pastePlaceholderTimerRef.current) {
+      clearTimeout(pastePlaceholderTimerRef.current);
+      pastePlaceholderTimerRef.current = null;
+    }
+    const waiters = pastePlaceholderWaitersRef.current;
+    pastePlaceholderWaitersRef.current = [];
+    for (const resolve of waiters) resolve();
+  }, []);
 
   const discardAllPendingUploads = useCallback(() => {
     controller.removeAll();
@@ -743,7 +755,7 @@ export function useMobileLocalAttachments(
     imageSelectionRevision,
     beginPastePlaceholders,
     failPastePlaceholders,
-    settlePastePlaceholders,
+    clearPastePlaceholders,
     addImages,
     addDocument,
     addPastedImages,

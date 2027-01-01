@@ -298,6 +298,23 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     }
   });
 
+  it('clears in-flight paste placeholders silently without firing the timeout error', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = mount('session-a');
+      act(() => harness.latest().beginPastePlaceholders(2));
+      expect(harness.latest().pastePlaceholderCount).toBe(2);
+      const waitPromise = harness.latest().waitForPendingUploads();
+      act(() => harness.latest().clearPastePlaceholders());
+      expect(harness.latest().pastePlaceholderCount).toBe(0);
+      await expect(waitPromise).resolves.toEqual({ failedCount: 0, abandoned: false });
+      act(() => { vi.advanceTimersByTime(61_000); });
+      expect(harness.options.onError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('puts selected photos in the tray and closes the context panel before their originals load', async () => {
     const harness = mount('session-a');
     runtime.pickPhotos.mockResolvedValue([{
