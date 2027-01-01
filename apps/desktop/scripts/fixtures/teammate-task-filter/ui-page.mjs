@@ -10,14 +10,17 @@ export default {
     'src/renderer/features/cc-agent/hooks/useRemoteHostProjectOrders': `export const useLocalHostProjectOrder=()=>({snapshot:undefined}); export const useRemoteHostProjectOrders=()=>({orders:new Map()}); export const projectOrderWriteScopeForSelection=()=>({kind:'viewer'}); export const controllerManualOrderForDevice=()=>[];`,
   },
   cases: {
-    default: { about: 'Legacy choice migration → one Cindy across computers → unrestricted → single/multiple/reset; archived creator avatar' },
-    'task-info': { about: 'Hide the three row identifiers independently in the task information menu' },
+    default: { about: 'Teammate marks stay off until chosen in task information → legacy choice migration → one Cindy across computers → unrestricted → single/multiple/reset; archived creator avatar' },
+    'task-info': { about: 'The three row identifiers start off and can be shown and hidden independently in the task information menu' },
     layout: { about: 'Every submenu of the display settings menu: grouping, sorting, the harness list with a plugin harness, hiding and task information' },
     'inbox-hidden': { about: 'Inbox display settings have no reminder dot while automation tasks are hidden; hidden choices remain checked' },
     'inbox-empty-projects': { about: 'Hide empty projects in the inbox independently of the task list' },
     'task-status': { about: 'Task status is chosen from its submenu, which stays open; viewing archived tasks no longer marks the menu or its button' },
   },
   async check(page, ui) {
+    const checkedRows = (menu) => menu.getByRole('menuitemcheckbox').evaluateAll((rows) => rows
+      .map((row) => [row.querySelector('span.truncate')?.textContent, row.getAttribute('aria-checked')]));
+    const marks = page.locator('[data-task] [data-testid="bot-follow-mark"]');
     if (ui.case === 'inbox-hidden' || ui.case === 'inbox-empty-projects') {
       const emptyProjects = ui.case === 'inbox-empty-projects';
       await page.evaluate(() => localStorage.setItem('featureIntro.taskInbox.seen', '1'));
@@ -37,12 +40,35 @@ export default {
     if (ui.case === 'task-info') {
       const info = page.getByRole('menuitem').filter({ hasText: await ui.t('ccAgent.sidebar.taskInfoHeading') }).first();
       await info.press('ArrowRight');
-      for (const field of ['harness', 'project', 'teammate']) {
-        const item = page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.taskInfo.' + field), exact: true });
-        assert.equal(await item.getAttribute('aria-checked'), 'true');
-        await item.click();
-        assert.equal(await item.getAttribute('aria-checked'), 'false');
+      await page.waitForFunction(() => document.querySelectorAll('[role="menu"]').length === 2);
+      const menu = page.getByRole('menu').nth(1);
+      const defaults = ['unmerged', 'time'];
+      const identifiers = ['harness', 'project', 'teammate'];
+      const fieldLabel = (field) => ui.t(field === 'unmerged' ? 'ccAgent.sidebar.unmergedChanges.label' : 'ccAgent.sidebar.taskInfo.' + field);
+      const expectShown = async (fields) => {
+        const rows = await checkedRows(menu);
+        const states = new Map(rows);
+        for (const field of identifiers) assert.equal(states.get(await fieldLabel(field)), String(fields.includes(field)), field);
+        assert.deepEqual(
+          rows.filter(([, checked]) => checked !== 'false').map(([label]) => label).sort(),
+          (await Promise.all(fields.map(fieldLabel))).sort(),
+        );
+      };
+      const toggle = async (field) => menu.getByRole('menuitemcheckbox', { name: await fieldLabel(field), exact: true }).click();
+      await expectShown(defaults);
+      assert.equal(await marks.count(), 0, 'teammate marks are off by default');
+      for (const [index, field] of identifiers.entries()) {
+        await toggle(field);
+        await expectShown([...defaults, ...identifiers.slice(0, index + 1)]);
       }
+      await marks.first().waitFor();
+      assert.equal(await marks.count(), await page.locator('[data-task]').count(), 'every teammate task carries its mark');
+      await ui.capture('shown-identifiers');
+      for (const [index, field] of identifiers.entries()) {
+        await toggle(field);
+        await expectShown([...defaults, ...identifiers.slice(index + 1)]);
+      }
+      assert.equal(await marks.count(), 0, 'teammate marks are hidden again');
       await ui.capture('hidden-identifiers');
       return;
     }
@@ -55,7 +81,16 @@ export default {
         await ui.capture(name);
       };
       await openOnly('ccAgent.sidebar.filterGroupByHeading', 'grouping');
-      assert.equal(await page.getByRole('menuitemcheckbox').count(), 4, 'Device, project, chat and automation');
+      const grouping = (key) => ui.t(`ccAgent.sidebar.filterGroupBy.${key}`);
+      assert.deepEqual(await checkedRows(page.getByRole('menu').nth(1)), [
+        [await grouping('device'), 'true'],
+        [await grouping('project'), 'true'],
+        [await grouping('worktree'), 'false'],
+        [await grouping('dialogue'), 'true'],
+        [await grouping('automation'), 'true'],
+        [await grouping('im'), 'true'],
+        [await ui.t('sidebar.tabs.plugins'), 'true'],
+      ]);
       await page.keyboard.press('ArrowLeft');
       await openOnly('ccAgent.sidebar.filterSortByHeading', 'sorting');
       await page.keyboard.press('ArrowLeft');
@@ -105,6 +140,12 @@ export default {
       await openSubmenu('ccAgent.sidebar.filterHeading', 2);
       await openSubmenu('ccAgent.sidebar.filterCreatorsHeading', 3);
     };
+    assert.equal(await marks.count(), 0, 'teammate marks are off by default');
+    await openSubmenu('ccAgent.sidebar.taskInfoHeading', 2);
+    await page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.taskInfo.teammate'), exact: true }).press('Enter');
+    await marks.first().waitFor();
+    await page.keyboard.press('ArrowLeft');
+    await menus(1);
     await openCreators();
     const cindy = page.getByRole('menuitemcheckbox', { name: 'Cindy', exact: true });
     assert.equal(await cindy.count(), 1);
@@ -118,7 +159,7 @@ export default {
     await menus(1);
     await openSubmenu('ccAgent.sidebar.hideHeading', 2);
     const hideTeammates = page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.hideOptions.teammates'), exact: true });
-    await hideTeammates.click();
+    await hideTeammates.press('Enter');
     await page.waitForFunction(() => document.querySelectorAll('[data-task]').length === 1);
     assert.equal(await rows.getAttribute('data-task'), 'owner');
     assert.equal(await hideTeammates.getAttribute('aria-checked'), 'true');
