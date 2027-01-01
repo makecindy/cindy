@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createOverrideSettingsFile, setPreserveUnreadableSettingsFilesByDefault, type OverrideSettingsFile } from '../override-settings-file.js';
+import { createOverrideSettingsFile, onSettingsFileRecovered, setPreserveUnreadableSettingsFilesByDefault, type OverrideSettingsFile } from '../override-settings-file.js';
 
 interface TestSettings {
   enabled: boolean;
@@ -1084,6 +1084,92 @@ describe('a settings file that cannot be read right now', () => {
       await store.updateAtomic(() => ({ enabled: false }));
       expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ limit: 9, enabled: false });
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe('until it can be read again', () => {
+    let stopListening = () => {};
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { stopListening(); vi.useRealTimers(); });
+
+    function unreadableStore(scopeKey?: () => string) {
+      const temp = createTempStore(undefined, scopeKey ? { scopeKey } : {});
+      fs.writeFileSync(temp.file, JSON.stringify({ limit: 9 }), 'utf-8');
+      const failure = failCallOnFile(temp.file, 'readFileSync', 'EBUSY');
+      const changed = vi.fn();
+      const recovered = vi.fn();
+      temp.store.onChanged(changed);
+      stopListening = onSettingsFileRecovered(recovered);
+      expect(temp.store.read()).toEqual(DEFAULTS);
+      return { ...temp, failure, changed, recovered, dispose: () => fs.rmSync(temp.dir, { recursive: true, force: true }) };
+    }
+
+    it('tries about once a second, logs the failure once, and announces the recovery once', async () => {
+      const { store, failure, changed, recovered, log, dispose } = unreadableStore();
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(failure.spy.mock.calls.length).toBe(11);
+        expect(log.warn).toHaveBeenCalledOnce();
+        expect(recovered).not.toHaveBeenCalled();
+        failure.recover();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(changed).toHaveBeenCalledOnce();
+        expect(recovered).toHaveBeenCalledExactlyOnceWith('test');
+        expect(store.read()).toMatchObject({ limit: 9 });
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { dispose(); }
+    });
+
+    it('still announces the recovery when something else reads the file first', async () => {
+      const { store, failure, recovered, dispose } = unreadableStore();
+      try {
+        failure.recover();
+        expect(store.readStrict()).toMatchObject({ limit: 9 });
+        await Promise.resolve();
+        expect(recovered).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { dispose(); }
+    });
+
+    it('slows down when the file stays unreadable', async () => {
+      const { failure, dispose } = unreadableStore();
+      try {
+        await vi.advanceTimersByTimeAsync(60_000);
+        const quick = failure.spy.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(failure.spy.mock.calls.length - quick).toBe(2);
+      } finally { dispose(); }
+    });
+
+    it('stops for an account that is no longer signed in', async () => {
+      let account = 'first';
+      const { failure, changed, recovered, dispose } = unreadableStore(() => account);
+      try {
+        account = 'second';
+        failure.recover();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(changed).not.toHaveBeenCalled();
+        expect(recovered).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally { dispose(); }
+    });
+  });
+
+  it('never starts a timer for a file that can be read, is missing, or is broken', () => {
+    vi.useFakeTimers();
+    const { dir, file, store } = createTempStore();
+    try {
+      store.read();
+      fs.writeFileSync(file, JSON.stringify({ limit: 9 }), 'utf-8');
+      store.invalidateIfChanged();
+      store.read();
+      fs.writeFileSync(file, '{broken', 'utf-8');
+      store.invalidateIfChanged();
+      store.read();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

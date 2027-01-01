@@ -44,6 +44,8 @@ import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/gho
 import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
 import { SettingsCard, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsSearchNavigationContext } from './SettingsSearchNavigation';
+import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
+import { RECOVERED_SETTINGS_SECTION } from '../../../shared/appPreferenceControl';
 import { SettingsSearchReplaceContext } from './settingsSearchContext';
 import {
   MEMORY_ENTRIES_PANEL,
@@ -238,6 +240,7 @@ function SettingsViewContent() {
   const { t } = useTranslation();
   const [searchActivation, setSearchActivation] = useState(0);
   const { mode, dataOwnerId, user } = useAuth();
+  const recoveredSettings = useAppSettingsRevision(RECOVERED_SETTINGS_SECTION);
   const officialOrgImVisible = useOfficialOrgImVisible(mode);
   const officialWecomVisible = officialOrgImVisible.wecom;
   const officialDingtalkVisible = officialOrgImVisible.dingtalk;
@@ -621,7 +624,7 @@ function SettingsViewContent() {
           )}
         >
           <div
-            key={`${activeTab === 'model-groups' ? 'providers' : activeTab}:${selectedPluginPage?.id ?? (memoryPanelOpen ? 'memory' : 'root')}`}
+            key={`${activeTab === 'model-groups' ? 'providers' : activeTab}:${selectedPluginPage?.id ?? (memoryPanelOpen ? 'memory' : 'root')}:${recoveredSettings}`}
             className={cn(
               settingsPanelClass,
               (activeTab === 'providers' || activeTab === 'model-groups') && 'max-w-[1200px]',

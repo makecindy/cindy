@@ -1166,6 +1166,20 @@ it('shows the saved options after a refused change, so trying again does not sav
   panel.stop();
 });
 
+it('shows the saved options by itself once their file can be read again', async () => {
+  overview = new QuotaOverviewService();
+  mocks.collect.mockImplementation(async () => emptyMenubarInputs(Date.now(), 'Fixture'));
+  const panel = new QuotaPanelController({ publish() {}, open() {} }, { openNewTask() {}, overview });
+  panel.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(panel.view?.settings.hidden).toEqual([]);
+  mocks.settings = { hidden: ['gemini'] };
+  overview.reloadSettings();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(panel.view?.settings.hidden).toEqual(['gemini']);
+  panel.stop();
+});
+
 it('refreshes a hover card at most once a minute however often the pointer reopens it', async () => {
   mocks.settings = { lowAlert: false };
   overview = new QuotaOverviewService();

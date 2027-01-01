@@ -28,6 +28,27 @@ const DEFAULTS: AgentIslandLayoutSettings = {
 let cached: AgentIslandLayoutSettings | null = null;
 let cachedFromUnreadableFile = false;
 let readFailedSinceStart = false;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retries = 0;
+let recovered: (() => void) | null = null;
+
+export function onAgentIslandLayoutRecovered(listener: () => void): void {
+  recovered = listener;
+}
+
+function retryReading(): void {
+  retryTimer ??= setTimeout(() => {
+    retryTimer = null;
+    retries += 1;
+    if (cachedFromUnreadableFile) cached = null;
+    readSettings();
+    if (cachedFromUnreadableFile) return;
+    retries = 0;
+    readFailedSinceStart = false;
+    recovered?.();
+  }, retries < 60 ? 1_000 : 30_000);
+  retryTimer.unref?.();
+}
 
 function settingsFilePath(): string {
   return path.join(app.getPath('userData'), 'agent-island-layout-settings.json');
@@ -129,13 +150,14 @@ function readSettings(): AgentIslandLayoutSettings {
       return cached;
     }
   } catch (error) {
-    log.warn('agent island layout settings read failed; falling back to defaults', {
+    if (!isTransientFileReadError(error) || !readFailedSinceStart) log.warn('agent island layout settings read failed; falling back to defaults', {
       error: error instanceof Error ? error.message : String(error),
       path: file,
     });
     if (isTransientFileReadError(error)) {
       cachedFromUnreadableFile = true;
       readFailedSinceStart = true;
+      retryReading();
     } else {
       try {
         fs.unlinkSync(file);

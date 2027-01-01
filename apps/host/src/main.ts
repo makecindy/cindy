@@ -482,7 +482,8 @@ import {
   writeLayout,
 } from './profile-settings.mjs';
 import { applyAppShortcutChange } from './app-shortcuts-change.js';
-import { applySidebarSettingsChange } from './sidebar-settings-change.js';
+import { applySidebarSettingsChange, readSidebarSettingsValue } from './sidebar-settings-change.js';
+import { startHostSettingsRecovery } from './assembly/settings-recovery.js';
 import { createHostByokCodexRefresher, createHostByokRuntime, type HostByokRuntime } from './agent/byok-runtime.js';
 import { isExternalOrganizationByokUser } from '../../desktop/src/main/model-access/organizationManaged.js';
 import { createCredentialStore } from './credentials/store.mjs';
@@ -4638,6 +4639,11 @@ const hostProviderSettings = {
   broadcastReferenceModelPricingChanged,
 };
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
+startHostSettingsRecovery({
+  publish: event => eventHub.publish(event), ownerStamp: readSessionOwnerStamp, readSidebar: readSidebarSettingsValue,
+  memoryChanged: publishMemorySettingsChanged, providersChanged: hostProviderSettings.broadcastProviderChanged,
+  warn: message => hostLog.warn(message),
+});
 const hostProfile = createHostProfile({
   ...taskWriteAdmission,
   account() {

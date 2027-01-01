@@ -13,6 +13,11 @@ export interface SidebarSettingsValue {
   hiddenMainViewGhostIds: string[];
 }
 
+export function readSidebarSettingsValue(): SidebarSettingsValue {
+  const { pinnedOrder, hiddenProjectKeys, hiddenMainViewGhostIds } = loadSidebarSettingsSnapshot();
+  return { pinnedOrder, hiddenProjectKeys, hiddenMainViewGhostIds };
+}
+
 export async function applySidebarSettingsChange(
   raw: unknown,
   publish: (event: {
@@ -38,8 +43,7 @@ export async function applySidebarSettingsChange(
   } else {
     await setMainViewHidden({ ...owner, ghostId: change.ghostId, hidden: change.hidden });
   }
-  const { pinnedOrder, hiddenProjectKeys, hiddenMainViewGhostIds } = loadSidebarSettingsSnapshot();
-  const value = { pinnedOrder, hiddenProjectKeys, hiddenMainViewGhostIds };
+  const value = readSidebarSettingsValue();
   publish({
     type: 'settings_changed',
     domain: 'sidebar',

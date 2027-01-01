@@ -145,6 +145,7 @@ const mocks = vi.hoisted(() => ({
   readDetachedLayoutPreferences: vi.fn<() => AgentIslandLayoutPreference[]>(() => []),
   writeLayoutPreference: vi.fn(),
   writeLayoutPreferences: vi.fn(),
+  layoutRecovered: { run: () => {} },
   tapWindowBroadcast: vi.fn(),
   showMessageBox: vi.fn(),
   openExternal: vi.fn(),
@@ -229,6 +230,7 @@ vi.mock('../layoutPreferenceStore.js', () => ({
   readAgentIslandLayoutPreferences: mocks.readLayoutPreferences,
   writeAgentIslandLayoutPreference: mocks.writeLayoutPreference,
   writeAgentIslandLayoutPreferences: mocks.writeLayoutPreferences,
+  onAgentIslandLayoutRecovered: (listener: () => void) => { mocks.layoutRecovered.run = listener; },
 }));
 
 vi.mock('../../device-link/broadcast-tap.js', () => ({
@@ -7015,6 +7017,31 @@ describe('AgentIslandService native publishing', () => {
     const framesById = new Map(latestNativeFrames(publish).map((frame) => [frame.displayId, frame]));
     expect(framesById.get(1)).toMatchObject({ contentWidth: 300 });
     expect(framesById.get(2)).toMatchObject({ contentWidth: 420 });
+  });
+
+  it('puts saved positions back once their file can be read, and saves what was moved meanwhile', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn(() => true);
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish } });
+    syncEnabledForTest(service, publish);
+    const island = service as unknown as {
+      layoutPreferencesByDisplayId: Map<number, AgentIslandLayoutPreference>;
+      detachedLayoutPreferences: AgentIslandLayoutPreference[];
+    };
+    island.layoutPreferencesByDisplayId.clear();
+    island.layoutPreferencesByDisplayId.set(1, { centerXRatio: 0.7 });
+    mocks.writeLayoutPreference.mockReset();
+    mocks.readLayoutPreferences.mockReturnValueOnce(new Map<number, AgentIslandLayoutPreference>([
+      [1, { centerXRatio: 0.2, compactContentWidth: 300 }],
+      [99, { centerXRatio: 0.4 }],
+    ]));
+    mocks.readDetachedLayoutPreferences.mockReturnValueOnce([{ compactContentWidth: 420, displayName: 'Mi Monitor' }]);
+
+    mocks.layoutRecovered.run();
+
+    expect(mocks.writeLayoutPreference).toHaveBeenCalledWith(1, { centerXRatio: 0.7, compactContentWidth: 300 });
+    expect(island.layoutPreferencesByDisplayId.get(99)).toMatchObject({ centerXRatio: 0.4 });
+    expect(island.detachedLayoutPreferences).toContainEqual(expect.objectContaining({ compactContentWidth: 420, displayName: 'Mi Monitor' }));
   });
 
   it('does not reuse an identity-less compact width on a multi-display notch screen', async () => {

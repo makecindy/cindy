@@ -138,6 +138,16 @@ export function isPreservingUnreadableSettingsFilesByDefault(): boolean {
   return preserveUnreadableFilesByDefault;
 }
 
+const RECOVERY_RETRY_MS = 1_000;
+const RECOVERY_SLOW_RETRY_MS = 30_000;
+const RECOVERY_QUICK_ATTEMPTS = 60;
+const recoveryListeners = new Set<(label: string) => void>();
+
+export function onSettingsFileRecovered(listener: (label: string) => void): () => void {
+  recoveryListeners.add(listener);
+  return () => { recoveryListeners.delete(listener); };
+}
+
 export function createOverrideSettingsFile<T>(options: {
   filePath: () => string;
   defaults: T | (() => T);
@@ -169,6 +179,7 @@ export function createOverrideSettingsFile<T>(options: {
   let diskReads = 0;
   let servedDefaultsFor: { file: string; scopeKey: string | undefined } | null = null;
   let updating = false;
+  let recovering: { file: string; scopeKey: string | undefined; attempts: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
 
   const defaults = (): T =>
     clone(typeof options.defaults === 'function' ? (options.defaults as () => T)() : options.defaults);
@@ -278,6 +289,7 @@ export function createOverrideSettingsFile<T>(options: {
           path: file,
           isCustomized: cached.isCustomized,
         });
+        finishRecovery();
         return toPublicState(cached);
       }
     } catch (err) {
@@ -291,13 +303,15 @@ export function createOverrideSettingsFile<T>(options: {
         readStatus = 'unreadable';
         unreadableFailure = { stage, reason };
       }
-      options.log.warn(`${options.label} settings read failed; falling back to defaults`, {
-        ...(options.logReadErrorDetails === false
-          ? {}
-          : { error: err instanceof Error ? err.message : String(err) }),
-        path: file,
-        ...(transientFailure ? { transient: true } : {}),
-      });
+      if (!transientFailure || !isRecovering(file)) {
+        options.log.warn(`${options.label} settings read failed; falling back to defaults`, {
+          ...(options.logReadErrorDetails === false
+            ? {}
+            : { error: err instanceof Error ? err.message : String(err) }),
+          path: file,
+          ...(transientFailure ? { transient: true } : {}),
+        });
+      }
       if (!preserveUnreadableFile && !transientFailure) {
         try {
           fs.unlinkSync(file);
@@ -307,7 +321,10 @@ export function createOverrideSettingsFile<T>(options: {
     }
 
     if (readStatus === 'missing') lastStrictFailureKey = null;
-    if (transientFailure) servedDefaultsFor = { file, scopeKey: cachedScopeKey };
+    if (transientFailure) {
+      servedDefaultsFor = { file, scopeKey: cachedScopeKey };
+      waitForRecovery(file);
+    } else finishRecovery();
     cachedFileIdentity = readStatus === 'unreadable' ? statFileIdentity() : null;
     cached = {
       value: defaults(),
@@ -321,6 +338,54 @@ export function createOverrideSettingsFile<T>(options: {
       ...(unreadableFailure ? { unreadableFailure } : {}),
     };
     return toPublicState(cached);
+  }
+
+  function isRecovering(file: string): boolean {
+    return recovering?.file === file && recovering.scopeKey === options.scopeKey?.();
+  }
+
+  function waitForRecovery(file: string): void {
+    if (!isRecovering(file)) {
+      stopRecovery();
+      recovering = { file, scopeKey: cachedScopeKey, attempts: 0, timer: null };
+    }
+    const waiting = recovering!;
+    if (waiting.timer) return;
+    waiting.timer = setTimeout(() => {
+      waiting.timer = null;
+      waiting.attempts += 1;
+      try {
+        if (recovering !== waiting) return;
+        if (!isRecovering(options.filePath())) {
+          recovering = null;
+          return;
+        }
+        if (cached?.transientFailure) cached = null;
+        readState();
+        if (!cached?.transientFailure) finishRecovery();
+      } catch {
+        if (recovering === waiting) recovering = null;
+      }
+    }, waiting.attempts < RECOVERY_QUICK_ATTEMPTS ? RECOVERY_RETRY_MS : RECOVERY_SLOW_RETRY_MS);
+    waiting.timer.unref?.();
+  }
+
+  function stopRecovery(): void {
+    if (recovering?.timer) clearTimeout(recovering.timer);
+    recovering = null;
+  }
+
+  function finishRecovery(): void {
+    if (!recovering) return;
+    const announce = isRecovering(options.filePath());
+    stopRecovery();
+    if (!announce) return;
+    queueMicrotask(() => {
+      notifyChanged();
+      for (const listener of recoveryListeners) {
+        try { listener(options.label); } catch { }
+      }
+    });
   }
 
   function readPublicState(): OverrideSettingsState<T> {
@@ -867,10 +932,11 @@ export function createOverrideSettingsFile<T>(options: {
     const values = Object.values(patch);
     if (values.length <= 1 && values.every(value => typeof value !== 'object' || value === null)) return;
     invalidate();
+    const announcesItself = recovering !== null;
     const current = readWritableState();
     servedDefaultsFor = null;
     if (!current.isCustomized) return;
-    notifyChanged();
+    if (!announcesItself) notifyChanged();
     throw new Error(`${options.label} settings were unreadable when this change was prepared; refusing to replace them`);
   }
 

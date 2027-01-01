@@ -4,6 +4,7 @@ import type { DataOwnerPushStamp } from './dataOwnerPush.js';
 
 export const APP_PREFERENCE_REQUEST = 'app-preferences:request';
 export const APP_SETTINGS_CHANGED = 'app-settings:changed';
+export const RECOVERED_SETTINGS_SECTION = 'recovered-settings';
 export const APP_PREFERENCE_REPLY = 'app-preferences:reply';
 export const appPreferenceSchema = z.strictObject({
   theme: z.enum(['system', 'light', 'dark']).optional(),

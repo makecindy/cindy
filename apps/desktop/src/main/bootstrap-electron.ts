@@ -1117,6 +1117,7 @@ import {
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
 import { createHostClientOpenFile } from './git-review/hostClientOpenFile.js';
 import { registerProjectOrderIpc } from './projectOrderStore';
+import { registerSettingsRecoveryRefresh } from './settingsRecovery.js';
 import { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
 import { registerTaskManagementIpc } from './task-management/ipc.desktop.js';
 import { registerAgentPowerNotice } from './resource-governor/ipc.desktop.js';
@@ -12641,6 +12642,7 @@ async function initializeReadyDesktop(): Promise<void> {
   registerTaskManagementIpc();
   onQuit('agent-power-notice', registerAgentPowerNotice(), 'sync');
   registerProjectOrderIpc();
+  onQuit('settings-recovery', registerSettingsRecoveryRefresh(), 'sync');
   registerRemotePrecreatedWorktreeLedgerIpc();
   if (!hostClientMode) registerTerminalHandlers({
     getFallbackOwner: () =>

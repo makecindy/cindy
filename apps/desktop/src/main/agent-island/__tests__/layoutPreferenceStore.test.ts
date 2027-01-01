@@ -203,6 +203,29 @@ it('refuses to replace the whole file from preferences that were read while it w
   expect(fs.readFileSync(settingsFilePath(), 'utf-8')).toBe(savedLayout);
 });
 
+it('announces that the layout can be read again, and then lets the whole file be replaced', async () => {
+  vi.useFakeTimers();
+  try {
+    fs.writeFileSync(settingsFilePath(), savedLayout);
+    const failure = failReadsOfSettingsFile('EBUSY');
+    const store = await import('../layoutPreferenceStore.js');
+    const recovered = vi.fn(() => store.readAgentIslandLayoutPreferences().size);
+    store.onAgentIslandLayoutRecovered(recovered);
+    store.readAgentIslandLayoutPreferences();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(recovered).not.toHaveBeenCalled();
+
+    failure.recover();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(recovered).toHaveBeenCalledOnce();
+    expect(recovered).toHaveReturnedWith(2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(() => store.writeAgentIslandLayoutPreferences(store.readAgentIslandLayoutPreferences(), [])).not.toThrow();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('still deletes a layout file whose content is broken', async () => {
   fs.writeFileSync(settingsFilePath(), '{broken');
   const store = await import('../layoutPreferenceStore.js');
