@@ -405,6 +405,41 @@ export function discardLocalComposerDraftAttachments(matches: (deviceId: string,
   }
 }
 
+export function rekeyLocalComposerDraftAttachments(
+  fromDeviceId: string,
+  toDeviceId: string,
+  sessionKey: string,
+): void {
+  const accountKey = currentAccountKey();
+  if (!accountKey || !fromDeviceId || !toDeviceId || fromDeviceId === toDeviceId || !sessionKey ||
+    sessionKey === COMPOSER_DRAFT_NEW_SESSION_KEY || revokedDevicesStore.has(toDeviceId)) return;
+  const fromKey = makeCacheKey(accountKey, fromDeviceId, sessionKey);
+  const fromEntry = memoryCache.get(fromKey);
+  if (!fromEntry?.localAttachments?.length) return;
+  const toEntry = readSyncedComposerDraftSync(toDeviceId, sessionKey);
+  const existingIds = new Set([
+    ...(toEntry?.attachments ?? []).map(attachment => attachment.id),
+    ...(toEntry?.localAttachments ?? []).map(item => item.attachment.id),
+  ]);
+  const merged = [...(toEntry?.localAttachments ?? [])];
+  for (const item of fromEntry.localAttachments) {
+    if (existingIds.has(item.attachment.id)) item.source?.release();
+    else merged.push(item);
+  }
+  const nextFrom = { ...fromEntry, localAttachments: undefined, localAttachmentHostState: undefined };
+  const retainedFrom = hasRetainedEntryState(nextFrom) ? nextFrom : undefined;
+  if (retainedFrom) memoryCache.set(fromKey, retainedFrom);
+  else memoryCache.delete(fromKey);
+  updatePresenceIndex(accountKey, fromDeviceId, sessionKey, retainedFrom);
+  if (!merged.length) return;
+  writeSyncedComposerDraft(toDeviceId, sessionKey, {
+    deviceId: toDeviceId, sessionKey, text: '', attachments: [], revision: 0, updatedAt: 0,
+    ...toEntry,
+    localAttachments: merged,
+    localAttachmentHostState: toEntry?.localAttachmentHostState ?? fromEntry.localAttachmentHostState,
+  });
+}
+
 export function readSyncedComposerDraftSync(
   deviceId: string,
   sessionKey: string,

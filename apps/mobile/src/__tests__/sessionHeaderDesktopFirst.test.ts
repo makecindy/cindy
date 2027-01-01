@@ -214,6 +214,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source.indexOf('attachmentsRef.current = remainingAttachments;')).toBeLessThan(
       source.indexOf('applyComposerDocument(documentAfterOptimisticClear);'),
     );
+    expect(source).toContain('updateLocalComposerDraftAttachments(deviceId, sessionId, (current) =>');
 
     expect(source).toMatch(/<ResizableComposerInputRow\s+resize=\{composerResize\}\s+key=\{sessionId\}/);
     const draftScopeStart = source.indexOf('const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);');

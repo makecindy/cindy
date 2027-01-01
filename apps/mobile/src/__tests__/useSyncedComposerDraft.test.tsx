@@ -2358,6 +2358,50 @@ describe('useSyncedComposerDraft', () => {
     ]);
   });
 
+  it('rekeys staged local attachment sources when an open task deviceId is rebound to its canonical ID', async () => {
+    const aliasDeviceId = 'mac-alias';
+    const canonicalDeviceId = 'mac-canonical';
+    const sessionKey = 'rebound-large-file';
+    const largeFile: RemoteSerializedAttachment = {
+      id: 'large-rebind', name: 'bundle.bin', ext: '.bin', mimeType: 'application/octet-stream', category: 'file',
+      size: 80 * 1024 * 1024,
+      path: buildAttachmentOssRef({
+        ossKey: 'uploads/bundle.bin', mimeType: 'application/octet-stream', originalName: 'bundle.bin',
+        size: 80 * 1024 * 1024, sha256: 'b'.repeat(64),
+      }),
+    };
+    const releaseLarge = vi.fn();
+    let visible: RemoteSerializedAttachment[] = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey, draft: null, revision: 0 };
+      }
+      return { applied: true, revision: 1, draft: null };
+    });
+    const hook = mountHook({
+      deviceId: aliasDeviceId, sessionKey, connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => visible,
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: next => { visible = next; },
+      onRemoteCleared: () => { visible = []; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    visible = [largeFile];
+    act(() => {
+      hook.current.syncUploadedAttachment(largeFile, () => ({
+        candidate: { kind: 'file', uri: 'file:///stage/bundle.bin', name: 'bundle.bin', size: largeFile.size, mimeType: largeFile.mimeType },
+        retain: () => releaseLarge,
+        release: releaseLarge,
+      }));
+    });
+    expect(readSyncedComposerDraftSync(aliasDeviceId, sessionKey)?.localAttachments?.[0]?.source?.candidate.uri).toBe('file:///stage/bundle.bin');
+
+    hook.rerender({ deviceId: canonicalDeviceId, preserveLocalDraftOnRebind: true });
+    expect(releaseLarge).not.toHaveBeenCalled();
+    expect(readSyncedComposerDraftSync(aliasDeviceId, sessionKey)?.localAttachments).toBeUndefined();
+    expect(readSyncedComposerDraftSync(canonicalDeviceId, sessionKey)?.localAttachments?.[0]?.source?.candidate.uri).toBe('file:///stage/bundle.bin');
+  });
+
   it('pre-uploads small attachments via addAttachment and skips non-image files over 20 MiB', async () => {
     const text = 'check attachments';
     const attachments: RemoteSerializedAttachment[] = [];

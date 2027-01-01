@@ -36,6 +36,7 @@ import {
   readSyncedComposerDraftSync,
   recordPendingRemoteDraftAttachmentRemoval,
   recordPendingRemoteDraftClear,
+  rekeyLocalComposerDraftAttachments,
   retainSyncedComposerDraftObserver,
   updateLocalComposerDraftAttachments,
   writeSyncedComposerDraft,
@@ -470,6 +471,22 @@ export function useSyncedComposerDraft(
     };
   }
   const currentRemoteSyncToken = remoteSyncTokenRef.current.token;
+  const prevScopeRef = useRef<{ deviceId: string | null; sessionKey: string | null }>({ deviceId, sessionKey });
+  if (prevScopeRef.current.deviceId !== deviceId || prevScopeRef.current.sessionKey !== sessionKey) {
+    const previousDeviceId = prevScopeRef.current.deviceId;
+    const previousSessionKey = prevScopeRef.current.sessionKey;
+    prevScopeRef.current = { deviceId, sessionKey };
+    if (
+      options.preserveLocalDraftOnRebind &&
+      previousDeviceId &&
+      deviceId &&
+      previousDeviceId !== deviceId &&
+      previousSessionKey === sessionKey &&
+      sessionKey
+    ) {
+      rekeyLocalComposerDraftAttachments(previousDeviceId, deviceId, sessionKey);
+    }
+  }
   const attachmentReplayTokenRef = useRef(0);
   const isAwaitingReconnectGet = useCallback(
     () => (optionsRef.current.connected || optionsRef.current.connecting)

@@ -140,7 +140,13 @@ import {
   useSyncedComposerDraft,
   type UseSyncedComposerDraftResult,
 } from '@/session/useSyncedComposerDraft';
-import { isSyncedComposerDraftObserved, preserveRecoveredLocalDraft, readSyncedComposerDraft, readSyncedComposerDraftSync } from '@/session/syncedComposerDraftStore';
+import {
+  isSyncedComposerDraftObserved,
+  preserveRecoveredLocalDraft,
+  readSyncedComposerDraft,
+  readSyncedComposerDraftSync,
+  updateLocalComposerDraftAttachments,
+} from '@/session/syncedComposerDraftStore';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -9489,7 +9495,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         clearQueueItemSending(queued, enqueueAccepted, projectionBeforeSend);
       }
       messageAccepted = enqueueAccepted;
-      if (enqueueAccepted) void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
+      if (enqueueAccepted) {
+        if (!independent && sendAttachments.length > 0) {
+          const sentIds = new Set(sendAttachments.map((attachment) => attachment.id));
+          updateLocalComposerDraftAttachments(deviceId, sessionId, (current) =>
+            current.filter((item) => !sentIds.has(item.attachment.id)),
+          );
+        }
+        void unarchiveSessionAfterSend(sessionId, deviceId, invoke);
+      }
       if (!sendScopeStillAlive()) return messageAccepted;
       if (sessionAtSend.permissionMode === 'plan') {
         const fallback = runtimeOptions?.permissionOptions.find((option) => option.id !== 'plan')?.id ?? 'ask';
