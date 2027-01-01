@@ -2308,6 +2308,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         const service = access();
         const {
           getMaker, queueBusy, taskWriteAdmission, captureHome,
+          canScheduleWorkspaceMaintenance,
           recycleCredentials, recycleMaintenance, publishWorktreeChanged,
         } = input.dbMaintenance ?? retired();
         const home = bot && captureHome(bot.id, ctx);
@@ -2319,6 +2320,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         return createDbWorkspaceMaintenancePorts({
           profileDir: profile, lease: () => writer, documentRole, taskWriteAdmission, getMaker, queueBusy,
           homes: () => home?.homes ?? null,
+          ...(canScheduleWorkspaceMaintenance ? { canSchedule: canScheduleWorkspaceMaintenance } : {}),
           recycleCredentials, recycleMaintenance, publishWorktreeChanged,
         });
       }
