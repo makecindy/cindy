@@ -487,6 +487,16 @@ export function useDeviceLinkRemoteProjects(
     let initialStateSettled = false;
     let directDataDevices = new Set<string>();
     const peerReadable = (deviceId: string) => linkOnline !== false || directDataDevices.has(deviceId);
+    const usesOnlyPrimaryRelay = (deviceId: string) =>
+      !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId);
+    const markPeerDisconnected = (deviceId: string): void => {
+      remoteProjectsStore.markDeviceDisconnected(deviceId);
+      if (usesOnlyPrimaryRelay(deviceId)) removeRemoteSessionActivityForDevice(deviceId);
+    };
+    const markRelayPeersDisconnected = (): void => {
+      remoteProjectsStore.markAllDisconnected(usesOnlyPrimaryRelay);
+      clearRemoteSessionActivity(usesOnlyPrimaryRelay);
+    };
     let linkStatusPushSeen = false;
     let connectingGraceTimer: ReturnType<typeof setTimeout> | null = null;
     let linkExpectedToConnect: boolean | null = null;
@@ -495,12 +505,12 @@ export function useDeviceLinkRemoteProjects(
       connectingGraceTimer = null;
     };
     const markAllConnecting = (): void => {
-      remoteProjectsStore.markAllConnecting((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
+      remoteProjectsStore.markAllConnecting(usesOnlyPrimaryRelay);
       clearConnectingGrace();
       connectingGraceTimer = setTimeout(() => {
         connectingGraceTimer = null;
         if (disposed || linkOnline) return;
-        remoteProjectsStore.markAllDisconnected((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
+        markRelayPeersDisconnected();
       }, CONNECTING_GRACE_MS);
     };
     const eligible = new Map<string, string>();
@@ -979,7 +989,7 @@ export function useDeviceLinkRemoteProjects(
           window.electronAPI.deviceLink.unsubscribe(d.deviceId, ['sessions']).catch(() => {});
         }
         if (action === 'disconnect') {
-          remoteProjectsStore.markDeviceDisconnected(d.deviceId);
+          markPeerDisconnected(d.deviceId);
           remoteProjectAliases.suspend(d.deviceId);
           markRemotePluginEnginesStale(d.deviceId);
           evictDeviceCapabilities(d.deviceId, { retainDisplaySnapshot: true, keepIdle: true });
@@ -1066,7 +1076,7 @@ export function useDeviceLinkRemoteProjects(
                 staleDemotionsIgnored += 1;
                 continue;
               }
-              remoteProjectsStore.markDeviceDisconnected(d.deviceId);
+              markPeerDisconnected(d.deviceId);
               remoteProjectAliases.suspend(d.deviceId);
               continue;
             }
@@ -1198,7 +1208,7 @@ export function useDeviceLinkRemoteProjects(
       remoteProjectsStore.hydrateFromCache(usable);
       if (linkOnline !== true) {
         if (linkExpectedToConnect === false) {
-          remoteProjectsStore.markAllDisconnected((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
+          markRelayPeersDisconnected();
         } else {
           markAllConnecting();
         }
@@ -1472,7 +1482,7 @@ export function useDeviceLinkRemoteProjects(
         if (!linkStatusPushSeen && !linkOnline) {
           linkExpectedToConnect = state.remoteControlEnabled && !state.standby;
           if (linkExpectedToConnect) markAllConnecting();
-          else remoteProjectsStore.markAllDisconnected((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
+          else markRelayPeersDisconnected();
           for (const deviceId of eligible.keys()) if (!directDataDevices.has(deviceId)) remoteProjectAliases.suspend(deviceId);
         }
         for (const deviceId of state.unresponsiveDeviceIds ?? []) {
@@ -1696,7 +1706,7 @@ export function useDeviceLinkRemoteProjects(
           unverifiedCatalogs.set(deviceId, undefined);
           clearArchivedSessionRetry(deviceId);
           clearPeerUpstreamDisconnected(deviceId);
-          remoteProjectsStore.markDeviceDisconnected(deviceId);
+          markPeerDisconnected(deviceId);
           remoteProjectAliases.suspend(deviceId);
         } else if (peerReadable(deviceId)) {
           invalidateModelCatalogTransportProbe(deviceId);
@@ -1724,12 +1734,12 @@ export function useDeviceLinkRemoteProjects(
           return;
         }
         clearTimeout(initialDiscoveryTimer);
-        remoteProjectsStore.clear((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
+        remoteProjectsStore.clear(usesOnlyPrimaryRelay);
         for (const deviceId of new Set([...eligible.keys(), ...remoteProjectAliases.getSnapshot().keys()])) {
           if (!isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId)) remoteProjectAliases.remove(deviceId);
         }
         cancelSessionListPersist();
-        clearRemoteSessionActivity((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
+        clearRemoteSessionActivity(usesOnlyPrimaryRelay);
         if (p.status === 'stopped') {
           stoppedGeneration += 1;
           invalidateModelCatalogTransportProbe();
@@ -1794,7 +1804,7 @@ export function useDeviceLinkRemoteProjects(
         directDataDevices.delete(deviceId);
         clearArchivedSessionRetry(deviceId);
         clearPeerUpstreamDisconnected(deviceId);
-        remoteProjectsStore.markDeviceDisconnected(deviceId);
+        markPeerDisconnected(deviceId);
         evictDeviceCapabilities(deviceId, { retainDisplaySnapshot: true, keepIdle: true });
         evictDeviceProviders(deviceId, { retainDisplaySnapshot: true, keepIdle: true });
       }

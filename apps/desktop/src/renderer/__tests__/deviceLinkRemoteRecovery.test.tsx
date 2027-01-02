@@ -39,6 +39,8 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
+import { applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { remoteLampOf } from '@/features/cc-agent/lib/sessionLampAggregation';
 import { remoteProjectsStore, useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { prefetchDeviceProviders, evictDeviceProviders } from '@/hooks/useDeviceProviders';
@@ -1198,12 +1200,18 @@ describe('wake-from-sleep recovery', () => {
     renderHook(() => useDeviceLinkRemoteProjects());
     await settle();
     const before = healthyCalls();
+    const running = { sessionId: 'task', phase: 'running' };
+    applyRemoteSessionActivity('slow', running);
+    applyRemoteSessionActivity('healthy', running);
+    expect(remoteLampOf('task', 'slow')?.running).toBe(true);
 
     act(() => listeners.onPresenceChanged({
       deviceId: 'slow', deviceName: 'slow', online: false, remoteControlEnabled: false,
     }));
     await settle();
     expect(connected()).not.toContain('slow');
+    expect(remoteLampOf('task', 'slow')).toBeNull();
+    expect(remoteLampOf('task', 'healthy')?.running).toBe(true);
 
     listDevices().mockClear();
     listDevices()
@@ -1213,6 +1221,9 @@ describe('wake-from-sleep recovery', () => {
     await advance(10_000);
 
     expect(connected()).toContain('slow');
+    expect(remoteLampOf('task', 'slow')).toBeNull();
+    applyRemoteSessionActivity('slow', running);
+    expect(remoteLampOf('task', 'slow')?.running).toBe(true);
     const reads = listDevices().mock.calls.length;
     expect(reads).toBeGreaterThanOrEqual(2);
     expect(reads).toBeLessThanOrEqual(3);
