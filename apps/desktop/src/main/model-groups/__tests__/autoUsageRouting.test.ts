@@ -348,6 +348,45 @@ describe('pickModelGroupCandidate · smart Auto (expiring)', () => {
     expect(picked.trace[1]).toMatchObject({ state: 'picked', why: 'lessBusy' });
   });
 
+  it('fills a source whose large leftover resets soon ahead of healthier idle sources, without starving them', () => {
+    const sources = [...candidates.slice(0, 2), { ...candidates[0], providerId: 'third' }];
+    const via = { key: 'combined', name: 'Combined', strategy: 'expiring' as const };
+    for (const rows of [sources, sources.map(row => ({ ...row, via }))]) {
+      const running = [1, 0, 0];
+      const picks = Array.from({ length: 10 }, () => {
+        const picked = pickModelGroupCandidate(autoRoute(rows), [
+          fact([week(60, 3.4)], { running: running[0] }),
+          fact([week(82, 24.4)], { running: running[1] }),
+          fact([week(33, 100.4)], { running: running[2] }),
+        ], { now: NOW });
+        running[picked.index!] += 1;
+        return picked;
+      });
+      expect(picks.slice(0, 3).map(picked => picked.index)).toEqual([0, 0, 0]);
+      expect(picks[0].trace[0]).toMatchObject({ state: 'picked', why: 'expiring' });
+      expect(running[0]).toBeGreaterThan(running[1] + running[2]);
+      expect(Math.min(running[1], running[2])).toBeGreaterThan(0);
+    }
+  });
+
+  it.each([
+    { name: 'almost nothing is left', window: week(96, 3.4) },
+    { name: 'the quota is on pace', window: week(40, 100) },
+    { name: 'the reset is more than a day away', window: week(40, 25) },
+    { name: 'only a short window is ending', window: { usedPercent: 20, resetAtMs: NOW + 0.5 * HOUR, windowMs: 5 * HOUR } },
+  ])('still spreads to an idle source when $name', ({ window }) => {
+    const route = autoRoute(candidates.slice(0, 2));
+    const picked = pickModelGroupCandidate(route, [fact([window], { running: 1 }), fact([week(40, 100)])], { now: NOW });
+    expect(picked.index).toBe(1);
+  });
+
+  it('charges full load for tasks beyond what the expiring leftover can sustain', () => {
+    const route = autoRoute(candidates.slice(0, 2));
+    const pick = (running: number) =>
+      pickModelGroupCandidate(route, [fact([week(88, 3.4)], { running }), fact([week(40, 100)])], { now: NOW }).index;
+    expect([1, 2, 3].map(pick)).toEqual([0, 0, 1]);
+  });
+
   it('falls back to pay-as-you-go API key with why=paygFallback only when all subscriptions/shares are unavailable or limited', () => {
     const picked = pickModelGroupCandidate(
       autoRoute(candidates),

@@ -1,3 +1,4 @@
+import { QUOTA_RESET_WARN_MS, willLeaveQuotaUnused } from '@cindy/maker-shared/quota-level';
 import type {
   ModelGroupCandidate,
   ModelGroupRoute,
@@ -220,6 +221,8 @@ function costOf(fact: ModelGroupCandidateFacts | undefined): number {
 const AUTO_UNKNOWN_QUOTA_SCORE = 0.78;
 const AUTO_USAGE_FULL_CONFIDENCE = 2.5;
 const AUTO_RUNNING_PENALTY = 0.30;
+const AUTO_RUNNING_PENALTY_FLOOR = 0.05;
+const AUTO_SPARE_TASK_PERCENT = 5;
 const AUTO_SOFT_ROTATE_GAP = 0.06;
 const AUTO_KEEP_SCORE_GAP = 0.25;
 const KEEP_HEADROOM_GAP = 20;
@@ -251,6 +254,17 @@ function autoQuotaScore(urgency: number | null, waste: number | null): number {
   const surplus = Math.max(0, urgency - 1) * 0.12;
   const forecast = (waste ?? 0) * 0.006;
   return Math.max(0.05, Math.min(1, urgency)) + Math.min(0.24, Math.max(surplus, forecast));
+}
+
+function autoRunningPenalty(row: AutoRowInput, pace: number | null, now: number): number {
+  const { quota, running } = row;
+  const leftMs = quota?.resetAtMs ? quota.resetAtMs - now : Number.POSITIVE_INFINITY;
+  if (!quota || pace === null || leftMs > QUOTA_RESET_WARN_MS || !willLeaveQuotaUnused({ ...quota, leftMs })) {
+    return running * AUTO_RUNNING_PENALTY;
+  }
+  const sustained = Math.min(running, Math.floor((100 - quota.usedPercent) / AUTO_SPARE_TASK_PERCENT));
+  return sustained * Math.max(AUTO_RUNNING_PENALTY_FLOOR, AUTO_RUNNING_PENALTY / Math.max(1, pace))
+    + (running - sustained) * AUTO_RUNNING_PENALTY;
 }
 
 function quotaRevisitPool<T extends { row: AutoRowInput; quotaScore: number; pace: number }>(
@@ -293,7 +307,7 @@ function pickWithinTier<T extends AutoRowInput>(
     const waste = projectedQuotaWastePercent(usageProfile, row.candidate, row.quota, now);
     const quotaScore = autoQuotaScore(effectiveUrgency, waste);
     const baseScore = quotaScore - row.qualityPenalty + row.taskFit;
-    const totalScore = row === current ? baseScore : baseScore - row.running * AUTO_RUNNING_PENALTY;
+    const totalScore = row === current ? baseScore : baseScore - autoRunningPenalty(row, effectiveUrgency, now);
     const preference = totalUsageWeight > 0 ? confidence * usageWeight / totalUsageWeight : 0;
     return { row, pace: effectiveUrgency ?? AUTO_UNKNOWN_QUOTA_SCORE, quotaScore, baseScore, totalScore, preference };
   });
