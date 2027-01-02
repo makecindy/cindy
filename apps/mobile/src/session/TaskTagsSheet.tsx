@@ -49,6 +49,8 @@ export function TaskTagsSheet({
   const insets = useSafeAreaInsets();
   const tagPage = useTaskTagsNativePage();
   const ios = Platform.OS === 'ios';
+  const page = tagPage.page ?? 'list';
+  const back = page === 'list' ? onClose : tagPage.back;
   const panel = (
     <TaskTagsPanel
       key={`${deviceId ?? session.canonicalDeviceId ?? session.deviceLinkDeviceId}:${session.id}`}
@@ -61,16 +63,15 @@ export function TaskTagsSheet({
       renderExpanded={ios ? (state) => (
         <NativeTaskTagsExpanded state={state} onSortingChange={tagPage.onSortingChange} />
       ) : undefined}
-      onPageChange={ios ? tagPage.onPageChange : undefined}
+      onPageChange={tagPage.onPageChange}
     />
   );
   if (ios) {
-    const page = tagPage.page ?? 'list';
     return (
       <ComposerSheet
         visible={visible}
         title={taskTagsPageTitle(page, t)}
-        onBack={page === 'list' ? onClose : tagPage.back}
+        onBack={back}
         backDisabled={page === 'list' ? false : tagPage.backDisabled}
         backLabel={t('taskTags.back')}
         onClose={onClose}
@@ -87,7 +88,7 @@ export function TaskTagsSheet({
     <SheetModal
       nativePresentation
       visible={visible}
-      onRequestClose={onClose}
+      onRequestClose={Platform.OS === 'android' ? back : onClose}
       onBackdropPress={onClose}
       onClosed={onClosed}
       keyboardAvoiding
