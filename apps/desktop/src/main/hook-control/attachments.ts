@@ -1,6 +1,6 @@
 import { isSupportedImageMime, type TaskAttachment } from '@cindy/slack-hook-protocol';
 
-import { truncateFileName } from '../../shared/pathText.js';
+import { truncateAttachmentFileName } from '../maker-ipc/chatAttachmentName.js';
 
 const MAX_NAME_CHARS = 120;
 const UUID_PREFIX_BYTES = 37;
@@ -53,9 +53,9 @@ export function sanitizeAttachmentName(name: string | null): string {
     // eslint-disable-next-line no-control-regex
     .replace(/[\x00-\x1f<>:"|?*]/g, '_')
     .replace(/^[.\s]+|[.\s]+$/g, '');
-  const cleaned = truncateFileName(stripped, MAX_NAME_CHARS, MAX_NAME_BYTES);
+  const cleaned = truncateAttachmentFileName(stripped, MAX_NAME_CHARS, MAX_NAME_BYTES);
   if (cleaned.length === 0) return 'attachment';
   const stem = cleaned.split('.', 1)[0]?.toUpperCase() ?? '';
   const windowsReserved = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(stem);
-  return windowsReserved ? truncateFileName(`_${cleaned}`, MAX_NAME_CHARS, MAX_NAME_BYTES) : cleaned;
+  return windowsReserved ? truncateAttachmentFileName(`_${cleaned}`, MAX_NAME_CHARS, MAX_NAME_BYTES) : cleaned;
 }

@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { IMAttachment } from '@cindy/im';
 import { asWechatIlinkError, type WechatMediaRef, type WechatTransport } from '@cindy/wechat-ilink';
 
-import { truncateFileName } from '../../../shared/pathText.js';
+import { truncateAttachmentFileName } from '../../maker-ipc/chatAttachmentName.js';
 import type { createBlobStore } from '../../cindy-media/blobStore.js';
 import type { createMediaIngest } from '../../cindy-media/ingestCore.js';
 import type {
@@ -298,7 +298,7 @@ function sanitizeAttachmentName(input: string | undefined, fallback: string): st
     .replace(/[<>:"/\\|?*]/g, '_')
     .replace(/[. ]+$/g, '')
     .trim();
-  const leaf = truncateFileName(path.basename(normalized), MAX_NAME_CHARS, MAX_NAME_BYTES);
+  const leaf = truncateAttachmentFileName(path.basename(normalized), MAX_NAME_CHARS, MAX_NAME_BYTES);
   return leaf && leaf !== '.' && leaf !== '..' ? leaf : fallback;
 }
 

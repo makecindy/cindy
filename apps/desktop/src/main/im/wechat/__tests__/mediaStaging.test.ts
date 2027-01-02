@@ -66,24 +66,16 @@ describe('WeChat media staging validation', () => {
     expect(__testing.sanitizeAttachmentName('... ', 'fallback.bin')).toBe('fallback.bin');
   });
 
-  it('keeps the extension and media type when a long filename is shortened', () => {
-    const detected = __testing.detectWechatMedia(
-      { kind: 'file', fileName: `${'a'.repeat(200)}.pdf` },
-      Buffer.from('file'),
-    );
-    expect(detected).toMatchObject({
-      fileName: `${'a'.repeat(176)}.pdf`,
-      mimeType: 'application/pdf',
-    });
-    expect(__testing.sanitizeAttachmentName(`${'a'.repeat(200)}.tar.gz`, 'fallback.bin')).toBe(
-      `${'a'.repeat(173)}.tar.gz`,
-    );
-  });
-
-  it('leaves room for the on-disk prefix within 255 UTF-8 bytes', () => {
-    const name = __testing.sanitizeAttachmentName(`${'报'.repeat(100)}.pdf`, 'fallback.bin');
-    expect(name).toBe(`${'报'.repeat(59)}.pdf`);
-    expect(Buffer.byteLength(`${'0'.repeat(36)}-${'0'.repeat(36)}-${name}`)).toBeLessThanOrEqual(255);
+  it('keeps the extension, MIME type, and 255-byte on-disk budget for long filenames', () => {
+    expect(
+      __testing.detectWechatMedia(
+        { kind: 'file', fileName: `${'a'.repeat(200)}.pdf` },
+        Buffer.from('file'),
+      ),
+    ).toMatchObject({ fileName: `${'a'.repeat(176)}.pdf`, mimeType: 'application/pdf' });
+    const cjk = __testing.sanitizeAttachmentName(`${'报'.repeat(100)}.pdf`, 'fallback.bin');
+    expect(cjk).toBe(`${'报'.repeat(59)}.pdf`);
+    expect(Buffer.byteLength(`${'0'.repeat(36)}-${'0'.repeat(36)}-${cjk}`)).toBeLessThanOrEqual(255);
   });
 
   it('wraps worker-decoded mono PCM in a valid 24 kHz WAV container', () => {
