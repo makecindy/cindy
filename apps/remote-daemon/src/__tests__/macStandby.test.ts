@@ -632,3 +632,33 @@ it('skips activating staged version when standby authorization is revoked during
   expect(result).toMatchObject({ installedVersion: null, registered: true, deferred: true });
   expect(await store.readActiveVersion()).toBeNull();
 });
+
+it('does not downgrade active version when restoreLatestActivePointer sees an already-active or newer recorded version', async () => {
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  const vNewer = '0.2.0';
+  await fs.mkdir(path.join(options.daemonRoot, 'versions', vNewer), { recursive: true });
+  await fs.writeFile(path.join(options.daemonRoot, 'versions', vNewer, 'daemon.mjs'), '// newer\n');
+
+  const baseRecord = await store.readUpgradeRecord();
+  await store.writeUpgradeRecord({ ...baseRecord, activeVersion: vNewer, pendingCommitVersion: null });
+  await fs.rm(store.paths.currentLink, { force: true });
+  await fs.rm(store.paths.currentPointerFile, { force: true });
+
+  expect(await store.restoreLatestActivePointer('0.1.0')).toEqual({ status: 'restored', version: vNewer });
+  expect(await store.restoreLatestActivePointer('0.1.0')).toEqual({ status: 'already-active', version: vNewer });
+  expect(await store.readActiveVersion()).toBe(vNewer);
+
+  const lockPath = `${store.paths.upgradeStateFile}.lock`;
+  await fs.writeFile(lockPath, JSON.stringify({ pid: 999_999_999, token: 'dead-lock' }), 'utf8');
+  let activeInCritical = 0;
+  let maxConcurrent = 0;
+  const runCritical = () =>
+    (store as unknown as { withUpgradeRecordLock: <T>(op: () => Promise<T>) => Promise<T> }).withUpgradeRecordLock(async () => {
+      activeInCritical += 1;
+      maxConcurrent = Math.max(maxConcurrent, activeInCritical);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      activeInCritical -= 1;
+    });
+  await Promise.all([runCritical(), runCritical(), runCritical()]);
+  expect(maxConcurrent).toBe(1);
+});

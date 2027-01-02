@@ -151,6 +151,7 @@ function isStaleDowngradeStage(stagedVersion: string, activeVersion: string): bo
 
 const UPGRADE_RECORD_LOCK_TIMEOUT_MS = 15_000;
 const UPGRADE_RECORD_LOCK_STALE_MS = 30_000;
+const UPGRADE_RECORD_RECLAIM_STALE_MS = 5_000;
 
 function isProcessAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -159,6 +160,58 @@ function isProcessAlive(pid: number): boolean {
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function isLockFileStale(lockFilePath: string, staleMs: number): Promise<boolean> {
+  const stat = await fs.stat(lockFilePath).catch(() => null);
+  if (!stat) return false;
+  const raw = await fs.readFile(lockFilePath, 'utf8').catch(() => null);
+  if (raw === null) return false;
+  try {
+    const parsed = JSON.parse(raw) as { pid?: unknown };
+    if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+      return !isProcessAlive(parsed.pid);
+    }
+  } catch {
+  }
+  return Date.now() - stat.mtimeMs > staleMs;
+}
+
+async function tryReclaimStaleLock(lockPath: string): Promise<boolean> {
+  const reclaimPath = `${lockPath}.reclaim`;
+  const reclaimToken = crypto.randomUUID();
+  let reclaimHandle: fs.FileHandle | null = null;
+  try {
+    reclaimHandle = await fs.open(reclaimPath, 'wx', 0o600);
+    await reclaimHandle.writeFile(JSON.stringify({ pid: process.pid, token: reclaimToken }), 'utf8');
+  } catch (error) {
+    if (reclaimHandle) {
+      await reclaimHandle.close().catch(() => {});
+      await fs.unlink(reclaimPath).catch(() => {});
+    }
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      if (await isLockFileStale(reclaimPath, UPGRADE_RECORD_RECLAIM_STALE_MS)) {
+        await fs.unlink(reclaimPath).catch(() => {});
+      }
+    }
+    return false;
+  }
+  try {
+    if (!(await isLockFileStale(lockPath, UPGRADE_RECORD_LOCK_STALE_MS))) {
+      return false;
+    }
+    await fs.unlink(lockPath).catch(() => {});
+    return true;
+  } finally {
+    const reclaimOwned = await fs
+      .readFile(reclaimPath, 'utf8')
+      .then((raw) => (JSON.parse(raw) as { token?: unknown }).token === reclaimToken)
+      .catch(() => false);
+    await reclaimHandle.close().catch(() => {});
+    if (reclaimOwned) {
+      await fs.unlink(reclaimPath).catch(() => {});
+    }
   }
 }
 
@@ -187,24 +240,9 @@ export class VersionedDaemonStore {
           throw error;
         }
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        const stat = await fs.stat(lockPath).catch(() => null);
-        if (stat) {
-          let deadOwner = false;
-          const raw = await fs.readFile(lockPath, 'utf8').catch(() => '');
-          try {
-            const parsed = JSON.parse(raw) as { pid?: unknown };
-            if (typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)) {
-              deadOwner = true;
-            }
-          } catch {
-          }
-          if (deadOwner || Date.now() - stat.mtimeMs > UPGRADE_RECORD_LOCK_STALE_MS) {
-            const claimPath = `${lockPath}.stale-${crypto.randomUUID()}`;
-            const claimed = await fs.rename(lockPath, claimPath).then(() => true, () => false);
-            if (claimed) {
-              await fs.unlink(claimPath).catch(() => {});
-              continue;
-            }
+        if (await isLockFileStale(lockPath, UPGRADE_RECORD_LOCK_STALE_MS)) {
+          if (await tryReclaimStaleLock(lockPath)) {
+            continue;
           }
         }
         if (Date.now() >= deadline) {
@@ -248,6 +286,29 @@ export class VersionedDaemonStore {
     await writeAtomicJson(this.paths.upgradeStateFile, record, 0o600);
   }
 
+  private async commitRestoredPointerLocked(
+    version: string,
+    record: PersistedUpgradeRecord,
+    targetDir: string,
+  ): Promise<void> {
+    await swapSymlinkAtomic(this.paths.currentLink, targetDir);
+    await writeAtomicJson(this.paths.currentPointerFile, { version }, 0o600);
+    if (
+      record.stagedVersion &&
+      record.stagedVersion !== record.pendingCommitVersion &&
+      isStaleDowngradeStage(record.stagedVersion, version)
+    ) {
+      await this.writeUpgradeRecord({
+        ...record,
+        activeVersion: version,
+        stagedVersion: null,
+        stagedSha256: null,
+        stagedAt: null,
+        applyAttempts: record.pendingCommitVersion ? record.applyAttempts : 0,
+      });
+    }
+  }
+
   async restoreActivePointer(
     version: string,
     canActivate?: () => boolean,
@@ -264,23 +325,42 @@ export class VersionedDaemonStore {
       if ((await this.readActiveVersion()) !== null) return false;
       const record = await this.readUpgradeRecord();
       if (record.activeVersion !== version) return false;
-      await swapSymlinkAtomic(this.paths.currentLink, targetDir);
-      await writeAtomicJson(this.paths.currentPointerFile, { version }, 0o600);
-      if (
-        record.stagedVersion &&
-        record.stagedVersion !== record.pendingCommitVersion &&
-        isStaleDowngradeStage(record.stagedVersion, version)
-      ) {
-        await this.writeUpgradeRecord({
-          ...record,
-          activeVersion: version,
-          stagedVersion: null,
-          stagedSha256: null,
-          stagedAt: null,
-          applyAttempts: record.pendingCommitVersion ? record.applyAttempts : 0,
-        });
-      }
+      await this.commitRestoredPointerLocked(version, record, targetDir);
       return true;
+    });
+  }
+
+  async restoreLatestActivePointer(
+    minVersion: string,
+    canActivate?: () => boolean,
+  ): Promise<{ status: 'restored' | 'already-active' | 'aborted' | 'missing'; version: string | null }> {
+    return this.withUpgradeRecordLock(async () => {
+      const currentActive = await this.readActiveVersion();
+      if (currentActive !== null) {
+        return { status: 'already-active', version: currentActive };
+      }
+      const record = await this.readUpgradeRecord();
+      const recordedActive = record.activeVersion;
+      if (
+        !recordedActive ||
+        !isSafeVersionString(recordedActive) ||
+        compareSemver(recordedActive, minVersion) < 0
+      ) {
+        return { status: 'missing', version: null };
+      }
+      const targetDir = versionDirectoryFor(this.paths, recordedActive);
+      const hasEntry = await fs
+        .stat(path.join(targetDir, 'daemon.mjs'))
+        .then((s) => s.isFile())
+        .catch(() => false);
+      if (!hasEntry) {
+        return { status: 'missing', version: null };
+      }
+      if (canActivate && !canActivate()) {
+        return { status: 'aborted', version: null };
+      }
+      await this.commitRestoredPointerLocked(recordedActive, record, targetDir);
+      return { status: 'restored', version: recordedActive };
     });
   }
 
@@ -352,39 +432,40 @@ export class VersionedDaemonStore {
       if (version === runningVersion) {
         throw new Error('CANNOT_OVERWRITE_RUNNING_VERSION');
       }
-      const existing = await fs
-        .stat(targetDir)
-        .then(() => true)
-        .catch(() => false);
-      if (existing) {
-        const existingSha = await computeDirectorySha256(targetDir).catch(() => '');
-        if (existingSha !== expectedSha) {
-          await fs.rm(targetDir, { recursive: true, force: true });
-          await fs.rename(stagingDir, targetDir);
-        } else {
-          await fs.rm(stagingDir, { recursive: true, force: true });
+      return await this.withUpgradeRecordLock(async () => {
+        const latest = await this.readUpgradeRecord();
+        const latestFailed = latest.rolledBackRelease;
+        if (latestFailed?.version === version && latestFailed.sha256 === expectedSha) {
+          throw new Error('RELEASE_PREVIOUSLY_ROLLED_BACK');
         }
-      } else {
-        await fs.rename(stagingDir, targetDir);
-      }
+        const backupDir = `${targetDir}.replacing-${process.pid}-${crypto.randomUUID()}`;
+        const hadTarget = await fs.rename(targetDir, backupDir).then(() => true, () => false);
+        try {
+          await fs.rename(stagingDir, targetDir);
+        } catch (renameErr) {
+          if (hadTarget) {
+            await fs.rename(backupDir, targetDir).catch(() => {});
+          }
+          throw renameErr;
+        }
+        if (hadTarget) {
+          await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+        }
+        const next: PersistedUpgradeRecord = {
+          ...latest,
+          activeVersion: latest.activeVersion ?? runningVersion,
+          stagedVersion: version,
+          stagedSha256: expectedSha,
+          stagedAt: params.nowMs ?? Date.now(),
+          applyAttempts: latest.pendingCommitVersion ? latest.applyAttempts : 0,
+        };
+        await this.writeUpgradeRecord(next);
+        return next;
+      });
     } catch (err) {
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       throw err;
     }
-
-    return this.withUpgradeRecordLock(async () => {
-      const latest = await this.readUpgradeRecord();
-      const next: PersistedUpgradeRecord = {
-        ...latest,
-        activeVersion: latest.activeVersion ?? runningVersion,
-        stagedVersion: version,
-        stagedSha256: expectedSha,
-        stagedAt: params.nowMs ?? Date.now(),
-        applyAttempts: latest.pendingCommitVersion ? latest.applyAttempts : 0,
-      };
-      await this.writeUpgradeRecord(next);
-      return next;
-    });
   }
 
   async activateStagedVersion(
@@ -403,14 +484,9 @@ export class VersionedDaemonStore {
     let verifiedSha: string | null = null;
     if (initialTarget && initial.stagedSha256) {
       const initialTargetDir = versionDirectoryFor(this.paths, initialTarget);
-      const actual = await computeDirectorySha256(initialTargetDir);
+      const actual = await computeDirectorySha256(initialTargetDir).catch(() => null);
       if (actual === initial.stagedSha256) {
         verifiedSha = actual;
-      } else {
-        const latest = await this.readUpgradeRecord();
-        if (latest.stagedVersion === initialTarget && latest.stagedSha256 === initial.stagedSha256) {
-          throw new Error('STAGED_VERSION_CORRUPTED');
-        }
       }
     }
     return this.withUpgradeRecordLock(async () => {
