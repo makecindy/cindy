@@ -1435,6 +1435,7 @@ export function ProjectsSection({
                 return (
                   <div key={key} className={cn('flex flex-col', prevExpandedWithContent && 'mt-2')}>
                     <DeviceSectionHeader
+                      className="sticky top-0 z-raised bg-sidebar"
                       deviceId={section.deviceId}
                       name={name}
                       createProjectDisabled={!online}
