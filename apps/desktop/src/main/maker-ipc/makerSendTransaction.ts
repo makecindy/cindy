@@ -15,6 +15,7 @@ import {
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
+import { ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import {
   acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY, type MaterializedAttachments, type OnInputPersisted,
 } from './attachmentReplay.js';
@@ -1558,9 +1559,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ),
           );
         }
-        if (!isCredentialModeSwitchBusyError(error)) throw error;
+        if (!isCredentialModeSwitchBusyError(error) && !(error instanceof ScheduledModelSelectionBusyError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('CREDENTIAL_SWITCH_BUSY', error.message, {
-          busySessionIds: error.sessionIds,
+          busySessionIds: isCredentialModeSwitchBusyError(error) ? error.sessionIds : [sessionId],
         }));
       }
       if (cleanSafetyRebuildRequest && !requestedSendOpts.signal?.aborted) {

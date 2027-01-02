@@ -2260,6 +2260,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, resolvePreSnapshotSessionId);
         throw err;
       }
+      let pendingSwitchBusy = false;
       try {
         if (selection) {
           ({ schedule, selection, resolvedSelection } =
@@ -2281,6 +2282,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (this.canDefer(schedule, ctx)) {
           return this.failOrDeferSessionRunning(schedule, ctx, sessionId, true);
         }
+        pendingSwitchBusy = true;
       }
       throwIfFireAborted(ctx.signal, 'credential switch setup');
       const readBoundSession = () => Promise.all([
@@ -2470,6 +2472,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 }
                 meta = lockedMeta;
                 row = lockedRow;
+                rememberOwnRoute(holder.boundRoute, row, false);
+                pendingSwitchBusy = false;
               }
               return null;
             }
@@ -2552,6 +2556,40 @@ export class MakerScheduleRunner implements ScheduleRunner {
             fastMode: heartbeatFastMode ?? meta?.fastMode,
             providerId: heartbeatProviderId,
           }, { enqueuePrompt });
+        }
+        if (pendingSwitchBusy && !selection && !holder.releaseAgentSwitchLock) {
+          try {
+            const lease = await (schedule.model?.trim()
+              ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, undefined, true)
+              : this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal));
+            holder.releaseAgentSwitchLock = typeof lease === 'function' ? lease : lease?.release;
+            pendingSwitchBusy = false;
+            const [refreshedMeta, refreshedRow] = await Promise.all([
+              this.deps.maker.getSessionMeta(sessionId).catch(() => null),
+              this.runtime.getSessionRowSnapshot(sessionId),
+            ]);
+            meta = refreshedMeta;
+            if (refreshedRow) row = refreshedRow;
+            rememberOwnRoute(holder.boundRoute, row, false);
+          } catch (error) {
+            if (!(error instanceof ScheduledModelSelectionBusyError)) {
+              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+              throw error;
+            }
+            if (this.deps.schedulerQueue?.isSessionBusy(sessionId)) {
+              if (this.deps.schedulerQueue.hasQueuedPrompt(sessionId, schedule.id)) {
+                return await this.settleDuplicateQueuedFire(schedule, ctx, sessionId);
+              }
+              return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, {
+                agentKind: heartbeatAgentKind ?? meta?.agentKind,
+                model: heartbeatModel ?? meta?.model,
+                effort: heartbeatEffort ?? meta?.effort,
+                fastMode: heartbeatFastMode ?? meta?.fastMode,
+                providerId: heartbeatProviderId,
+              }, { enqueuePrompt });
+            }
+            return this.failOrDeferSessionRunning(schedule, ctx, sessionId, true);
+          }
         }
         if (selection && !resolvedSelection) {
           let reacquired: ScheduledModelSelection | undefined;

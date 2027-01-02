@@ -107,6 +107,7 @@ function fixture(scenario: Scenario = {}) {
     hasGoal: async () => false,
   });
   const send = () => runModelGroupBeforeSend({
+    hasPendingCredentialSwitch: () => false,
     readSession: async () => ({ source: 'user', ...AGY, lastTurnEndedAt: Date.now() - 1_000 }),
     evaluateTurnRouting: runtime.evaluateTurnRouting,
     applySameEngineRoute: async () => ({}),

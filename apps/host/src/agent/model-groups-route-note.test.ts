@@ -65,6 +65,7 @@ function fixture(t: TestContext, locale: string) {
   const beforeSend = async (sessionId: string) => {
     const notes: unknown[] = [];
     await runModelGroupBeforeSend({
+      hasPendingCredentialSwitch: () => false,
       readSession: async () => ({ source: 'desktop', agentKind: 'codex', providerId: candidates[0]!.providerId, model: candidates[0]!.model }),
       evaluateTurnRouting: groups.evaluateTurnRouting,
       applySameEngineRoute: async () => ({ persistedRoute: true }),

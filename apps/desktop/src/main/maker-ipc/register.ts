@@ -15186,7 +15186,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }),
     ...createScheduledModelBaselineStore({ broadcastSessionRuntimeProjection }),
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
-      isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
+      isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)) ||
+      pendingCredentialSwitchHolder?.has(sessionId) === true,
     recoverDisabledBaseline: async (sessionId, expectedScheduledBaseline, options) => {
       if (agentSwitchPending.get(sessionId)) return false;
       const result = await runDesktopModelGroupBeforeSend(sessionId, {
@@ -23399,6 +23400,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         readBotProfileModelGroup: readBotProfileModelGroupSelection,
         evaluateTurnRouting: evaluateDesktopModelGroupBeforeSend,
         readDeferredChoice: modelChoiceStore.read,
+        hasPendingCredentialSwitch: (sid) => pendingCredentialSwitchHolder?.has(sid) === true,
         clearDeferredChoice: modelChoiceStore.clear,
         restoreScheduledBaseline: (sid) => scheduledModelScope.restoreBeforeSend(sid),
         retireScheduledBaseline,

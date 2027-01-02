@@ -95,6 +95,7 @@ describe('smart routing pre-send fallback', () => {
         recordCandidates, assertCurrent: vi.fn(),
       };
       const switched = await recoverScheduledGroupBeforeSend('session', recovery, undefined, options => runModelGroupBeforeSend({
+        hasPendingCredentialSwitch: () => false,
         readSession: async () => ({ source: 'user', ...current }),
         evaluateTurnRouting: (id, target, turn) => evaluateModelGroupBeforeSend({
           readBinding: () => bindingsState.binding,
@@ -151,7 +152,7 @@ describe('smart routing pre-send fallback', () => {
         ],
         now: () => 2_000,
       }, sessionId, current, turn),
-      commitRoutePick: vi.fn(),
+      hasPendingCredentialSwitch: () => false, commitRoutePick: vi.fn(),
       applySameEngineRoute: vi.fn(async () => ({})),
       performCrossSwitch,
     };
@@ -184,7 +185,7 @@ describe('smart routing pre-send fallback', () => {
         ],
         now: () => 2_000,
       }, sessionId, current, turn),
-      commitRoutePick: vi.fn(),
+      hasPendingCredentialSwitch: () => false, commitRoutePick: vi.fn(),
       applySameEngineRoute: vi.fn(async () => ({})),
       performCrossSwitch,
     }, id)).resolves.toMatchObject({ switched: true });
@@ -241,7 +242,7 @@ describe('smart routing pre-send fallback', () => {
 
     const result = await runModelGroupBeforeSend(
       {
-        commitRoutePick: () => {},
+        hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
         readSession: async () => ({
           source: 'plugin',
           agentKind: 'cc',
@@ -323,6 +324,7 @@ describe('smart routing pre-send fallback', () => {
 
     const result = await runModelGroupBeforeSend(
       {
+        hasPendingCredentialSwitch: () => false,
         commitRoutePick: () => {},
         onSwitchCandidateFailed,
         readSession: async () => ({
@@ -376,7 +378,7 @@ describe('smart routing pre-send fallback', () => {
       const applySameEngineRoute = vi.fn(async () => routeOutcome);
 
       const result = await runModelGroupBeforeSend({
-        commitRoutePick: () => {},
+        hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
         readSession: async () => ({ ...current, source: 'plugin' }),
         evaluateTurnRouting,
         applySameEngineRoute,
@@ -407,7 +409,7 @@ describe('smart routing pre-send fallback', () => {
       evaluateTurnRouting: async () => ({ action: 'switch' as const, cause: 'preflight-unavailable' as const,
         selection, groupName: 'Route', fromLabel: 'From', toLabel: 'To', target,
         crossEngine: false, crossLocation: previous.agentDeviceId !== null }),
-      applySameEngineRoute, performCrossSwitch, commitRoutePick: () => {}, usesLocalSubscriptionAccounts: () => true,
+      applySameEngineRoute, performCrossSwitch, hasPendingCredentialSwitch: () => false, commitRoutePick: () => {}, usesLocalSubscriptionAccounts: () => true,
     }, 'routed-subscription-task');
     expect(result.switched).toBe(true);
     if (previous.rebuild) {
@@ -716,7 +718,7 @@ describe('smart routing pre-send fallback', () => {
     const runRecovery = (scheduledModelBaseline: string, forceCurrentUnavailable = true, fallbackId = route.id) =>
       runModelGroupBeforeSend(
         {
-          commitRoutePick: () => {},
+          hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
           readSession: async () => ({
             source,
             agentKind: 'acp',
@@ -796,7 +798,7 @@ describe('smart routing pre-send fallback', () => {
 
     await expect(runModelGroupBeforeSend(
       {
-        commitRoutePick: () => {},
+        hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
         readSession: async () => ({
           source: 'desktop',
           agentKind: 'claude-code',
@@ -853,7 +855,7 @@ describe('smart routing pre-send fallback', () => {
     };
 
     const makePorts = (applySameEngineRoute: ReturnType<typeof vi.fn>) => ({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ({
         source: 'desktop',
         agentKind: 'claude-code' as const,

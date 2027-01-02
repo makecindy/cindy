@@ -84,6 +84,7 @@ async function send(scenario: Scenario = {}) {
       source: 'user', ...AGY, lastTurnEndedAt: Date.now() - 1_000,
     }),
     evaluateTurnRouting: runtime.evaluateTurnRouting,
+    hasPendingCredentialSwitch: () => false,
     applySameEngineRoute: async () => ({}),
     performCrossSwitch: async () => ({ switched: true }),
     commitRoutePick: () => {},

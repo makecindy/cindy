@@ -757,6 +757,7 @@ describe('applying a disabled-source switch before sending', () => {
       performCrossSwitch: async () => ({ switched: false }),
       writeSwitchNote,
       describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(translate, cause, detail),
+      hasPendingCredentialSwitch: () => false,
       commitRoutePick,
     };
     return { value, commitRoutePick, writeSwitchNote, applySameEngineRoute };

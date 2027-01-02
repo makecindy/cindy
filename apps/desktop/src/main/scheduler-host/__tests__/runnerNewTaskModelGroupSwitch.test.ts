@@ -235,6 +235,7 @@ function setup(first: ModelGroupCandidate, second: ModelGroupCandidate, options:
       }, effort ?? null);
       return { switched: true };
     },
+    hasPendingCredentialSwitch: () => false,
     commitRoutePick: id => { resolver.commit(id); },
   }, sessionId, { scheduled: true });
   const ctx = {

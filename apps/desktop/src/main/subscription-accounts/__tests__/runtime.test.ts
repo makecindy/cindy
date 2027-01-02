@@ -13013,6 +13013,7 @@ describe('unreachable account service', () => {
       ...(scenario === 'model disabled beside any account' ? {} : { accountId: changesAccount ? 'third' : 'second' }) } : undefined;
     const applySameEngineRoute = vi.fn(async () => { recordMove('model-group', { ...codex, model: 'gpt-6-next' }); return {}; });
     const routeModelGroup = (taskId: string) => runModelGroupBeforeSend({
+      hasPendingCredentialSwitch: () => false,
       commitRoutePick() {},
       readSession: async () => route,
       isAwaitingCodexAccount: (task, source) => coordinator.isAwaitingCodexAccount(task, source),
