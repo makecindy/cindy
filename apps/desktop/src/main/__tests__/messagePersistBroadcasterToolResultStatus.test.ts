@@ -341,4 +341,17 @@ describe('short tool output followed by a status label', () => {
       }),
     ]);
   });
+
+  it('does not let a buffered sibling success clear an already persisted multi-tool failure', async () => {
+    use('fail-first');
+    full('fail-first', 'boom failed', true);
+    full('ok-sibling', 'ok', false);
+    const mergedSummary = 'Merged summary after first tool failed and sibling succeeded';
+    expect(label(['fail-first', 'ok-sibling'], mergedSummary)).toMatchObject({
+      content: mergedSummary,
+      toolResultIsError: true,
+    });
+    await drainPersistQueue();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
 });
