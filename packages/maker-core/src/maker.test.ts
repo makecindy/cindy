@@ -174,6 +174,21 @@ describe('Maker agent status', () => {
     });
   });
 
+  it.each(['claude-code', 'codex'] as const)('preserves the managed directory failure for %s without leaking the error', async kind => {
+    const agent = createAgent(async () => undefined, kind);
+    Object.assign(agent, {
+      getBinaryPath: () => { throw Object.assign(new Error('private path'), { code: 'ENGINE_DIRECTORY_UNAVAILABLE' }); },
+      getAuthState: async () => ({ authenticated: true }),
+    });
+    const maker = new Maker({ agents: { [kind]: agent }, storage: createStorage(), logger: createLogger() });
+    await expect(maker.getAgentStatus(kind, { binaryOnly: true })).resolves.toEqual({
+      binaryReady: false, binaryPath: null, authReady: false, binaryError: 'engine_directory_unavailable',
+    });
+    await expect(maker.getAgentStatus(kind)).resolves.toEqual({
+      binaryReady: false, binaryPath: null, authReady: true, identity: undefined, binaryError: 'engine_directory_unavailable',
+    });
+  });
+
   it('skips agent.getAuthState when binaryOnly is requested', async () => {
     const getAuthState = vi.fn(async () => {
       throw new Error('auth probe should not run');

@@ -5,6 +5,7 @@ const BADGE_MAP: Record<Exclude<Readiness, 'loading'>, string> = {
   ready: '🟢',
   unauthenticated: '🟡',
   'binary-missing': '🔴',
+  'engine-directory-unavailable': '🔴',
 };
 
 interface VendorReadinessBadgeProps {
@@ -21,6 +22,6 @@ export function VendorReadinessBadge({ readiness }: VendorReadinessBadgeProps) {
     );
   }
   return (
-    <span aria-label={t(`sidebar.vendorReadiness.${readiness}`)}>{BADGE_MAP[readiness]}</span>
+    <span aria-label={t(`sidebar.vendorReadiness.${readiness === 'engine-directory-unavailable' ? 'binary-missing' : readiness}`)}>{BADGE_MAP[readiness]}</span>
   );
 }

@@ -8,7 +8,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 
-export type Readiness = 'ready' | 'unauthenticated' | 'binary-missing' | 'loading';
+export type Readiness = 'ready' | 'unauthenticated' | 'binary-missing' | 'engine-directory-unavailable' | 'loading';
 
 export function readinessFromBinaryStatus(
   vendorKey: 'cc' | 'codex' | 'pi',
@@ -95,7 +95,11 @@ export function useVendorReadiness(
           const status = statusResult.value as {
             binaryReady: boolean;
             authReady: boolean;
+            binaryError?: string;
           };
+          if (!status.binaryReady && status.binaryError === 'engine_directory_unavailable' && vendorKey !== 'pi') {
+            return commitReadiness('engine-directory-unavailable');
+          }
           const missing = readinessFromBinaryStatus(vendorKey, status.binaryReady);
           if (missing) return commitReadiness(missing);
         } else {
