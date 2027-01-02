@@ -44,7 +44,11 @@ async function seed() {
   return repo;
 }
 
-async function fixture(t: TestContext, mode: 'normal' | 'legacy' | 'missing' | 'unsupported' = 'normal') {
+async function fixture(
+  t: TestContext,
+  mode: 'normal' | 'legacy' | 'missing' | 'unsupported' = 'normal',
+  expected: { tailTurnsToDrop?: number; ids?: string[]; onDrainAsync?: () => Promise<void> } = {},
+) {
   const root = temp();
   const cleanup: Array<() => unknown> = [];
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -93,7 +97,7 @@ async function fixture(t: TestContext, mode: 'normal' | 'legacy' | 'missing' | '
   const handle = {
     id: 'source-native', finalDispatchGuard: mode !== 'unsupported', setInteractionResolver() {}, async close() {},
     async commitRewindFiles(_user: string, _prior: string, options: { tailTurnsToDrop: number }, dispatch: () => void) {
-      assert.equal(options.tailTurnsToDrop, 1);
+      assert.equal(options.tailTurnsToDrop, expected.tailTurnsToDrop ?? 1);
       assert.ok(isSendToSessionLockHeldByCurrentCall('source'));
       assert.ok(state.drains > 0);
       state.beforeDispatch();
@@ -116,13 +120,15 @@ async function fixture(t: TestContext, mode: 'normal' | 'legacy' | 'missing' | '
       assert.ok(!isSendToSessionLockHeldByCurrentCall(s.id));
       state.drains++;
       state.onDrain();
+      if (expected.onDrainAsync) await expected.onDrainAsync();
     },
     restoreWorkspace: mode === 'missing' ? undefined : createRestoreWorkspace(error => failures.push(error)),
     async publish(s: Session, ids: string[], check: () => void) {
       check();
       assert.equal(s, session);
-      assert.deepEqual(ids, ['q', 'reply']);
-      assert.equal(count(), 2);
+      const wantIds = expected.ids ?? ['q', 'reply'];
+      assert.deepEqual(ids, wantIds);
+      assert.equal(count(), wantIds.length);
       state.published++;
       state.afterPublish();
     },
@@ -345,4 +351,57 @@ test('failed compensation before dispatch blocks both retry modes', async t => {
   assert.equal(f.bytes(), 'manual');
   assert.equal(f.count(), 0);
   assert.equal(f.state.dispatched, 0);
+});
+
+test('readTimeline breaks same-millisecond created_at ties by id like tx.ts under slow-disk drain', async t => {
+  const slowGate = Promise.withResolvers<void>();
+  const f = await fixture(t, 'normal', {
+    ids: ['later-turn', 'q', 'reply'],
+    onDrainAsync: () => slowGate.promise,
+  });
+  f.db.raw.prepare('DELETE FROM messages').run();
+  f.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('z-later', 'later-turn', 'user', '"later"', 10);
+  f.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('a-target', 'q', 'user', '"question"', 10);
+  f.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('reply', 'reply', 'assistant', '"answer"', 11);
+
+  const { commit: laterCommit } = await createShadowSavepoint(f.workDir, {
+    sessionId: 'source',
+    label: 'later-start',
+    meta: { kind: 'turn-start', anchor: 'later-turn' },
+  });
+  assert.ok(laterCommit);
+  fs.writeFileSync(f.file, 'edited-twice');
+  await createShadowSavepoint(f.workDir, {
+    sessionId: 'source',
+    label: 'later-edit',
+    meta: { kind: 'after-edit', anchor: 'later-turn', baselineCommit: laterCommit },
+  });
+
+  const profileDir = path.join(path.dirname(f.workDir), 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
+  const expectedRevision = (await prepareSessionRewindWorkspace({
+    original: f.session,
+    current: () => f.session,
+    ownerRoot: ownerScopedPath(profileDir, f.db.owner),
+    targetMessageClientId: 'q',
+    userMessages: () => [
+      { clientId: 'q', createdAt: 10 },
+      { clientId: 'later-turn', createdAt: 10 },
+    ],
+    assertCurrent() {},
+  })).revision;
+
+  const pending = f.run(true, expectedRevision);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.dispatched, 0);
+  slowGate.resolve();
+  await pending;
+  assert.equal(f.state.dispatched, 1);
+  assert.equal(f.state.published, 1);
+  assert.equal(f.bytes(), 'before');
 });
