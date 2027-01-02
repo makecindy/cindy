@@ -70,8 +70,8 @@ function subscribeAppForegroundChanges(listener: () => void): () => void {
   return () => subscription.remove();
 }
 
-export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
-  actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
+export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title, explicitSwitch = false }: {
+  actorId: string; botId: string; deviceId: string; deviceName: string; title: string; explicitSwitch?: boolean;
 }) {
   useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, true));
   const { t } = useTranslation();
@@ -257,7 +257,8 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const enteredFromCompanionChat = useRef<boolean | null>(null);
   if (enteredFromCompanionChat.current === null) {
     const state = stackNavigation.getState();
-    enteredFromCompanionChat.current = state ? staleCompanionChatCount(state.routes.slice(0, state.index + 1), botId, deviceId) > 0 : false;
+    enteredFromCompanionChat.current = explicitSwitch
+      || (state ? staleCompanionChatCount(state.routes.slice(0, state.index + 1), botId, deviceId) > 0 : false);
   }
   const handedBack = useRef(false);
   const currentHomeHost = useMemo(

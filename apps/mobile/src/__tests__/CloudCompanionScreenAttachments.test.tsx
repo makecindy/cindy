@@ -677,4 +677,25 @@ it('shows offline switch controls immediately when opened explicitly from an exi
   expect(byTestId('cloudCompanion.delete')).not.toBeNull();
   expect(byTestId('cloudCompanion.composerHint')).not.toBeNull();
   expect(h.openTeammate).not.toHaveBeenCalled();
+
+  act(() => root.unmount());
+  root = createRoot(container);
+  h.navState = {
+    index: 1,
+    routes: [
+      { name: 'sessions/[sessionId]', params: { sessionId: 'restored-sess', deviceId: 'mac' } },
+      { name: 'companions/cloud/[actorId]' },
+    ],
+  };
+  const row = { key: 'k', host: { deviceId: 'mac', deviceName: 'Mac' },
+    item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'mia' }, display: { title: 'Mia' }, links: [], revision: '1' } };
+  h.roster = { items: [row], online: true, pending: true };
+  await act(async () => root.render(createElement(CloudCompanionScreen, {
+    actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia', explicitSwitch: true,
+  })));
+  expect(byTestId('cloudCompanion.banner')).not.toBeNull();
+  expect(byTestId('cloudCompanion.switch')).not.toBeNull();
+  expect(byTestId('cloudCompanion.delete')).not.toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).not.toBeNull();
+  expect(h.openTeammate).not.toHaveBeenCalled();
 });
