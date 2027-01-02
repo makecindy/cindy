@@ -811,4 +811,34 @@ describe('ChatInput table paste integration', () => {
       .parse(rawDocAfterLeadingIndent);
     expect(leadingIndentTree.children.map((node) => node.type)).toEqual(['table']);
   });
+
+  it('keeps raw TSV when pasting an HTML table after a ~~~ line with a mentionChip inside an unclosed fence', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: '~~~' },
+              { type: 'hardBreak' },
+              { type: 'text', text: '~~~ ' },
+              {
+                type: 'mentionChip',
+                attrs: { kind: 'file', path: 'README.md', label: 'README.md' },
+              },
+              { type: 'hardBreak' },
+            ],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toBe(`~~~\n~~~ @README.md\n${SAMPLE_TABLE_TSV}`);
+  });
 });

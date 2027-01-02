@@ -67,6 +67,7 @@ function paragraphFenceText(paragraph: PMNode, to = paragraph.content.size): str
     if (node.type.name === 'hardBreak') return '\n';
     if (node.type.name === 'pastedTextChip') return String(node.attrs.text ?? '');
     if (node.type.name === 'composerQuote') return '\n\n';
+    if (node.type.name === 'mentionChip') return '@';
     return ' ';
   });
 }
