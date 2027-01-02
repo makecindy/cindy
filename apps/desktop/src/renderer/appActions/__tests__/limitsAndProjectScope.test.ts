@@ -52,6 +52,25 @@ describe('the usage limit of my other computers', () => {
   });
 });
 
+describe('how long idle remote tasks are kept', () => {
+  const current = { perDevice: 2, total: 5, idleMinutes: 30, guestHomeRetentionEnabled: false };
+  beforeEach(() => {
+    shareCommand.mockImplementation(async ({ action, limits }) =>
+      ({ value: action === 'get-run-limits' ? current : { ...current, ...limits } }));
+  });
+
+  it.each([60, 0])('refuses %s minutes unless the user is asked, because tasks would be kept longer', async idleMinutes => {
+    await expect(run('share.run-limits.update', { loosen: false, idleMinutes })).resolves
+      .toMatchObject({ ok: false, code: 'LOOSENS_LIMIT' });
+    expect(shareCommand).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'set-run-limits' }));
+  });
+
+  it('shortens it without asking', async () => {
+    await expect(run('share.run-limits.update', { loosen: false, idleMinutes: 10 })).resolves
+      .toMatchObject({ ok: true, result: { value: { idleMinutes: 10 } } });
+  });
+});
+
 describe('a wallpaper picked by path', () => {
   it('asks the user, while the picker window needs no confirmation', () => {
     const definition = APP_ACTIONS['wallpaper.import'] as AppActionDefinition;

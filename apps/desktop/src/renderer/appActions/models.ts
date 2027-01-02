@@ -274,6 +274,9 @@ function limitView(view: ProviderShareMemberTokenLimitView) {
   return { maxTokens: view.tokenLimit?.enabled ? view.tokenLimit.maxTokens : null, status: view.status };
 }
 
+const reclaimsLater = (before: number | undefined, after: number | undefined): boolean =>
+  before !== undefined && after !== undefined && (after === 0 ? before !== 0 : before !== 0 && after > before);
+
 function requireDirection(loosens: boolean, declared: boolean): void {
   if (loosens && !declared)
     throw new AppActionError('LOOSENS_LIMIT', '这会提高或取消现有上限，请把 loosen 设为 true，由用户确认。');
@@ -702,7 +705,8 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
       throw new AppActionError('INVALID_LIMITS', '单台设备的上限不能超过合计上限。');
     requireDirection(merged.perDevice > value.perDevice || merged.total > value.total
       || (merged.ownerPerDevice ?? merged.perDevice) > (value.ownerPerDevice ?? value.perDevice)
-      || (merged.ownerTotal ?? merged.total) > (value.ownerTotal ?? value.total), loosen);
+      || (merged.ownerTotal ?? merged.total) > (value.ownerTotal ?? value.total)
+      || reclaimsLater(value.idleMinutes, merged.idleMinutes), loosen);
     const next = await providerShareManagementCommand({ action: 'set-run-limits', limits });
     requireApplied(Object.entries(limits).every(([key, wanted]) => next.value[key as keyof RemoteAgentLimits] === wanted));
     return next;
