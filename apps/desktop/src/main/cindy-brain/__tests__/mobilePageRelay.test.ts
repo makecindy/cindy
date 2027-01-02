@@ -61,4 +61,37 @@ describe('mobile page relay', () => {
     expect(channels[1].closed).toBe(false);
     expect(channels[2].closed).toBe(true);
   });
+
+  const harness = () => {
+    const channels: Array<{ onmessage?: (e: { data: unknown }) => void }> = [];
+    class Channel {
+      onmessage?: (e: { data: unknown }) => void;
+      constructor() {
+        channels.push(this);
+      }
+      postMessage() {}
+      close() {}
+    }
+    const context = { BroadcastChannel: Channel, TextEncoder };
+    const run = (op: Parameters<typeof mobilePageRelayScript>[0]) =>
+      runInNewContext(mobilePageRelayScript(op), context);
+    return { channels, run };
+  };
+
+  it('skips a single message over 48 KiB and keeps delivering later messages', () => {
+    const { channels, run } = harness();
+    run({ op: 'connect', pageId: 'settings', channels: ['wechat'] });
+    channels[0].onmessage?.({ data: { type: 'response', id: 'avatar', dataUrl: 'x'.repeat(200 * 1024) } });
+    channels[0].onmessage?.({ data: { type: 'state', state: { connection: 'online' } } });
+    expect(run({ op: 'poll', pageId: 'settings', after: 0 })).toEqual([
+      { sequence: 1, channel: 'wechat', data: { type: 'state', state: { connection: 'online' } } },
+    ]);
+  });
+
+  it('still asks for a resync once the queued backlog is full', () => {
+    const { channels, run } = harness();
+    run({ op: 'connect', pageId: 'settings', channels: ['wechat'] });
+    for (let i = 0; i < 257; i++) channels[0].onmessage?.({ data: { i } });
+    expect(() => run({ op: 'poll', pageId: 'settings', after: 0 })).toThrow('PLUGIN_PAGE_RESYNC_REQUIRED');
+  });
 });
