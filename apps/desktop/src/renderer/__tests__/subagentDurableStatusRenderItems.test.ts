@@ -3,7 +3,7 @@ import { buildSubagentRunStatusIndex } from '@cindy/maker-shared/agent-task';
 import { HistoryViewController } from '@cindy/maker-shared/message-window';
 
 import { buildCachedRenderItems, buildMessageStreamRenderProjection, buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
-import { agentTaskStatusOf } from '../components/chat/messageWorkGroups';
+import { agentTaskStatusOf, resolveAgentTaskItemStatus } from '../components/chat/messageWorkGroups';
 import { listSessionTasks } from '../features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import { mapServerMessages, type AgentTaskUpdate, type ChatMessage, type HistoryChatMessage } from '@/lib/makerChatStore';
 
@@ -148,6 +148,9 @@ describe('buildRenderItems — durable Subagent status', () => {
 
   it('without the durable record an unknown receipt still reads as finished work (fallback path)', () => {
     const { items } = buildRenderItems(messages, taskUpdates);
-    expect(topLevelAgentTask(groupWorkRuns(items, false))).toBeUndefined();
+    const card = topLevelAgentTask(groupWorkRuns(items, false));
+    expect(card).toBeDefined();
+    expect(card?.type === 'agent_task' && card.durableStatus).toBeUndefined();
+    expect(card?.type === 'agent_task' && resolveAgentTaskItemStatus(card)).toBe('completed');
   });
 });

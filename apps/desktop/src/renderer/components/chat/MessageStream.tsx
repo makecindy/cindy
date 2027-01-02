@@ -341,6 +341,7 @@ import { NewMessageIndicator } from './NewMessageIndicator';
 import { ThinkingCard } from './ThinkingCard';
 import { AgentActionsBlock } from './AgentActionsBlock';
 import { AgentTaskCard } from './AgentTaskCard';
+import { SubagentBatchCard } from './SubagentBatchCard';
 import { TurnChangesCard } from './TurnChangesCard';
 import { useBotGeneratedFileDeliveries } from '@/features/bots/useBotGeneratedFileDeliveries';
 import { GeneratedFilesCard, generatedFilesCheckKey } from './GeneratedFilesCard';
@@ -968,6 +969,7 @@ function deferredWorkContainsClientId(
 export function restoreClientIdFromKey(key: string): string | undefined {
   const prefix = [
     'work-summary-',
+    'subagent-batch-',
     'subagent-media-',
     'genfiles-',
     'msg-',
@@ -1001,7 +1003,9 @@ export function viewportRestoreNeedsMoreContent(
 function recoverLostAnchorIdx(items: RenderItem[], lostKey: string): number {
   const dashIdx = lostKey.indexOf('-');
   if (dashIdx < 0) return -1;
-  const groupPrefix = ['work-summary-', 'work-journal-', SILENT_TURNS_KEY_PREFIX].find((prefix) => lostKey.startsWith(prefix));
+  const groupPrefix = ['work-summary-', 'work-journal-', 'subagent-batch-', SILENT_TURNS_KEY_PREFIX].find((prefix) =>
+    lostKey.startsWith(prefix),
+  );
   const lostCid = lostKey.slice(groupPrefix?.length ?? dashIdx + 1);
   if (!lostCid) return -1;
 
@@ -1013,6 +1017,14 @@ function recoverLostAnchorIdx(items: RenderItem[], lostKey: string): number {
       if (it.toolCalls.some((tc) => tc.clientId === lostCid)) return i;
     } else if (it.type === 'agent_task') {
       if (it.toolCall?.clientId === lostCid) return i;
+    } else if (it.type === 'subagent_batch') {
+      if (
+        it.key === lostKey ||
+        it.key === `subagent-batch-${lostCid}` ||
+        it.items.some((child) => child.key === lostKey || child.toolCall?.clientId === lostCid)
+      ) {
+        return i;
+      }
     } else if (it.type === 'agent_plan') {
       if (
         it.key === lostKey ||
@@ -1090,6 +1102,8 @@ export function collectDeleteAnchorClientIds(
       for (const toolCall of item.toolCalls) ids.push(toolCall.clientId);
     } else if (item.type === 'agent_task' && item.toolCall) {
       ids.push(item.toolCall.clientId);
+    } else if (item.type === 'subagent_batch') {
+      ids.push(...collectDeleteAnchorClientIds(item.items, includeCollapsed));
     } else if (item.type === 'work_group') {
       collectDeleteAnchorClientIds(item.children, includeCollapsed, ids);
     } else if (item.type === 'silent_turns') {
@@ -2598,7 +2612,9 @@ export function buildMessageStreamRenderProjection({
             ? item.toolCalls.map((tool) => tool.clientId)
             : item.type === 'agent_task' && item.toolCall
               ? [item.toolCall.clientId]
-              : [];
+              : item.type === 'subagent_batch'
+                ? item.items.flatMap((child) => (child.toolCall ? [child.toolCall.clientId] : []))
+                : [];
       let orderedOverlayTail: HistoryChatMessage | undefined;
       const liveAnsweredAskByClientId = new Map<string, HistoryChatMessage>();
       const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
@@ -2925,6 +2941,9 @@ export function renderItemContainsClientId(item: RenderItem, clientId: string): 
   if (item.type === 'tool_segment')
     return item.toolCalls.some((toolCall) => toolCall.clientId === clientId);
   if (item.type === 'agent_task') return item.toolCall?.clientId === clientId;
+  if (item.type === 'subagent_batch') {
+    return item.items.some((child) => renderItemContainsClientId(child, clientId));
+  }
   if (item.type === 'agent_plan') return item.sourceClientIds.includes(clientId);
   if (item.type === 'work_group') {
     return (
@@ -8012,6 +8031,26 @@ export function MessageStream({
                       return botReplyColumnSpacer
                         ? withAssistantAvatar(botReplyColumnSpacer, card, item.key)
                         : card;
+                    }
+
+                    if (item.type === 'subagent_batch') {
+                      const batchCard = (
+                        <SubagentBatchCard
+                          key={item.key}
+                          renderItemKey={botReplyColumnSpacer ? undefined : item.key}
+                          batchKey={item.key}
+                          items={item.items}
+                          sessionAgentKind={agentKind}
+                          {...(sessionId ? { sessionId } : {})}
+                          subagentModelByToolUseId={subagentModelByToolUseId}
+                          focusClientId={focusedRenderItemKey === item.key ? focusMessageClientId : undefined}
+                          focusRequestKey={focusedRenderItemKey === item.key ? pendingFocusRequestKey : undefined}
+                          highlightClientId={focusedRenderItemKey === item.key ? highlightMessageClientId : undefined}
+                        />
+                      );
+                      return botReplyColumnSpacer
+                        ? withAssistantAvatar(botReplyColumnSpacer, batchCard, item.key)
+                        : batchCard;
                     }
 
                     if (item.type === 'work_group') {

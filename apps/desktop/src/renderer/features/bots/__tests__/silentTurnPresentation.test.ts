@@ -46,6 +46,20 @@ describe('folding silenced companion turns on desktop', () => {
     expect(unfoldSilentTurns(items)).toEqual(rows);
   });
 
+  it('folds successful top-level subagents and batches but keeps failures and live tasks visible', () => {
+    const done = { type: 'agent_task', key: 'done', persistedStatus: 'completed' } as const;
+    const batch = { type: 'subagent_batch', key: 'batch', items: [done] } as const;
+    expect(shape(fold([letter('one'), done as never, batch as never]).items))
+      .toEqual([[['msg-one', 'done', 'batch']]]);
+    for (const outcome of [{ persistedStatus: 'failed' }, { update: { status: 'running' } }]) {
+      const task = { type: 'agent_task', key: 'task', ...outcome };
+      for (const row of [task, { ...batch, items: [done, task] }]) {
+        const rows = [letter('one'), row as never];
+        expect(fold(rows).items).toEqual(rows);
+      }
+    }
+  });
+
   it('folds a process whose background task finished', () => {
     const rows = [letter('one'), process('one', [{ type: 'agent_task', key: 't', persistedStatus: 'completed' } as never])];
     expect(shape(fold(rows).items)).toEqual([[['msg-one', 'work-journal-one']]]);
