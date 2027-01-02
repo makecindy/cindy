@@ -436,6 +436,8 @@ function evaluateTestArgs(args: readonly LiteralShellWord[], doubleBracket: bool
       const inner = evaluateTestArgs([operator, right], doubleBracket);
       return inner === 'invalid' ? 'invalid' : inner === undefined ? undefined : !inner;
     }
+    if (!doubleBracket && operator.value === '-o') return left.value.length > 0 || right.value.length > 0;
+    if (!doubleBracket && operator.value === '-a') return left.value.length > 0 && right.value.length > 0;
     return undefined;
   }
   if (args.length === 4 && args[0].value === '!' && (!doubleBracket || !args[0].quoted)) {
@@ -545,6 +547,16 @@ function assignedVariableValue(
         if (unsetNames?.includes(name)) {
           scope.value = '';
           scope.exported = false;
+        }
+      } else if (executes === undefined && synchronous) {
+        if (standalone && prefix?.[2] === name && (assigned.value !== scope.value || (prefix[1] && !scope.exported && scope.value !== ''))) {
+          scope.value = undefined;
+        }
+        if (exportName?.[1] === name && !scope.exported && scope.value !== '') {
+          scope.value = undefined;
+        }
+        if (unsetNames?.includes(name) && (scope.value !== '' || scope.exported)) {
+          scope.value = undefined;
         }
       }
       scope.status = executes && synchronous
