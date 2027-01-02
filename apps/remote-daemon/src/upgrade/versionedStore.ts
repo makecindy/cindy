@@ -152,7 +152,6 @@ function isStaleDowngradeStage(stagedVersion: string, activeVersion: string): bo
 const UPGRADE_RECORD_LOCK_TIMEOUT_MS = 15_000;
 const UPGRADE_RECORD_LOCK_STALE_MS = 30_000;
 const UPGRADE_RECORD_RECLAIM_STALE_MS = 5_000;
-const UPGRADE_RECORD_RECLAIM_MAX_ATTEMPTS = 8;
 
 function isProcessAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -191,9 +190,13 @@ async function readLockSnapshot(lockFilePath: string, staleMs: number): Promise<
   };
 }
 
-async function tryReclaimStaleLock(lockPath: string, observed: LockSnapshot): Promise<boolean> {
+async function tryReclaimStaleLock(
+  lockPath: string,
+  observed: LockSnapshot,
+  deadline: number,
+): Promise<boolean> {
   if (!observed.stale) return false;
-  for (let attempt = 0; attempt < UPGRADE_RECORD_RECLAIM_MAX_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; Date.now() < deadline; attempt += 1) {
     const reclaimPath = `${lockPath}.reclaim-${observed.key}-${attempt}`;
     let reclaimHandle: fs.FileHandle | null = null;
     try {
@@ -264,7 +267,7 @@ export class VersionedDaemonStore {
         }
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         const snapshot = await readLockSnapshot(lockPath, UPGRADE_RECORD_LOCK_STALE_MS);
-        if (snapshot?.stale && (await tryReclaimStaleLock(lockPath, snapshot))) {
+        if (snapshot?.stale && (await tryReclaimStaleLock(lockPath, snapshot, deadline))) {
           continue;
         }
         if (Date.now() >= deadline) {
