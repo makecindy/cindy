@@ -12,6 +12,7 @@ import { getMobileAuthOwner, setMobileAuthOwner } from '../auth/authOwnerGenerat
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { setActiveSelfHostedRelay } from '../device-link/selfHostedRelayRouting';
 import { captureSideChatsCacheScope, getCachedSideChats, putCachedSideChats, sideChatsCache } from '../session/sideChatsCache';
+import { resolveSideChatEntry } from '../session/sideChatEntry';
 import { useSideChatCount } from '../session/useSideChatCount';
 import { shortcutTestId } from '../session/taskShortcuts';
 import { sessionNavigationTitleMaxWidth } from '../platform/chrome/navigationTitleWidth';
@@ -1082,5 +1083,276 @@ describe('side chat summary count', () => {
       await act(async () => { listeners.forEach((listener) => listener()); });
       expect(ui.count()).toBe(0);
     } finally { ui.close(); }
+  });
+
+  it('opens an existing side chat when an older empty count writeback finishes after readPendingIds during entry recheck', async () => {
+    const previousOwner = getMobileAuthOwner().accountKey;
+    setMobileAuthOwner('acct-side-interleave', 'global');
+    putCachedSideChats(captureSideChatsCacheScope('device'), 'device', 'main', { confirmedHostIds: [], count: 0 });
+    let finishPending!: (ids: readonly string[]) => void;
+    const readPendingIds = vi.fn(() => new Promise<readonly string[]>(resolve => { finishPending = resolve; }));
+    const countListSideChats = vi.fn(async () => [] as { id: string }[]);
+    const ui = mount({ listSideChats: countListSideChats }, readPendingIds);
+    try {
+      await ui.render();
+      expect(countListSideChats).toHaveBeenCalledTimes(1);
+      expect(readPendingIds).toHaveBeenCalledTimes(1);
+
+      let resolveEntryList!: (rows: Array<{ id: string }>) => void;
+      const remoteRow = {
+        ...child,
+        id: 'created-elsewhere',
+        userId: 'acct-side-interleave',
+        title: 'Side chat',
+        workingDir: '/project',
+        workspaceKind: 'project',
+        agentKind: 'cc',
+        model: 'selected',
+        effort: 'high',
+        permissionMode: 'default',
+        fastMode: false,
+        userSendAt: null,
+        createdAt: '2026-01-02T00:00:00Z',
+        updatedAt: '2026-01-02T00:00:00Z',
+      } as unknown as RemoteSession;
+      const entryMaker = {
+        listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>(resolve => { resolveEntryList = resolve; })),
+        getSession: vi.fn(async () => remoteRow),
+      };
+      const entryPromise = resolveSideChatEntry({
+        parent: { ...remoteRow, id: 'main', source: undefined, parentSessionId: undefined },
+        deviceId: 'device',
+        maker: entryMaker,
+        remoteAvailable: true,
+        readPending: async () => [],
+      });
+
+      await act(async () => { finishPending([]); });
+      resolveEntryList([{ id: 'created-elsewhere' }]);
+      await expect(entryPromise).resolves.toMatchObject({ kind: 'open', row: { id: 'created-elsewhere' } });
+      expect(getCachedSideChats('device', 'main')?.confirmedHostIds).toEqual(['created-elsewhere']);
+    } finally {
+      ui.close();
+      sideChatsCache.clear();
+      setMobileAuthOwner(previousOwner);
+    }
+  });
+
+  it('does not let a delayed empty count writeback overwrite a fresher non-empty entry recheck in cache', async () => {
+    const previousOwner = getMobileAuthOwner().accountKey;
+    setMobileAuthOwner('acct-side-interleave-late', 'global');
+    putCachedSideChats(captureSideChatsCacheScope('device'), 'device', 'main', { confirmedHostIds: [], count: 0 });
+    let finishPending!: (ids: readonly string[]) => void;
+    const readPendingIds = vi.fn(() => new Promise<readonly string[]>(resolve => { finishPending = resolve; }));
+    const ui = mount({ listSideChats: vi.fn(async () => [] as { id: string }[]) }, readPendingIds);
+    try {
+      await ui.render();
+      const remoteRow = {
+        ...child,
+        id: 'created-elsewhere-2',
+        userId: 'acct-side-interleave-late',
+        title: 'Side chat',
+        workingDir: '/project',
+        workspaceKind: 'project',
+        agentKind: 'cc',
+        model: 'selected',
+        effort: 'high',
+        permissionMode: 'default',
+        fastMode: false,
+        userSendAt: null,
+        createdAt: '2026-01-02T00:00:00Z',
+        updatedAt: '2026-01-02T00:00:00Z',
+      } as unknown as RemoteSession;
+      const entryMaker = {
+        listSideChats: vi.fn(async () => [{ id: 'created-elsewhere-2' }]),
+        getSession: vi.fn(async () => remoteRow),
+      };
+      await expect(resolveSideChatEntry({
+        parent: { ...remoteRow, id: 'main', source: undefined, parentSessionId: undefined },
+        deviceId: 'device',
+        maker: entryMaker,
+        remoteAvailable: true,
+        readPending: async () => [],
+      })).resolves.toMatchObject({ kind: 'open', row: { id: 'created-elsewhere-2' } });
+
+      await act(async () => { finishPending([]); });
+      expect(getCachedSideChats('device', 'main')?.confirmedHostIds).toEqual(['created-elsewhere-2']);
+      expect(ui.count()).toBe(1);
+    } finally {
+      ui.close();
+      sideChatsCache.clear();
+      setMobileAuthOwner(previousOwner);
+    }
+  });
+
+  it('rechecks serially and opens an existing side chat when an older hanging count RPC resolves empty after entry recheck starts', async () => {
+    const previousOwner = getMobileAuthOwner().accountKey;
+    setMobileAuthOwner('acct-side-rpc-race', 'global');
+    putCachedSideChats(captureSideChatsCacheScope('device'), 'device', 'main', { confirmedHostIds: [], count: 0 });
+    let resolveCountList!: (rows: Array<{ id: string }>) => void;
+    const countListSideChats = vi.fn(() => new Promise<Array<{ id: string }>>(resolve => { resolveCountList = resolve; }));
+    const ui = mount({ listSideChats: countListSideChats }, async () => []);
+    try {
+      await ui.render();
+      expect(countListSideChats).toHaveBeenCalledTimes(1);
+
+      let resolveEntryList!: (rows: Array<{ id: string }>) => void;
+      const remoteRow = {
+        ...child,
+        id: 'created-during-count-rpc',
+        userId: 'acct-side-rpc-race',
+        title: 'Side chat',
+        workingDir: '/project',
+        workspaceKind: 'project',
+        agentKind: 'cc',
+        model: 'selected',
+        effort: 'high',
+        permissionMode: 'default',
+        fastMode: false,
+        userSendAt: null,
+        createdAt: '2026-01-02T00:00:00Z',
+        updatedAt: '2026-01-02T00:00:00Z',
+      } as unknown as RemoteSession;
+      const entryMaker = {
+        listSideChats: vi.fn()
+          .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(resolve => { resolveEntryList = resolve; }))
+          .mockResolvedValueOnce([{ id: 'created-during-count-rpc' }]),
+        getSession: vi.fn(async () => remoteRow),
+      };
+      const entryPromise = resolveSideChatEntry({
+        parent: { ...remoteRow, id: 'main', source: undefined, parentSessionId: undefined },
+        deviceId: 'device',
+        maker: entryMaker,
+        remoteAvailable: true,
+        readPending: async () => [],
+      });
+
+      await act(async () => { resolveCountList([]); });
+      resolveEntryList([{ id: 'created-during-count-rpc' }]);
+      await expect(entryPromise).resolves.toMatchObject({ kind: 'open', row: { id: 'created-during-count-rpc' } });
+      expect(entryMaker.listSideChats).toHaveBeenCalledTimes(1);
+      expect(getCachedSideChats('device', 'main')?.confirmedHostIds).toEqual(['created-during-count-rpc']);
+    } finally {
+      ui.close();
+      sideChatsCache.clear();
+      setMobileAuthOwner(previousOwner);
+    }
+  });
+
+  it('rechecks serially when an earlier count RPC observes a fresher non-empty list before a later entry request returns empty', async () => {
+    const previousOwner = getMobileAuthOwner().accountKey;
+    setMobileAuthOwner('acct-side-earlier-count-fresher', 'global');
+    putCachedSideChats(captureSideChatsCacheScope('device'), 'device', 'main', { confirmedHostIds: [], count: 0 });
+    let resolveCountList!: (rows: Array<{ id: string }>) => void;
+    const countListSideChats = vi.fn(() => new Promise<Array<{ id: string }>>(resolve => { resolveCountList = resolve; }));
+    const ui = mount({ listSideChats: countListSideChats }, async () => []);
+    try {
+      await ui.render();
+      expect(countListSideChats).toHaveBeenCalledTimes(1);
+
+      let resolveEntryList!: (rows: Array<{ id: string }>) => void;
+      const remoteRow = {
+        ...child,
+        id: 'created-seen-by-earlier-count',
+        userId: 'acct-side-earlier-count-fresher',
+        title: 'Side chat',
+        workingDir: '/project',
+        workspaceKind: 'project',
+        agentKind: 'cc',
+        model: 'selected',
+        effort: 'high',
+        permissionMode: 'default',
+        fastMode: false,
+        userSendAt: null,
+        createdAt: '2026-01-02T00:00:00Z',
+        updatedAt: '2026-01-02T00:00:00Z',
+      } as unknown as RemoteSession;
+      const entryMaker = {
+        listSideChats: vi.fn()
+          .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(resolve => { resolveEntryList = resolve; }))
+          .mockResolvedValueOnce([{ id: 'created-seen-by-earlier-count' }]),
+        getSession: vi.fn(async () => remoteRow),
+      };
+      const entryPromise = resolveSideChatEntry({
+        parent: { ...remoteRow, id: 'main', source: undefined, parentSessionId: undefined },
+        deviceId: 'device',
+        maker: entryMaker,
+        remoteAvailable: true,
+        readPending: async () => [],
+      });
+
+      await act(async () => { resolveCountList([{ id: 'created-seen-by-earlier-count' }]); });
+      resolveEntryList([]);
+      await expect(entryPromise).resolves.toMatchObject({ kind: 'open', row: { id: 'created-seen-by-earlier-count' } });
+      expect(entryMaker.listSideChats).toHaveBeenCalledTimes(2);
+      expect(getCachedSideChats('device', 'main')?.confirmedHostIds).toEqual(['created-seen-by-earlier-count']);
+    } finally {
+      ui.close();
+      sideChatsCache.clear();
+      setMobileAuthOwner(previousOwner);
+    }
+  });
+
+  it('does not discard a serial entry recheck when an older count RPC resolves empty during the recheck', async () => {
+    const previousOwner = getMobileAuthOwner().accountKey;
+    setMobileAuthOwner('acct-side-recheck-stale-count', 'global');
+    putCachedSideChats(captureSideChatsCacheScope('device'), 'device', 'main', { confirmedHostIds: [], count: 0 });
+    let resolveCountList!: (rows: Array<{ id: string }>) => void;
+    const countListSideChats = vi.fn(() => new Promise<Array<{ id: string }>>(resolve => { resolveCountList = resolve; }));
+    const ui = mount({ listSideChats: countListSideChats }, async () => []);
+    try {
+      await ui.render();
+      expect(countListSideChats).toHaveBeenCalledTimes(1);
+
+      let resolveFirstEntryList!: (rows: Array<{ id: string }>) => void;
+      let resolveRecheckList!: (rows: Array<{ id: string }>) => void;
+      const remoteRow = {
+        ...child,
+        id: 'existing-during-recheck',
+        userId: 'acct-side-recheck-stale-count',
+        title: 'Side chat',
+        workingDir: '/project',
+        workspaceKind: 'project',
+        agentKind: 'cc',
+        model: 'selected',
+        effort: 'high',
+        permissionMode: 'default',
+        fastMode: false,
+        userSendAt: null,
+        createdAt: '2026-01-02T00:00:00Z',
+        updatedAt: '2026-01-02T00:00:00Z',
+      } as unknown as RemoteSession;
+      const entryMaker = {
+        listSideChats: vi.fn()
+          .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(resolve => { resolveFirstEntryList = resolve; }))
+          .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(resolve => { resolveRecheckList = resolve; })),
+        getSession: vi.fn(async () => remoteRow),
+      };
+      const entryPromise = resolveSideChatEntry({
+        parent: { ...remoteRow, id: 'main', source: undefined, parentSessionId: undefined },
+        deviceId: 'device',
+        maker: entryMaker,
+        remoteAvailable: true,
+        readPending: async () => [],
+      });
+
+      putCachedSideChats(captureSideChatsCacheScope('device'), 'device', 'main', {
+        confirmedHostIds: ['existing-during-recheck'],
+        count: 1,
+      });
+      resolveFirstEntryList([]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(entryMaker.listSideChats).toHaveBeenCalledTimes(2);
+
+      await act(async () => { resolveCountList([]); });
+      resolveRecheckList([{ id: 'existing-during-recheck' }]);
+      await expect(entryPromise).resolves.toMatchObject({ kind: 'open', row: { id: 'existing-during-recheck' } });
+      expect(getCachedSideChats('device', 'main')?.confirmedHostIds).toEqual(['existing-during-recheck']);
+    } finally {
+      ui.close();
+      sideChatsCache.clear();
+      setMobileAuthOwner(previousOwner);
+    }
   });
 });

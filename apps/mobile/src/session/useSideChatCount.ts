@@ -6,10 +6,17 @@ import { remoteSessionStore } from './remoteSessionStore';
 import { loadSideChatRows } from './sideChatEntry';
 import {
   captureSideChatsCacheScope,
+  claimSideChatConfirmationRevision,
   getCachedSideChats,
   isSideChatsCacheScopeCurrent,
   putCachedSideChats,
 } from './sideChatsCache';
+
+function hasGetSession(
+  maker: Pick<MobileMakerTransport, 'listSideChats'> & Partial<Pick<MobileMakerTransport, 'getSession'>>,
+): maker is Pick<MobileMakerTransport, 'listSideChats' | 'getSession'> {
+  return typeof maker.getSession === 'function';
+}
 
 export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending }: {
   deviceId: string;
@@ -50,11 +57,18 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
       const cacheScope = captureSideChatsCacheScope(deviceId);
       const isCurrent = () => active && request === epoch && isMobileAuthOwnerCurrent(owner)
         && (!owner.accountKey || isSideChatsCacheScopeCurrent(cacheScope));
+      const hostConfirmationRevision = remoteAvailable ? claimSideChatConfirmationRevision() : undefined;
       const readHostIds = remoteAvailable
-        ? maker.listSideChats(sessionId).then(rows => new Set(rows.map(row => row.id))).catch(() => undefined)
+        ? maker.listSideChats(sessionId)
+            .then(rows => ({
+              ids: new Set(rows.map(row => row.id)),
+              revision: hostConfirmationRevision!,
+            }))
+            .catch(() => undefined)
         : Promise.resolve(undefined);
-      void readHostIds.then(async hostIds => {
+      void readHostIds.then(async hostResult => {
         if (!isCurrent()) return;
+        const hostIds = hostResult?.ids;
         const savedIds = readPendingIds
           ? await readPendingIds(hostIds).catch((): readonly string[] => [])
           : [];
@@ -69,7 +83,15 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             const cached = !sameTask && owner.accountKey.trim() && !owner.switching
               ? getCachedSideChats(deviceId, sessionId)
               : null;
-            const confirmedHostIds = hostIds
+            const latestCached = hostResult && owner.accountKey.trim() && !owner.switching
+              ? getCachedSideChats(deviceId, sessionId)
+              : null;
+            const newerCachedHostIds = hostResult && latestCached?.confirmedHostIds !== undefined
+              && (latestCached.confirmedHostIdsRevision ?? 0) > hostResult.revision
+              ? new Set(latestCached.confirmedHostIds)
+              : undefined;
+            const confirmedHostIds = newerCachedHostIds
+              ?? hostIds
               ?? (sameTask
                 ? previous.confirmedHostIds
                 : cached?.confirmedHostIds
@@ -82,16 +104,17 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             const count = confirmedHostIds
               ? new Set([...confirmedHostIds, ...localIds]).size
               : Math.max(knownCount ?? 0, new Set([...(cachedForCount?.rows.map(row => row.id) ?? []), ...localIds]).size);
-            if (hostIds) {
+            if (hostResult && !newerCachedHostIds) {
               putCachedSideChats(cacheScope, deviceId, sessionId, {
-                confirmedHostIds: [...hostIds],
+                confirmedHostIds: [...hostResult.ids],
+                confirmedHostIdsRevision: hostResult.revision,
                 count,
               });
             }
             return { deviceId, sessionId, owner, confirmedHostIds, count };
           });
-          if (hostIds?.size && maker.getSession) {
-            void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker: { getSession: maker.getSession } });
+          if (hostIds?.size && hasGetSession(maker)) {
+            void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker });
           }
         }
       });
