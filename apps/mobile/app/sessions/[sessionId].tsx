@@ -1834,6 +1834,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     discardAllPendingUploads,
     discardAllPendingUploadsForScopeChange,
     canKeepUploadDraft,
+    retainUnsyncedAttachments,
     waitForPendingUploads,
     beginOutboxAttachmentHandoff,
     getUploadedSource,
@@ -1848,6 +1849,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   } = useMobileLocalAttachments({
     attachmentScopeKey: sessionId,
     draftOwner: !isScopedPeer(deviceId) ? outboxOwner : undefined,
+    getUnsyncedAttachments: () => isCompanionSubpage ? [] : attachmentsRef.current.filter(
+      item => !syncedComposerDraftRef.current?.hasSyncedAttachment(item.id),
+    ),
     keepUploadsOnLeave: () => (
       !queueEditingRef.current && !messageEditingRef.current && sessionRemovedKeyRef.current !== sessionId
       && currentSession?.status !== 'archived' && currentSession?.status !== 'deleted'
@@ -2002,7 +2006,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     const attachmentsById = new Map<string, RemoteSerializedAttachment>();
     if (!deferQueueEditAttachments) {
-      for (const attachment of currentAttachments) attachmentsById.set(attachment.id, attachment);
+      const retained = retainUnsyncedAttachments();
+      for (const attachment of currentAttachments) {
+        if (!retained.has(attachment.id)) attachmentsById.set(attachment.id, attachment);
+      }
     }
     if (!alreadyCaptured) {
       for (const attachment of editing?.stashedAttachments ?? []) {
@@ -7532,7 +7539,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
     composerAnnotationsRef.current?.forgetAttachment(id);
     releaseUploadedSources([id]);
-    syncedComposerDraftRef.current?.syncRemovedAttachment(id);
+    syncedComposerDraftRef.current?.syncRemovedAttachment(id, removed);
     setAttachmentError(null);
   }, [attachments, auth]);
 

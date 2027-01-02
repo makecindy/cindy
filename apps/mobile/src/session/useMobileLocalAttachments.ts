@@ -49,6 +49,7 @@ export interface UseMobileLocalAttachmentsOptions {
   attachmentScopeKey?: string;
   draftOwner?: SessionUploadScope['owner'];
   keepUploadsOnLeave?: () => boolean;
+  getUnsyncedAttachments?: () => readonly RemoteSerializedAttachment[];
   deviceId?: string;
   getAccessToken: () => Promise<string | null>;
   getAttachmentCount: () => number;
@@ -97,6 +98,7 @@ async function readPickedFileSize(uri: string, reported: number | null | undefin
 
 export interface UseMobileLocalAttachmentsResult {
   canKeepUploadDraft: () => boolean;
+  retainUnsyncedAttachments: () => ReadonlySet<string>;
   getUploadPreview: MobileLocalAttachmentUploadController['claimableTasks'];
   beginOutboxAttachmentHandoff: () => Promise<ReturnType<MobileLocalAttachmentUploadController['beginHandoff']>>;
   insertUploadedAttachment: (current: RemoteSerializedAttachment[], attachment: RemoteSerializedAttachment) => RemoteSerializedAttachment[];
@@ -278,6 +280,17 @@ function createUploadBatch(upload: UseMobileLocalAttachmentsOptions['upload']) {
     dispose, waitForIdle: controller.waitForIdle,
     isDisposed: () => disposed,
     hasDraft: () => pending.some(item => !item.failed) || waiting.length > 0,
+    retainUnsyncedAttachments(attachments: readonly RemoteSerializedAttachment[]) {
+      const retained = new Set(waiting.map(([item]) => item.id));
+      for (const attachment of attachments) {
+        const source = uploadedSources.get(attachment.id);
+        if (!source || retained.has(attachment.id)) continue;
+        const { kind, uri, name, size, sourceId, localId } = source;
+        waiting.push([attachment, { kind, uri, name, size, sourceId }, localId]);
+        retained.add(attachment.id);
+      }
+      return retained;
+    },
     attach(next: NonNullable<typeof listener>) {
       listener = next;
       detachedTokenProvider = undefined;
@@ -319,12 +332,21 @@ export function useMobileLocalAttachments(
   const [scope] = useState(() => options.draftOwner && options.deviceId && options.attachmentScopeKey
     ? { owner: options.draftOwner, deviceId: options.deviceId, sessionId: options.attachmentScopeKey }
     : undefined);
-  const canKeepUploadDraft = useCallback(() => {
+  const canRetainUploads = useCallback(() => {
     const latest = optionsRef.current;
     return !!scope && isUploadScopeCurrent(scope) && latest.draftOwner === scope.owner
       && latest.attachmentScopeKey === scope.sessionId && latest.deviceId === scope.deviceId
-      && !!latest.keepUploadsOnLeave?.() && batchRef.current.hasDraft();
+      && !!latest.keepUploadsOnLeave?.();
   }, [scope]);
+  const retainUnsyncedAttachments = useCallback(() => {
+    if (!canRetainUploads()) return new Set<string>();
+    return batchRef.current.retainUnsyncedAttachments(optionsRef.current.getUnsyncedAttachments?.() ?? []);
+  }, [canRetainUploads]);
+  const canKeepUploadDraft = useCallback(() => canRetainUploads() && (
+    batchRef.current.hasDraft() || !!optionsRef.current.getUnsyncedAttachments?.().some(
+      item => batchRef.current.uploadedSources.has(item.id),
+    )
+  ), [canRetainUploads]);
   useLayoutEffect(() => {
     const active = (scope && drafts.take(scope)) ?? (batchRef.current.isDisposed()
       ? createUploadBatch(optionsRef.current.upload) : batchRef.current);
@@ -338,12 +360,13 @@ export function useMobileLocalAttachments(
     return () => {
       disposedRef.current = true;
       if (scope && canKeepUploadDraft()) {
+        retainUnsyncedAttachments();
         active.detach();
         if (drafts.keep(scope, active)) return;
       }
       active.dispose();
     };
-  }, [scope, canKeepUploadDraft]);
+  }, [scope, canKeepUploadDraft, retainUnsyncedAttachments]);
   useLayoutEffect(() => { batch.deliverCompleted(); }, [batch]);
 
   const attachmentScopeKey = options.attachmentScopeKey;
@@ -703,6 +726,7 @@ export function useMobileLocalAttachments(
 
   return {
     canKeepUploadDraft,
+    retainUnsyncedAttachments,
     getUploadPreview: controller.claimableTasks,
     beginOutboxAttachmentHandoff: async () => {
       for (;;) {

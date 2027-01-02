@@ -104,6 +104,7 @@ function editPage() {
     serializeComposerDocument, createQueueEditTextState, resolveQueueEditTextSubmission, buildQueuedMessageForEngine,
     queuedMessageReplyQuote, queuedMessageHasEncodedQuotes, queueEditConfirmedRemovals, queueEditMessageFileIds, acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter,
     makeQueueEditLockCallback: () => noop, queueAvailabilityReason: null, queueBusy: false, pendingUploads: [],
+    retainUnsyncedAttachments: () => new Set<string>(),
     auth: { getAccessToken: async () => 'token' }, releaseUploadedSources: (ids: string[]) => { released.push(...ids); }, discardAllPendingUploads: noop,
     discardMobileUploadedAttachment: (attachment: RemoteSerializedAttachment) => { deleted.push(attachment.id); },
     remoteSessionStore: {
