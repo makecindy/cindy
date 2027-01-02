@@ -1658,6 +1658,7 @@ describe('runSessionCreateAndEnqueue', () => {
       'model-groups:resolve',
       'model-groups:bind-session',
       'maker:create-session',
+      'model-groups:unbind-session',
     ]);
   });
 
@@ -1812,6 +1813,121 @@ describe('runSessionCreateAndEnqueue', () => {
         routeSource: 'direct',
       }),
     );
+  });
+
+  it('unbinds a prebound model group when session creation fails without leaving a row, and keeps it when a row survives or enqueue fails', async () => {
+    const routed = {
+      outcome: 'routed',
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-5.4',
+    };
+    const request = baseRequest({
+      id: 'session-prebind-rollback',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      modelRoute: { routeId: 'smart-local', isSourceRoute: false },
+    });
+
+    const unbindOnCreateFail = vi.fn(async () => undefined);
+    const createFailPorts = makePorts({
+      prepareDeferredSession: undefined,
+      resolveModelGroup: vi.fn(async () => routed),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: unbindOnCreateFail,
+      createSession: vi.fn(async () => {
+        throw new Error('disk full');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, createFailPorts)).rejects.toThrow('disk full');
+    expect(unbindOnCreateFail).toHaveBeenCalledExactlyOnceWith('session-prebind-rollback');
+
+    const unbindWhenRowSurvives = vi.fn(async () => undefined);
+    let getCount = 0;
+    const partialFailPorts = makePorts({
+      prepareDeferredSession: undefined,
+      resolveModelGroup: vi.fn(async () => routed),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: unbindWhenRowSurvives,
+      getExistingSession: vi.fn(async () => {
+        getCount += 1;
+        return getCount === 1 ? null : { id: 'session-prebind-rollback', status: 'active' };
+      }),
+      createSession: vi.fn(async () => {
+        throw new Error('runtime failed after insert');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, partialFailPorts)).rejects.toThrow('runtime failed after insert');
+    expect(unbindWhenRowSurvives).not.toHaveBeenCalled();
+
+    let ownerActive = true;
+    const unbindOnOwnerSwitch = vi.fn(async () => undefined);
+    const ownerSwitchPorts = makePorts({
+      prepareDeferredSession: undefined,
+      assertOwnerCurrent: vi.fn(() => {
+        if (!ownerActive) throw new Error('OWNER_CHANGED');
+      }),
+      resolveModelGroup: vi.fn(async () => routed),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: unbindOnOwnerSwitch,
+      createSession: vi.fn(async () => {
+        ownerActive = false;
+        throw new Error('create failed after owner switch');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, ownerSwitchPorts)).rejects.toThrow('create failed after owner switch');
+    expect(unbindOnOwnerSwitch).not.toHaveBeenCalled();
+
+    const unbindOnEnqueueFail = vi.fn(async () => undefined);
+    const enqueueFailPorts = makePorts({
+      prepareDeferredSession: undefined,
+      resolveModelGroup: vi.fn(async () => routed),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: unbindOnEnqueueFail,
+      enqueueInput: vi.fn(async () => {
+        throw new Error('queue rejected');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, enqueueFailPorts)).rejects.toThrow('queue rejected');
+    expect(unbindOnEnqueueFail).not.toHaveBeenCalled();
+
+    const dispatchCalls: Array<{ channel: string; args: unknown[] }> = [];
+    const dispatchPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      assertOwnerCurrent: () => undefined,
+      modelGroupNoteText: {
+        t: (key) => key,
+        locale: () => 'en',
+        locationName: (id) => id,
+      },
+      getExistingSession: async () => null,
+      dispatchLocal: async (channel, args) => {
+        dispatchCalls.push({ channel, args });
+        if (channel === 'maker:create-session') throw new Error('create boom');
+        if (channel === 'model-groups:resolve') {
+          return {
+            outcome: 'routed',
+            route: {
+              agentKind: 'codex',
+              providerId: 'openai',
+              model: 'gpt-5.4',
+            },
+          };
+        }
+        if (channel === 'maker:provider:list') {
+          return [{ id: 'openai', connected: true, agentKinds: ['codex'] }];
+        }
+        return { ok: true };
+      },
+      getWorktreeBranchPref: async () => null,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: async () => false,
+    });
+    await expect(runSessionCreateAndEnqueue(request, dispatchPorts)).rejects.toThrow('create boom');
+    expect(dispatchCalls).toContainEqual({
+      channel: 'model-groups:unbind-session',
+      args: [{ sessionId: 'session-prebind-rollback' }],
+    });
   });
 });
 

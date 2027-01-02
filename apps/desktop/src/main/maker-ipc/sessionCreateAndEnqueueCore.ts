@@ -120,6 +120,7 @@ export interface SessionCreateAndEnqueuePorts {
     route: CreateSessionAndEnqueueModelRoute,
     resolved: ResolvedModelRouteResult,
   ): Promise<boolean | void>;
+  unbindModelGroupSession?(sessionId: string): Promise<void>;
   applyModelGroupBinding?(
     sessionId: string,
     route: CreateSessionAndEnqueueModelRoute,
@@ -541,6 +542,18 @@ function existingSessionMatchesWorktreeDir(
     return workingDirEquals(storedProjectDir, target);
   }
   return true;
+}
+
+async function rollbackPreboundModelGroupSession(
+  sessionId: string,
+  ports: SessionCreateAndEnqueuePorts,
+): Promise<void> {
+  try {
+    ports.assertOwnerCurrent();
+  } catch {
+    return;
+  }
+  await ports.unbindModelGroupSession?.(sessionId).catch(() => undefined);
 }
 
 async function rollbackUnsentSession(
@@ -970,36 +983,54 @@ export async function runSessionCreateAndEnqueue(
         }
         ports.assertOwnerCurrent();
       }
-      if (canDeferRuntime) {
-        const prepared = await ports.prepareDeferredSession!(
-          buildCreateSessionPayload(request, {
-            workingDir: finalWorkDir,
-            projectDir: finalProjectDir,
-            deferRuntimeStart: true,
-            ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
-          }),
-        );
-        ports.assertOwnerCurrent();
-        if (prepared) {
-          sessionRecord = prepared.session;
-          finalWorkDir = prepared.workDir;
+      try {
+        if (canDeferRuntime) {
+          const prepared = await ports.prepareDeferredSession!(
+            buildCreateSessionPayload(request, {
+              workingDir: finalWorkDir,
+              projectDir: finalProjectDir,
+              deferRuntimeStart: true,
+              ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
+            }),
+          );
+          ports.assertOwnerCurrent();
+          if (prepared) {
+            sessionRecord = prepared.session;
+            finalWorkDir = prepared.workDir;
+            createdInThisCall = true;
+          }
+        }
+        if (!sessionRecord) {
+          const created = await ports.createSession(
+            buildCreateSessionPayload(request, {
+              workingDir: finalWorkDir,
+              projectDir: finalProjectDir,
+              deferRuntimeStart: request.workspaceKind === 'dialogue',
+              ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
+            }),
+          );
+          ports.assertOwnerCurrent();
+          finalWorkDir = created.workDir ?? finalWorkDir;
+          sessionRecord =
+            created.session ?? (await ports.getExistingSession(sessionId)) ?? undefined;
           createdInThisCall = true;
         }
-      }
-      if (!sessionRecord) {
-        const created = await ports.createSession(
-          buildCreateSessionPayload(request, {
-            workingDir: finalWorkDir,
-            projectDir: finalProjectDir,
-            deferRuntimeStart: request.workspaceKind === 'dialogue',
-            ...(routedModelGroup ? { modelGroup: routedModelGroup } : {}),
-          }),
-        );
-        ports.assertOwnerCurrent();
-        finalWorkDir = created.workDir ?? finalWorkDir;
-        sessionRecord =
-          created.session ?? (await ports.getExistingSession(sessionId)) ?? undefined;
-        createdInThisCall = true;
+      } catch (error) {
+        if (modelGroupPrebound) {
+          let ownerStillCurrent = true;
+          try {
+            ports.assertOwnerCurrent();
+          } catch {
+            ownerStillCurrent = false;
+          }
+          if (ownerStillCurrent) {
+            const surviving = await ports.getExistingSession(sessionId).catch(() => ({ id: sessionId }));
+            if (!surviving) {
+              await rollbackPreboundModelGroupSession(sessionId, ports);
+            }
+          }
+        }
+        throw error;
       }
     }
 
@@ -1295,6 +1326,9 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
         },
       ]);
       return true;
+    },
+    async unbindModelGroupSession(sessionId) {
+      await deps.dispatchLocal('model-groups:unbind-session', [{ sessionId }]);
     },
     async applyModelGroupBinding(sessionId, route, resolved, options) {
       const decisionId = asNonEmptyString(resolved.decisionId);
