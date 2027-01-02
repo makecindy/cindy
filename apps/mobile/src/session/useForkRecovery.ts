@@ -16,6 +16,8 @@ import { appNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { inputProjectionErrorI18nKey } from './inputProjectionError';
 import { remoteActionErrorI18nKey } from './agentErrorI18n';
+import { hasComposerDraftForFork } from './composerDraftStore';
+import { hasQuoteDraftForFork } from './chatQuoteStore';
 
 export function useForkRecovery(input: {
   scope: string; storageScope: string; sessionId: string; maker: MobileMakerTransport;
@@ -134,7 +136,17 @@ export function useForkRecovery(input: {
         }
         if (!isCurrent()) return;
         if (receipt.state === 'complete' && receipt.session) {
-          captured.onComplete(receipt.session, draft, receipt.outcome);
+          const keys = await AsyncStorage.getAllKeys();
+          if (!isCurrent()) return;
+          const id = receipt.session.id;
+          if (hasComposerDraftForFork(id, keys) || hasQuoteDraftForFork(id, keys)) {
+            const result = receipt.outcome === 'native' ? 'session.forkRecovery.nativeSuccess'
+              : receipt.outcome === 'history-handoff' ? 'session.forkRecovery.handoffSuccess'
+              : 'message.renderer.statusCompleted';
+            Alert.alert(translate('session.menu.fork'), translate(result));
+          } else {
+            captured.onComplete(receipt.session, draft, receipt.outcome);
+          }
           try {
             await forget(value);
           } catch { }
