@@ -1,4 +1,5 @@
-import { AppServerResponseError } from './app-server/client.js';
+import { AppServerClient, AppServerRequestTimeoutError, AppServerResponseError } from './app-server/client.js';
+import { TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -9,6 +10,7 @@ import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import { applyPatch, formatPatch, parsePatch, reversePatch } from 'diff';
 import sharp from 'sharp';
+import { formatAsyncQuestionSupplement } from '@cindy/maker-shared/interaction';
 
 import {
   CodexAgent,
@@ -17,6 +19,7 @@ import {
   isCodexRollbackMethodRemovedError,
   isCodexRollbackUnavailableError,
   isExactNoRolloutThreadResumeError,
+  resolveCodexReasoningSummary,
   resolveCodexUpstreamIdleTimeoutMs,
   toAppServerInput,
 } from './index.js';
@@ -25,13 +28,14 @@ import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
 import { COMPACTION_STORM_MAX_SKIPPED_USAGE } from './compaction-storm.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
+import { withProjectCheckout } from '../shared/project-checkout.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.js';
 import { assembleSystemPromptSections } from '../shared/system-prompt-sections.js';
 import { readOnlyOmittedAttachmentsNotice } from '../shared/review-read-scope.js';
 import { Method, type CodexErrorInfo, type TurnStartParams } from './app-server/protocol.js';
-import type { Effort } from '../../types/common.js';
+import type { Effort, ReasoningDisplay } from '../../types/common.js';
 import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
   REVIEW_LIVE_DELIVERY,
@@ -50,7 +54,10 @@ import {
   type AgentDeps,
   type AgentSessionHandle,
   type SendOptions,
+  type StartSessionOptions,
   type TurnPermissionPolicy,
+  REPORT_UNKNOWN_TURN_OUTCOME,
+  TurnOutcomeUnknownError,
 } from '../base-agent.js';
 import type { AuthAdapter } from '../../interfaces/auth-adapter.js';
 import { ACCOUNT_PROVIDER_ID, CODEX_AUTH_ADAPTER_ENTRY_INPUTS, CODEX_AUTH_ADAPTER_INPUTS_BY_PATH } from './__tests__/authAdapterEntryInputs.js';
@@ -58,6 +65,7 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../
 import type { AgentEvent as CoreAgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import type { Logger } from '../../interfaces/logger.js';
 import {
+  AUTO_REVIEW_RETURN_GUIDANCE,
   AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE,
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
@@ -97,6 +105,8 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
     private readonly lineHandlers = new Set<LineHandler>();
     private readonly stderrHandlers = new Set<StderrHandler>();
     private readonly closeHandlers = new Set<CloseHandler>();
+    private readonly exitConfirmedHandlers = new Set<() => void>();
+    private exitConfirmed = false;
     private readonly responseOverrides = new Map<string, {
       result?: unknown;
       error?: { code: number; message: string; data?: unknown };
@@ -256,6 +266,26 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
     onClose(handler: CloseHandler): () => void {
       this.closeHandlers.add(handler);
       return () => this.closeHandlers.delete(handler);
+    }
+
+    onExitConfirmed(handler: () => void): () => void {
+      if (this.exitConfirmed) {
+        let active = true;
+        queueMicrotask(() => {
+          if (active) handler();
+        });
+        return () => { active = false; };
+      }
+      this.exitConfirmedHandlers.add(handler);
+      return () => this.exitConfirmedHandlers.delete(handler);
+    }
+
+    confirmMockExit(): void {
+      if (this.exitConfirmed) return;
+      this.exitConfirmed = true;
+      const handlers = [...this.exitConfirmedHandlers];
+      this.exitConfirmedHandlers.clear();
+      for (const handler of handlers) handler();
     }
 
     async close(reason = 'MockCodexTransport.close()'): Promise<void> {
@@ -1539,6 +1569,36 @@ describe('CodexAgent spawn configuration', () => {
     await agent.dispose();
   });
 
+  it.each([true, false])('reports each local model refresh phase in order when model/list succeeds: %s', async (succeeds) => {
+    const events: string[] = [];
+    const agent = new CodexAgent(createDeps());
+    installFakeHost(agent, async (method, params) => {
+      if (method !== Method.ModelList) return undefined;
+      const { cursor } = params as { cursor: string | null };
+      events.push(`request:${cursor}`);
+      if (!succeeds) throw new Error('model failure');
+      return { data: [], nextCursor: cursor === null ? 'page-2' : null };
+    });
+    const refresh = agent.refreshLocalModels({
+      credentialMode: 'oauth-bearer',
+      onModelsListed: () => { events.push('deliver'); },
+      observePhases: () => {
+        events.push('refresh');
+        return (phase, work) => {
+          events.push(phase);
+          return work();
+        };
+      },
+    });
+    if (succeeds) await expect(refresh).resolves.toBe(true);
+    else await expect(refresh).rejects.toThrow('model failure');
+    expect(events).toEqual([
+      'refresh', 'codex-host-acquire', 'codex-host-start', 'codex-model-list', 'request:null',
+      ...(succeeds ? ['codex-model-list', 'request:page-2', 'codex-models-apply', 'deliver'] : []),
+    ]);
+    await agent.dispose();
+  });
+
   it('defers MCP refresh during asynchronous control-plane host preparation', async () => {
     const started = deferred<void>();
     const finish = deferred<void>();
@@ -1879,14 +1939,15 @@ describe('CodexAgent spawn configuration', () => {
 });
 
 describe('CodexAgent oneShot Goal ownership', () => {
-  it('disables native Goals before sending an auxiliary prompt', async () => {
+  it.each([false, true])('disables native Goals before sending an auxiliary prompt (images: %s)', async images => {
     const prompt = 'Generate a title.';
     const agent = new CodexAgent(createDeps());
     MockCodexTransport.onCreate = transport => {
       transport.setMockResponse(Method.TurnStart, { result: { turn: { id: 'one-shot-turn' } } });
     };
     const onUsage = vi.fn();
-    const pending = agent.oneShot(prompt, { timeoutMs: 2_000, onUsage });
+    const parts = images ? [{ type: 'text' as const, text: prompt }, { type: 'image' as const, url: 'data:image/png;base64,AA==' }] : undefined;
+    const pending = agent.oneShot(prompt, { timeoutMs: 2_000, onUsage, parts });
     void pending.catch(() => undefined);
     try {
       await vi.waitFor(() => expect(createdTransports[0]?.lines.some(line =>
@@ -1897,6 +1958,8 @@ describe('CodexAgent oneShot Goal ownership', () => {
         sandbox: 'read-only',
         config: { 'features.goals': false },
       });
+      expect(messages.find(message => message.method === Method.TurnStart)?.params.input)
+        .toEqual(parts ?? [{ type: 'text', text: prompt }]);
       const threadId = messages.find(message => message.method === Method.TurnStart).params.threadId;
       transport.emitMockLine({ method: 'item/completed', params: {
         threadId, turnId: 'one-shot-turn', item: { type: 'agentMessage', id: 'answer', text: 'Bounded result' },
@@ -2338,6 +2401,71 @@ function installFakeHost(
   });
 
   return Object.assign(host, { getHost });
+}
+
+type ImProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
+type ImProjectSnapshot = NonNullable<ImProjectQuery['snapshot']>;
+
+async function startCodexSnapshotSession(options: {
+  message?: string;
+  snapshot?: Partial<ImProjectSnapshot> | null;
+  query?: Partial<Pick<ImProjectQuery, 'requested' | 'invoke' | 'allowGroupHistory' | 'imLazyWorktree'>>;
+  deps?: Partial<AgentDeps>;
+  sessionId?: string;
+  turnId?: string;
+  sendOptions?: SendOptions;
+  permissionMode?: StartSessionOptions['permissionMode'];
+} = {}) {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-snapshot-checkout-'));
+  tempRoots.push(workspace);
+  const turnId = options.turnId ?? 'snapshot-turn';
+  const snapshot: ImProjectSnapshot | undefined = options.snapshot === null
+    ? undefined
+    : {
+        commit: 'c'.repeat(40),
+        read: vi.fn(async () => 'pinned'),
+        activate: vi.fn(async () => {}),
+        isOwnerTurn: vi.fn(() => true),
+        ...options.snapshot,
+      };
+  const query: ImProjectQuery = {
+    requested: false,
+    invoke: vi.fn(async () => 'query-result'),
+    ...(snapshot ? { snapshot } : {}),
+    ...options.query,
+  };
+  const agent = new CodexAgent(createDeps({}, options.deps));
+  const host = installFakeHost(agent, (method) => {
+    if (method === Method.TurnStart) return { turn: { id: turnId } };
+    if (method === Method.TurnInterrupt) return {};
+    return undefined;
+  }, { userAgent: 'mock-codex/0.156.0' });
+  const handle = await agent.startSession({
+    sessionId: options.sessionId ?? 'snapshot-checkout',
+    sessionInstanceId: 'snapshot-checkout-instance',
+    model: 'gpt-5.5',
+    workingDir: workspace,
+    permissionMode: options.permissionMode ?? 'bypassPermissions',
+    readOnlyTools: true,
+    imProjectQuery: query,
+  });
+  await handle.send({ type: 'user', content: options.message ?? 'Inspect the project.' }, options.sendOptions);
+  const handlers = host.getThreadHandlers()!;
+  const callTool = (
+    tool: string,
+    args: unknown,
+    overrides: Record<string, unknown> = {},
+    requestId = 'tool-request',
+  ) => handlers.dynamicToolCall!({
+    threadId: 'start-thread-id',
+    turnId,
+    callId: requestId,
+    namespace: null,
+    tool,
+    arguments: args,
+    ...overrides,
+  }, { requestId });
+  return { agent, host, handle, query, snapshot, workspace, handlers, callTool, turnId };
 }
 
 async function nextEvent(iterator: AsyncIterator<AgentEvent>): Promise<AgentEvent> {
@@ -2969,7 +3097,7 @@ describe('CodexAgent permissions', () => {
       return undefined;
     }, { userAgent: 'mock-codex/0.156.0' });
     const captureFullAccess = vi.fn(() => () => true);
-    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(), captureFullAccess };
+    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(), captureFullAccess, isOwnerTurn: vi.fn(() => true) };
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
       ...(mode === 'ordinary' ? { snapshot } : {}) };
     const handle = await agent.startSession({
@@ -2977,7 +3105,9 @@ describe('CodexAgent permissions', () => {
       permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
     });
     try {
-      const resolve = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'deny' as const }));
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: mode === 'ordinary' ? 'allow' : 'deny',
+      }));
       handle.setInteractionResolver(resolve);
       const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
       expect(thread).toMatchObject({
@@ -3009,6 +3139,13 @@ describe('CodexAgent permissions', () => {
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(mode === 'ordinary' ? 2 : 1);
       expect(imProjectQuery.requested).toBe(false);
       await expect(call()).resolves.toMatchObject({ success: true });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      if (mode === 'ordinary') {
+        expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+          kind: 'permission', toolName: 'cindy_request_worktree', input: {},
+          description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
+        }));
+      }
       expect(imProjectQuery.requested).toBe(true);
       await expect(call(query)).resolves.toMatchObject({ success: false });
       await expect(handlers.fileChangeApproval?.({
@@ -3018,6 +3155,516 @@ describe('CodexAgent permissions', () => {
       await handle.close();
     }
   });
+
+  it('adds purpose to the snapshot checkout tool only for pinned snapshots', async () => {
+    const pinned = await startCodexSnapshotSession();
+    try {
+      const start = pinned.host.request.mock.calls.find(
+        ([method]) => method === Method.ThreadStart,
+      )?.[1] as { dynamicTools?: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> };
+      const worktree = start.dynamicTools?.find(tool => tool.name === 'cindy_request_worktree');
+      expect(worktree).toMatchObject({
+        type: 'function',
+        name: 'cindy_request_worktree',
+        inputSchema: {
+          type: 'object',
+          properties: { purpose: { type: 'string', enum: ['task', 'external_read'] } },
+          additionalProperties: false,
+        },
+      });
+      expect(worktree?.inputSchema).not.toHaveProperty('required');
+      expect(worktree?.description).toContain('cindy_request_worktree with {}');
+      expect(worktree?.description).toContain('purpose "task"');
+      expect(worktree?.description).toContain('blocked Bash or other tool call');
+      expect(worktree?.description).toContain('approved project queries');
+      expect(worktree?.description).toContain('purpose "external_read"');
+      expect(worktree?.description).toContain('Never bypass any denial');
+    } finally {
+      await pinned.handle.close();
+    }
+
+    const lazy = await startCodexSnapshotSession({ snapshot: null, sessionId: 'lazy-checkout' });
+    try {
+      const start = lazy.host.request.mock.calls.find(
+        ([method]) => method === Method.ThreadStart,
+      )?.[1] as { dynamicTools?: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> };
+      const worktree = start.dynamicTools?.find(tool => tool.name === 'cindy_request_worktree');
+      expect(worktree?.inputSchema).toEqual({
+        type: 'object', properties: {}, additionalProperties: false,
+      });
+      expect(worktree?.description).not.toContain('external_read');
+    } finally {
+      await lazy.handle.close();
+    }
+  });
+
+  it('explains blocked Windows snapshot tools without suggesting checkout for invalid review reads', async () => {
+    const session = await startCodexSnapshotSession();
+    try {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+      for (const namespace of [null, 'cindy']) {
+        expect.soft(await session.callTool('ghost_call', {}, { namespace })).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(await session.callTool('review_read_file', {})).toMatchObject({
+        success: false, contentItems: [{ text: expect.stringContaining('Review refused this read') }],
+      });
+      expect(session.query.requested).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      await session.handle.close();
+    }
+  });
+
+  it('explains blocked snapshot tools and restores the plugin catalog for the original query after checkout', async () => {
+    const agent = new CodexAgent(createDeps());
+    const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, snapshot, invoke: vi.fn() };
+    const opts = { sessionId: 'query', sessionInstanceId: 'query-instance', model: 'gpt-5.5',
+      workingDir: await fs.mkdtemp(path.join(os.tmpdir(), 'codex-query-')) };
+    tempRoots.push(opts.workingDir);
+    let turns = 0;
+    const buildSessionMcpConfig = vi.fn(() => ({ 'mcp_servers.cindy.command': 'fixture' }));
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ThreadStart || method === Method.ThreadResume) return { thread: { id: threadId }, model: opts.model };
+      if (method === Method.TurnStart) return { turn: { id: 'turn-' + ++turns } };
+      if (method === Method.McpServerStatusList) return { data: !buildSessionMcpConfig.mock.calls.length ? [] : [
+        { name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {}, ghost_call: {} } },
+      ], nextCursor: null };
+    }, { userAgent: 'mock-codex/0.156.0', buildSessionMcpConfig });
+    const initial = await agent.startSession({ ...opts, readOnlyTools: true, imProjectQuery: query });
+    const handle = withProjectCheckout(initial, query, previous => agent.startSession({ ...opts, resumeSessionId: previous.id }));
+    const results: unknown[] = [];
+    const events = (async () => {
+      for await (const event of handle.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'tool_result_full') results.push(event.data);
+      }
+    })();
+    try {
+      const message = 'Read local request history with the plugin.';
+      handle.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+      await handle.send({ type: 'user', content: message });
+      const starts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params);
+      expect.soft(starts()[0]).toMatchObject({ input: [expect.objectContaining({ text: expect.stringContaining('desktop actions') })] });
+      expect(host.getSessionMcpConfig).not.toHaveBeenCalled();
+      const handlers = host.getThreadHandlers()!;
+      const call = (tool: string, args: unknown) => handlers.dynamicToolCall!({
+        threadId, turnId: 'turn-1', callId: tool, namespace: null, tool, arguments: args,
+      }, { requestId: tool });
+      for (const tool of ['ghost_call', 'desktop_click']) {
+        expect.soft(await call(tool, {})).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(query.requested).toBe(false);
+      expect(await call('cindy_request_worktree', { purpose: 'external_read' })).toMatchObject({ success: true });
+      handlers.turnCompleted!({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+      await vi.waitFor(() => expect(starts()).toHaveLength(2));
+      expect(snapshot.activate).toHaveBeenCalledOnce();
+      expect(host.getSessionMcpConfig).toHaveBeenCalled();
+      expect(starts()[1]).toMatchObject({ threadId, input: [expect.objectContaining({ text: expect.stringContaining(message) })] });
+      expect((await handle.readMcpServerTools!('cindy'))?.tools).toEqual([{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+      const resumed = host.getThreadHandlers()!;
+      const item = { type: 'mcpToolCall', id: 'history', server: 'cindy', tool: 'ghost_call',
+        arguments: { ghost_id: 'fixture', tool: 'get_gemini_requests', args: {} } };
+      resumed.itemStarted!({ threadId, turnId: 'turn-2', item });
+      resumed.itemCompleted!({ threadId, turnId: 'turn-2', item: {
+        ...item, status: 'completed', result: { content: [{ type: 'text', text: 'one request' }] },
+      } });
+      await vi.waitFor(() => expect(results).toContainEqual(expect.objectContaining({
+        toolUseId: 'history', isError: false, fullText: 'one request',
+      })));
+      resumed.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    } finally {
+      await handle.close();
+      await events;
+      await agent.dispose();
+    }
+  });
+
+  it.each(['allow', 'deny', 'cancel'] as const)('requires checkout confirmation for a desktop action from a snapshot: %s', async outcome => {
+    const session = await startCodexSnapshotSession({ message: 'Click 7 in the open Calculator app.' });
+    try {
+      const start = session.host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
+      expect(start).toMatchObject({
+        permissions: 'cindy-review-readonly',
+        dynamicTools: expect.arrayContaining([expect.objectContaining({
+          name: 'cindy_request_worktree',
+          description: expect.stringMatching(/purpose "task" for .*explicitly requested desktop actions .*snapshot cannot perform/),
+          inputSchema: expect.objectContaining({
+            properties: { purpose: expect.objectContaining({ description: expect.stringMatching(/"task".*desktop actions/) }) },
+          }),
+        })]),
+      });
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'task' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission', toolName: 'cindy_request_worktree', input: {},
+        description: expect.stringContaining('continue this task'),
+      })));
+      expect(session.query.requested).toBe(false);
+      if (outcome === 'cancel') await session.handle.abort();
+      decision.resolve({ kind: 'permission', behavior: outcome === 'deny' ? 'deny' : 'allow' });
+      await expect(pending).resolves.toMatchObject({
+        success: outcome === 'allow',
+        contentItems: [{ text: expect.stringContaining(outcome === 'allow' ? 'continue the request' : 'Stay in the snapshot') }],
+      });
+      expect(session.query.requested).toBe(outcome === 'allow');
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    {
+      label: 'empty',
+      input: {},
+      approval: {},
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
+    },
+    {
+      label: 'missing',
+      input: undefined,
+      approval: {},
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
+    },
+    {
+      label: 'task',
+      input: { purpose: 'task' },
+      approval: {},
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
+    },
+    {
+      label: 'external_read',
+      input: { purpose: 'external_read' },
+      approval: { purpose: 'external_read' },
+      description: 'Check out an isolated project copy to continue the external query. This does not approve commands, network access, plugin calls or desktop actions.',
+    },
+  ])('routes a snapshot checkout request to the expected permission card for $label input', async ({ input, approval, description }) => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      await expect(session.callTool('cindy_request_worktree', input)).resolves.toMatchObject({ success: true });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission',
+        requestId: expect.stringMatching(/^project-checkout-[0-9a-f-]{36}$/),
+        toolName: 'cindy_request_worktree',
+        input: approval,
+        description,
+      }));
+      expect(session.query.requested).toBe(true);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+
+      await expect(session.callTool('cindy_request_worktree', { purpose: 'external_read' })).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    {
+      outcome: 'deny',
+      owner: true,
+      resolver: async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'deny' }),
+      expectedCalls: 1,
+    },
+    {
+      outcome: 'cancel',
+      owner: true,
+      resolver: async (): Promise<InteractionDecision> => {
+        throw new Error('cancelled');
+      },
+      expectedCalls: 1,
+    },
+    {
+      outcome: 'guest',
+      owner: false,
+      resolver: async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }),
+      expectedCalls: 0,
+    },
+    {
+      outcome: 'changed input',
+      owner: true,
+      resolver: async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow', updatedInput: { purpose: 'task' },
+      }),
+      expectedCalls: 1,
+    },
+  ])('keeps the snapshot read-only when snapshot checkout is $outcome', async ({ owner, resolver, expectedCalls }) => {
+    const session = await startCodexSnapshotSession({
+      snapshot: { isOwnerTurn: vi.fn(() => owner) },
+    });
+    try {
+      const resolve = vi.fn(resolver);
+      session.handle.setInteractionResolver(resolve);
+      await expect(session.callTool('cindy_request_worktree', { purpose: 'external_read' })).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+
+      await expect(session.callTool('cindy_request_worktree', {})).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(resolve).toHaveBeenCalledTimes(expectedCalls);
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it('rejects unsupported snapshot checkout arguments without prompting', async () => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      for (const args of [{ purpose: 'other' }, { purpose: 'task', extra: true }, { path: '/repo' }]) {
+        await expect(session.callTool('cindy_request_worktree', args)).resolves.toMatchObject({
+          success: false,
+          contentItems: [{
+            type: 'inputText',
+            text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+          }],
+        });
+      }
+      expect(resolve).not.toHaveBeenCalled();
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    { purpose: undefined, label: 'task' },
+    { purpose: 'external_read', label: 'external_read' },
+  ])('does not prompt or request checkout for restricted snapshot $label turns', async ({ purpose }) => {
+    const policy: TurnPermissionPolicy = {
+      origin: { kind: 'im', channel: 'feishu' },
+      confirmationSurface: 'channel',
+      forceConfirmToolCall: () => true,
+    };
+    const session = await startCodexSnapshotSession({
+      permissionMode: 'ask',
+      sendOptions: { turnPermissionPolicy: policy },
+    });
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      await expect(session.callTool('cindy_request_worktree', purpose ? { purpose } : {})).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(resolve).not.toHaveBeenCalled();
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    { mode: 'abort', reason: 'turn_interrupted' },
+    { mode: 'turn end', reason: 'turn_completed' },
+  ] as const)('keeps the snapshot read-only when a pending snapshot checkout is invalidated by $mode', async ({ mode, reason }) => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const iterator = session.handle.events()[Symbol.asyncIterator]();
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'external_read' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      const requestId = resolve.mock.calls[0]?.[0].requestId;
+      if (mode === 'abort') {
+        await session.handle.abort();
+      } else {
+        session.handlers.turnCompleted!({
+          threadId: 'start-thread-id', turn: { id: session.turnId, status: 'completed' },
+        });
+      }
+      await expect(pending).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      let event = await nextEvent(iterator);
+      while (event.type !== 'interaction_dismissed' || event.data?.requestId !== requestId) {
+        event = await nextEvent(iterator);
+      }
+      expect(event).toMatchObject({
+        type: 'interaction_dismissed',
+        data: { requestId, reason, resolvedAs: 'deny' },
+        source: 'codex',
+      });
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+      decision.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(session.callTool('cindy_request_worktree', {})).resolves.toMatchObject({ success: false });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(session.query.requested).toBe(false);
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    { mode: 'graceful stop', reason: 'turn_interrupted' },
+    { mode: 'server resolved', reason: 'server_request_resolved' },
+    { mode: 'close', reason: 'session_closed' },
+    { mode: 'host forced retire', reason: 'app_server_force_retired' },
+  ] as const)('dismisses a pending snapshot checkout confirmation on $mode', async ({ mode, reason }) => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const iterator = session.handle.events()[Symbol.asyncIterator]();
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'external_read' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      const requestId = resolve.mock.calls[0]?.[0].requestId;
+      if (mode === 'graceful stop') {
+        await session.handle.requestGracefulStop?.();
+      } else if (mode === 'server resolved') {
+        session.handlers.serverRequestResolved!({ threadId: 'start-thread-id', requestId: 'tool-request' });
+      } else if (mode === 'close') {
+        await session.handle.close();
+      } else {
+        session.handlers.hostForcedRetire!({ reason: 'account switched' });
+      }
+      await expect(pending).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      let event = await nextEvent(iterator);
+      while (event.type !== 'interaction_dismissed' || event.data?.requestId !== requestId) {
+        event = await nextEvent(iterator);
+      }
+      expect(event).toMatchObject({
+        type: 'interaction_dismissed',
+        data: { requestId, reason, resolvedAs: 'deny' },
+        source: 'codex',
+      });
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it('keeps snapshot project queries available before checkout confirmation and rejects them after', async () => {
+    const invoke = vi.fn(async () => 'github-result');
+    const session = await startCodexSnapshotSession({
+      deps: {
+        mcpProviders: [{
+          name: 'cindy',
+          toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy', instance: {} }),
+        }],
+        getMcpToolApprovalPolicy: () => 'auto-approve',
+      },
+      query: { invoke },
+    });
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      const snapshotQuery = { operation: 'snapshot_list', arguments_json: '{}' };
+      await expect(session.callTool('cindy_project_query', snapshotQuery)).resolves.toMatchObject({
+        success: true,
+        contentItems: [{ type: 'inputText', text: 'pinned' }],
+      });
+      expect(session.snapshot?.read).toHaveBeenCalledTimes(1);
+      await expect(session.callTool('cindy_project_query', {
+        operation: 'github_info', arguments_json: '{}',
+      })).resolves.toMatchObject({
+        success: true,
+        contentItems: [{ type: 'inputText', text: 'github-result' }],
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await expect(session.callTool('cindy_request_worktree', { purpose: 'external_read' })).resolves.toMatchObject({
+        success: true,
+      });
+      expect(session.query.requested).toBe(true);
+      await expect(session.callTool('cindy_project_query', snapshotQuery)).resolves.toMatchObject({
+        success: false,
+      });
+      await expect(session.callTool('cindy_project_query', {
+        operation: 'github_info', arguments_json: '{}',
+      })).resolves.toMatchObject({ success: false });
+      expect(session.snapshot?.read).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await expect(session.handlers.fileChangeApproval?.({
+        threadId: 'start-thread-id', turnId: session.turnId, itemId: 'file-1', changes: [],
+      })).resolves.toEqual({ decision: 'decline' });
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each(['github_info', 'github_list_tools', 'get_issue', 'search_issues_and_prs'])(
+    'returns cindy-github guidance when the snapshot project query %s is unavailable',
+    async operation => {
+      const session = await startCodexSnapshotSession();
+      try {
+        const args = operation === 'get_issue'
+          ? '{"owner":"owner","repo":"repo","issue_number":1}'
+          : operation === 'search_issues_and_prs'
+            ? '{"owner":"owner","repo":"repo","q":"macOS in:title"}'
+            : '{}';
+        const result = await session.callTool('cindy_project_query', { operation, arguments_json: args });
+        expect(result.success).toBe(false);
+        const text = result.contentItems[0]?.type === 'inputText' ? result.contentItems[0].text : '';
+        expect(text).toContain('cindy-github');
+        expect(text).toContain('installed, enabled and authorized');
+        expect(text).not.toContain('Review refused');
+        expect(session.query.requested).toBe(false);
+      } finally {
+        await session.handle.close();
+      }
+    },
+  );
 
   it('keeps a group read-only scope when starting a turn with linked projects', async () => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-workspace-'));
@@ -7442,7 +8089,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(registerCodexSystemPromptForThread).toHaveBeenCalledWith({
       sessionId: 'session-websocket-start',
       threadId: 'start-thread-id',
-      text: expect.stringContaining('HOST PRODUCT PROMPT'),
+      text: '',
       subagentRoute: {
         providerId: 'xd',
         catalogModel: 'codex/gpt-5.6-terra',
@@ -7553,7 +8200,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(registerCodexSystemPromptForThread).toHaveBeenCalledWith({
       sessionId: 'session-websocket-daemon-recovery',
       threadId: 'start-thread-id',
-      text: expect.stringContaining('HOST PRODUCT PROMPT'),
+      text: '',
     });
     await handle.close();
   });
@@ -7645,7 +8292,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(registerCodexSystemPromptForThread).toHaveBeenCalledWith({
       sessionId: 'session-websocket-resume',
       threadId: 'resume-thread-id',
-      text: expect.stringContaining('HOST PRODUCT PROMPT'),
+      text: '',
     });
     expect(handle.codexProductPromptDelivery).toEqual({
       threadId: 'resume-thread-id',
@@ -7685,13 +8332,163 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(registerCodexSystemPromptForThread).toHaveBeenCalledWith({
       sessionId: 'session-websocket-resume-existing-prompt',
       threadId: 'resume-thread-id',
-      text: expect.stringContaining('HOST PRODUCT PROMPT'),
+      text: '',
     });
     expect(handle.codexProductPromptDelivery).toEqual({
       threadId: 'resume-thread-id',
       historyHasProductPrompt: true,
     });
     await handle.close();
+  });
+
+  it('keeps proxy prompt text empty while preserving route updates across effort changes and rewind fork on websocket threads', async () => {
+    const registerCodexSystemPromptForThread = vi.fn();
+    const largeSystemPrompt = 'HOST PRODUCT PROMPT\n' + 'a'.repeat(20_000);
+    const smartRoute = { providerId: 'custom', catalogModel: 'gpt-5.6-sol' };
+    const agent = new CodexAgent(createDeps(
+      { systemPrompt: largeSystemPrompt },
+      { registerCodexSystemPromptForThread },
+    ));
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ThreadSettingsUpdate) return {};
+      if (method === Method.ThreadRollback) {
+        throw Object.assign(
+          new Error('codex app-server thread/rollback error -32600: Invalid request: unknown variant `thread/rollback`'),
+          { code: -32600 },
+        );
+      }
+      if (method === Method.ThreadFork) {
+        return { thread: { id: 'rewind-ws-thread-id' }, model: 'gpt-5.4', modelProvider: 'cindy_openai' };
+      }
+      return undefined;
+    }, {
+      codexProxyActive: true,
+      remoteCompactionProviderId: 'cindy_openai',
+      smartSubagentRoutes: [smartRoute],
+    });
+
+    const handle = await agent.startSession({
+      sessionId: 'session-websocket-route-only',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      workingDir: '/repo',
+      userPrompt: 'USER PROMPT',
+    });
+    try {
+      const startParams = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1] as {
+        developerInstructions?: string;
+      };
+      expect(Buffer.byteLength(startParams.developerInstructions ?? '', 'utf8')).toBeGreaterThan(20_000);
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-route-only',
+        threadId: 'start-thread-id',
+        text: '',
+        smartSubagentRoutes: [smartRoute],
+      });
+
+      await handle.setEffort?.('low');
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-route-only',
+        threadId: 'start-thread-id',
+        text: '',
+        smartSubagentRoutes: [smartRoute],
+        reasoningEffort: 'low',
+      });
+
+      host.getThreadHandlers()?.threadSettingsUpdated?.({
+        threadId: 'start-thread-id',
+        threadSettings: { effort: 'high' },
+      });
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-route-only',
+        threadId: 'start-thread-id',
+        text: '',
+        smartSubagentRoutes: [smartRoute],
+        reasoningEffort: 'high',
+      });
+
+      await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 1, lastTurnId: 'turn-boundary-1' });
+      const forkParams = host.request.mock.calls.find(([method]) => method === Method.ThreadFork)?.[1] as {
+        developerInstructions?: string;
+      };
+      expect(forkParams.developerInstructions).toBe(startParams.developerInstructions);
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-route-only',
+        threadId: 'rewind-ws-thread-id',
+        text: '',
+        smartSubagentRoutes: [smartRoute],
+        reasoningEffort: 'high',
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps proxy prompt text empty when websocket summary recovery forks onto the local HTTP summary provider', async () => {
+    const registerCodexSystemPromptForThread = vi.fn();
+    const nativeThreadId = '0199ae4e-d6b0-7755-a755-66754cd7a847';
+    let turns = 0;
+    const agent = new CodexAgent(createDeps(
+      { systemPrompt: 'HOST PRODUCT PROMPT' },
+      { registerCodexSystemPromptForThread },
+    ));
+    const host = installFakeHost(agent, (method, raw) => {
+      const params = raw as { modelProvider?: string };
+      if (method === Method.ThreadStart) {
+        return { thread: { id: nativeThreadId }, model: 'gpt-5.4', modelProvider: params.modelProvider };
+      }
+      if (method === Method.TurnStart) return { turn: { id: 'turn-' + (++turns) } };
+      if (method === Method.ThreadFork) {
+        return { thread: { id: 'summary-fork-thread-id' }, model: 'gpt-5.4', modelProvider: params.modelProvider };
+      }
+      return undefined;
+    }, {
+      codexProxyActive: true,
+      remoteCompactionProviderId: 'cindy_openai',
+      localCompactionProviderId: 'cindy_summary',
+      subagentRoute: {
+        providerId: 'xd',
+        catalogModel: 'codex/gpt-5.6-terra',
+        reasoningEffort: 'high',
+      },
+    });
+
+    const handle = await agent.startSession({
+      sessionId: 'session-websocket-summary-recovery',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      workingDir: '/repo',
+      userPrompt: 'USER PROMPT',
+    });
+    try {
+      void (async () => { for await (const _ of handle.events()) {} })();
+      await handle.send({ type: 'user', content: 'Continue work.' });
+      const handlers = host.getThreadHandlers();
+      handlers?.itemStarted?.({ threadId: nativeThreadId, turnId: 'turn-1', item: { id: 'compact', type: 'contextCompaction' } });
+      const failure = { message: 'unexpected status 502 Bad Gateway', codexErrorInfo: 'other' as const };
+      handlers?.error?.({ threadId: nativeThreadId, turnId: 'turn-1', willRetry: false, error: failure });
+      handlers?.turnCompleted?.({ threadId: nativeThreadId, turn: { id: 'turn-1', status: 'failed', error: failure } });
+      await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+
+      const forkParams = host.request.mock.calls.find(([method]) => method === Method.ThreadFork)?.[1] as {
+        developerInstructions?: string;
+        modelProvider?: string;
+      };
+      expect(forkParams.modelProvider).toBe('cindy_summary');
+      expect(forkParams.developerInstructions).toContain('HOST PRODUCT PROMPT');
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-summary-recovery',
+        threadId: 'summary-fork-thread-id',
+        text: '',
+        subagentRoute: {
+          providerId: 'xd',
+          catalogModel: 'codex/gpt-5.6-terra',
+          reasoningEffort: 'high',
+        },
+      });
+    } finally {
+      await handle.close();
+    }
   });
 
   it('omits developerInstructions from thread/resume params when codex proxy is inactive and history already has product prompt', async () => {
@@ -8290,6 +9087,68 @@ describe('CodexAgent fast mode service tier', () => {
       expect.objectContaining({ inputTokens: 20, outputTokens: 10, priceVariant: 'standard' }),
     ]);
     await handle.close();
+  });
+
+  it.each([
+    { name: 'written and timed out', written: true, unknown: true },
+    { name: 'explicitly refused', written: false, unknown: false },
+    { name: 'never requested', written: true, requested: false, unknown: false },
+    { name: 'stopped by signal', written: true, stop: 'signal', unknown: false },
+    { name: 'stopped by abort', written: true, stop: 'abort', unknown: false },
+    { name: 'force-retired after the write', written: true, retire: 'force', unknown: true },
+    { name: 'force-retired before the write', written: false, retire: 'force', unknown: false },
+    { name: 'transport lost after the write', written: true, retire: 'transport', unknown: true },
+    { name: 'started, then timed out', written: true, started: true, unknown: true },
+    { name: 'started, then force-retired', written: true, started: true, retire: 'force', unknown: true },
+    { name: 'started, then transport lost', written: true, started: true, retire: 'transport', unknown: true },
+    { name: 'timed out, then force-retired', written: true, late: 'force', unknown: true },
+    { name: 'timed out, then transport lost', written: true, late: 'transport', unknown: true },
+    { name: 'started and timed out, then force-retired', written: true, started: true, late: 'force', unknown: true },
+    { name: 'started and timed out, then transport lost', written: true, started: true, late: 'transport', unknown: true },
+  ])('reports the outcome of turn/start once: $name', async ({ written, requested = true, started, stop, retire, late, unknown }) => {
+    const agent = new CodexAgent(createDeps());
+    const start = deferred<unknown>();
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? start.promise : undefined);
+    const handle = await agent.startSession({ sessionId: 'session-turn-outcome', model: 'gpt-5.4', workingDir: '/repo' });
+    const events: AgentEvent[] = [];
+    const streamEnded = (async () => { for await (const event of handle.events()) events.push(event); })();
+    const stopper = new AbortController();
+    const sent = handle.send({ type: 'user', content: 'work' }, {
+      signal: stopper.signal, throwOnStartFailure: true, ...(requested ? { [REPORT_UNKNOWN_TURN_OUTCOME]: true as const } : {}),
+    }).then(() => undefined, (error: unknown) => error);
+    const call = () => host.request.mock.calls.find(([method]) => method === Method.TurnStart);
+    await waitForExpectation(() => expect(call()).toBeDefined());
+    const delivery = (call()![2] as { delivery?: { awaitingReply: boolean } }).delivery;
+    expect(delivery).toEqual(requested ? { awaitingReply: false } : undefined);
+    if (delivery) delivery.awaitingReply = written;
+    if (stop === 'signal') stopper.abort();
+    if (stop === 'abort') await handle.abort();
+    const loseHost = (kind?: string) => {
+      if (kind === 'force') host.getThreadHandlers()!.hostForcedRetire!({ reason: 'host exited' });
+      if (kind === 'transport') host.getThreadHandlers()!.error!({
+        threadId: 'start-thread-id', turnId: '', willRetry: false, scope: 'transport', error: { message: 'host exited' },
+      });
+    };
+    if (started) host.getThreadHandlers()!.turnStarted!({ threadId: 'start-thread-id', turn: { id: 'turn-lost', status: 'inProgress' } } as never);
+    loseHost(retire);
+    start.reject(new Error('codex app-server turn/start timed out after 60000ms: 429 usage limit, network error'));
+    const failure = await sent;
+    loseHost(late);
+    expect(handle.isTurnRunning!()).toBe(false);
+    await handle.close();
+    await streamEnded;
+
+    const errors = events.filter(event => event.type === 'error');
+    if (!unknown) {
+      expect(failure).not.toBeInstanceOf(TurnOutcomeUnknownError);
+      for (const event of errors) expect(event.data).not.toHaveProperty('reason', TURN_OUTCOME_UNKNOWN_REASON);
+      return;
+    }
+    expect(failure).toBeInstanceOf(TurnOutcomeUnknownError);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.data).toMatchObject({
+      isTerminal: true, message: TURN_OUTCOME_UNKNOWN_MESSAGE, reason: TURN_OUTCOME_UNKNOWN_REASON,
+    });
   });
 
   it('calibrates the accepted tier before replaying buffered usage notifications', async () => {
@@ -9149,6 +10008,58 @@ describe('CodexAgent send', () => {
     );
     await handle.close();
   });
+
+  it('distinguishes ultra automatic parallel subagent delegation from max and persistent in effort metadata and effort clamping', () => {
+    const agent = new CodexAgent(createDeps());
+    const effortsById = new Map(agent.capabilities.effortLevels.map((level) => [level.id, level]));
+    expect(effortsById.get('ultra')?.description).toMatch(/automatic parallel subagent/i);
+    expect(effortsById.get('max')?.description).toMatch(/without proactive subagent/i);
+    expect(effortsById.get('persistent')?.description).toMatch(/without proactive subagent/i);
+    expect(clampEffortForCodex('gpt-6.3-astra', 'max', { supportsPersistent: true })).toBe('max');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'ultra', { supportsPersistent: true })).toBe('ultra');
+    expect(clampEffortForCodex('gpt-6.3-astra', 'persistent', { supportsPersistent: true })).toBe('persistent');
+  });
+
+  it.each([
+    [undefined, 'detailed'],
+    ['summarized', 'detailed'],
+    ['full', 'detailed'],
+    ['off', 'none'],
+  ] as ReadonlyArray<readonly [ReasoningDisplay | undefined, 'detailed' | 'none']>)(
+    'maps displayReasoning=%s to Codex summary=%s in thread/start config and turn/start',
+    async (displayReasoning, expectedSummary) => {
+      expect(resolveCodexReasoningSummary(displayReasoning)).toBe(expectedSummary);
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent);
+      const handle = await agent.startSession({
+        sessionId: `session-reasoning-summary-${displayReasoning ?? 'default'}`,
+        model: 'gpt-6.3-astra',
+        effort: 'max',
+        workingDir: '/repo',
+        ...(displayReasoning !== undefined ? { displayReasoning } : {}),
+      });
+
+      await handle.send({ type: 'user', content: 'hello' });
+
+      expect(host.request).toHaveBeenCalledWith(
+        Method.ThreadStart,
+        expect.objectContaining({
+          config: expect.objectContaining({
+            model_reasoning_summary: expectedSummary,
+          }),
+        }),
+        expect.any(Object),
+      );
+      expect(host.request).toHaveBeenCalledWith(
+        Method.TurnStart,
+        expect.objectContaining({
+          summary: expectedSummary,
+        }),
+        expect.objectContaining({ timeoutMs: expect.any(Number) }),
+      );
+      await handle.close();
+    },
+  );
 
   it('clamps minimal effort set during a session to low before turn/start', async () => {
     const agent = new CodexAgent(createDeps());
@@ -10998,6 +11909,180 @@ describe('CodexAgent MCP thread context hooks', () => {
     await expect(handle.close()).rejects.toThrow('account transport retirement failed');
     MockCodexTransport.closeError = null;
     await agent.dispose();
+  });
+
+  it('settles a failed single-session account host retirement automatically once late process exit is confirmed', async () => {
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-late-exit',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      const closeSpy = vi.spyOn(transport, 'close');
+      MockCodexTransport.closeError = new Error('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+      await expect(handle.close()).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+      expect(internals.retiringHosts.size).toBe(1);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      const unrelatedQuery = {
+        sessionId: 'unrelated-schedule',
+        threadId: 'thread-unrelated',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      };
+      await expect(agent.requiresCodexThreadHostTransfer(unrelatedQuery)).rejects.toThrow('exit was not confirmed after SIGKILL');
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      expect(internals.retiringHosts.size).toBe(1);
+
+      MockCodexTransport.closeError = null;
+      transport.confirmMockExit();
+      await vi.waitFor(() => expect(internals.retiringHosts.size).toBe(0));
+      expect(closeSpy).toHaveBeenCalledTimes(3);
+      expect(createdTransports).toHaveLength(1);
+      await expect(agent.requiresCodexThreadHostTransfer(unrelatedQuery)).resolves.toBe(false);
+    } finally {
+      MockCodexTransport.closeError = null;
+      await agent.dispose();
+    }
+  });
+
+  it('settles retirement when late exit confirmation arrives before the initial retirement rejection settles', async () => {
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-exit-race',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      let closeCalls = 0;
+      const closeSpy = vi.spyOn(transport, 'close').mockImplementation(async () => {
+        closeCalls += 1;
+        if (closeCalls === 1) {
+          transport.confirmMockExit();
+          throw new Error('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+        }
+      });
+
+      await expect(handle.close()).rejects.toThrow('exit was not confirmed after SIGKILL');
+      await vi.waitFor(() => expect(internals.retiringHosts.size).toBe(0));
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      await expect(agent.requiresCodexThreadHostTransfer({
+        sessionId: 'unrelated-after-race',
+        threadId: 'thread-after-race',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      })).resolves.toBe(false);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('retries an idle failed retirement during requiresCodexThreadHostTransfer even without onExitConfirmed and stays fail-closed until exit succeeds', async () => {
+    MockCodexTransport.onCreate = (transport) => {
+      (transport as { onExitConfirmed?: unknown }).onExitConfirmed = undefined;
+    };
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-no-exit-hook',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      const closeSpy = vi.spyOn(transport, 'close');
+      MockCodexTransport.closeError = new Error('exit not confirmed');
+      await expect(handle.close()).rejects.toThrow('exit not confirmed');
+      expect(internals.retiringHosts.size).toBe(1);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      const query = {
+        sessionId: 'other-session',
+        threadId: 'thread-other',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      };
+      await expect(agent.requiresCodexThreadHostTransfer(query)).rejects.toThrow('exit not confirmed');
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      expect(internals.retiringHosts.size).toBe(1);
+
+      MockCodexTransport.closeError = null;
+      await expect(agent.requiresCodexThreadHostTransfer(query)).resolves.toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(3);
+      expect(internals.retiringHosts.size).toBe(0);
+    } finally {
+      MockCodexTransport.onCreate = null;
+      MockCodexTransport.closeError = null;
+      await agent.dispose();
+    }
+  });
+
+  it('does not retry a live-observed writer that fails retirement mid-flight during requiresCodexThreadHostTransfer', async () => {
+    const deps = createDeps({}, {
+      isCodexAccountProvider: (id) => id === 'account-a',
+      resolveCodexLocalAuthPolicy: async () => ({ policy: 'legacy-shared' as const, isCurrent: () => true }),
+    });
+    const agent = new CodexAgent(deps);
+    const internals = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+      retireHostKey(key: string, reason: string, opts: { failIfActive: boolean; logPrefix: string }): Promise<void>;
+    };
+    let releaseResolve = () => {};
+    const resolveGate = new Promise<void>((resolve) => { releaseResolve = resolve; });
+    try {
+      const source = await agent.startSession({
+        sessionId: 'live-source',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      await source.close();
+      const host = internals.hosts.get('local')!;
+      const retireSpy = vi.spyOn(host, 'retire').mockRejectedValue(new Error('mid-flight writer exit failed'));
+      let entered = false;
+      const originalResolve = deps.resolveCodexLocalAuthPolicy!;
+      deps.resolveCodexLocalAuthPolicy = async (...args) => {
+        entered = true;
+        await resolveGate;
+        return originalResolve(...args);
+      };
+
+      const decision = agent.requiresCodexThreadHostTransfer({
+        sessionId: 'live-source',
+        threadId: source.id,
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+      });
+      await vi.waitFor(() => expect(entered).toBe(true));
+      await internals.retireHostKey('local', 'mid-flight retire', { failIfActive: false, logPrefix: 'test' });
+      expect(internals.retiringHosts.has('local')).toBe(true);
+      expect(retireSpy).toHaveBeenCalledTimes(1);
+
+      releaseResolve();
+      await expect(decision).rejects.toThrow('mid-flight writer exit failed');
+      expect(retireSpy).toHaveBeenCalledTimes(1);
+
+      retireSpy.mockRestore();
+      await host.retire('cleanup');
+    } finally {
+      releaseResolve();
+      await agent.dispose();
+    }
   });
 
   it('collapses in-flight turn state with a terminal transport error when the local host is force-retired', async () => {
@@ -13643,8 +14728,9 @@ describe('CodexAgent MCP thread context hooks', () => {
 
     const failure = { message: 'unexpected status 502 Bad Gateway', codexErrorInfo: 'other' as const };
     const nativeId = '0199ae4e-d6b0-7755-a755-66754cd7a847';
-    function setup(savedProvider = 'cindy_codex', resolveModelContextLimit = () => 1_000_000, reviewMode = false) {
-      const agent = new CodexAgent(createDeps({}, { resolveModelContextLimit }));
+    function setup(savedProvider = 'cindy_codex', resolveModelContextLimit = () => 1_000_000, reviewMode = false,
+      getCodexLocalRequestBodyLimit?: AgentDeps['getCodexLocalRequestBodyLimit']) {
+      const agent = new CodexAgent(createDeps({}, { resolveModelContextLimit, getCodexLocalRequestBodyLimit }));
       let turns = 0;
       const host = installFakeHost(agent, (method, raw) => {
         if (method === Method.ExperimentalFeatureEnablementSet) return {};
@@ -13657,12 +14743,13 @@ describe('CodexAgent MCP thread context hooks', () => {
         if (method === 'thread/read') return { thread: { id: nativeId, modelProvider: savedProvider } };
         if (method === Method.TurnInterrupt) return {};
         return undefined;
-      }, { codexProxyActive: true, cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
+      }, { codexProxyActive: true, remoteCompactionProviderId: 'cindy_openai',
+        cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
         ...(reviewMode ? { userAgent: 'mock-codex/0.156.0' } : {}) });
       return { agent, host };
     }
-    async function start(savedProvider?: string) {
-      const { agent, host } = setup(savedProvider);
+    async function start(savedProvider?: string, getCodexLocalRequestBodyLimit?: AgentDeps['getCodexLocalRequestBodyLimit']) {
+      const { agent, host } = setup(savedProvider, undefined, false, getCodexLocalRequestBodyLimit);
       const handle = await agent.startSession({ sessionId: 'summary-task', providerId: 'xd',
         model: 'codex/gpt-6-astra', workingDir: '/repo', ...(savedProvider ? { resumeSessionId: nativeId } : {}) });
       const events: AgentEvent[] = [];
@@ -13670,20 +14757,68 @@ describe('CodexAgent MCP thread context hooks', () => {
       await handle.send({ type: 'user', content: 'Finish my existing work.' });
       return { host, handle, events };
     }
-    function compact(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1') {
-      host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId, item: { id: 'compact', type: 'contextCompaction' } });
+    function compact(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1', threadId = nativeId) {
+      host.getThreadHandlers()!.itemStarted!({ threadId, turnId, item: { id: 'compact', type: 'contextCompaction' } });
     }
-    function fail(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1', error: { message: string; codexErrorInfo: CodexErrorInfo } = failure) {
+    function fail(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1', error: { message: string; codexErrorInfo: CodexErrorInfo } = failure, threadId = nativeId) {
       const h = host.getThreadHandlers()!;
-      h.error!({ threadId: nativeId, turnId, willRetry: false, error });
-      h.turnCompleted!({ threadId: nativeId, turn: { id: turnId, status: 'failed', error } });
+      h.error!({ threadId, turnId, willRetry: false, error });
+      h.turnCompleted!({ threadId, turn: { id: turnId, status: 'failed', error } });
     }
-    it.each([false, true])('retains task history via a native fork, with partial output=%s', async (partial) => {
+    const proxy413 = {
+      message: 'unexpected status 413 Payload Too Large: {"error":{"type":"proxy_error","reason":"request_body_too_large"}}',
+      codexErrorInfo: 'other' as const,
+    };
+    const budgetMessage = 'Request text exceeds the local 32 MiB request budget after image recovery.';
+    const budgetBody = JSON.stringify({ error: { type: 'request_too_large', message: budgetMessage } });
+    const compactPrefix = 'Error running remote compact task: unexpected status 413 Payload Too Large: ';
+    const trailer = ', url: http://127.0.0.1:50626/responses';
+    it.each(['verified', 'unverified', 'tool-started', 'completion-only'] as const)('terminates a normal Codex 413 without forking or replay (%s)', async mode => {
+      const receipt = 'cindy-body-limit-128d17d8-92f0-4d5d-8304-87b949815473';
+      const getLimit = vi.fn<NonNullable<AgentDeps['getCodexLocalRequestBodyLimit']>>(() =>
+        mode !== 'unverified' ? { observedBytes: 48000000, limitBytes: 44040192, measurement: 'lower-bound' } : undefined);
+      const { host, handle, events } = await start(undefined, getLimit);
+      try {
+        const error = { message: 'unexpected status 413 Payload Too Large: request body too large: >48000000 bytes exceeds proxy limit of 44040192 bytes' +
+          trailer + ', request id: ' + receipt, additionalDetails: null, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 413 } } };
+        const threadId = handle.id;
+        const handlers = host.getThreadHandlers()!;
+        handlers.turnStarted!({ threadId, turn: { id: 'turn-1' } });
+        if (mode === 'tool-started') handlers.itemStarted!({ threadId, turnId: 'turn-1',
+          item: { id: 'tool-start', type: 'commandExecution', command: 'fixture', cwd: '/repo' } });
+        if (mode !== 'completion-only') handlers.error!({ threadId, turnId: 'turn-1', willRetry: false, error });
+        handlers.turnCompleted!({ threadId, turn: { id: 'turn-1', status: 'failed', error } });
+        await waitForExpectation(() => expect(events.some(event => event.type === 'error')).toBe(true));
+        if (mode === 'tool-started') expect(getLimit).not.toHaveBeenCalled();
+        else expect(getLimit).toHaveBeenCalledWith('summary-task', threadId, 'turn-1', receipt);
+        expect(events.some(event => event.type === 'error'
+          && (event.data as { reason?: string })?.reason === 'codex-local-request-body-limit'))
+          .toBe(mode === 'verified' || mode === 'completion-only');
+        expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+        expect(host.request.mock.calls.some(([method]) => method === Method.ThreadFork)).toBe(false);
+      } finally { await handle.close(); }
+    });
+    const splitBudgetError = {
+      message: 'Error running remote compact task',
+      additionalDetails: 'unexpected status 413 Payload Too Large: ' + budgetBody + trailer,
+      codexErrorInfo: 'other' as const,
+    };
+    it.each([
+      { partial: false, error: failure },
+      { partial: true, error: failure },
+      { partial: true, error: proxy413 },
+      { partial: true, error: splitBudgetError },
+      { partial: true, error: { message: compactPrefix + budgetMessage + trailer, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: compactPrefix + budgetBody + trailer, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'unexpected status 413 Payload Too Large', additionalDetails: budgetBody, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'HTTP 413: request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes', codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'unexpected status 413', additionalDetails: 'request body too large: >33554432 bytes exceeds proxy limit of 33554432 bytes', codexErrorInfo: 'other' as const } },
+    ])('retains task history via a native fork for $error.message, with partial output=$partial', async ({ partial, error }) => {
       const { host, handle, events } = await start();
       if (partial) host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId: 'turn-1',
         item: { id: 'tool-done', type: 'commandExecution', command: 'echo done', cwd: '/repo' } });
       compact(host);
-      fail(host);
+      fail(host, 'turn-1', error);
       await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
 
       const resume = host.request.mock.calls.find(([m]) => m === Method.ThreadFork)![1];
@@ -13693,13 +14828,188 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(turns[1][1]).toMatchObject({ threadId: 'fork-thread-id', input: partial ? [] : [{ type: 'text', text: 'Finish my existing work.' }] });
       expect(events.some(e => e.type === 'done' || e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal)).toBe(false);
       expect(events.filter(e => e.type === 'session_id')).toContainEqual({ type: 'session_id', data: 'fork-thread-id', source: 'codex' });
-      fail(host);
+      fail(host, 'turn-1', error);
       expect(handle.getCurrentTurnId?.()).toBe('turn-2');
-      compact(host, 'turn-2');
-      fail(host, 'turn-2');
+      compact(host, 'turn-2', 'fork-thread-id');
+      fail(host, 'turn-2', error, 'fork-thread-id');
       await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
       expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(2);
+      expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
       await handle.close();
+    });
+    const statusError = (body: string) => ({
+      message: 'unexpected status 413 Payload Too Large',
+      additionalDetails: body + trailer,
+      codexErrorInfo: 'other' as const,
+    });
+    it.each([
+      'connect ECONNREFUSED 127.0.0.1:50626', 'Request timed out', 'upstream unreachable',
+      'unexpected status 502 Bad Gateway', 'HTTP 403 Forbidden', 'unknown failure', 'fork unavailable',
+      new AppServerResponseError(Method.ThreadFork, { code: -32001, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'currently overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'at capacity' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'overloaded_error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 500 Internal Server Error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'connection refused' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'broken pipe' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'Cannot fork thread', data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Cannot fork thread',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      ...[-32600, -32601, -32602, -32603].map(code =>
+        new AppServerResponseError(Method.ThreadFork, { code, message: 'Cannot fork thread' })),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: `no rollout found for thread id ${nativeId}`,
+        data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'no rollout found for thread id 0199ae4e-d6b0-7755-a755-66754cd7a848' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'failed to load configuration: Model provider `other` not found' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found: connection refused' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: '401 Unauthorized' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'HTTP 403 Forbidden' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 502 Bad Gateway' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Request timed out' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'failed to load configuration',
+        data: { reason: 'cloudRequirements', action: 'relogin' } }),
+    ])('preserves the actual fork error after a compact proxy rejection: %s', async failure => {
+      const { host, handle, events } = await start();
+      try {
+        const error = typeof failure === 'string' ? new Error(failure) : failure;
+        const original = host.request.getMockImplementation()!;
+        host.request.mockImplementation(async (method, params) => {
+          if (method === Method.ThreadFork) throw error;
+          return original(method, params);
+        });
+        compact(host);
+        fail(host, 'turn-1', { message: compactPrefix
+          + 'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes' + trailer, codexErrorInfo: 'other' });
+        const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({ message: `Codex automatic recovery failed: ${String(error)}` });
+        expect(handle.isTurnRunning?.()).toBe(false);
+        expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
+    it.each([
+      { code: -32601, message: 'Method not found' },
+      { code: -32600, message: `no rollout found for thread id ${nativeId}` },
+      { code: -32600, message: `session ${nativeId} is archived. Run \`codex unarchive ${nativeId}\` to unarchive it first.` },
+      { code: -32600, message: 'failed to load configuration: Model provider `cindy_summary` not found' },
+      'mismatch', 'start', 'rpc-start', 'response', 'completion',
+    ] as const)(
+      'keeps the local proxy limit when OpenAI summary recovery fails at %s', async stage => {
+        const { agent, host } = setup();
+        const handle = await agent.startSession({ sessionId: 'audio-task', providerId: 'openai',
+          model: 'gpt-6.3-astra', workingDir: '/repo' });
+        const events: AgentEvent[] = [];
+        void (async () => { for await (const event of handle.events()) events.push(event); })();
+        try {
+          await handle.send({ type: 'user', content: 'Adjust vocals and verify the mix.' });
+          expect(host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1])
+            .toMatchObject({ modelProvider: 'cindy_openai' });
+          const original = host.request.getMockImplementation()!;
+          const detail = (bytes: number) => `request body too large: >${bytes} bytes exceeds proxy limit of 44040192 bytes`;
+          host.request.mockImplementation(async (method, params) => {
+            if (method === Method.ThreadFork) {
+              if (typeof stage === 'object') {
+                const transport = new MockCodexTransport();
+                transport.setMockResponse(method, { error: stage });
+                const client = new AppServerClient({ createTransport: () => transport, logger: createNoopLogger() });
+                client.start();
+                try { return await client.request(method, params); }
+                finally { await client.close(); }
+              }
+              if (stage === 'mismatch') return { thread: { id: 'wrong-provider' }, modelProvider: 'cindy_openai' };
+            }
+            if (method === Method.TurnStart && (stage === 'start' || stage === 'rpc-start')) {
+              const message = 'unexpected status 413 Payload Too Large: ' + detail(397063340) + trailer;
+              throw stage === 'start' ? new Error(message) : new AppServerResponseError(method, { code: -32600, message });
+            }
+            return original(method, params);
+          });
+          host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId: 'turn-1',
+            item: { id: 'analysis', type: 'commandExecution', command: 'analyze vocals.wav', cwd: '/repo' } });
+          compact(host);
+          fail(host, 'turn-1', { message: compactPrefix + detail(346732205) + trailer, codexErrorInfo: 'other' });
+          const threadId = 'fork-thread-id';
+          const forkFailed = typeof stage === 'object' || stage === 'mismatch';
+          if (!forkFailed) {
+            await waitForExpectation(() => expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)[1]?.[1])
+              .toMatchObject({ threadId, input: [] }));
+          }
+          if (stage === 'response' || stage === 'completion') {
+            await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+            const error = statusError(JSON.stringify({ error: { type: 'proxy_error',
+              reason: 'attachment_recovery_unavailable', message: detail(397063340) } }));
+            if (stage === 'completion') {
+              host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+            } else fail(host, 'turn-2', error, threadId);
+          }
+          const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+          await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+          expect(terminal()[0].data).toMatchObject({
+            message: compactPrefix + detail(forkFailed ? 346732205 : 397063340),
+          });
+          expect(handle.isTurnRunning?.()).toBe(false);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(forkFailed ? 1 : 2);
+        } finally { await handle.close(); }
+      },
+    );
+    it.each([
+      { completedOnly: false, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: false, error: statusError(budgetMessage), observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: statusError(budgetBody), observed: '>33554432', limit: '33554432' },
+      ...[false, true].map(completedOnly => ({
+        completedOnly, observed: '>322142586', limit: '44040192',
+        error: statusError(JSON.stringify({ error: { type: 'proxy_error', reason: 'attachment_recovery_unavailable',
+          message: 'request body too large: >322142586 bytes exceeds proxy limit of 44040192 bytes' } })),
+      })),
+    ])('keeps proxy limit $limit when summary compaction also fails with $error.message (completed only=$completedOnly)', async ({ completedOnly, error, observed, limit }) => {
+      const { host, handle, events } = await start();
+      try {
+        compact(host);
+        fail(host, 'turn-1', {
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes',
+          codexErrorInfo: 'other',
+        });
+        await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+        const threadId = 'fork-thread-id';
+        compact(host, 'turn-2', threadId);
+        if (completedOnly) {
+          host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+        } else fail(host, 'turn-2', error, threadId);
+        await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
+        const terminal = () => events.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            `request body too large: ${observed} bytes exceeds proxy limit of ${limit} bytes`,
+        });
+        expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
+    it.each([
+      { compacting: true, message: 'unexpected status 413 Payload Too Large' },
+      { compacting: true, message: 'HTTP 413: {"reason":"request_body_too_large"}' },
+      { compacting: true, message: proxy413.message + ' HTTP 403' },
+      { compacting: true, message: compactPrefix + budgetBody.replace(budgetMessage, 'Upstream rejected this request as too large.') },
+      { compacting: true, message: compactPrefix + budgetBody.replace('request_too_large', 'permission_error') },
+      { compacting: false, message: compactPrefix + budgetBody },
+      { compacting: false, message: proxy413.message },
+    ])('does not fork for $message with compacting=$compacting', async ({ compacting, message }) => {
+      const { host, handle } = await start();
+      try {
+        if (compacting) compact(host);
+        fail(host, 'turn-1', { message, codexErrorInfo: 'other' });
+        await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
+        expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(0);
+        expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
+      } finally { await handle.close(); }
     });
     it.each([
       { format: 'provider code', message: 'Error running remote compact task: code: provider_invalid_request / 400', partial: false, completedOnly: false },
@@ -19120,6 +20430,14 @@ describe('CodexAgent MCP thread context hooks', () => {
     ['no_interaction_route', 'Cindy could not approve this tool call: no_interaction_route'],
     ['owner_changed', 'Cindy could not approve this tool call: owner_changed'],
     ['session_replaced', 'Cindy could not approve this tool call: session_replaced'],
+    ['dingtalk_interaction_timeout_or_cancelled', 'Cindy could not approve this tool call: dingtalk_interaction_timeout_or_cancelled'],
+    ['desktop_confirmation_not_installed', 'Cindy could not approve this tool call: desktop_confirmation_not_installed'],
+    ['imessage_owner_not_connected', 'Cindy could not approve this tool call: imessage_owner_not_connected'],
+    ['interaction_unavailable', 'Cindy could not approve this tool call: interaction_unavailable'],
+    ['host_interaction_unavailable', 'Cindy could not approve this tool call: host_interaction_unavailable'],
+    ['overload_retry', 'Cindy could not approve this tool call: overload_retry'],
+    ['maintenance_claim_expired', 'Cindy could not approve this tool call: maintenance_claim_expired'],
+    ['user_stop', 'Cindy could not approve this tool call: user_stop'],
     ['unknown_code', 'User denied this tool call via Cindy: unknown_code'],
     [undefined, 'User denied this tool call via Cindy.'],
     ['User denied', 'User denied this tool call via Cindy.'],
@@ -19509,6 +20827,66 @@ describe('CodexAgent MCP thread context hooks', () => {
       });
     }
     expect(resolver).toHaveBeenCalledTimes(4);
+    await handle.close();
+  });
+
+  it('never offers or persists session approval for cindy_orca call_tool or missing toolName and keeps malformed titles unspoofed', async () => {
+    const agent = new CodexAgent(createDeps({}, {
+      getMcpToolApprovalPolicy: () => 'prompt',
+    }));
+    const host = installFakeHost(agent);
+
+    const handle = await agent.startSession({
+      sessionId: 'session-orca-multiplexed-elicitation',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'ask',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.mcpServerElicitation) throw new Error('expected mcpServerElicitation handler');
+    const titles: string[] = [];
+    const resolver = vi.fn(async (req: InteractionRequest) => {
+      expect(req).toMatchObject({ kind: 'permission', toolName: 'mcp:cindy_orca' });
+      if (req.kind !== 'permission') throw new Error('expected permission request');
+      expect(req.suggestions).toBeUndefined();
+      titles.push(req.title ?? '');
+      return {
+        kind: 'permission' as const,
+        behavior: 'allow' as const,
+        permissionUpdates: [{ destination: 'session' }],
+      };
+    });
+    handle.setInteractionResolver(resolver);
+
+    const metas: Array<Record<string, unknown>> = [
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'call_tool', tool_params: { name: 'create_workers', args: { workers: [] } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'call_tool', tool_params: { name: 'list_workers', args: {}, extra: true } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_params: { name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'] },
+    ];
+
+    for (const meta of metas) {
+      expect(await handlers.mcpServerElicitation({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        serverName: 'cindy_orca',
+        mode: 'form',
+        _meta: meta,
+        message: 'Allow Orca tool call',
+        requestedSchema: {},
+      })).toEqual({
+        action: 'accept',
+        content: null,
+        _meta: null,
+      });
+    }
+    expect(resolver).toHaveBeenCalledTimes(4);
+    expect(titles).toEqual([
+      'Allow Codex to use create_workers?',
+      'Allow Codex to use cindy_orca?',
+      'Allow Codex to use send_to_worker?',
+      'Allow Codex to use cindy_orca?',
+    ]);
     await handle.close();
   });
 
@@ -20046,6 +21424,60 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it.each([undefined, '123e4567-e89b-12d3-a456-426614174000'])(
+    'uses the official reviewer on XD once the host can route it (resume %s)', async (resumeSessionId) => {
+      const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext: vi.fn() }));
+      const host = installFakeHost(agent, (method) => method === Method.TurnStart ? { turn: { id: 'turn-xd-native' } } : undefined);
+      const handle = await agent.startSession({
+        sessionId: 'session-xd-native', model: 'openai/gpt-6.3-astra', providerId: 'xd', workingDir: '/repo',
+        permissionMode: 'auto', ...(resumeSessionId ? { resumeSessionId } : {}),
+      });
+      const started = resumeSessionId ? Method.ThreadResume : Method.ThreadStart;
+      expect(host.request.mock.calls.find(([method]) => method === started)?.[1])
+        .toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' });
+      expect(handle.getAutoReviewOwner?.()).toBe('native');
+
+      await handle.send({ type: 'user', content: 'hello' }, { turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'wechat', taskId: 'task-xd' }, confirmationSurface: 'channel', forceConfirmToolCall: () => false,
+      } });
+      expect(host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1])
+        .toMatchObject({ approvalPolicy: 'untrusted', sandboxPolicy: { type: 'readOnly' } });
+      expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+      await handle.close();
+    });
+
+  it('returns XD to the Cindy reviewer after the official reviewer fails', async () => {
+    const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext: vi.fn() }));
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-xd-native-failed', model: 'openai/gpt-6.3-astra', providerId: 'xd', workingDir: '/repo', permissionMode: 'auto',
+    });
+    expect(handle.getAutoReviewOwner?.()).toBe('native');
+    host.getThreadHandlers()?.autoApprovalReviewCompleted?.({
+      threadId: 'start-thread-id', turnId: 'turn-1', startedAtMs: 1, completedAtMs: 2, reviewId: 'review-xd', targetItemId: 'item-1',
+      decisionSource: 'agent', review: { status: 'timedOut', riskLevel: null, userAuthorization: null, rationale: null },
+      action: { type: 'networkAccess', target: 'https://example.com', host: 'example.com', protocol: 'https', port: 443 },
+    } as never);
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    await handle.send({ type: 'user', content: 'hello' });
+    expect(host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1])
+      .toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+    await handle.close();
+  });
+
+  it.each([
+    ['a remote task', { providerId: 'xd', remoteHostId: 'gpu-box' }],
+    ['another gateway provider', { providerId: 'custom-gateway' }],
+  ])('keeps the Cindy reviewer for %s', async (_label, route) => {
+    const agent = new CodexAgent(createDeps({}, { registerCodexReviewerRouteContext: vi.fn() }));
+    installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-not-native', model: 'openai/gpt-6.3-astra', workingDir: '/repo', permissionMode: 'auto', ...route,
+    });
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    await handle.close();
+  });
+
   it('falls back to user approvals on XD without interrupting when the UI switches to Ask', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent, (method) => {
@@ -20158,7 +21590,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
-  it('opens the approval UI only when the lightweight reviewer explicitly returns ask', async () => {
+  it('returns two high-risk actions to the agent, then opens the approval UI for the third', async () => {
     const reviewAutoPermissionAction = vi.fn<AutoReviewDelegate>(async (_request) => ({
       verdict: 'ask' as const,
       reason: 'This action crosses a high-impact boundary.',
@@ -20180,17 +21612,20 @@ describe('CodexAgent MCP thread context hooks', () => {
     });
     handle.setInteractionResolver(resolver);
 
-    const result = await handlers.commandExecutionApproval({
+    const approve = (index: number) => handlers.commandExecutionApproval!({
       threadId: 'start-thread-id',
       turnId: 'turn-1',
-      itemId: 'cmd-1',
-      approvalId: 'approval-1',
-      command: 'npm install express',
+      itemId: `cmd-${index}`,
+      approvalId: `approval-${index}`,
+      command: `npm install express@${index}`,
       cwd: '/repo',
     });
 
-    expect(result).toEqual({ decision: 'accept' });
-    expect(reviewAutoPermissionAction).toHaveBeenCalledOnce();
+    expect(await approve(1)).toEqual({ decision: 'decline' });
+    expect(await approve(2)).toEqual({ decision: 'decline' });
+    expect(resolver).not.toHaveBeenCalled();
+    expect(await approve(3)).toEqual({ decision: 'accept' });
+    expect(reviewAutoPermissionAction).toHaveBeenCalledTimes(3);
     expect(resolver).toHaveBeenCalledOnce();
     const request = (resolver.mock.calls as unknown as Array<[InteractionRequest]>)[0]?.[0];
     expect(request?.kind).toBe('permission');
@@ -20454,6 +21889,14 @@ describe('CodexAgent MCP thread context hooks', () => {
       reason: scenario === 'system' ? 'interaction_timeout' : 'Do not change this document.' }));
     await handle.send({ type: 'user', content: 'Inspect my notes.' });
     const handlers = host.getThreadHandlers()!;
+    if (scenario === 'user' || scenario === 'system') {
+      for (const itemId of ['returned-1', 'returned-2']) {
+        await handlers.commandExecutionApproval!({ threadId: 'start-thread-id', turnId: 'feedback-lifecycle',
+          itemId, command: `python3 ${itemId}.py`, cwd: '/repo' });
+      }
+      expect(JSON.stringify(host.request.mock.calls)).toContain(AUTO_REVIEW_RETURN_GUIDANCE);
+      host.request.mockClear();
+    }
     const approval = handlers.commandExecutionApproval!({ threadId: 'start-thread-id', turnId: 'feedback-lifecycle',
       itemId: 'denial', command: 'python3 rewrite.py', cwd: '/repo' });
     if (scenario === 'turn-ended') {
@@ -20470,7 +21913,8 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(JSON.stringify(steers)).toContain('the user did not reject it');
       expect(JSON.stringify(steers)).not.toContain('User denied');
     }
-    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart))
+      .toHaveLength(scenario === 'user' || scenario === 'system' ? 0 : 1);
     await handle.close();
   });
 
@@ -24076,6 +25520,25 @@ describe('CodexAgent MCP thread context hooks', () => {
       }
     },
   );
+
+  it.each([false, true])('clarifies late-answer context only for a marked question reply (%s)', async marked => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, method =>
+      method === Method.TurnStart ? { turn: { id: 'answer-turn' } } : undefined);
+    const handle = await agent.startSession({ sessionId: 'async-answer', model: 'gpt-5.4', workingDir: '/repo' });
+    const id = JSON.stringify(['request_user_input_async', 'question-item', 0]);
+    const text = formatAsyncQuestionSupplement([{ id, question: 'Which scope?' }], { [id]: 'Personal' }, { late: true });
+    try {
+      await handle.send({ type: 'user', content: text }, marked ? { [ASYNC_QUESTION_ANSWER]: true } : undefined);
+      const turn = host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1] as TurnStartParams;
+      const expected = marked
+        ? text.replace('This is a delayed answer to an earlier question.', 'The user has now responded to an earlier question.')
+        : text;
+      expect(turn.input).toContainEqual({ type: 'text', text: expected });
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('only dispatches a new async question after release when a completed-only Worker question is replayed', async () => {
     const agent = new CodexAgent(createDeps());
@@ -29228,6 +30691,84 @@ describe('CodexAgent rewind', () => {
     await handle.close();
   });
 
+  it('probes thread/turns/list on unversioned codex-remote servers and rejects known-old versions before probing', async () => {
+    const remoteAgent = new CodexAgent(createDeps());
+    const remoteHost = installFakeHost(remoteAgent, (method) => {
+      if (method === Method.ThreadTurnsList) {
+        return {
+          data: [
+            { id: 'target-retry', status: 'completed', startedAt: 200 },
+            { id: 'source-failed', status: 'failed', startedAt: 100 },
+          ],
+          nextCursor: null,
+        };
+      }
+    }, { userAgent: 'codex-remote' });
+    const remoteHandle = await remoteAgent.startSession({
+      sessionId: 'session-active-turns-unversioned-remote',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(remoteHandle.getActiveNativeTurns?.()).resolves.toEqual([
+        { id: 'source-failed', startedAt: 100 },
+        { id: 'target-retry', startedAt: 200 },
+      ]);
+      await expect(remoteHandle.getActiveBranchUserEntryIds?.()).resolves.toEqual([
+        'source-failed',
+        'target-retry',
+      ]);
+      expect(remoteHost.request).toHaveBeenCalledWith(
+        Method.ThreadTurnsList,
+        expect.objectContaining({ threadId: 'start-thread-id' }),
+      );
+    } finally {
+      await remoteHandle.close();
+    }
+
+    const unsupportedRemoteAgent = new CodexAgent(createDeps());
+    const unsupportedRemoteHost = installFakeHost(unsupportedRemoteAgent, (method) => {
+      if (method === Method.ThreadTurnsList) {
+        throw Object.assign(new Error('unknown variant `thread/turns/list`'), { code: -32600 });
+      }
+    }, { userAgent: 'codex-remote' });
+    const unsupportedRemoteHandle = await unsupportedRemoteAgent.startSession({
+      sessionId: 'session-active-turns-unversioned-unsupported',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(unsupportedRemoteHandle.getActiveNativeTurns?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      expect(unsupportedRemoteHost.request).toHaveBeenCalledWith(
+        Method.ThreadTurnsList,
+        expect.objectContaining({ threadId: 'start-thread-id' }),
+      );
+    } finally {
+      await unsupportedRemoteHandle.close();
+    }
+
+    const oldAgent = new CodexAgent(createDeps());
+    const oldHost = installFakeHost(oldAgent, undefined, { userAgent: 'mock-codex/0.153.3' });
+    const oldHandle = await oldAgent.startSession({
+      sessionId: 'session-active-turns-known-old',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      await expect(oldHandle.getActiveNativeTurns?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      await expect(oldHandle.getActiveBranchUserEntryIds?.()).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+      expect(oldHost.request).not.toHaveBeenCalledWith(Method.ThreadTurnsList, expect.anything());
+    } finally {
+      await oldHandle.close();
+    }
+  });
+
   it('classifies the 0.156 unknown-variant rejection as rollback unavailable (#4994)', () => {
     expect(isCodexRollbackMethodRemovedError(new Error(ROLLBACK_REMOVED_ERROR_TEXT))).toBe(true);
     expect(isCodexRollbackUnavailableError(new Error(ROLLBACK_REMOVED_ERROR_TEXT))).toBe(true);
@@ -31741,7 +33282,11 @@ describe('CodexAgent turn lifecycle', () => {
     }
   });
 
-  it('preserves structured Codex error info when failed turn only reports it on turn/completed', async () => {
+  it.each([
+    { message: 'context window exceeded', codexErrorInfo: 'contextWindowExceeded' },
+    { message: 'HTTP 400 Bad Request', codexErrorInfo: 'badRequest',
+      additionalDetails: '{"error":{"code":"context_length_exceeded","message":"PRIVATE_DETAIL"}}' },
+  ] as const)('preserves structured Codex error info when failed turn only reports it on turn/completed ($codexErrorInfo)', async error => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
     const handle = await agent.startSession({
@@ -31760,23 +33305,23 @@ describe('CodexAgent turn lifecycle', () => {
       turn: {
         id: 'turn-1',
         status: 'failed',
-        error: {
-          message: 'context window exceeded',
-          codexErrorInfo: 'contextWindowExceeded',
-        },
+        error,
       },
     });
 
-    expect(await nextEvent(iterator)).toMatchObject({
+    const failure = await nextEvent(iterator);
+    expect(failure).toMatchObject({
       type: 'error',
       data: {
-        message: 'context window exceeded',
-        codexErrorInfo: 'contextWindowExceeded',
+        message: error.message,
+        codexErrorInfo: error.codexErrorInfo,
         reason: 'context-overflow',
         isTerminal: true,
       },
     });
-    expect(await nextEvent(iterator)).toMatchObject({ type: 'done' });
+    const done = await nextEvent(iterator);
+    expect(done).toMatchObject({ type: 'done' });
+    expect(JSON.stringify([failure, done])).not.toContain('PRIVATE_DETAIL');
     await handle.close();
   });
   it('does NOT emit a fallback error for an interrupted turn without error message', async () => {
@@ -34172,6 +35717,37 @@ describe('CodexAgent plan mode', () => {
     await handle.close();
   });
 
+  it.each(['timeout', 'User denied', 'wechat_user_denied', 'card send failed: retry'])('still revises the plan when the user writes %s', async (reason) => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-literal-feedback');
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'deny', reason }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({
+      input: [{ type: 'text', text: reason }], collaborationMode: { mode: 'plan' },
+    });
+    await handle.close();
+  });
+
+  it('ends a dismissed plan without a revision turn and accepts the next message', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-dismissed');
+    handle.setInteractionResolver(async () => ({
+      kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true,
+    }));
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. do X');
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+    expect(turnStartCalls(host)).toHaveLength(1);
+    await handle.send({ type: 'user', content: 'next message' });
+    await vi.waitFor(() => expect(turnStartCalls(host)).toHaveLength(2));
+    expect(turnStartCalls(host)[1]![1]).toMatchObject({ input: [{ type: 'text', text: 'next message' }] });
+    await handle.close();
+  });
+
   it('emits a terminal event and ends the plan cycle when revision profile restoration fails', async () => {
     const agent = new CodexAgent(createDeps());
     let turnSeq = 0;
@@ -34676,6 +36252,3640 @@ describe('CodexAgent plan mode', () => {
     expect(sawPlanModeChanged).toBe(true);
     await handle.close();
   });
+
+  it('preserves armed plan mode without emitting plan_mode_changed(false) when preservePlanMode is set', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-retry');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    await Promise.resolve();
+
+    const firstTurnParams = turnStartCalls(host)[0]?.[1] as
+      | { collaborationMode?: { mode?: string } }
+      | undefined;
+    expect(firstTurnParams?.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'completed', items: [] },
+    });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'done')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    const secondTurnParams = turnStartCalls(host)[1]?.[1] as
+      | { collaborationMode?: { mode?: string } }
+      | undefined;
+    expect(secondTurnParams?.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('preserves armed plan mode across plan review revisions and approval when preservePlanMode is set', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-revision');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return reviewCount === 1
+        ? { kind: 'plan_review', behavior: 'deny', reason: 'Add rollback steps' }
+        : { kind: 'plan_review', behavior: 'allow' };
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    runPlanTurn(host, 'turn-1', '1. draft plan');
+
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+    const [, reviseParams] = turnStartCalls(host)[1] as [string, {
+      input: Array<{ type: string; text?: string }>;
+      collaborationMode?: { mode: string };
+    }];
+    expect(reviseParams.input).toEqual([{ type: 'text', text: 'Add rollback steps' }]);
+    expect(reviseParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    runPlanTurn(host, 'turn-2', '1. revised plan\n2. rollback');
+
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(3);
+    });
+    const [, implParams] = turnStartCalls(host)[2] as [string, {
+      input: Array<{ type: string; text?: string }>;
+      collaborationMode?: { mode: string };
+    }];
+    expect(implParams.input).toEqual([{ type: 'text', text: 'Implement the plan.' }]);
+    expect(implParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-3', status: 'completed', items: [] },
+    });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'done')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    const [, nextTurnParams] = turnStartCalls(host)[3] as [string, {
+      collaborationMode?: { mode: string };
+    }];
+    expect(nextTurnParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('keeps preserved armed selection out of execution plan mode during approved implementation and normal retries', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-exec-snapshot');
+    const session = new Session({
+      id: 'session-plan-exec-snapshot',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'allow' }));
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    runPlanTurn(host, 'turn-1', '1. apply fix');
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed', items: [] },
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried normal message' },
+      { planMode: false, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    await session.close();
+  });
+
+  it('clears execution plan mode when a plan turn receives a terminal error notification before turnCompleted(failed)', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-terminal-error-before-failed',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const session = new Session({
+      id: 'session-plan-terminal-error-before-failed',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    await session.send('make a plan', { planMode: true });
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'upstream 500' },
+    });
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'failed', error: { message: 'upstream 500' } },
+    });
+    await Promise.resolve();
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    await session.send('normal work', { planMode: false });
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    const [, normalParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(normalParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await Promise.resolve();
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+
+    await session.send('follow-up without explicit plan flag');
+    const [, followUpParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+    expect(followUpParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await session.close();
+  });
+
+  it('clears execution plan mode when a plan turn is stopped while turn/start is in flight', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : { turn: { id: `turn-${turnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-stop-during-turn-start',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    const ac = new AbortController();
+    const sendPromise = handle.send(
+      { type: 'user', content: 'make a plan' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    ac.abort();
+    await handle.abort();
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(sendPromise).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'interrupted' },
+    });
+    await Promise.resolve();
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.send({ type: 'user', content: 'normal message after stop' });
+    const [, nextParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(nextParams.collaborationMode?.mode).not.toBe('plan');
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.close();
+  });
+
+  it('clears execution plan mode on upstream idle timeout and transport disconnect during a plan turn', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('XDT_CODEX_IDLE_TIMEOUT_MS', '60000');
+    try {
+      const timeoutAgent = new CodexAgent(createDeps());
+      const timeoutHost = installFakeHost(timeoutAgent, (method) => {
+        if (method === Method.TurnStart) return { turn: { id: 'turn-1' } };
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      });
+      const timeoutHandle = await startPlanSession(timeoutAgent, timeoutHost, 'session-plan-idle-timeout');
+      const timeoutHandlers = timeoutHost.getThreadHandlers();
+      if (!timeoutHandlers) throw new Error('expected thread handlers');
+
+      await timeoutHandle.send({ type: 'user', content: 'make a plan' });
+      timeoutHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      expect(timeoutHandle.getExecutionPlanMode?.()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(timeoutHandle.getPlanMode?.()).toBe(false);
+      expect(timeoutHandle.getExecutionPlanMode?.()).toBe(false);
+
+      await timeoutHandle.close();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+
+    const transportAgent = new CodexAgent(createDeps());
+    const transportHost = installTurnHost(transportAgent);
+    const transportHandle = await startPlanSession(transportAgent, transportHost, 'session-plan-transport-error');
+    const transportHandlers = transportHost.getThreadHandlers();
+    if (!transportHandlers) throw new Error('expected thread handlers');
+
+    await transportHandle.send({ type: 'user', content: 'make a plan' });
+    transportHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    expect(transportHandle.getExecutionPlanMode?.()).toBe(true);
+
+    transportHandlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: '',
+      willRetry: false,
+      scope: 'transport',
+      error: { message: 'transport disconnected' },
+    });
+    expect(transportHandle.getPlanMode?.()).toBe(false);
+    expect(transportHandle.getExecutionPlanMode?.()).toBe(false);
+
+    await transportHandle.close();
+  });
+
+  it('keeps execution plan mode active across retrying errors, pending plan review, and plan revisions', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-retrying-and-review');
+    const firstReview = deferred<InteractionDecision>();
+    const secondReview = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return reviewCount === 1 ? firstReview.promise : secondReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    await handle.send({ type: 'user', content: 'make a plan' });
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: true,
+      error: { message: 'Reconnecting... 1/5' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      item: { type: 'plan', id: 'turn-1-plan', text: '1. draft plan' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    firstReview.resolve({ kind: 'plan_review', behavior: 'deny', reason: 'Add rollback steps' });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+    const [, revisionParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(revisionParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    runPlanTurn(host, 'turn-2', '1. revised plan\n2. rollback');
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(2);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    secondReview.resolve({ kind: 'plan_review', behavior: 'allow' });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(3);
+    });
+    const [, implParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+    expect(implParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.close();
+  });
+
+  it('keeps execution plan mode during scheduled overload replay retry and clears it when stopped', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps());
+      const host = installTurnHost(agent);
+      const handle = await startPlanSession(agent, host, 'session-plan-overload-retry');
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      await handle.send({ type: 'user', content: 'make a plan' });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: {
+          message: 'The server is overloaded',
+          codexErrorInfo: 'serverOverloaded',
+        },
+      });
+      handlers.turnCompleted?.({
+        threadId: 'start-thread-id',
+        turn: { id: 'turn-1', status: 'failed' },
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+      await handle.abort();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears execution plan mode when stopping during a pending plan review', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-abort-during-review');
+    const pendingDecision = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return pendingDecision.promise;
+    });
+
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. draft plan');
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    await handle.abort();
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    pendingDecision.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+
+    await handle.close();
+  });
+
+  it('preserves armed plan selection under preservePlanMode when a plan turn fails or is cancelled before acceptance', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-on-failure');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'upstream 500' },
+    });
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'failed', error: { message: 'upstream 500' } },
+    });
+    await Promise.resolve();
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    await handle.send(
+      { type: 'user', content: 'normal send while composer plan stays armed' },
+      { planMode: false, preservePlanMode: true },
+    );
+    const [, normalParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(normalParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    const [, composerPlanParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+    expect(composerPlanParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+
+    await handle.close();
+
+    const cancelTurnStart = deferred<{ turn: { id: string } }>();
+    let cancelTurnSeq = 0;
+    const cancelAgent = new CodexAgent(createDeps());
+    const cancelHost = installFakeHost(cancelAgent, (method) => {
+      if (method === Method.TurnStart) {
+        cancelTurnSeq += 1;
+        return cancelTurnSeq === 1 ? cancelTurnStart.promise : { turn: { id: `turn-${cancelTurnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const cancelHandle = await startPlanSession(cancelAgent, cancelHost, 'session-plan-preserve-cancel-start');
+    const ac = new AbortController();
+    const pendingSend = cancelHandle.send(
+      { type: 'user', content: 'retried plan cancelled before acceptance' },
+      { planMode: true, preservePlanMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(cancelHost)).toHaveLength(1);
+    });
+    ac.abort();
+    cancelTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(pendingSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+    expect(cancelHandle.getPlanMode?.()).toBe(true);
+    expect(cancelHandle.getExecutionPlanMode?.()).toBe(false);
+
+    await cancelHandle.send({ type: 'user', content: 'resent plan message' });
+    const [, resendParams] = turnStartCalls(cancelHost)[1] as [string, { collaborationMode?: { mode?: string } }];
+    expect(resendParams.collaborationMode?.mode).toBe('plan');
+    expect(cancelHandle.getPlanMode?.()).toBe(false);
+
+    await cancelHandle.close();
+  });
+
+  it('keeps execution plan mode active when aborting a running plan revision turn fails to interrupt it', async () => {
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) return { turn: { id: `turn-${++turnSeq}` } };
+      if (method === Method.TurnInterrupt) return Promise.reject(new Error('interrupt timed out'));
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-revision-abort-interrupt-fail',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+      planMode: true,
+    });
+    const session = new Session({
+      id: 'session-plan-revision-abort-interrupt-fail',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const firstReview = deferred<InteractionDecision>();
+    const secondReview = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return reviewCount === 1 ? firstReview.promise : secondReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    await handle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(host, 'turn-1', '1. draft plan');
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+
+    firstReview.resolve({ kind: 'plan_review', behavior: 'deny', reason: 'Add rollback steps' });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    await handle.abort();
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-2',
+      item: { type: 'plan', id: 'turn-2-plan', text: '1. revised plan\n2. rollback' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(2);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    secondReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    await vi.waitFor(() => {
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+    });
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+    await session.close();
+  });
+
+  it('preserves a new plan turn when an earlier cancelled turn/start resolves late', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : { turn: { id: `turn-${turnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-stale-start-resolve-late',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const session = new Session({
+      id: 'session-plan-stale-start-resolve-late',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const pendingReview = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return pendingReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    const ac = new AbortController();
+    const firstSend = handle.send(
+      { type: 'user', content: 'first plan' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+
+    ac.abort();
+    await handle.abort();
+
+    await handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'interrupted' },
+    });
+    await Promise.resolve();
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-2',
+      item: { type: 'plan', id: 'turn-2-plan', text: '1. second plan body' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    await session.close();
+  });
+
+  it('preserves a new plan turn when an earlier cancelled turn/start rejects late', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : { turn: { id: `turn-${turnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-stale-start-reject-late',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const session = new Session({
+      id: 'session-plan-stale-start-reject-late',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const pendingReview = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return pendingReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    const ac = new AbortController();
+    const firstSend = handle.send(
+      { type: 'user', content: 'first plan' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+
+    ac.abort();
+    await handle.abort();
+
+    await handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    firstTurnStart.reject(new Error('upstream rejected'));
+    await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-2',
+      item: { type: 'plan', id: 'turn-2-plan', text: '1. second plan body' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    await session.close();
+  });
+
+  it('preserves a pending plan turn when an earlier cancelled turn emits a late terminal error while two starts are in flight', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    const secondTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : secondTurnStart.promise;
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-two-pending-late-error',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const session = new Session({
+      id: 'session-plan-two-pending-late-error',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const pendingReview = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return pendingReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    const ac = new AbortController();
+    const firstSend = handle.send(
+      { type: 'user', content: 'first plan' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+
+    ac.abort();
+    await handle.abort();
+
+    const secondSend = handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'stale turn failed' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+
+    secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+    await secondSend;
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-2',
+      item: { type: 'plan', id: 'turn-2-plan', text: '1. second plan after stale error' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    await session.close();
+  });
+
+  it.each(['interrupted', 'failed'] as const)(
+    'preserves a pending plan turn when an earlier cancelled turn emits a late %s completion while two starts are in flight',
+    async (staleStatus) => {
+      const firstTurnStart = deferred<{ turn: { id: string } }>();
+      const secondTurnStart = deferred<{ turn: { id: string } }>();
+      let turnSeq = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnSeq += 1;
+          return turnSeq === 1 ? firstTurnStart.promise : secondTurnStart.promise;
+        }
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-two-pending-late-${staleStatus}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-two-pending-late-${staleStatus}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const pendingReview = deferred<InteractionDecision>();
+      let reviewCount = 0;
+      handle.setInteractionResolver(async () => {
+        reviewCount += 1;
+        return pendingReview.promise;
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+      const ac = new AbortController();
+      const firstSend = handle.send(
+        { type: 'user', content: 'first plan' },
+        { planMode: true, signal: ac.signal },
+      );
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(1);
+      });
+
+      ac.abort();
+      await handle.abort();
+
+      const secondSend = handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(2);
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+      handlers.turnCompleted?.({
+        threadId: 'start-thread-id',
+        turn: { id: 'turn-1', status: staleStatus },
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+
+      secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+      await secondSend;
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+      firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+      await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-2',
+        item: { type: 'plan', id: 'turn-2-plan', text: '1. second plan after stale completion' },
+      } as never);
+      handlers.turnCompleted?.({
+        threadId: 'start-thread-id',
+        turn: { id: 'turn-2', status: 'completed' },
+      });
+      await vi.waitFor(() => {
+        expect(reviewCount).toBe(1);
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+      pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+      await session.close();
+    },
+  );
+
+  it('clears execution plan mode when the sole pending plan turn/start receives a terminal error before turn/start resolves', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) return firstTurnStart.promise;
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-sole-pending-terminal-error',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    const sendPromise = handle.send({ type: 'user', content: 'make a plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'upstream 500' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await sendPromise;
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.close();
+  });
+
+  it.each([
+    ['failed', 'new-first'],
+    ['failed', 'old-first'],
+    ['interrupted', 'new-first'],
+    ['interrupted', 'old-first'],
+    ['terminal-error', 'new-first'],
+    ['terminal-error', 'old-first'],
+  ] as const)(
+    'clears execution plan mode when a newer pending plan turn ends early with %s while two starts overlap (%s)',
+    async (earlyEvent, resolveOrder) => {
+      const firstTurnStart = deferred<{ turn: { id: string } }>();
+      const secondTurnStart = deferred<{ turn: { id: string } }>();
+      let turnSeq = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnSeq += 1;
+          if (turnSeq === 1) return firstTurnStart.promise;
+          if (turnSeq === 2) return secondTurnStart.promise;
+          return { turn: { id: `turn-${turnSeq}` } };
+        }
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-two-pending-new-early-${earlyEvent}-${resolveOrder}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-two-pending-new-early-${earlyEvent}-${resolveOrder}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+      const ac = new AbortController();
+      const firstSend = handle.send(
+        { type: 'user', content: 'first plan' },
+        { planMode: true, signal: ac.signal },
+      );
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(1);
+      });
+
+      ac.abort();
+      await handle.abort();
+
+      const secondSend = handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(2);
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+      if (earlyEvent === 'terminal-error') {
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-2',
+          willRetry: false,
+          error: { message: 'new plan turn failed early' },
+        });
+      } else {
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-2', status: earlyEvent },
+        });
+      }
+
+      if (resolveOrder === 'new-first') {
+        secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+        await secondSend;
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+      } else {
+        firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+        secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+        await secondSend;
+      }
+
+      expect(handle.getPlanMode?.()).toBe(false);
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await handle.send({ type: 'user', content: 'ordinary follow-up' });
+      const [, followUpParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+      expect(followUpParams.collaborationMode?.mode).not.toBe('plan');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+      await session.close();
+    },
+  );
+
+  it('keeps a pending plan turn intact when an earlier cancelled turn completes early and resolves first', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    const secondTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : secondTurnStart.promise;
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-two-pending-old-early-old-first',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const pendingReview = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return pendingReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    const ac = new AbortController();
+    const firstSend = handle.send(
+      { type: 'user', content: 'first plan' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+
+    ac.abort();
+    await handle.abort();
+
+    const secondSend = handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'failed' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+    await secondSend;
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-2',
+      item: { type: 'plan', id: 'turn-2-plan', text: '1. preserved plan' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    await handle.close();
+  });
+
+  it.each([
+    ['error', 'new-first'],
+    ['error', 'old-first'],
+    ['failed', 'new-first'],
+    ['failed', 'old-first'],
+    ['interrupted', 'new-first'],
+    ['interrupted', 'old-first'],
+  ] as const)(
+    'keeps a pending plan turn intact and opens plan review when an earlier cancelled turn sends turnStarted and %s while two starts overlap (%s)',
+    async (terminalKind, resolveOrder) => {
+      const firstTurnStart = deferred<{ turn: { id: string } }>();
+      const secondTurnStart = deferred<{ turn: { id: string } }>();
+      let turnSeq = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnSeq += 1;
+          return turnSeq === 1 ? firstTurnStart.promise : secondTurnStart.promise;
+        }
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-overlap-old-started-${terminalKind}-${resolveOrder}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-overlap-old-started-${terminalKind}-${resolveOrder}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const pendingReview = deferred<InteractionDecision>();
+      const reviewedPlans: string[] = [];
+      handle.setInteractionResolver(async (req) => {
+        if (req.kind === 'plan_review') reviewedPlans.push(req.plan);
+        return pendingReview.promise;
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+      const ac = new AbortController();
+      const firstSend = handle.send(
+        { type: 'user', content: 'first plan' },
+        { planMode: true, signal: ac.signal },
+      );
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(1);
+      });
+
+      ac.abort();
+      await handle.abort();
+
+      const secondSend = handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(2);
+      });
+
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      if (terminalKind === 'error') {
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: { message: 'stale turn failed' },
+        });
+      } else {
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: terminalKind },
+        });
+      }
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+
+      if (resolveOrder === 'new-first') {
+        secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+        await secondSend;
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+      } else {
+        firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+        await secondSend;
+      }
+
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-2',
+        item: { type: 'plan', id: 'turn-2-plan', text: '1. new turn plan body' },
+      } as never);
+      handlers.turnCompleted?.({
+        threadId: 'start-thread-id',
+        turn: { id: 'turn-2', status: 'completed' },
+      });
+      await vi.waitFor(() => {
+        expect(reviewedPlans).toEqual(['1. new turn plan body']);
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+      pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+      await session.close();
+    },
+  );
+
+  it.each([
+    ['error', 'new-first'],
+    ['error', 'old-first'],
+    ['failed', 'new-first'],
+    ['failed', 'old-first'],
+    ['interrupted', 'new-first'],
+    ['interrupted', 'old-first'],
+  ] as const)(
+    'clears plan state once the receipt confirms the newer turn sent turnStarted and %s while two starts overlap (%s)',
+    async (terminalKind, resolveOrder) => {
+      const firstTurnStart = deferred<{ turn: { id: string } }>();
+      const secondTurnStart = deferred<{ turn: { id: string } }>();
+      let turnSeq = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnSeq += 1;
+          if (turnSeq === 1) return firstTurnStart.promise;
+          if (turnSeq === 2) return secondTurnStart.promise;
+          return { turn: { id: `turn-${turnSeq}` } };
+        }
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-overlap-new-started-${terminalKind}-${resolveOrder}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-overlap-new-started-${terminalKind}-${resolveOrder}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+      const ac = new AbortController();
+      const firstSend = handle.send(
+        { type: 'user', content: 'first plan' },
+        { planMode: true, signal: ac.signal },
+      );
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(1);
+      });
+
+      ac.abort();
+      await handle.abort();
+
+      const secondSend = handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(2);
+      });
+
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+      if (terminalKind === 'error') {
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-2',
+          willRetry: false,
+          error: { message: 'new turn failed early' },
+        });
+      } else {
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-2', status: terminalKind },
+        });
+      }
+
+      if (resolveOrder === 'new-first') {
+        secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+        await secondSend;
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+      } else {
+        firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+        secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+        await secondSend;
+      }
+
+      expect(handle.getPlanMode?.()).toBe(false);
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await handle.send({ type: 'user', content: 'ordinary follow-up' });
+      const [, followUpParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+      expect(followUpParams.collaborationMode?.mode).not.toBe('plan');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+      await session.close();
+    },
+  );
+
+  it('still clears plan state immediately for single-start and server-initiated turnStarted followed by terminal error', async () => {
+    const singleTurnStart = deferred<{ turn: { id: string } }>();
+    const singleAgent = new CodexAgent(createDeps());
+    const singleHost = installFakeHost(singleAgent, (method) => {
+      if (method === Method.TurnStart) return singleTurnStart.promise;
+      return undefined;
+    });
+    const singleHandle = await singleAgent.startSession({
+      sessionId: 'session-plan-single-start-started-error',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const singleHandlers = singleHost.getThreadHandlers();
+    if (!singleHandlers) throw new Error('expected thread handlers');
+
+    const singleSend = singleHandle.send({ type: 'user', content: 'single plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(singleHost)).toHaveLength(1);
+    });
+    singleHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    singleHandlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'single start failed' },
+    });
+    expect(singleHandle.getExecutionPlanMode?.()).toBe(false);
+    singleTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await singleSend;
+    expect(singleHandle.getExecutionPlanMode?.()).toBe(false);
+    await singleHandle.close();
+
+    const serverAgent = new CodexAgent(createDeps());
+    const serverHost = installTurnHost(serverAgent);
+    const serverHandle = await startPlanSession(serverAgent, serverHost, 'session-plan-server-initiated-error');
+    const pendingReview = deferred<InteractionDecision>();
+    let reviewCount = 0;
+    serverHandle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return pendingReview.promise;
+    });
+    const serverHandlers = serverHost.getThreadHandlers();
+    if (!serverHandlers) throw new Error('expected thread handlers');
+
+    await serverHandle.send({ type: 'user', content: 'make a plan' });
+    runPlanTurn(serverHost, 'turn-1', '1. draft plan');
+    await vi.waitFor(() => {
+      expect(reviewCount).toBe(1);
+    });
+    expect(serverHandle.getExecutionPlanMode?.()).toBe(true);
+
+    serverHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-server' } });
+    serverHandlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-server',
+      willRetry: false,
+      error: { message: 'server turn failed' },
+    });
+    expect(serverHandle.getExecutionPlanMode?.()).toBe(false);
+
+    pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    await serverHandle.close();
+  });
+
+  it('upgrades confirmed receipt origin while keeping earlier inferred origin untrusted after one overlapping start settles', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    const secondTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : secondTurnStart.promise;
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-overlap-origin-upgrade',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const pendingReview = deferred<InteractionDecision>();
+    const reviewedPlans: string[] = [];
+    handle.setInteractionResolver(async (req) => {
+      if (req.kind === 'plan_review') reviewedPlans.push(req.plan);
+      return pendingReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    const ac = new AbortController();
+    const firstSend = handle.send(
+      { type: 'user', content: 'first plan' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+    ac.abort();
+    await handle.abort();
+
+    const secondSend = handle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+    await secondSend;
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-2',
+      item: { type: 'plan', id: 'turn-2-plan', text: '1. confirmed plan' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewedPlans).toEqual(['1. confirmed plan']);
+    });
+
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'late stale error while old receipt pending' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    await handle.close();
+
+    const upgradeFirstStart = deferred<{ turn: { id: string } }>();
+    const upgradeSecondStart = deferred<{ turn: { id: string } }>();
+    let upgradeSeq = 0;
+    const upgradeAgent = new CodexAgent(createDeps());
+    const upgradeHost = installFakeHost(upgradeAgent, (method) => {
+      if (method === Method.TurnStart) {
+        upgradeSeq += 1;
+        return upgradeSeq === 1 ? upgradeFirstStart.promise : upgradeSecondStart.promise;
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const upgradeHandle = await upgradeAgent.startSession({
+      sessionId: 'session-plan-overlap-confirmed-clears',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const upgradeHandlers = upgradeHost.getThreadHandlers();
+    if (!upgradeHandlers) throw new Error('expected thread handlers');
+
+    const ac2 = new AbortController();
+    const s1 = upgradeHandle.send({ type: 'user', content: 'first plan' }, { planMode: true, signal: ac2.signal });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(upgradeHost)).toHaveLength(1);
+    });
+    ac2.abort();
+    await upgradeHandle.abort();
+
+    const s2 = upgradeHandle.send({ type: 'user', content: 'second plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(upgradeHost)).toHaveLength(2);
+    });
+
+    upgradeHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    upgradeSecondStart.resolve({ turn: { id: 'turn-2' } });
+    await s2;
+
+    upgradeHandlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-2',
+      willRetry: false,
+      error: { message: 'confirmed new turn failed while old receipt pending' },
+    });
+    expect(upgradeHandle.getExecutionPlanMode?.()).toBe(false);
+
+    upgradeFirstStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(s1).rejects.toThrow(/Codex send cancelled before acceptance/i);
+    await upgradeHandle.close();
+  });
+
+  it.each(['interrupted', 'failed', 'error'] as const)(
+    'preserves receipt-confirmed ownership across turnStarted(B) while cancelled start A is still in flight and clears plan state when B ends with %s',
+    async (outcome) => {
+      const firstTurnStart = deferred<{ turn: { id: string } }>();
+      const secondTurnStart = deferred<{ turn: { id: string } }>();
+      let turnSeq = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnSeq += 1;
+          if (turnSeq === 1) return firstTurnStart.promise;
+          if (turnSeq === 2) return secondTurnStart.promise;
+          return { turn: { id: `turn-${turnSeq}` } };
+        }
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-receipt-before-started-${outcome}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-receipt-before-started-${outcome}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+      const ac = new AbortController();
+      const firstSend = handle.send(
+        { type: 'user', content: 'cancelled plan A' },
+        { planMode: true, signal: ac.signal },
+      );
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(1);
+      });
+
+      ac.abort();
+      await handle.abort();
+
+      const secondSend = handle.send({ type: 'user', content: 'plan B' }, { planMode: true });
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(2);
+      });
+
+      secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+      await secondSend;
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+
+      if (outcome === 'error') {
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-2',
+          willRetry: false,
+          error: { message: 'plan B terminal error' },
+        });
+      } else {
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-2', status: outcome },
+        });
+      }
+
+      expect(handle.getPlanMode?.()).toBe(false);
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await handle.send({ type: 'user', content: 'ordinary follow-up' });
+      const [, followUpParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+      expect(followUpParams.collaborationMode?.mode).not.toBe('plan');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+      firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+      await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+      await session.close();
+    },
+  );
+
+  it('keeps plan review working when receipt(B) arrives before turnStarted(B) while cancelled start A is still in flight', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    const secondTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : secondTurnStart.promise;
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-receipt-before-started-completed',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const pendingReview = deferred<InteractionDecision>();
+    const reviewedPlans: string[] = [];
+    handle.setInteractionResolver(async (req) => {
+      if (req.kind === 'plan_review') reviewedPlans.push(req.plan);
+      return pendingReview.promise;
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    const ac = new AbortController();
+    const firstSend = handle.send(
+      { type: 'user', content: 'cancelled plan A' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+
+    ac.abort();
+    await handle.abort();
+
+    const secondSend = handle.send({ type: 'user', content: 'plan B' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+
+    secondTurnStart.resolve({ turn: { id: 'turn-2' } });
+    await secondSend;
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-2',
+      item: { type: 'plan', id: 'turn-2-plan', text: '1. plan B body' },
+    } as never);
+    handlers.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-2', status: 'completed' },
+    });
+    await vi.waitFor(() => {
+      expect(reviewedPlans).toEqual(['1. plan B body']);
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(firstSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+    pendingReview.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    await vi.waitFor(() => {
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+    });
+    await handle.close();
+  });
+
+  it('keeps execution plan mode and Host block active until stopped retry turn interrupt is confirmed when turnStarted arrives before turn/start resolves', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const outcome of ['resolve', 'reject', 'hang-retire', 'hang-close'] as const) {
+      vi.useFakeTimers();
+      try {
+        const retryTurnStart = deferred<{ turn: { id: string } }>();
+        const interruptPending = deferred<Record<string, unknown>>();
+        let turnStartCount = 0;
+        let interruptCalls = 0;
+        const agent = new CodexAgent(createDeps());
+        const host = installFakeHost(agent, (method) => {
+          if (method === Method.TurnStart) {
+            turnStartCount += 1;
+            if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+            return retryTurnStart.promise;
+          }
+          if (method === Method.TurnInterrupt) {
+            interruptCalls += 1;
+            return interruptPending.promise;
+          }
+          return undefined;
+        });
+        const handle = await agent.startSession({
+          sessionId: `session-plan-retry-stop-started-${outcome}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+          permissionMode: 'bypassPermissions',
+        });
+        const session = new Session({
+          id: `session-plan-retry-stop-started-${outcome}`,
+          agentKind: 'codex',
+          workDir: '/repo',
+          handle,
+          capabilities: agent.capabilities,
+          logger: createDeps().logger,
+          permissionMode: 'bypassPermissions',
+          turnStallMs: 0,
+        });
+        const handlers = host.getThreadHandlers();
+        if (!handlers) throw new Error('expected thread handlers');
+
+        await session.send('make a plan', { planMode: true });
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: {
+            message: 'The server is overloaded',
+            codexErrorInfo: 'serverOverloaded',
+          },
+        });
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: 'failed' },
+        });
+        await vi.advanceTimersToNextTimerAsync();
+        expect(turnStartCalls(host)).toHaveLength(2);
+
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+        await handle.abort();
+        expect(interruptCalls).toBe(1);
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        if (outcome === 'resolve') {
+          interruptPending.resolve({});
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+          retryTurnStart.resolve({ turn: { id: 'turn-2' } });
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        } else if (outcome === 'reject') {
+          interruptPending.reject(new Error('interrupt rejected'));
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+            expect.objectContaining({ verdict: 'block' }),
+          );
+
+          handlers.turnCompleted?.({
+            threadId: 'start-thread-id',
+            turn: { id: 'turn-2', status: 'interrupted' },
+          });
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        } else if (outcome === 'hang-retire') {
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+            expect.objectContaining({ verdict: 'block' }),
+          );
+
+          handlers.hostForcedRetire?.({ reason: 'host retired' });
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        } else {
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+            expect.objectContaining({ verdict: 'block' }),
+          );
+
+          await session.close();
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+        }
+
+        if (outcome !== 'hang-close') await session.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('keeps execution plan mode gated when stopping an in-flight retry turn/start before turnStarted arrives and sends follow-up ordinary turn without plan mode', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const interruptOutcome of ['resolve', 'reject'] as const) {
+      vi.useFakeTimers();
+      try {
+        const retryTurnStart = deferred<{ turn: { id: string } }>();
+        const interruptPending = deferred<Record<string, unknown>>();
+        let turnStartCount = 0;
+        const agent = new CodexAgent(createDeps());
+        const host = installFakeHost(agent, (method) => {
+          if (method === Method.TurnStart) {
+            turnStartCount += 1;
+            if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+            if (turnStartCount === 2) return retryTurnStart.promise;
+            return { turn: { id: `turn-${turnStartCount}` } };
+          }
+          if (method === Method.TurnInterrupt) return interruptPending.promise;
+          return undefined;
+        });
+        const handle = await agent.startSession({
+          sessionId: `session-plan-retry-stop-before-started-${interruptOutcome}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+          permissionMode: 'bypassPermissions',
+        });
+        const session = new Session({
+          id: `session-plan-retry-stop-before-started-${interruptOutcome}`,
+          agentKind: 'codex',
+          workDir: '/repo',
+          handle,
+          capabilities: agent.capabilities,
+          logger: createDeps().logger,
+          permissionMode: 'bypassPermissions',
+          turnStallMs: 0,
+        });
+        const handlers = host.getThreadHandlers();
+        if (!handlers) throw new Error('expected thread handlers');
+
+        await session.send('make a plan', { planMode: true });
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: {
+            message: 'The server is overloaded',
+            codexErrorInfo: 'serverOverloaded',
+          },
+        });
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: 'failed' },
+        });
+        await vi.advanceTimersToNextTimerAsync();
+        expect(turnStartCalls(host)).toHaveLength(2);
+
+        await handle.abort();
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        await session.send('ordinary follow-up immediately after stop');
+        const [, ordinaryParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+        expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        retryTurnStart.resolve({ turn: { id: 'turn-2' } });
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        if (interruptOutcome === 'resolve') {
+          interruptPending.resolve({});
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        } else {
+          interruptPending.reject(new Error('interrupt rejected'));
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+            expect.objectContaining({ verdict: 'block' }),
+          );
+
+          handlers.turnCompleted?.({
+            threadId: 'start-thread-id',
+            turn: { id: 'turn-2', status: 'interrupted' },
+          });
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        }
+
+        await session.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('keeps execution plan mode gated when cancelling an active overload retry via send signal until interrupt is confirmed', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const startedBeforeCancel of [true, false]) {
+      vi.useFakeTimers();
+      try {
+        const retryTurnStart = deferred<{ turn: { id: string } }>();
+        const interruptPending = deferred<Record<string, unknown>>();
+        let turnStartCount = 0;
+        const agent = new CodexAgent(createDeps());
+        const host = installFakeHost(agent, (method) => {
+          if (method === Method.TurnStart) {
+            turnStartCount += 1;
+            return turnStartCount === 1 ? { turn: { id: 'turn-1' } } : retryTurnStart.promise;
+          }
+          if (method === Method.TurnInterrupt) return interruptPending.promise;
+          return undefined;
+        });
+        const handle = await agent.startSession({
+          sessionId: `session-plan-retry-signal-cancel-${String(startedBeforeCancel)}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+          permissionMode: 'bypassPermissions',
+        });
+        const session = new Session({
+          id: `session-plan-retry-signal-cancel-${String(startedBeforeCancel)}`,
+          agentKind: 'codex',
+          workDir: '/repo',
+          handle,
+          capabilities: agent.capabilities,
+          logger: createDeps().logger,
+          permissionMode: 'bypassPermissions',
+          turnStallMs: 0,
+        });
+        const handlers = host.getThreadHandlers();
+        if (!handlers) throw new Error('expected thread handlers');
+
+        const ac = new AbortController();
+        await handle.send({ type: 'user', content: 'make a plan' }, { planMode: true, signal: ac.signal });
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: {
+            message: 'The server is overloaded',
+            codexErrorInfo: 'serverOverloaded',
+          },
+        });
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: 'failed' },
+        });
+        await vi.advanceTimersToNextTimerAsync();
+        expect(turnStartCalls(host)).toHaveLength(2);
+
+        if (startedBeforeCancel) {
+          handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+        }
+        ac.abort();
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        if (!startedBeforeCancel) {
+          retryTurnStart.resolve({ turn: { id: 'turn-2' } });
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+        }
+
+        interruptPending.reject(new Error('interrupt rejected'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-2', status: 'interrupted' },
+        });
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+        await session.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('isolates unconfirmed stopped plan turn gates from newer plan turns in both directions', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    vi.useFakeTimers();
+    try {
+      const retryTurnStartA = deferred<{ turn: { id: string } }>();
+      let turnStartCountA = 0;
+      const agentA = new CodexAgent(createDeps());
+      const hostA = installFakeHost(agentA, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCountA += 1;
+          if (turnStartCountA === 1) return { turn: { id: 'turn-1' } };
+          if (turnStartCountA === 2) return retryTurnStartA.promise;
+          return { turn: { id: 'turn-3' } };
+        }
+        if (method === Method.TurnInterrupt) return Promise.reject(new Error('interrupt rejected'));
+        return undefined;
+      });
+      const handleA = await agentA.startSession({
+        sessionId: 'session-plan-gate-isolation-old-confirms-during-new',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const reviewedPlans: string[] = [];
+      const reviewDecision = deferred<InteractionDecision>();
+      handleA.setInteractionResolver(async (req) => {
+        if (req.kind === 'plan_review') reviewedPlans.push(req.plan);
+        return reviewDecision.promise;
+      });
+      const handlersA = hostA.getThreadHandlers();
+      if (!handlersA) throw new Error('expected thread handlers');
+
+      await handleA.send({ type: 'user', content: 'old plan' }, { planMode: true });
+      handlersA.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      handlersA.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+      handlersA.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+      await vi.advanceTimersToNextTimerAsync();
+      handlersA.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+      await handleA.abort();
+      await Promise.resolve();
+      expect(handleA.getExecutionPlanMode?.()).toBe(true);
+
+      await handleA.send({ type: 'user', content: 'new plan' }, { planMode: true });
+      handlersA.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-3' } });
+      handlersA.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2', status: 'interrupted' } });
+      await Promise.resolve();
+      expect(handleA.getExecutionPlanMode?.()).toBe(true);
+
+      handlersA.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-3',
+        item: { type: 'plan', id: 'plan-3', text: '1. new plan body' },
+      } as never);
+      handlersA.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-3', status: 'completed' } });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(reviewedPlans).toEqual(['1. new plan body']);
+      expect(handleA.getExecutionPlanMode?.()).toBe(true);
+
+      reviewDecision.resolve({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handleA.getExecutionPlanMode?.()).toBe(false);
+      await handleA.close();
+
+      const retryTurnStartB = deferred<{ turn: { id: string } }>();
+      let turnStartCountB = 0;
+      const agentB = new CodexAgent(createDeps());
+      const hostB = installFakeHost(agentB, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCountB += 1;
+          if (turnStartCountB === 1) return { turn: { id: 'turn-1' } };
+          if (turnStartCountB === 2) return retryTurnStartB.promise;
+          return { turn: { id: 'turn-3' } };
+        }
+        if (method === Method.TurnInterrupt) return Promise.reject(new Error('interrupt rejected'));
+        return undefined;
+      });
+      const handleB = await agentB.startSession({
+        sessionId: 'session-plan-gate-isolation-new-ends-while-old-unconfirmed',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const sessionB = new Session({
+        id: 'session-plan-gate-isolation-new-ends-while-old-unconfirmed',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle: handleB,
+        capabilities: agentB.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlersB = hostB.getThreadHandlers();
+      if (!handlersB) throw new Error('expected thread handlers');
+
+      await sessionB.send('old plan', { planMode: true });
+      handlersB.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      handlersB.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+      handlersB.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+      await vi.advanceTimersToNextTimerAsync();
+      handlersB.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+      await handleB.abort();
+      await Promise.resolve();
+
+      await sessionB.send('new plan', { planMode: true });
+      handlersB.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-3' } });
+      handlersB.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-3', status: 'failed' } });
+      await Promise.resolve();
+      expect(handleB.getExecutionPlanMode?.()).toBe(true);
+      expect(await sessionB.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      handlersB.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2', status: 'interrupted' } });
+      await Promise.resolve();
+      expect(handleB.getExecutionPlanMode?.()).toBe(false);
+      expect(await sessionB.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+      await sessionB.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not gate Host actions when stopping an ordinary non-plan overload retry whose interrupt fails', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    vi.useFakeTimers();
+    try {
+      const retryTurnStart = deferred<{ turn: { id: string } }>();
+      let turnStartCount = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          return turnStartCount === 1 ? { turn: { id: 'turn-1' } } : retryTurnStart.promise;
+        }
+        if (method === Method.TurnInterrupt) return Promise.reject(new Error('interrupt rejected'));
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: 'session-ordinary-retry-stop-no-plan-gate',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: 'session-ordinary-retry-stop-no-plan-gate',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      await session.send('ordinary task');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+      await vi.advanceTimersToNextTimerAsync();
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+
+      await handle.abort();
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      retryTurnStart.resolve({ turn: { id: 'turn-2' } });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps execution plan mode gated when cancelled initial plan turn/start or reconnect-stall pending turn interrupt fails', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    const agentA = new CodexAgent(createDeps());
+    const hostA = installFakeHost(agentA, (method) => {
+      if (method === Method.TurnStart) return firstTurnStart.promise;
+      if (method === Method.TurnInterrupt) return Promise.reject(new Error('interrupt rejected'));
+      return undefined;
+    });
+    const handleA = await agentA.startSession({
+      sessionId: 'session-plan-cancelled-start-interrupt-rejected',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const sessionA = new Session({
+      id: 'session-plan-cancelled-start-interrupt-rejected',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle: handleA,
+      capabilities: agentA.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const handlersA = hostA.getThreadHandlers();
+    if (!handlersA) throw new Error('expected thread handlers');
+
+    const ac = new AbortController();
+    const pendingSend = handleA.send(
+      { type: 'user', content: 'make a plan' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(hostA)).toHaveLength(1);
+    });
+    ac.abort();
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await expect(pendingSend).rejects.toThrow(/Codex send cancelled before acceptance/i);
+    await Promise.resolve();
+    expect(handleA.getExecutionPlanMode?.()).toBe(true);
+    expect(await sessionA.reviewHostPermissionAction(hostWriteAction)).toEqual(
+      expect.objectContaining({ verdict: 'block' }),
+    );
+
+    handlersA.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'interrupted' },
+    });
+    await Promise.resolve();
+    expect(handleA.getExecutionPlanMode?.()).toBe(false);
+    expect(await sessionA.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+    await sessionA.close();
+
+    vi.useFakeTimers();
+    try {
+      const stalledStart = deferred<{ turn: { id: string } }>();
+      const pendingInterrupt = deferred<Record<string, unknown>>();
+      let interruptCountB = 0;
+      const agentB = new CodexAgent(createDeps());
+      const hostB = installFakeHost(agentB, (method) => {
+        if (method === Method.TurnStart) return stalledStart.promise;
+        if (method === Method.TurnInterrupt) {
+          interruptCountB += 1;
+          return pendingInterrupt.promise;
+        }
+        return undefined;
+      });
+      const handleB = await agentB.startSession({
+        sessionId: 'session-plan-reconnect-pending-turn-gate',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const sessionB = new Session({
+        id: 'session-plan-reconnect-pending-turn-gate',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle: handleB,
+        capabilities: agentB.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlersB = hostB.getThreadHandlers();
+      if (!handlersB) throw new Error('expected thread handlers');
+
+      const sendPromise = handleB.send({ type: 'user', content: 'make a plan' }, { planMode: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(turnStartCalls(hostB)).toHaveLength(1);
+
+      handlersB.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: true,
+        error: { message: 'Reconnecting... 1/5' },
+      });
+      for (let step = 0; step < 30 && interruptCountB === 0; step += 1) {
+        await vi.advanceTimersToNextTimerAsync();
+      }
+      expect(interruptCountB).toBe(1);
+      expect(handleB.getExecutionPlanMode?.()).toBe(true);
+      expect(await sessionB.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      pendingInterrupt.resolve({});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handleB.getExecutionPlanMode?.()).toBe(false);
+      expect(await sessionB.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      stalledStart.reject(new Error('closed'));
+      await sendPromise.catch(() => {});
+      await sessionB.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases unconfirmed stopped plan retry gate on transport disconnect when turnStarted arrived before stop', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    vi.useFakeTimers();
+    try {
+      const retryTurnStart = deferred<{ turn: { id: string } }>();
+      const interruptPending = deferred<Record<string, unknown>>();
+      let turnStartCount = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+          if (turnStartCount === 2) return retryTurnStart.promise;
+          return { turn: { id: `turn-${turnStartCount}` } };
+        }
+        if (method === Method.TurnInterrupt) return interruptPending.promise;
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: 'session-plan-retry-stop-transport-started',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: 'session-plan-retry-stop-transport-started',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      await session.send('make a plan', { planMode: true });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+      await vi.advanceTimersToNextTimerAsync();
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+
+      await handle.abort();
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: '',
+        willRetry: false,
+        scope: 'transport',
+        error: { message: 'transport disconnected' },
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      interruptPending.reject(new Error('transport disconnected'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await handle.send({ type: 'user', content: 'ordinary after transport disconnect' });
+      expect(host.subscribeThread).toHaveBeenCalledTimes(2);
+      const [, ordinaryParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+      expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      retryTurnStart.resolve({ turn: { id: 'turn-2' } });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases unconfirmed stopped plan retry gate on transport disconnect when stopped before turnStarted and does not re-gate on late turn/start reply', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    vi.useFakeTimers();
+    try {
+      const retryTurnStart = deferred<{ turn: { id: string } }>();
+      let turnStartCount = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+          if (turnStartCount === 2) return retryTurnStart.promise;
+          return { turn: { id: `turn-${turnStartCount}` } };
+        }
+        if (method === Method.TurnInterrupt) return Promise.reject(new Error('transport disconnected'));
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: 'session-plan-retry-stop-transport-before-started',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: 'session-plan-retry-stop-transport-before-started',
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      await session.send('make a plan', { planMode: true });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+      await vi.advanceTimersToNextTimerAsync();
+      expect(turnStartCalls(host)).toHaveLength(2);
+
+      await handle.abort();
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: '',
+        willRetry: false,
+        scope: 'transport',
+        error: { message: 'transport disconnected' },
+      });
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.send('ordinary after transport disconnect');
+      const [, ordinaryParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+      expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      retryTurnStart.resolve({ turn: { id: 'turn-2' } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves stopped retry plan gate when late turnStarted is buffered and turn/start times out, releasing on interrupt confirm or turnCompleted', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const releaseBy of ['interrupt-resolve', 'turn-completed'] as const) {
+      vi.useFakeTimers();
+      try {
+        const retryTurnStart = deferred<{ turn: { id: string } }>();
+        const interruptPending = deferred<Record<string, unknown>>();
+        let turnStartCount = 0;
+        let interruptCalls = 0;
+        const agent = new CodexAgent(createDeps());
+        const host = installFakeHost(agent, (method) => {
+          if (method === Method.TurnStart) {
+            turnStartCount += 1;
+            if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+            if (turnStartCount === 2) return retryTurnStart.promise;
+            return { turn: { id: `turn-${turnStartCount}` } };
+          }
+          if (method === Method.TurnInterrupt) {
+            interruptCalls += 1;
+            return interruptPending.promise;
+          }
+          return undefined;
+        });
+        const handle = await agent.startSession({
+          sessionId: `session-plan-retry-buffered-orphan-timeout-${releaseBy}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+          permissionMode: 'bypassPermissions',
+        });
+        const session = new Session({
+          id: `session-plan-retry-buffered-orphan-timeout-${releaseBy}`,
+          agentKind: 'codex',
+          workDir: '/repo',
+          handle,
+          capabilities: agent.capabilities,
+          logger: createDeps().logger,
+          permissionMode: 'bypassPermissions',
+          turnStallMs: 0,
+        });
+        const handlers = host.getThreadHandlers();
+        if (!handlers) throw new Error('expected thread handlers');
+
+        await session.send('make a plan', { planMode: true });
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+        });
+        handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+        await vi.advanceTimersToNextTimerAsync();
+        expect(turnStartCalls(host)).toHaveLength(2);
+
+        await handle.abort();
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+        retryTurnStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(interruptCalls).toBe(1);
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        if (releaseBy === 'interrupt-resolve') {
+          interruptPending.resolve({});
+          await Promise.resolve();
+          await Promise.resolve();
+        } else {
+          interruptPending.reject(new Error('interrupt rejected'));
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+            expect.objectContaining({ verdict: 'block' }),
+          );
+
+          handlers.turnCompleted?.({
+            threadId: 'start-thread-id',
+            turn: { id: 'turn-2', status: 'interrupted' },
+          });
+          await Promise.resolve();
+        }
+
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+        await vi.advanceTimersByTimeAsync(0);
+        await session.send('ordinary follow-up after buffered orphan timeout');
+        const [, ordinaryParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+        expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+        await session.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('releases start-seq gate on uncertain retry timeout when no turn exists yet and re-gates if a late orphan turnStarted arrives', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const lateTurnArrives of [true, false]) {
+      vi.useFakeTimers();
+      try {
+        const retryTurnStart = deferred<{ turn: { id: string } }>();
+        const interruptPending = deferred<Record<string, unknown>>();
+        let turnStartCount = 0;
+        let interruptCalls = 0;
+        const agent = new CodexAgent(createDeps());
+        const host = installFakeHost(agent, (method) => {
+          if (method === Method.TurnStart) {
+            turnStartCount += 1;
+            if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+            if (turnStartCount === 2) return retryTurnStart.promise;
+            return { turn: { id: `turn-${turnStartCount}` } };
+          }
+          if (method === Method.TurnInterrupt) {
+            interruptCalls += 1;
+            return interruptPending.promise;
+          }
+          return undefined;
+        });
+        const handle = await agent.startSession({
+          sessionId: `session-plan-retry-timeout-before-started-${String(lateTurnArrives)}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+          permissionMode: 'bypassPermissions',
+        });
+        const session = new Session({
+          id: `session-plan-retry-timeout-before-started-${String(lateTurnArrives)}`,
+          agentKind: 'codex',
+          workDir: '/repo',
+          handle,
+          capabilities: agent.capabilities,
+          logger: createDeps().logger,
+          permissionMode: 'bypassPermissions',
+          turnStallMs: 0,
+        });
+        const handlers = host.getThreadHandlers();
+        if (!handlers) throw new Error('expected thread handlers');
+
+        await session.send('make a plan', { planMode: true });
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+        });
+        handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+        await vi.advanceTimersToNextTimerAsync();
+        expect(turnStartCalls(host)).toHaveLength(2);
+
+        await handle.abort();
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+        retryTurnStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+        if (lateTurnArrives) {
+          handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+          expect(interruptCalls).toBe(1);
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+            expect.objectContaining({ verdict: 'block' }),
+          );
+
+          interruptPending.reject(new Error('interrupt rejected'));
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+            expect.objectContaining({ verdict: 'block' }),
+          );
+
+          handlers.turnCompleted?.({
+            threadId: 'start-thread-id',
+            turn: { id: 'turn-2', status: 'interrupted' },
+          });
+          await Promise.resolve();
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        } else {
+          await session.send('ordinary turn when no late orphan ever arrives');
+          const [, ordinaryParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+          expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        }
+
+        await session.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('reconciles stopped initial plan start after capacity error across receipt+interrupt, turnCompleted, and definite server rejection', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const outcome of ['receipt-interrupt-resolve', 'completed-before-receipt', 'receipt-then-completed', 'definite-rejection'] as const) {
+      const initialTurnStart = deferred<{ turn: { id: string } }>();
+      const interruptPending = deferred<Record<string, unknown>>();
+      let turnStartCount = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          if (turnStartCount === 1) return initialTurnStart.promise;
+          return { turn: { id: `turn-${turnStartCount}` } };
+        }
+        if (method === Method.TurnInterrupt) return interruptPending.promise;
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-initial-capacity-stop-${outcome}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-initial-capacity-stop-${outcome}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      const firstSend = session.send('make a plan', { planMode: true });
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(1);
+      });
+
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+
+      await handle.abort();
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      if (outcome === 'receipt-interrupt-resolve') {
+        initialTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await firstSend;
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        interruptPending.resolve({});
+        await Promise.resolve();
+        await Promise.resolve();
+      } else if (outcome === 'completed-before-receipt') {
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: 'failed' },
+        });
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+        interruptPending.reject(new Error('interrupt rejected'));
+        initialTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await firstSend;
+        await Promise.resolve();
+        await Promise.resolve();
+      } else if (outcome === 'receipt-then-completed') {
+        initialTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await firstSend;
+        interruptPending.reject(new Error('interrupt rejected'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: 'failed' },
+        });
+        await Promise.resolve();
+      } else {
+        initialTurnStart.reject(
+          new AppServerResponseError(Method.TurnStart, { code: -32600, message: 'invalid turn/start' }),
+        );
+        await firstSend.catch(() => {});
+        await Promise.resolve();
+      }
+
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await handle.send({ type: 'user', content: 'ordinary follow-up after initial capacity stop' });
+      const [, ordinaryParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+      expect(ordinaryParams.collaborationMode?.mode).not.toBe('plan');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    }
+  });
+
+  it('preserves quarantined plan start gate when stopped after id-less capacity error, releasing on receipt+interrupt or definite rejection', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const outcome of ['turn-started-then-receipt-interrupt', 'definite-rejection'] as const) {
+      const initialTurnStart = deferred<{ turn: { id: string } }>();
+      const interruptPending = deferred<Record<string, unknown>>();
+      let turnStartCount = 0;
+      let interruptCalls = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          if (turnStartCount === 1) return initialTurnStart.promise;
+          return { turn: { id: `turn-${turnStartCount}` } };
+        }
+        if (method === Method.TurnInterrupt) {
+          interruptCalls += 1;
+          return interruptPending.promise;
+        }
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-quarantined-idless-capacity-stop-${outcome}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-quarantined-idless-capacity-stop-${outcome}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      const firstSend = session.send('make a plan', { planMode: true });
+      await vi.waitFor(() => {
+        expect(turnStartCalls(host)).toHaveLength(1);
+      });
+
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: '',
+        willRetry: false,
+        error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+      });
+
+      await handle.abort();
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      if (outcome === 'turn-started-then-receipt-interrupt') {
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        initialTurnStart.resolve({ turn: { id: 'turn-1' } });
+        await firstSend;
+        expect(interruptCalls).toBe(1);
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        interruptPending.resolve({});
+        await Promise.resolve();
+        await Promise.resolve();
+      } else {
+        initialTurnStart.reject(
+          new AppServerResponseError(Method.TurnStart, { code: -32600, message: 'invalid turn/start' }),
+        );
+        await firstSend.catch(() => {});
+        await Promise.resolve();
+      }
+
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await handle.send({ type: 'user', content: 'ordinary follow-up after quarantined capacity stop' });
+      const [, ordinaryParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+      expect(ordinaryParams.collaborationMode?.mode).not.toBe('plan');
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    }
+  });
+
+  it('keeps execution plan mode gated on retry-loop escalation until interrupt or turnCompleted confirms, without gating ordinary turns', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const scenario of ['plan-interrupt-resolve', 'plan-interrupt-reject', 'plan-empty-turn-id', 'ordinary-interrupt-reject'] as const) {
+      const interruptPending = deferred<Record<string, unknown>>();
+      let turnSeq = 0;
+      let interruptCalls = 0;
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnSeq += 1;
+          return { turn: { id: `turn-${turnSeq}` } };
+        }
+        if (method === Method.TurnInterrupt) {
+          interruptCalls += 1;
+          return interruptPending.promise;
+        }
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-retry-escalation-plan-gate-${scenario}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-retry-escalation-plan-gate-${scenario}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: createDeps().logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      const isPlan = scenario !== 'ordinary-interrupt-reject';
+      await session.send(isPlan ? 'make a plan' : 'ordinary task', { planMode: isPlan });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+      expect(handle.getExecutionPlanMode?.()).toBe(isPlan);
+
+      const retryError = {
+        threadId: 'start-thread-id',
+        turnId: scenario === 'plan-empty-turn-id' ? '' : 'turn-1',
+        willRetry: true,
+        error: { message: 'connection reset by peer' },
+      } as const;
+      for (let i = 0; i < 30; i += 1) {
+        handlers.error?.(retryError);
+      }
+
+      expect(interruptCalls).toBe(1);
+
+      if (!isPlan) {
+        interruptPending.reject(new Error('interrupt rejected'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        await session.close();
+        continue;
+      }
+
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      if (scenario === 'plan-interrupt-resolve') {
+        await handle.send({ type: 'user', content: 'ordinary follow-up during unconfirmed escalation' });
+        const [, ordinaryParams] = turnStartCalls(host)[1] as [string, { collaborationMode?: { mode?: string } }];
+        expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        interruptPending.resolve({});
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+      } else {
+        interruptPending.reject(new Error('interrupt rejected'));
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(true);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+          expect.objectContaining({ verdict: 'block' }),
+        );
+
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: 'interrupted' },
+        });
+        await Promise.resolve();
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+      }
+
+      await session.close();
+    }
+  });
+
+  it('tracks late plan orphan after uncancelled overload retry turn/start timeout and leaves Host open if no turn arrives', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const outcome of ['interrupt-resolve', 'interrupt-reject', 'no-turn-arrives'] as const) {
+      vi.useFakeTimers();
+      try {
+        const retryTurnStart = deferred<{ turn: { id: string } }>();
+        const interruptPending = deferred<Record<string, unknown>>();
+        let turnStartCount = 0;
+        let interruptCalls = 0;
+        const agent = new CodexAgent(createDeps());
+        const host = installFakeHost(agent, (method) => {
+          if (method === Method.TurnStart) {
+            turnStartCount += 1;
+            if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+            if (turnStartCount === 2) return retryTurnStart.promise;
+            return { turn: { id: `turn-${turnStartCount}` } };
+          }
+          if (method === Method.TurnInterrupt) {
+            interruptCalls += 1;
+            return interruptPending.promise;
+          }
+          return undefined;
+        });
+        const handle = await agent.startSession({
+          sessionId: `session-plan-uncancelled-retry-timeout-${outcome}`,
+          model: 'gpt-5.4',
+          workingDir: '/repo',
+          permissionMode: 'bypassPermissions',
+        });
+        const session = new Session({
+          id: `session-plan-uncancelled-retry-timeout-${outcome}`,
+          agentKind: 'codex',
+          workDir: '/repo',
+          handle,
+          capabilities: agent.capabilities,
+          logger: createDeps().logger,
+          permissionMode: 'bypassPermissions',
+          turnStallMs: 0,
+        });
+        const handlers = host.getThreadHandlers();
+        if (!handlers) throw new Error('expected thread handlers');
+
+        await session.send('make a plan', { planMode: true });
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        handlers.error?.({
+          threadId: 'start-thread-id',
+          turnId: 'turn-1',
+          willRetry: false,
+          error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+        });
+        handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed' } });
+        await vi.advanceTimersToNextTimerAsync();
+        expect(turnStartCalls(host)).toHaveLength(2);
+
+        retryTurnStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(handle.getExecutionPlanMode?.()).toBe(false);
+        expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+        if (outcome === 'no-turn-arrives') {
+          await vi.advanceTimersByTimeAsync(0);
+          await session.send('ordinary follow-up after timeout with no turn');
+          const [, ordinaryParams] = turnStartCalls(host)[2] as [string, { collaborationMode?: { mode?: string } }];
+          expect(ordinaryParams.collaborationMode?.mode).toBe('default');
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        } else {
+          handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+          expect(interruptCalls).toBe(1);
+          expect(handle.getExecutionPlanMode?.()).toBe(true);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+            expect.objectContaining({ verdict: 'block' }),
+          );
+
+          if (outcome === 'interrupt-resolve') {
+            interruptPending.resolve({});
+            await Promise.resolve();
+            await Promise.resolve();
+          } else {
+            interruptPending.reject(new Error('interrupt rejected'));
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(handle.getExecutionPlanMode?.()).toBe(true);
+            expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+              expect.objectContaining({ verdict: 'block' }),
+            );
+
+            handlers.turnCompleted?.({
+              threadId: 'start-thread-id',
+              turn: { id: 'turn-2', status: 'interrupted' },
+            });
+            await Promise.resolve();
+          }
+
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+          expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+        }
+
+        await session.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('tracks late plan orphan after uncancelled initial send or HTTP recovery turn/start timeout', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    for (const pathKind of ['initial-send', 'http-recovery'] as const) {
+      const timedOutStart = deferred<{ turn: { id: string } }>();
+      const interruptPending = deferred<Record<string, unknown>>();
+      let turnStartCount = 0;
+      let interruptCalls = 0;
+      const deps = pathKind === 'http-recovery'
+        ? { ...createDeps(), armCodexHttpRecovery: () => 'http-body-recovery' }
+        : createDeps();
+      const agent = new CodexAgent(deps);
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) {
+          turnStartCount += 1;
+          if (pathKind === 'initial-send') {
+            return turnStartCount === 1 ? timedOutStart.promise : { turn: { id: `turn-${turnStartCount}` } };
+          }
+          if (turnStartCount === 1) return { turn: { id: 'turn-1' } };
+          if (turnStartCount === 2) return timedOutStart.promise;
+          return { turn: { id: `turn-${turnStartCount}` } };
+        }
+        if (method === Method.TurnInterrupt) {
+          interruptCalls += 1;
+          return interruptPending.promise;
+        }
+        return undefined;
+      });
+      const handle = await agent.startSession({
+        sessionId: `session-plan-uncancelled-timeout-${pathKind}`,
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        permissionMode: 'bypassPermissions',
+      });
+      const session = new Session({
+        id: `session-plan-uncancelled-timeout-${pathKind}`,
+        agentKind: 'codex',
+        workDir: '/repo',
+        handle,
+        capabilities: agent.capabilities,
+        logger: deps.logger,
+        permissionMode: 'bypassPermissions',
+        turnStallMs: 0,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+
+      if (pathKind === 'initial-send') {
+        const sendPromise = handle.send({ type: 'user', content: 'make a plan' }, { planMode: true });
+        await vi.waitFor(() => {
+          expect(turnStartCalls(host)).toHaveLength(1);
+        });
+        timedOutStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+        await sendPromise;
+      } else {
+        await session.send('make a plan', { planMode: true });
+        handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+        handlers.turnCompleted?.({
+          threadId: 'start-thread-id',
+          turn: { id: 'turn-1', status: 'failed', error: { message: 'HTTP 502 bad gateway' } },
+        });
+        await vi.waitFor(() => {
+          expect(turnStartCalls(host)).toHaveLength(2);
+        });
+        timedOutStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+        await vi.waitFor(() => {
+          expect(handle.getExecutionPlanMode?.()).toBe(false);
+        });
+      }
+
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      const lateTurnId = pathKind === 'initial-send' ? 'turn-1' : 'turn-2';
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: lateTurnId } });
+      expect(interruptCalls).toBe(1);
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      interruptPending.reject(new Error('interrupt rejected'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(true);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual(
+        expect.objectContaining({ verdict: 'block' }),
+      );
+
+      handlers.turnCompleted?.({
+        threadId: 'start-thread-id',
+        turn: { id: lateTurnId, status: 'interrupted' },
+      });
+      await Promise.resolve();
+      expect(handle.getExecutionPlanMode?.()).toBe(false);
+      expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+
+      await session.close();
+    }
+  });
+
+  it('does not arm late orphan gate on definite server rejection and does not double-count stopped initial timeout', async () => {
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+
+    const rejectAgent = new CodexAgent(createDeps());
+    const rejectHost = installFakeHost(rejectAgent, (method) => {
+      if (method === Method.TurnStart) {
+        return Promise.reject(
+          new AppServerResponseError(Method.TurnStart, { code: -32600, message: 'invalid turn/start' }),
+        );
+      }
+      if (method === Method.TurnInterrupt) return Promise.reject(new Error('interrupt rejected'));
+      return undefined;
+    });
+    const rejectHandle = await rejectAgent.startSession({
+      sessionId: 'session-plan-definite-reject-no-orphan-gate',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const rejectSession = new Session({
+      id: 'session-plan-definite-reject-no-orphan-gate',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle: rejectHandle,
+      capabilities: rejectAgent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const rejectHandlers = rejectHost.getThreadHandlers();
+    if (!rejectHandlers) throw new Error('expected thread handlers');
+
+    await rejectHandle.send({ type: 'user', content: 'make a plan' }, { planMode: true });
+    expect(rejectHandle.getExecutionPlanMode?.()).toBe(false);
+
+    rejectHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'stray-turn-1' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rejectHandle.getExecutionPlanMode?.()).toBe(false);
+    expect(await rejectSession.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+    await rejectSession.close();
+
+    const stoppedTurnStart = deferred<{ turn: { id: string } }>();
+    const stopAgent = new CodexAgent(createDeps());
+    const stopHost = installFakeHost(stopAgent, (method) => {
+      if (method === Method.TurnStart) return stoppedTurnStart.promise;
+      if (method === Method.TurnInterrupt) return Promise.reject(new Error('interrupt rejected'));
+      return undefined;
+    });
+    const stopHandle = await stopAgent.startSession({
+      sessionId: 'session-plan-stopped-initial-timeout-single-count',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const stopSession = new Session({
+      id: 'session-plan-stopped-initial-timeout-single-count',
+      agentKind: 'codex',
+      workDir: '/repo',
+      handle: stopHandle,
+      capabilities: stopAgent.capabilities,
+      logger: createDeps().logger,
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const stopHandlers = stopHost.getThreadHandlers();
+    if (!stopHandlers) throw new Error('expected thread handlers');
+
+    const firstSend = stopHandle.send({ type: 'user', content: 'make a plan' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(stopHost)).toHaveLength(1);
+    });
+    stopHandlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: '',
+      willRetry: false,
+      error: { message: 'The server is overloaded', codexErrorInfo: 'serverOverloaded' },
+    });
+    await stopHandle.abort();
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(true);
+
+    stoppedTurnStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+    await firstSend;
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(false);
+
+    stopHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'late-turn-1' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(true);
+    stopHandlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'late-turn-1', status: 'interrupted' } });
+    await Promise.resolve();
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(false);
+
+    stopHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'unrelated-orphan-2' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(stopHandle.getExecutionPlanMode?.()).toBe(false);
+    expect(await stopSession.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+    await stopSession.close();
+  });
+
+  it('resets native collaborationMode to default on ordinary follow-up after pre-receipt plan failure and ignores late old-plan receipt', async () => {
+    const firstTurnStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? firstTurnStart.promise : { turn: { id: `turn-${turnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-pre-receipt-terminal-error-default-reset',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+
+    const firstSend = handle.send({ type: 'user', content: 'first plan turn' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.error?.({
+      threadId: 'start-thread-id',
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'upstream 500' },
+    });
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.send({ type: 'user', content: 'ordinary follow-up before turn-1 receipt' });
+    const [, secondParams] = turnStartCalls(host)[1] as [
+      string,
+      { collaborationMode?: { mode?: string; settings?: { developer_instructions?: string | null } } },
+    ];
+    expect(secondParams.collaborationMode?.mode).toBe('default');
+    expect(secondParams.collaborationMode?.settings?.developer_instructions).toBeNull();
+
+    firstTurnStart.resolve({ turn: { id: 'turn-1' } });
+    await firstSend;
+
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2', status: 'completed' } });
+
+    await handle.send({ type: 'user', content: 'second ordinary turn after late turn-1 receipt' });
+    const [, thirdParams] = turnStartCalls(host)[2] as [
+      string,
+      { collaborationMode?: { mode?: string; settings?: { developer_instructions?: string | null } } },
+    ];
+    expect(thirdParams.collaborationMode?.mode).toBe('default');
+    expect(thirdParams.collaborationMode?.settings?.developer_instructions).toBe('');
+
+    await handle.close();
+  });
+
+  it('resets native collaborationMode to default on ordinary follow-up after plan turn/start timeout', async () => {
+    const timedOutStart = deferred<{ turn: { id: string } }>();
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return turnSeq === 1 ? timedOutStart.promise : { turn: { id: `turn-${turnSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'session-plan-timeout-default-reset',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+
+    const firstSend = handle.send({ type: 'user', content: 'timed out plan turn' }, { planMode: true });
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(1);
+    });
+    timedOutStart.reject(new AppServerRequestTimeoutError(Method.TurnStart, 30_000));
+    await firstSend;
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+
+    await handle.send({ type: 'user', content: 'ordinary follow-up after plan timeout' });
+    const [, followUpParams] = turnStartCalls(host)[1] as [
+      string,
+      { collaborationMode?: { mode?: string; settings?: { developer_instructions?: string | null } } },
+    ];
+    expect(followUpParams.collaborationMode?.mode).toBe('default');
+    expect(followUpParams.collaborationMode?.settings?.developer_instructions).toBeNull();
+
+    await handle.close();
+  });
+
+  it('omits collaborationMode on ordinary turns after definite plan turn/start rejection or on non-plan threads, while preserving newer accepted plan state', async () => {
+    let rejectSeq = 0;
+    const rejectAgent = new CodexAgent(createDeps());
+    const rejectHost = installFakeHost(rejectAgent, (method) => {
+      if (method === Method.TurnStart) {
+        rejectSeq += 1;
+        if (rejectSeq === 1) {
+          return Promise.reject(
+            new AppServerResponseError(Method.TurnStart, { code: -32600, message: 'invalid turn/start' }),
+          );
+        }
+        return { turn: { id: `turn-${rejectSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const rejectHandle = await rejectAgent.startSession({
+      sessionId: 'session-plan-definite-reject-no-collab-mode',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+
+    await rejectHandle.send({ type: 'user', content: 'rejected plan turn' }, { planMode: true });
+    await rejectHandle.send({ type: 'user', content: 'ordinary turn after definite rejection' });
+    const [, afterRejectParams] = turnStartCalls(rejectHost)[1] as [
+      string,
+      { collaborationMode?: unknown },
+    ];
+    expect(afterRejectParams.collaborationMode).toBeUndefined();
+    await rejectHandle.close();
+
+    const plainAgent = new CodexAgent(createDeps());
+    const plainHost = installTurnHost(plainAgent);
+    const plainHandle = await plainAgent.startSession({
+      sessionId: 'session-never-used-plan-no-collab-mode',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+
+    await plainHandle.send({ type: 'user', content: 'plain message 1' });
+    const [, plainParams] = turnStartCalls(plainHost)[0] as [
+      string,
+      { collaborationMode?: unknown },
+    ];
+    expect(plainParams.collaborationMode).toBeUndefined();
+    await plainHandle.close();
+
+    const firstRejected = deferred<{ turn: { id: string } }>();
+    let raceSeq = 0;
+    const raceAgent = new CodexAgent(createDeps());
+    const raceHost = installFakeHost(raceAgent, (method) => {
+      if (method === Method.TurnStart) {
+        raceSeq += 1;
+        return raceSeq === 1 ? firstRejected.promise : { turn: { id: `turn-${raceSeq}` } };
+      }
+      if (method === Method.TurnInterrupt) return {};
+      return undefined;
+    });
+    const raceHandle = await raceAgent.startSession({
+      sessionId: 'session-plan-late-reject-preserves-newer-plan',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'bypassPermissions',
+    });
+    const raceHandlers = raceHost.getThreadHandlers();
+    if (!raceHandlers) throw new Error('expected thread handlers');
+
+    const ac = new AbortController();
+    const cancelledFirst = raceHandle.send(
+      { type: 'user', content: 'cancelled plan 1' },
+      { planMode: true, signal: ac.signal },
+    );
+    await vi.waitFor(() => {
+      expect(turnStartCalls(raceHost)).toHaveLength(1);
+    });
+    ac.abort();
+
+    await raceHandle.send({ type: 'user', content: 'accepted plan 2' }, { planMode: true });
+    raceHandlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } });
+    raceHandlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2', status: 'failed' } });
+
+    firstRejected.reject(
+      new AppServerResponseError(Method.TurnStart, { code: -32600, message: 'stale rejected turn/start' }),
+    );
+    await cancelledFirst.catch(() => {});
+
+    await raceHandle.send({ type: 'user', content: 'ordinary after accepted plan 2 and stale rejection' });
+    const [, afterRaceParams] = turnStartCalls(raceHost)[2] as [
+      string,
+      { collaborationMode?: { mode?: string; settings?: { developer_instructions?: string | null } } },
+    ];
+    expect(afterRaceParams.collaborationMode?.mode).toBe('default');
+    expect(afterRaceParams.collaborationMode?.settings?.developer_instructions).toBeNull();
+    await raceHandle.close();
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {
@@ -35048,6 +40258,319 @@ describe('CodexAgent upstream-response-idle watchdog', () => {
             (ev.data as { reason?: string } | null)?.reason === 'upstream_response_idle_timeout',
         ),
       ).toBe(true);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('原生提问等待用户回答期间停表，回答送达后从完整上限重新计时', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      const host = installIdleHost(agent);
+      const handle = await startIdleSession(agent, 'session-idle-native-user-input');
+      const seen = collectEvents(handle);
+      const answerDeferred = deferred<InteractionDecision>();
+      handle.setInteractionResolver(async () => answerDeferred.promise);
+      await handle.send({ type: 'user', content: 'make a plan' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.requestUserInput) throw new Error('expected requestUserInput handler');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS / 2);
+      const responsePromise = handlers.requestUserInput({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'ask-1',
+        questions: [{
+          id: 'q1',
+          header: 'Choice',
+          question: 'Pick A or B?',
+          isOther: false,
+          isSecret: false,
+          options: [
+            { label: 'A', description: 'Option A' },
+            { label: 'B', description: 'Option B' },
+          ],
+        }],
+      }, { requestId: 'req-ask-idle-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 5);
+
+      expect(
+        seen.some(
+          (ev) =>
+            ev.type === 'error' &&
+            (ev.data as { reason?: string } | null)?.reason === 'upstream_response_idle_timeout',
+        ),
+      ).toBe(false);
+      expect(
+        host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+      ).toBe(false);
+      expect(handle.isTurnRunning?.()).toBe(true);
+
+      answerDeferred.resolve({ kind: 'ask_user_question', answers: { 'Pick A or B?': 'A' } });
+      await expect(responsePromise).resolves.toEqual({ answers: { q1: { answers: ['A'] } } });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(
+        seen.some(
+          (ev) =>
+            ev.type === 'error' &&
+            (ev.data as { reason?: string } | null)?.reason === 'upstream_response_idle_timeout',
+        ),
+      ).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({
+          reason: 'upstream_response_idle_timeout',
+          isTerminal: true,
+        }),
+      }));
+      expect(
+        host.request.mock.calls.some(
+          ([method, params]) =>
+            method === Method.TurnInterrupt &&
+            (params as { turnId?: string }).turnId === 'turn-1',
+        ),
+      ).toBe(true);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('审批与 MCP 表单等用户期间停表，须全部处理完后才恢复计时', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      const host = installIdleHost(agent);
+      const handle = await startIdleSession(agent, 'session-idle-approval-and-form');
+      const seen = collectEvents(handle);
+      const approvalDeferred = deferred<InteractionDecision>();
+      const formDeferred = deferred<InteractionDecision>();
+      handle.setInteractionResolver(async (req) =>
+        req.kind === 'permission' ? approvalDeferred.promise : formDeferred.promise,
+      );
+      await handle.send({ type: 'user', content: 'run with approval and form' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.permissionsApproval || !handlers.mcpServerElicitation) {
+        throw new Error('expected approval and elicitation handlers');
+      }
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS / 2);
+      const approvalPromise = handlers.permissionsApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'perm-1',
+        permissions: { network: true },
+        reason: 'Need network access',
+      }, { requestId: 'req-perm-1' });
+      const formPromise = handlers.mcpServerElicitation({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        serverName: 'custom-mcp',
+        mode: 'form',
+        message: 'Fill details',
+        requestedSchema: {
+          type: 'object',
+          required: ['note'],
+          properties: { note: { type: 'string', title: 'Note' } },
+        },
+      }, { requestId: 'req-form-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      approvalDeferred.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(approvalPromise).resolves.toEqual({
+        permissions: { network: true },
+        scope: 'turn',
+      });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      formDeferred.resolve({ kind: 'ask_user_question', answers: { note: 'ok' } });
+      await expect(formPromise).resolves.toEqual({
+        action: 'accept',
+        content: { note: 'ok' },
+        _meta: null,
+      });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serverRequestResolved 取消原生提问后恢复计时，不永久停表', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      const host = installIdleHost(agent);
+      const handle = await startIdleSession(agent, 'session-idle-user-input-cancelled');
+      const seen = collectEvents(handle);
+      handle.setInteractionResolver(() => new Promise<InteractionDecision>(() => undefined));
+      await handle.send({ type: 'user', content: 'ask then cancel' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.requestUserInput || !handlers.serverRequestResolved) {
+        throw new Error('expected requestUserInput and serverRequestResolved handlers');
+      }
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      const responsePromise = handlers.requestUserInput({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'ask-cancel',
+        questions: [{
+          id: 'q1',
+          header: 'Choice',
+          question: 'Pick A or B?',
+          isOther: false,
+          isSecret: false,
+          options: [{ label: 'A', description: 'Option A' }],
+        }],
+      }, { requestId: 'req-ask-cancel-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      handlers.serverRequestResolved({
+        threadId: 'start-thread-id',
+        requestId: 'req-ask-cancel-1',
+      });
+      await expect(responsePromise).resolves.toEqual({ answers: {} });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serverRequestResolved 取消只读 cindy_project_query 确认后释放停表令牌并恢复计时', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-idle-project-query-'));
+    tempRoots.push(workspace);
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      let turnSeq = 0;
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) return { turn: { id: `turn-${++turnSeq}` } };
+        if (method === Method.TurnInterrupt) return {};
+        return undefined;
+      }, { userAgent: 'mock-codex/0.156.0' });
+      const handle = await agent.startSession({
+        sessionId: 'session-idle-project-query-cancelled',
+        sessionInstanceId: 'session-idle-project-query-cancelled-instance',
+        model: 'gpt-5.4',
+        workingDir: workspace,
+        permissionMode: 'bypassPermissions',
+        readOnlyTools: true,
+        imProjectQuery: {
+          requested: false,
+          invoke: vi.fn(async () => 'query-result'),
+          snapshot: {
+            commit: 'c'.repeat(40),
+            read: vi.fn(async () => 'pinned'),
+            document: vi.fn(async () => 'saved-doc'),
+            activate: vi.fn(async () => {}),
+            isOwnerTurn: vi.fn(() => true),
+          },
+        },
+      });
+      const seen = collectEvents(handle);
+      let requestedId = '';
+      handle.setInteractionResolver((req) => {
+        requestedId = req.requestId;
+        return new Promise<InteractionDecision>(() => undefined);
+      });
+      await handle.send({ type: 'user', content: 'write snapshot doc' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.dynamicToolCall || !handlers.serverRequestResolved) {
+        throw new Error('expected dynamicToolCall and serverRequestResolved handlers');
+      }
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      const toolPromise = handlers.dynamicToolCall({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        callId: 'req-project-doc-1',
+        namespace: null,
+        tool: 'cindy_project_query',
+        arguments: {
+          operation: 'snapshot_document',
+          arguments_json: JSON.stringify({ format: 'md', content: 'notes' }),
+        },
+      }, { requestId: 'req-project-doc-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(requestedId).toMatch(/^project-document-/);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      handlers.serverRequestResolved({
+        threadId: 'start-thread-id',
+        requestId: 'req-project-doc-1',
+      });
+      await expect(toolPromise).resolves.toMatchObject({ success: false });
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'interaction_dismissed',
+        data: expect.objectContaining({
+          requestId: requestedId,
+          reason: 'server_request_resolved',
+          resolvedAs: 'deny',
+        }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
       await handle.close();
     } finally {
       vi.useRealTimers();
@@ -39147,6 +44670,7 @@ describe('CodexAgent custom provider context window override', () => {
 describe('CodexAgent compaction storm escalation', () => {
   function installStormHost(agent: CodexAgent) {
     usageTotal = 0;
+    usageOutputTotal = 0;
     let turnSeq = 0;
     return installFakeHost(agent, (method) => {
       if (method === Method.TurnStart) return { turn: { id: `turn-${++turnSeq}` } };
@@ -39165,6 +44689,7 @@ describe('CodexAgent compaction storm escalation', () => {
   }
 
   let usageTotal = 0;
+  let usageOutputTotal = 0;
 
   function pushUsageTokens(
     handlers: ThreadEventHandlers,
@@ -39173,7 +44698,8 @@ describe('CodexAgent compaction storm escalation', () => {
     opts?: { window?: number; outputTokens?: number },
   ): void {
     usageTotal += inputTokens;
-    pushUsageSnapshot(handlers, turnId, inputTokens, usageTotal, opts);
+    usageOutputTotal += opts?.outputTokens ?? 0;
+    pushUsageSnapshot(handlers, turnId, inputTokens, usageTotal, opts, usageOutputTotal);
   }
 
   function pushUsageSnapshot(
@@ -39182,16 +44708,17 @@ describe('CodexAgent compaction storm escalation', () => {
     inputTokens: number,
     totalTokens: number,
     opts?: { window?: number; outputTokens?: number },
+    totalOutputTokens = usageOutputTotal,
   ): void {
     handlers.tokenUsageUpdated?.({
       threadId: 'start-thread-id',
       turnId,
       tokenUsage: {
         total: {
-          totalTokens,
+          totalTokens: totalTokens + totalOutputTokens,
           inputTokens: totalTokens,
           cachedInputTokens: 0,
-          outputTokens: 0,
+          outputTokens: totalOutputTokens,
         },
         last: { inputTokens, cachedInputTokens: 0, outputTokens: opts?.outputTokens ?? 0 },
         modelContextWindow: opts?.window ?? 258_400,
@@ -39204,6 +44731,7 @@ describe('CodexAgent compaction storm escalation', () => {
     turnId: string,
     seq: number,
     command: string,
+    status: 'completed' | 'failed' = 'completed',
   ): void {
     handlers.itemStarted?.({
       threadId: 'start-thread-id',
@@ -39215,7 +44743,7 @@ describe('CodexAgent compaction storm escalation', () => {
       turnId,
       item: {
         id: `cmd-${seq}`, type: 'commandExecution', command, cwd: '/repo',
-        status: 'completed', aggregatedOutput: 'segment done', exitCode: 0,
+        status, aggregatedOutput: 'segment done', exitCode: status === 'completed' ? 0 : 1,
       },
     } as never);
   }
@@ -39343,6 +44871,53 @@ describe('CodexAgent compaction storm escalation', () => {
     await handle.close();
   });
 
+  it('连续压缩完成之间没有有效用量时保留本段进展，但不豁免后续停滞', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-progress-before-valid-usage',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      const turnId = 'turn-1';
+      const seen = collectEvents(handle);
+      await handle.send({ type: 'user', content: 'go' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: turnId } } as never);
+
+      const window = 200_000;
+      const pushCompactionBurst = (seq: number, command?: string, status?: 'completed' | 'failed') => {
+        const pre = 150_000 + seq * 100;
+        pushUsageTokens(handlers, turnId, pre, { window, outputTokens: 64 });
+        if (command) pushCompletedCommand(handlers, turnId, seq * 2, command, status);
+        pushCompactionBoundary(handlers, turnId, seq * 2);
+        pushUsageSnapshot(handlers, turnId, pre, usageTotal, { window, outputTokens: 64 });
+        if (command) pushCompletedCommand(handlers, turnId, seq * 2 + 1, command, status);
+        pushUsageTokens(handlers, turnId, 0, { window });
+        pushCompactionBoundary(handlers, turnId, seq * 2 + 1);
+        pushUsageTokens(handlers, turnId, pre + 100, { window });
+      };
+
+      for (const seq of [0, 1, 2]) pushCompactionBurst(seq, `cat sample-${seq}.txt`);
+      await flushEvents();
+      const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+      expect(findStormError(seen)).toBeUndefined();
+      expect(interrupts()).toHaveLength(0);
+      expect(seen.filter((event) => event.type === 'compact_boundary')).toHaveLength(6);
+
+      pushCompactionBurst(3, 'cat sample-2.txt');
+      pushCompactionBurst(4, 'cat missing.txt', 'failed');
+      pushCompactionBurst(5);
+      await flushEvents();
+      expect(findStormError(seen)?.data).toMatchObject({ isTerminal: true });
+      expect(interrupts()).toHaveLength(1);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('长轮次分段音频处理回放: 窗口内略涨且每段不同工具完成时不中断', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installStormHost(agent);
@@ -39368,6 +44943,244 @@ describe('CodexAgent compaction storm escalation', () => {
         handlers, 'turn-1', i,
         `whisper --start ${start} --end ${end} seg-${start}-${end}.wav && ffmpeg -i seg-${start}-${end}.wav seg-${start}-${end}.mp4`,
       );
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段编辑同一文件不同修改: 窗口内略涨且每次不同 diff 不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-file-change',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const changes = [{
+        path: '/repo/src/one.ts',
+        kind: { type: 'update' },
+        diff: `@@ -1 +1 @@\n-old line ${i}\n+new line ${i}`,
+      }];
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fc-${i}`, type: 'fileChange', status: 'inProgress', changes },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fc-${i}`, type: 'fileChange', status: 'completed', changes },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段搜索不同内容且只上报 query: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-web-search',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const item = { id: `ws-${i}`, type: 'webSearch', query: `segment ${i} research` };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item,
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item,
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段向同一子代理发送不同指令: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-collab',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const baseItem = {
+        id: `collab-${i}`,
+        type: 'collabAgentToolCall',
+        tool: 'sendInput',
+        senderThreadId: 'start-thread-id',
+        receiverThreadIds: ['child-1'],
+        prompt: `handle segment ${i}`,
+        model: 'gpt-5.4',
+        agentsStates: {},
+      };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'inProgress' },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'completed' },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段把同一文件移到不同目标路径: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-file-move',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const changes = [{
+        path: '/repo/src/one.ts',
+        kind: { type: 'update', move_path: `/repo/src/dest-${i}.ts` },
+        diff: '@@ -1 +1 @@\n-old line\n+new line',
+      }];
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fm-${i}`, type: 'fileChange', status: 'inProgress', changes },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fm-${i}`, type: 'fileChange', status: 'completed', changes },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段以不同推理强度向同一子代理发送指令: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-collab-effort',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    const efforts = ['low', 'medium', 'high', 'xhigh'] as const;
+    for (let i = 0; i < efforts.length; i += 1) {
+      const baseItem = {
+        id: `collab-effort-${i}`,
+        type: 'collabAgentToolCall',
+        tool: 'sendInput',
+        senderThreadId: 'start-thread-id',
+        receiverThreadIds: ['child-1'],
+        prompt: 'handle segment',
+        model: 'gpt-5.4',
+        reasoningEffort: efforts[i]!,
+        agentsStates: {},
+      };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'inProgress' },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'completed' },
+      } as never);
       pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
       pushCompactionBoundary(handlers, 'turn-1', i);
       pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
@@ -39436,6 +45249,71 @@ describe('CodexAgent compaction storm escalation', () => {
       host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
     ).toBe(false);
     await handle.close();
+  });
+
+  it('自动压缩后清除旧上下文样本并忽略仅输出增量帧带来的旧输入水位', async () => {
+    let now = 1_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const agent = new CodexAgent(createDeps());
+      const host = installStormHost(agent);
+      const handle = await agent.startSession({
+        sessionId: 'session-context-compaction-sample',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const seen = collectEvents(handle);
+      await handle.send({ type: 'user', content: 'go' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+      now = 2_000;
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: { totalTokens: 211_000, inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 1_000 },
+          last: { inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 1_000 },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+      expect(handle.readCurrentContext?.().sample).toEqual({
+        usedTokens: 210_000, sampledAt: 2_000, contextWindow: 258_400,
+      });
+
+      pushCompactionBoundary(handlers, 'turn-1', 0);
+      now = 3_000;
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: { totalTokens: 211_200, inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 1_200 },
+          last: { inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 200 },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+      expect(handle.readCurrentContext?.().sample).toBeUndefined();
+
+      now = 4_000;
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: { totalTokens: 241_200, inputTokens: 240_000, cachedInputTokens: 0, outputTokens: 1_200 },
+          last: { inputTokens: 30_000, cachedInputTokens: 0, outputTokens: 0 },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+      expect(handle.readCurrentContext?.().sample).toEqual({
+        usedTokens: 30_000, sampledAt: 4_000, contextWindow: 258_400,
+      });
+      await flushEvents();
+      expect(findStormError(seen)).toBeUndefined();
+      expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt)).toBe(false);
+      await handle.close();
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('零标记超过上限后放弃该次判断，同样大小的新请求仍可触发熔断', async () => {
@@ -40325,13 +46203,56 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
       await handle.close();
       const events = [];
       for await (const event of handle.events()) events.push(event);
-      const notices = events.filter(event => event.type === 'error' || event.standaloneText);
-      const unavailable = { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE' };
-      expect(notices).toMatchObject(state === 'failed' && serverName === 'cindy_helper' ? [
-        { type: 'error', data: unavailable },
-        { type: 'text', standaloneText: true, data: unavailable },
-      ] : []);
+      expect(events.filter(event => event.type === 'error' || event.standaloneText)).toEqual([]);
     } finally { await agent.dispose(); }
+  });
+
+  const helperNotices = async (handle: { events(): AsyncIterable<{ type: string; standaloneText?: boolean; data: unknown }> }) => {
+    const notices = [];
+    for await (const event of handle.events()) {
+      if (event.standaloneText && (event.data as { code?: string }).code === 'CINDY_EXPECTED_HELPER_UNAVAILABLE') notices.push(event);
+    }
+    return notices;
+  };
+  const helperCount = serverName === 'cindy_helper' ? 1 : 0;
+
+  it('stays silent on resume until an input reaches the adapter', async () => {
+    const { agent, host, handle } = await setup('failed');
+    await handle.close();
+    expect(await helperNotices(handle)).toEqual([]);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(1);
+    expect(host.request.mock.calls.some(([method]) => method === Method.ThreadBackgroundTerminalsList)).toBe(false);
+    expect(host.request.mock.calls.some(([method]) => method === Method.TurnStart)).toBe(false);
+    await agent.dispose();
+  });
+  it.each([
+    ['recovers', true, async () => ({ data: [] }), 0, 2],
+    ['stays failed', false, async () => ({ data: [] }), helperCount, 2],
+    ['is busy', true, async () => ({ data: [{}] }), helperCount, 1],
+  ] as const)('warns after the recovery decision when the gateway %s', async (_, recover, background, notices, resumes) => {
+    const { agent, host, handle } = await setup('failed', background, recover);
+    await handle.send({ type: 'user', content: 'first input' });
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'helper-turn', status: 'completed' } });
+    await handle.send({ type: 'user', content: 'second input' });
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(resumes);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(2);
+    await handle.close();
+    expect(await helperNotices(handle)).toHaveLength(notices);
+    await agent.dispose();
+  });
+  it('keeps the confirmed failure visible when Stop interrupts the recovery decision', async () => {
+    let release!: (value: unknown) => void;
+    const background = new Promise<unknown>(resolve => { release = resolve; });
+    const { agent, host, handle } = await setup('failed', () => background);
+    const send = handle.send({ type: 'user', content: 'not dispatched' }, { throwOnStartFailure: true });
+    const rejected = expect(send).rejects.toThrow();
+    await waitForExpectation(() => expect(host.request.mock.calls.some(([m]) => m === Method.ThreadBackgroundTerminalsList)).toBe(true));
+    await handle.abort();
+    release({ data: [] });
+    await rejected;
+    await handle.close();
+    expect(await helperNotices(handle)).toHaveLength(helperCount);
+    await agent.dispose();
   });
 
   it('cold-resumes the intact thread once before dispatching the pending input', async () => {
@@ -40502,6 +46423,50 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
     expect(host.request.mock.calls.some(([method]) => method === Method.TurnStart)).toBe(false);
     await handle.close();
     await agent.dispose();
+  });
+});
+
+describe.each(['cindy', 'cindy_helper'])('fresh task failed expected %s recovery', serverName => {
+  it('replaces the fresh thread before its first turn', async () => {
+    const agent = new CodexAgent(createDeps());
+    let starts = 0;
+    let state = 'failed';
+    const host = installFakeHost(agent, (method, params) => {
+      if (method === Method.ThreadStart) {
+        starts++;
+        state = starts === 1 ? 'failed' : 'connected';
+        return { thread: { id: `fresh-thread-${starts}` }, model: 'gpt-5.4', cwd: '/repo' };
+      }
+      if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+      if (method === Method.McpServerStatusList) {
+        const name = (params as { serverName: string }).serverName;
+        return { data: [{
+          name,
+          runtimeStatus: name === serverName ? state : 'connected',
+          tools: name === 'cindy' ? { ghost_info: {}, ghost_call: {} } : { list_tools: {}, call_tool: {} },
+        }], nextCursor: null };
+      }
+      if (method === Method.TurnStart) return { turn: { id: 'fresh-turn' } };
+      return undefined;
+    }, { buildSessionMcpConfig: () => ({
+      ...(serverName === 'cindy' ? { 'mcp_servers.cindy_helper.command': 'healthy-helper' } : {}),
+      [`mcp_servers.${serverName}.command`]: 'fixture-gateway',
+    }) });
+    const handle = await agent.startSession({ sessionId: 'fresh-recovery', sessionInstanceId: 'fresh-instance',
+      model: 'gpt-5.4', workingDir: '/repo' });
+    try {
+      expect(handle.id).toBe('fresh-thread-1');
+      await handle.send({ type: 'user', content: 'open the canvas' });
+      expect(starts).toBe(2);
+      expect(handle.id).toBe('fresh-thread-2');
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params))
+        .toMatchObject([{ threadId: 'fresh-thread-2', input: [{ type: 'text', text: 'open the canvas' }] }]);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(0);
+      expect((await handle.readMcpServerTools?.(serverName))?.state).toBe('connected');
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
   });
 });
 

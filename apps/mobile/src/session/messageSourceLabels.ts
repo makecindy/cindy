@@ -37,6 +37,7 @@ export const MOBILE_IM_PLATFORMS = [
   "wechat",
   "wecom",
   "dingtalk",
+  "taptap",
   "imessage",
 ] as const;
 

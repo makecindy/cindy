@@ -70,6 +70,7 @@ public final class CindyAgentNetModule: Module {
       return id
     }.runOnQueue(.main)
     AsyncFunction("updateLan") { (id: String, raw: String) throws in self.lan[id]?.update(try self.lanText(raw)) }.runOnQueue(.main)
+    AsyncFunction("withdrawLan") { (id: String) in self.lan[id]?.withdraw() }.runOnQueue(.main)
     AsyncFunction("stopLan") { (id: String) in self.lan.removeValue(forKey: id)?.close() }.runOnQueue(.main)
     AsyncFunction("localIpAddresses") { () -> [String] in
       Self.enumerateLocalIpAddresses()

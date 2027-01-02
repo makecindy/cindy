@@ -166,6 +166,47 @@ it.each([
   }
 });
 
+it('looks up a missing delisting receipt without repeating the write', async () => {
+  const subject = { authority: 'https://fixture.invalid', membershipId: 'actor' };
+  const request = { pluginId: 'p', expectedListingRevision: 'a'.repeat(64),
+    reason: '停止维护', idempotencyKey: crypto.randomUUID() };
+  const calls: string[] = [];
+  const core = createContributionQueryCore({
+    authorize: async () => ({ subject, token: 'test', baseUrl: 'https://fixture.invalid' }),
+    assertCurrent() {}, assertWritableInstance() {}, intentDirectory() { throw Error('unexpected file'); },
+    installation: () => ({ state: 'missing' }), clientVersion: 'fixture', transport: transport(async (url, init) => {
+      calls.push(init?.method ?? 'GET');
+      if (init?.method === 'POST') throw new TypeError('reply lost');
+      expect(String(url)).toContain('/plugins/p/delist/' + request.idempotencyKey);
+      return Response.json({ subject, pluginId: 'p', version: '1.0.0', eventId: '1', status: 'pending', submittedAt: new Date().toISOString() });
+    }),
+  });
+  await expect(core.delistPlugin(request)).resolves.toMatchObject({ status: 'pending', version: '1.0.0' });
+  expect(calls).toEqual(['POST', 'GET']);
+});
+
+it('binds delisting to the owner, exact listing and original operation without a force option', async () => {
+  const subject = { authority: 'https://fixture.invalid', membershipId: 'actor' };
+  const request = { pluginId: 'p', expectedListingRevision: 'a'.repeat(64),
+    reason: '发现安全隐患', idempotencyKey: crypto.randomUUID() };
+  let calls = 0;
+  const core = createContributionQueryCore({
+    authorize: async () => ({ subject, token: 'test', baseUrl: 'https://fixture.invalid' }),
+    assertCurrent() {}, assertWritableInstance() {}, intentDirectory() { throw Error('unexpected file'); },
+    installation: () => ({ state: 'missing' }), clientVersion: 'fixture', transport: transport(async (url, init) => {
+      calls++;
+      expect(String(url)).toBe('https://fixture.invalid/api/plugin-contributions/plugins/p/delist');
+      expect(init?.method).toBe('POST');
+      expect(JSON.parse(String(init?.body))).toEqual({ reason: request.reason,
+        expectedListingRevision: request.expectedListingRevision, idempotencyKey: request.idempotencyKey });
+      return Response.json({ subject, pluginId: 'p', version: '1.0.0', eventId: '1', status: 'pending', submittedAt: new Date().toISOString() });
+    }),
+  });
+  await expect(core.delistPlugin(request)).resolves.toMatchObject({ status: 'pending' });
+  await expect(core.delistPlugin(Object.assign({}, request, { force: true }))).rejects.toThrow();
+  expect(calls).toBe(1);
+});
+
 it('projects list, detail, releases and uploaded bytes only for the authenticated subject', async () => {
   const now = '2026-01-01T00:00:00.000Z';
   const revision = { releaseId: 'r1', sha256: 'a'.repeat(64), displayUpdatedAt: now };
@@ -176,8 +217,11 @@ it('projects list, detail, releases and uploaded bytes only for the authenticate
   };
   const plugin = {
     pluginId: 'p', ghostId: 'g', scope: 'public', namespace: null, name: 'Example', description: 'fixture', icon: null,
-    market: { pluginStatus: 'active', currentRelease: null, available: false, unavailableReason: 'not_listed' }, latestSubmission: submission,
-    updatedAt: now, actions: { canSubmit: true, canViewMarket: false }
+    market: { pluginStatus: 'active', currentRelease: {
+      releaseId: 'r0', name: 'Listed name', version: '0.9', sha256: revision.sha256, reviewStatus: 'approved', revokedAt: null,
+    }, available: true, unavailableReason: null }, latestSubmission: submission,
+    updatedAt: now, publisherKind: 'personal', actions: { canSubmit: true, canViewMarket: false, canDelist: true },
+    listingRevision: 'b'.repeat(64)
   };
   const receipt = {
     submissionId: 's', operationId: 'op', pluginId: 'p', releaseId: 'r1', ghostId: 'g', version: '1', source: 'manual', submittedAt: now,
@@ -198,9 +242,14 @@ it('projects list, detail, releases and uploaded bytes only for the authenticate
       });
     }),
   });
-  expect((await core.listMyPlugins({ query: ' abc ', filter: 'published' })).plugins[0]).toMatchObject({ localInstallation: { state: 'missing' }, name: 'Example' });
+  expect((await core.listMyPlugins({ query: ' abc ', filter: 'published' })).plugins[0]).toMatchObject({
+    localInstallation: { state: 'missing' }, name: 'Example', listingRevision: plugin.listingRevision,
+  });
   expect(routes[0]).toBe('/plugins?query=abc&filter=listed&limit=20');
-  expect((await core.myPluginDetail('p', 'next')).nextCursor).toBe(null);
+  const detail = await core.myPluginDetail('p', 'next');
+  expect(detail.nextCursor).toBe(null);
+  expect(detail.plugin.listingRevision).toBe(plugin.listingRevision);
+  expect(detail.plugin.market).toMatchObject({ name: 'Listed name', version: '0.9' });
   expect((await core.myPluginReleases('p')).releases[0]?.sha256).toBe(revision.sha256);
   expect((await core.myPluginSubmission('p', 's')).uploadedSizeBytes).toBe(100);
   member = 'foreign';

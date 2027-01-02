@@ -14,10 +14,12 @@ export function normalizeDeviceDisplayName(name: string): string | null {
 const LEGACY_UNKNOWN_DEVICE_LABELS = new Set([
   'another computer',
   'ein anderer computer',
+  'anderer computer',
   'otra computadora',
   'un autre ordinateur',
   'komputer lain',
   '別のパソコン',
+  '別のコンピューター',
   '다른 컴퓨터',
   'outro computador',
   '另一台电脑',

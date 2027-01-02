@@ -5,6 +5,22 @@ const MAX_FILE_COUNT = 20;
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 500 * 1024 * 1024;
 
+export class UploadPathError extends Error {
+  constructor() {
+    super('upload files must stay inside the current session directory');
+  }
+
+  toResult() {
+    return {
+      ok: false,
+      action: 'upload',
+      errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST',
+      message: '上传文件的真实路径超出当前任务允许的目录。请使用本机任务工作目录或本任务受管文件目录内已获授权文件的绝对路径，符号链接也按真实路径检查。',
+      data: { error: 'UPLOAD_PATH_NOT_ALLOWED' },
+    } as const;
+  }
+}
+
 export class UploadSizeError extends Error {
   constructor(readonly scope: 'file' | 'batch', readonly limit: number, message: string) {
     super(message);
@@ -15,7 +31,7 @@ function isInside(parent: string, child: string): boolean {
   const fold = (value: string) =>
     process.platform === 'win32' ? value.toLowerCase() : value;
   const relative = path.relative(fold(parent), fold(child));
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 export async function resolveUploadFiles(
@@ -130,7 +146,7 @@ export function resolveUploadBatchSync(
       throw new Error(`upload path is not a regular file: ${path.basename(resolved)}`);
     }
     if (!roots.some((root) => isInside(root, resolved))) {
-      throw new Error('upload files must stay inside the current session directory');
+      throw new UploadPathError();
     }
     if (stat.size > maxBytes) {
       throw new UploadSizeError('file', maxBytes, `upload file exceeds ${maxBytes} bytes: ${path.basename(resolved)}`);

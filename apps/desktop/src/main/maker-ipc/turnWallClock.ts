@@ -8,6 +8,10 @@ export class ProductTurnWallClockTracker {
     }
   }
 
+  cancelPendingContinuation(sessionId: string): void {
+    this.continuationPendingBySession.delete(sessionId);
+  }
+
   start(sessionId: string, startedAt = Date.now()): boolean {
     if (!Number.isFinite(startedAt)) {
       this.clear(sessionId);

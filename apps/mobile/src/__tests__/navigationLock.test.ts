@@ -66,6 +66,20 @@ describe('createNavigationLock', () => {
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
   });
 
+  it('held 只查看不登记,也不续期', () => {
+    const clock = createClock();
+    const lock = createNavigationLock({ now: clock.now });
+    expect(lock.held()).toBe(false);
+    expect(lock.shouldAllow('/sessions/a')).toBe(true);
+    clock.advance(TRANSITION_WINDOW_MS - 1);
+    expect(lock.held()).toBe(true);
+    clock.advance(1);
+    expect(lock.held()).toBe(false);
+    expect(lock.shouldAllow('/sessions/b')).toBe(true);
+    lock.reset();
+    expect(lock.held()).toBe(false);
+  });
+
   it('reset 后立即放行', () => {
     const clock = createClock();
     const lock = createNavigationLock({ now: clock.now });

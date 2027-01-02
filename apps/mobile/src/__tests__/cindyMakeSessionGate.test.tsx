@@ -504,6 +504,29 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
   });
 
+  it('explains at the task entry that the app on the other computer is not running', async () => {
+    vi.useFakeTimers();
+    state.maker.getSession.mockRejectedValue(new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'));
+    await renderGate();
+    await act(async () => vi.advanceTimersByTimeAsync(7_000));
+    expect(state.maker.getSession).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('deviceLink.remoteError.appNotRunning');
+    expect(container.textContent).not.toContain('session.entry.failed');
+    state.maker.getSession.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await click('session.entryRetry');
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it('explains at the buddy entry that the app on the other computer is not running', async () => {
+    vi.useFakeTimers();
+    state.getRemoteResource.mockRejectedValue(new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'));
+    await act(async () => root.render(createElement(CompanionHomeEntryResolver, {
+      deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', onResolved: vi.fn(),
+    })));
+    await act(async () => vi.advanceTimersByTimeAsync(7_000));
+    expect(container.textContent).toContain('deviceLink.remoteError.appNotRunning');
+  });
+
   it.each(['background', 'blur', 'unmount'])('stops cold entry work on %s and fences a late link accept', async change => {
     let accept!: () => void;
     state.openLink.mockReturnValueOnce(new Promise<void>(resolve => { accept = resolve; }));
@@ -991,6 +1014,27 @@ describe('mobile Cindy Make links', () => {
     expect(state.openLink).toHaveBeenCalledWith('mac-new');
     expect(state.openLink).toHaveBeenCalledTimes(2);
     expect(state.maker.getSession).not.toHaveBeenCalled();
+    expect(container.textContent).toBe('Composer');
+  });
+
+  it.each([
+    ['the only computer', { 'mac-a': 'closed' }, 'deviceLink.remoteError.appNotRunning'],
+    ['every computer', { 'mac-a': 'closed', 'mac-b': 'closed' }, 'deviceLink.remoteError.appNotRunning'],
+    ['one computer while another fails differently', { 'mac-a': 'closed', 'mac-b': 'failed' }, 'session.entry.failed'],
+    ['one computer while another does not answer', { 'mac-a': 'closed', 'mac-b': 'silent' }, 'session.entry.failed'],
+  ] as const)('opens a link without a computer when Cindy is closed on %s', async (_name, computers, copy) => {
+    vi.useFakeTimers();
+    state.readDeviceList.mockResolvedValue({ devices: Object.keys(computers).map((id) => makeDesktopDevice(id)) });
+    state.invoke.mockImplementation((deviceId: string) => {
+      const kind = (computers as Record<string, string>)[deviceId];
+      if (kind === 'silent') return new Promise(() => undefined);
+      return Promise.reject(new Error(kind === 'closed' ? '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED' : '[INTERNAL] failed'));
+    });
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="closed-task"><span>Composer</span></CindyMakeSessionGate>));
+    await act(async () => vi.advanceTimersByTimeAsync(SESSION_DEVICE_PROBE_TIMEOUT_MS));
+    expect(container.textContent).toContain(copy);
+    state.invoke.mockResolvedValue({ id: 'closed-task', source: 'desktop' });
+    await click('session.entryRetry');
     expect(container.textContent).toBe('Composer');
   });
 
@@ -1567,4 +1611,37 @@ it('keeps an unverified old session id out of the gate on CHANNEL_NOT_ALLOWED an
   expect(state.maker.getSession).toHaveBeenCalledTimes(1);
   expect(state.maker.getSession).toHaveBeenCalledWith('new-main');
   expect(container.textContent).toBe('Mounted:new-main');
+});
+
+it('keeps the drill-down entry when a moved companion is still waiting for invitation', async () => {
+  state.getRemoteResource.mockResolvedValue({
+    ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+    display: { title: 'Mimi' },
+    links: [],
+    blocks: [{ id: 'invitation', primitive: 'status', fallbackMarkdown: '', data: { stage: 'skills' } }],
+    actions: [],
+  });
+  const onResolved = vi.fn();
+  await act(async () => root.render(createElement(CompanionHomeEntryResolver, {
+    deviceId: 'new-mini',
+    deviceName: 'New Mini',
+    botId: 'bot-1',
+    sessionEntry: 'drillDown',
+    taskListEntry: 'sidebar',
+    onResolved,
+  })));
+  await act(async () => {});
+  expect(onResolved).not.toHaveBeenCalled();
+  expect(state.router.replace).toHaveBeenCalledExactlyOnceWith({
+    pathname: '/resources/[collectionId]/[resourceId]',
+    params: {
+      collectionId: 'teammates',
+      resourceId: 'bot-1',
+      resourceKind: 'bot',
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      sessionEntry: 'drillDown',
+      taskListEntry: 'sidebar',
+    },
+  });
 });

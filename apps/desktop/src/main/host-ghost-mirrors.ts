@@ -132,10 +132,11 @@ function sanitizeUnreadEntries(raw: unknown): GhostUnreadEntry[] {
   const entries: GhostUnreadEntry[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const { ghostId, summary, at } = item as Record<string, unknown>;
+    const { ghostId, summary, needsAction, at } = item as Record<string, unknown>;
     if (typeof ghostId !== 'string' || typeof at !== 'number' || !Number.isFinite(at)) continue;
     entries.push({
       ghostId,
+      ...(needsAction === true ? { needsAction: true } : {}),
       ...(typeof summary === 'string' && summary.length > 0 ? { summary } : {}),
       at,
     });
@@ -449,7 +450,7 @@ export function registerHostGhostMirrors(input: {
       return;
     }
     if (channel === 'ghosts:badge') {
-      const p = payload as { ghostId?: unknown; unread?: unknown; summary?: unknown; at?: unknown } | null;
+      const p = payload as Record<string, unknown> | null;
       if (!p || typeof p.ghostId !== 'string' || typeof p.unread !== 'boolean') return;
       noteKey(unreadKeys, p.ghostId);
       const rest = unreadEntries.filter((entry) => entry.ghostId !== p.ghostId);
@@ -458,8 +459,7 @@ export function registerHostGhostMirrors(input: {
         return;
       }
       const at = typeof p.at === 'number' && Number.isFinite(p.at) ? p.at : Date.now();
-      const summary = typeof p.summary === 'string' && p.summary.length > 0 ? p.summary : undefined;
-      unreadEntries = [{ ghostId: p.ghostId, ...(summary ? { summary } : {}), at }, ...rest]
+      unreadEntries = [...sanitizeUnreadEntries([{ ...p, at }]), ...rest]
         .sort((a, b) => b.at - a.at);
       return;
     }

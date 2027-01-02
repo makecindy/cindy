@@ -1,3 +1,4 @@
+import { withoutLocalMediaUrlKey } from './localMediaUrl.js';
 import { MAX_STATE_JSON_BYTES } from './rightSidebarTabState.js';
 
 export interface SidebarMediaPreview {
@@ -32,10 +33,10 @@ export function parseSidebarMediaPreview(raw: unknown): SidebarMediaPreview | nu
   ) return null;
   const preview: SidebarMediaPreview = {
     kind,
-    src,
+    src: withoutLocalMediaUrlKey(src),
     name,
     ...(time === undefined ? {} : { time }),
-    ...(poster === undefined ? {} : { poster }),
+    ...(poster === undefined ? {} : { poster: withoutLocalMediaUrlKey(poster) }),
   };
   return new TextEncoder().encode(JSON.stringify(preview)).length <= MAX_STATE_JSON_BYTES
     ? preview

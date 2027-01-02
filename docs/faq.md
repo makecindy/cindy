@@ -98,6 +98,12 @@ on the versions on your PATH. It still picks up your setup:
   Tasks and chats run under your other identity (personal or organization) in the same edition also appear after
   you tick **Sessions Cindy ran itself**. Importing makes a separate copy and leaves the original task untouched;
   Codex tasks bring their conversation only.
+- **Original conversations in plugin engines** can be continued too, when an installed and enabled engine offers a
+  conversation list. Expand the engine at the bottom of **Settings → Session Import** and choose **Open Original**.
+  Unlike an import, continuing in Cindy writes back to the original conversation. The list is read only when you
+  expand or refresh it, and covers the engine's default account. If the engine doesn't provide the history, earlier
+  messages aren't visible in Cindy but you can still continue. An engine that only lists its conversations can't open
+  them. Copies you imported earlier stay separate and are never pointed at the original.
 
 ## Why can't my phone see my computer?
 

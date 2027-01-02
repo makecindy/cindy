@@ -32,6 +32,7 @@ interface BatchConfirmation {
 
 interface PendingConfirmEntry {
   batch?: BatchConfirmation;
+  scoped: boolean;
   removeAbortListener?: () => void;
   sessionId: string;
   isCurrentOwner?: () => boolean;
@@ -54,9 +55,10 @@ export class OrcaWorkerPermissionConfirmBridge {
     batch?: BatchConfirmation,
   ): Promise<OrcaWorkerPermissionConfirmDecision> {
     if (batch?.signal?.aborted) return Promise.resolve({ confirmed: false, reason: 'session_aborted' });
+    const scoped = Boolean(copy.action || batch);
     const existingRequestId = this.pendingRequestIdBySession.get(sessionId);
     const existing = existingRequestId ? this.pending.get(existingRequestId) : undefined;
-    if (existing) return copy.action
+    if (existing) return scoped || existing.scoped
       ? Promise.resolve({ confirmed: false, reason: 'cancelled' })
       : existing.promise;
 
@@ -82,6 +84,7 @@ export class OrcaWorkerPermissionConfirmBridge {
     signal?.addEventListener('abort', abort, { once: true });
     this.pending.set(requestId, {
       batch,
+      scoped,
       removeAbortListener: signal ? () => signal.removeEventListener('abort', abort) : undefined,
       sessionId,
       isCurrentOwner,

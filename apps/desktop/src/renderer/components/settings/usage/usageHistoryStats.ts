@@ -1,3 +1,4 @@
+import { cacheUsageRateBasis, mergeCacheUsageRate, type CacheUsageRateBasis } from '../../../../shared/cacheUsageRate';
 import { usageEngineKey, type UsagePluginEngine } from '../../../../shared/usagePluginEngine';
 import { usageModelKey } from '../../new-chat/usagePalette';
 
@@ -38,13 +39,14 @@ export interface AgentTokenRow extends UsagePluginEngine {
 }
 
 export function cacheHitRate(input: {
+  cacheUsageUnavailable?: true;
+  cacheRateBasis?: CacheUsageRateBasis;
   inputTokens: number;
   cacheReadTokens: number;
   cacheCreateTokens: number;
 }): number | null {
-  const denominator = input.inputTokens + input.cacheReadTokens + input.cacheCreateTokens;
-  if (denominator <= 0) return null;
-  return input.cacheReadTokens / denominator;
+  const { read, prompt } = cacheUsageRateBasis(input);
+  return prompt > 0 ? read / prompt : null;
 }
 
 export function modelTokenTotal(model: {
@@ -128,6 +130,7 @@ export function filterUsageHistoryPayload(
         if (row.acpHasEstimate) existing.estimatedMoney = { ...row.subscriptionEstimateMoney,
           amount: (existing.estimatedMoney?.amount ?? 0) + row.subscriptionEstimateMoney.amount };
       }
+      mergeCacheUsageRate(existing, { ...row, inputTokens });
       existing.inputTokens += inputTokens;
       existing.outputTokens += outputTokens;
       existing.cacheReadTokens += cacheReadTokens;
@@ -144,6 +147,7 @@ export function filterUsageHistoryPayload(
       ...(row.agentKind === 'acp' ? { acpMissingPrice: row.acpMissingPrice || !row.acpHasEstimate } : {}),
       estimatedMoney:
         row.acpHasEstimate || row.subscriptionEstimateMoney.amount > 0 ? row.subscriptionEstimateMoney : null,
+      ...(row.cacheUsageUnavailable ? { cacheUsageUnavailable: true, cacheRateBasis: row.cacheRateBasis } : {}),
       inputTokens,
       outputTokens,
       cacheReadTokens,
@@ -230,6 +234,7 @@ export function buildModelRows(payload: UsageHistoryPayload | null): ModelTokenR
     const existing = merged.get(key);
     if (existing) {
       existing.tokens += tokens;
+      mergeCacheUsageRate(existing, model);
       existing.inputTokens += model.inputTokens;
       existing.outputTokens += model.outputTokens;
       existing.cacheReadTokens += model.cacheReadTokens;
@@ -245,6 +250,7 @@ export function buildModelRows(payload: UsageHistoryPayload | null): ModelTokenR
       ...(model.providerId && { providerId: model.providerId }),
       ...(model.engineName && { engineName: model.engineName }),
       tokens,
+      ...(model.cacheUsageUnavailable ? { cacheUsageUnavailable: true, cacheRateBasis: model.cacheRateBasis } : {}),
       inputTokens: model.inputTokens,
       outputTokens: model.outputTokens,
       cacheReadTokens: model.cacheReadTokens,
@@ -297,6 +303,7 @@ export function buildAgentRows(payload: UsageHistoryPayload | null): AgentTokenR
     };
     acc.tokens += tokens;
     acc.modelCount += 1;
+    mergeCacheUsageRate(acc, model);
     acc.inputTokens += model.inputTokens;
     acc.cacheReadTokens += model.cacheReadTokens;
     acc.cacheCreateTokens += model.cacheCreateTokens;
@@ -329,15 +336,15 @@ export interface UsageSummary {
 
 export function buildSummary(payload: UsageHistoryPayload | null): UsageSummary {
   const models = buildModelRows(payload);
+  const totals = models.reduce((sum, model) => {
+    const { read, prompt } = cacheUsageRateBasis(model);
+    return { read: sum.read + read, prompt: sum.prompt + prompt };
+  }, { read: 0, prompt: 0 });
   return {
     todayTokens: payload?.totals.todayTokens ?? 0,
     last30DaysTokens: payload?.totals.last30DaysTokens ?? 0,
     streak: computeTokenStreak(toUsageDays(payload), payload?.todayKey ?? ''),
-    cacheHitRate: cacheHitRate({
-      inputTokens: models.reduce((sum, m) => sum + m.inputTokens, 0),
-      cacheReadTokens: models.reduce((sum, m) => sum + m.cacheReadTokens, 0),
-      cacheCreateTokens: models.reduce((sum, m) => sum + m.cacheCreateTokens, 0),
-    }),
+    cacheHitRate: totals.prompt > 0 ? totals.read / totals.prompt : null,
     modelCount: models.length,
   };
 }

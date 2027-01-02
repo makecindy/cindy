@@ -58,9 +58,13 @@ void mountPage({
       turnPermissionPolicy: { supported: { supported: true }, unsupportedPermissionModes: [] },
     });
     return { maker: {
-      listPluginEngines: async () => ctx.case === 'plugin-primary' ? [{
+      listPluginEngines: async () => ctx.case === 'plugin-primary' || ctx.case === 'plugin-speed' ? [{
         providerId: 'acp-plugin:sample:engine', key: 'sample:engine', ghostId: 'sample', harnessId: 'engine',
-        name: 'Sample Engine', models: [{ id: 'sample-model', displayName: 'Sample Model' }],
+        name: 'Sample Engine', models: ctx.case === 'plugin-speed' ? [
+          { id: 'sample-model', displayName: 'Sample Model', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+            speeds: ['standard', 'fast', 'ultrafast'] },
+          { id: 'basic-model', displayName: 'Basic Model' },
+        ] : [{ id: 'sample-model', displayName: 'Sample Model' }],
         availability: { state: 'available' }, defaultPermissionMode: 'ask', permissionModes: [],
       }] : [],
       onPluginEnginesChanged: subscription('plugin-engines'),

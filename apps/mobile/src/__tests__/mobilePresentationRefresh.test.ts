@@ -28,7 +28,7 @@ describe('mobile localized presentation refresh', () => {
     expect(renderWindowEnd).toBeGreaterThan(renderWindowStart);
     const renderWindow = source.slice(renderWindowStart, renderWindowEnd);
     const tailBannerStart = source.indexOf('const tailBannerState = useMemo');
-    const tailBannerEnd = source.indexOf('const sendTailContinuation = useCallback', tailBannerStart);
+    const tailBannerEnd = source.indexOf('const sendTailContinuation = ', tailBannerStart);
     expect(tailBannerStart).toBeGreaterThanOrEqual(0);
     expect(tailBannerEnd).toBeGreaterThan(tailBannerStart);
     const tailBanner = source.slice(tailBannerStart, tailBannerEnd);

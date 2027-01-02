@@ -58,6 +58,11 @@ export type WorkerReportQueueMergeResult =
   | { ok: true; queuedMessageId: string; status: WorkerReportQueueStatus }
   | WorkerReportQueueFailure;
 
+export interface WorkerQueuedReportIdentity {
+  queuedMessageId: string;
+  mergedDeliveryClientIds?: readonly string[];
+}
+
 export interface OrcaWorkerReportQueueDeps
   extends Pick<SessionQueueControlDeps, 'replaceQueuedMessage' | 'removeQueuedMessage'> {
   getSessionQueueSnapshot(sessionId: string): Promise<{
@@ -79,8 +84,13 @@ export interface OrcaWorkerReportQueueDeps
   reportWithdrawalStanding(
     workerSessionId: string,
     queuedMessageId: string,
-  ): WorkerReportWithdrawalStanding;
-  adoptQueuedReport(workerSessionId: string, queuedMessageId: string): void;
+    liveQueuedReports?: readonly WorkerQueuedReportIdentity[],
+  ): WorkerReportWithdrawalStanding | Promise<WorkerReportWithdrawalStanding>;
+  adoptQueuedReport(
+    workerSessionId: string,
+    queuedMessageId: string,
+    absorbedQueuedMessageIds?: readonly string[],
+  ): void | Promise<void>;
   log: { info: (message: string, meta?: Record<string, unknown>) => void };
 }
 
@@ -154,26 +164,43 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
     };
   }
 
-  async function list(identity: WorkerReportQueueIdentity): Promise<WorkerReportQueueStatus> {
+  async function readOwnQueueView(identity: WorkerReportQueueIdentity): Promise<{
+    status: WorkerReportQueueStatus;
+    liveOwnReports: WorkerQueuedReportIdentity[];
+  }> {
     const snapshot = await deps.getSessionQueueSnapshot(identity.leadSessionId);
+    const reports: WorkerQueuedReport[] = [];
+    const liveOwnReports: WorkerQueuedReportIdentity[] = [];
+    snapshot.pendingQueue.forEach((item, index) => {
+      if (!isOwnReport(item, identity) || !isOrcaCollaborationMessage(item)) return;
+      reports.push({
+        queuedMessageId: item.clientId,
+        position: index,
+        content: item.origin.displayText ?? item.text,
+        consuming: snapshot.consumingClientIds.includes(item.clientId),
+      });
+      liveOwnReports.push({
+        queuedMessageId: item.clientId,
+        ...(item.mergedDeliveryClientIds?.length
+          ? { mergedDeliveryClientIds: [...item.mergedDeliveryClientIds] }
+          : {}),
+      });
+    });
     return {
-      leadIsWorking: snapshot.isWorking,
-      willQueue: snapshot.willQueue,
-      queuePaused: snapshot.queuePaused,
-      queuedCount: snapshot.pendingQueue.length,
-      reports: snapshot.pendingQueue.flatMap((item, index) =>
-        isOwnReport(item, identity) && isOrcaCollaborationMessage(item)
-          ? [
-              {
-                queuedMessageId: item.clientId,
-                position: index,
-                content: item.origin.displayText ?? item.text,
-                consuming: snapshot.consumingClientIds.includes(item.clientId),
-              },
-            ]
-          : [],
-      ),
+      status: {
+        leadIsWorking: snapshot.isWorking,
+        willQueue: snapshot.willQueue,
+        queuePaused: snapshot.queuePaused,
+        queuedCount: snapshot.pendingQueue.length,
+        reports,
+      },
+      liveOwnReports,
     };
+  }
+
+  async function list(identity: WorkerReportQueueIdentity): Promise<WorkerReportQueueStatus> {
+    const { status } = await readOwnQueueView(identity);
+    return status;
   }
 
   return {
@@ -202,12 +229,16 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
 
     cancel(params) {
       return serialized(params.workerSessionId, async () => {
-        const status = await list(params);
+        const { status, liveOwnReports } = await readOwnQueueView(params);
         const isQueuedReport = status.reports.some(
           (report) => report.queuedMessageId === params.queuedMessageId,
         );
         const standing = isQueuedReport
-          ? deps.reportWithdrawalStanding(params.workerSessionId, params.queuedMessageId)
+          ? await deps.reportWithdrawalStanding(
+              params.workerSessionId,
+              params.queuedMessageId,
+              liveOwnReports,
+            )
           : null;
         if (standing === 'last' || (standing === 'untracked' && status.reports.length === 1)) {
           return {
@@ -254,10 +285,18 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
           };
         }
         const role = await deps.resolveWorkerRole(params.workerId);
-        const carriesCurrentAssignment = params.queuedMessageIds.some((id) => {
-          const standing = deps.reportWithdrawalStanding(params.workerSessionId, id);
-          return standing === 'covered' || standing === 'last';
-        });
+        const { liveOwnReports } = await readOwnQueueView(params);
+        let carriesCurrentAssignment = false;
+        for (const id of params.queuedMessageIds) {
+          const standing = await deps.reportWithdrawalStanding(
+            params.workerSessionId,
+            id,
+            liveOwnReports,
+          );
+          if (standing === 'covered' || standing === 'last') {
+            carriesCurrentAssignment = true;
+          }
+        }
         const merged = deps.mergeQueuedMessages(
           params.leadSessionId,
           params.queuedMessageIds,
@@ -287,7 +326,11 @@ export function createOrcaWorkerReportQueue(deps: OrcaWorkerReportQueueDeps): Or
           };
         }
         if (carriesCurrentAssignment) {
-          deps.adoptQueuedReport(params.workerSessionId, params.queuedMessageIds[0]!);
+          await deps.adoptQueuedReport(
+            params.workerSessionId,
+            params.queuedMessageIds[0]!,
+            params.queuedMessageIds.slice(1),
+          );
         }
         deps.log.info('orca worker merged queued reports', {
           workerId: params.workerId,

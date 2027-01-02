@@ -39,6 +39,8 @@ export const REMOTE_VOICE_CALL_AUDIO_MAX_BASE64_CHARS = 44_000;
 export const REMOTE_VOICE_CALL_PING_INTERVAL_MS = 15_000;
 export const REMOTE_VOICE_CALL_IDLE_TIMEOUT_MS = 45_000;
 export const REMOTE_REPLY_SEGMENT_TIMEOUT_MS = 45_000;
+export const REMOTE_VOICE_PREVIEW_TIMEOUT_MS = 45_000;
+export const REMOTE_VOICE_PREVIEW_TEXT_MAX_CHARS = 256;
 export const REMOTE_VOICE_CALL_START_TIMEOUT_MS = 30_000;
 export const REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS = 8_000;
 
@@ -163,6 +165,7 @@ export type RemoteVoiceCallSettingsResult = {
   companionOverride?: RemoteVoiceCallCompanionOverride | null;
   effectiveMode?: RemoteVoiceCallMode;
   voiceOverrideFallback?: boolean;
+  voicePreview?: true;
 };
 
 export type RemoteVoiceCallVoicesResult = {
@@ -215,6 +218,12 @@ export type RemoteVoiceCallRequest =
       sentencePlayback?: boolean | null;
       openingGreeting?: boolean | null;
       playInteractionSound?: boolean;
+    }
+  | {
+      op: 'preview-voice';
+      callId: string;
+      selection: RemoteVoiceCallSelection | RemoteVoiceCallSpeechSelection;
+      text: string;
     }
   | { op: 'open-reply'; callId: string; sessionId: string; botId?: string; messageId: string }
   | { op: 'read-segment'; callId: string; index: number }
@@ -289,6 +298,7 @@ export type RemoteVoiceCallStartResult = {
   protocol: string;
   modelName: string;
   voice: string;
+  serverModel?: string;
   playInteractionSound?: boolean;
   openingGreeting?: boolean;
   submitRetainedText?: true;
@@ -321,6 +331,7 @@ export type RemoteVoiceCallWireEvent =
     }
   | { type: 'realtime-reconnecting'; attempt: number; maxAttempts: number }
   | { type: 'realtime-reconnected' }
+  | { type: 'realtime-model'; serverModel?: string }
   | { type: 'speaker-filtered' }
   | { type: 'error'; text: string }
   | { type: 'ended' };
@@ -703,6 +714,14 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
       if (!selection) return null;
       return { op: 'set-settings', botId, selection };
     }
+    case 'preview-voice': {
+      const callId = boundedNonEmptyString(raw.callId, 64);
+      const text = boundedNonEmptyString(raw.text, REMOTE_VOICE_PREVIEW_TEXT_MAX_CHARS);
+      const selection = isPlainRecord(raw.selection) && raw.selection.mode === 'realtime'
+        ? parseRemoteVoiceCallSelection(raw.selection)
+        : parseRemoteSpeechSelection(raw.selection);
+      return callId && text && selection ? { op: 'preview-voice', callId, selection, text } : null;
+    }
     case 'read-segment': {
       const callId = boundedNonEmptyString(raw.callId, 64);
       const index = raw.index;
@@ -895,6 +914,22 @@ export function parseRemoteVoiceCallPushPayload(raw: unknown): RemoteVoiceCallPu
         ...(inputGeneration !== undefined ? { inputGeneration } : {}),
         event: { type: ev.type },
       };
+    case 'realtime-model': {
+      if (ev.serverModel === undefined) {
+        return {
+          callId,
+          ...(inputGeneration !== undefined ? { inputGeneration } : {}),
+          event: { type: 'realtime-model' },
+        };
+      }
+      const serverModel = boundedNonEmptyString(ev.serverModel, 128);
+      if (!serverModel) return null;
+      return {
+        callId,
+        ...(inputGeneration !== undefined ? { inputGeneration } : {}),
+        event: { type: 'realtime-model', serverModel },
+      };
+    }
     case 'realtime-interrupt':
       if (typeof ev.throughResponse !== 'number' || !Number.isSafeInteger(ev.throughResponse))
         return null;

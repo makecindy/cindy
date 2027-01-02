@@ -66,6 +66,7 @@ export interface PreparePluginMemberUploadRequest {
   sizeBytes: number;
   sha256: string;
   visibilityAudience?: VisibilityAudience;
+  expectedVisibilityRevision?: string;
 }
 
 export interface PreparePluginMemberUploadResponse {
@@ -175,7 +176,7 @@ export function parsePreparePluginMemberUploadRequest(
 ): PreparePluginMemberUploadRequest {
   const raw = object(value, 'request');
   const unknownKeys = Object.keys(raw).filter(
-    (key) => key !== 'sizeBytes' && key !== 'sha256' && key !== 'visibilityAudience',
+    (key) => key !== 'sizeBytes' && key !== 'sha256' && key !== 'visibilityAudience' && key !== 'expectedVisibilityRevision',
   );
   if (unknownKeys.length > 0) {
     throw new PluginProtocolError(`request 不接受字段: ${unknownKeys.join(', ')}`);
@@ -198,7 +199,13 @@ export function parsePreparePluginMemberUploadRequest(
   ) {
     throw new PluginProtocolError('request.visibilityAudience 必须是对象');
   }
+  const revision = raw.expectedVisibilityRevision;
+  if (revision !== undefined && (raw.visibilityAudience === undefined || typeof revision !== 'string'
+    || (revision !== 'new' && !/^[a-f0-9]{64}$/.test(revision)))) {
+    throw new PluginProtocolError('request.expectedVisibilityRevision 必须与可见范围一起提供且格式正确');
+  }
   return {
+    ...(revision !== undefined ? { expectedVisibilityRevision: revision } : {}),
     sizeBytes: raw.sizeBytes,
     sha256: sha256(raw.sha256, 'request.sha256'),
     ...(raw.visibilityAudience !== undefined

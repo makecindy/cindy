@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as providerCatalog from '../providerModelCatalog.js';
 import * as interfaceRoutes from '../providerInterfaceRoutes.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
@@ -74,6 +75,27 @@ describe('generation capabilities follow the effective protocol', () => {
     for (const agent of agents) expect(provider.models[agent]![1]).toMatchObject({
       contextWindow: 77777, supportsImageInput: false, efforts: ['high'],
     });
+  });
+
+  it('looks up each local generation at most once for inheritance', () => {
+    const lookup = vi.spyOn(providerCatalog, 'providerModelRecord');
+    try {
+      const count = 96;
+      const models = Array.from({ length: count }, (_, index) => ({
+        id: 'fixture-chat-' + (count - index),
+        name: 'Fixture ' + (count - index),
+        ...(index === count - 1 ? { contextWindow: 77777 } : {}),
+      }));
+      const provider = buildUserProvider({ id: 'fixture-connection', name: 'Fixture', runtimes: {
+        pi: { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-chat', models },
+      } });
+
+      expect(provider.models.pi).toHaveLength(count);
+      expect(provider.models.pi![0]).toMatchObject({ id: 'fixture-chat-96', contextWindow: 77777 });
+      expect(lookup.mock.calls.length).toBeLessThanOrEqual(2 * count);
+    } finally {
+      lookup.mockRestore();
+    }
   });
 
   it('resolves only configured models and relevant preset predecessors', () => {
@@ -256,5 +278,42 @@ describe('generation capabilities of predecessors that follow the connection rou
   it.each(['claude-code', 'codex'] as const)('leaves a successor without a same-connection predecessor on the connection defaults on %s', agent => {
     expect(projectRelay(agent, [{ id: 'glm-5.99', name: 'Target' }])[0])
       .toMatchObject({ contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW, efforts: [] });
+  });
+
+  it('invalidates cached public generation layers if a mutable registry changes in place', () => {
+    const registry = {
+      ...BUNDLED_CATALOG.modelRegistry!,
+      baseModels: [...(BUNDLED_CATALOG.modelRegistry!.baseModels ?? [])],
+      models: [...BUNDLED_CATALOG.modelRegistry!.models],
+    };
+    const config = {
+      id: 'relay-cache-check',
+      name: 'Relay cache check',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://relay.example/v1',
+          wireProtocol: 'openai-responses' as const,
+          models: [{ id: 'synthetic-gen-2.0', name: 'Synthetic Gen 2.0' }],
+        },
+      },
+    };
+    const before = buildUserProvider(config, { ...BUNDLED_CATALOG, modelRegistry: registry }).models.codex![0]!;
+    expect(before.contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+
+    registry.baseModels.push({
+      id: 'vendor/synthetic-gen-1.0',
+      aliases: ['synthetic-gen-1.0'],
+      defaults: { contextWindow: 512_000, maxOutputTokens: 32_000, efforts: ['low', 'high'], defaultEffort: 'high' },
+    });
+    registry.models.push({
+      id: 'vendor/synthetic-gen-1.0',
+      name: 'Synthetic Gen 1.0',
+      modelRef: 'vendor/synthetic-gen-1.0',
+      nativeApi: 'openai-responses',
+      routes: [],
+    });
+
+    const after = buildUserProvider(config, { ...BUNDLED_CATALOG, modelRegistry: registry }).models.codex![0]!;
+    expect(after).toMatchObject({ contextWindow: 512_000, efforts: ['low', 'high'], defaultEffort: 'high' });
   });
 });

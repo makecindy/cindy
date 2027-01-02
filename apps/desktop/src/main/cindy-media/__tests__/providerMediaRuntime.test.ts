@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
+import { supportsMediaCapability } from '../mediaCapabilities.js';
 import {
   configureProviderMediaRuntime,
   listProviderMediaModels,
@@ -64,6 +66,44 @@ describe('provider media runtime display switch', () => {
     expect(listProviderMediaModels().map(model => model.id)).toEqual([visible.id, video.id]);
     expect(resolveProviderMediaModel(video.providerId, video.id, 'video.generate')).toEqual(video);
     expect(resolveProviderMediaModel(video.providerId, video.id, 'video.image_to_video')).toBeNull();
+  });
+
+  it('projects bundled Gemini image models with image.generate and image.edit capabilities', () => {
+    const openRouterPreset = BUNDLED_CATALOG.presets!.find((preset) => preset.id === 'openrouter')!;
+    const openRouterProvider = buildUserProvider(
+      {
+        id: 'openrouter-media-check',
+        name: 'OpenRouter',
+        runtimes: {
+          codex: { ...openRouterPreset.runtimes.codex!, catalogPresetId: openRouterPreset.id },
+        },
+      },
+      { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry },
+    );
+    for (const id of ['google/gemini-nano-banana-2.1', 'google/gemini-3-pro-image']) {
+      const model = openRouterProvider.imageModels!.find((candidate) => candidate.id === id);
+      expect(model).toBeDefined();
+      expect(supportsMediaCapability(model?.modalities, 'image.generate')).toBe(true);
+      expect(supportsMediaCapability(model?.modalities, 'image.edit')).toBe(true);
+    }
+
+    const googlePreset = BUNDLED_CATALOG.presets!.find((preset) => preset.id === 'google-gemini-api')!;
+    const googleProvider = buildUserProvider(
+      {
+        id: 'google-media-check',
+        name: 'Google',
+        runtimes: {
+          pi: { ...googlePreset.runtimes.pi!, catalogPresetId: googlePreset.id },
+        },
+      },
+      { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry },
+    );
+    const flashLite = googleProvider.imageModels!.find(
+      (candidate) => candidate.id === 'gemini-3.1-flash-lite-image',
+    );
+    expect(flashLite).toBeDefined();
+    expect(supportsMediaCapability(flashLite?.modalities, 'image.generate')).toBe(true);
+    expect(supportsMediaCapability(flashLite?.modalities, 'image.edit')).toBe(true);
   });
 
 });

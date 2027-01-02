@@ -6,6 +6,7 @@ export default {
   notCovered:
     'Native login, real quotas, dispatch and mobile rendering; host account snapshots are fixtures',
   cases: {
+    'full-panel-group': { about: 'A computer group before dispatch, with an exhausted account on the directory computer' },
     'retained-codex': { about: 'Same workspace retained Astra with the last confirmed update time' },
     'unconfirmed-codex': { about: 'A saved Astra task during a first subscription model-list timeout' },
     'official-plan-name': { about: 'Model source details preserve official Ultra from the selected pro-coded account' },
@@ -65,6 +66,18 @@ export default {
       await page.locator('[data-full-picker-trigger] button').first().click();
       await page.locator('[data-morph-side][data-state="open"]').waitFor();
       await page.locator('[data-rail-item="provider:anthropic"]').click();
+      if (ui.case === 'full-panel-group') {
+        const heading = page.locator('[data-group-provider="anthropic"]');
+        await heading.waitFor();
+        await page.mouse.move(0, 0);
+        await ui.capture('computer-group');
+        const visible = await heading.evaluate(el =>
+          el.getBoundingClientRect().top >= el.closest('[data-model-list-scroll]').getBoundingClientRect().top);
+        if (!visible) throw new Error('Computer group heading scrolled out of view');
+        if (!(await heading.textContent()).includes(await ui.t('newChat.modelSelector.unified.providerGroupUnassigned')) ||
+            await heading.locator('[data-pool-quota-summary]').count()) throw new Error('Unexpected computer group quota before dispatch');
+        return;
+      }
       await page.locator('[data-pool-quota-summary]').filter({hasText:'42%'}).waitFor();
       await page.locator('[data-pool-reset-soon]').first().waitFor();
       await page.waitForTimeout(350);

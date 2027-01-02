@@ -140,6 +140,12 @@ describe('skillSlot · checkSkillMdConsistency', () => {
     expect(checkSkillMdConsistency('---\nname: [broken\n---\n', item)).not.toBeNull();
   });
 
+  it('frontmatter 只按纯数据解析，其他头部语言按无效头部处理', () => {
+    const raw = `---js\n${JSON.stringify({ name: item.name, description: item.description })}\n---\n正文`;
+    expect(checkSkillMdConsistency(raw, item)).toContain('无法解析');
+    expect(checkSkillMdConsistency(raw, item)).toContain('无法解析');
+  });
+
   it('frontmatter 值两侧空白容忍(trim 后比对)', () => {
     expect(
       checkSkillMdConsistency(md(' foo ', ' 教 Agent 用 foo '), item),

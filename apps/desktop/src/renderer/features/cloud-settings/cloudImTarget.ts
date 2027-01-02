@@ -131,6 +131,7 @@ export function createCloudImTarget(
       return call('maker:hook-control:set-provider-enabled', { provider, enabled });
     },
     addProject: (directory) => call('maker:hook-control:add-project', { directory }),
+    removeProject: (directory) => call('maker:hook-control:remove-project', { directory }),
     setXCompanion: () => Promise.reject(new Error('[UNSUPPORTED] teammates are set on the instance')),
     setProviderDefaultWorkspace: (provider, alias) =>
       call('maker:hook-control:set-provider-default-workspace', { provider, alias }),

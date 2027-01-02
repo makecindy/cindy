@@ -46,6 +46,17 @@ const serverError = (statusCode: number, code: string) => async () => {
 };
 
 describe('loadPublisherAudienceContext', () => {
+  it('preselects everyone or the current audience when explicitly asked to change visibility', async () => {
+    const current = { type: 'matchAny' as const, departmentIds: ['d-tech'] };
+    const api = deps({}, editable(current));
+    await expect(loadPublisherAudienceContext(api, { ...input, hint: { mode: 'all' } }, signal))
+      .resolves.toMatchObject({ kind: 'editable', current, initial: { type: 'all' } });
+    await expect(loadPublisherAudienceContext(api, { ...input, hint: { mode: 'edit' } }, signal))
+      .resolves.toMatchObject({ kind: 'editable', current, initial: current });
+    await expect(loadPublisherAudienceContext(deps({}, async () => { throw new Error('offline'); }),
+      { ...input, hint: { mode: 'all' } }, signal)).resolves.toEqual({ kind: 'blocked', reason: 'locked' });
+  });
+
   it('maps publish-context to a new, editable or kept audience', async () => {
     await expect(loadPublisherAudienceContext(deps(), input, signal)).resolves.toEqual({
       kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [],

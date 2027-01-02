@@ -140,10 +140,17 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
           title: t('crashDiagnosis.rendererCrashed.title'),
           description: t('crashDiagnosis.rendererCrashed.description'),
         };
+      case 'renderer-oom':
+        return {
+          title: t('crashDiagnosis.rendererOom.title'),
+          description: t('crashDiagnosis.rendererOom.description'),
+        };
       default:
         return {
           title: t('crashDiagnosis.title'),
-          description: t('crashDiagnosis.description'),
+          description: window.electronAPI.platform === 'win32'
+            ? `${t('crashDiagnosis.description')} ${t('crashDiagnosis.windowsHangHint')}`
+            : t('crashDiagnosis.description'),
         };
     }
   };

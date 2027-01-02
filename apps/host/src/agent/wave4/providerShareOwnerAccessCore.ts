@@ -26,7 +26,8 @@ export interface OwnerAccessScope {
     offered(providerId: string): boolean;
     refresh(providerId: string): void;
   };
-  insights?: Required<Pick<ProviderShareInsightsDeps, 'visibility' | 'owner' | 'budget' | 'tokenLimit' | 'history' | 'quota'>>;
+  insights?: Required<Pick<ProviderShareInsightsDeps, 'visibility' | 'owner' | 'budget' | 'tokenLimit' | 'history' | 'quota'>>
+    & Pick<ProviderShareInsightsDeps, 'reshareAllows' | 'reshareQuota'>;
 }
 
 const PEER_REFRESH_INTERVAL_MS = 5_000;
@@ -131,7 +132,9 @@ export function createProviderShareOwnerAccessCore(
     owner: () => sources().owner(),
     shares: () => requireScope().lifecycle.loaded() ?? denied(),
     history: provider => sources().history(provider),
-    quota: provider => sources().quota(provider),
+    quota: (provider, viewer) => sources().quota(provider, viewer),
+    reshareAllows: (peer, key) => sources().reshareAllows?.(peer, key) === true,
+    reshareQuota: provider => sources().reshareQuota?.(provider) ?? denied(),
     budget: (provider, member) => sources().budget(provider, member),
     tokenLimit: (provider, member) => sources().tokenLimit(provider, member),
   });

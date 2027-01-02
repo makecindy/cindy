@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream/promises';
+import { splitJsonlLines } from '@cindy/maker-core/jsonl-lines';
 import { isStrictBase64Chars } from '@cindy/maker-shared';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { claudeOwnerToManifestValue, isClaudeOwnerManifestValue, readClaudeTranscriptOwner } from './claudeSessionOwner';
@@ -136,11 +136,10 @@ export async function nativeHistoryDigest(file: string, range?: { start?: number
 
 async function validatePiCheckpoint(file: string, assistantSha256: string): Promise<void> {
   const stream = createReadStream(file, { encoding: 'utf8' });
-  const lines = createInterface({ input: stream, crlfDelay: Infinity });
   let header = false;
   let lastMessage: unknown;
   try {
-    for await (const line of lines) {
+    for await (const { line } of splitJsonlLines(stream)) {
       const entry = JSON.parse(line) as { type?: string; message?: unknown };
       if (!header) {
         if (entry.type !== 'session') throw new Error('NATIVE_HISTORY_INCOMPLETE');
@@ -275,6 +274,7 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
       }
     }
     const entry = transfers.get(command.id);
+    if (!entry && command.action === 'release') return { ok: true };
     if (!entry || entry.scope !== scope) throw new Error('REMOTE_AGENT_NOT_FOUND');
     if (command.action === 'release') entry.assertReleaseAllowed();
     else entry.assertCurrent();
@@ -366,6 +366,7 @@ export async function transferNativeHistory(source: NativeHistoryEndpoint, targe
     }
     assertCurrent();
     const restored = text(record(await target({ action: 'restore', id: imported })).nativeId);
+    imported = undefined;
     assertCurrent();
     return restored;
   } finally {

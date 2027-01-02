@@ -210,6 +210,24 @@ it('records background transitions and later background work even when timers ne
   sampler.reset();
 });
 
+it('records a stopped link right after backgrounding because background timers may never fire', () => {
+  vi.useFakeTimers();
+  const write = vi.fn();
+  const sampler = createCrashSceneSampler(write);
+  sampler.observe('active', '/');
+  sampler.work(true);
+  expect(write).toHaveBeenCalledTimes(1);
+  vi.setSystemTime(Date.now() + 2_000);
+  sampler.observe('background', '/');
+  vi.setSystemTime(Date.now() + 2_500);
+  sampler.work();
+  expect(write).toHaveBeenCalledTimes(2);
+  sampler.work(true);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'home', expect.any(Number));
+  sampler.reset();
+});
+
 it('requires a matching signal and validated relative frames without accepting paths or raw dumps', () => {
   const header = 'native-fault: tid=71 signal=11 code=-6';
   const valid = '#0 pc 100 libhermes.so (BuildId: aabbccdd)';

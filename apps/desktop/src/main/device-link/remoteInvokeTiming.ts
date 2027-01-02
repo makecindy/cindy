@@ -1,3 +1,6 @@
+import { isInteractionDiagnosticChannel } from '@cindy/device-link';
+import { createInvokeDbTiming, invokeDbTiming, type InvokeDbTiming } from '../localDb/client/invokeDbTiming.js';
+
 export type WorkdirReadStage = 'workdirRows' | 'workdirSessions' | 'workdirStat';
 
 export class RemoteInvokeTiming {
@@ -5,14 +8,20 @@ export class RemoteInvokeTiming {
 
   activeStage: keyof RemoteInvokeTiming['stages'] | undefined;
 
-  constructor(private readonly now: () => number = () => performance.now()) {}
+  readonly database?: InvokeDbTiming;
+
+  constructor(private readonly now: () => number = () => performance.now(), channel?: string) {
+    if (isInteractionDiagnosticChannel(channel)) {
+      this.database = createInvokeDbTiming();
+    }
+  }
 
   async measure<T>(stage: keyof RemoteInvokeTiming['stages'], work: () => T | Promise<T>): Promise<T> {
     const started = this.now();
     const previous = this.activeStage;
     this.activeStage = stage;
     try {
-      return await work();
+      return await (stage === 'handler' && this.database ? invokeDbTiming.run(this.database, work) : work());
     } finally {
       this.activeStage = previous;
       this.stages[stage] = Math.round(Math.max(0, this.now() - started));
@@ -29,7 +38,8 @@ export function observeRemoteInvoke(
   const started = now();
   const emit = (outcome: 'waiting' | 'settled') => {
     try { report({ outcome, executionMs: Math.round(Math.max(0, now() - started)),
-      activeStage: timing.activeStage ?? null, stagesMs: { ...timing.stages } }); }
+      activeStage: timing.activeStage ?? null, stagesMs: { ...timing.stages },
+      ...(timing.database ? { database: { ...timing.database } } : {}) }); }
     catch { }
   };
   const timer = setTimeout(() => emit('waiting'), 5_000 + intendedHoldMs);

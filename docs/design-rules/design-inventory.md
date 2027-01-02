@@ -82,7 +82,7 @@
 | `mobile.remote-desktop` | mobile | 远程桌面 | app/devices/desktop/[deviceId].tsx |
 | `mobile.remote-terminal` | mobile | 远程终端 | app/devices/terminal/[deviceId].tsx |
 | `mobile.resources` | mobile | 远程资源列表与详情 | app/resources/[collectionId].tsx / app/resources/[collectionId]/[resourceId].tsx |
-| `mobile.settings` | mobile | 设置（含调试与日志上传可见入口） | app/settings.tsx / app/settings/about.tsx / app/settings/appearance.tsx / app/settings/connection.tsx / app/settings/developer.tsx / app/settings/device-name.tsx / app/settings/handheld.tsx / app/settings/mcp.tsx / app/settings/notifications.tsx / app/settings/user-bubble.tsx / app/settings/voice.tsx / app/settings/voice-dictionary.tsx / app/settings/voice-speaker-filter.tsx / app/settings/wallpaper.tsx |
+| `mobile.settings` | mobile | 设置（含调试与日志上传可见入口） | app/settings.tsx / app/settings/about.tsx / app/settings/appearance.tsx / app/settings/connection.tsx / app/settings/developer.tsx / app/settings/device-name.tsx / app/settings/handheld.tsx / app/settings/mcp.tsx / app/settings/notifications.tsx / app/settings/user-bubble.tsx / app/settings/voice.tsx / app/settings/voice-dictionary.tsx / app/settings/voice-keyboard.tsx / app/settings/voice-speaker-filter.tsx / app/settings/wallpaper.tsx |
 
 ### 生产路由覆盖
 
@@ -185,6 +185,7 @@
 | apps/mobile/app/settings/notifications.tsx | NotificationSettingsScreen | `mobile.settings` |
 | apps/mobile/app/settings/user-bubble.tsx | UserBubblePage | `mobile.settings` |
 | apps/mobile/app/settings/voice-dictionary.tsx | VoiceDictionaryScreen | `mobile.settings` |
+| apps/mobile/app/settings/voice-keyboard.tsx | VoiceKeyboardSettingsScreen | `mobile.settings` |
 | apps/mobile/app/settings/voice-speaker-filter.tsx | VoiceSpeakerFilterRoute | `mobile.settings` |
 | apps/mobile/app/settings/voice.tsx | VoiceSettingsScreen | `mobile.settings` |
 | apps/mobile/app/settings/wallpaper.tsx | WallpaperPage | `mobile.settings` |

@@ -217,6 +217,9 @@ it('maps actionable side chat history errors without collapsing them into generi
     .toBe('session.sideChat.unavailable');
   expect(sideChatErrorKey(new Error(`[CODEX_FORK_STATE_UNAVAILABLE] ${CODEX_RESUME_NOT_READY_WIRE_MESSAGE}`)))
     .toBe('message.queue.codexResumeNotReady');
+  expect(sideChatErrorKey(new Error('[PRECONDITION_FAILED] [REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_CODE_APP_NOT_RUNNING] Could not create a side chat from this history')))
+    .toBe('deviceLink.remoteError.agentAppNotRunning');
+  expect(sideChatErrorKey(new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'))).toBe('deviceLink.remoteError.appNotRunning');
   expect(sideChatErrorKey(new Error('[PRECONDITION_FAILED] Could not create a side chat from this history')))
     .toBe('session.sideChat.createFailed');
 });

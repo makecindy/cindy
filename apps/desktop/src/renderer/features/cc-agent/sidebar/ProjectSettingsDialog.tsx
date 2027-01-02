@@ -1,4 +1,5 @@
 import { FileInput, FolderMinus, Pin, PinOff } from 'lucide-react';
+import { askRepositoryTrust } from '@/lib/repositoryTrust';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   classifyProjectSettingsSaveErrorKey,
@@ -348,6 +349,7 @@ export function ProjectSettingsDialog({
       const picked = await window.electronAPI.dialog.showOpenDirectory({
         projectGrantScope, defaultPath: conflict.requestedPath,
       });
+      if (picked.success && picked.path) await askRepositoryTrust(picked.path);
       if (epoch === formEpoch.current && isDataOwnerGenerationCurrent(owner) && picked.success && picked.path)
         setDirectory(picked.path);
     } catch {
@@ -806,17 +808,24 @@ export function ProjectSettingsDialog({
                                 setRemoteBrowse('main');
                                 return;
                               }
+                              const epoch = formEpoch.current;
                               try {
                                 const result = await window.electronAPI.dialog.showOpenDirectory({
                                   projectGrantScope,
                                 });
+                                if (result.success && result.path && !localImport)
+                                  await askRepositoryTrust(result.path);
                                 if (
                                   result.success &&
                                   result.path &&
+                                  epoch === formEpoch.current &&
                                   isDataOwnerGenerationCurrent(owner)
                                 ) {
-                                  if (localImport) setImportParent(result.path);
-                                  else setDirectory(result.path);
+                                  if (localImport) {
+                                    setError(null);
+                                    if (result.path === importParent) refreshPreview((n) => n + 1);
+                                    else setImportParent(result.path);
+                                  } else setDirectory(result.path);
                                 }
                               } catch {
                                 setError(label('failed'));

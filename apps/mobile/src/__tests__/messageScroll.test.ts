@@ -326,6 +326,23 @@ describe('messageScroll', () => {
     })).toBe(MOBILE_MESSAGE_LIST_BOTTOM_PADDING + 12);
   });
 
+  it.each([
+    ['android', false, 108],
+    ['android', true, undefined],
+    ['ios', false, undefined],
+  ] as const)('reserves inline issue feedback clearance on %s (sharing: %s)', (platform, shareSelectionActive, expected) => {
+    expect(resolveSessionContentBottomInset({
+      bottomOverlayHeight: 96,
+      companionInlineInteraction: true,
+      inlineFeedbackInteraction: true,
+      platform,
+      shareSelectionActive,
+      composerSlot: 'editable',
+      nativeComposerFrameAvailable: false,
+      inlineGap: 12,
+    })).toBe(expected);
+  });
+
   it('treats top overscroll as the automatic load-earlier trigger range', () => {
     expect(isNearMessageListTop({ offsetY: -20 })).toBe(true);
     expect(isNearMessageListTop({ offsetY: 96 })).toBe(true);
@@ -407,6 +424,25 @@ describe('messageScroll', () => {
     expect(findMobileRenderItemKeyByClientId(items, 'thinking')).toBe('work-thinking');
     expect(findMobileRenderItemKeyByClientId(items, 'bash-1')).toBe('work-thinking');
     expect(findMobileRenderItemKeyByClientId(items, 'missing')).toBeNull();
+
+    const imageTool = toolUse('img-tool-1', 'mcp__cindy__ghost_call', { prompt: 'cover' }, 4);
+    const imageItems = renderItems([
+      remoteMessage({ id: 'u-img', role: 'user', content: 'draw a cover', createdAt: at(1) }),
+      imageTool,
+      remoteMessage({
+        id: 'img-res-1',
+        role: 'tool_result',
+        toolUseId: 'img-tool-1',
+        content: JSON.stringify({
+          ok: true,
+          result: { xdt_image_url: `cindy-media://blobs/${'a'.repeat(64)}.png` },
+        }),
+        createdAt: at(5),
+      }),
+    ]);
+    const mediaItem = imageItems.find((item) => item.type === 'tool_media');
+    expect(mediaItem).toBeDefined();
+    expect(findMobileRenderItemKeyByClientId(imageItems, 'img-tool-1')).toBe(mediaItem!.key);
   });
 });
 

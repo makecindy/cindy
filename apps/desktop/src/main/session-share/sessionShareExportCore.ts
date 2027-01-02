@@ -8,7 +8,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import JSZip from 'jszip';
 import { findClaudeSessionJsonl } from '@cindy/maker-core';
 
-import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
+import { pinDirectory, publishPinnedSibling, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 import { createLogger } from '../logger.js';
 
 import {
@@ -57,15 +57,31 @@ export interface SessionShareExportPorts {
 const log = createLogger('session-share-export');
 
 export const SHARE_EXPORT_SIZE_LIMIT_BYTES = 256 * 1024 * 1024;
+const HARD_LINK_UNAVAILABLE_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP']);
+
+export interface SessionShareExportTarget {
+  targetPath: string;
+  targetIdentity: BigIntStats | null;
+}
+
+export function snapshotSessionShareExportTarget(targetPath: string): SessionShareExportTarget {
+  const targetIdentity = lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
+  if (targetIdentity && !targetIdentity.isFile()) {
+    throw codedError('PRECONDITION_FAILED', 'Export target is not a regular file');
+  }
+  return { targetPath, targetIdentity: targetIdentity ?? null };
+}
 
 export interface SessionShareExportOptions {
   sessionId: string;
   targetPath: string;
+  targetIdentity?: SessionShareExportTarget['targetIdentity'];
   password?: string | null;
   excludeMedia?: boolean;
   sizeLimitBytes?: number;
   migration?: boolean;
   externalTranscripts?: { dir: string; minBytes: number };
+  pinTarget?: boolean;
 }
 
 export interface ExternalTranscript {
@@ -387,6 +403,38 @@ function removeCreatedFile(name: string, original: BigIntStats) {
   if (sameEntry(name, original)) unlinkSync(name);
 }
 
+async function writeExclusiveExport(target: string, bytes: Buffer, check: () => void) {
+  const output = await fsp.open(target, 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EEXIST') throw error;
+    throw codedError('PRECONDITION_FAILED', 'Export target already exists');
+  });
+  let written: BigIntStats | undefined;
+  const verify = () => {
+    check();
+    const current = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    if (written?.size !== BigInt(bytes.length) || current?.size !== written.size || !sameEntry(target, written)) {
+      throw codedError('PRECONDITION_FAILED', 'Export file changed');
+    }
+  };
+  try {
+    check();
+    await output.writeFile(bytes);
+    written = await output.stat({ bigint: true });
+    verify();
+    await output.close();
+    verify();
+  } catch (error) {
+    try {
+      const own = await output.stat({ bigint: true }).catch(() => written);
+      if (own) removeCreatedFile(target, own);
+    } catch (cleanupError) {
+      log.warn('session share export cleanup failed', { code: (cleanupError as NodeJS.ErrnoException).code });
+    }
+    await output.close().catch(() => undefined);
+    throw error;
+  }
+}
+
 export function createSessionShareExporter(ports: SessionShareExportPorts) {
   async function collectSessionPhaseA(
     session: SessionRow,
@@ -559,7 +607,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const ownerScope = ports.activeOwnerScopeKey();
     assertStillValid?.();
     const dir = path.dirname(path.resolve(opts.targetPath));
-    const pin = assertStillValid && pinDirectory(dir, dir);
+    const pin = assertStillValid && opts.pinTarget !== false ? pinDirectory(dir, dir) : undefined;
     const check = () => {
       assertStillValid?.();
       if (pin && !sameEntry(dir, pin.stat)) throw codedError('PRECONDITION_FAILED', 'Export directory changed');
@@ -613,9 +661,6 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     }
     if (session.remoteHostId) {
       throw codedError('PRECONDITION_FAILED', 'remote sessions cannot be exported');
-    }
-    if (session.agentDeviceId && opts.migration) {
-      throw codedError('PRECONDITION_FAILED', 'tasks whose agent runs on another computer cannot be exported');
     }
     if (session.orcaRole === 'worker') {
       throw codedError(
@@ -912,17 +957,50 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const tmpPath = `${target}.${randomBytes(8).toString('hex')}.tmp`;
     const output = await fsp.open(tmpPath, 'wx', 0o600);
     let staged: BigIntStats | undefined;
+    let kept = false;
     try {
       try {
         staged = await output.stat({ bigint: true });
         check();
         await output.writeFile(fileBytes);
-      } finally { await output.close(); }
+      } finally {
+        staged = await output.stat({ bigint: true }).catch(() => staged);
+        try { kept = !!staged && sameEntry(tmpPath, staged); } catch { kept = false; }
+        if (!kept) await output.truncate(0).catch(() => undefined);
+        await output.close();
+      }
       external?.check();
       check();
-      if (!sameEntry(tmpPath, staged)) throw codedError('PRECONDITION_FAILED', 'Export file changed');
-      if (pin) await replacePinnedSibling(tmpPath, target, staged.ino, true);
-      else await fsp.rename(tmpPath, target);
+      if (!kept || !staged || !sameEntry(tmpPath, staged)) throw codedError('PRECONDITION_FAILED', 'Export file changed');
+      if (opts.targetIdentity === null) {
+        try {
+          await publishPinnedSibling(tmpPath, target, staged.ino);
+        } catch (error) {
+          const { code } = error as NodeJS.ErrnoException;
+          if (code === 'EEXIST') throw codedError('PRECONDITION_FAILED', 'Export target already exists');
+          if (process.platform === 'win32' || !HARD_LINK_UNAVAILABLE_CODES.has(code ?? '')) throw error;
+          external?.check();
+          check();
+          if (!sameEntry(tmpPath, staged)) throw codedError('PRECONDITION_FAILED', 'Export file changed');
+          removeCreatedFile(tmpPath, staged);
+          staged = undefined;
+          await writeExclusiveExport(target, fileBytes, () => {
+            external?.check();
+            check();
+          });
+        }
+      } else {
+        if (opts.targetIdentity) {
+          const before = opts.targetIdentity;
+          const current = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+          if (!current?.isFile() || current.ino === 0n || current.dev !== before.dev || current.ino !== before.ino ||
+            current.size !== before.size || current.mtimeNs !== before.mtimeNs || current.ctimeNs !== before.ctimeNs) {
+            throw codedError('PRECONDITION_FAILED', 'Export target changed');
+          }
+        }
+        if (pin || opts.targetIdentity) await replacePinnedSibling(tmpPath, target, staged.ino, true);
+        else await fsp.rename(tmpPath, target);
+      }
     } finally {
       if (staged) removeCreatedFile(tmpPath, staged);
     }
@@ -1070,7 +1148,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
         created_at AS createdAt,
         rewind_at AS rewindAt
       FROM messages WHERE session_id = ? ${clearCond}
-      ORDER BY created_at ASC, id ASC`,
+      ORDER BY created_at ASC, rowid ASC`,
       params,
     );
   }

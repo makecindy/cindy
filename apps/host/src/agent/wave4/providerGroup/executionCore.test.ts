@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
+import type { AutoRetryOutcome } from '../../../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
+import type { AutoResumeInfo } from '../../../../../desktop/src/shared/agentInputQueue.js';
 import { createParityServer, PARITY_ENDPOINT } from '../../../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.js';
 import { createRequestDocumentRegistry } from '../../../assembly/request-document.js';
 import { hostOutbound } from '../../../outbound.mjs';
@@ -45,11 +47,14 @@ import { createProviderGroupHostInputs, type ProviderGroupOwnerInputs, type Prov
 import { createProviderGroupShareHandoff, type ProviderGroupShareExecutor, type ProviderGroupShareGrant, type ProviderGroupShareTarget } from './shareHandoffCore.js';
 import { createHostProviderGroupDeviceDispatch } from '../../../assembly/provider-group-device-dispatch.js';
 import { createHostProviderGroupShare } from '../../../assembly/provider-group-share-handoff.js';
+import { createHostProviderGroupShareRoute } from '../../../assembly/provider-group-share-route.js';
+import type { CanStartShare } from './shareRouteReadyCore.js';
 import { createHostShareExecutorOutbound } from '../../../assembly/provider-share-executor-outbound.js';
 import { OWNER_DEVICE, SHARE as PEER_SHARE, sharePeers } from '../../../test-support/share-executor-peers.js';
 import { outboundPayload } from '../../../test-support/share-guest-outbound-owner.js';
 import { createProviderGroupRebalanceEligibility, type ProviderGroupEligibilitySources } from './ownerLoadCore.js';
 import { createProviderGroupHostRuntime, createProviderGroupWriterSlot } from './hostRuntimeCore.js';
+import { quietFastPolicies } from '../../../test-support/quiet-fast-policies.js';
 
 async function openProfile(ownerId = 'owner-a') {
   const dir = fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), 'pg-execution-'));
@@ -150,6 +155,7 @@ interface Sources {
   shareExecutor?: 'none' | 'reachable' | 'real';
   routeReady?: false | ((target: ProviderGroupShareTarget, sessionId: string, executorDeviceId: string | null) => boolean);
   authorization?: boolean;
+  route?: { canStartShare?: CanStartShare; locates?: boolean };
 }
 
 async function fixture(t: TestContext, mixed = false, withGuest = false, sources: Sources = {}) {
@@ -167,7 +173,8 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     afterBoundReserve: async () => {}, localReserve: undefined as boolean | undefined, localReads: [] as unknown[][],
     relocateError: null as Error | null, source: 'user', deviceRevoked: false, onLinkEpoch: () => {},
     beforeBindingWrite: (): void | Promise<void> => {}, afterBindingWrite: (): void | Promise<void> => {},
-    recovery: { lease: {} as object, current: true, candidate: true, armed: [] as (number | null)[], cancelled: [] as number[], next: 100, afterRearm: () => {} },
+    recovery: { lease: {} as object, current: true, candidate: true, armed: [] as (number | null)[], cancelled: [] as number[], next: 100, afterRearm: () => {},
+      sent: [] as { token: number; info: AutoResumeInfo }[], outcome: 'resumed' as AutoRetryOutcome | Error },
     sleeps: [] as number[], onSleep: async (_ms: number, _signal: AbortSignal) => {},
     share: { calls: [] as string[], releases: [] as string[], grants: new Map<string, ProviderGroupShareGrant>(), fail: false, reachable: true,
       onHandoff: async () => {} },
@@ -233,7 +240,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
       readAccount: async () => null,
       readCodexRateLimits: async () => null,
     } as unknown as ProviderGroupOwnerServices['usage'],
-    providerConfig: null, codexRuntime: null, confirmations: null, agentGraph: null,
+    providerConfig: null, fastPolicies: quietFastPolicies, confirmations: null, agentGraph: null,
   });
   let owner = services();
   const inputs = createProviderGroupHostInputs({
@@ -296,7 +303,8 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
       };
     }) as ProviderExecutionSources['acquireAccount'],
   };
-  const peers = sources.shareExecutor === 'real' ? sharePeers(t, { executorDevice: 'exec-1' }) : null;
+  const peers = sources.shareExecutor === 'real' ? sharePeers(t, { executorDevice: 'exec-1',
+    ...sources.route ? { extraExecutors: ['exec-2'], locates: sources.route.locates !== false } : {} }) : null;
   const sys = peers ? createHostShareExecutorOutbound(peers.deps) : null;
   if (sys) t.after(() => sys.dispose());
   const fake: ProviderGroupShareExecutor = {
@@ -315,9 +323,13 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     },
   };
   const readTask = (sessionId: string) => db.select().from(sessions).where(eq(sessions.id, sessionId)).get() ?? null;
+  const realRoute = peers && sys && sources.route ? createHostProviderGroupShareRoute({
+    held: () => state.held, holdGeneration: () => state.generation, executor: () => sys.executor, shareDirectory: () => peers.deps.shareDirectory(),
+    ...sources.route.canStartShare ? { canStartShare: sources.route.canStartShare } : {},
+  }) : null;
   const realShare = peers && sys ? createHostProviderGroupShare({
     writable: () => peers.share.writable, executor: () => sys.executor, shareDirectory: () => peers.deps.shareDirectory(), readTask, now: peers.deps.now,
-    ...sources.routeReady === false ? {} : { routeReady: sources.routeReady ?? (() => true) },
+    ...sources.routeReady === false ? {} : { routeReady: sources.routeReady ?? (() => true) }, ...realRoute ?? {},
   }) : null;
   const dispatch = realShare ? createHostProviderGroupDeviceDispatch({
     link: () => null, shareAccess: realShare.shareAccess, held: () => state.held, holdGeneration: () => state.generation, storage,
@@ -355,6 +367,11 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
           state.recovery.armed.push(resumeAt);
           state.recovery.afterRearm();
           return ++state.recovery.next;
+        },
+        async continueSession(_sessionId, token, info) {
+          state.recovery.sent.push({ token, info });
+          if (state.recovery.outcome instanceof Error) throw state.recovery.outcome;
+          return state.recovery.outcome;
         },
         cancelContinue: (_sessionId, token) => { state.recovery.cancelled.push(token); },
       },
@@ -1546,16 +1563,35 @@ const DECLINED = ['notHandled 7', 'beforeFallback', 'fallback 7'];
 const RECONNECTS = [1, 2, 3, 4, 5].map(attempt => `reconnecting ${attempt}/5`);
 const continued = (armed: (number | null)[]) => armed.filter(at => typeof at === 'number').length;
 
-test('a failed turn on a group member moves to another member and arms one continuation without sending, and a repeat report is handed back', async t => {
+test('a failed turn on a group member moves to another member, sends its message on there once, and a repeat report is handed back', async t => {
   const f = await continuing(t);
   assert.equal(f.core.mayHandleTurnError(f.id, LIMIT), true);
   const first = hooked();
   await f.core.onTurnError(f.id, LIMIT, 7, first.hooks);
-  assert.deepEqual([first.calls, f.sent, f.state.relocations, await f.where()], [['continuing'], [], moved(f.id), ON_LOCAL]);
+  assert.deepEqual([first.calls, f.sent, f.state.relocations, await f.where()], [['continuing', 'resumed'], [], moved(f.id), ON_LOCAL]);
+  assert.deepEqual(f.state.recovery.sent, [{ token: 101, info: {
+    reason: 'usage-limit-reset', attempt: 1, maxAttempts: 1, sessionTotal: 0, agentSwitch: { from: MINI.key, to: 'fixture', cause: 'usage-limit' },
+  } }]);
   assert.deepEqual([continued(f.state.recovery.armed), f.state.recovery.cancelled, first.ends()], [1, [], 1]);
   const again = hooked();
   await f.core.onTurnError(f.id, LIMIT, 7, again.hooks);
   assert.deepEqual([again.calls, f.state.recovery.armed.length, f.state.relocations.length, again.ends()], [DECLINED, 1, 1, 1]);
+  assert.equal(f.state.recovery.sent.length, 1);
+});
+
+test('a moved task whose message cannot be sent on withdraws the continuation once and stays on the new member', async t => {
+  for (const outcome of ['superseded', 'no-progress', new Error('send failed')] as const) {
+    const f = await continuing(t);
+    f.state.recovery.outcome = outcome;
+    const run = hooked();
+    const settled = f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
+    await (outcome instanceof Error ? assert.rejects(settled, /send failed/) : settled);
+    assert.deepEqual([run.calls, f.state.recovery.sent.length, f.state.recovery.cancelled, await f.where()], [['continuing'], 1, [101], ON_LOCAL]);
+  }
+  const f = await continuing(t);
+  const run = hooked();
+  await f.core.onTurnError(f.id, LIMIT, 7, { ...run.hooks, continuing() { f.state.paused = true; } });
+  assert.deepEqual([run.calls, f.state.recovery.sent, f.state.recovery.cancelled], [[], [], [101]]);
 });
 
 test('a failed turn whose task row does not end up where the move put it is handed back without arming a continuation', async t => {
@@ -1601,18 +1637,19 @@ test('a dropped computer is waited for with reconnect progress: one that returns
   f.state.onSleep = async () => { f.state.miniOnline = true; };
   const back = hooked();
   await f.core.onTurnError(f.id, LOST, 7, back.hooks);
-  assert.deepEqual([back.calls, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['reconnecting 1/5', 'continuing'], [], ON_MINI, 1]);
+  assert.deepEqual([back.calls, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['reconnecting 1/5', 'continuing', 'resumed'], [], ON_MINI, 1]);
+  assert.deepEqual(f.state.recovery.sent.map(({ info }) => info.agentReconnect), [{ computer: MINI.key }]);
 
   const g = await continuing(t);
   const reachable = hooked();
   await g.core.onTurnError(g.id, LOST, 7, reachable.hooks);
-  assert.deepEqual([reachable.calls, g.state.sleeps, await g.where()], [['reconnecting 1/5', 'continuing'], [], ON_MINI]);
+  assert.deepEqual([reachable.calls, g.state.sleeps, await g.where()], [['reconnecting 1/5', 'continuing', 'resumed'], [], ON_MINI]);
 
   const h = await continuing(t);
   h.state.miniOnline = false;
   const away = hooked();
   await h.core.onTurnError(h.id, LOST, 7, away.hooks);
-  assert.deepEqual([away.calls, h.state.sleeps.length, h.state.relocations, await h.where()], [[...RECONNECTS, 'switching', 'continuing'], 5, moved(h.id), ON_LOCAL]);
+  assert.deepEqual([away.calls, h.state.sleeps.length, h.state.relocations, await h.where()], [[...RECONNECTS, 'switching', 'continuing', 'resumed'], 5, moved(h.id), ON_LOCAL]);
   assert.equal(away.ends(), 1);
 });
 
@@ -1622,7 +1659,7 @@ test('a target that dropped mid-move is waited for with switching progress and t
   f.state.relocateError = unreachable().error;
   const run = hooked();
   await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
-  assert.deepEqual([run.calls, f.state.relocations.length, await f.where(), continued(f.state.recovery.armed)], [['switching', 'continuing'], 2, ON_MINI, 1]);
+  assert.deepEqual([run.calls, f.state.relocations.length, await f.where(), continued(f.state.recovery.armed)], [['switching', 'continuing', 'resumed'], 2, ON_MINI, 1]);
 });
 
 test('with every other member out the group hands an exhausted quota back to the coordinator, and anything else falls back', async t => {
@@ -1648,7 +1685,7 @@ test('a bot task moves on a turn failure only while its recovery token and lease
     f.state.recovery.candidate = leased;
     const run = hooked();
     await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
-    assert.deepEqual([run.calls, f.state.relocations.length, await f.where()], leased ? [['continuing'], 1, ON_LOCAL] : [DECLINED, 0, ON_MINI]);
+    assert.deepEqual([run.calls, f.state.relocations.length, await f.where()], leased ? [['continuing', 'resumed'], 1, ON_LOCAL] : [DECLINED, 0, ON_MINI]);
   }
 });
 
@@ -2181,6 +2218,23 @@ test('a turn that already ran on the shared computer keeps its lease when the tu
   }
 });
 
+test('short shared quota and overload failures reach the group router with their distinct causes', async t => {
+  for (const cause of ['usage-limit', 'overload'] as const) {
+    const f = await sharedGroup(t, [SHARE, LOCAL], undefined, { shareExecutor: 'reachable' });
+    const mark = t.mock.method(f.core.runtime.ownerScope().router, 'markCooling');
+    const usageResetAt = Date.now() + 90_000;
+    const error = cause === 'usage-limit'
+      ? Object.assign(new Error('quota'), { sdkError: 'rate_limit', usageResetAt })
+      : Object.assign(new Error('currently overloaded'), { errorStatus: 529 });
+    const result = await f.run(f.turn, () => ({ kind: 'not-started', error }));
+    assert.equal(result.error, null);
+    assert.equal(mark.mock.calls.length, 1);
+    const [provider, member, until, model, reason] = mark.mock.calls[0]!.arguments;
+    assert.deepEqual([provider, member, model, reason], ['anthropic', SHARE.key, 'claude-fable-5-2', cause]);
+    if (cause === 'usage-limit') assert.equal(until, usageResetAt);
+  }
+});
+
 test('a later turn that cannot be sent leaves the standing lease alone, and moving the task off the shared computer gives it back once', async t => {
   const open = async (members: readonly object[] = [SHARE, LOCAL]) => {
     const f = await sharedGroup(t, members, undefined, { shareExecutor: 'reachable' });
@@ -2225,7 +2279,7 @@ test('a later turn that cannot be sent leaves the standing lease alone, and movi
   const failed = await open();
   const run = hooked();
   await failed.core.onTurnError(failed.id, LIMIT, 7, run.hooks);
-  assert.deepEqual([run.calls, failed.binding()?.memberKey, failed.state.share.releases.length, failed.state.share.grants.size], [['continuing'], 'local', 1, 0]);
+  assert.deepEqual([run.calls, failed.binding()?.memberKey, failed.state.share.releases.length, failed.state.share.grants.size], [['continuing', 'resumed'], 'local', 1, 0]);
 });
 
 test('an engine, model, link or share change while the binding or the route is being written leaves neither of them on the shared computer', async t => {
@@ -2297,10 +2351,220 @@ test('a failed turn skips a shared member it cannot hand off and moves to a memb
   const f = await continuing(t, SHARED_FIRST, { shares: true });
   const run = hooked();
   await f.core.onTurnError(f.id, LIMIT, 7, run.hooks);
-  assert.deepEqual([run.calls, f.sent, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['continuing'], [], moved(f.id), ON_LOCAL, 1]);
+  assert.deepEqual([run.calls, f.sent, f.state.relocations, await f.where(), continued(f.state.recovery.armed)], [['continuing', 'resumed'], [], moved(f.id), ON_LOCAL, 1]);
   const g = await continuing(t, { members: [SHARE, MINI], strategy: 'order' }, { shares: true });
   const lone = hooked();
   await g.core.onTurnError(g.id, LIMIT, 7, lone.hooks);
   assert.deepEqual([lone.calls, g.state.relocations, g.state.recovery.armed, await g.where()],
     [['accountsExhausted 7', 'beforeFallback', 'fallback 7'], [], [], ON_MINI]);
+});
+
+const starts = { route: { canStartShare: () => true }, shareExecutor: 'real' } as const satisfies Sources;
+const nativeRow = (id: string, sdkSessionId: string | null, agentDeviceId: string | null = `share:${PEER_SHARE}`) =>
+  host.db.drizzle.update(sessions).set({ sdkSessionId, agentDeviceId }).where(eq(sessions.id, id)).run();
+async function historied(t: TestContext, sources: Sources = starts, members: readonly object[] = [SHARE_X]) {
+  const f = await sharedGroup(t, members, undefined, sources);
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: SHARE_X.key }, Date.now(), host.lease.assertCurrent);
+  nativeRow(f.id, 'native-1');
+  f.peers!.ledger.locations.set(f.id, 'exec-1');
+  const next = async () => f.run({ ...f.turn, row: await f.row(), phase: 'continue' });
+  return { ...f, next, grant: () => f.sys!.executor.authorization(f.id, SHARE_X.key), ledger: f.peers!.ledger };
+}
+
+test('with the proven route a new task runs on the shared computer, keeps that lease once its native id is stored, and after the lease is lost is located first and goes back to the same computer', async t => {
+  const asked: unknown[] = [];
+  const f = await sharedGroup(t, [SHARE_X, LOCAL], undefined, { ...starts, route: { canStartShare: (target, sessionId) => { asked.push([target.agentDeviceId, sessionId]); return true; } } });
+  const peers = f.peers!, sys = f.sys!, ledger = peers.ledger;
+  const say = (runId: string, content: string) => sys.outbound.send(f.id, [{ type: 'user', content }], { runId });
+  const runId = await f.core.execute(f.turn, async (route, send) => {
+    const run = await sys.outbound.start(peers.startFor(PEER_SHARE, f.id, outboundPayload(f.id), route.memberKey));
+    host.db.drizzle.update(sessions).set({ sdkSessionId: 'native-1' }).where(eq(sessions.id, f.id)).run();
+    send();
+    await say(run.runId, 'first');
+    return accepted(run.runId);
+  });
+  assert.deepEqual([asked[0], (await f.row()).agentDeviceId, (await f.row()).sdkSessionId], [[`share:${PEER_SHARE}`, f.id], `share:${PEER_SHARE}`, 'native-1']);
+  assert.equal(await f.core.execute({ ...f.turn, row: await f.row(), phase: 'continue' }, async (_route, send) => {
+    send();
+    await say(runId, 'second');
+    return accepted('same conversation');
+  }), 'same conversation');
+  const there = peers.machines.get('exec-1')!.state;
+  assert.deepEqual([there.starts, there.sends.length, ledger.allocations.length, ledger.located, ledger.releases.length], [1, 2, 1, [], 0]);
+  await sys.outbound.close(f.id);
+
+  ledger.executorFor = 'exec-2';
+  peers.rebuild(peers.peerOf('exec-1', PEER_SHARE));
+  assert.equal(sys.executor.authorization(f.id, SHARE_X.key), null);
+  const back = await f.run({ ...f.turn, row: await f.row(), phase: 'continue' });
+  const grant = sys.executor.authorization(f.id, SHARE_X.key);
+  assert.deepEqual([back.error, back.routes, ledger.located, ledger.allocations.map(a => a.preferredExecutorDeviceId ?? null), grant?.executorDeviceId, grant?.historyChecked],
+    [null, [`${SHARE_X.key}@share:${PEER_SHARE}`], [f.id], [null, 'exec-1'], 'exec-1', true]);
+});
+
+test('with the proven route a cleared conversation, and one the shared computer has to start over, keep the lease: the new native id is accepted before the send and on the next turn', async t => {
+  const f = await historied(t);
+  const store = (sdkSessionId: string | null) => nativeRow(f.id, sdkSessionId);
+  const turn = async (starting: () => void) => {
+    let sent = false;
+    await f.core.execute({ ...f.turn, row: await f.row(), phase: 'continue' }, async (_route, send) => { starting(); send(); sent = true; return accepted('sent'); });
+    return sent;
+  };
+  assert.equal(await turn(() => {}), true);
+  const generation = f.grant()?.generation;
+  store(null);
+  assert.equal(await turn(() => { store('native-2'); }), true);
+  assert.equal(await turn(() => { store(null); store('native-3'); }), true);
+  assert.equal(await turn(() => {}), true);
+  assert.deepEqual([f.grant()?.generation === generation, f.ledger.located.length, f.ledger.allocations.length, f.ledger.releases.length], [true, 1, 1, 0]);
+});
+
+test('with the proven route a task whose history the owner cannot look up, or hands to another computer, is refused and nothing is dispatched or left allocated', async t => {
+  const cases: [string, Sources, (f: Awaited<ReturnType<typeof historied>>) => void, RegExp, number, number][] = [
+    ['another computer', starts, f => { f.ledger.movedTo = 'exec-2'; }, /RECOVERY_history/, 1, 1],
+    ['an owner too old to answer', { ...starts, route: { ...starts.route, locates: false } }, () => {}, /RECOVERY_unsupported/, 1, 0],
+    ['a link lost while asking', starts, f => { f.ledger.locateHook = async () => { f.peers!.rebuild(f.peers!.peerOf(OWNER_DEVICE, PEER_SHARE)); }; }, /RECOVERY_relay\] \[SHARED_TASK_STAGE_owner/, 1, 0],
+  ];
+  for (const [name, sources, change, expected, located, allocated] of cases) {
+    const f = await historied(t, sources);
+    change(f);
+    const ran = await f.next();
+    assert.match(ran.error!, expected, name);
+    assert.deepEqual([ran.routes, ran.binding, ran.device, ran.moves, f.ledger.located.length, f.ledger.allocations.length, f.ledger.slots.size, f.grant()],
+      [[], SHARE_X.key, `share:${PEER_SHARE}`, 0, located, allocated, 0, null], name);
+  }
+});
+
+test('with the proven route an owner that assigns no other computer is where a new task runs and where a task whose history it has nowhere else goes on', async t => {
+  for (const [started, located, allocated] of [[false, 0, 1], [true, 1, 0]] as const) {
+    const f = started ? await historied(t) : await sharedGroup(t, [SHARE_X, LOCAL], undefined, starts);
+    const ledger = f.peers!.ledger;
+    ledger.locations.clear();
+    ledger.ownerRuns = true;
+    const ran = await f.run(started ? { ...f.turn, row: await f.row(), phase: 'continue' } : f.turn);
+    assert.deepEqual([ran.error, ran.routes, ran.binding, ran.device], [null, [`${SHARE_X.key}@share:${PEER_SHARE}`], SHARE_X.key, `share:${PEER_SHARE}`]);
+    const grant = f.sys!.executor.authorization(f.id, SHARE_X.key);
+    assert.deepEqual([grant?.executorDeviceId, grant?.runsOnOwner, grant?.historyChecked], [OWNER_DEVICE, true, true]);
+    assert.deepEqual([ledger.located.length, ledger.allocations.length, ledger.slots.size, ledger.releases], [located, allocated, 0, []]);
+  }
+});
+
+test('with the proven route history that is not on this share, or no starter, keeps the owner unasked, and a mixed group runs a member that can', async t => {
+  for (const device of [null, 'mini', 'share:a']) {
+    const f = await historied(t);
+    nativeRow(f.id, 'native-1', device);
+    const ran = await f.next();
+    assert.ok(ran.error, String(device));
+    assert.deepEqual([ran.routes, f.peers!.wire.connects, f.ledger.located, f.ledger.allocations], [[], [], [], []], String(device));
+  }
+  for (const canStartShare of [undefined, () => false, () => { throw new Error('the starter is not built'); }] as (CanStartShare | undefined)[]) {
+    const f = await sharedGroup(t, [SHARE_X, LOCAL], undefined, { ...starts, route: canStartShare ? { canStartShare } : {} });
+    const ran = await f.run(f.turn);
+    assert.deepEqual([ran.error, ran.routes, ran.binding, ran.device, f.peers!.wire.connects], [null, ['local@here'], 'local', null, []]);
+  }
+});
+
+test('with the proven route a hold, another account, a replaced database or a changed task while the owner is being asked stops before the allocation', async t => {
+  type Historied = Awaited<ReturnType<typeof historied>>;
+  const changes: Record<string, (f: Historied) => void> = {
+    'a hold': f => { f.state.held = true; },
+    'another account': () => { configureHostOwner({ userDataDir: host.profile, ownerId: 'owner-other', mode: 'cloud' }); host.setDb('owner-other'); },
+    'the database of another account': () => { host.setDb('owner-other'); },
+    'another native id': f => { nativeRow(f.id, 'native-2'); },
+    'a revoked share': f => { f.peers!.share.shared = false; },
+    'another share member epoch': f => { f.peers!.share.epoch++; },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const f = await historied(t);
+    f.ledger.locateHook = async () => { change(f); };
+    const ran = await f.next().catch((error: Error) => ({ error: error.message, routes: [] as string[] }));
+    f.state.held = false;
+    assert.ok(ran.error, name);
+    assert.deepEqual([ran.routes, f.ledger.located.length, f.ledger.allocations, f.grant()], [[], 1, [], null], name);
+  }
+});
+
+test('stale local binding reconcile inside executionCore holds withWriter across dual-file CONFLICT, refuses concurrent rewrite or missing withWriter, and preserves localAccountIds members', async t => {
+  const { core, turn, row, storage, binding, db, id, ports, bundle, state } = await fixture(t);
+  await storage.groups.writeProviderGroup('other-group', { members: [{ ...LOCAL, providerId: 'other-group' }], autoSwitch: false });
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'other-group', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  const remotePath = ownerScopedUserDataPath('provider-group-remote-bindings.json');
+  const writeRemoteResidue = (providerId: string) => {
+    const existing = fs.existsSync(remotePath) ? JSON.parse(fs.readFileSync(remotePath, 'utf8')) : { version: 1, sessions: {} };
+    existing.sessions ??= {};
+    existing.sessions[id] = { providerId, memberKey: `device:peer-residue:${providerId}`, groupDeviceId: 'peer-residue', at: Date.now() };
+    fs.writeFileSync(remotePath, JSON.stringify(existing, null, 2));
+  };
+  writeRemoteResidue('other-group');
+
+  const dualResult = await core.execute({ ...turn, row: await row() }, async (route, send) => {
+    send();
+    return accepted(`${route.providerId}:${route.memberKey}`);
+  });
+  assert.equal(dualResult, 'anthropic:local');
+  assert.equal(binding()?.providerId, 'anthropic');
+  assert.equal(storage.bindings.listRemoteProviderGroupBindings()[id], undefined);
+
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'other-group', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  writeRemoteResidue('other-group');
+  let injected = false;
+  state.beforeBindingWrite = async () => {
+    if (injected) return;
+    injected = true;
+    const localPath = ownerScopedUserDataPath('provider-group-bindings.json');
+    const disk = JSON.parse(fs.readFileSync(localPath, 'utf8'));
+    disk.sessions[id] = { providerId: 'fresh-concurrent', memberKey: 'local', at: Date.now() + 5 };
+    fs.writeFileSync(localPath, JSON.stringify(disk, null, 2));
+  };
+  await assert.rejects(
+    core.execute({ ...turn, row: await row() }, async (_route, send) => {
+      send();
+      return accepted('unexpected');
+    }),
+    /conflict|UNSUPPORTED_CAPABILITY/i,
+  );
+  state.beforeBindingWrite = () => {};
+  assert.equal(binding()?.providerId, 'fresh-concurrent');
+
+  const noWriterCore = createProviderExecutionCore({
+    ...ports,
+    profileDir: host.profile,
+    admission: () => host.lease,
+    held: () => state.held,
+    holdGeneration: () => state.generation,
+    live: () => true,
+    assertExclusiveWriter: () => {},
+    storage: { groups: storage.groups, bindings: storage.bindings },
+    locator: { resolveImplicitProvider: async () => null, localDeviceId: () => null },
+    isEligible: async () => true,
+    runtime: bundle.runtime,
+    scheduling: bundle.scheduling,
+    rebalance: bundle.rebalance,
+  });
+  t.after(() => noWriterCore.close());
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'other-group', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  await assert.rejects(
+    noWriterCore.execute({ ...turn, row: await row() }, async (_route, send) => {
+      send();
+      return accepted('unexpected');
+    }),
+    /UNSUPPORTED_CAPABILITY/,
+  );
+  assert.equal(binding()?.providerId, 'other-group');
+
+  await storage.groups.writeProviderGroup('multi-owner', {
+    members: [{ ...LOCAL, providerId: 'multi-owner' }],
+    localAccountIds: ['multi-extra'],
+    autoSwitch: false,
+  });
+  await storage.bindings.writeProviderGroupBinding(id, { providerId: 'multi-owner', memberKey: 'local' }, Date.now(), host.lease.assertCurrent);
+  await db.update(sessions).set({ providerId: 'multi-extra' }).where(eq(sessions.id, id));
+  await assert.rejects(
+    core.execute({ ...turn, row: await row() }, async (_route, send) => {
+      send();
+      return accepted('unexpected');
+    }),
+    /UNSUPPORTED_CAPABILITY/,
+  );
+  assert.equal(binding()?.providerId, 'multi-owner');
 });

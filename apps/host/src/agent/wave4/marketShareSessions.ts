@@ -116,6 +116,8 @@ export function createMarketShareSessions(ports: MarketShareSessionPorts) {
   return {
     'plugin-market:prepare-share': (req: Request, ...args: Arguments<'plugin-market:prepare-share'>) =>
       run(req, ({ operations }, call) => operations['plugin-market:prepare-share'](call, ...args)),
+    'plugin-market:public-share-preview': (req: Request, ...args: Arguments<'plugin-market:public-share-preview'>) =>
+      run(req, ({ operations }, call) => operations['plugin-market:public-share-preview'](call, ...args)),
     'plugin-market:local-share-detail': (req: Request, ...args: Arguments<'plugin-market:local-share-detail'>) =>
       run(req, ({ operations }, call) => operations['plugin-market:local-share-detail'](call, ...args)),
     'plugin-market:prepare-local-share': (req: Request, ...args: Arguments<'plugin-market:prepare-local-share'>) =>

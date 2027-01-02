@@ -6,6 +6,41 @@ import { messages } from './schema';
 
 const messageRowid = sql<number>`"messages"."rowid"`;
 
+export function nonTerminalBoundaryMessageSql(alias: 'tail' | 'm'): string {
+  return `NOT (
+    ${alias}.role IN ('agent_switch', 'context_rebuild')
+    OR CASE
+      WHEN ${alias}.role = 'assistant' AND json_valid(${alias}.agent_meta) THEN
+        CASE WHEN (
+          json_type(${alias}.agent_meta, '$.modelChange') IS 'object'
+          OR json_type(${alias}.agent_meta, '$.contextRebuild') IS 'object'
+          OR json_type(${alias}.agent_meta, '$.sessionImport') IS 'object'
+          OR json_type(${alias}.agent_meta, '$.taskMove') IS 'object'
+        ) THEN ${alias}.content IN ('""', '') ELSE 0 END
+      ELSE 0
+    END IS 1
+  )`;
+}
+
+export function nonTerminalBoundaryMessage(alias?: 'tail') {
+  if (alias === 'tail') {
+    return sql.raw(nonTerminalBoundaryMessageSql('tail'));
+  }
+  return sql`NOT (
+    ${messages.role} IN ('agent_switch', 'context_rebuild')
+    OR CASE
+      WHEN ${messages.role} = 'assistant' AND json_valid(${messages.agentMeta}) THEN
+        CASE WHEN (
+          json_type(${messages.agentMeta}, '$.modelChange') IS 'object'
+          OR json_type(${messages.agentMeta}, '$.contextRebuild') IS 'object'
+          OR json_type(${messages.agentMeta}, '$.sessionImport') IS 'object'
+          OR json_type(${messages.agentMeta}, '$.taskMove') IS 'object'
+        ) THEN ${messages.content} IN ('""', '') ELSE 0 END
+      ELSE 0
+    END IS 1
+  )`;
+}
+
 export interface SessionTerminalHint {
   status: 'error';
   createdAt?: number;
@@ -19,10 +54,15 @@ export async function readLatestSessionTerminal(
   const where: SQL<unknown>[] = [
     eq(messages.sessionId, sessionId),
     isNull(messages.rewindAt),
+    nonTerminalBoundaryMessage(),
   ];
   if (clearedAt !== null) where.push(gt(messages.createdAt, clearedAt));
   const [latest] = await db
-    .select({ role: messages.role, content: messages.content, createdAt: messages.createdAt })
+    .select({
+      role: messages.role,
+      content: sql<string | null>`CASE WHEN ${messages.role} = 'error' THEN ${messages.content} END`,
+      createdAt: messages.createdAt,
+    })
     .from(messages)
     .where(and(...where))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
@@ -76,6 +116,7 @@ export async function readSidebarErrorTailIds(
       SELECT tail.rowid FROM messages tail
       WHERE tail.session_id = requested.key AND tail.rewind_at IS NULL
         AND tail.created_at > COALESCE(requested.value, 0)
+        AND ${nonTerminalBoundaryMessage('tail')}
       ORDER BY tail.created_at DESC, tail.rowid DESC LIMIT 1
     )`)
     .where(sql`CASE WHEN ${messages.role} = 'error'

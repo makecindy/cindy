@@ -149,7 +149,7 @@ export async function createDeviceControllerOwner(ports: DeviceControllerPorts) 
     },
     generateKeyPair: comment => guarded(() => instance.generateKeyPair(comment)),
     invoke: (id, request) => guarded(() => instance.invoke(id, request, write)),
-    probeAddress: (host, port) => guarded(() => instance.probeAddress(host, port)),
+    probeAddress: (...args) => guarded(() => instance.probeAddress(...args)),
     upsertHost: (spec, options) => guarded(() => instance.upsertHost(spec, options, write)),
     renameHost: (alias, spec) => guarded(() => instance.renameHost(alias, spec, write)),
     tunnels: {

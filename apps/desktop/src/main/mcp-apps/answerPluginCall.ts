@@ -106,6 +106,7 @@ export function createAnswerPluginCall<Session extends { remoteHostId?: string |
           clientId: `answer:${randomUUID()}`,
           tool: request.tool,
           audience: 'model',
+          usageSource: 'user',
           assertCurrent: async () => {
             signal.throwIfAborted();
             const latest = await ports.assertSession(sessionId);

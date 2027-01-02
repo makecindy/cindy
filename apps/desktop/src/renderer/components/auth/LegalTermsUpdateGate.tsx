@@ -13,6 +13,7 @@ import { parseLegalSegments } from '@/components/login/LoginControls';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAnalyticsSettings } from '@/hooks/useAnalyticsSettings';
+import { runAccountLeave } from '@/lib/accountLeaveNotice';
 import { createLogger } from '@/lib/logger';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
@@ -57,9 +58,24 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
   const { logout } = useAuth();
   const [busy, setBusy] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const agreeRef = useRef<HTMLButtonElement | null>(null);
+  const [warning, setWarning] = useState<string>();
+  const pendingDecision = useRef<((accepted: boolean) => void) | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      pendingDecision.current?.(false);
+      pendingDecision.current = null;
+    };
+  }, []);
+  const decide = (accepted: boolean) => {
+    pendingDecision.current?.(accepted);
+    pendingDecision.current = null;
+    setWarning(undefined);
+  };
 
-  useExclusiveLayer(containerRef, agreeRef);
+  useExclusiveLayer(containerRef);
 
   const openLink = (url: string) => {
     void window.electronAPI?.openExternal?.(url).catch(() => undefined);
@@ -74,7 +90,14 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
   const disagree = () => {
     if (busy) return;
     setBusy(true);
-    logout()
+    void runAccountLeave({
+      action: { leaveAction: 'logout' }, t, onlyIfShared: true, commit: logout,
+      current: () => mounted.current,
+      confirm: options => new Promise(resolve => {
+        pendingDecision.current = resolve;
+        setWarning(options.description);
+      }),
+    })
       .catch((err) => log.warn('logout after declining legal terms update failed', err))
       .finally(() => setBusy(false));
   };
@@ -82,7 +105,8 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
       event.preventDefault();
-      disagree();
+      if (warning) decide(false);
+      else disagree();
       return;
     }
     if (event.key !== 'Tab') return;
@@ -93,7 +117,7 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
     const active = document.activeElement;
-    if (event.shiftKey ? active === first || !root.contains(active) : active === last || !root.contains(active)) {
+    if (event.shiftKey ? active === root || active === first || !root.contains(active) : active === last || !root.contains(active)) {
       event.preventDefault();
       (event.shiftKey ? last : first).focus();
     }
@@ -113,9 +137,6 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
       aria-describedby="legal-terms-update-body"
       tabIndex={-1}
       onKeyDown={handleKeyDown}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) agreeRef.current?.focus();
-      }}
       className="modal-scrim fixed inset-0 outline-none"
       style={{ ...WINDOW_DRAG_STYLE, zIndex, pointerEvents: 'auto' }}
     >
@@ -124,10 +145,10 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
         style={{ ...WINDOW_NO_DRAG_STYLE, maxWidth: 'min(400px, calc(100vw - 32px))', zIndex }}
       >
         <h2 id="legal-terms-update-title" className="text-lg font-medium text-[var(--confirm-title)]">
-          {t('legalTermsUpdate.title')}
+          {warning ? t('logic.confirm.logoutTitle') : t('legalTermsUpdate.title')}
         </h2>
         <p id="legal-terms-update-body" className="mt-2 text-base text-[var(--confirm-desc)]">
-          {parseLegalSegments(t('legalTermsUpdate.body')).map((segment, index) =>
+          {warning ?? parseLegalSegments(t('legalTermsUpdate.body')).map((segment, index) =>
             segment.kind === 'text' ? (
               <span key={index}>{segment.text}</span>
             ) : (
@@ -150,23 +171,22 @@ function LegalTermsUpdateDialog({ onAccept }: { onAccept: () => Promise<void> })
             size="lg"
             variant="secondary"
             palette="confirmation"
-            disabled={busy}
-            onClick={disagree}
+            disabled={busy && !warning}
+            onClick={warning ? () => decide(false) : disagree}
             className={ACTION_CLASS}
           >
-            {t('legalTermsUpdate.disagree')}
+            {warning ? t('logic.confirm.cancel') : t('legalTermsUpdate.disagree')}
           </Button>
           <Button
-            ref={agreeRef}
             data-testid="legal-terms-update-agree"
             size="lg"
             variant="primary"
             palette="confirmation"
-            loading={busy}
-            onClick={agree}
+            loading={busy && !warning}
+            onClick={warning ? () => decide(true) : agree}
             className={ACTION_CLASS}
           >
-            {t('legalTermsUpdate.agree')}
+            {warning ? t('logic.confirm.logoutConfirm') : t('legalTermsUpdate.agree')}
           </Button>
         </div>
       </div>

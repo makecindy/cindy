@@ -1,6 +1,6 @@
 import { runGit, GitRunError } from './gitRunner.js';
 import { IGNORE_WHITESPACE_PATCH_ARGS, parseGitDiff, parseGitDiffs } from './diffParser.js';
-import { indexTreeDiffs, isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';
+import { isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';
 import {
   buildCappedDiffData,
   CAPPED_DIFF_HARD_FILE_COUNT_GUARD,
@@ -292,13 +292,13 @@ async function readRawCommitDiff(
   const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   if (identity.firstParentOid) {
     const { stdout } = await runGit(
-      ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M', identity.firstParentOid, identity.oid, '--', ...pathspecs],
+      ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short', '-z', '--no-color', '-M', identity.firstParentOid, identity.oid, '--', ...pathspecs],
       { cwd: repoRoot, maxStdoutBytes: COMMIT_DIFF_MAX_STDOUT_BYTES },
     );
     return stdout;
   }
   const { stdout } = await runGit(
-    ['diff-tree', '--root', '--no-commit-id', '-r', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M', identity.oid, '--', ...pathspecs],
+    ['diff-tree', '--root', '--no-commit-id', '-r', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short', '-z', '--no-color', '-M', identity.oid, '--', ...pathspecs],
     { cwd: repoRoot, maxStdoutBytes: COMMIT_DIFF_MAX_STDOUT_BYTES },
   );
   return stdout;
@@ -348,7 +348,7 @@ export async function readCommitDiff(
       source: 'commit',
       kind: 'text',
     });
-    parsedByPath = await indexTreeDiffs(scope.repoRoot, changes, parsed);
+    parsedByPath = new Map(parsed.map(diff => [diff.path, diff]));
   } catch {
     parsedByPath = new Map();
   }

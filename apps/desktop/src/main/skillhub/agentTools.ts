@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 import type { LiziMcpSessionContext, SessionPathAuthorization, SessionPathAuthorizationRequest, SkillhubAgentCallback } from '@cindy/mcps';
 import type { SkillhubIdentityPolicy } from '../../shared/skillhubIdentityPolicy';
 import type { SkillhubMarketService } from './marketService';
@@ -133,7 +133,7 @@ export function createSkillhubAgentTools(deps: {
       }
       const raw = await fs.readFile(skillMdPath, 'utf8');
       let frontmatter: Record<string, unknown>;
-      try { frontmatter = matter(raw).data; }
+      try { frontmatter = parseFrontmatterDocument(raw).data; }
       catch { return fail('MANIFEST_INVALID', 'SKILL.md has invalid YAML frontmatter.'); }
       if (frontmatter.name !== input.name || typeof frontmatter.description !== 'string' || !frontmatter.description.trim()) {
         return fail('MANIFEST_INVALID', 'SKILL.md must have a matching name and a non-empty description.');

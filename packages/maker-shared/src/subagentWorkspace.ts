@@ -100,6 +100,7 @@ export interface SubagentTranscriptEntry {
   toolCallId?: string;
   toolPhase?: SubagentToolPhase;
   toolInputJson?: string;
+  mcpInvocationId?: string;
   isError?: boolean;
   controlAction?: SubagentControlAction;
   systemEvent?: { kind: string; params?: Record<string, string> };

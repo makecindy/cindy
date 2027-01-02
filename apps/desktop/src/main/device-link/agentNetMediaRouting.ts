@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { agentNetMediaBackendError } from './agentNetMediaFailure.js';
 export { isAgentNetMediaReference } from '@cindy/agent-net-protocol';
 
 type Options = { signal?: AbortSignal; onProgress?(bytes: number): void; assertCurrent?(): void };
@@ -29,8 +30,10 @@ export function uploadThroughAgentNet(size: number, contentType: string, read: (
   return backend ? backend.upload(size, contentType, read, options) : Promise.resolve(null);
 }
 export function openThroughAgentNet(key: string, range?: string, signal?: AbortSignal, onByteProgress?: (bytes: number) => void) {
-  if (!backend) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE'); return backend.open(key, range, signal, onByteProgress);
+  if (!backend) throw agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', 'backend_missing');
+  return backend.open(key, range, signal, onByteProgress);
 }
 export function removeThroughAgentNet(key: string) {
-  if (!backend) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE'); return backend.remove(key);
+  if (!backend) throw agentNetMediaBackendError('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE', 'backend_missing');
+  return backend.remove(key);
 }

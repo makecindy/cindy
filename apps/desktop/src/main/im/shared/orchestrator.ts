@@ -1,3 +1,4 @@
+import { isFeishuPrivateTopic } from './imBotBindingRoute.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
 import { readImRuntimePorts } from './runtimePorts.js';
@@ -23,7 +24,9 @@ import type { ImChannelAdapter, ImChannelName, ImSessionNamespace } from './type
 import { personalChannelProjectDefaults, personalChannelProjectDir } from './imProjectPorts';
 import { isPersonalChannel, type PersonalChannel } from './personalChannelStore';
 import { withImChatOverrides } from './chatOverrides';
-import { createPersonalGuestGate } from './guestGate';
+import { imChatMembersAllowed, readImChatSettings } from './chatSettingsStore';
+import { imChatSource } from './chatSources';
+import { createPersonalGuestGate, imCompanionSettingsKey } from './guestGate';
 import { imText } from './imText';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { IM_CHAT_MEMBER_QUEUE_LIMIT, isImChatSettingsChannel } from '../../../shared/imChatSettings';
@@ -36,6 +39,7 @@ export interface ImOrchestrator {
   readonly repo: ImSessionRepo;
   readonly cards: ImCardBuilders;
   readonly turnRunner: ImTurnRunner;
+  readonly mirrorLocalTurns?: () => boolean;
   detachFromSession(sessionId: string): void;
   disposeAllSessions(): Promise<void>;
   unregister(): void;
@@ -45,6 +49,8 @@ export interface CreateImOrchestratorOptions {
   instanceKey?: string;
   inboundSource?: 'teammate' | 'personal';
   companionBotId?: string | ((chatId?: string) => string | null);
+  guestFallbackAllowed?: (botContextId: string, chatId: string) => boolean;
+  mirrorLocalTurns?: () => boolean;
 }
 
 const registry = new Map<string, ImOrchestrator>();
@@ -57,9 +63,64 @@ async function readActiveChannelLink(sessionId: string, role: 'canonical' | 'cha
   return link;
 }
 
+type ChannelTurnSession = Parameters<ImTurnRunner['attachSessionOutput']>[0];
+
+async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrchestrator | null> {
+  const generation = captureImAccountGeneration();
+  if (generation === null) return null;
+  const mirrorEnabled = (o: ImOrchestrator): boolean => {
+    if (o.adapter.channel !== 'wechat') return false;
+    try { return o.mirrorLocalTurns?.() === true; } catch { return false; }
+  };
+  const candidates = [...registry.values()].filter(mirrorEnabled);
+  if (candidates.length !== 1) return null;
+  const orchestrator = candidates[0]!;
+  const status = orchestrator.adapter.im.getStatus();
+  if (status.kind !== 'connected') return null;
+  const connectedBotId = orchestrator.adapter.getBotContextId?.() ?? status.appId;
+  if (!connectedBotId) return null;
+  let row: typeof sessionsTable.$inferSelect | undefined;
+  try {
+    [row] = await getDbClient().drizzle.select().from(sessionsTable)
+      .where(eq(sessionsTable.id, session.id)).limit(1);
+  } catch {
+    return null;
+  }
+  if (!row || row.status === 'deleted' || row.status === 'archived' || row.source !== 'wechat' ||
+      typeof row.imBotContextId !== 'string' || !row.imBotContextId ||
+      typeof row.imUserId !== 'string' || !row.imUserId ||
+      row.imBotContextId !== connectedBotId ||
+      !isImAccountGenerationCurrent(generation) ||
+      orchestrator.turnRunner.hasPendingSessionInput?.(session.id) === true) return null;
+  const peerId = row.imUserId;
+  const finalRouteCurrent = async () => {
+    if (!isImAccountGenerationCurrent(generation) || !mirrorEnabled(orchestrator)) return false;
+    const liveStatus = orchestrator.adapter.im.getStatus();
+    if (liveStatus.kind !== 'connected') return false;
+    const liveBotId = orchestrator.adapter.getBotContextId?.() ?? liveStatus.appId;
+    if (!liveBotId || liveBotId !== connectedBotId) return false;
+    const [current] = await getDbClient().drizzle.select().from(sessionsTable)
+      .where(eq(sessionsTable.id, session.id)).limit(1);
+    return !!current && current.status !== 'deleted' && current.status !== 'archived' &&
+      current.source === 'wechat' && current.imBotContextId === connectedBotId &&
+      current.imUserId === peerId && isImAccountGenerationCurrent(generation);
+  };
+  try {
+    orchestrator.turnRunner.attachSessionOutput(session, peerId, {
+      attached: false, nativeChannel: true, mirrorLocal: true, finalRouteCurrent,
+    }, undefined);
+  } catch {
+    return null;
+  }
+  return orchestrator;
+}
+
 const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (session, phase, source, request) => {
   if (phase !== 'starting' || source === undefined) {
-    for (const orchestrator of registry.values()) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
+    const mirrored = phase === 'starting' ? await mirrorWechatLocalTurn(session) : null;
+    for (const orchestrator of registry.values()) {
+      if (orchestrator !== mirrored) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
+    }
     return;
   }
   if (source === 'provider-wake' || source === 'provider-wake-local') {
@@ -82,7 +143,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
   }
   if (source === 'other-task' || source === 'scheduled-followup') {
     for (const { adapter, turnRunner } of registry.values()) {
-      if (request || (source === 'other-task' && adapter.channel === 'wecom'))
+      if (request || (source === 'other-task' && (adapter.channel === 'wecom' || adapter.channel === 'telegram')))
         turnRunner.noteChannelTurnSource(session, 'local-only');
     }
   }
@@ -97,7 +158,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     | { channel: 'imessage'; input: ImMessageSource; reply: NonNullable<ImMessageSource['imessageDirectReply']> }
     | null = null;
   if ((source === 'other-task' || source === 'scheduled-followup') && request?.sessionId === session.id) {
-    const input = await readChannelReplyInput(request.sessionId, request.clientId);
+    const input = await readChannelReplyInput(request.sessionId, request.clientId, { legacyVoiceProvenance: source === 'other-task' });
     if (!isImAccountGenerationCurrent(generation)) return;
     if (source === 'other-task' && input?.im === 'wecom' && input.wecomDirectReply) {
       directInput = { channel: 'wecom', input, reply: input.wecomDirectReply };
@@ -130,8 +191,12 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     const requiresFeishuRoute = (source === 'other-task' || source === 'scheduled-followup') &&
       await hasFeishuOutputAssociation(session.id);
     if (!isImAccountGenerationCurrent(generation)) throw new ChannelReplyUnavailableError();
-    if (source === 'other-task' && (directInput || (link?.routeKey?.startsWith('im:wecom:') && !isOfficialCompanionRouteKey(link.routeKey, 'wecom')))) {
-      const targetChannel = directInput?.channel ?? 'wecom';
+    const laneRouteChannel = link?.routeKey?.startsWith('im:wecom:') ? 'wecom'
+      : link?.routeKey?.startsWith('im:telegram:') ? 'telegram' : null;
+    const companionLaneRoute = laneRouteChannel !== null && link?.routeKey !== undefined &&
+      !isOfficialCompanionRouteKey(link.routeKey, laneRouteChannel);
+    if (source === 'other-task' && (directInput || companionLaneRoute)) {
+      const targetChannel = directInput?.channel ?? laneRouteChannel ?? 'wecom';
       const currentTargets = () => {
         if (!link || requiresFeishuRoute || !isImAccountGenerationCurrent(generation)) return [];
         return [...registry.values()].flatMap(({ adapter, turnRunner }) => {
@@ -154,7 +219,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
           if (directInput && request) {
             let current: ImMessageSource | null;
             try {
-              current = await readChannelReplyInput(session.id, request.clientId);
+              current = await readChannelReplyInput(session.id, request.clientId, { legacyVoiceProvenance: true });
             } catch (error) {
               if (error instanceof ChannelReplyUnavailableError || !isImAccountGenerationCurrent(generation)) return false;
               throw error;
@@ -189,11 +254,12 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     let feishuRouteRestored = false;
     for (const { adapter, turnRunner } of registry.values()) {
       if (adapter.im.getStatus().kind !== 'connected') continue;
-      if (adapter.channel === 'wecom' && source === 'other-task') {
+      const strictLaneChannel = adapter.channel === 'wecom' || adapter.channel === 'telegram';
+      if (strictLaneChannel && source === 'other-task') {
         turnRunner.noteChannelTurnSource(session, 'local-only');
         continue;
       }
-      const chat = adapter.channel !== 'wecom' && link?.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
+      const chat = !strictLaneChannel && link?.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
       if (chat) {
         turnRunner.attachSessionOutput(session, chat, { attached: false, companionChannel: true }, source);
         if (adapter.channel === 'feishu') feishuRouteRestored = true;
@@ -225,7 +291,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
   const connectedBotId = orchestrator.adapter.getBotContextId?.() ?? status.appId;
   if (!connectedBotId || connectedBotId !== botId) return;
   const userId = binding?.userId ?? (row.source === 'feishu' ? row.feishuOpenId : row.imUserId);
-  if (row.source === 'feishu' && userId?.startsWith('feishu-topic:') &&
+  if (row.source === 'feishu' && isFeishuPrivateTopic(userId) &&
       (!row.imUserId || row.imUserId !== orchestrator.adapter.replyFileTransport?.().getOwnerOpenId())) return;
   if (userId) orchestrator.turnRunner.attachSessionOutput(session, userId, {
     attached: binding !== null,
@@ -253,7 +319,7 @@ function withPersonalChannelProject(channel: PersonalChannel, ns: ImSessionNames
     const own = ownDir ? await ownDir(botContextId, userId) : undefined;
     if (typeof own === 'string') return own;
     const projectDir = await personalChannelProjectDir(channel);
-    return typeof projectDir === 'string' ? projectDir : own;
+    return projectDir !== undefined ? projectDir : own;
   };
   wrapped.laneProjectDefaultsFor = (botContextId, userId, workingDir) =>
     ownDefaults?.(botContextId, userId, workingDir) ?? personalChannelProjectDefaults(channel, workingDir);
@@ -294,12 +360,13 @@ export function createImOrchestrator(
     );
   }
 
-  const channelProject = typeof options.companionBotId !== 'string' && isPersonalChannel(adapter.channel)
+  const isDedicatedCompanion = typeof options.companionBotId === 'string' || options.inboundSource === 'teammate';
+  const channelProject = !isDedicatedCompanion && isPersonalChannel(adapter.channel)
     ? adapter.channel : null;
-  const chatChannel = typeof options.companionBotId !== 'string' && isImChatSettingsChannel(adapter.channel)
-    ? adapter.channel : null;
+  const chatChannel = isImChatSettingsChannel(adapter.channel) ? adapter.channel : null;
+  const personalChatChannel = !isDedicatedCompanion && chatChannel ? chatChannel : null;
   const companionReplies = () => typeof options.companionBotId === 'function' && Boolean(options.companionBotId());
-  const chatSessions = chatChannel ? withImChatOverrides(chatChannel, adapter.sessions, companionReplies) : adapter.sessions;
+  const chatSessions = personalChatChannel ? withImChatOverrides(personalChatChannel, adapter.sessions, companionReplies) : adapter.sessions;
   const sessions = channelProject ? withPersonalChannelProject(channelProject, chatSessions) : chatSessions;
   const repo = createImSessionRepo(adapter.config, sessions, {
     projectSwitching: adapter.projectSwitching === true,
@@ -317,6 +384,18 @@ export function createImOrchestrator(
       ? { channelProjectDefaultsFor: (workingDir: string) => personalChannelProjectDefaults(channelProject, workingDir) }
       : {}),
   });
+  const isMemberAllowedForChat = chatChannel
+    ? (botContextId: string, chatId: string, companionId: string | null): boolean => {
+        const settingsBotId = imCompanionSettingsKey(botContextId, companionId);
+        const stored = readImChatSettings(chatChannel, settingsBotId, chatId);
+        if (typeof stored?.members === 'boolean') return stored.members;
+        if (options.guestFallbackAllowed) return options.guestFallbackAllowed(botContextId, chatId);
+        if (!isDedicatedCompanion && !companionId && imChatSource(chatChannel)?.members) {
+          return imChatSource(chatChannel)!.members!.get(chatId);
+        }
+        return imChatMembersAllowed(chatChannel, settingsBotId, chatId);
+      }
+    : undefined;
   const turnRunner = createTurnRunner(adapter, repo, cards, {
     acquirePendingAgentSwitch: (sessionId, opts) =>
       opts?.channelOwned
@@ -356,7 +435,14 @@ export function createImOrchestrator(
     ...(options.companionBotId
       ? { companion: runtime.companionRoutes?.(options.companionBotId) }
       : {}),
-    ...(chatChannel ? { personalGuests: { queueLimit: IM_CHAT_MEMBER_QUEUE_LIMIT } } : {}),
+    ...(chatChannel
+      ? {
+          personalGuests: {
+            queueLimit: IM_CHAT_MEMBER_QUEUE_LIMIT,
+            isMemberAllowed: isMemberAllowedForChat,
+          },
+        }
+      : {}),
   });
   const unregisterVendorOptionsResolver = registerSwitchedSessionVendorOptionsResolver(
     (sessionId) => turnRunner.vendorOptionsForSession(sessionId),
@@ -368,7 +454,12 @@ export function createImOrchestrator(
   const runInbound: typeof dispatch = dispatch && ((channel, operation) => dispatch(channel, operation, source));
   const attachMessageHandler = createMessageHandler(adapter, slash, turnRunner, {
     runInbound,
-    guestGate: chatChannel ? createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) : undefined,
+    guestGate: chatChannel
+      ? createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused'), {
+          ...(options.companionBotId !== undefined ? { companionBotId: options.companionBotId } : {}),
+          ...(options.guestFallbackAllowed ? { fallbackAllowed: options.guestFallbackAllowed } : {}),
+        })
+      : undefined,
   });
 
   const offMessage = attachMessageHandler(adapter.im);
@@ -399,9 +490,9 @@ export function createImOrchestrator(
     } else if (row.source === 'feishu') {
       routed = row.feishuBotAppId === (adapter.getBotContextId?.() ?? status.appId) &&
         row.feishuOpenId === payload.lane &&
-        (!payload.lane.startsWith('feishu-topic:') || (!!row.imUserId && row.imUserId === adapter.replyFileTransport?.().getOwnerOpenId()));
+        (!isFeishuPrivateTopic(payload.lane) || (!!row.imUserId && row.imUserId === adapter.replyFileTransport?.().getOwnerOpenId()));
     }
-    if (!routed && payload.lane.startsWith('feishu-topic:') && adapter.resolveReplyInput) {
+    if (!routed && isFeishuPrivateTopic(payload.lane) && adapter.resolveReplyInput) {
       const ownerId = adapter.replyFileTransport?.().getOwnerOpenId();
       const botContextId = adapter.replyFileTransport?.().getBotAppId();
       if (ownerId && botContextId) {
@@ -419,6 +510,7 @@ export function createImOrchestrator(
     repo,
     cards,
     turnRunner,
+    ...(options.mirrorLocalTurns ? { mirrorLocalTurns: options.mirrorLocalTurns } : {}),
     detachFromSession: (sessionId) => turnRunner.detachFromSession(sessionId),
     disposeAllSessions: () => turnRunner.disposeAllSessions(),
     unregister: () => {

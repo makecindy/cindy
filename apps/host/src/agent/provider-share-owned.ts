@@ -28,9 +28,11 @@ export interface HostOwnedSharesDeps {
   profileHoldGeneration(): number;
   selfDeviceId(): string | null;
   remoteControlEnabled(): boolean;
-  providerRemote(providerId: string): boolean;
+  providerRemote(providerId: string, shareId: string): boolean;
   memberReady(member: OwnedShareMemberRef & { joinedAt: string }): boolean;
 }
+
+type OwnedShareListing = ProviderShareListing<ProviderShareOwned>;
 
 interface Snapshot extends OwnedShareSnapshotState {
   scope: string;
@@ -42,11 +44,13 @@ interface Snapshot extends OwnedShareSnapshotState {
   reading: number;
   applied: number;
   lastRead: number;
+  listed: { sequence: number; from: OwnedShareListing } | null;
   stopAuthority(): void;
 }
 
 export const HOST_OWNED_SHARE_READ_NOTES = {
   finished: '读取序号只记在本次读取确实把一份完整名单应用到快照上的时候：失败、中途因快照短暂失效提前返回、名单不完整（缺授权、有不可用或沿用旧行的分享）、或者读取所属的快照代次已经退役，都不记。合并进已在进行的读取时，拿到的是那次读取开始时的序号。',
+  reachable: '有来源读不到时，读到的那些来源另记一份：只含这次读取里确认过、之后也没有失效的来源，连同它们的分享。撤回旧分享用它，免得一个来源连不上拖住其他来源；其余场合仍要求名单完整。',
 } as const;
 
 let readSequence = 0;
@@ -73,15 +77,19 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
     const idle = !hot && rt.fetchedAt > 0 && rt.complete && !rt.shares.length && !rt.retryAfterMs;
     deps.lifecycle.schedule(idle ? undefined : ownedSharePollDelay(rt, hot), reset);
   }
-  const readLists = new WeakMap<readonly ProviderShareOwned[], boolean>();
+  const readLists = new WeakMap<readonly ProviderShareOwned[], { complete: boolean; from: OwnedShareListing }>();
   const ports: OwnedShareSnapshotPorts<Snapshot> = {
     async prepareSnapshot(next, evidence) {
-      readLists.set(next, evidence.complete);
+      readLists.set(next, { complete: evidence.complete, from: evidence.listing });
       return deps.lifecycle ? deps.lifecycle.events.prepareSnapshot(next, evidence) : false;
     },
     current, ownerScopeKey: deps.ownerScopeKey, selfDeviceId: deps.selfDeviceId, listOwned: deps.listOwned,
     apply(rt, next, prepared) {
-      if (rt.reading && readLists.get(next) === true && rt.complete) rt.applied = rt.reading;
+      const read = readLists.get(next);
+      if (rt.reading && read) {
+        rt.listed = { sequence: rt.reading, from: read.from };
+        if (read.complete && rt.complete) rt.applied = rt.reading;
+      }
       const previous = rt.shares;
       if (rt.fetchedAt === 0 || JSON.stringify(rt.shares) !== JSON.stringify(next)) revision++;
       rt.shares = next;
@@ -123,7 +131,7 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
         if (current(rt)) withdrawOwnedShares(ports, rt, new Set([...rt.unavailable, ...rt.continuity.unavailable()]));
       }),
       scope: deps.shareOwnerKey(), lifetime: deps.ownerLifetime(), hold: deps.profileHoldGeneration(),
-      stopped: false, hotUntil: 0, refreshing: null, reading: 0, applied: 0, lastRead: 0, stopAuthority: () => {},
+      stopped: false, hotUntil: 0, refreshing: null, reading: 0, applied: 0, lastRead: 0, listed: null, stopAuthority: () => {},
     };
     snapshot = rt;
     rt.stopAuthority = onProviderShareAuthorityObservation(event => observeOwnedShareAuthority(ports, rt, event));
@@ -162,6 +170,20 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
       const rt = live();
       return rt && rt.fetchedAt > 0 && rt.complete && rt.unavailable.size === 0 && rt.continuity.unavailable().size === 0
         ? rt.shares : null;
+    },
+    reachable() {
+      const rt = live();
+      if (!rt?.listed) return null;
+      const { sequence, from } = rt.listed;
+      const sourceOf = (shareId: string) => from.authoritySource?.(shareId) ?? rt.shareAuthorities.get(shareId);
+      const hidden = new Set([...rt.unavailable, ...rt.continuity.unavailable()]);
+      const lost = new Set(rt.shares.filter(share => hidden.has(share.shareId)).map(share => sourceOf(share.shareId)));
+      const confirmed = (source: string) => !lost.has(source) && from.authorityConfirmed?.(source) === true;
+      const shares = rt.shares.filter(share => {
+        const source = sourceOf(share.shareId);
+        return source !== undefined && confirmed(source);
+      });
+      return { sequence, shares, sourceOf, confirmed };
     },
     memberBlocked(shareId: string, memberId: string) {
       const rt = live();

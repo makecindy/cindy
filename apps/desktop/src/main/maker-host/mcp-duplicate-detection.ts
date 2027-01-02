@@ -131,7 +131,7 @@ export async function detectMcpDuplicates(
         masked.add(rule.serverName);
       }
     }
-    const custom = await deps.listCustom();
+    const custom = (await deps.listCustom()).filter((server) => !server.headersUnreadable);
     const injectedNames = new Set([...deps.builtinNames(), ...custom.map(server => server.id)]);
     const choices = deps.readChoices();
     for (const server of custom) {

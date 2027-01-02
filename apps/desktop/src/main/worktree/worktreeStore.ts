@@ -84,13 +84,19 @@ export function _setStoreForTests(store: WorktreesStoreBackend | null): void {
 
 export {
   addPendingSafeDirectoryCleanups,
+  assertNoRelocationConflicts,
   captureOwnerStamp,
   del,
   get,
   getAll,
+  getAllForRead,
   getAllPaths,
   getPendingSafeDirectoryCleanups,
+  relocatePaths,
   removePendingSafeDirectoryCleanups,
   replace,
   set,
+  type RelocatedWorktreeRepo,
+  type RelocateWorktreePathsOptions,
+  type RelocateWorktreePathsResult,
 } from './worktreeStoreCore.js';

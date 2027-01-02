@@ -21,7 +21,7 @@ const TRANSPORT_OVERHEAD: usize = 36;
 const FAST_WINDOW_US: u64 = 2_000;
 const FAST_WINDOW_BYTES: u64 = 10_000;
 const FAST_RATE: u32 = (FAST_WINDOW_BYTES * 8_000_000 / FAST_WINDOW_US) as u32;
-const KEYFRAME_BURST_BYTES: usize = 256_000;
+const KEYFRAME_BURST_BYTES: usize = 64_000;
 const LIMITED_MIN_BURST_BYTES: usize = 4_800;
 const LIMITED_MAX_BURST_BYTES: usize = 24_000;
 const LIMITED_BURST_WINDOW: Duration = Duration::from_millis(6);
@@ -149,8 +149,11 @@ impl Delivery {
         } else {
             0
         };
+        let app_limited = window.bytes < LIMITED_MIN_BURST_BYTES as u64
+            || (send_us > 0 && window.bytes * 8_000_000 < 600_000 * send_us);
         if window.packets < 5
             || window.growing < 3
+            || app_limited
             || (self.recent_fast_delivery(now) && window.train_growth_us < QUEUE_GROWTH_US as i64)
             || window.span_us < send_us + QUEUE_GROWTH_US
             || window.span_us > 220_000
@@ -621,7 +624,7 @@ mod tests {
         let now = Instant::now();
         let mut s = Schedule::default();
         let rate = Some(6_000_000);
-        for _ in 0..200 {
+        for _ in 0..50 {
             assert_eq!(
                 s.reserve(now, 1280, rate, Burst::Fast, true),
                 Duration::ZERO
@@ -636,11 +639,21 @@ mod tests {
         assert!(s.reserve(next, 10_000, rate, Burst::Fast, false) > Duration::ZERO);
         let later = now + Duration::from_secs(1);
         assert_eq!(
-            s.reserve(later, 180_000, rate, Burst::Fast, true),
+            s.reserve(later, 64_000, rate, Burst::Fast, true),
             Duration::ZERO
         );
+        assert!(s.reserve(later, 1280, rate, Burst::Fast, true) > Duration::ZERO);
         assert!(s.reserve(later, 5000, rate, Burst::Limited, true) > Duration::ZERO);
         assert!(s.reserve(later, 1250, rate, Burst::Limited, false) > Duration::ZERO);
+        assert!(
+            s.reserve(
+                later + Duration::from_secs(1),
+                180_000,
+                rate,
+                Burst::Fast,
+                true
+            ) > Duration::ZERO
+        );
     }
 
     #[test]
@@ -649,7 +662,7 @@ mod tests {
         let mut now = start;
         let mut s = Schedule::default();
         let mut wakeups = 0;
-        for _ in 0..556 {
+        for _ in 0..364 {
             let wait = s.reserve(now, 1000, Some(6_000_000), Burst::Fast, true);
             if !wait.is_zero() {
                 wakeups += 1;
@@ -968,5 +981,40 @@ mod tests {
                 d.fast_delivery = None;
             }
         }
+    }
+
+    #[test]
+    fn app_limited_sparse_windows_do_not_infer_queue_growth() {
+        let start = Instant::now();
+        let mut small = Delivery::default();
+        for i in 0..=6 {
+            let sent = start + Duration::from_millis(i * 4);
+            let arrival = i as i64 * 9_000;
+            assert_eq!(
+                small.received(sent, arrival, 400, sent + Duration::from_millis(80)),
+                None
+            );
+        }
+        assert_eq!(small.growth_windows, 0);
+        assert!(small.limit(start + Duration::from_millis(120)).is_none());
+
+        let mut sparse = Delivery::default();
+        let samples = [
+            (0u64, 0i64),
+            (6, 9_500),
+            (12, 19_000),
+            (18, 28_500),
+            (24, 38_000),
+            (100, 130_000),
+        ];
+        for (sent_ms, arrival_us) in samples {
+            let sent = start + Duration::from_millis(sent_ms);
+            assert_eq!(
+                sparse.received(sent, arrival_us, 1000, sent + Duration::from_millis(80)),
+                None
+            );
+        }
+        assert_eq!(sparse.growth_windows, 0);
+        assert!(sparse.limit(start + Duration::from_millis(240)).is_none());
     }
 }

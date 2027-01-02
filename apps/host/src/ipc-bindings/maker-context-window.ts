@@ -31,6 +31,7 @@ import {
 import { contextWindowBudgetSettledElsewhere } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import {
   resolveRemoteSessionContextWindowBounds,
+  resolveSessionContextWindowCompactionPercent,
   type RemoteContextWindowCatalogReader,
 } from '../../../desktop/src/main/maker-ipc/sessionContextWindowControl.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
@@ -248,6 +249,9 @@ export async function readHostSessionContextWindowRoute(
   providerId: string | null;
   modelId: string;
   bounds: SessionContextWindowBounds | null;
+  storedBudget: number | null;
+  storedBudgetCustomized: boolean;
+  compactionPercent: number | null;
   settledElsewhere: boolean;
 } | null> {
   const [row] = await getDbClient()
@@ -270,10 +274,11 @@ export async function readHostSessionContextWindowRoute(
   if (!modelId) return null;
   const budget = readSessionContextWindowBudget(sessionId);
   const budgetCustomized = isSessionContextWindowBudgetCustomized(sessionId);
-  if (!requestedRoute && contextWindowBudgetSettledElsewhere({
+  const settledElsewhere = !requestedRoute && contextWindowBudgetSettledElsewhere({
     agentDeviceId: row?.agentDeviceId,
     remoteHostId: row?.remoteHostId,
-  })) {
+  });
+  if (settledElsewhere) {
     const bounds = remote?.readCatalog
       ? await resolveRemoteSessionContextWindowBounds({
           agentDeviceId: row!.agentDeviceId!,
@@ -286,21 +291,48 @@ export async function readHostSessionContextWindowRoute(
           onError: remote.onError,
         })
       : null;
-    return { agent, providerId, modelId, bounds, settledElsewhere: true };
+    return {
+      agent,
+      providerId,
+      modelId,
+      bounds,
+      storedBudget: budget,
+      storedBudgetCustomized: budgetCustomized,
+      settledElsewhere: true,
+      compactionPercent: resolveSessionContextWindowCompactionPercent({
+        agentDeviceId: row?.agentDeviceId,
+        agent,
+        providerId: bounds?.providerId ?? providerId,
+        modelId,
+        catalog: getActiveCatalog(),
+        settledElsewhere: true,
+      }),
+    };
   }
+  const bounds = resolveContextWindowBounds({
+    catalog: getActiveCatalog(),
+    agent,
+    providerId,
+    modelId,
+    budget,
+    budgetCustomized,
+  });
   return {
     agent,
     providerId,
     modelId,
-    bounds: resolveContextWindowBounds({
-      catalog: getActiveCatalog(),
-      agent,
-      providerId,
-      modelId,
-      budget,
-      budgetCustomized,
-    }),
+    bounds,
+    storedBudget: budget,
+    storedBudgetCustomized: budgetCustomized,
     settledElsewhere: false,
+    compactionPercent: resolveSessionContextWindowCompactionPercent({
+      agentDeviceId: row?.agentDeviceId,
+      agent,
+      providerId: bounds.providerId ?? providerId,
+      modelId,
+      catalog: getActiveCatalog(),
+      settledElsewhere: false,
+    }),
   };
 }
 

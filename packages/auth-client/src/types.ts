@@ -355,16 +355,6 @@ export type ContactChangeTarget =
   | { type: "phone"; phone: string }
   | { type: "email"; email: string };
 
-export const desktopAuthorizationPollSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("pending") }),
-  z.object({ status: z.literal("ok"), code: z.string().min(1) }),
-  z.object({ status: z.literal("error"), error: z.string().min(1) }),
-  z.object({ status: z.literal("expired") }),
-]);
-export type DesktopAuthorizationPoll = z.infer<
-  typeof desktopAuthorizationPollSchema
->;
-
 export type AuthClientType = "desktop" | "mobile" | "web";
 export type VerificationKind = "email" | "phone";
 export type SsoVerificationChannel = "email" | "sms";

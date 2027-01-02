@@ -19,9 +19,16 @@ import { mobileAgentNetSharingMediaSource, mobileAgentNetSharingMediaTarget } fr
 import { MobileAgentNetEngine } from './agentNetNative';
 
 const caches = new Map<string, ReturnType<typeof createRemoteMediaDiskCache>>();
-const previews = new Map<string, Promise<NativeMediaStream>>();
+const MAX_IDLE_PREVIEWS = 4;
+const MAX_RETAINED_PREVIEWS = 6;
+interface PreviewEntry {
+  promise: Promise<NativeMediaStream>;
+  stream?: NativeMediaStream;
+  retainers: number;
+}
+const previews = new Map<string, PreviewEntry>();
 function stopPreviews(): void {
-  for (const preview of previews.values()) void preview.then(stream => stream.close(), () => undefined);
+  for (const entry of previews.values()) void entry.promise.then(stream => stream.close(), () => undefined);
   previews.clear();
 }
 subscribeMobileAuthOwner(stopPreviews);
@@ -155,8 +162,16 @@ function cacheFor(identity: Pick<PreparedMobileAgentNetIdentity, 'api'>) {
   }
   return cache;
 }
+export interface MobileAgentNetMediaReceipt {
+  getUrl: string;
+  size: number;
+  mimeType: string;
+  expiresAt: string;
+  isAvailable?: () => boolean;
+  protectLocalFile: () => () => void;
+}
 export async function openMobileAgentNetMedia(key: string, options: { signal?: AbortSignal; assertCurrent?(): void;
-  enrollment?: MobileAgentNetEnrollmentOptions; onProgress?(loaded: number, total: number): void } = {}) {
+  enrollment?: MobileAgentNetEnrollmentOptions; onProgress?(loaded: number, total: number): void } = {}): Promise<MobileAgentNetMediaReceipt> {
   const reference = parseAgentNetMediaKey(key); if (!reference) throw new Error('INVALID_MEDIA_KEY');
   const guard = scopeGuard(options.signal, options.assertCurrent); guard();
   const scoped = mobileAgentNetSharingMediaSource(reference.slot, reference.networkId, reference.sharedTask?.sharedTaskId);
@@ -172,12 +187,21 @@ export async function openMobileAgentNetMedia(key: string, options: { signal?: A
   if (/^(video|audio)\//.test(reference.contentType)) {
     const previewKey = bytesToHex(sha256(utf8(JSON.stringify([getMobileAuthOwner(), getSelfHostedRelayRouteGeneration(),
       getMobileAgentNetPreferences().generation, key]))));
-    let preview = previews.get(previewKey);
-    if (preview && !(await preview).isOpen()) { previews.delete(previewKey); preview = undefined; }
-    if (!preview) {
-      while (previews.size >= 4) { const first = previews.keys().next().value!;
-        void previews.get(first)!.then(stream => stream.close(), () => undefined); previews.delete(first); }
-      preview = (async () => {
+    let entry = previews.get(previewKey);
+    if (entry && !(await entry.promise).isOpen()) {
+      if (previews.get(previewKey) === entry) previews.delete(previewKey);
+      entry = undefined;
+    }
+    if (!entry) {
+      for (const [candidateKey, candidate] of [...previews.entries()]) {
+        const closed = candidate.stream !== undefined && !candidate.stream.isOpen();
+        if (!closed && previews.size < MAX_IDLE_PREVIEWS) continue;
+        if (!closed && candidate.retainers > 0) continue;
+        previews.delete(candidateKey);
+        if (!closed) void candidate.promise.then(stream => stream.close(), () => undefined);
+      }
+      if (previews.size >= MAX_RETAINED_PREVIEWS) throw new Error('MEDIA_SESSION_LIMIT');
+      const promise = (async () => {
         const engine = await identity.newCryptoEngine(stableGuard);
         const currentApi = () => {
           stableGuard();
@@ -190,14 +214,37 @@ export async function openMobileAgentNetMedia(key: string, options: { signal?: A
         return openNativeMediaStream(currentApi, engine, reference.id, reference.headerSha256, reference.contentType,
           { assertCurrent: stableGuard, ...(scoped ? { binding: scoped.binding } : {}) });
       })();
-      previews.set(previewKey, preview);
-      void preview.catch(() => { if (previews.get(previewKey) === preview) previews.delete(previewKey); });
+      const created: PreviewEntry = { promise, retainers: 0 };
+      entry = created;
+      previews.set(previewKey, created);
+      void promise.then(
+        resolved => { created.stream = resolved; },
+        () => { if (previews.get(previewKey) === created) previews.delete(previewKey); },
+      );
     }
-    const stream = await preview;
+    const activeEntry = entry;
+    const stream = await activeEntry.promise;
+    activeEntry.stream = stream;
     try { guard(); }
     catch (error) { await stream.close(); throw error; }
-    return localAgentNetMediaReceipt({ getUrl: stream.url, size: stream.size, mimeType: reference.contentType,
-      expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(), protectLocalFile: stream.retain });
+    return localAgentNetMediaReceipt({
+      getUrl: stream.url,
+      size: stream.size,
+      mimeType: reference.contentType,
+      expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      isAvailable: () => stream.isOpen(),
+      protectLocalFile: () => {
+        const release = stream.retain?.();
+        activeEntry.retainers += 1;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          activeEntry.retainers = Math.max(0, activeEntry.retainers - 1);
+          release?.();
+        };
+      },
+    });
   }
   const directory = new Directory(Paths.cache, 'agent-net-staging');
   directory.create({ intermediates: true, idempotent: true });

@@ -21,7 +21,6 @@ function fakeClient(t, captured) {
       captured.url = { input };
       return `https://auth.example/authorize?state=${input.state}`;
     },
-    pollDesktopAuthorization: async () => ({ status: 'ok', code: 'auth-code' }),
     exchangeAuthorizationCode: async (code, verifier) => {
       captured.exchange = { code, verifier };
       return { status: 'ok', [ACCESS]: 'bearer', [REFRESH]: 'rotated' };
@@ -29,15 +28,26 @@ function fakeClient(t, captured) {
   };
 }
 
-test('hosted login stores the shared session record and never returns tokens', async () => {
+function approveInBrowser(captured, observe) {
+  return async (url) => {
+    const { redirectUri, state } = captured.url.input;
+    const callback = new URL(redirectUri);
+    callback.searchParams.set('code', 'auth-code');
+    callback.searchParams.set('state', state);
+    observe?.(url);
+    await fetch(callback, { redirect: 'manual' });
+  };
+}
+
+test('browser login stores the shared session record and never returns tokens', async () => {
   const store = memoryStore();
   const captured = {};
   const result = await runHostLogin({
     client: fakeClient(null, captured),
     store,
     region: 'global',
-    hostedCallbackUrl: 'https://auth.example/desktop/callback',
-    openBrowser: async (url) => { captured.opened = url; },
+    authApiBaseUrl: 'https://auth.example',
+    openBrowser: approveInBrowser(captured, (url) => { captured.opened = url; }),
   });
 
   assert.deepEqual(result, { authenticated: true, realm: 'global', method: 'github' });
@@ -46,7 +56,8 @@ test('hosted login stores the shared session record and never returns tokens', a
   assert.equal(saved?.[REFRESH], 'rotated');
   assert.equal(JSON.stringify(result).includes('rotated'), false);
   assert.match(captured.url.input.codeChallenge, /^[A-Za-z0-9_-]{43}$/);
-  assert.match(captured.url.input.state, /^[A-Za-z0-9_-]{43}$/);
+  assert.match(captured.url.input.redirectUri, /^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/);
+  assert.match(captured.url.input.state, /^[0-9a-f-]{36}$/);
   assert.equal(typeof captured.opened, 'string');
   assert.equal(captured.exchange.code, 'auth-code');
   assert.equal(typeof captured.exchange.verifier, 'string');
@@ -58,7 +69,7 @@ test('reports unknown login methods instead of guessing', async () => {
       client: fakeClient(null, {}),
       store: memoryStore(),
       region: 'global',
-      hostedCallbackUrl: 'https://auth.example/desktop/callback',
+      authApiBaseUrl: 'https://auth.example',
       openBrowser: async () => {},
       method: 'nope',
     }),
@@ -73,15 +84,16 @@ test('reports a login outcome that needs another step instead of a missing token
     [{ status: 'sso_verification_required', verificationTicket: 'sso-ticket', channel: 'sms', targetMasked: '138****0000' }, /extra verification code/],
   ];
   for (const [outcome, message] of outcomes) {
-    const client = fakeClient(null, {});
+    const captured = {};
+    const client = fakeClient(null, captured);
     client.exchangeAuthorizationCode = async () => outcome;
     const store = memoryStore();
     const error = await runHostLogin({
       client,
       store,
       region: 'cn',
-      hostedCallbackUrl: 'https://auth.example/desktop/callback',
-      openBrowser: async () => {},
+      authApiBaseUrl: 'https://auth.example',
+      openBrowser: approveInBrowser(captured),
     }).then(() => null, (reason) => reason);
     assert.match(error?.message ?? '', message);
     assert.doesNotMatch(error.message, /ticket|0000/);
@@ -106,7 +118,7 @@ test('enterprise login uses the discovered SSO connection and persists only an o
   });
   client.logout = async () => {};
   const deps = { client, store, region: 'cn', organization: 'example.test',
-    hostedCallbackUrl: 'https://auth.example/desktop/callback', openBrowser: async () => {} };
+    authApiBaseUrl: 'https://auth.example', openBrowser: approveInBrowser(captured) };
   await assert.rejects(runHostLogin({ ...deps, method: 'other' }), /enterprise connection/);
   await assert.rejects(runHostLogin(deps), /organization membership/);
   assert.equal(store.records.size, 0);

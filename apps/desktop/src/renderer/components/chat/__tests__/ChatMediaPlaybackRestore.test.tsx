@@ -17,7 +17,10 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
 }));
 vi.mock('@/hooks/useRemoteMediaUrl', () => ({ useRemoteMediaUrl: (url: string) => url }));
 vi.mock('@/lib/mediaPlaybackBus', () => ({ registerMedia: () => () => undefined }));
-vi.mock('../ChatSessionFileContext', () => ({ useSessionFileOrigin: () => ({ kind: 'local' }) }));
+vi.mock('../ChatSessionFileContext', () => ({
+  useSessionFileOrigin: () => ({ kind: 'local' }),
+  useChatSessionFile: () => ({ workingDir: '', origin: { kind: 'local' } }),
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const track: ToolAudioTrack = {

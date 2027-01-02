@@ -30,7 +30,7 @@ import {
   memberLabel,
   type AudienceDraft,
 } from '@cindy/plugin-protocol/audience-draft';
-import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
+import { ghostPluginIconSource, type GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import { contributionErrorKey } from '../lib/useContributionPreview';
 import { PluginDetailHero } from '../PluginDetailHero';
 import { VersionStatusIcon } from '../PluginPublishVersions';
@@ -292,6 +292,8 @@ export function TeamPluginDetail({
   }
 
   const localPlugin = localPlugins.find((local) => local.ghostId === detail.ghostId) ?? null;
+  const teamIconUrl = teamPluginIconUrl(detail);
+  const localIconDataUrl = ghostPluginIconSource(localPlugin?.iconDataUrl);
   const market = teamMarketState(detail);
   const pending = teamPendingRelease(detail);
   const listing = teamListingActions(detail);
@@ -331,7 +333,8 @@ export function TeamPluginDetail({
   const nextAudience = audienceDialog ? audienceOf(audienceDialog.draft) : null;
   const audienceChanged = Boolean(nextAudience && audienceDialog &&
     !sameAuthorAudience(nextAudience, audienceOf(audienceDialog.base)));
-  const audienceSavable = audienceChanged && audienceDialog !== null && !audienceOverLimit(audienceDialog.draft);
+  const audienceLimit = audienceDialog ? audienceOverLimit(audienceDialog.draft) : null;
+  const audienceSavable = audienceChanged && audienceDialog !== null && !audienceLimit;
 
   const confirmListing = async (next: 'active' | 'disabled') => {
     const accepted = await confirmStill({
@@ -379,8 +382,9 @@ export function TeamPluginDetail({
     <>
       <header>
         <PluginDetailHero id={detail.id} name={detail.name}
-          iconDataUrl={teamPluginIconUrl(detail)}
-          placeholderIconDataUrl={localPlugin?.iconDataUrl}
+          iconDataUrl={teamIconUrl}
+          placeholderIconDataUrl={localIconDataUrl}
+          iconAbsent={!teamIconUrl && !localIconDataUrl}
           onIconLoadError={() => forgetTeamPluginIconUrl(detail)}
           versionLabel="listed" version={market.state === 'available' ? market.version : null}
           status={market.state === 'available' ? undefined : t(`${copy}.market.${market.state}`)}
@@ -585,7 +589,7 @@ export function TeamPluginDetail({
                 <p role="alert" className="text-13 leading-[1.54] text-[var(--text-secondary)]">{t(`${teamCopy}.audienceChangedElsewhere`)}</p>
               ) : null}
               {audienceDialog ? (
-                <AudienceEditor draft={audienceDialog.draft} api={api} disabled={busy === 'audience'} hideLegend
+                <AudienceEditor draft={audienceDialog.draft} overLimit={audienceLimit} api={api} disabled={busy === 'audience'} hideLegend
                   departments={departments} onNeedsDepartmentsChange={setEditorNeedsDepartments}
                   onChange={(draft) => setAudienceDialog((current) => current && { ...current, draft })} />
               ) : null}

@@ -69,6 +69,24 @@ describe('useBrowserWebviewSlotSync', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['hidden', 'unmounted'])('ignores pane reordering after the slot is %s', async (state) => {
+    const entry = browserWebviewPool.acquire('inactive');
+    const root = document.createElement('div');
+    root.dataset.layoutRoot = '';
+    document.body.appendChild(root);
+    const props = { tabId: 'inactive', wrapper: entry.wrapper, slotRect: makeRect(10, 20, 400, 500) };
+    const view = render(<SlotHarness {...props} visible />, { container: root });
+    const measure = vi.mocked(view.getByTestId('slot').getBoundingClientRect);
+    expect(entry.wrapper.dataset.poolPresentation).toBe('visible');
+    if (state === 'hidden') view.rerender(<SlotHarness {...props} visible={false} />);
+    else view.unmount();
+    measure.mockClear();
+    root.prepend(document.createElement('div'));
+    await Promise.resolve();
+    expect(measure).not.toHaveBeenCalled();
+    expect(entry.wrapper.dataset.poolPresentation).toBe('parked');
+  });
+
   it('projects to slot bounds when visible and parks at last visible size when hidden or zero-sized', () => {
     const entry = browserWebviewPool.acquire('tab-sync');
     const pool = entry.wrapper.parentElement!;

@@ -52,6 +52,11 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   toastError: vi.fn(),
+  openSideChatTab: vi.fn(async () => true),
+}));
+
+vi.mock('@/features/right-sidebar/lib/openSideChatTab', () => ({
+  openSideChatTab: mocks.openSideChatTab,
 }));
 
 vi.mock('@/lib/conversationSearchService', () => ({
@@ -61,7 +66,7 @@ vi.mock('@/lib/conversationSearchService', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'en' },
-    t: (key: string) => key.split('.').at(-1) ?? key,
+    t: (key: string) => key === 'chat.sideChat.title' ? 'sideChat' : (key.split('.').at(-1) ?? key),
   }),
 }));
 
@@ -157,21 +162,30 @@ function renderSearchResults({
     onMoveSession,
     projectOptions: [],
   });
-  const view = render(
+  const renderWith = (nextResults: ConversationSearchResultItem[]) => (
     <MemoryRouter>
       <Tooltip.Provider>
         <SearchResultsBody
           trimmed="Deploy"
           status="done"
-          results={results}
+          results={nextResults}
           statusFilter={statusFilter}
           taskMenu={taskMenu}
           onSelect={onSelect}
         />
       </Tooltip.Provider>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
-  return { view, onSelect, onAction, onRename, onTogglePin, onMoveSession };
+  const view = render(renderWith(results));
+  return {
+    view,
+    rerenderResults: (nextResults: ConversationSearchResultItem[]) => view.rerender(renderWith(nextResults)),
+    onSelect,
+    onAction,
+    onRename,
+    onTogglePin,
+    onMoveSession,
+  };
 }
 
 beforeEach(() => {
@@ -187,6 +201,7 @@ beforeEach(() => {
   mocks.deviceLinkInvoke.mockResolvedValue(null);
   mocks.deviceLinkOpenLink.mockResolvedValue(undefined);
   mocks.deviceLinkCloseLink.mockResolvedValue(undefined);
+  mocks.openSideChatTab.mockResolvedValue(true);
   mocks.openSessionInNewWindow.mockResolvedValue(undefined);
   mocks.openSessionInNewWindowIfDroppedOutside.mockResolvedValue(false);
   mocks.beginSessionDragPreview.mockResolvedValue(undefined);
@@ -279,12 +294,51 @@ describe('SearchResultTaskMenu', () => {
       'title',
       'moveToProject',
       'exportShare',
+      'sideChat',
       'openInNewWindowopenInNewWindowShortcutMac',
       'archived',
       'delete',
     ]);
     expect(onSelect).not.toHaveBeenCalled();
     expect(mocks.worktreeRemovalPreview).toHaveBeenCalledWith('task-1');
+  });
+
+  it('passes hydrated remote parent metadata to side chat for an uncached remote search hit', async () => {
+    const pinSpy = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
+    const item = makeResult({
+      id: 'same-id',
+      title: 'Deploy remote search task',
+      deviceLinkDeviceId: 'dev-remote',
+      deviceLinkDeviceName: 'Studio',
+    });
+    const remoteParent = {
+      ...buildFallbackSessionFromSearchSummary(item.session, 'connected'),
+      id: item.session.id,
+      source: 'desktop',
+      status: 'active',
+    } as Session;
+    mocks.deviceLinkInvoke.mockResolvedValue(remoteParent);
+    renderSearchResults({ results: [item], remoteStatuses: { 'dev-remote': 'connected' } });
+
+    const row = document.querySelector('[data-session-id="same-id"]') as HTMLElement;
+    fireEvent.contextMenu(row, { clientX: 45, clientY: 75 });
+    await waitFor(() => expect(mocks.deviceLinkInvoke).toHaveBeenCalledWith(
+      'dev-remote', 'local-db:sessions:get', ['same-id'],
+    ));
+    expect(pinSpy).not.toHaveBeenCalled();
+    const sideChat = await screen.findByRole('menuitem', { name: 'sideChat' });
+    await waitFor(() => expect(sideChat.getAttribute('data-disabled')).not.toBe('true'));
+    fireEvent.click(sideChat);
+
+    await waitFor(() => expect(mocks.openSideChatTab).toHaveBeenCalledWith('same-id', {
+      deviceId: 'dev-remote',
+      activateTargetSession: true,
+      parentSession: expect.objectContaining({
+        id: 'same-id',
+        status: 'active',
+        deviceLinkDeviceId: 'dev-remote',
+      }),
+    }));
   });
 
   it('excludes companion canonical and history private chats while allowing companion channel tasks', async () => {
@@ -471,9 +525,10 @@ describe('SearchResultTaskMenu', () => {
 
     const onlineRow = document.querySelector('[data-session-id="remote-online"]') as HTMLElement;
     fireEvent.contextMenu(onlineRow, { clientX: 40, clientY: 40 });
-    expect(pinSpy).toHaveBeenCalledWith('dev-online', 'remote-online');
+    expect(pinSpy).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'openInNewWindow' }));
     expect(mocks.openSessionInNewWindow).toHaveBeenCalledWith('remote-online', 'dev-online');
+    expect(pinSpy).not.toHaveBeenCalled();
 
     const offlineRow = document.querySelector('[data-session-id="remote-offline"]') as HTMLElement;
     fireEvent.contextMenu(offlineRow, { clientX: 40, clientY: 80 });
@@ -517,6 +572,7 @@ describe('SearchResultTaskMenu', () => {
       'rename',
       'muteNotifications',
       'moveToProject',
+      'sideChat',
       'openInNewWindow',
       'archived',
       'delete',
@@ -674,6 +730,225 @@ describe('SearchResultTaskMenu', () => {
     expect(document.querySelector('[data-session-id="local-del"]')).toBeNull();
     expect(document.querySelector('[data-session-id="remote-del"]')).toBeNull();
     expect(document.querySelector('[data-session-id="local-arch"]')).toBeNull();
+  });
+
+  it('keeps deleted rows hidden when slower remote results replace the visible result list', () => {
+    const localItem = makeResult({ id: 'local-del', title: 'Deploy local' });
+    const remoteItem = makeResult({
+      id: 'remote-del',
+      title: 'Deploy remote',
+      deviceLinkDeviceId: 'dev-b',
+      deviceLinkDeviceName: 'Remote Box',
+    });
+    const slowRemote = makeResult({
+      id: 'remote-late',
+      title: 'Deploy remote late',
+      deviceLinkDeviceId: 'dev-c',
+      deviceLinkDeviceName: 'Remote Box 2',
+    });
+
+    const { rerenderResults } = renderSearchResults({
+      results: [localItem, remoteItem],
+      liveSessions: [],
+    });
+
+    act(() => {
+      sessionsStore.patchLocal('local-del', { status: 'deleted' });
+      remoteProjectsStore.applyPatch('dev-b', 'remote-del', { status: 'deleted' });
+    });
+    expect(document.querySelector('[data-session-id="local-del"]')).toBeNull();
+    expect(document.querySelector('[data-session-id="remote-del"]')).toBeNull();
+
+    act(() => {
+      rerenderResults([localItem, remoteItem, slowRemote]);
+    });
+
+    expect(document.querySelector('[data-session-id="local-del"]')).toBeNull();
+    expect(document.querySelector('[data-session-id="remote-del"]')).toBeNull();
+    expect(document.querySelector('[data-session-id="remote-late"]')).not.toBeNull();
+  });
+
+  it('drops a stale local patch when its row leaves and later returns with new data', () => {
+    const item = makeResult({ id: 'local-stale-patch', title: 'Deploy initial' });
+    const other = makeResult({ id: 'local-stale-other', title: 'Deploy other' });
+    const { rerenderResults } = renderSearchResults({ results: [item], liveSessions: [] });
+
+    act(() => {
+      sessionsStore.patchLocal('local-stale-patch', { title: 'Deploy T1' });
+    });
+    expect(document.querySelector('[data-session-id="local-stale-patch"]')?.textContent).toContain('T1');
+
+    act(() => {
+      rerenderResults([other]);
+    });
+    act(() => {
+      sessionsStore.patchLocal('local-stale-patch', { title: 'Deploy T2' });
+    });
+    act(() => {
+      rerenderResults([
+        makeResult({ id: 'local-stale-patch', title: 'Deploy T2' }),
+        other,
+      ]);
+    });
+
+    const row = document.querySelector('[data-session-id="local-stale-patch"]');
+    expect(row?.textContent).toContain('T2');
+    expect(row?.textContent).not.toContain('T1');
+  });
+
+  it('drops a stale remote patch when its row leaves and later returns with new data', () => {
+    const item = makeResult({
+      id: 'remote-stale-patch',
+      title: 'Deploy initial',
+      deviceLinkDeviceId: 'dev-stale',
+      deviceLinkDeviceName: 'Stale Box',
+    });
+    const other = makeResult({ id: 'remote-stale-other', title: 'Deploy other' });
+    const { rerenderResults } = renderSearchResults({ results: [item], liveSessions: [] });
+
+    act(() => {
+      remoteProjectsStore.applyPatch('dev-stale', 'remote-stale-patch', { title: 'Deploy T1' });
+    });
+    expect(document.querySelector('[data-session-id="remote-stale-patch"]')?.textContent).toContain('T1');
+
+    act(() => {
+      rerenderResults([other]);
+    });
+    act(() => {
+      remoteProjectsStore.applyPatch('dev-stale', 'remote-stale-patch', { title: 'Deploy T2' });
+    });
+    act(() => {
+      rerenderResults([
+        makeResult({
+          id: 'remote-stale-patch',
+          title: 'Deploy T2',
+          deviceLinkDeviceId: 'dev-stale',
+          deviceLinkDeviceName: 'Stale Box',
+        }),
+        other,
+      ]);
+    });
+
+    const row = document.querySelector('[data-session-id="remote-stale-patch"]');
+    expect(row?.textContent).toContain('T2');
+    expect(row?.textContent).not.toContain('T1');
+  });
+
+  it('prefers fresh search results over stale patches after a missed mutation notification', () => {
+    const localItem = makeResult({ id: 'local-missed-patch', title: 'Deploy T0' });
+    const remoteItem = makeResult({
+      id: 'remote-missed-patch',
+      title: 'Deploy T0',
+      deviceLinkDeviceId: 'dev-missed',
+      deviceLinkDeviceName: 'Missed Box',
+    });
+    const { rerenderResults } = renderSearchResults({ results: [localItem, remoteItem], liveSessions: [] });
+
+    act(() => {
+      sessionsStore.patchLocal('local-missed-patch', { title: 'Deploy T1' });
+      remoteProjectsStore.applyPatch('dev-missed', 'remote-missed-patch', { title: 'Deploy T1' });
+    });
+    expect(document.querySelector('[data-session-id="local-missed-patch"]')?.textContent).toContain('T1');
+    expect(document.querySelector('[data-session-id="remote-missed-patch"]')?.textContent).toContain('T1');
+
+    act(() => {
+      rerenderResults([
+        makeResult({ id: 'local-missed-patch', title: 'Deploy T2' }),
+        makeResult({
+          id: 'remote-missed-patch',
+          title: 'Deploy T2',
+          deviceLinkDeviceId: 'dev-missed',
+          deviceLinkDeviceName: 'Missed Box',
+        }),
+      ]);
+    });
+
+    const localRow = document.querySelector('[data-session-id="local-missed-patch"]');
+    const remoteRow = document.querySelector('[data-session-id="remote-missed-patch"]');
+    expect(localRow?.textContent).toContain('T2');
+    expect(localRow?.textContent).not.toContain('T1');
+    expect(remoteRow?.textContent).toContain('T2');
+    expect(remoteRow?.textContent).not.toContain('T1');
+  });
+
+  it('restores a deleted local row after it becomes active while temporarily absent', () => {
+    const item = makeResult({ id: 'local-restore', title: 'Deploy restore' });
+    const other = makeResult({ id: 'local-restore-other', title: 'Deploy other' });
+    const { rerenderResults } = renderSearchResults({ results: [item, other], liveSessions: [] });
+
+    act(() => {
+      sessionsStore.patchLocal('local-restore', { status: 'deleted' });
+    });
+    expect(document.querySelector('[data-session-id="local-restore"]')).toBeNull();
+
+    act(() => {
+      rerenderResults([other]);
+    });
+    expect(document.querySelector('[data-session-id="local-restore"]')).toBeNull();
+
+    act(() => {
+      sessionsStore.patchLocal('local-restore', { status: 'active' });
+    });
+    act(() => {
+      rerenderResults([item, other]);
+    });
+    expect(document.querySelector('[data-session-id="local-restore"]')).not.toBeNull();
+  });
+
+  it('restores a deleted remote row after it becomes active while temporarily absent', () => {
+    const item = makeResult({
+      id: 'remote-restore',
+      title: 'Deploy restore',
+      deviceLinkDeviceId: 'dev-restore',
+      deviceLinkDeviceName: 'Restore Box',
+    });
+    const other = makeResult({ id: 'remote-restore-other', title: 'Deploy other' });
+    const { rerenderResults } = renderSearchResults({ results: [item, other], liveSessions: [] });
+
+    act(() => {
+      remoteProjectsStore.applyPatch('dev-restore', 'remote-restore', { status: 'deleted' });
+    });
+    expect(document.querySelector('[data-session-id="remote-restore"]')).toBeNull();
+
+    act(() => {
+      rerenderResults([other]);
+    });
+    expect(document.querySelector('[data-session-id="remote-restore"]')).toBeNull();
+
+    act(() => {
+      remoteProjectsStore.applyPatch('dev-restore', 'remote-restore', { status: 'active' });
+    });
+    act(() => {
+      rerenderResults([item, other]);
+    });
+    expect(document.querySelector('[data-session-id="remote-restore"]')).not.toBeNull();
+  });
+
+  it('keeps a remote row whose id was only deleted on another device', () => {
+    const onDevice = (deviceId: string) => makeResult({
+      id: 'remote-shared-id',
+      title: `Deploy ${deviceId}`,
+      deviceLinkDeviceId: deviceId,
+      deviceLinkDeviceName: deviceId,
+    });
+    const { rerenderResults } = renderSearchResults({ results: [onDevice('dev-a')], liveSessions: [] });
+
+    act(() => {
+      remoteProjectsStore.applyPatch('dev-a', 'remote-shared-id', { status: 'deleted' });
+    });
+    expect(document.querySelector('[data-session-id="remote-shared-id"]')).toBeNull();
+
+    act(() => {
+      rerenderResults([onDevice('dev-a'), onDevice('dev-b')]);
+    });
+    const rows = document.querySelectorAll('[data-session-id="remote-shared-id"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('dev-b');
+
+    act(() => {
+      remoteProjectsStore.applyPatch('dev-b', 'remote-shared-id', { status: 'active' });
+    });
+    expect(document.querySelectorAll('[data-session-id="remote-shared-id"]')).toHaveLength(1);
   });
 
   it('keeps tag editor and export dialogs inside the conversation search keepalive selector', async () => {

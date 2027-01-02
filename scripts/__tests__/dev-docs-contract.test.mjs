@@ -16,6 +16,7 @@ import {
 import { classifyCiChanges } from "../ci-changes.mjs";
 import { DESKTOP_VITEST_UNIT_INCLUDE } from "../ci-desktop-related.mjs";
 import { readAllFiles } from "../test-workspaces.mjs";
+import { DESKTOP_TYPECHECK_SHARDS } from "../../apps/desktop/scripts/typecheck-all.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const CONTRIBUTING_DOCS = ["CONTRIBUTING.md", "CONTRIBUTING.en.md"];
@@ -397,6 +398,20 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	assert.match(tcRenderer, /node scripts\/check-typecheck-shards\.mjs/);
 	assert.match(tcRenderer, /^          node scripts\/typecheck-shard\.mjs tsconfig\.renderer\.json$/m);
 	assert.doesNotMatch(tcRenderer, /max-old-space-size/);
+
+	const ciShards = (job) =>
+		[...job.matchAll(/^          node scripts\/typecheck-shard\.mjs (\S+)$/gm)].map((match) => match[1]);
+	const isRendererShard = (shard) => shard.startsWith("tsconfig.renderer");
+	assert.deepEqual(
+		ciShards(tcRenderer).sort(),
+		DESKTOP_TYPECHECK_SHARDS.filter(isRendererShard).sort(),
+		"Desktop renderer CI job must run every renderer typecheck shard",
+	);
+	assert.deepEqual(
+		ciShards(tcMain).sort(),
+		DESKTOP_TYPECHECK_SHARDS.filter((shard) => !isRendererShard(shard)).sort(),
+		"Desktop main CI job must run every main typecheck shard",
+	);
 
 	const tcMobile = workflowJob(workflow, "typecheck-mobile");
 	assert.ok(tcMobile, "client CI must run Mobile typecheck in parallel");

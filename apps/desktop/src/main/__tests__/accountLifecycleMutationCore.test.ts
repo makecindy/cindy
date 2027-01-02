@@ -97,6 +97,7 @@ it('bounds disk reads across 1000 auth snapshots and reloads on receipt invalida
   let generation = 1;
   const ports: Record<string, unknown> = {
     delegatedHostAuth: {}, currentUser: { id: 'a' }, accessToken: null, deviceId: 'device',
+    localSessionBlock: undefined,
     getActiveAppSession: () => ({ generation, mode: 'cloud' }), isOwnerChangeShellPending: () => false,
     decodeAccessTokenOrgSlug: () => undefined, accountDeletionRestoredNoticePending: false,
     credentialStoreHealth: { unavailable: false }, app: { getPath: () => 'data' },

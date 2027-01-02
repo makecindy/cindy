@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   sidebarLightboxMounts: 0,
   sidebarLightboxMountId: undefined as number | undefined,
   initGlobalListeners: vi.fn(),
+  syncActiveTurnsFromMain: vi.fn(),
   importTabSnapshot: vi.fn(),
 }));
 
@@ -114,7 +115,10 @@ vi.mock('@/hooks/useLocale', () => ({
   useLocale: () => ({ setDisplayLocale: vi.fn() }),
 }));
 vi.mock('@/lib/makerChatStore', () => ({
-  makerChatStore: { initGlobalListeners: mocks.initGlobalListeners },
+  makerChatStore: {
+    initGlobalListeners: mocks.initGlobalListeners,
+    syncActiveTurnsFromMain: mocks.syncActiveTurnsFromMain,
+  },
 }));
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),

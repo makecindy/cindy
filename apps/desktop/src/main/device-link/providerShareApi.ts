@@ -106,6 +106,12 @@ async function readProviderShareList<T>(received: boolean, read: () => Promise<T
     throw new ProviderShareListUnavailableError([], scope.isCurrent);
   }
 }
+let forceLegacyPredicate: ((providerId: string) => boolean) | null = null;
+
+export function setProviderShareForceLegacyPredicate(predicate: ((providerId: string) => boolean) | null): void {
+  forceLegacyPredicate = predicate;
+}
+
 const aliasProviderShareApi = createProviderShareAliasApi({
   legacy: legacyProviderShareApi,
   scoped: route => scopedApi(route),
@@ -125,6 +131,7 @@ const aliasProviderShareApi = createProviderShareAliasApi({
   deviceId: () => getDeviceId(),
   sha256Hex: value => sha256Hex(value),
   captureScope: () => captureScope(),
+  forceLegacyProvider: providerId => forceLegacyPredicate?.(providerId) === true,
 });
 export const providerShareApi: ProviderShareAliasApi = {
   ...aliasProviderShareApi,

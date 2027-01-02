@@ -50,6 +50,13 @@ describe('Hermes Bot failure reasons', () => {
     expect(classifyBotFailureReason(text)).toBe(expected);
   });
 
+  it('keeps Pi catalog misses in needs-attention when a subscription model disappears', () => {
+    const error = new Error("Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.");
+    const reason = classifyBotFailureReason(error);
+    expect(reason).toBe('missing_config');
+    expect(isBotFailureAttentionWorthy(reason)).toBe(true);
+  });
+
   it('passes typed codes through and does not classify bare incidental numbers', () => {
     expect(classifyBotFailureReason({ reason: 'delivery_timeout' })).toBe('delivery_timeout');
     expect(classifyBotFailureReason('gate failed at line 502')).toBe('unknown');

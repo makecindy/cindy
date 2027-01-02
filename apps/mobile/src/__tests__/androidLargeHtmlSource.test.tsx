@@ -98,29 +98,32 @@ vi.mock('@/i18n', () => ({
   i18n: { t: (key: string) => key },
 }));
 
-vi.mock('@/theme', () => ({
-  lineHeight: { bodyRelaxed: 24 },
-  spacing: { lg: 16 },
-  textStyles: { body: {} },
-  useTheme: () => ({
-    mode: 'light',
-    colors: {
-      border: '#ddd',
-      surface: '#fff',
-      surfaceElevated: '#fff',
-      surfaceChip: '#eee',
-      chatInlineCodeText: '#111',
-      textPrimary: '#111',
-      textSecondary: '#666',
-      syntaxComment: '#888',
-      syntaxFunction: '#333',
-      syntaxKeyword: '#444',
-      syntaxNumber: '#555',
-      syntaxProperty: '#666',
-      syntaxString: '#777',
-    },
-  }),
-}));
+vi.mock('@/theme', () => {
+  const colors = {
+    border: '#ddd',
+    errorText: '#111',
+    surface: '#fff',
+    surfaceElevated: '#fff',
+    surfaceChip: '#eee',
+    chatInlineCodeText: '#111',
+    textPrimary: '#111',
+    textSecondary: '#666',
+    syntaxComment: '#888',
+    syntaxFunction: '#333',
+    syntaxKeyword: '#444',
+    syntaxNumber: '#555',
+    syntaxProperty: '#666',
+    syntaxString: '#777',
+  };
+  return {
+    lineHeight: { bodyRelaxed: 24, caption: 16 },
+    spacing: { xs: 4, lg: 16 },
+    typeScale: { body: 15, footnote: 12 },
+    textStyles: { body: {} },
+    useTheme: () => ({ mode: 'light', colors }),
+    useThemedStyles: <T,>(make: (c: typeof colors) => T) => make(colors),
+  };
+});
 
 vi.mock('@/theme/tokens', () => ({
   lightColors: {

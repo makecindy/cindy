@@ -41,6 +41,7 @@ export function useRuns(
   const [error, setError] = useState<string | null>(null);
 
   const latestFetchIdRef = useRef(0);
+  const errorCacheKeyRef = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     const owner = getDataOwnerGeneration();
@@ -52,6 +53,7 @@ export function useRuns(
       setRunsDeviceId(null);
       setRunsItemKey(null);
       setLoading(false);
+      errorCacheKeyRef.current = null;
       setError(null);
       setHasLoaded(false);
       return;
@@ -64,6 +66,10 @@ export function useRuns(
       setRunsItemKey(targetKey);
       setHasLoaded(true);
       setLoading(false);
+      if (errorCacheKeyRef.current !== cacheKey) {
+        errorCacheKeyRef.current = null;
+        setError(null);
+      }
     } else {
       setLoading(true);
     }
@@ -75,9 +81,12 @@ export function useRuns(
       setRunsScheduleId(scheduleId);
       setRunsDeviceId(deviceId);
       setRunsItemKey(targetKey);
+      errorCacheKeyRef.current = null;
       setError(null);
     } catch (e) {
       if (latestFetchIdRef.current !== fetchId || !isDataOwnerGenerationCurrent(owner)) return;
+      setRuns(scheduleRunsCache.get(cacheKey, owner) ?? []);
+      errorCacheKeyRef.current = cacheKey;
       setError(e instanceof Error ? e.message : String(e));
       setRunsScheduleId(scheduleId);
       setRunsDeviceId(deviceId);

@@ -1,7 +1,7 @@
 import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { isTeammateProjectIgnoreReady } from './botProjectGitignore.js';
 import { createGlobalMemoryTidyCoordinator, type GlobalMemoryTidyCoordinatorDeps } from './globalMemoryTidy.js';
-import { countHumanMessagesSince, hasConcurrentTeammateActivity } from './memoryTidyQueriesCore.js';
+import { countHumanMessagesSince, hasConcurrentTeammateActivity, hasRunningTeammateTask } from './memoryTidyQueriesCore.js';
 import { executeGlobalTidyPrompt, type TidyTurnResources } from './memoryTidyTurnCore.js';
 
 interface TidyRuntimePorts {
@@ -9,6 +9,7 @@ interface TidyRuntimePorts {
   assertCurrent(root: string): void;
   assertWritable?(): void;
   listLocalTeammates: GlobalMemoryTidyCoordinatorDeps['listLocalTeammates'];
+  getRunningSessionChecker?(): ((sessionId: string) => boolean) | null;
   globalSkillsDir: string;
   scheduled?: GlobalMemoryTidyCoordinatorDeps['scheduled'];
   turn: Omit<TidyTurnResources, 'assertCurrent' | 'assertCleanupCurrent'>;
@@ -25,6 +26,11 @@ export function createGlobalMemoryTidyRuntime(ports: TidyRuntimePorts) {
     listLocalTeammates: ports.listLocalTeammates,
     countHumanMessages: countHumanMessagesSince,
     hasConcurrentActivity: hasConcurrentTeammateActivity,
+    hasRunningActivity(botId, workspace, excludeSessionId) {
+      const checker = ports.getRunningSessionChecker?.();
+      if (!checker) return Promise.resolve(true);
+      return hasRunningTeammateTask(botId, workspace, checker, excludeSessionId);
+    },
     globalSkillsDir: ports.globalSkillsDir,
     scheduled: ports.scheduled,
     log: ports.log,

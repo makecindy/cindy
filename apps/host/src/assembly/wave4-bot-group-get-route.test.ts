@@ -20,7 +20,7 @@ import { createRoomFixture } from './wave4-group-rooms.fixture.js';
 const channel = 'maker:bot-group:get';
 const settled = 700;
 
-function fixture(context: TestContext) {
+function fixture(context: TestContext, topicRename?: boolean) {
   return createRoomFixture(context, (instanceId, parent) => {
     announceHostWindowKey({ instanceId, baseUrl: 'http://127.0.0.1', token: randomUUID() }, parent);
   }, (role, deny) => {
@@ -36,7 +36,7 @@ function fixture(context: TestContext) {
       const proof = roles.open(doc.id, doc.abort.signal, stream, { ...owner, canEnterApp: true }, born, () => true);
       return proof?.metadata;
     } };
-  }, { includeProposedPlan: true });
+  }, { includeProposedPlan: true, topicRename });
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -80,6 +80,22 @@ function roomHistory(f: Fixture) {
 
 const sequences = (result: { body: { result: { group: { messages: Array<{ sequence: number }> } } } }) =>
   result.body.result.group.messages.map(message => message.sequence);
+
+for (const supported of [true, false]) {
+  test(`Host projects topic rename on the group page and untitled thread root (supported=${supported})`, async t => {
+    const f = await fixture(t, supported);
+    const { win, get } = await opened(f, 'main');
+    const group = (await get(f.groupId)).body.result.group;
+    const detail = (await win.room('maker:chat-server:thread', { groupId: f.groupId, rootId: f.rootId })).body.result;
+    assert.equal(group.supportsTopicRename, supported || undefined);
+    assert.equal(group.chatMode, 'topic');
+    assert.equal(detail.root.id, f.rootId);
+    assert.equal(detail.root.content, 'Topic');
+    assert.equal(detail.replies[0].canRenameTopic, undefined);
+    assert.deepEqual([group.messages[0].canRenameTopic, detail.root.canRenameTopic],
+      supported ? [true, true] : [undefined, undefined]);
+  });
+}
 
 test('the original window reads through the Host route: latest and older pages, offline cache, and isolated private chats', async t => {
   const f = await fixture(t);

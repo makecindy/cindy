@@ -123,6 +123,64 @@ describe('logger mainSlot synchronous flush on fatal/shutdown hot path', () => {
     }
   });
 
+  it('bounds repeated Node timer warnings by monotonic time without hiding other errors', async () => {
+    // reset-modules: initLogger installs process-wide console handlers once.
+    vi.resetModules();
+    trackRealLogStreams();
+    const logger = await import('../logger.js');
+    logger.initLogger({ isDev: false, level: 'info', logDir, version: 'test' });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(10);
+    try {
+      for (let i = 0; i < 1000; i++) {
+        console.error(`(node:123) TimeoutOverflowWarning: ${3_000_000_000 - i} does not fit into a 32-bit signed integer.\nTimeout duration was set to 1.`);
+      }
+      console.error('(node:123) DeprecationWarning: unrelated');
+      console.error('unexpected timer error');
+      clock.mockReturnValue(60_010);
+      console.error('(node:123) TimeoutOverflowWarning: next window');
+      logger.createLogger('process').fatal('fatal after warning burst');
+      logger.flushMainLogSync({ enterSyncMode: true });
+      const content = fs.readFileSync(logger.getCurrentMainLogPath(), 'utf8');
+      expect(content.match(/TimeoutOverflowWarning:/g)).toHaveLength(2);
+      expect(content).toContain('suppressed=999');
+      expect(content).toContain('DeprecationWarning: unrelated');
+      expect(content).toContain('unexpected timer error');
+      expect(content).toContain('fatal after warning burst');
+      expect(content.length).toBeLessThan(4096);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('bounds a high-frequency warning flood with folded counts and a daily byte cap while keeping fatal records', async () => {
+    // reset-modules: initLogger installs process-wide console handlers once.
+    vi.resetModules();
+    trackRealLogStreams();
+    const logger = await import('../logger.js');
+    logger.__testing.setMainLogDayByteLimit(4_096);
+    logger.initLogger({ isDev: false, level: 'info', logDir, version: 'test' });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(10);
+    try {
+      for (let i = 0; i < 20_000; i++) {
+        console.error(`(node:123) TimeoutOverflowWarning: ${3_000_000_000 - i} does not fit into a 32-bit signed integer.`);
+      }
+      const log = logger.createLogger('flood');
+      for (let i = 0; i < 5_000; i++) log.warn('file watcher overloaded');
+      for (let i = 0; i < 5_000; i++) log.warn(`distinct warning ${i} ${'x'.repeat(200)}`);
+      log.fatal('fatal survives warning flood');
+      logger.flushMainLogSync({ enterSyncMode: true });
+      const logPath = logger.getCurrentMainLogPath();
+      const content = fs.readFileSync(logPath, 'utf8');
+      expect(content.match(/TimeoutOverflowWarning:/g)).toHaveLength(1);
+      expect(content.match(/file watcher overloaded/g)).toHaveLength(1);
+      expect(content).toContain('main log day size limit (4096 bytes) reached; dropping non-fatal records');
+      expect(content).toContain('fatal survives warning flood');
+      expect(fs.statSync(logPath).size).toBeLessThanOrEqual(4_096 + 1_024);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('flushes same-turn fatal and shutdown logs synchronously without duplicates and preserves record boundaries for collectLogs', async () => {
     // reset-modules: initLogger() is one-shot per process and enterSyncMode permanently latches the module.
     vi.resetModules();

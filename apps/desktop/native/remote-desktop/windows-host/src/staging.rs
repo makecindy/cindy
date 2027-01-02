@@ -195,11 +195,7 @@ pub fn stage_from_verified(
         format!(
             "{}{}",
             installation.install.to_string_lossy(),
-            if installation.development {
-                "\ndevelopment"
-            } else {
-                ""
-            }
+            installation.consent.record()
         )
         .as_bytes(),
         &file_rights,

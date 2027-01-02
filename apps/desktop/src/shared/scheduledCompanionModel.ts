@@ -10,8 +10,8 @@ type ScheduledModelOverride = {
 };
 
 export function effectiveScheduledTargetModel<T extends ScheduledModelOverride>(selection: T, groupExists: boolean): T {
-  if (selection.executionMode === 'script' || !selection.modelGroup?.trim() || !groupExists) return selection;
-  return { ...selection, model: undefined, providerId: undefined, effort: undefined,
+  if (selection.executionMode === 'script' || !selection.modelGroup?.trim()) return selection;
+  return { ...selection, ...(!groupExists ? { modelGroup: undefined } : {}), model: undefined, providerId: undefined, effort: undefined,
     fastMode: undefined, modelAgentKind: undefined, modelAgentDeviceId: undefined };
 }
 

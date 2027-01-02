@@ -56,6 +56,57 @@ afterEach(() => {
 });
 
 describe('Toast action', () => {
+  it('renders an inline close control on a titleless persistent toast and replaces a single slot by id', () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    toast.error('Save failed 1', { duration: 0 });
+    toast.error('Save failed 2', { duration: 0 });
+    const firstId = toast.info('2 remote providers pending', {
+      id: 'provider-share-invitations',
+      duration: 0,
+      dismissLabel: 'Dismiss',
+      action: { label: 'Review', onClick: vi.fn() },
+      onClose,
+    });
+    const secondId = toast.info('3 remote providers pending', {
+      id: 'provider-share-invitations',
+      duration: 0,
+      dismissLabel: 'Dismiss',
+      action: { label: 'Review', onClick: vi.fn() },
+      onClose,
+    });
+    const thirdId = toast.info('4 remote providers pending', {
+      id: 'provider-share-invitations',
+      duration: 0,
+      dismissLabel: 'Dismiss',
+      action: { label: 'Review', onClick: vi.fn() },
+      onClose,
+    });
+    expect(firstId).toBe('provider-share-invitations');
+    expect(secondId).toBe('provider-share-invitations');
+    expect(thirdId).toBe('provider-share-invitations');
+    expect(getToastSnapshot()).toHaveLength(3);
+    expect(getToastSnapshot().filter((item) => item.id === 'provider-share-invitations')).toHaveLength(1);
+    expect(getToastSnapshot().find((item) => item.id === 'provider-share-invitations')?.message).toBe('4 remote providers pending');
+
+    const item = getToastSnapshot().find((candidate) => candidate.id === 'provider-share-invitations')!;
+    render(<Toast item={item} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(getToastSnapshot().find((candidate) => candidate.id === 'provider-share-invitations')?.exiting).toBe(true);
+
+    toast.info('5 remote providers pending', {
+      id: 'provider-share-invitations',
+      duration: 0,
+      dismissLabel: 'Dismiss',
+      action: { label: 'Review', onClick: vi.fn() },
+    });
+    vi.advanceTimersByTime(400);
+    expect(onClose).toHaveBeenCalledOnce();
+    const revived = getToastSnapshot().find((candidate) => candidate.id === 'provider-share-invitations');
+    expect(revived?.exiting).toBe(false);
+    expect(revived?.message).toBe('5 remote providers pending');
+  });
+
   it('blocks disabled recovery actions and enables them when the operation finishes', () => {
     const onClick = vi.fn();
     const id = toast.info('Saved changes', { duration: 0, action: { label: 'Restore', onClick, disabled: true } });

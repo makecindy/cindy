@@ -6,7 +6,13 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import { noteSessionHidden } from '../../../../desktop/src/main/localDb/sessionFlagRegistry.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { teammateWorkspaceDir } from '../../../../desktop/src/main/maker-ipc/botProjectMemory.js';
-import { isMemoryTidyCadence, selectLocalTidyRoute } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
+import {
+  isMemoryTidyCadence,
+  resolveLocalTidyRoutes,
+  type LocalTidyInspection,
+  type TidyModelAvailabilityReader,
+} from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
+import { isValidTidyRunId } from '../../../../desktop/src/main/maker-ipc/memoryTidyChangesCore.js';
 import { createGlobalMemoryTidyRuntime } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidyRuntimeCore.js';
 import type { TidyTurnResources } from '../../../../desktop/src/main/maker-ipc/memoryTidyTurnCore.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
@@ -22,7 +28,9 @@ interface MaintenanceGrant {
 
 interface MaintenancePorts {
   getMaker: TidyTurnResources['getMaker'];
-  inspectModel?(): Promise<Parameters<typeof selectLocalTidyRoute>[0]>;
+  getRunningSessionChecker?(): ((sessionId: string) => boolean) | null;
+  inspectModel?(): Promise<LocalTidyInspection | null>;
+  readSubscriptionPoolModelAvailability: TidyModelAvailabilityReader;
   demotedBotIds(): readonly string[];
   policyChanged(): void;
   sessionPatched(id: string, patch: { hiddenAt?: string; status?: 'archived'; updatedAt?: string }): void;
@@ -30,6 +38,8 @@ interface MaintenancePorts {
 }
 
 export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
+  if (typeof ports.readSubscriptionPoolModelAvailability !== 'function')
+    throwIpcError('PRECONDITION_FAILED', 'Tidy quota availability reader unavailable');
   const db = getCurrentDbClientSnapshot();
   const owner = activeOwnerScopeKey();
   const profile = getUserDataDir();
@@ -70,6 +80,7 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     readOwnerRoot: () => { authorized(); return root; },
     assertCurrent: authorized,
     assertWritable: writable,
+    getRunningSessionChecker: ports.getRunningSessionChecker,
     log: ports.log,
     globalSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
     async scheduled(run) {
@@ -98,10 +109,15 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     },
     turn: {
       getMaker: ports.getMaker,
-      async resolveRoute() {
+      async resolveRoutes() {
         const inspected = await inspectModel()();
         writable();
-        return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(owner));
+        return resolveLocalTidyRoutes(
+          inspected,
+          getSelectedNewMakerRoute(owner),
+          (providerId, model) => ports.readSubscriptionPoolModelAvailability(providerId, model),
+          writable,
+        );
       },
       async hide(id) {
         const now = Date.now();
@@ -145,6 +161,14 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     'maker:memory:tidy-run': (grant: MaintenanceGrant) => admitted(grant, () => {
       inspectModel();
       return coordinator.run({ manual: true });
+    }),
+    'maker:memory:tidy-run-detail': (grant: MaintenanceGrant, runId: unknown) => admitted(grant, () => {
+      if (!isValidTidyRunId(runId)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy run id');
+      return coordinator.getRunChangeDetail(runId);
+    }),
+    'maker:memory:tidy-run-undo': (grant: MaintenanceGrant, runId: unknown) => admitted(grant, () => {
+      if (!isValidTidyRunId(runId)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy run id');
+      return coordinator.undoRun(runId);
     }),
     startTidy(grant: () => MaintenanceGrant) {
       inspectModel();

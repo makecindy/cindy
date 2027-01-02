@@ -3,12 +3,14 @@ import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-s
 import { GhostPreviewSlot } from '../../../../desktop/src/main/cindy-brain/previewSlot.js';
 import { GhostScheduleSlot } from '../../../../desktop/src/main/cindy-brain/scheduleSlot.js';
 import { GhostTaskViewSlot } from '../../../../desktop/src/main/cindy-brain/taskViewSlot.js';
-import type {
-  GhostPipePreviewResult,
-  GhostPipeScheduleDraftResult,
-  GhostPipeTaskViewResult,
-  InstalledGhost,
+import {
+  ghostPreviewUrlAllowed,
+  type GhostPipePreviewResult,
+  type GhostPipeScheduleDraftResult,
+  type GhostPipeTaskViewResult,
+  type InstalledGhost,
 } from '../../../../desktop/src/shared/ghost.js';
+import type { PluginPreviewRecord } from '../../../../desktop/src/main/loopback-tunnel/pluginPreviewAddresses.js';
 import type { HostPromptDocumentTarget } from '../../host-confirmations.js';
 
 export const HOST_PLUGIN_SCHEDULE_DRAFT_CHANNEL = 'ghosts:schedule-draft';
@@ -25,6 +27,7 @@ export interface HostPluginWindowOpenCall {
 export interface HostPluginWindowOpensPorts {
   selectMainDocument(): HostPromptDocumentTarget | null;
   readOwnerStamp(): HostIpcOwnerStamp | null;
+  rememberPreview?(record: PluginPreviewRecord): void;
   now?(): number;
   newRequestId?(): string;
   log?: {
@@ -49,6 +52,14 @@ interface ActiveCall {
 }
 
 const UNAVAILABLE = { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'The original Cindy window is unavailable' };
+const UNSUPPORTED_MOBILE = { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'This Host cannot open a desktop window from a phone plugin page' };
+
+function hasMobilePageId(payload: unknown): boolean {
+  return Boolean(
+    payload && typeof payload === 'object' && 'mobilePageId' in payload &&
+      (payload as { mobilePageId?: unknown }).mobilePageId !== undefined,
+  );
+}
 
 export function createHostPluginWindowOpens(ports: HostPluginWindowOpensPorts): HostPluginWindowOpens {
   let active: ActiveCall | null = null;
@@ -109,6 +120,20 @@ export function createHostPluginWindowOpens(ports: HostPluginWindowOpensPorts): 
     getGhost,
     focusedSessionId,
     broadcast: payload => deliver(HOST_PLUGIN_PREVIEW_OPEN_CHANNEL, payload),
+    remember: ({ sessionId, url, linkedOrigins }) => {
+      if (!active) return;
+      const { id, owner, call } = active;
+      ports.rememberPreview?.({
+        sessionId, url, linkedOrigins,
+        isCurrent: () => {
+          const ghost = call.getGhost(id);
+          const current = ports.readOwnerStamp();
+          return !!current && matchesHostIpcOwnerStamp(current, owner)
+            && ghost?.enabled === true
+            && [url, ...linkedOrigins].every((address) => ghostPreviewUrlAllowed(ghost.manifest, address));
+        },
+      });
+    },
     ...(ports.now ? { now: ports.now } : {}),
     ...(ports.log ? { log: ports.log } : {}),
   });
@@ -128,10 +153,16 @@ export function createHostPluginWindowOpens(ports: HostPluginWindowOpensPorts): 
 
   return {
     handleScheduleRequest: (id, payload, call) =>
-      run(id, call, true, () => schedule.handleRequest(id, payload), UNAVAILABLE),
+      hasMobilePageId(payload)
+        ? UNSUPPORTED_MOBILE
+        : run(id, call, true, () => schedule.handleRequest(id, payload), UNAVAILABLE),
     handleTaskViewRequest: (id, payload, call) =>
-      run(id, call, false, () => taskView.handleRequest(id, payload), UNAVAILABLE),
+      hasMobilePageId(payload)
+        ? UNSUPPORTED_MOBILE
+        : run(id, call, false, () => taskView.handleRequest(id, payload), UNAVAILABLE),
     handlePreviewRequest: (id, payload, call) =>
-      run(id, call, false, () => preview.handleRequest(id, payload), UNAVAILABLE),
+      hasMobilePageId(payload)
+        ? UNSUPPORTED_MOBILE
+        : run(id, call, false, () => preview.handleRequest(id, payload), UNAVAILABLE),
   };
 }

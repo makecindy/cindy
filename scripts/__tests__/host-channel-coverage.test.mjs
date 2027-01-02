@@ -151,6 +151,7 @@ test('distinguishes same-name invoke, one-way event, and synchronous mirror regi
 test('B rules are final; A rules turn into two-phase C when the handler uses a window API', () => {
   assert.equal(owner({ channel: 'clipboard:copy-text', file: main('bootstrap-electron.ts'), gui: ['clipboard'] }), 'B');
   assert.equal(owner({ channel: 'worktree:open-multibox-ui', file: main('worktree/index.ts') }), 'B');
+  assert.equal(owner({ channel: 'companion-import:open-grok-bot', file: main('bot-import/registration.ts') }), 'C:window');
   assert.equal(owner({ channel: 'ai-virtual-display:status', file: main('ai-virtual-display/index.ts') }), 'B');
   assert.equal(owner({ channel: 'anything', file: main('voice-input/index.ts') }), 'B');
   assert.equal(owner({ channel: 'ghost-page:pick-model', file: main('cindy-brain/x.ts'), perWebContents: true }), 'B');
@@ -215,7 +216,7 @@ test('local window and device settings keep their real owner', () => {
   assert.equal(owner({ channel: 'process-monitor:unsubscribe', file: main('process-monitor/ipc.ts') }), 'C:window');
   assert.equal(owner({ channel: 'maker:settings:navigate', file: main('settingsNavigationIpc.ts') }), 'C:two-phase');
   assert.equal(owner({ channel: 'local-agent:connections', file: main('bootstrap-electron.ts') }), 'A');
-  for (const channel of ['maker:chat:display-cache', 'maker:sync-new-maker-draft', 'appearance-settings:get', 'check-environment',
+  for (const channel of ['maker:chat:display-cache', 'appearance-settings:get', 'check-environment',
     'legacy-migration:get-state', 'local-themes:list', 'app:ready-for-bot', 'safe-storage-read', 'local-db:ensure-ready']) {
     assert.equal(owner({ channel, file: main('bootstrap-electron.ts') }), 'W', channel);
   }
@@ -237,9 +238,10 @@ test('completed companion, review and draft device invokes require a bound provi
   const companion = ['caps', 'targets', 'hand-over', 'flush'].map(name => `maker:companion-cloud:${name}`);
   const draft = 'maker:composer-draft:get';
   const review = 'git-review:remote-op';
+  const files = 'file-browser:remote-op';
   const live = 'maker:companion-live:read';
-  const rows = [live, ...companion, draft, review].map(channel => {
-    const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : 'maker-ipc/register.ts') };
+  const rows = [live, ...companion, draft, review, files].map(channel => {
+    const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : channel === files ? 'file-browser/device-op.ts' : 'maker-ipc/register.ts') };
     const classification = classify(registration, contract);
     assert.equal(classification.sub, 'device-link', channel);
     assert.equal(isDebt(classification), false);
@@ -270,6 +272,14 @@ test('completed companion, review and draft device invokes require a bound provi
     ['agent/deviceReviewTransportCore.ts', 'receipt.valid()', 'true', [review]],
     ['agent/deviceReviewTransportCore.ts', '{ isAuthorized, revokedPayload: denied }', 'guard', [review]],
     ['assembly/git-review-commands-stage5.ts', 'isGitReviewReadOp(args?.op)', 'true', [review]],
+    ['device-link.ts', 'deviceFiles.transport(client)', 'client', [files]],
+    ['device-link.ts', 'assertWritable: refuseWhileHeld', 'assertWritable() {}', [files]],
+    ['device-link.ts', 'deviceFiles.dispose()', 'noop()', [files]],
+    ['assembly/wiring/worktrees.ts', 'wireDeviceFileSource(ports)', 'wireDeviceFileSource(other)', [files]],
+    ['assembly/device-file-browser.ts', 'registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, files.invoke)', 'registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, other)', [files]],
+    ['assembly/device-file-browser.ts', 'setTopicsReleasedListener(files.released)', 'noop()', [files]],
+    ['agent/deviceFileBrowserCore.ts', 'arrival.assertWritable()', 'noop()', [files]],
+    ['agent/deviceFileBrowserCore.ts', 'await assertReachable(ports.profileDir, arrival.ownerId, workdir', 'await noop(ports.profileDir, arrival.ownerId, workdir', [files]],
     ['agent/composer-drafts.ts', 'store.get(sessionKey, true)', 'store.get(sessionKey)', [draft]],
     ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
   ]) {
@@ -473,14 +483,15 @@ test('counts exactly the plugin sync mirrors whose Host reads and writers are al
   const { values, unresolved } = hostGhostMirrorChannels(program.getSourceFile(mirrorsFile), checker, contract);
   assert.deepEqual(unresolved, []);
   assert.deepEqual(values.sort(), [
-    'sync:ghosts:errand-prefs', 'sync:ghosts:recent-usage', 'sync:ghosts:recommendations', 'sync:ghosts:workdir-prefs',
+    'sync:ghosts:builtin-status', 'sync:ghosts:errand-prefs', 'sync:ghosts:recent-usage',
+    'sync:ghosts:recommendations', 'sync:ghosts:unread', 'sync:ghosts:workdir-prefs',
   ]);
   for (const channel of ['ghosts:unread', 'ghosts:builtin-status']) {
-    assert.equal(owner({ channel, sync: true, file: main('cindy-brain/index.ts') }, new Set([...contract, ...values])), 'S:mirror');
+    assert.equal(owner({ channel, sync: true, file: main('cindy-brain/index.ts') }, new Set([...contract, ...values])), 'contract');
   }
 });
 
-test('the generated contract counts the Host-served plugin mirrors and leaves the roster-gated ones out', () => {
+test('the generated contract counts all Host-served plugin mirrors once roster writers are registered', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
   const mainDir = path.join(root, 'apps/desktop/src/main');
@@ -493,10 +504,12 @@ test('the generated contract counts the Host-served plugin mirrors and leaves th
   const program = ts.createProgram(files, { noResolve: true, lib: ['lib.es2022.d.ts'], types: [], target: ts.ScriptTarget.ESNext });
   const checker = program.getTypeChecker();
   const contract = readContract(program, checker, createConstResolver(checker).constValues);
-  for (const channel of ['ghosts:recommendations', 'ghosts:recent-usage', 'ghosts:workdir-prefs', 'ghosts:errand-prefs']) {
+  for (const channel of [
+    'ghosts:recommendations', 'ghosts:recent-usage', 'ghosts:unread',
+    'ghosts:builtin-status', 'ghosts:workdir-prefs', 'ghosts:errand-prefs',
+  ]) {
     assert.ok(contract.has(`sync:${channel}`), channel);
   }
-  for (const channel of ['ghosts:unread', 'ghosts:builtin-status']) assert.ok(!contract.has(`sync:${channel}`), channel);
 });
 
 test('a mirror counts only when every required channel is in the contract, and an unreadable requirement fails generation', () => {
@@ -1800,32 +1813,64 @@ test('the real ghost development entry requires the unpackaged Electron app in e
   assert.equal(owner({ ...row, channel: channel + '-other' }), 'A');
 });
 
-test('the real ghost-pipe:ping entry requires the attached-mode ownership guard while ghost-pipe:send stays A', () => {
-  const file = 'cindy-brain/index.ts', channel = 'ghost-pipe:ping';
+test('the real ghost-pipe:ping and ghost-pipe:send entries require the attached-mode ownership guard', () => {
+  const file = 'cindy-brain/index.ts';
   const source = fs.readFileSync(new URL('../../' + main(file), import.meta.url), 'utf8');
   const scanned = scanDesktopFixture(source, file).rows;
-  assert.equal(scanned.find(row => row.channel === channel)?.category, 'B');
-  assert.equal(scanned.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
-  const category = text => scanDesktopFixture(text, file).rows.find(row => row.channel === channel)?.category;
   const imports = "import { ipcMain } from 'electron';\n"
     + "import { isHostClientMode } from '../host-client-mode.js';\n"
     + "import { assertEmbeddedPluginPipeOwner } from './pluginPipeOwnershipCore.js';\n";
-  const guarded = "ipcMain.handle('ghost-pipe:ping', () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; });";
-  assert.equal(category(imports + guarded), 'B');
-  for (const body of [
-    "ipcMain.handle('ghost-pipe:ping', () => ({ ok: true }));",
-    "ipcMain.handle('ghost-pipe:ping', () => { assertEmbeddedPluginPipeOwner(false); return { ok: true }; });",
-    "ipcMain.handle('ghost-pipe:ping', () => { const x = 1; assertEmbeddedPluginPipeOwner(isHostClientMode()); return x; });",
-    guarded + "\nipcMain.handle('ghost-pipe:ping', () => ({ ok: true }));",
-    '{ const isHostClientMode = () => false; ' + guarded + ' }',
-    '{ const assertEmbeddedPluginPipeOwner = () => {}; ' + guarded + ' }',
-  ]) {
-    assert.equal(category(imports + body), 'A', body);
+  for (const channel of ['ghost-pipe:ping', 'ghost-pipe:send']) {
+    assert.equal(scanned.find(row => row.channel === channel)?.category, 'B', channel);
+    const category = text => scanDesktopFixture(text, file).rows.find(row => row.channel === channel)?.category;
+    const guarded = `ipcMain.handle('${channel}', () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; });`;
+    assert.equal(category(imports + guarded), 'B', channel);
+    for (const body of [
+      `ipcMain.handle('${channel}', () => ({ ok: true }));`,
+      `ipcMain.handle('${channel}', () => { assertEmbeddedPluginPipeOwner(false); return { ok: true }; });`,
+      `ipcMain.handle('${channel}', () => { const x = 1; assertEmbeddedPluginPipeOwner(isHostClientMode()); return x; });`,
+      `${guarded}\nipcMain.handle('${channel}', () => ({ ok: true }));`,
+      '{ const isHostClientMode = () => false; ' + guarded + ' }',
+      '{ const assertEmbeddedPluginPipeOwner = () => {}; ' + guarded + ' }',
+    ]) {
+      assert.equal(category(imports + body), 'A', `${channel}: ${body}`);
+    }
+    const row = { file: main(file), channel, embeddedPluginPipeOnly: true };
+    assert.equal(owner({ ...row, kind: 'event' }), 'A', channel);
+    assert.equal(owner({ ...row, file: main('other.ts') }), 'A', channel);
+    assert.equal(owner({ ...row, channel: 'ghost-pipe:other' }), 'A', channel);
   }
-  const row = { file: main(file), channel, embeddedPluginPipeOnly: true };
-  assert.equal(owner({ ...row, kind: 'event' }), 'A');
-  assert.equal(owner({ ...row, file: main('other.ts') }), 'A');
-  assert.equal(owner({ ...row, channel: 'ghost-pipe:send' }), 'A');
+  const realWithoutSendGuard = source.replace(
+    /ipcMain\.handle\('ghost-pipe:send', async \(event, payload: unknown\) => \{\r?\n\s*assertEmbeddedPluginPipeOwner\(isHostClientMode\(\)\);/,
+    "ipcMain.handle('ghost-pipe:send', async (event, payload: unknown) => {",
+  );
+  assert.notEqual(realWithoutSendGuard, source);
+  assert.equal(scanDesktopFixture(realWithoutSendGuard, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const wrappedSend = 'function pluginCommand(_target: unknown, fn: (...a: unknown[]) => unknown) { return (...a: unknown[]) => fn(...a); }\n'
+    + "function registerPluginInteraction(target: unknown, reg: (r: { handle(key: 'ghost-pipe:send', listener: () => unknown): void }) => void) { reg({ handle: (key, listener) => ipcMain.handle(key, pluginCommand(target, async (e, ...a) => listener(e, ...a))) }); }\n"
+    + "registerPluginInteraction(() => undefined, reg => { reg.handle('ghost-pipe:send', async () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; }); });";
+  assert.equal(scanDesktopFixture(imports + wrappedSend, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'B');
+  const unguardedWrappedSend = wrappedSend.replace('assertEmbeddedPluginPipeOwner(isHostClientMode()); ', '');
+  assert.equal(scanDesktopFixture(imports + unguardedWrappedSend, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const droppingPluginCommand = wrappedSend.replace('return (...a: unknown[]) => fn(...a);', 'return () => ({ ok: true });');
+  assert.equal(scanDesktopFixture(imports + droppingPluginCommand, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const conditionalPluginCommand = wrappedSend.replace(
+    'return (...a: unknown[]) => fn(...a);',
+    'return (...a: unknown[]) => isHostClientMode() ? { ok: true } : fn(...a);',
+  );
+  assert.equal(scanDesktopFixture(imports + conditionalPluginCommand, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const earlyReturnPluginCommand = wrappedSend.replace(
+    'return (...a: unknown[]) => fn(...a);',
+    'return (...a: unknown[]) => { if (isHostClientMode()) return { ok: true }; return fn(...a); };',
+  );
+  assert.equal(scanDesktopFixture(imports + earlyReturnPluginCommand, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const reassignedListener = 'function pluginCommand(_target: unknown, fn: (...a: unknown[]) => unknown) { return (...a: unknown[]) => fn(...a); }\n'
+    + "function registerPluginInteraction(target: unknown, reg: (r: { handle(key: 'ghost-pipe:send', listener: () => unknown): void }) => void) { reg({ handle: (key, listener) => { listener = () => ({ ok: true }); return ipcMain.handle(key, pluginCommand(target, async (e, ...a) => listener(e, ...a))); } }); }\n"
+    + "registerPluginInteraction(() => undefined, reg => { reg.handle('ghost-pipe:send', async () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; }); });";
+  assert.equal(scanDesktopFixture(imports + reassignedListener, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const bypassingWrapper = "function registerBad(reg: (r: { handle(key: 'ghost-pipe:send', listener: () => unknown): void }) => void) { reg({ handle: (key, _listener) => ipcMain.handle(key, () => ({ ok: true })) }); }\n"
+    + "registerBad(reg => { reg.handle('ghost-pipe:send', async () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; }); });";
+  assert.equal(scanDesktopFixture(imports + bypassingWrapper, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
 });
 
 test('client reachability of the retired device debts is checked against recorded snapshots', () => {

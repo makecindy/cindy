@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
+  BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS,
   BOT_GROUP_PERSONAL_REPLIES_ENABLED,
   botGroupStopRunEpoch,
+  normalizeBotGroupJoinNote,
+  resolveBotGroupMemberInvitePermission,
   type BotGroupAttachment,
+  type ChatJoinRequestPage,
   type ChatMaskMention,
   type ChatMaskSettings,
   type ChatMaskState,
@@ -123,6 +127,13 @@ export interface CloudChatRoomsPorts {
   personalList(): ReturnType<typeof createConversationListState>;
   retryAttachment?(groupId: string, mediaId: string, name: string, check: Check): Promise<BotGroupAttachment | null>;
   onChanged?(groupId: string): void;
+  onReadStateChanged?(
+    groupId: string,
+    body: Record<string, unknown>,
+    reply: unknown,
+    shouldPublish?: () => boolean,
+    options?: { emitOnlyIfChanged?: boolean; reader: CloudChatIdentity },
+  ): void | Promise<void>;
   onAttachmentsChanged?(groupId: string, attachments: Record<string, BotGroupAttachment>): void;
   onCleanupDetachedRoom?(groupId: string, reason: 'left' | 'dissolved'): Promise<void>;
   onCancelMessageEdits?(groupId: string, messageId: string | null | undefined): void;
@@ -172,7 +183,12 @@ const reactInputSchema = z.object({
 }).strict();
 const createInviteInputSchema = z.object({ groupId: chatId, clientId: chatOperationId }).strict();
 const revokeInviteInputSchema = z.object({ groupId: chatId, link: z.string(), clientId: z.string().uuid() }).strict();
-const acceptInviteInputSchema = z.object({ link: z.string().min(1).max(2048), clientId: chatOperationId }).strict();
+const acceptInviteInputSchema = z.object({
+  link: z.string().min(1).max(2048),
+  clientId: chatOperationId,
+  mode: z.enum(['accept', 'request']).optional(),
+  note: z.string().max(BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS).optional(),
+}).strict();
 const manageInputSchema = z.object({ groupId: chatId, action: groupActionInput });
 
 async function defaultDecodeAvatar({ buffer }: { buffer: Uint8Array }): Promise<{ width: number; height: number } | null> {
@@ -235,14 +251,16 @@ export function buildCloudChatIdentity(me: Me, actors: readonly Actor[]): CloudC
   };
 }
 
-export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
-  const receipts = new ChatOperationReceipts();
+export function createGroupAvatarUploader(
+  ports: Pick<CloudChatRoomsPorts, 'ossBaseUrl' | 'token' | 'outboundFetch' | 'decodeAvatar'>,
+) {
   const decodeAvatar = ports.decodeAvatar ?? defaultDecodeAvatar;
 
-  async function validateAndUploadAvatar(
-    ctx: CloudChatCallContext,
-    room: string,
+  return async function uploadAvatar(
     image: { type: 'set'; data: Uint8Array; mimeType: string },
+    check: Check,
+    signal: AbortSignal,
+    checkDelivery: Check = check,
   ): Promise<string> {
     const sig = AVATAR_SIGNATURES[image.mimeType];
     const declared = sig && image.data.byteLength > 0 && image.data.byteLength <= AVATAR_MAX_BYTES
@@ -256,32 +274,39 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
     if (!decoded || decoded.width !== declared.width || decoded.height !== declared.height) {
       throw new Error('INVALID_PARAMS');
     }
-    ctx.authority.assertWritable(room);
+    check();
     const baseUrl = ports.ossBaseUrl();
     if (!baseUrl) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
     let denied: unknown;
     let putDispatched = false;
     const uploaded = await uploadPublicAsset({
       getBaseUrl: () => baseUrl,
-      getToken: () => { ctx.authority.assertWritable(room); return ports.token(); },
+      getToken: () => { check(); return ports.token(); },
       fetchImpl: (url, init) => ports.outboundFetch(url, {
         ...init,
-        signal: init?.signal ? AbortSignal.any([ctx.signal, init.signal]) : ctx.signal,
+        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
       }, () => {
-        try { ctx.signal.throwIfAborted(); ctx.authority.assertWritable(room); }
+        try { signal.throwIfAborted(); check(); }
         catch (error) { denied = error; throw error; }
         if (init?.method === 'PUT') putDispatched = true;
       }),
     }, { scene: 'avatar', contentType: image.mimeType, body: image.data });
     if (denied) throw denied;
     if (putDispatched && !uploaded.ok && (uploaded.status === 0 || uploaded.status >= 500)) {
-      ctx.authority.assertDeliveryCurrent(room);
+      checkDelivery();
       throwIpcError('RESULT_UNKNOWN', 'The group avatar upload reply could not be verified');
     }
-    ctx.authority.assertWritable(room);
+    check();
     if (!uploaded.ok) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
     return uploaded.publicUrl;
-  }
+  };
+}
+
+export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
+  const receipts = new ChatOperationReceipts();
+  const uploadAvatar = createGroupAvatarUploader(ports);
+  const validateAndUploadAvatar = (ctx: CloudChatCallContext, room: string, image: Parameters<typeof uploadAvatar>[0]) =>
+    uploadAvatar(image, () => ctx.authority.assertWritable(room), ctx.signal, () => ctx.authority.assertDeliveryCurrent(room));
 
   async function applyMaskOfflineState(ctx: CloudChatCallContext, groupId: string, state: ChatMaskState): Promise<ChatMaskState> {
     if (!ctx.identity.personalMask || state.status !== 'enabled' || !state.settings.companionId) return state;
@@ -360,23 +385,31 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
       latestSnapshot = value;
       return value;
     };
-    const makeManagement = (groupId?: string, allowDirect = false) => createChatGroupManagement({
-      request: groupId ? chatApi : unsupported,
-      snapshot: () => groupId ? loadSnapshot(groupId, allowDirect) : unsupported(),
-      recentSnapshot: () => groupId ? loadSnapshot(groupId, allowDirect) : unsupported(),
-      cachedSnapshot: () => undefined,
-      selfId: () => ctx.identity.self,
-      selfDeviceId: () => ctx.identity.selfDeviceId,
-      assistantActorId: () => ctx.identity.assistant,
-      actors: () => ctx.identity.actors,
-      localStatus: actor => localStatuses.get(actor.externalId),
-      capabilities: () => ({ ...ctx.identity.capabilities, groupAssistant: ctx.identity.assistant !== null }),
-      writeReadState: groupId ? async (roomId, body) => {
-        const reply = await write(`/conversations/${roomId}/read`, 'POST', body);
-        if (ctx.canFinalize()) ports.onChanged?.(roomId);
-        return reply;
-      } : unsupported,
-    });
+    let wroteReadState = false;
+    const makeManagement = (groupId?: string, allowDirect = false) => {
+      wroteReadState = false;
+      return createChatGroupManagement({
+        request: groupId ? chatApi : unsupported,
+        snapshot: () => groupId ? loadSnapshot(groupId, allowDirect) : unsupported(),
+        recentSnapshot: () => groupId ? loadSnapshot(groupId, allowDirect) : unsupported(),
+        cachedSnapshot: () => undefined,
+        selfId: () => ctx.identity.self,
+        selfDeviceId: () => ctx.identity.selfDeviceId,
+        assistantActorId: () => ctx.identity.assistant,
+        actors: () => ctx.identity.actors,
+        localStatus: actor => localStatuses.get(actor.externalId),
+        capabilities: () => ({ ...ctx.identity.capabilities, groupAssistant: ctx.identity.assistant !== null }),
+        writeReadState: groupId ? async (roomId, body) => {
+          wroteReadState = true;
+          const reply = await write(`/conversations/${roomId}/read`, 'POST', body);
+          if (ctx.canFinalize()) {
+            if (ports.onReadStateChanged) await ports.onReadStateChanged(roomId, body, reply, () => ctx.canFinalize(), { reader: ctx.identity });
+            else ports.onChanged?.(roomId);
+          }
+          return reply;
+        } : unsupported,
+      });
+    };
     const shareAccess = (room: string | undefined, check: Check) => ({
       assertWritable: check,
       assertDeliveryCurrent: () => ctx.authority.assertDeliveryCurrent(room),
@@ -495,7 +528,12 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
         const actor = chatGroupInvitationActor(
           snapshot.members,
           ctx.identity.self,
-          ctx.identity.capabilities.supportsMemberInvites && snapshot.room.allow_member_invites === true,
+          ctx.identity.capabilities.supportsJoinControl && snapshot.room.kind === 'group'
+            ? resolveBotGroupMemberInvitePermission({
+              memberInvitePermission: snapshot.room.member_invite_permission,
+              allowMemberInvites: snapshot.room.allow_member_invites,
+            })
+            : (ctx.identity.capabilities.supportsMemberInvites && snapshot.room.allow_member_invites === true),
         );
         if (actor) ports.shares.chatInviteShareBase();
         return { actor: actor ?? undefined };
@@ -511,11 +549,42 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
       },
       resolveToken: (link, check) => invites.token(link, check),
       preview: unsupported,
-      async accept(target, operationId, beforeSend) {
-        const accepted = 'address' in target
-          ? await write<{ groupId: string }>('/public-addresses/join', 'POST', { address: target.address, operationId }, undefined, beforeSend)
-          : await write<{ groupId: string }>('/invite-links/accept', 'POST', { token: target.token, operationId }, undefined, beforeSend);
-        return { groupId: chatId.parse(accepted?.groupId) };
+      async accept(target, operationId, beforeSend, options) {
+        type AcceptReply = { groupId?: unknown; status?: unknown; requestId?: unknown; expiresAt?: unknown };
+        const mode = options?.mode === 'request' ? 'request' : 'accept';
+        const note = mode === 'request'
+          ? normalizeBotGroupJoinNote(options?.note, BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS)
+          : undefined;
+        const accepted = mode === 'request'
+          ? ('address' in target
+            ? await write<AcceptReply>('/public-addresses/request', 'POST', { address: target.address, operationId, ...(note ? { note } : {}) }, undefined, beforeSend)
+            : await write<AcceptReply>('/invite-links/request', 'POST', { token: target.token, operationId, ...(note ? { note } : {}) }, undefined, beforeSend))
+          : ('address' in target
+            ? await write<AcceptReply>('/public-addresses/join', 'POST', { address: target.address, operationId }, undefined, beforeSend)
+            : await write<AcceptReply>('/invite-links/accept', 'POST', { token: target.token, operationId }, undefined, beforeSend));
+        const groupId = chatId.parse(accepted?.groupId);
+        const rawStatus = accepted?.status;
+        if (rawStatus !== undefined && rawStatus !== 'joined' && rawStatus !== 'pending') {
+          throw new Error('CHAT_RESPONSE_INVALID');
+        }
+        if (mode === 'request' && rawStatus !== 'joined' && rawStatus !== 'pending') {
+          throw new Error('CHAT_RESPONSE_INVALID');
+        }
+        const rawRequestId = accepted?.requestId;
+        if (rawRequestId !== undefined && (typeof rawRequestId !== 'string' || rawRequestId.length === 0)) {
+          throw new Error('CHAT_RESPONSE_INVALID');
+        }
+        const rawExpiresAt = accepted?.expiresAt;
+        if (rawExpiresAt !== undefined && rawExpiresAt !== null
+          && (typeof rawExpiresAt !== 'string' || !Number.isFinite(Date.parse(rawExpiresAt)))) {
+          throw new Error('CHAT_RESPONSE_INVALID');
+        }
+        return {
+          groupId,
+          ...(rawStatus !== undefined ? { status: rawStatus } : {}),
+          ...(rawRequestId !== undefined ? { requestId: rawRequestId } : {}),
+          ...(rawExpiresAt !== undefined ? { expiresAt: rawExpiresAt } : {}),
+        };
       },
       async revoke(room, token, operationId, actor, beforeSend) {
         try {
@@ -612,7 +681,38 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
         }
         beforeSend();
         const managed = await management.manage(groupId, action);
-        if (action.type === 'read' || action.type === 'notifications') return {};
+        if (action.type === 'read') {
+          if (!wroteReadState && ctx.canFinalize() && latestSnapshot?.room.id === groupId && ports.onReadStateChanged) {
+            const main = latestSnapshot.reads?.find(entry => entry.thread_key === 'main');
+            if (main && /^\d{1,30}$/.test(main.read_seq) && BigInt(main.read_seq) > 0n) {
+              const markedUnread = (main as { marked_unread?: unknown }).marked_unread;
+              await ports.onReadStateChanged(groupId, { readSeq: main.read_seq }, {
+                readSeq: main.read_seq,
+                ...(typeof main.following === 'boolean' ? { following: main.following } : {}),
+                ...(typeof main.muted === 'boolean' ? { muted: main.muted } : {}),
+                ...(typeof markedUnread === 'boolean' ? { markedUnread } : {}),
+                ...(main.notification_scope === 'all' || main.notification_scope === 'mentions' || main.notification_scope === null
+                  ? { notificationScope: main.notification_scope }
+                  : {}),
+              }, () => ctx.canFinalize(), { emitOnlyIfChanged: true, reader: ctx.identity });
+            }
+          }
+          return {};
+        }
+        if (action.type === 'notifications') return {};
+        if (action.type === 'listJoinRequests') {
+          const listed = managed as { joinRequests?: ChatJoinRequestPage } | undefined;
+          return listed?.joinRequests ? { joinRequests: listed.joinRequests } : {};
+        }
+        if (action.type === 'withdrawJoinRequest') return {};
+        if (action.type === 'decideJoinRequest') {
+          const decided = managed as { decidedBy?: unknown; finalStatus?: unknown } | undefined;
+          if (ctx.canFinalize()) ports.onChanged?.(groupId);
+          return {
+            ...(typeof decided?.decidedBy === 'string' || decided?.decidedBy === null ? { decidedBy: decided.decidedBy } : {}),
+            ...(typeof decided?.finalStatus === 'string' ? { finalStatus: decided.finalStatus } : {}),
+          };
+        }
         if (action.type === 'dissolve') {
           let mergedHidden = false;
           if (managed && typeof managed === 'object' && 'listState' in managed && (managed as { listState?: unknown }).listState) {
@@ -702,7 +802,8 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
     manage: async (ctx: CloudChatCallContext, raw: unknown) => {
       const parsed = manageInputSchema.safeParse(decodeWireAvatarAction(raw));
       if (!parsed.success) return formatChatResultError(parsed.error);
-      return runWrapped(ctx, parsed.data.groupId, () => makeOperations(ctx, parsed.data.groupId).manage(parsed.data));
+      const boundRoom = parsed.data.action.type === 'withdrawJoinRequest' ? undefined : parsed.data.groupId;
+      return runWrapped(ctx, boundRoom, () => makeOperations(ctx, boundRoom).manage(parsed.data));
     },
   };
 }

@@ -10,6 +10,7 @@ import { isCindySkillEnabled, setCindySkillEnabled } from './activationPreferenc
 import { clearIgnoredAutoSyncSkill } from './autoSyncPreferences.js';
 import { shouldProjectToClaudeSkills } from '../maker-host/shared-global-skills.js';
 import { createLogger } from '../logger.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import os from 'node:os';
 import { isValidImportSkillName } from './importLocalSkill.pure.js';
 import { installIdentity, missing } from './installStage.js';
@@ -305,35 +306,38 @@ export async function runInstallTransaction(
     const hash = await computeFolderHash(stage);
     checkStage();
 
-    const backupPath = await registryService.commitGuardedInstall(name, target, () => {
-      check();
-      if (receipt.entry && installIdentity(target, true) !== receipt.staged) throw new Error('Skill switch lost its target');
-    }, (previous, registryPath) => {
-      checkStage();
-      guard.beforeSwitch();
-      if (targetIdentity() !== receipt.original || installIdentity(backup, true)) {
-        throwIpcError('PRECONDITION_FAILED', 'Skill destination changed; refresh and retry');
-      }
-      if (inspectedLegacy) stageLearnLegacyInstall(inspectedLegacy, target, name, receipt.token, receipt.owner, checkStage);
-      if (receipt.original) {
-        if (legacyLearn?.projection && learnProjectionIdentity(target, target, name) !== receipt.original) {
-          throw new Error('Learn Skill projection changed before switch');
-        }
-        renameSyncWithRetry(target, backup, true);
+    const backupPath = await trackManualTeammateWrite(
+      { path: target },
+      () => registryService.commitGuardedInstall(name, target, () => {
+        check();
+        if (receipt.entry && installIdentity(target, true) !== receipt.staged) throw new Error('Skill switch lost its target');
+      }, (previous, registryPath) => {
         checkStage();
-      }
-      renameSyncWithRetry(stage, target, true);
-      const entry = metadata(hash, previous);
-      if (registryPath !== target) {
-        if (fs.realpathSync.native(registryPath) !== target) throw new Error('Skill registry path changed');
-        receipt.registryPath = registryPath;
-      }
-      const committedBackup = onCommit && preserveLearnLegacy ? committedBackupPath(receipt) : undefined;
-      save({ ...receipt, entry }, check);
-      receipt.entry = entry;
-      onCommit?.(committedBackup);
-      return entry;
-    }, guard.registryAlternates, guard.beforeRegistryPrepare).then(() => settle(receipt, lease, guard.settle, guard.check));
+        guard.beforeSwitch();
+        if (targetIdentity() !== receipt.original || installIdentity(backup, true)) {
+          throwIpcError('PRECONDITION_FAILED', 'Skill destination changed; refresh and retry');
+        }
+        if (inspectedLegacy) stageLearnLegacyInstall(inspectedLegacy, target, name, receipt.token, receipt.owner, checkStage);
+        if (receipt.original) {
+          if (legacyLearn?.projection && learnProjectionIdentity(target, target, name) !== receipt.original) {
+            throw new Error('Learn Skill projection changed before switch');
+          }
+          renameSyncWithRetry(target, backup, true);
+          checkStage();
+        }
+        renameSyncWithRetry(stage, target, true);
+        const entry = metadata(hash, previous);
+        if (registryPath !== target) {
+          if (fs.realpathSync.native(registryPath) !== target) throw new Error('Skill registry path changed');
+          receipt.registryPath = registryPath;
+        }
+        const committedBackup = onCommit && preserveLearnLegacy ? committedBackupPath(receipt) : undefined;
+        save({ ...receipt, entry }, check);
+        receipt.entry = entry;
+        onCommit?.(committedBackup);
+        return entry;
+      }, guard.registryAlternates, guard.beforeRegistryPrepare).then(() => settle(receipt, lease, guard.settle, guard.check)),
+    );
     return backupPath;
   } catch (error) {
     try {

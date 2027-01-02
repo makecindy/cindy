@@ -55,3 +55,14 @@ export function captureEventDiagnostic(
   }
   return null;
 }
+
+export function captureEventDebugDetails(
+  details: Record<string, unknown> = {},
+): Record<string, number | boolean> {
+  const fields: Record<string, number | boolean> = {};
+  for (const [key, value] of Object.entries(details)) {
+    if (typeof value === 'boolean') fields[key] = value;
+    else if (typeof value === 'number' && Number.isFinite(value)) fields[key] = value;
+  }
+  return fields;
+}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BOT_GROUP_EDIT_TEXT_MAX_CHARS,
   botGroupMessageHasActiveWork,
+  buildBotGroupPluginCard,
   buildBotGroupQuoteCard,
   buildEditedBotGroupContent,
   classifyBotGroupMessageActiveWork,
@@ -135,4 +136,11 @@ describe('botGroupMessageEdit', () => {
     expect(botGroupMessageHasActiveWork(id, { assistantDeviceWaits: [{ sourceMessageId: id }] })).toBe(true);
     expect(botGroupMessageHasActiveWork(id, { speakers: [{ sourceMessageId: 'other' }] })).toBe(false);
   });
+});
+
+it('preserves the plugin when editing or clearing its caption', () => {
+  const card = buildBotGroupPluginCard('c' + '1'.repeat(24), 'public', 'GitHub');
+  const original = [quoteCard, { type: 'text', text: 'Try' }, card];
+  expect(buildEditedBotGroupContent(original, 'Updated')).toMatchObject({ ok: true, content: [quoteCard, { type: 'text', text: 'Updated' }, card] });
+  expect(buildEditedBotGroupContent(original, '')).toMatchObject({ ok: true, content: [quoteCard, card] });
 });
