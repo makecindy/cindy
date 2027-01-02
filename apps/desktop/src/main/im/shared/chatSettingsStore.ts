@@ -13,6 +13,8 @@ import {
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
 import {
+  isImDefaultEffort,
+  type ImDefaultEffort,
   isImDefaultPermissionMode,
   type ImDefaultPermissionMode,
 } from '../../../shared/imDefaultSettings.js';
@@ -31,6 +33,7 @@ export interface StoredImChatSettings {
   name: string | null;
   projectDir: string | null;
   route: ImChatRoute | null;
+  inheritedEffort?: ImDefaultEffort;
   permissionMode: ImDefaultPermissionMode | null;
   members: boolean | null;
   memberPermission?: 'all';
@@ -53,6 +56,7 @@ interface StoredDocument {
 export interface ImChatSettingsUpdate {
   projectDir?: string | null;
   route?: ImChatRoute | null;
+  inheritedEffort?: ImDefaultEffort;
   permissionMode?: ImDefaultPermissionMode | null;
   members?: boolean | null;
   memberPermission?: ImChatMemberPermission | null;
@@ -81,6 +85,7 @@ function hasContent(entry: StoredImChatSettings): boolean {
   return Boolean(
     entry.projectDir
     || entry.route
+    || entry.inheritedEffort
     || entry.permissionMode
     || entry.members !== null
     || entry.memberPermission
@@ -98,6 +103,7 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     projectDir: typeof r.projectDir === 'string' && path.isAbsolute(r.projectDir)
       ? normalizeWorkingDirForStorage(r.projectDir) : null,
     route: r.route === undefined || r.route === null ? null : parseImChatRoute(r.route),
+    ...(r.route == null && isImDefaultEffort(r.inheritedEffort) ? { inheritedEffort: r.inheritedEffort } : {}),
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
     ...(r.receiveTopicVideos === true ? { receiveTopicVideos: true } : {}),
     members: typeof r.members === 'boolean' ? r.members : null,
@@ -281,7 +287,9 @@ export function writeImChatSettings(
       : update.memberPermission === 'all'
         ? 'all' as const
         : undefined;
+  const inheritedEffort = update.route === undefined ? previous?.inheritedEffort : update.route === null ? update.inheritedEffort : undefined;
   const next: StoredImChatSettings = {
+    ...(inheritedEffort ? { inheritedEffort } : {}),
     name: (name?.trim() || previous?.name || null)?.slice(0, MAX_NAME_LENGTH) ?? null,
     projectDir: update.projectDir === undefined
       ? previous?.projectDir ?? null
@@ -335,6 +343,7 @@ export function seedImChatMembers(
       name: previous?.name ?? (chat.name?.trim().slice(0, MAX_NAME_LENGTH) || null),
       projectDir: previous?.projectDir ?? null,
       route: previous?.route ?? null,
+      ...(previous?.inheritedEffort ? { inheritedEffort: previous.inheritedEffort } : {}),
       permissionMode: previous?.permissionMode ?? null,
       ...(previous?.receiveTopicVideos ? { receiveTopicVideos: true } : {}),
       members: true,

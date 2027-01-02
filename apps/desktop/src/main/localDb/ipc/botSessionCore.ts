@@ -47,7 +47,7 @@ export function botSessionRouteFields(config: Record<string, unknown>, primaryRo
         ? config.model.trim()
         : defaultBotModelForConfig(config)),
     providerId:
-      primaryRoute?.providerId ??
+      primaryRoute ? primaryRoute.providerId :
       (typeof config.providerId === 'string' && config.providerId.trim()
         ? config.providerId.trim()
         : config.providerId === null

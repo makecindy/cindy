@@ -1157,7 +1157,7 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
-  it('diagnoses grouped fallbacks only while their group is missing, without changing definitions', async () => {
+  it('ignores stale group previews even after deletion, without changing definitions', async () => {
     const groups = new Set(['daily']);
     const queries: { query: string; params: unknown[] }[] = [];
     const h = createStorageHarness(queries, ':memory:', id => groups.has(id));
@@ -1172,8 +1172,8 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(queries).toHaveLength(2);
       expect(queries.every(({ query }) => query.startsWith('select '))).toBe(true);
       groups.clear();
-      expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
-      expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      expect(await h.storage.list()).toEqual([expect.not.objectContaining({ modelSelectionWarning: expect.anything() })]);
       groups.add('daily');
       expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
       expect(h.sqlite.prepare('SELECT * FROM schedules').all()).toEqual(before);

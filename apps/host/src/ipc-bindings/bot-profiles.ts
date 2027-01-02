@@ -33,7 +33,7 @@ export function createHostBotProfiles(ports: Omit<Parameters<typeof createHostBo
     ...ports,
     async modelProjection(config, { readProviders }) {
       const explicit = readExplicitBotModelChain(config);
-      if (explicit !== null && !hasProviderDependentAutoRoute(explicit)) return explicit;
+      if (explicit && !explicit[0]?.modelGroup && !hasProviderDependentAutoRoute(explicit)) return explicit;
       let providers: ProviderView[] = [];
       try {
         providers = await readProviders();

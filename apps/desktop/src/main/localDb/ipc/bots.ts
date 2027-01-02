@@ -62,6 +62,7 @@ import {
   writeBotModelChainSettings,
 } from '../../maker-host/bot-model-chain-settings-store.js';
 import { sessionToCamel } from '../mapper.js';
+import { projectedBotModelOverride } from '../../../shared/botModelChain.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import {
   normalizeBotProfileModelChain,
@@ -214,7 +215,7 @@ export function ensureBotGroupLaneSession(input: BotGroupLaneInput, registeredPr
 
 export { findBotChannelLaneSession, type EnsureBotChannelLaneResult } from './botChannelLaneCore.js';
 const channelLanes = createBotChannelLanes({
-  captureOwner: captureBotOperationOwner, primaryRoute: config => readEffectiveBotPrimaryRoute(config),
+  captureOwner: captureBotOperationOwner, primaryRoute: (config, override) => readEffectiveBotPrimaryRoute(config, undefined, { override }),
   syncLane: syncBotLanePermission,
   syncLinked: syncBotLinkedLanePermissions, created: emitSessionCreated,
 });
@@ -662,9 +663,7 @@ export async function getBotRemoteSettingsSource(botId: string) {
     memory: config.memory !== false,
     permissions: config.permissions === 'trusted' || config.permissions === 'auto' ? config.permissions : 'ask',
     modelChain,
-    followsDefault: !(Array.isArray(config.modelChainOverride) && config.modelChainOverride.length > 0)
-      && (config.modelChainOverride === null || config.modelOverride === null
-        || (!Array.isArray(config.modelChainOverride) && !Array.isArray(config.modelChain) && typeof config.model !== 'string')),
+    followsDefault: projectedBotModelOverride(config, modelChain) === null,
     skills: strings(config.skills),
     connections: strings(config.mcpServers),
     toolsets: strings(config.toolsets),

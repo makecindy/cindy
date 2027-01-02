@@ -28,18 +28,14 @@ import {
 import type { ImLaneProjectDefaults, ImLaneRouteOverride, ImSessionNamespace } from './types.js';
 
 const log = createLogger('im/chat-overrides');
-const companionImDmRouteOverride = new AsyncLocalStorage<ImChatRoute | null>();
+type ImModelSettings = Pick<StoredImChatSettings, 'route' | 'inheritedEffort'>;
+const companionImDmRouteOverride = new AsyncLocalStorage<ImModelSettings | null>();
 
 export function withCompanionImDmRouteOverride<T>(
-  route: ImChatRoute | null,
+  settings: ImModelSettings | null,
   run: () => Promise<T>,
 ): Promise<T> {
-  if (!route) return run();
-  return companionImDmRouteOverride.run(route, run);
-}
-
-export function currentCompanionImDmRouteOverride(): ImChatRoute | null {
-  return companionImDmRouteOverride.getStore() ?? null;
+  return companionImDmRouteOverride.run(settings, run);
 }
 
 function imChatRouteToBotModelRoute(route: ImChatRoute): BotModelRoute {
@@ -88,18 +84,17 @@ function readCompanionImChatEntryForLane(
   return null;
 }
 
-export function readCompanionImChatModelOverride(
+export function readCompanionImChatModel(
   botId: string,
   role: string,
   routeKey: string | null | undefined,
-): BotModelRoute | null {
-  if (role === 'canonical') {
-    const dmRoute = currentCompanionImDmRouteOverride();
-    return dmRoute ? imChatRouteToBotModelRoute(dmRoute) : null;
-  }
-  if (role !== 'channel') return null;
-  const route = readCompanionImChatEntryForLane(botId, routeKey)?.route;
-  return route ? imChatRouteToBotModelRoute(route) : null;
+) {
+  const settings = role === 'canonical' ? companionImDmRouteOverride.getStore()
+    : role === 'channel' ? readCompanionImChatEntryForLane(botId, routeKey) : null;
+  return {
+    route: settings?.route ? imChatRouteToBotModelRoute(settings.route) : null,
+    inheritedEffort: settings?.inheritedEffort,
+  };
 }
 
 export async function readCompanionImChatProjectDir(

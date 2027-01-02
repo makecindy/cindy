@@ -388,22 +388,36 @@ describe('MakerScheduleRunner model selection', () => {
       const opts = await fireToCompletion(harness, h, baseSchedule({
         agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-saved', modelGroup: 'daily',
       })) as { model: string; modelGroupStart?: string };
-      expect(modelGroupStart.prepare).toHaveBeenCalledWith('daily', { scheduled: true, keptModelName: 'gpt-saved', localOnly: false });
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('daily', { scheduled: true, throwOnResolveError: true, keptModelName: 'gpt-saved', localOnly: false });
       expect(opts.model).toBe('gpt-picked');
       expect(opts.modelGroupStart).toBe('tok-1');
     });
 
-    it('keeps the saved model when the mode has nothing to pick, and still hands the token over for the note', async () => {
+    it('discards an unavailable pick without sending the automation on a saved preview', async () => {
       const h = createSessionHarness();
-      const modelGroupStart = { prepare: vi.fn(async () => ({ token: 'tok-kept' })), canRoute: vi.fn(async () => false), exists: vi.fn(async () => true) };
+      const modelGroupStart = { ...picked(), discard: vi.fn(), prepare: vi.fn(async () => ({ token: 'empty' })) };
       const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-saved', workDir: '/work' }, {
-        modelGroupStart, resolveModelSelection: async (choice) => choice,
+        modelGroupStart, resolveModelSelection: async choice => choice,
       });
-      const opts = await fireToCompletion(harness, h, baseSchedule({
+      await expect(harness.runner.fire(baseSchedule({
         agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-saved', modelGroup: 'daily',
-      })) as { model: string; modelGroupStart?: string };
-      expect(opts.model).toBe('gpt-saved');
-      expect(opts.modelGroupStart).toBe('tok-kept');
+      }), createFireContext())).rejects.toThrow('schedule route unavailable: daily');
+      expect(modelGroupStart.discard).toHaveBeenCalledExactlyOnceWith('empty');
+      expect(harness.createSession).not.toHaveBeenCalled();
+    });
+
+    it('runs a new task on its live default after deleting a custom route, without mutating the definition', async () => {
+      const h = createSessionHarness();
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-current', workDir: '/work' }, {
+        modelGroupStart: { ...picked(), prepare: async () => null },
+        resolveDefaultModelRoute: async () => ({ model: 'gpt-current', providerId: 'openai' }),
+        resolveModelSelection: async choice => choice,
+      });
+      const definition = baseSchedule({
+        agentKind: 'codex', modelAgentKind: 'pi', model: 'stale', providerId: 'old', modelAgentDeviceId: 'offline', modelGroup: 'deleted',
+      });
+      expect(await fireToCompletion(harness, h, definition)).toMatchObject({ agentKind: 'codex', model: 'gpt-current' });
+      expect(definition).toMatchObject({ model: 'stale', modelGroup: 'deleted', modelAgentDeviceId: 'offline' });
     });
 
     it('retries the next smart-route candidate when createSession fails with an unreachable source error', async () => {
@@ -553,10 +567,10 @@ describe('MakerScheduleRunner model selection', () => {
       }
     });
 
-    it('runs the saved model on an existing task once the mode is deleted', async () => {
+    it('follows an existing task once the mode is deleted', async () => {
       const { modelGroupStart, selections } = await fireBound(false);
       expect(modelGroupStart.prepare).not.toHaveBeenCalled();
-      expect(selections).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
+      expect(selections).toEqual([undefined]);
     });
 
     it('forwards effort and fastMode context to modelGroupStart.prepare and keeps resolved fastMode', async () => {
@@ -588,6 +602,7 @@ describe('MakerScheduleRunner model selection', () => {
         modelGroup: 'src:auto:openai:gpt-6.2-sol',
       })) as { model: string; effort?: string; fastMode?: boolean | 'ultrafast'; modelGroupStart?: string };
       expect(modelGroupStart.prepare).toHaveBeenCalledWith('src:auto:openai:gpt-6.2-sol', {
+        throwOnResolveError: true,
         scheduled: true,
         keptModelName: 'gpt-6.2-sol',
         localOnly: false,
@@ -624,9 +639,9 @@ describe('MakerScheduleRunner model selection', () => {
           { ...acpGrouped, modelGroup: 'src:auto:antigravity:other-model' },
           acpGrouped,
         ),
-      ).rejects.toThrow('ACP fallback unavailable');
+      ).rejects.toThrow('schedule route unavailable: src:auto:antigravity:other-model');
       expect(canRoute).toHaveBeenLastCalledWith('src:auto:antigravity:other-model', { localOnly: false });
-      expect(admitPluginEngine).toHaveBeenCalledTimes(1);
+      expect(admitPluginEngine).not.toHaveBeenCalled();
     });
 
     it('validates a bound grouped schedule without resolving its inactive fallback, including when the group is temporarily unavailable', async () => {
@@ -641,7 +656,8 @@ describe('MakerScheduleRunner model selection', () => {
       await expect(harness.runner.validateModelSelection(schedule)).resolves.toBeUndefined();
       expect(resolveModelSelection).not.toHaveBeenCalled();
       exists.mockResolvedValue(false);
-      await expect(harness.runner.validateModelSelection(schedule)).rejects.toThrow('Inactive fallback unavailable');
+      await expect(harness.runner.validateModelSelection(schedule)).resolves.toBeUndefined();
+      expect(resolveModelSelection).not.toHaveBeenCalled();
     });
 
     it.each(['fresh', 'reused', 'follow-target', 'user-fixed'] as const)(
@@ -1048,7 +1064,7 @@ describe('MakerScheduleRunner model selection', () => {
       expect(commitBoundModelGroupDecision).not.toHaveBeenCalled();
     });
 
-    it('clears saved fallback fields when resolveBoundModelGroup returns follow-target and falls back on missing or unavailable', async () => {
+    it('follows the bound task after deletion, but never bypasses a temporarily unavailable route', async () => {
       const runCase = async (
         resolution:
           | { kind: 'follow-target' }
@@ -1084,7 +1100,7 @@ describe('MakerScheduleRunner model selection', () => {
           modelGroup: 'worker',
           targetSessionId: h.session.id,
         });
-        if ((resolution.kind === 'unavailable' || resolution.kind === 'missing') && !withSavedFallback) {
+        if (resolution.kind === 'unavailable') {
           await harness.runner.fire(schedule, createFireContext());
           return selections;
         }
@@ -1093,11 +1109,10 @@ describe('MakerScheduleRunner model selection', () => {
       };
 
       expect(await runCase({ kind: 'follow-target' }, true)).toEqual([undefined]);
-      expect(await runCase({ kind: 'missing' }, true)).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
-      await expect(runCase({ kind: 'missing' }, false))
-        .rejects.toThrow('schedule model group not found: worker');
-      expect(await runCase({ kind: 'unavailable', groupName: 'Worker', message: 'Worker unavailable' }, true))
-        .toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
+      expect(await runCase({ kind: 'missing' }, true)).toEqual([undefined]);
+      expect(await runCase({ kind: 'missing' }, false)).toEqual([undefined]);
+      await expect(runCase({ kind: 'unavailable', groupName: 'Worker', message: 'Worker unavailable' }, true))
+        .rejects.toThrow('schedule route unavailable: Worker unavailable');
       await expect(runCase({ kind: 'unavailable', groupName: 'Worker', message: 'Worker unavailable' }, false))
         .rejects.toThrow('schedule route unavailable: Worker unavailable');
     });
@@ -1898,7 +1913,8 @@ describe('MakerScheduleRunner model selection', () => {
     await expect(harness.runner.validateModelSelection(schedule)).resolves.toBeUndefined();
     expect(resolveModelSelection).not.toHaveBeenCalled();
     modelGroupStart.canRoute.mockResolvedValueOnce(false);
-    await expect(harness.runner.validateModelSelection(schedule)).rejects.toThrow('modelAgentDeviceId');
+    await expect(harness.runner.validateModelSelection(schedule)).rejects.toThrow('schedule route unavailable: daily');
+    expect(resolveModelSelection).not.toHaveBeenCalled();
   });
 
   it('does not require a live catalog for unrelated edits or legacy followed models', async () => {
@@ -4296,6 +4312,24 @@ describe('Bot project schedule model inheritance', () => {
     await fireToCompletion(harness, h, review({ projectConfigId, model: 'model-c', agentKind: 'codex', providerId: 'openai' }));
     expect(harness.createSession).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'model-c' }));
     expect(primaryModel).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts with the live route inherited from the buddy project and forwards its start token', async () => {
+    const h = createSessionHarness();
+    const prepare = vi.fn(async () => ({
+      token: 'live-group', route: { agentKind: 'codex' as const, model: 'live', providerId: 'work', agentDeviceId: null },
+    }));
+    const harness = createRunnerHarness(h, null, {
+      modelGroupStart: { prepare, exists: async () => true, canRoute: async () => true },
+      resolveModelSelection: async choice => choice,
+      resolveInheritedModel: schedule => resolveTeammateScheduleModel(schedule, {
+        isOwnProject: async () => true, follows: async () => true,
+        primaryModel: async () => ({ harness: 'codex', model: 'stale', modelGroup: 'team', providerId: 'old', effort: 'high', fastMode: false }),
+      }),
+    });
+    expect(await fireToCompletion(harness, h, review())).toMatchObject({ model: 'live', modelGroupStart: 'live-group' });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('team', expect.objectContaining({ scheduled: true }));
+    expect(harness.createSession).toHaveBeenCalledWith(expect.objectContaining({ model: 'live', providerId: 'work' }));
   });
 
   it('resolves the full current route before acquiring a persistent task switch', async () => {

@@ -4,7 +4,7 @@ import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { privateBotWorkspace } from '../../maker-ipc/botWorkspaceRuntime.js';
 import { ensureBotChatOnlyWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
 import {
-  readCompanionImChatModelOverride,
+  readCompanionImChatModel,
   readCompanionImChatProjectDir,
 } from '../../im/shared/chatOverrides.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
@@ -55,7 +55,7 @@ async function findBotOwnedLaneSession(
 
 export function createBotChannelLanes(ports: {
   captureOwner(): { userDataDir: string; assertCurrent(): void };
-  primaryRoute(config: Record<string, unknown>): Promise<BotModelRoute | null>;
+  primaryRoute(config: Record<string, unknown>, override?: BotModelRoute): Promise<BotModelRoute | null>;
   syncLane(id: string): Promise<void>; syncLinked(id: string): Promise<void>;
   created(id: string): void;
 }) {
@@ -93,9 +93,10 @@ export function createBotChannelLanes(ports: {
       .limit(1);
     if (!profileVersion) return { ok: false, errorCode: 'BOT_UNAVAILABLE', message: '伙伴资料版本不存在' };
     const config = parseJson(profileVersion.capabilitiesJson);
-    const primaryRoute =
-      readCompanionImChatModelOverride(input.botId, role, input.routeKey)
-      ?? await ports.primaryRoute(config);
+    const im = readCompanionImChatModel(input.botId, role, input.routeKey);
+    const resolved = im.route && !im.route.modelGroup ? im.route
+      : await ports.primaryRoute(config, im.route ?? undefined);
+    const primaryRoute = resolved && im.inheritedEffort ? { ...resolved, effort: im.inheritedEffort } : resolved;
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
     assertCurrent();
     const projectOverride = input.isolatedGuestWorkspace

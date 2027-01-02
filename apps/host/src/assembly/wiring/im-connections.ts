@@ -26,6 +26,7 @@ export type ImConnectionsServices = Pick<
   | 'sessionControlAdmission'
   | 'taskWriteAdmission'
 > & Pick<ImServices, 'telegram'> & Pick<SessionsServices, 'interactionBroker'> & {
+  readonly readCompanionRoute?: ImColdSettingsScope['readCompanionRoute'];
   readonly runtimeSelection?: {
     capturePendingSwitchForRestart(sessionId: string): Promise<unknown>;
     clearPendingSwitchForRestart(sessionId: string, captured: unknown): Promise<boolean>;
@@ -142,6 +143,7 @@ export function wireImConnections(ports: ImConnectionsServices) {
       } : null;
       return {
         profileDir: ports.profileDir,
+        readCompanionRoute: ports.readCompanionRoute,
         owner: { ...owner },
         signal: AbortSignal.any([signal, lifetime, docScope.signal]),
         assertCurrent,
