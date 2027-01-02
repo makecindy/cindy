@@ -15,6 +15,8 @@ mod video_repair;
 mod windows_audio;
 mod windows_capture;
 #[cfg(target_os = "windows")]
+mod windows_capture_wait;
+#[cfg(target_os = "windows")]
 mod windows_gpu;
 #[cfg(target_os = "windows")]
 mod windows_encoder;

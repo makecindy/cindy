@@ -417,6 +417,26 @@ async fn wait_for_windows_interaction(
     .is_ok()
 }
 
+#[cfg(target_os = "windows")]
+fn wait_for_windows_capture(
+    order: &Mutex<crate::input_order::InputOrder>,
+    started: &tokio::sync::Notify,
+    wait: Option<&crate::windows_capture_wait::CaptureWait>,
+    deadline: std::time::Instant,
+) -> bool {
+    if let Some(wait) = wait {
+        while let Some(woken) = wait.wait_until(deadline) {
+            if !woken {
+                return false;
+            }
+            if order.blocking_lock().interacting(std::time::Instant::now()) {
+                return true;
+            }
+        }
+    }
+    tokio::runtime::Handle::current().block_on(wait_for_windows_interaction(order, started, deadline))
+}
+
 #[cfg(any(target_os = "windows", test))]
 fn windows_capture_rates(
     fps: u32,
@@ -2839,7 +2859,16 @@ impl MediaHost {
                                     };
                                 let mut deadline = std::time::Instant::now();
                                 let mut delivery = WindowsFrameDelivery::default();
-                                let interaction_started = input_order.blocking_lock().interaction_started.clone();
+                                let capture_wait = if target_fps == 30 && capture_settings.quality == "auto" {
+                                    crate::windows_capture_wait::CaptureWait::new().map(Arc::new)
+                                } else {
+                                    None
+                                };
+                                let interaction_started = {
+                                    let mut order = input_order.blocking_lock();
+                                    order.capture_wait = capture_wait.clone();
+                                    order.interaction_started.clone()
+                                };
                                 let mut consecutive_errors: u32 = 0;
                                 while !stopped_ref.load(Ordering::SeqCst) {
                                     let now = std::time::Instant::now();
@@ -2995,9 +3024,12 @@ impl MediaHost {
                                         continue;
                                     }
                                     if rate < encoder_rate {
-                                        if runtime.block_on(wait_for_windows_interaction(
-                                            &input_order, &interaction_started, deadline,
-                                        )) {
+                                        if wait_for_windows_capture(
+                                            &input_order,
+                                            &interaction_started,
+                                            capture_wait.as_deref(),
+                                            deadline,
+                                        ) {
                                             deadline = std::time::Instant::now();
                                         }
                                     } else {
@@ -3513,6 +3545,41 @@ mod tests {
         );
         order.lock().await.reliable(2, &[json!({"kind": "key"})], now);
         assert!(!wait_for_windows_interaction(&order, &started, now).await);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_capture_wait_filters_stale_wakes_and_preserves_the_fallback() {
+        use std::time::Instant;
+        tokio::task::spawn_blocking(|| {
+            let precise = crate::windows_capture_wait::CaptureWait::new().expect("capture timer");
+            for timer in [Some(Arc::new(precise)), None] {
+                let mut order = crate::input_order::InputOrder::default();
+                order.capture_wait = timer.clone();
+                let started = order.interaction_started.clone();
+                let order = Mutex::new(order);
+                let wait = |budget| {
+                    wait_for_windows_capture(
+                        &order,
+                        &started,
+                        timer.as_deref(),
+                        Instant::now() + budget,
+                    )
+                };
+                order.blocking_lock().reliable(
+                    1,
+                    &[json!({"kind":"move"})],
+                    Instant::now() - Duration::from_secs(3),
+                );
+                assert!(!wait(Duration::from_millis(5)));
+                order.blocking_lock().reliable(2, &[json!({"kind":"button"})], Instant::now());
+                assert!(wait(Duration::from_secs(1)));
+                order.blocking_lock().reliable(3, &[json!({"kind":"move"})], Instant::now());
+                assert!(!wait(Duration::from_millis(5)));
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

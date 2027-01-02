@@ -38,6 +38,8 @@ pub struct InputOrder {
     detail_after: Option<(Instant, u32)>,
     burst_probe: Option<Instant>,
     pub interaction_started: Arc<Notify>,
+    #[cfg(target_os = "windows")]
+    pub capture_wait: Option<Arc<crate::windows_capture_wait::CaptureWait>>,
 }
 
 fn sequence(value: &Value) -> Option<i64> {
@@ -96,6 +98,10 @@ impl InputOrder {
     fn record_interaction(&mut self, now: Instant) {
         if !self.interacting(now) {
             self.interaction_started.notify_one();
+            #[cfg(target_os = "windows")]
+            if let Some(wait) = &self.capture_wait {
+                wait.wake();
+            }
         }
         self.last_interaction = Some(now);
         self.refresh_after = None;
