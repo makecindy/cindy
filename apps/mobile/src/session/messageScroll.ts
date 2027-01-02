@@ -1,3 +1,4 @@
+import type { LegendListRef } from '@legendapp/list/react-native';
 import {
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
   historyPrefetchThreshold,
@@ -18,6 +19,7 @@ import {
 } from '@cindy/maker-shared/turn-top-anchor';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import type { SessionComposerSlot } from '@cindy/maker-shared/session-operation';
+import { spacing } from '@/theme/tokens';
 import {
   countRunningAgentTasks,
   type MobileMessageRenderItem,
@@ -750,6 +752,9 @@ export interface MobileTurnQuestionLead {
   leadHeightPx: number;
 }
 
+const UNMEASURED_ROW_HEIGHT = 100;
+const ENTRY_FOLDED_ROW_HEIGHT = 48;
+
 export interface MobileTurnQuestionLeadOptions {
   measuredLeadHeightPx?: number | null;
   getMeasuredPositionAtIndex?: (index: number) => number | undefined;
@@ -973,7 +978,14 @@ export function findMobileTurnQuestionLead(
       && Number.isFinite(rPos)
       && rPos > qPos
     ) {
-      measuredLeadHeightPx = rPos - qPos;
+      const knownSizes = options.knownSizes;
+      measuredLeadHeightPx = knownSizes instanceof Map
+        ? items.slice(questionIndex, replyIndex).reduce((sum, item, offset) => {
+          const size = knownSizes.get(typeof item.key === 'string' && item.key.length > 0 ? item.key : String(questionIndex + offset));
+          if (size !== undefined && Number.isFinite(size) && size > 0) return sum + size;
+          return sum + (item.type === 'message' ? UNMEASURED_ROW_HEIGHT : ENTRY_FOLDED_ROW_HEIGHT) + spacing.lg;
+        }, 0)
+        : rPos - qPos;
     }
   }
 
@@ -1109,4 +1121,57 @@ export function isMobileReplyForSendRequest(
     }
   }
   return false;
+}
+
+const ENTRY_ROW_ESTIMATE_MAX = 200;
+const ENTRY_SCREEN_HEIGHT = 800;
+const ENTRY_FOLDED_REPORT_HEIGHT = 120;
+const ENTRY_LINE_HEIGHT = 26;
+const ENTRY_LINE_WIDTH = 42;
+
+function roughTextHeight(text: string, limit: number): number {
+  let height = ENTRY_LINE_HEIGHT;
+  let width = 0;
+  for (let i = 0; i < text.length && height < limit; i += 1) {
+    const code = text.charCodeAt(i);
+    const step = code > 127 ? 2 : 1;
+    if (code === 10 || width + step > ENTRY_LINE_WIDTH) {
+      height += ENTRY_LINE_HEIGHT;
+      width = 0;
+    }
+    if (code !== 10) width += step;
+  }
+  return Math.min(height, limit);
+}
+
+function roughRowHeight(item: MobileMessageRenderItem, limit: number): number {
+  if (item.type === 'pending_send') return roughTextHeight(extractPendingSendText(item), limit);
+  if (item.type !== 'message') return ENTRY_FOLDED_ROW_HEIGHT;
+  if (item.message?.orcaCard || item.message?.agentSender) return ENTRY_FOLDED_REPORT_HEIGHT;
+  return roughTextHeight(extractMessageBody(item), limit);
+}
+
+export function estimateMobileEntryRowHeight(items: readonly MobileMessageRenderItem[]): number {
+  let filled = 0;
+  let rows = 0;
+  while (rows < items.length && filled < ENTRY_SCREEN_HEIGHT) {
+    filled += roughRowHeight(items[items.length - 1 - rows], ENTRY_SCREEN_HEIGHT);
+    rows += 1;
+  }
+  return rows === 0 ? UNMEASURED_ROW_HEIGHT
+    : Math.min(ENTRY_ROW_ESTIMATE_MAX, Math.max(UNMEASURED_ROW_HEIGHT, Math.round(filled / rows)));
+}
+
+export function seekMobileMessageListEnd(
+  list: Pick<LegendListRef, 'getState' | 'scrollToEnd' | 'scrollToIndex'> | null,
+  animated: boolean,
+  bottomPadding: number,
+): Promise<void> | undefined {
+  const state = list?.getState();
+  const index = (state?.data?.length ?? 0) - 1;
+  const nothingMeasured = state?.sizes instanceof Map && state.sizes.size === 0;
+  if (!list || animated || index < 0 || !nothingMeasured) return list?.scrollToEnd({ animated });
+  return list.scrollToIndex({
+    animated, index, viewPosition: 1, viewOffset: -bottomPadding,
+  });
 }

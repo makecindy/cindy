@@ -15895,6 +15895,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     emptyMessage={companionEntry.threadRootSessionId ? t('groupChat.thread.empty') : messageEmptyState.emptyMessage}
                     focusedItemKey={focusedMessageItemKey ?? null}
                     focusedRequestKey={focusedMessageRequestKey}
+                    opensAtMessage={routeFocusKey !== null}
                     followLatestRequestKey={messageListFollowLatestRequestKey}
                     isSessionStreaming={!detachedReading && isSessionStreaming}
                     makerTurnRunning={!detachedReading && makerTurnRunning}
