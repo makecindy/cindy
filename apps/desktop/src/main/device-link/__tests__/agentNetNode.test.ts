@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
-import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
+import { createPrivateNetwork, generateIdentity, issueCertificate, verifySignature } from '@cindy/agent-net-relay';
 import { createTransportModeProof, verifyTransportModeProof } from '@cindy/agent-net-relay/client';
 import { agentNetNodeSharingView, createAgentNetNode, resetAgentNetNodeRelayCacheForTest, type AgentNetNodePorts } from '../agentNetNode';
 import { getCachedPeerOfficialStunServer, resetPeerOfficialStunCacheForTest } from '../agentNetStunDiscovery';
@@ -110,6 +110,313 @@ describe('createAgentNetNode', () => {
     expect(state.enrollments).toBe(1);
     state.subject = 'account-b';
     expect(restarted.transportAttestation('desktop-a', 'request-3')).toBeUndefined();
+  });
+
+  it('signs requests with its stored identity while Agent-Net is off and for its own account only', async () => {
+    const { state, ports } = fixture();
+    expect(createAgentNetNode(ports).deviceSigner.key()).toBeNull();
+    const { certificate } = await createAgentNetNode(ports).member();
+    state.enabled = false;
+    const node = createAgentNetNode(ports);
+    await node.prepareTransportStatement();
+    const key = node.deviceSigner.key()!;
+    expect(key.deviceId).toBe('host-device');
+    expect(verifySignature(certificate.signingKey, 'text', key.sign('text'))).toBe(true);
+    expect(node.exportedDeviceKey()).toMatchObject({ deviceSigningKey: { deviceId: 'host-device', baseUrl: 'https://agent-net.example.test' } });
+    state.subject = 'account-b';
+    expect(node.deviceSigner.key()).toBeNull();
+    expect(node.exportedDeviceKey()).toEqual({});
+  });
+
+  const signingKeyOf = async (ports: AgentNetNodePorts) => (await createAgentNetNode(ports).member()).certificate.signingKey;
+  const signsWith = (node: ReturnType<typeof createAgentNetNode>, signingKey: string) => {
+    const key = node.deviceSigner.key();
+    return key !== null && verifySignature(signingKey, 'text', key.sign('text'));
+  };
+
+  it('never signs for a service with the key of another one', async () => {
+    const { state, ports } = fixture();
+    let base = 'https://agent-net.example.test';
+    ports.base = () => base;
+    const first = await signingKeyOf(ports);
+    base = 'https://other-agent-net.example.test';
+    const second = await signingKeyOf(ports);
+    expect(second).not.toBe(first);
+    state.enabled = false;
+    base = 'https://agent-net.example.test/';
+    const started = createAgentNetNode(ports);
+    base = 'https://agent-net.example.test';
+    await started.prepareTransportStatement();
+    const joined = createAgentNetNode(ports);
+    await joined.member();
+    for (const node of [started, joined]) {
+      base = 'https://agent-net.example.test';
+      expect(signsWith(node, first)).toBe(true);
+      base = 'https://other-agent-net.example.test';
+      expect(node.deviceSigner.key()).toBeNull();
+      expect(node.exportedDeviceKey()).toEqual({});
+      await vi.waitFor(() => expect(signsWith(node, second)).toBe(true));
+      expect(node.exportedDeviceKey()).toMatchObject({ deviceSigningKey: { baseUrl: base } });
+    }
+  });
+
+  it.each([
+    ['it is closed', (node: ReturnType<typeof createAgentNetNode>) => node.close()],
+    ['this device was removed', (node: ReturnType<typeof createAgentNetNode>) => node.noteIdentityRefused('relay closed 4410')],
+  ])('reads the signing key again after %s and still says "off"', async (_name, end) => {
+    const { state, ports, records } = fixture();
+    const signingKey = await signingKeyOf(ports);
+    state.enabled = false;
+    const started = createAgentNetNode(ports);
+    await started.prepareTransportStatement();
+    const joined = createAgentNetNode(ports);
+    await joined.member();
+    const stored = new Map(records);
+    for (const node of [started, joined]) {
+      expect(signsWith(node, signingKey)).toBe(true);
+      end(node);
+      expect(node.transportAttestation('desktop-a', 'request-1')).toMatchObject({ enabled: false });
+      records.clear();
+      expect(node.deviceSigner.key()).toBeNull();
+      await node.prepareTransportStatement();
+      expect(node.deviceSigner.key()).toBeNull();
+      expect(node.transportAttestation('desktop-a', 'request-2')).toMatchObject({ enabled: false });
+      for (const [key, value] of stored) records.set(key, value);
+      end(node);
+      expect(node.deviceSigner.key()).toBeNull();
+      await vi.waitFor(() => expect(signsWith(node, signingKey)).toBe(true));
+    }
+  });
+
+  it('does not take back a signing key that was still being read when it was closed', async () => {
+    const { ports, records } = fixture();
+    const signingKey = await signingKeyOf(ports);
+    const stored = [...records];
+    const waiting: Array<() => void> = [];
+    const node = createAgentNetNode({ ...ports, readSecret: (key) => {
+      const value = records.get(key) ?? null;
+      return new Promise((resolve) => { waiting.push(() => resolve(value)); });
+    } });
+    const reading = node.prepareTransportStatement();
+    node.close();
+    records.clear();
+    waiting.shift()!();
+    await reading;
+    expect(node.deviceSigner.key()).toBeNull();
+    for (const [key, value] of stored) records.set(key, value);
+    node.close();
+    const again = node.prepareTransportStatement();
+    await vi.waitFor(() => expect(waiting).toHaveLength(2));
+    waiting[1]!();
+    await again;
+    expect(signsWith(node, signingKey)).toBe(true);
+  });
+
+  it('signs with the stored key once an enrollment that outlived the connection is finished', async () => {
+    const { ports } = fixture();
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
+    const node = createAgentNetNode({ ...ports, enroll: async (base, body) => { await held; return ports.enroll(base, body); } });
+    const joining = node.member();
+    node.close();
+    await node.prepareTransportStatement();
+    expect(node.deviceSigner.key()).toBeNull();
+    finish();
+    const { certificate } = await joining;
+    await vi.waitFor(() => expect(signsWith(node, certificate.signingKey)).toBe(true));
+  });
+
+  it('asks for a key it could not read again, at most twice a minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { ports } = fixture();
+    const signingKey = await signingKeyOf(ports);
+    let locked = true;
+    const readSecret = vi.fn(async (key: string) => { if (locked) throw new Error('KEYRING_LOCKED'); return ports.readSecret(key); });
+    const warn = vi.fn();
+    const node = createAgentNetNode({ ...ports, readSecret, log: { info() {}, warn } });
+    await node.prepareTransportStatement();
+    locked = false;
+    for (let i = 0; i < 3; i++) expect(node.deviceSigner.key()).toBeNull();
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + 30_000);
+    expect(node.deviceSigner.key()).toBeNull();
+    await vi.waitFor(() => expect(signsWith(node, signingKey)).toBe(true));
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  const SERVICES = ['https://agent-net.example.test', 'https://other-agent-net.example.test'] as const;
+  async function twoServices() {
+    const fixed = fixture(), place = { base: SERVICES[0] as string };
+    fixed.ports.base = () => place.base;
+    const first = await signingKeyOf(fixed.ports);
+    place.base = SERVICES[1];
+    const second = await signingKeyOf(fixed.ports);
+    place.base = SERVICES[0];
+    return { ...fixed, place, first, second };
+  }
+
+  it('keeps signing for the current service when an enrollment for the previous one finishes later', async () => {
+    const { ports, state, records, place, second } = await twoServices();
+    const enrolledElsewhere = [...records].at(-1)!;
+    records.clear(); records.set(...enrolledElsewhere);
+    const waiting = Promise.withResolvers<void>();
+    const enroll = vi.fn(async (base: string, body: unknown) => { await waiting.promise; return ports.enroll(base, body); });
+    const node = createAgentNetNode({ ...ports, enroll });
+    const joining = node.member();
+    await vi.waitFor(() => expect(enroll).toHaveBeenCalled());
+    state.enabled = false;
+    place.base = SERVICES[1];
+    await node.prepareTransportStatement();
+    expect(signsWith(node, second)).toBe(true);
+    waiting.resolve();
+    const { certificate } = await joining;
+    expect(signsWith(node, second)).toBe(true);
+    expect(node.exportedDeviceKey()).toMatchObject({ deviceSigningKey: { baseUrl: SERVICES[1] } });
+    place.base = SERVICES[0];
+    expect(node.deviceSigner.key()).toBeNull();
+    await vi.waitFor(() => expect(signsWith(node, certificate.signingKey)).toBe(true));
+  });
+
+  it.each([
+    ['before the change back', true, false], ['before the change back, with a request in between', true, true],
+    ['after the change back, with a request in between', false, true],
+  ])('signs again when the service was changed and changed back while its key was read, finished %s', async (_name, finishedAway, askedAway) => {
+    const { ports, place, first } = await twoServices();
+    const waiting: Array<() => void> = [];
+    const node = createAgentNetNode({ ...ports, readSecret: async (key) => {
+      await new Promise<void>((resolve) => { waiting.push(resolve); });
+      return ports.readSecret(key);
+    } });
+    const reading = node.prepareTransportStatement();
+    place.base = SERVICES[1];
+    if (askedAway) expect(node.deviceSigner.key()).toBeNull();
+    if (finishedAway) { waiting.shift()!(); await reading; }
+    place.base = SERVICES[0];
+    expect(node.deviceSigner.key()).toBeNull();
+    await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+    for (const finish of waiting) finish();
+    await vi.waitFor(() => expect(signsWith(node, first)).toBe(true));
+  });
+
+  it('finds a key that was stored by another process after it read none, and reads a missing one at most twice a minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { ports, records } = fixture();
+    const signingKey = await signingKeyOf(ports);
+    const stored = [...records];
+    records.clear();
+    const readSecret = vi.fn(ports.readSecret);
+    const warn = vi.fn();
+    const node = createAgentNetNode({ ...ports, readSecret, log: { info() {}, warn } });
+    for (let i = 0; i < 3; i++) {
+      await node.prepareTransportStatement();
+      expect(node.deviceSigner.key()).toBeNull();
+    }
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    for (const [key, value] of stored) records.set(key, value);
+    vi.setSystemTime(Date.now() + 30_000);
+    expect(node.deviceSigner.key()).toBeNull();
+    await vi.waitFor(() => expect(signsWith(node, signingKey)).toBe(true));
+    await node.prepareTransportStatement();
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('does not hold an earlier failure against a service whose key it has read since', async () => {
+    const { ports, place, first, second } = await twoServices();
+    let locked = true;
+    const node = createAgentNetNode({ ...ports, readSecret: async (key) => { if (locked) throw new Error('KEYRING_LOCKED'); return ports.readSecret(key); } });
+    await node.prepareTransportStatement();
+    locked = false;
+    await node.prepareTransportStatement();
+    expect(signsWith(node, first)).toBe(true);
+    for (const [base, signingKey] of [[SERVICES[1], second], [SERVICES[0], first]] as const) {
+      place.base = base;
+      expect(node.deviceSigner.key()).toBeNull();
+      await vi.waitFor(() => expect(signsWith(node, signingKey)).toBe(true));
+    }
+  });
+
+  it('never signs with a wrong key and always recovers the right one, in whatever order changes, reads and enrollments finish', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const accounts = ['account-a', 'account-b'], devices = ['host-device', 'host-device', 'other-device'];
+    let recovered = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      let random = seed * 0x9e3779b1;
+      const below = (limit: number): number => {
+        random = (random + 0x6d2b79f5) | 0;
+        let mixed = Math.imul(random ^ (random >>> 15), 1 | random);
+        mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed);
+        return ((mixed ^ (mixed >>> 14)) >>> 0) % limit;
+      };
+      const { ports, records, state } = fixture();
+      const place = { base: SERVICES[0] as string, device: 'host-device' };
+      ports.base = () => place.base;
+      ports.deviceId = () => place.device;
+      const elsewhere: Array<[string, string]> = [];
+      for (const base of SERVICES) {
+        place.base = base;
+        if (below(3) === 0) continue;
+        await createAgentNetNode(ports).member();
+        if (below(2) === 0) { elsewhere.push([...records].at(-1)!); records.delete(elsewhere.at(-1)![0]); }
+      }
+      const held: Array<() => void> = [];
+      let enrolling = 0, slot = '', settled = false;
+      const hold = () => settled ? Promise.resolve() : new Promise<void>((resolve) => { held.push(resolve); });
+      const node = createAgentNetNode({ ...ports,
+        readSecret: async (key) => {
+          const value = records.get(key) ?? null, fails = !settled && below(6) === 0;
+          await hold();
+          if (fails) throw new Error('KEYRING_LOCKED');
+          return value;
+        },
+        enroll: async (base, body) => { await hold(); return ports.enroll(base, body); } });
+      const expected = async (): Promise<string | null> => {
+        const probe = vi.fn(async (key: string) => { slot = key; return null; });
+        await createAgentNetNode({ ...ports, readSecret: probe }).prepareTransportStatement();
+        const certificate = (JSON.parse(records.get(slot) ?? '{}') as { agentNet?: { certificate: { deviceId: string; signingKey: string } } }).agentNet?.certificate;
+        return certificate?.deviceId === place.device ? certificate.signingKey : null;
+      };
+      const flush = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+      const check = async (): Promise<boolean> => {
+        const right = await expected(), key = node.deviceSigner.key();
+        if (!key) return right === null;
+        expect(right && verifySignature(right, 'text', key.sign('text')), `seed ${seed}`).toBe(true);
+        expect(node.exportedDeviceKey()).toMatchObject({ deviceSigningKey: { deviceId: place.device, baseUrl: place.base } });
+        return true;
+      };
+      const steps: Array<() => unknown> = [
+        () => { place.base = SERVICES[below(2)]!; },
+        () => { state.subject = accounts[below(5) === 0 ? 1 : 0]!; },
+        () => { place.device = devices[below(3)]!; },
+        () => node.close(),
+        () => below(2) ? node.noteIdentityRefused('relay closed 4410') : node.forgetSigningIdentity(),
+        () => { void node.prepareTransportStatement(); },
+        () => { enrolling++; void (below(3) ? node.member() : node.rejoin()).catch(() => undefined).finally(() => { enrolling--; }); },
+        () => { if (enrolling === 0) for (const [key, value] of elsewhere.splice(0)) if (!records.has(key)) records.set(key, value); },
+        () => { vi.setSystemTime(Date.now() + below(40_000)); },
+        check, check,
+        ...Array.from({ length: 5 }, () => () => { held.splice(below(held.length || 1), 1)[0]?.(); }),
+      ];
+      for (let round = 0; round < 8; round++) {
+        settled = false;
+        for (let step = 0; step < 10; step++) {
+          await steps[below(steps.length)]!();
+          if (below(3)) await flush();
+        }
+        settled = true;
+        for (const finish of held.splice(0)) finish();
+        for (let turn = 0; turn < 50 && enrolling > 0; turn++) await flush();
+        expect(enrolling).toBe(0);
+        await flush();
+        vi.setSystemTime(Date.now() + 30_000);
+        await check();
+        await flush();
+        expect(await check(), `seed ${seed} round ${round}`).toBe(true);
+        if (node.deviceSigner.key()) recovered++;
+      }
+    }
+    expect(recovered).toBeGreaterThan(100);
   });
 
   it('still says "off" after its certificate expired while off, and a peer takes only "off" from an expired certificate', async () => {

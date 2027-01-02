@@ -37,7 +37,7 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: vi.fn(async
     identity: { deviceId: body.deviceId, signingKey: body.signingKey, transportKey: body.transportKey } });
   return { rootPublicKey: publicBytes(state.root), certificate };
 }) }));
-import { backupUnreadableOfficialAgentNetIdentity, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
+import { backupUnreadableOfficialAgentNetIdentity, officialDeviceSigningSource, forgetOfficialDeviceSigningKey, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
 beforeEach(() => {
   state.subject = 'membership-a'; state.scope = 'scope-a'; state.pending = false; state.unreadable = false;
   state.secureStorage = true; state.renamed = []; state.invalidated = 0;
@@ -65,6 +65,42 @@ it('single-flights account enrollment and keeps the signed identity in the exist
   expect(saved.agentNet.signingPrivateKey).toContain('PRIVATE KEY');
   expect((await ensureOfficialAgentNetClient('Renamed')).identity.signingKey).toBe(first.identity.signingKey);
   expect(state.requests).toBe(1);
+});
+it('signs requests with the enrolled key, reuses it, and follows the signed-in account', async () => {
+  expect(officialDeviceSigningSource()).toBeNull();
+  await outgoingOfficialAgentNetClient();
+  const enrolled = await ensureOfficialAgentNetClient('Unit device');
+  const source = officialDeviceSigningSource()!;
+  expect(source).toMatchObject({ base: state.base, identity: { deviceId: 'unit-device', signingKey: enrolled.identity.signingKey } });
+  expect(officialDeviceSigningSource()!.identity).toBe(source.identity);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(enrolled.certificate.expiresAt + 1);
+  expect(currentOfficialAgentNetClient()).toBeNull();
+  expect(officialDeviceSigningSource()!.identity).toBe(source.identity);
+  state.pending = true;
+  expect(officialDeviceSigningSource()).toBeNull();
+  state.pending = false; state.subject = 'membership-b';
+  expect(() => officialDeviceSigningSource()).toThrow('AGENT_NET_IDENTITY_MISMATCH');
+  state.subject = 'membership-a'; state.retired = ['unit-device'];
+  expect(officialDeviceSigningSource()).toBeNull();
+});
+it.each([
+  ['the account is changing', () => { state.pending = true; }, () => { state.pending = false; }],
+  ['the account is signed out', () => { state.subject = ''; }, () => { state.subject = 'membership-a'; }],
+  ['a self-hosted relay is in use', () => { state.relay = { relayId: 'selected-private' }; }, () => { state.relay = null; }],
+  ['the official service is not available', () => { state.base = ''; }, () => { state.base = 'https://agent-net.example.test'; }],
+  ['the device was replaced', () => { state.retired = ['unit-device']; }, () => { state.retired = []; }],
+])('does not keep the signing key while %s', async (_reason, begin, end) => {
+  await ensureOfficialAgentNetClient('Unit device');
+  const { identity } = officialDeviceSigningSource()!;
+  begin();
+  expect(officialDeviceSigningSource()).toBeNull();
+  end();
+  const again = officialDeviceSigningSource()!.identity;
+  expect(again).not.toBe(identity);
+  expect(again.signingKey).toBe(identity.signingKey);
+  forgetOfficialDeviceSigningKey();
+  expect(officialDeviceSigningSource()!.identity).not.toBe(again);
 });
 it('enrolls again under a replacement identity but still rejects any other identity mismatch', async () => {
   const original = await ensureOfficialAgentNetClient('Unit device');

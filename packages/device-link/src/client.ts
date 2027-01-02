@@ -121,6 +121,10 @@ import { REMOTE_PLUGIN_CATALOG_CHANNEL, REMOTE_PLUGIN_RECEIPT_CHANNEL } from './
 import { SSH_ACCESS_ANNOUNCE_CHANNEL } from './sshAccess.js';
 import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { RELAY_AUTH_CHANNEL, relayAuthHandshake } from './selfHostedRelayAuth.js';
+import { DeviceSignatureAnswerLimit, DeviceSignatureOrders, LargeBodyDigests, carriesDeviceSignature, deviceSignatureRequestNonce, deviceSignatureResponse,
+  withDeviceSignature, type DeviceSigner, type LargeBodyTurn } from './deviceSignature.js';
+import { pushCarriesDeviceSignature } from './deviceSignedPushes.js';
+import { DeviceSignatureCoverage } from './deviceSignatureCoverage.js';
 import { DIRECT_LINK_CAPABILITY, DIRECT_LINK_SIGNAL, PROVIDER_SHARE_DIRECT_CAPABILITY, DirectLinkNegotiator, parseDirectSignal,
   type DirectRuntime, type DirectDiagnostic, type DirectDiagnosticReason } from './directNegotiation.js';
 import { DEVICE_LINK_SUBSCRIPTION_ROUTE_MISSING, isSessionsSubscriptionAccepted, MAKER_EVENT_BATCH_CHANNEL } from './topics.js';
@@ -371,6 +375,7 @@ export interface DeviceLinkClientOptions {
   transportCapabilities?(): readonly string[];
   transportAttestation?(peer: string, requestId: string): unknown;
   verifyTransportAttestation?(peer: string, requestId: string, value: unknown): boolean;
+  deviceSigner?(): DeviceSigner | null;
   isPeerBusy?(peer: string): boolean;
   retainDirectPathsOnRelayLoss?: boolean;
   getWsUrl(): string;
@@ -956,6 +961,12 @@ export class DeviceLinkClient {
     { lastLoggedAt: number; suppressed: number }
   >();
   private readonly peerOfflineGate = new PeerOfflineGate(() => this.monotonicNow());
+  private readonly largeBodyDigests = new LargeBodyDigests();
+  private readonly deviceSignatureAnswers = new DeviceSignatureAnswerLimit();
+  private readonly deviceSignatureOrders = new DeviceSignatureOrders();
+  private readonly deviceSignatureCoverage = new DeviceSignatureCoverage({
+    report: (line) => this.log.info(line), monotonicNow: () => this.monotonicNow(),
+  });
   private peerOfflineNotifiedGeneration = new Map<
     string,
     { connectionEpoch: number; linkGeneration: number }
@@ -1025,8 +1036,8 @@ export class DeviceLinkClient {
         const id = scoped ? createRequestId() : undefined;
         if (id) this.providerShareSignalRouteIds.set(id, { dst, expiresAt: now + PROVIDER_SHARE_SIGNAL_ROUTE_TTL_MS });
         try {
-          this.sendBestEffortRoutedEnvelope({ v: PROTOCOL_VERSION, kind: 'push', id, dst,
-            payload: { channel: DIRECT_LINK_SIGNAL, payload } });
+          this.sendBestEffortRoutedEnvelope(this.withDeviceSignature({ v: PROTOCOL_VERSION, kind: 'push', id, dst,
+            payload: { channel: DIRECT_LINK_SIGNAL, payload } }));
         } catch (err) {
           if (id) this.providerShareSignalRouteIds.delete(id);
           throw err;
@@ -1802,7 +1813,9 @@ export class DeviceLinkClient {
     }
     this.clearSameAccountDirectGrace(deviceId);
     if (this.status !== 'online' || grace.peerOffline) {
-      this.invokeScheduler.cancel(deviceId, new DeviceLinkError('NOT_CONNECTED', 'direct signaling grace expired'));
+      const error = new DeviceLinkError('NOT_CONNECTED', 'direct signaling grace expired');
+      this.invokeScheduler.cancel(deviceId, error);
+      this.largeBodyDigests.abandon(deviceId, error);
       const peer = this.peerTransport.get(deviceId);
       if (peer) this.markPeerLinkDown(peer, 'direct-grace-expired');
       this.notifyPeerRouteOffline(deviceId, this.getPeerLinkGeneration(deviceId));
@@ -2178,8 +2191,8 @@ export class DeviceLinkClient {
         peer.remoteStreamId = null;
         peer.remoteBaseSeq = 1;
         peer.receive.clear();
-        this.abandonReliablePending(dst, `control link closed locally (${reason})`);
       }
+      this.abandonReliablePending(dst, `control link closed locally (${reason})`);
     }
     if (direction !== 'inbound' || !this.hasActiveOutboundLink(dst)) {
       this.detachDirectPath(dst, 'link-closed');
@@ -2195,6 +2208,7 @@ export class DeviceLinkClient {
     this.listingReadCoalescer.cancelPeer(dst, new DeviceLinkError('LINK_NOT_OPEN', message));
     this.retiredReadInvokes.clear(dst);
     this.invokeScheduler.cancel(dst, new DeviceLinkError('NOT_CONNECTED', message));
+    this.largeBodyDigests.abandon(dst, new DeviceLinkError('NOT_CONNECTED', message));
     this.cancelRelayQueuedControl(dst, true);
     this.rejectPendingLinkOpen(dst, 'LINK_NOT_OPEN', message);
     for (const [id, pending] of this.pending) {
@@ -2250,12 +2264,12 @@ export class DeviceLinkClient {
   private notifyLinkClosed(dst: string, reason: LinkCloseReason, sendGuard?: OutboundSendGuard): void {
     if (this.status !== 'online') return;
     try {
-      this.sendBestEffortRoutedEnvelope({
+      this.sendBestEffortRoutedEnvelope(this.withDeviceSignature({
         v: PROTOCOL_VERSION,
         kind: 'link-close',
         dst,
         payload: { reason } satisfies LinkClosePayload,
-      }, undefined, sendGuard);
+      }), undefined, sendGuard);
     } catch (err) {
       this.log.debug(`link-close notification failed for ${shortDeviceRef(dst)}`, err);
     }
@@ -2365,26 +2379,48 @@ export class DeviceLinkClient {
             transfer: { ...outboundPayload.transfer, retired },
           };
         }
-        const env = await this.request(
-          { v: PROTOCOL_VERSION, kind: 'invoke', dst, payload: outboundPayload },
-          'invoke-result',
-          timeout, true, { id, admissionMs, source: options?.diagnosticSource ?? 'client', operation: diagnosticOperation(wirePayload),
-            onRequestTiming: options?.onRequestTiming },
-          id === requestId ? hooks.canRerouteBeforeWrite : undefined,
-          {
-            onFirstWrite: (retired && retired.length > 0) || options?.onRequestWritten ? () => {
-              if (retired && retired.length > 0) this.retiredReadInvokes.acknowledge(dst, retired);
-              noteRequestWritten();
-            } : undefined,
-            onCreatedControls: hooks.setUnderlyingControls,
-            canHandoffCatalogRead: id === requestId && !!hooks.checkCatalogHandoff,
-            cancelBeforeWrite: options?.cancelBeforeWrite,
-            ...(options?.preSend || packageBlock ? { preSend: hooks.checkBeforeSend } : {}),
-            ...(hooks.checkBeforeSendAsync ? { preSendAsync: hooks.checkBeforeSendAsync } : {}),
-            beforeFirstWrite: id === requestId ? scheduledGuard : scheduledGuard && checkModelRetry,
-            allowClosedTargetTransport: options?.allowClosedTargetTransport === true,
-          },
-        );
+        const preparing = isScopedPeer(dst) ? undefined
+          : this.largeBodyDigests.enter(this.opts.deviceSigner?.(), dst, outboundPayload,
+            [options?.cancelWait, options?.cancelBeforeWrite, options?.cancelWhileQueued]);
+        let turn: LargeBodyTurn | undefined;
+        if (preparing) {
+          try { turn = await preparing; } catch (error) {
+            assertViewPackageActive(options?.cancelBeforeWrite);
+            throw error;
+          }
+        }
+        let response: Promise<Envelope>;
+        try {
+          if (turn) {
+            options?.cancelWait?.throwIfAborted();
+            if (id === requestId) hooks.checkBeforeSend(); else hooks.checkBeforeRetry();
+            assertViewPackageActive(options?.cancelBeforeWrite);
+          }
+          response = this.request(
+            { v: PROTOCOL_VERSION, kind: 'invoke', dst, payload: outboundPayload },
+            'invoke-result',
+            timeout, true, { id, admissionMs, source: options?.diagnosticSource ?? 'client', operation: diagnosticOperation(wirePayload),
+              onRequestTiming: options?.onRequestTiming },
+            id === requestId ? hooks.canRerouteBeforeWrite : undefined,
+            {
+              onFirstWrite: (retired && retired.length > 0) || options?.onRequestWritten ? () => {
+                if (retired && retired.length > 0) this.retiredReadInvokes.acknowledge(dst, retired);
+                noteRequestWritten();
+              } : undefined,
+              onCreatedControls: hooks.setUnderlyingControls,
+              canHandoffCatalogRead: id === requestId && !!hooks.checkCatalogHandoff,
+              cancelBeforeWrite: options?.cancelBeforeWrite,
+              ...(options?.preSend || packageBlock ? { preSend: hooks.checkBeforeSend } : {}),
+              ...(hooks.checkBeforeSendAsync ? { preSendAsync: hooks.checkBeforeSendAsync } : {}),
+              beforeFirstWrite: id === requestId ? scheduledGuard : scheduledGuard && checkModelRetry,
+              allowClosedTargetTransport: options?.allowClosedTargetTransport === true,
+              bodyDigest: turn?.digest,
+            },
+          );
+        } finally {
+          turn?.leave();
+        }
+        const env = await response;
         this.reportInvokeMetric(wirePayload, env.payload as InvokeResultPayload, this.receivedPayloadBytes.get(env));
         decodeStarted = this.monotonicNow();
         const result = transfer
@@ -2607,6 +2643,7 @@ export class DeviceLinkClient {
   }
 
   retireInboundPendingFrames(dst: string): number {
+    this.largeBodyDigests.dropPushes(dst, new DeviceLinkError('NOT_CONNECTED', 'inbound access ended'));
     const peer = this.peerTransport.get(dst);
     if (!peer) return 0;
     peer.acceptedInboundLinkOpen = null;
@@ -2660,7 +2697,7 @@ export class DeviceLinkClient {
     }
     this.beginRecoveryTrace(dst, requestId);
     const linkGeneration = peer.linkGeneration + 1;
-    const accept: Envelope = {
+    const accept: Envelope = this.withDeviceSignature({
       v: PROTOCOL_VERSION,
       kind: 'link-accept',
       id: requestId,
@@ -2689,7 +2726,7 @@ export class DeviceLinkClient {
             }
           : {}),
       },
-    };
+    });
     const linkAcceptId = this.sendRoutedEnvelope(accept, linkGeneration);
     this.markPeerRouteOnline(dst, linkGeneration);
     this.logRecoveryStage(dst, 'link-accept-sent');
@@ -2738,6 +2775,21 @@ export class DeviceLinkClient {
     sendGuard?: OutboundSendGuard,
     allowClosedLegacyResponse = false,
   ): void {
+    const turn = isScopedPeer(dst) ? undefined : this.largeBodyDigests.enterPush(dst);
+    if (!turn) { this.sendPushNow(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse); return; }
+    void turn.then(({ leave }) => {
+      try { this.sendPushNow(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse); } finally { leave(); }
+    }).catch(error => this.log.debug(`waiting push not sent for ${shortDeviceRef(dst)}`, error));
+  }
+
+  private sendPushNow(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp: import('./protocol.js').PushOwnerStamp | undefined,
+    sendGuard: OutboundSendGuard | undefined,
+    allowClosedLegacyResponse: boolean,
+  ): void {
     if (sendGuard && !sendGuard.isAuthorized()) return;
     payload = encodeModelSpeedPayload(channel, payload);
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) return;
@@ -2761,8 +2813,9 @@ export class DeviceLinkClient {
       && !isScopedPeer(dst)) {
       pushPayload = encodePushTransfer(pushPayload, codec, peer.pushDeflateDict);
     }
+    const push: Envelope = { v: PROTOCOL_VERSION, kind: 'push', dst, payload: pushPayload };
     this.sendPeerEnvelope(
-      { v: PROTOCOL_VERSION, kind: 'push', dst, payload: pushPayload },
+      pushCarriesDeviceSignature(channel) ? this.withDeviceSignature(push) : push,
       allowClosedLegacyResponse,
       undefined,
       sendGuard,
@@ -2906,8 +2959,36 @@ export class DeviceLinkClient {
     } catch { }
   }
 
+  private withDeviceSignature<T extends Omit<Envelope, 'id'> & { id?: string }>(env: T, bodyDigest?: string): T {
+    return isScopedPeer(env.dst) ? env : withDeviceSignature(this.opts.deviceSigner?.(), env, createRequestId, bodyDigest,
+      at => this.deviceSignatureOrders.next(env.dst, at));
+  }
+
+  private answerDeviceSignatureRequest(env: Envelope): boolean {
+    const nonce = env.src && !isScopedPeer(env.src) ? deviceSignatureRequestNonce(env) : null;
+    if (!nonce) return false;
+    if (!this.deviceSignatureAnswers.allow(env.src!, this.monotonicNow())) return true;
+    this.deviceSignatureOrders.continueAfter(env.src!, env);
+    const answer = this.withDeviceSignature(deviceSignatureResponse(env.src!, nonce));
+    if (!carriesDeviceSignature(answer.payload)) return true;
+    this.sendDeviceSignatureMessage(answer);
+    return true;
+  }
+
+  private sendDeviceSignatureMessage(env: Envelope): void {
+    try {
+      if (this.status !== 'online' && env.dst && this.hasOfflineDirectPath(env.dst)) this.sendPeerEnvelope(env, true);
+      else this.sendBestEffortRoutedEnvelope(env);
+    } catch (error) { this.log.debug(`device signature message not sent for ${shortDeviceRef(env.dst)}`, error); }
+  }
+
+  private noteInboundRequest(env: Envelope): void {
+    if (env.kind !== 'invoke' || !env.src || isScopedPeer(env.src) || !this.opts.deviceSigner?.()) return;
+    this.deviceSignatureCoverage.note(env.src, carriesDeviceSignature(env.payload));
+  }
+
   private request(
-    env: Omit<Envelope, 'id'> & { id?: string },
+    unsigned: Omit<Envelope, 'id'> & { id?: string },
     expectKind: 'invoke-result' | 'link-accept',
     timeoutMs?: number,
     allowPeerResetRetry = true,
@@ -2923,15 +3004,17 @@ export class DeviceLinkClient {
       preSend?: () => void;
       preSendAsync?: () => Promise<void>;
       allowClosedTargetTransport?: boolean;
+      bodyDigest?: string;
     },
   ): Promise<Envelope> {
-    if (env.dst && this.remoteControlDisabled.has(env.dst)) {
+    if (unsigned.dst && this.remoteControlDisabled.has(unsigned.dst)) {
       return Promise.reject(new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target'));
     }
-    if (this.status !== 'online' && !(env.kind === 'invoke' && env.dst && this.hasOfflineDirectPath(env.dst))) {
+    if (this.status !== 'online' && !(unsigned.kind === 'invoke' && unsigned.dst && this.hasOfflineDirectPath(unsigned.dst))) {
       return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'not connected to relay'));
     }
-    const id = diagnostic?.id ?? env.id ?? createRequestId();
+    const id = diagnostic?.id ?? unsigned.id ?? createRequestId();
+    const env = this.withDeviceSignature({ ...unsigned, id }, lifecycle?.bodyDigest);
     const timeout = timeoutMs ?? this.effectiveRequestTimeoutMs(env.dst);
     const startedAt = Date.now();
     const startedMonotonicAt = this.monotonicNow();
@@ -3290,6 +3373,7 @@ export class DeviceLinkClient {
   private failAllPending(err: DeviceLinkError): void {
     this.listingReadCoalescer.clear(err);
     this.invokeScheduler.clear(err);
+    this.largeBodyDigests.abandonAll(err);
     for (const pending of this.pending.values()) {
       pending.reject(err);
     }
@@ -3298,6 +3382,7 @@ export class DeviceLinkClient {
 
   private failNonReliablePending(err: DeviceLinkError): void {
     this.invokeScheduler.clear(err, dst => this.hasOfflineDirectPath(dst));
+    this.largeBodyDigests.abandonAll(err, dst => this.hasOfflineDirectPath(dst));
     for (const [id, pending] of this.pending) {
       if (pending.reliableDst && (pending.hasWritten() || this.hasOfflineDirectPath(pending.reliableDst))) continue;
       this.pending.delete(id);
@@ -4109,12 +4194,12 @@ export class DeviceLinkClient {
     if (this.opts.scopedPeersOnly && env.src && ROUTED_KINDS.has(env.kind) && !isScopedPeer(env.src)) {
       if (env.kind === 'link-open') {
         try {
-          this.sendBestEffortRoutedEnvelope({
+          this.sendBestEffortRoutedEnvelope(this.withDeviceSignature({
             v: PROTOCOL_VERSION,
             kind: 'link-close',
             dst: env.src,
             payload: { reason: 'toggle-off' } satisfies LinkClosePayload,
-          });
+          }));
         } catch (err) {
           this.log.debug('link-close for a same-account peer failed', err);
         }
@@ -4268,6 +4353,8 @@ export class DeviceLinkClient {
 
   private dispatchEnvelope(env: Envelope, reliable = false): boolean | Promise<boolean> {
     if (this.opts.transportAllowed?.() === false) return false;
+    if (this.answerDeviceSignatureRequest(env)) return true;
+    this.noteInboundRequest(env);
     if ((env.kind === 'link-open' || env.kind === 'link-accept') && env.src && env.id && this.opts.verifyTransportAttestation) {
       const pending = env.kind === 'link-accept' ? this.pending.get(env.id) : undefined;
       const matchesPendingAccept = pending?.expectKind === 'link-accept' && pending.dst === env.src;
@@ -4375,6 +4462,7 @@ export class DeviceLinkClient {
         return true;
       case 'presence-changed': {
         const snap = env.payload as PresenceSnapshot;
+        if (!isScopedPeer(snap.deviceId)) this.deviceSignatureCoverage.describe(snap.deviceId, snap.platform, snap.appVersion);
         if (!isScopedPeer(snap.deviceId) && snap.online === true) {
           if (snap.remoteControlEnabled === false) this.remoteControlDisabled.add(snap.deviceId);
           else this.remoteControlDisabled.delete(snap.deviceId);
@@ -4629,6 +4717,10 @@ export class DeviceLinkClient {
           }
         } else if (env.kind === 'link-close' && env.src) {
           const close = env.payload as LinkClosePayload | undefined;
+          if (close?.openId !== undefined) {
+            this.endUnansweredLinkOpen(env.src, close.openId);
+            return true;
+          }
           if (close?.reason === 'transport-timeout') {
             const existing = this.peerTransport.get(env.src);
             if (existing?.outboundExplicitlyClosed) {
@@ -6021,7 +6113,9 @@ export class DeviceLinkClient {
     else this.log.info(message);
     this.emitPeerPathChanged({ deviceId, path: 'relay', reason, ...(resent > 0 ? { resent } : {}) });
     if (signalingLost) {
-      this.invokeScheduler.cancel(deviceId, new DeviceLinkError('NOT_CONNECTED', 'direct path lost during signaling outage'));
+      const error = new DeviceLinkError('NOT_CONNECTED', 'direct path lost during signaling outage');
+      this.invokeScheduler.cancel(deviceId, error);
+      this.largeBodyDigests.abandon(deviceId, error);
       if (peer) this.markPeerLinkDown(peer, 'direct-signaling-lost');
       this.notifyPeerRouteOffline(deviceId, this.getPeerLinkGeneration(deviceId));
     }
@@ -8476,12 +8570,12 @@ export class DeviceLinkClient {
 
   private notifyTransportTimeoutClose(dst: string, attempt: number): void {
     try {
-      this.sendBestEffortRoutedEnvelope({
+      this.sendBestEffortRoutedEnvelope(this.withDeviceSignature({
         v: PROTOCOL_VERSION,
         kind: 'link-close',
         dst,
         payload: { reason: 'transport-timeout' } satisfies LinkClosePayload,
-      });
+      }));
       this.cancelTimeoutCloseNotify(dst);
     } catch (err) {
       this.log.debug(
@@ -8679,6 +8773,7 @@ export class DeviceLinkClient {
   ): void {
     const err = new DeviceLinkError('NOT_CONNECTED', message);
     this.invokeScheduler.cancel(dst, unsent?.error ?? err);
+    this.largeBodyDigests.abandon(dst, unsent?.error ?? err);
     const peer = this.peerTransport.get(dst);
     if (peer) {
       if (peer.retryTimer) {
@@ -8713,6 +8808,14 @@ export class DeviceLinkClient {
       this.settleOutboundRouteAttemptsForId(dst, id);
       pending.reject(new DeviceLinkError(code, message));
     }
+  }
+
+  private endUnansweredLinkOpen(dst: string, id: unknown): void {
+    const pending = typeof id === 'string' ? this.pending.get(id) : undefined;
+    if (pending?.expectKind !== 'link-accept' || pending.dst !== dst) return;
+    this.pending.delete(id as string);
+    this.settleOutboundRouteAttemptsForId(dst, id as string);
+    pending.reject(new DeviceLinkError('INVOKE_TIMEOUT', 'the other device could not open the link now'));
   }
 
   private clearPeerTransport(): void {

@@ -23,6 +23,7 @@ import {
   RelayFrameAuthenticator,
   type Envelope,
 } from '@cindy/device-link';
+import { deviceSignatureText } from '@cindy/device-link';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
 import { DaemonApiChannel, type DaemonApiResponse } from '../bridgeAuth.js';
 import { openDaemonApi, RemoteDaemonBridgeClient } from '../bridgeClient.js';
@@ -307,6 +308,77 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     const second = await bridge.connect();
     expect(second.connectionEpoch).toBeGreaterThan(first.connectionEpoch);
   });
+
+  it('signs with the delegated device key and keeps running when that key is unusable', async () => {
+    relay = await createTestRelay();
+    daemon = new RemoteDaemonServer({ rootDir: path.join(tmpRoot, 'daemon-signing'), version: '0.1.0', adapter: {
+      platform: 'darwin', listDisplays: async () => [], canControl: async () => false,
+    }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] } });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+    const pem = String(privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const announce = async (deviceName: string, signingPrivateKey?: string) => {
+      const hello = relay!.nextFrame((e) => e.kind === 'hello');
+      await edgeManager!.applyConfig({ mode: 'delegated-relay', deviceName, wsUrl: relay!.url, accessToken: 'short-jwt',
+        ...(signingPrivateKey ? { deviceSigningKey: { deviceId: 'host', signingPrivateKey, baseUrl: 'https://agent-net.example' } } : {}) });
+      await hello;
+      await vi.waitFor(() => expect(edgeManager!.edge?.client.getStatus()).toBe('online'));
+      const push = relay!.nextFrame((e) => e.kind === 'push');
+      edgeManager!.edge!.client.sendPush('peer', 'device-link:ssh-access:announce', { enabled: true });
+      return (await push).payload as { deviceSignature?: { at: number; o: number; n: string; s: string } };
+    };
+    const { deviceSignature, ...body } = await announce('signed', pem);
+    const text = deviceSignatureText({ from: 'host', to: 'peer', kind: 'push', channel: 'device-link:ssh-access:announce', id: deviceSignature!.n,
+      at: deviceSignature!.at, order: deviceSignature!.o, digest: crypto.createHash('sha256').update(JSON.stringify(body)).digest('base64url') });
+    expect(crypto.verify(null, Buffer.from(text), publicKey, Buffer.from(deviceSignature!.s, 'base64url'))).toBe(true);
+    expect(await announce('broken', 'not a key')).not.toHaveProperty('deviceSignature');
+    expect(await announce('absent')).not.toHaveProperty('deviceSignature');
+  }, 15000);
+
+  it.each(['revoke', 'standby', 'dispose'] as const)('keeps no signing key after %s', async (ending) => {
+    relay = await createTestRelay();
+    daemon = new RemoteDaemonServer({ rootDir: path.join(tmpRoot, `daemon-key-${ending}`), version: '0.1.0', adapter: {
+      platform: 'darwin', listDisplays: async () => [], canControl: async () => false,
+    }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] } });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    const signingPrivateKey = String(crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    await edgeManager.applyConfig({ mode: 'delegated-relay', deviceName: 'signed', wsUrl: relay.url, accessToken: 'short-jwt',
+      deviceSigningKey: { deviceId: 'host', signingPrivateKey, baseUrl: 'https://agent-net.example' } });
+    await vi.waitFor(() => expect(edgeManager!.edge?.client.getStatus()).toBe('online'));
+    const held = edgeManager as unknown as { signingKeyMemo: unknown };
+    const accepted = relay.nextFrame((e) => e.kind === 'link-accept');
+    relay.send({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'open', src: 'peer', dst: 'host', payload: { controllerName: 'peer', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+    await accepted;
+    expect(held.signingKeyMemo).not.toBeNull();
+    if (ending === 'revoke') await edgeManager.revoke('disabled');
+    else if (ending === 'standby') edgeManager.setStandby(true);
+    else edgeManager.dispose();
+    expect(held.signingKeyMemo).toBeNull();
+  }, 15000);
+
+  it('keeps no signing key once an updated configuration no longer has one', async () => {
+    relay = await createTestRelay();
+    daemon = new RemoteDaemonServer({ rootDir: path.join(tmpRoot, 'daemon-key-update'), version: '0.1.0', adapter: {
+      platform: 'darwin', listDisplays: async () => [], canControl: async () => false,
+    }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] } });
+    edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    const pem = () => String(crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const first = pem(), held = edgeManager as unknown as { signingKeyMemo: { pem: string } | null };
+    const apply = (accessToken: string, signingPrivateKey?: string) => edgeManager!.applyConfig({ mode: 'delegated-relay', deviceName: 'signed', wsUrl: relay!.url, accessToken,
+      ...(signingPrivateKey ? { deviceSigningKey: { deviceId: 'host', signingPrivateKey, baseUrl: 'https://agent-net.example' } } : {}) });
+    const sign = () => edgeManager!.edge!.client.sendPush('peer', 'device-link:ssh-access:announce', { enabled: true });
+    await apply('first', first);
+    await vi.waitFor(() => expect(edgeManager!.edge?.client.getStatus()).toBe('online'));
+    sign();
+    await apply('second', first);
+    expect(held.signingKeyMemo?.pem).toBe(first);
+    await apply('third', pem());
+    expect(held.signingKeyMemo).toBeNull();
+    sign();
+    expect(held.signingKeyMemo).not.toBeNull();
+    await apply('fourth');
+    expect(held.signingKeyMemo).toBeNull();
+  }, 15000);
 
   it('retries an unchanged standby identity when the key store unlocks after login', async () => {
     const store = createMemoryCredentialStore();

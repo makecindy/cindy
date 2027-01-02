@@ -1,7 +1,7 @@
 import { createHash, createPrivateKey, randomBytes } from 'node:crypto';
 import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOptions, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
 import { identityFromSeed, publicBytes, verifyCertificate, type DeviceCertificate, type Identity } from '@cindy/agent-net-relay';
-import { AgentNetClient, acceptEnrollment, createDelegationApprover, createEnrollmentRequest, createTransportModeProof } from '@cindy/agent-net-relay/client';
+import { AgentNetClient, acceptEnrollment, createDelegationApprover, createDeviceSigner, createEnrollmentRequest, createTransportModeProof, exportDeviceSigningKey, type DeviceSigningSource } from '@cindy/agent-net-relay/client';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { evaluateTransportStatement } from './agentNetTransportStatement.js';
 import { DirectMediaRouteState, agentNetStunServer, extractDateHeader, stripTrailingSlashes } from '@cindy/agent-net-protocol';
@@ -68,6 +68,13 @@ export interface AgentNetNodePorts {
 }
 
 const RENEWAL_MARGIN_MS = 24 * 60 * 60_000;
+const SIGNING_IDENTITY_RETRY_MS = 30_000;
+
+interface SigningState {
+  held: { slot: string; identity: Identity } | null;
+  reading: { slot: string; done: Promise<void> } | null;
+  unavailable: { slot: string; at: number; failed: boolean } | null;
+}
 
 function slotFor(base: string, subject: string): string {
   const bytes = createHash('sha256').update(JSON.stringify(['cindy-agent-net/node-identity/1', base, subject])).digest('hex').slice(0, 32);
@@ -99,7 +106,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
   let rejoining: Promise<AgentNetClient> | null = null;
   let member: AgentNetClient | null = null;
   let statement: { identity: Identity; certificate: DeviceCertificate } | null = null;
-  let loading: { slot: string; done: Promise<void> } | null = null;
+  let signing: SigningState = { held: null, reading: null, unavailable: null };
   let openAttempt = 0;
   const delegationListeners = new Set<(socket: AgentNetAppSocket | null) => void>();
   const delegationsChanged = (changed: AgentNetAppSocket | null): void => {
@@ -179,6 +186,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     const inFlight = rejoining ?? (!rejoin ? enrolling : null);
     if (inFlight) return inFlight;
     const pendingRenewal = rejoin ? enrolling : null;
+    const since = signing;
     const work = (async () => {
       assertCurrent();
       const base = ports.base(), subject = ports.subject();
@@ -232,7 +240,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       return toClient(base, next)!;
     })();
     if (rejoin) rejoining = work; else enrolling = work;
-    void work.then((api) => { if (ports.current()) member = api; }, () => undefined);
+    void work.then((api) => { if (ports.current()) member = api; noteEnrolled(api, since); }, () => undefined);
     void work.finally(() => {
       if (enrolling === work) enrolling = null;
       if (rejoining === work) rejoining = null;
@@ -240,34 +248,65 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     return work;
   }
 
-  function loadMember(): Promise<void> {
+  const identitySlot = (base = ports.base(), subject = ports.subject(), deviceId = ports.deviceId()): string =>
+    JSON.stringify([base && stripTrailingSlashes(base.trim()), subject, deviceId]);
+  function heldIdentity(): Identity | null {
+    return signing.held && ports.current() && signing.held.slot === identitySlot() ? signing.held.identity : null;
+  }
+  function forgetSigningIdentity(): void {
+    signing = { held: null, reading: null, unavailable: null };
+  }
+  function noteEnrolled(api: AgentNetClient, since: SigningState): void {
+    const slot = identitySlot(api.base, api.certificate.subject, api.certificate.deviceId);
+    if (signing.reading?.slot === slot) signing.reading = null;
+    if (signing.unavailable?.slot === slot) signing.unavailable = null;
+    if (signing.held?.slot === slot) {
+      if (signing.held.identity.signingKey === api.identity.signingKey) return;
+      signing.held = null;
+    } else if (signing === since && ports.current() && slot === identitySlot()) {
+      signing.held = { slot, identity: api.identity };
+      return;
+    }
+    if (slot === identitySlot()) void loadMember();
+  }
+
+  function loadMember(retryFailedNow = true): Promise<void> {
     const base = ports.base(), subject = ports.subject(), deviceId = ports.deviceId();
     if (!base || !subject || !deviceId || !ports.current()) return Promise.resolve();
-    const loadKey = JSON.stringify([base, subject, deviceId]);
-    if (loading?.slot === loadKey) return loading.done;
-    const attempt: { slot: string; done: Promise<void> } = { slot: loadKey, done: Promise.resolve() };
+    const own = signing, slot = identitySlot(), held = heldIdentity();
+    if (held && held === statement?.identity) return Promise.resolve();
+    if (own.reading?.slot === slot) return own.reading.done;
+    if (own.unavailable?.slot === slot && !(own.unavailable.failed && retryFailedNow)
+      && Math.abs(Date.now() - own.unavailable.at) < SIGNING_IDENTITY_RETRY_MS) return Promise.resolve();
+    const attempt: { slot: string; done: Promise<void> } = { slot, done: Promise.resolve() };
     attempt.done = (async () => {
+      let found: Identity | null = null, failed = false;
       try {
         const stored = await readStoredIdentity(base, subject, deviceId);
         const api = stored && ports.current() ? toClient(base, stored) : null;
         if (api && !member && ports.subject() === subject) member = api;
-        if (stored?.agentNet && ports.current() && ports.subject() === subject)
-          statement = { identity: identity(stored), certificate: stored.agentNet.certificate };
-      } catch {
-        if (loading === attempt) loading = null;
-        ports.log.warn('agent-net identity unavailable for the transport statement');
-      }
+        if (stored?.agentNet && ports.current() && ports.subject() === subject) {
+          found = identity(stored);
+          statement = { identity: found, certificate: stored.agentNet.certificate };
+        }
+      } catch { failed = true; }
+      if (own.reading !== attempt) return;
+      own.reading = null;
+      if (!ports.current() || slot !== identitySlot()) return;
+      if (found) { own.held = { slot, identity: found }; own.unavailable = null; return; }
+      if (failed && !(own.unavailable?.slot === slot && own.unavailable.failed)) ports.log.warn('agent-net identity unavailable for the transport statement');
+      own.unavailable = { slot, at: Date.now(), failed };
     })();
-    loading = attempt;
+    own.reading = attempt;
     return attempt.done;
   }
 
   let refusedFor: string | null = null;
-  const refusalFor = () => JSON.stringify([ports.base(), ports.subject(), ports.deviceId()]);
-  const identityRefused = () => refusedFor !== null && refusedFor === refusalFor();
+  const identityRefused = () => refusedFor !== null && refusedFor === identitySlot();
   function noteIdentityRefused(reason: string): void {
     if (!identityRefused()) ports.log.warn(`agent-net refused this device (${reason}); running on Device Link until the account changes`);
-    refusedFor = refusalFor();
+    refusedFor = identitySlot();
+    forgetSigningIdentity();
   }
   function active(): boolean {
     return ports.enabled() && ports.current() && !!ports.base() && !!ports.subject() && !!ports.deviceId() && !identityRefused();
@@ -451,6 +490,15 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     return opened;
   }
 
+  function signingSource(): DeviceSigningSource | null {
+    const base = ports.base();
+    if (!ports.current() || !base) return null;
+    const held = heldIdentity();
+    if (held) return { identity: held, base };
+    void loadMember(false);
+    return null;
+  }
+
   return {
     active,
     currentMember(): AgentNetClient | null {
@@ -505,7 +553,8 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     directStalled(peer: string): void { socket?.directStalled?.(peer); },
     shouldUseLegacyPeer(peer: string): boolean { return socket?.knowsPeer(peer) === false; },
     shouldProbeLegacyPeer(peer: string): boolean { return !!socket?.knowsPeer(peer) && !socket.supports(peer); },
-    prepareTransportStatement: loadMember,
+    prepareTransportStatement: () => loadMember(),
+    forgetSigningIdentity,
     transportAttestation(peer: string, requestId: string): unknown {
       if (!ports.current()) return undefined;
       const own = (c: DeviceCertificate) => c.subject === ports.subject() && c.deviceId === ports.deviceId();
@@ -517,6 +566,8 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
         return expired && !active() ? createTransportModeProof(expired.identity, peer, requestId, false) : undefined;
       } catch { return undefined; }
     },
+    deviceSigner: createDeviceSigner(signingSource),
+    exportedDeviceKey: () => exportDeviceSigningKey(signingSource),
     verifyTransportAttestation(peer: string, requestId: string, proof: unknown): boolean {
       if (!socket?.knowsPeer(peer)) return true;
       const logRejection = (reason: string, hasCert: boolean, offOnly: boolean) => {
@@ -593,7 +644,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     close() {
       const closing = socket;
       primaryApprover?.close(); primaryApprover = null;
-      socket?.close(); socket = null; client = null; connectedAt.clear(); attestationLogAt.clear(); membership?.reset();
+      socket?.close(); socket = null; client = null; forgetSigningIdentity(); connectedAt.clear(); attestationLogAt.clear(); membership?.reset();
       if (closing) delegationsChanged(null);
     },
     scopedPeerTarget(peer: string): ReturnType<AgentNetAppSocket['scopedPeerTarget']> {

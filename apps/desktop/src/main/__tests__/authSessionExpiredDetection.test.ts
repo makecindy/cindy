@@ -81,6 +81,7 @@ describe('desktop auth session-expiry detection', () => {
       officialAgentNetSlot: () => 'official',
       officialWsUrl: () => 'wss://official.example.test',
       wsUrl: () => 'wss://relay.example.test',
+      exportedDesktopDeviceKey: () => ({ deviceSigningKey: 'fixture-signing-key' }),
     };
     const build = new Function(...Object.keys(ports), code + '\nreturn buildDesktopRemoteDaemonEdgeConfig;')(...Object.values(ports));
     const config = await build(renewOfficial, desktopOnly);
@@ -88,6 +89,7 @@ describe('desktop auth session-expiry detection', () => {
     expect(ensureOfficialAgentNetClient).toHaveBeenCalledTimes(renewOfficial ? 1 : 0);
     if (renewOfficial) expect(config?.certificate.serial).toBe('renewed');
     expect(Boolean(config?.fallbackWsUrl)).toBe(fallback);
+    expect(config?.deviceSigningKey).toBe(expectedMode === 'delegated-relay' ? 'fixture-signing-key' : undefined);
     if (selfHosted && fallback) expect(config.fallbackRelayIdentity).toEqual({
       relayId: 'test-relay', deviceId: 'test-device', ownerPublicKey: 'test-public-key', signingSeed: 'test-signing-seed',
     });

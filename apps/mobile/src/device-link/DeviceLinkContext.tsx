@@ -164,7 +164,7 @@ import { isMobileAgentNetActive, openMobileAgentNetSocket, mobileAgentNetShouldU
   subscribeMobileAgentNetFailedDial } from './agentNetRuntime';
 import { AgentNetSessionLinks, agentNetSessionLane, isIpv4Literal, isUsableIpv6Candidate, isDeviceLinkDrainedForHandoff, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
 import { installPeerStreamTransport } from './peerFileRegistry';
-import { mobileAgentNetTransportProof } from './agentNetMode';
+import { mobileAgentNetTransportProof, mobileDeviceSigner } from './agentNetMode';
 import { joinMobileAgentNetByDefault } from './agentNetDefaultJoin';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
   loadExistingMobileAgentNetModeIdentity } from './agentNetIdentity';
@@ -1863,6 +1863,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       transportCapabilities: () => isMobileAgentNetActive() ? ['agent-net-node-v2'] : [],
       transportAttestation: mobileAgentNetTransportProof,
       verifyTransportAttestation: verifyMobileAgentNetTransportProof,
+      deviceSigner: () => mobileDeviceSigner,
     };
     const agentNetEnabled = agentNetPreferences.ready && agentNetPreferences.enabled;
     const routed: RoutedDeviceLinkClient = new RoutedDeviceLinkClient({
@@ -1871,6 +1872,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       transportAllowed: () => scopeCurrent() && (primaryEncrypted || mobileAgentNetAllowsLegacy()),
       directRuntimeEnabled: () => !primaryEncrypted && mobileAgentNetAllowsLegacy(),
       frameAuth: () => primaryEncrypted ? null : currentSelfHostedRelayFrameAuth(),
+      deviceSigner: () => primaryEncrypted ? null : mobileDeviceSigner,
       verifyTransportAttestation: (peer, requestId, proof) => primaryEncrypted || verifyMobileAgentNetTransportProof(peer, requestId, proof),
       getToken: async () => {
         await waitForMobileAgentNetPreferences();

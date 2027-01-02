@@ -116,6 +116,7 @@ export type RemoteDaemonEdgeConfig =
       wsUrl: string;
       accessToken: string;
       expiresAt?: number;
+      deviceSigningKey?: { deviceId: string; signingPrivateKey: string; baseUrl: string };
     };
 
 export interface RemoteDaemonEdgeState {

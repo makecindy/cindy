@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomUUID, createPrivateKey } from 'node:crypto';
+import { createHash, randomUUID, createPrivateKey, type KeyObject } from 'node:crypto';
 import os from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -12,7 +12,7 @@ import {
   verifyCertificate,
   type Identity,
 } from '@cindy/agent-net-relay';
-import { AgentNetClient } from '@cindy/agent-net-relay/client';
+import { AgentNetClient, createDeviceSigner, type DeviceSigningSource } from '@cindy/agent-net-relay/client';
 import {
   decodeBase64Url,
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
@@ -131,6 +131,15 @@ function sanitizeAgentNetForPersistence(
       ? { fallbackAuthorizationScheme: config.fallbackAuthorizationScheme }
       : {}),
   };
+}
+
+function validDeviceSigningKey(raw: unknown): Extract<RemoteDaemonEdgeConfig, { mode: 'delegated-relay' }>['deviceSigningKey'] {
+  const value = raw as { deviceId?: unknown; signingPrivateKey?: unknown; baseUrl?: unknown } | null | undefined;
+  if (typeof value?.deviceId !== 'string' || !value.deviceId || typeof value.signingPrivateKey !== 'string' || typeof value.baseUrl !== 'string') return undefined;
+  try {
+    if (createPrivateKey(value.signingPrivateKey).asymmetricKeyType !== 'ed25519') return undefined;
+    return { deviceId: value.deviceId, signingPrivateKey: value.signingPrivateKey, baseUrl: assertValidUrl(value.baseUrl, ['http:', 'https:'], 'baseUrl') };
+  } catch { return undefined; }
 }
 
 function buildAgentNetIdentity(
@@ -309,7 +318,8 @@ export class RemoteDaemonEdgeManager {
       if (expiresAt !== undefined && expiresAt <= this.now()) {
         throw new Error('DELEGATED_TOKEN_EXPIRED');
       }
-      return { mode: 'delegated-relay', deviceName, wsUrl, accessToken, expiresAt };
+      const deviceSigningKey = validDeviceSigningKey(raw.deviceSigningKey);
+      return { mode: 'delegated-relay', deviceName, wsUrl, accessToken, expiresAt, ...(deviceSigningKey ? { deviceSigningKey } : {}) };
     }
     if (raw.mode === 'self-hosted-relay') {
       const wsUrl = assertValidUrl(raw.wsUrl, ['ws:', 'wss:'], 'wsUrl');
@@ -470,6 +480,7 @@ export class RemoteDaemonEdgeManager {
     ) {
       const wasAuthFailed = this.activeIssue === 'auth-failed';
       this.activeConfig = next;
+      if (this.signingKeyMemo?.pem !== next.deviceSigningKey?.signingPrivateKey) this.signingKeyMemo = null;
       this.activeIssue = null;
       this.daemon.setEdgeAuthMode('delegated-relay');
       this.daemon.setEdgeIssue(null);
@@ -593,6 +604,21 @@ export class RemoteDaemonEdgeManager {
     edge.start();
   }
 
+  private readonly deviceSigner = createDeviceSigner(() => this.deviceSigningSource());
+  private signingKeyMemo: { pem: string; key: KeyObject } | null = null;
+
+  private deviceSigningSource(): DeviceSigningSource | null {
+    const config = this.activeConfig;
+    const held = config?.mode === 'agent-net'
+      ? { pem: config.signingPrivateKey, deviceId: config.certificate.deviceId, base: config.relayUrl }
+      : config?.mode === 'delegated-relay' && config.deviceSigningKey
+        ? { pem: config.deviceSigningKey.signingPrivateKey, deviceId: config.deviceSigningKey.deviceId, base: config.deviceSigningKey.baseUrl }
+        : null;
+    if (!held) { this.signingKeyMemo = null; return null; }
+    if (this.signingKeyMemo?.pem !== held.pem) this.signingKeyMemo = { pem: held.pem, key: createPrivateKey(held.pem) };
+    return { identity: { deviceId: held.deviceId, signingPrivateKey: this.signingKeyMemo.key }, base: held.base };
+  }
+
   private createAgentNetClient(config: Extract<RemoteDaemonEdgeConfig, { mode: 'agent-net' }>): AgentNetClient {
     return new AgentNetClient(config.relayUrl, buildAgentNetIdentity(config, this.now()), config.certificate,
       config.rootPublicKey, undefined, { fetch: this.fetchImpl });
@@ -625,6 +651,7 @@ export class RemoteDaemonEdgeManager {
           if (cur.expiresAt !== undefined && this.now() >= cur.expiresAt) return null;
           return cur.accessToken;
         },
+        deviceSigner: () => this.deviceSigner,
         createWebSocket: this.createWebSocket,
         onConnectionIssue,
       });
@@ -678,6 +705,7 @@ export class RemoteDaemonEdgeManager {
       initialConnectionEpoch: this.connectionEpochFloor,
       deviceName: config.deviceName,
       authorizationScheme: config.fallbackAuthorizationScheme ?? 'Bearer',
+      deviceSigner: () => this.deviceSigner,
       ...(fallbackIdentity
         ? {
             frameAuth: () => {
@@ -1095,6 +1123,7 @@ export class RemoteDaemonEdgeManager {
       this.activeEdge.stop();
       this.activeEdge = null;
     }
+    this.signingKeyMemo = null;
   }
 
   dispose(): void {
