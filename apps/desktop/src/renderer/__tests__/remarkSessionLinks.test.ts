@@ -110,4 +110,19 @@ describe('remarkSessionLinks', () => {
     expect(children.filter((node) => node.type === 'link').map((n) => (n as { url: string }).url))
       .toEqual([legacy, primary]);
   });
+
+  it.each(['cindy', 'cindycn', 'CindyCN', 'cindydev', 'xdt-maker'])(
+    'converts bare %s group-thread links and keeps invalid suffixes as text',
+    (scheme) => {
+      const link = `${scheme}://group-thread/12345678-1234-4234-8234-123456789001/12345678-1234-4234-8234-123456789002/12345678-1234-4234-8234-123456789003`;
+      expect(runOnText(`见 ${link}。`)).toEqual([
+        { type: 'text', value: '见 ' },
+        { type: 'link', url: link, children: [{ type: 'text', value: link }] },
+        { type: 'text', value: '。' },
+      ]);
+      expect(runOnText(`${link}?device=other`)).toEqual([
+        { type: 'text', value: `${link}?device=other` },
+      ]);
+    },
+  );
 });

@@ -20,6 +20,15 @@ describe('mobile composer plain-text paste pipeline', () => {
     }]);
   });
 
+  it('preserves mixed-case regional links when pasting bare and labeled tasks', () => {
+    const nodes = composerNodesForPlainTextPaste('CindyCN://session/Task [label](CindyDev://session/Other)');
+    expect(nodes).toMatchObject([
+      { type: 'session-link', href: 'CindyCN://session/Task', label: 'Task' },
+      { type: 'text', text: ' ' },
+      { type: 'session-link', href: 'CindyDev://session/Other', label: 'label' },
+    ]);
+  });
+
   it('turns bare current and legacy session links into inline atoms', () => {
     const nodes = composerNodesForPlainTextPaste(
       'before cindy://session/session-one and xdt-maker://session/session-two?message=message-2.',

@@ -16,7 +16,10 @@ export function buildSessionMessageDeepLink(
   return `${DEEP_LINK_URL_PREFIX}session/${encodeURIComponent(sessionId)}?message=${encodeURIComponent(messageClientId)}${device}`;
 }
 
-function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'group'): string | null {
+function parseSessionQueryParam(
+  rawValue: string,
+  key: 'message' | 'focusClientId' | 'device' | 'deviceId' | 'group',
+): string | null {
   const hashIdx = rawValue.indexOf('#');
   const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
   const queryIdx = noHash.indexOf('?');
@@ -38,8 +41,10 @@ function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'g
 }
 
 export function parseSessionDeepLinkValue(decoded: string, rawValue: string) {
-  const messageClientId = parseSessionQueryParam(rawValue, 'message');
-  const deviceId = parseSessionQueryParam(rawValue, 'device');
+  const messageClientId = parseSessionQueryParam(rawValue, 'message')
+    ?? parseSessionQueryParam(rawValue, 'focusClientId');
+  const deviceId = parseSessionQueryParam(rawValue, 'device')
+    ?? parseSessionQueryParam(rawValue, 'deviceId');
   return {
     type: 'session' as const, id: decoded,
     ...(messageClientId ? { messageClientId } : {}),

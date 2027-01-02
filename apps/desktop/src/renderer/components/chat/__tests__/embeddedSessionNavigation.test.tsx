@@ -576,15 +576,18 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(screen.getByTestId('sidebar-target').textContent).toBe('');
   });
 
-  it('opens the exact group reply from a body link without a task lookup', () => {
-    const group = '40000000-0000-4000-8000-000000000001';
-    const root = '40000000-0000-4000-8000-000000000002';
-    const reply = '40000000-0000-4000-8000-000000000003';
-    render(<SessionLinkChip href={`cindy://group-thread/${group}/${root}/${reply}`} label="Group reply" />);
-    fireEvent.click(screen.getByText('Group reply'));
-    expect(mocks.navigate).toHaveBeenCalledWith(`/bots/groups/${group}?messageId=${reply}&threadRootId=${root}`);
-    expect(mocks.getSession).not.toHaveBeenCalled();
-  });
+  it.each(['cindy', 'cindycn', 'CindyCN', 'cindydev'])(
+    'opens the exact group reply from a %s body link without a task lookup',
+    (scheme) => {
+      const group = '40000000-0000-4000-8000-000000000001';
+      const root = '40000000-0000-4000-8000-000000000002';
+      const reply = '40000000-0000-4000-8000-000000000003';
+      render(<SessionLinkChip href={`${scheme}://group-thread/${group}/${root}/${reply}`} label="Group reply" />);
+      fireEvent.click(screen.getByText('Group reply'));
+      expect(mocks.navigate).toHaveBeenCalledWith(`/bots/groups/${group}?messageId=${reply}&threadRootId=${root}`);
+      expect(mocks.getSession).not.toHaveBeenCalled();
+    },
+  );
 
   it('opens embedded group replies in a separate window and keeps the host chat', () => {
     const group = '40000000-0000-4000-8000-000000000001';

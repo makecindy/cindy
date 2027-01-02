@@ -3,7 +3,11 @@ import { buildSettingsNavigationUrl, parseSettingsNavigationUrl, settingsNavigat
 describe('settings navigation', () => {
   it('round trips a setting query without moving it to the viewing device', () => {
     const target = { tab: 'voice-input' as const, deviceId: 'computer-a', query: '语音 & 字典', section: 'voice-dictionary' };
-    expect(parseSettingsNavigationUrl(buildSettingsNavigationUrl(target))).toEqual(target);
+    const canonical = buildSettingsNavigationUrl(target);
+    expect(parseSettingsNavigationUrl(canonical)).toEqual(target);
+    expect(parseSettingsNavigationUrl(canonical.replace('cindy://', 'cindycn://'))).toEqual(target);
+    expect(parseSettingsNavigationUrl(canonical.replace('cindy://', 'CindyCN://'))).toEqual(target);
+    expect(parseSettingsNavigationUrl(canonical.replace('cindy://', 'cindydev://'))).toEqual(target);
     expect(settingsNavigationRoute(target)).toContain('tab=voice-input');
     expect(settingsNavigationRoute(target)).not.toContain('device');
   });
