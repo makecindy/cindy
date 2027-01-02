@@ -24,7 +24,7 @@ import {
 import { effectiveGuestHomeRetentionDays, type RemoteAgentLimits } from '../../../desktop/src/shared/remoteAgentLimits.js';
 
 const LIMITS_FILE_NAME = 'remote-agent-limits.json';
-const LIMITS_WATCH_POLL_INTERVAL_MS = 250;
+const LIMITS_WATCH_POLL_INTERVAL_MS = 30_000;
 
 export interface HostGuestHomeRetentionPorts {
   profileDir: string;
@@ -48,6 +48,7 @@ export interface HostGuestHomeRetentionPorts {
   now?: () => number;
   initialDelayMs?: number;
   intervalMs?: number;
+  watchPollIntervalMs?: number;
   log?: GuestHomeRetentionLog;
 }
 
@@ -72,6 +73,7 @@ export function createHostGuestHomeRetention(
   const readOwnerDir = ports.readOwnerDir ?? (() => ownerScopedUserDataPath());
   const isSignedIn = ports.isSignedIn ?? (() => getActiveAppSession().mode !== 'signed-out');
   const isBoundaryPending = ports.isBoundaryPending ?? isAppSessionBoundaryPending;
+  const watchPollIntervalMs = ports.watchPollIntervalMs ?? LIMITS_WATCH_POLL_INTERVAL_MS;
 
   let closed = false;
   let activeScope: string | null = null;
@@ -156,7 +158,7 @@ export function createHostGuestHomeRetention(
     watchedLimitsFile = limitsFile;
     watchFileListener = listener;
     try {
-      fs.watchFile(limitsFile, { interval: LIMITS_WATCH_POLL_INTERVAL_MS, persistent: false }, listener);
+      fs.watchFile(limitsFile, { interval: watchPollIntervalMs, persistent: false }, listener);
     } catch {
       watchedLimitsFile = null;
       watchFileListener = null;

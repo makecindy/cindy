@@ -55,6 +55,7 @@ function setupHostRetentionEnv(
     removeFile?: (filePath: string) => Promise<void>;
     initialDelayMs?: number;
     intervalMs?: number;
+    watchPollIntervalMs?: number;
     now?: () => number;
   } = {},
 ) {
@@ -91,6 +92,7 @@ function setupHostRetentionEnv(
     now: options.now ?? (() => FIXED_NOW),
     initialDelayMs: options.initialDelayMs ?? 60 * 60 * 1000,
     intervalMs: options.intervalMs ?? 6 * 60 * 60 * 1000,
+    watchPollIntervalMs: options.watchPollIntervalMs,
   });
 
   t.after(async () => {
@@ -204,7 +206,7 @@ test('never deletes expired guest homes when remote-agent-limits.json is malform
 });
 
 test('takes effect without restart on both cross-process disk updates and in-process saveRemoteAgentLimits', async t => {
-  const f = setupHostRetentionEnv(t);
+  const f = setupHostRetentionEnv(t, { watchPollIntervalMs: 250 });
   const expiredByFileWatch = path.join(f.guestHomesRoot, 'guest-expired-watch');
   const expiredBySave = path.join(f.guestHomesRoot, 'guest-expired-save');
   await writeAgedFile(path.join(expiredByFileWatch, 'codex', 'sessions', '2026', '10', 'rollout-1.jsonl'), 'old1', 10);
@@ -929,6 +931,7 @@ test('cross-process limits file creation triggers cleanup even when owner dir di
     now: () => FIXED_NOW,
     initialDelayMs: 60 * 60 * 1000,
     intervalMs: 6 * 60 * 60 * 1000,
+    watchPollIntervalMs: 250,
   });
   t.after(async () => {
     await handle.close();
