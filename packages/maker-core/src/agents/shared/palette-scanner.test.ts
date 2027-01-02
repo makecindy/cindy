@@ -5,7 +5,12 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { captureProjectRoot } from './project-root-identity.js';
-import { scanClaudeSlashCommands, scanProjectAtResources, scanWorkspaceFileResources } from './palette-scanner.js';
+import {
+  scanClaudeAtResources,
+  scanClaudeSlashCommands,
+  scanProjectAtResources,
+  scanWorkspaceFileResources,
+} from './palette-scanner.js';
 
 describe('scanProjectAtResources', () => {
   it('caps project agent descriptions at 500 characters for frontmatter and fallback', async ({ onTestFinished }) => {
@@ -126,6 +131,139 @@ describe('scanWorkspaceFileResources', () => {
       expect(await find(query)).toEqual([stored[index]]);
     }
     expect(await find('resume')).toEqual([stored[0]]);
+  });
+
+  it('skips builtin cache and generated directories across case variants without hiding lookalikes', async ({ onTestFinished }) => {
+    const exactRoot = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-ignore-exact-'));
+    const variantRoot = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-ignore-variant-'));
+    onTestFinished(() => rm(exactRoot, { recursive: true, force: true }));
+    onTestFinished(() => rm(variantRoot, { recursive: true, force: true }));
+    const fixtures: Array<{ root: string; ignored: string[] }> = [
+      {
+        root: exactRoot,
+        ignored: [
+          'node_modules',
+          'bin',
+          'build',
+          'dist',
+          'out',
+          'target',
+          'vendor',
+          '__pycache__',
+          'venv',
+          'AssetDepotOutput',
+          'ChuangXiangEditorCache',
+        ],
+      },
+      {
+        root: variantRoot,
+        ignored: [
+          'NODE_MODULES',
+          'BIN',
+          'Build',
+          'dIst',
+          'OUT',
+          'TARGET',
+          'Vendor',
+          '__PYCACHE__',
+          'VENV',
+          'assetdepotoutput',
+          'chuangxiangeditorcache',
+        ],
+      },
+    ];
+    for (const { root, ignored } of fixtures) {
+      for (const dir of ignored) {
+        await mkdir(path.join(root, dir, 'nested'), { recursive: true });
+        await writeFile(path.join(root, dir, 'nested', 'hidden-cache-marker.txt'), dir);
+      }
+      for (const dir of ['LibraryTools', 'obj-tools']) {
+        await mkdir(path.join(root, dir), { recursive: true });
+        await writeFile(path.join(root, dir, 'lookalike-marker.cs'), dir);
+      }
+    }
+
+    for (const { root, ignored } of fixtures) {
+      const unscoped = await scanWorkspaceFileResources(root, 200);
+      for (const dir of ignored) {
+        expect(
+          unscoped.items.filter((item) => item.relPath === dir || item.relPath.startsWith(`${dir}/`)),
+          dir,
+        ).toEqual([]);
+      }
+      expect(unscoped.items.map((item) => item.relPath)).toEqual(
+        expect.arrayContaining(['LibraryTools/lookalike-marker.cs', 'obj-tools/lookalike-marker.cs']),
+      );
+
+      const hiddenQuery = await scanWorkspaceFileResources(root, 200, { query: 'hidden-cache-marker' });
+      expect(hiddenQuery.items).toEqual([]);
+      const lookalikeQuery = await scanWorkspaceFileResources(root, 200, { query: 'lookalike-marker' });
+      expect(lookalikeQuery.items.map((item) => item.relPath)).toEqual(
+        expect.arrayContaining(['LibraryTools/lookalike-marker.cs', 'obj-tools/lookalike-marker.cs']),
+      );
+    }
+
+    const unityRoot = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-ignore-unity-'));
+    onTestFinished(() => rm(unityRoot, { recursive: true, force: true }));
+    const unityIgnored = ['LIBRARY', 'temp', 'OBJ', 'logs', 'USERSETTINGS'];
+    await mkdir(path.join(unityRoot, 'ProjectSettings'), { recursive: true });
+    for (const dir of unityIgnored) {
+      await mkdir(path.join(unityRoot, dir, 'nested'), { recursive: true });
+      await writeFile(path.join(unityRoot, dir, 'nested', 'hidden-cache-marker.txt'), dir);
+    }
+    await mkdir(path.join(unityRoot, 'Assets', 'Temp'), { recursive: true });
+    await writeFile(path.join(unityRoot, 'Assets', 'Temp', 'nested-source-marker.txt'), 'keep');
+    for (const dir of ['LibraryTools', 'obj-tools']) {
+      await mkdir(path.join(unityRoot, dir), { recursive: true });
+      await writeFile(path.join(unityRoot, dir, 'lookalike-marker.cs'), dir);
+    }
+
+    const unityUnscoped = await scanWorkspaceFileResources(unityRoot, 200);
+    for (const dir of unityIgnored) {
+      expect(
+        unityUnscoped.items.filter((item) => item.relPath === dir || item.relPath.startsWith(`${dir}/`)),
+        dir,
+      ).toEqual([]);
+    }
+    expect(unityUnscoped.items.map((item) => item.relPath)).toEqual(
+      expect.arrayContaining([
+        'LibraryTools/lookalike-marker.cs',
+        'obj-tools/lookalike-marker.cs',
+        'Assets/Temp/nested-source-marker.txt',
+      ]),
+    );
+    const unityHidden = await scanWorkspaceFileResources(unityRoot, 200, { query: 'hidden-cache-marker' });
+    expect(unityHidden.items).toEqual([]);
+    const unityNested = await scanWorkspaceFileResources(unityRoot, 200, { query: 'nested-source-marker' });
+    expect(unityNested.items.map((item) => item.relPath)).toEqual(['Assets/Temp/nested-source-marker.txt']);
+  });
+
+  it('keeps .claude, directory completion candidates, and deep Assets files', async ({ onTestFinished }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-assets-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const agentsDir = path.join(root, '.claude', 'agents');
+    await mkdir(agentsDir, { recursive: true });
+    await writeFile(path.join(agentsDir, 'helper.md'), '---\ndescription: helper agent\n---\n\nbody\n', 'utf8');
+    const modelsDir = path.join(root, 'Assets', 'Art', 'Models');
+    await mkdir(modelsDir, { recursive: true });
+    await writeFile(path.join(modelsDir, 'hero.prefab'), 'prefab', 'utf8');
+
+    const result = await scanWorkspaceFileResources(root, 200);
+    expect(result.items).toEqual(expect.arrayContaining([
+      { type: 'dir', name: '.claude', relPath: '.claude' },
+      { type: 'dir', name: 'Assets', relPath: 'Assets' },
+      { type: 'dir', name: 'Art', relPath: 'Assets/Art' },
+      { type: 'dir', name: 'Models', relPath: 'Assets/Art/Models' },
+      { type: 'file', name: 'hero.prefab', relPath: 'Assets/Art/Models/hero.prefab' },
+    ]));
+
+    const claudeResult = await scanClaudeAtResources(root, 200);
+    expect(claudeResult.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'agent', name: 'helper', relPath: '.claude/agents/helper.md' }),
+      { type: 'dir', name: '.claude', relPath: '.claude' },
+      { type: 'dir', name: 'Assets', relPath: 'Assets' },
+      { type: 'file', name: 'hero.prefab', relPath: 'Assets/Art/Models/hero.prefab' },
+    ]));
   });
 });
 

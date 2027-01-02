@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
+import { REVEALABLE_IGNORE_DIR_NAMES } from '@cindy/file-browser-core/ignoreNames';
 
 import type {
   AgentSlashCommand,
@@ -27,20 +28,14 @@ export {
 
 const MAX_SCAN_ITEMS = 2_000;
 const PROJECT_AGENT_DESCRIPTION_MAX_LENGTH = 500;
-const IGNORE_DIRS = new Set([
+const UNITY_GENERATED_DIRS: ReadonlySet<string> = new Set(['library', 'temp', 'obj', 'logs', 'usersettings']);
+const IGNORE_DIRS: ReadonlySet<string> = new Set([
   '.git',
-  'node_modules',
-  '.venv',
-  'venv',
-  'target',
-  'build',
-  'dist',
-  'out',
-  '.next',
   '.turbo',
   '.vite',
+  'venv',
+  ...[...REVEALABLE_IGNORE_DIR_NAMES].filter((name) => !UNITY_GENERATED_DIRS.has(name)),
 ]);
-const UNITY_GENERATED_DIRS = new Set(['library', 'temp', 'obj', 'logs', 'usersettings']);
 
 function clampCap(cap: number | undefined): number {
   return Math.max(0, Math.min(cap ?? MAX_SCAN_ITEMS, MAX_SCAN_ITEMS));
@@ -336,7 +331,7 @@ export async function scanWorkspaceFileResources(
 
       const rel = prefix + ent.name;
       if (ent.isDirectory()) {
-        if (IGNORE_DIRS.has(ent.name) || skipRelDirs.has(rel)) continue;
+        if (IGNORE_DIRS.has(ent.name.toLowerCase()) || skipRelDirs.has(rel)) continue;
         if (unityRoot && UNITY_GENERATED_DIRS.has(ent.name.toLowerCase())) continue;
         const abs = path.join(cur, ent.name);
         if (matchesResourceQuery(ent.name, rel, query)) {
