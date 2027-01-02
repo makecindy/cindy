@@ -85,8 +85,6 @@ async function populatedCheckout(root: string, relative: string): Promise<'empty
   return (await fs.readdir(current)).length === 0 ? 'empty' : 'populated';
 }
 
-// Git reports an untracked nested repository as one directory entry, so editing a file inside it leaves the
-// directory's own metadata unchanged. Fingerprint what is inside it, and refuse what is too large to fingerprint.
 async function treeEvidence(root: string, relative: string, budget: { left: number }): Promise<unknown[]> {
   const stat = await lstatOrNull(path.join(root, relative));
   const entry: unknown[] = [relative, stat ? [stat.size, stat.mtimeMs, stat.ctimeMs] : null];
