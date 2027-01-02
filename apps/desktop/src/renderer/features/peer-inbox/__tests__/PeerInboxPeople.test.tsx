@@ -228,6 +228,7 @@ it('preserves local SSH workspace when keeping an unsent draft for startMessage'
           deviceId: null,
           remoteHostId: 'ssh-prod',
           workingDir: '/srv/app',
+          preserveWorkspaceIfSameDevice: true,
         },
       },
     });

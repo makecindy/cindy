@@ -178,19 +178,26 @@ function PersonDetail({ person, snapshot }: { person: Listed; snapshot: PeerInbo
         focusAtEnd: true,
       });
       const workspaceDraft = getWorkspaceDraft();
-      const preserveLocalSsh =
+      const sshHostId =
         target.deviceId === null &&
         (workspaceDraft.deviceLinkDeviceId ?? null) === null &&
         typeof workspaceDraft.remoteHostId === 'string' &&
-        workspaceDraft.remoteHostId.trim().length > 0 &&
+        workspaceDraft.remoteHostId.trim().length > 0
+          ? workspaceDraft.remoteHostId.trim()
+          : null;
+      const sshWorkingDir =
+        sshHostId &&
         typeof workspaceDraft.workingDir === 'string' &&
-        workspaceDraft.workingDir.trim().length > 0;
+        workspaceDraft.workingDir.trim().length > 0
+          ? workspaceDraft.workingDir
+          : null;
       navigate('/cc-agent/new', {
-        state: preserveLocalSsh
+        state: sshHostId && sshWorkingDir
           ? makeProjectNewMakerRouteState({
               deviceId: null,
-              remoteHostId: workspaceDraft.remoteHostId,
-              workingDir: workspaceDraft.workingDir,
+              remoteHostId: sshHostId,
+              workingDir: sshWorkingDir,
+              preserveWorkspaceIfSameDevice: true,
               rememberDeviceWorkspace: false,
             })
           : resolveContextualDialogueTarget({ preserveWorkspaceIfSameDevice: true }).routeState,
