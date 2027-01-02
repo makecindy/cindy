@@ -1,10 +1,12 @@
 import { APP_ICONS, isAppIcon, type AppIcon } from '@cindy/maker-shared/app-icons';
 import { DEFAULT_FONT_SIZES } from './generated/appearance-tokens';
+import { parseSidebarTypography, type SidebarTypography } from './appearanceDefinition';
 import { normalizePluginAppearanceSettings, type PluginAppearanceSettingsFields } from './pluginAppearance';
 import type { AppearanceFontResource } from './pluginAppearance';
 import type { DownloadProgress } from './downloadProgress';
 
 export interface AppearanceOverrides extends PluginAppearanceSettingsFields {
+  sidebar?: SidebarTypography;
   density?: number;
   motion?: number;
   terminalFontResource?: AppearanceFontResource;
@@ -40,6 +42,7 @@ export interface WallpaperDownloadProgress {
 }
 
 export interface AppearanceSettings extends PluginAppearanceSettingsFields {
+  sidebar?: SidebarTypography;
   customizedKeys?: readonly string[];
   singleWallpaperUrlDuringPlaylist?: string;
   density: number;
@@ -257,8 +260,10 @@ export function normalizeAppearanceSettings(raw: unknown): AppearanceSettings {
     return { ...DEFAULT_APPEARANCE_SETTINGS };
   }
   const value = raw as Record<string, unknown>;
+  const sidebar = parseSidebarTypography(value.sidebar);
   return {
     ...normalizePluginAppearanceSettings(value),
+    ...(sidebar ? { sidebar } : {}),
     ...(typeof value.singleWallpaperUrlDuringPlaylist === 'string' ? { singleWallpaperUrlDuringPlaylist: normalizeCustomWallpaperUrl(value.singleWallpaperUrlDuringPlaylist) } : {}),
     ...(Array.isArray(value.customizedKeys) && value.customizedKeys.length <= 128 && value.customizedKeys.every(key => typeof key === 'string')
       ? { customizedKeys: value.customizedKeys as string[] } : {}),
