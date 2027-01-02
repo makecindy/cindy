@@ -868,10 +868,15 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       readMcpServers: async () =>
         (await listCustomMcpServers())
           .filter((server) => !server.headersUnreadable)
-          .map((server) => ({
-            ...server,
-            hasToken: readCustomMcpTokenCommitted(server.id) !== null,
-          })),
+          .map((server) => {
+            let hasToken = false;
+            try {
+              hasToken = readCustomMcpTokenCommitted(server.id) !== null;
+            } catch {
+              hasToken = false;
+            }
+            return { ...server, hasToken };
+          }),
       readProviders: async () =>
         (await listCustomProviders()).map((config) => ({ ...config }) as SourceProviderFact),
       isUserProvider,

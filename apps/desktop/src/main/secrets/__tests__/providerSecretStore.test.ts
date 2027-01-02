@@ -933,6 +933,42 @@ describe('custom MCP token replacement', () => {
     }
   });
 
+  it('clears the active mutation when pending cleanup throws', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-cleanup-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const config = { id: 'test-mcp', transport: 'http' as const, url: 'https://mcp.example', headers: {} };
+      const mutation = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(config))!;
+      const tx = mutation.write('new-token')!;
+      const realUnlink = fs.unlinkSync;
+      const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation((entry) => {
+        if (String(entry).includes('mcp_pending_')) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+        return realUnlink(entry);
+      });
+      try {
+        expect(() => tx.commit()).toThrow();
+      } finally {
+        unlinkSpy.mockRestore();
+      }
+      resolvePendingCustomMcpTokens([config]);
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('new-token');
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe('new-token');
+    } finally {
+      releaseCommittedCustomMcpTokenOverrides();
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('fails commit when the staged token cannot be promoted', () => {
     const previousSession = { ...sessionState };
     const previousElectron = { ...electronState };
@@ -954,11 +990,13 @@ describe('custom MCP token replacement', () => {
         throw new Error('disk full');
       });
       expect(() => tx.commit()).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      expect(() => readCustomMcpTokenCommitted('test-mcp')).toThrow('MCP_TOKEN_PROMOTION_FAILED');
       expect(() => resolvePendingCustomMcpTokens([config])).toThrow('MCP_TOKEN_PROMOTION_FAILED');
       renameSpy.mockRestore();
       expect(readCustomMcpToken('test-mcp')).toBe('old-token');
       resolvePendingCustomMcpTokens([config]);
       expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('new-token').toString('base64'));
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('new-token');
       releaseCommittedCustomMcpTokenOverrides();
     } finally {
       releaseCommittedCustomMcpTokenOverrides();

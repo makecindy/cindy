@@ -338,7 +338,11 @@ export function createHostPluginGateway(options: GatewayOptions) {
     runtime.assertCurrent();
     const key = customMcpTokenKey(id);
     const override = customMcpTokenReadOverrides.get(key);
-    if (override?.committed) return override.committedValue;
+    if (override) {
+      if (override.committed) return override.committedValue;
+      if (!activeCustomMcpTokenMutations.has(key)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      return override.value;
+    }
     return readCustomMcpToken(id);
   };
   const assertWritable = () => {
@@ -666,8 +670,12 @@ export function createHostPluginGateway(options: GatewayOptions) {
         activeCustomMcpTokenMutations.add(key);
         return {
           commit: () => {
-            const applied = applyPendingCustomMcpToken(id);
-            activeCustomMcpTokenMutations.delete(key);
+            let applied = false;
+            try {
+              applied = applyPendingCustomMcpToken(id);
+            } finally {
+              activeCustomMcpTokenMutations.delete(key);
+            }
             if (!applied) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
             const override = customMcpTokenReadOverrides.get(key);
             if (override) override.committed = true;
@@ -702,8 +710,12 @@ export function createHostPluginGateway(options: GatewayOptions) {
         activeCustomMcpTokenMutations.add(key);
         return {
           commit: () => {
-            const applied = applyPendingCustomMcpToken(id);
-            activeCustomMcpTokenMutations.delete(key);
+            let applied = false;
+            try {
+              applied = applyPendingCustomMcpToken(id);
+            } finally {
+              activeCustomMcpTokenMutations.delete(key);
+            }
             if (!applied) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
             const override = customMcpTokenReadOverrides.get(key);
             if (override) override.committed = true;

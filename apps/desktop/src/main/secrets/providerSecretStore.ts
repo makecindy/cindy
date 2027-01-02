@@ -592,8 +592,15 @@ export function readCustomMcpTokenCommitted(mcpId: string): string | null {
     const logicalKey = customMcpSecretStorageKey(mcpId);
     const scopedKey = resolveOwnerScopedSecretStorageKey(logicalKey);
     const override = scopedKey ? customMcpTokenReadOverrides.get(scopedKey) : undefined;
-    if (override?.committed) return override.committedValue;
-  } catch {
+    if (override) {
+      if (override.committed) return override.committedValue;
+      if (scopedKey && !activeCustomMcpTokenMutations.has(scopedKey)) {
+        throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      }
+      return override.value;
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'MCP_TOKEN_PROMOTION_FAILED') throw error;
   }
   return readCustomMcpToken(mcpId);
 }
@@ -840,8 +847,12 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
     previousPending: string | null,
   ): CustomMcpTokenMutationResult => ({
     commit() {
-      const applied = applyPendingCustomMcpToken(scopedKey, pendingScopedKey);
-      activeCustomMcpTokenMutations.delete(scopedKey);
+      let applied = false;
+      try {
+        applied = applyPendingCustomMcpToken(scopedKey, pendingScopedKey);
+      } finally {
+        activeCustomMcpTokenMutations.delete(scopedKey);
+      }
       if (!applied) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       const override = customMcpTokenReadOverrides.get(scopedKey);
       if (override) override.committed = true;
