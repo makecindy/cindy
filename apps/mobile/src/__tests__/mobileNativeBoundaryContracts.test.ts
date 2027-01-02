@@ -630,6 +630,58 @@ describe('android on-device speech pipe lifecycle', () => {
     expect(source).toContain('private fun closeReadEnd()');
     expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
   });
+
+  it('drains queued PCM writes before closing pipe write end and stopping recognizer on normal finish', () => {
+    const moduleSource = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/CindyHoldToTalkModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const writerSource = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/PcmPipeWriter.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+
+    expect(writerSource).not.toContain('import android.');
+    const drainBlockStart = writerSource.indexOf('fun drainAndClose(');
+    const closeImmediatelyStart = writerSource.indexOf('fun closeImmediately()');
+    expect(drainBlockStart).toBeGreaterThan(-1);
+    expect(closeImmediatelyStart).toBeGreaterThan(drainBlockStart);
+    const drainBlock = writerSource.slice(drainBlockStart, closeImmediatelyStart);
+    const executeIdx = drainBlock.indexOf('writerExecutor.execute');
+    const closeIdx = drainBlock.indexOf('closeWriteEnd()', executeIdx);
+    const drainedCbIdx = drainBlock.indexOf('onDrained()', closeIdx);
+    expect(executeIdx).toBeGreaterThan(-1);
+    expect(closeIdx).toBeGreaterThan(executeIdx);
+    expect(drainedCbIdx).toBeGreaterThan(closeIdx);
+
+    const closeImmBlock = writerSource.slice(closeImmediatelyStart);
+    expect(closeImmBlock).toContain('aborted.set(true)');
+    expect(closeImmBlock).toContain('closeWriteEnd()');
+    expect(closeImmBlock).toContain('writerExecutor.shutdownNow()');
+
+    const finishStart = moduleSource.indexOf('fun finish(');
+    const cancelStart = moduleSource.indexOf('fun cancel(');
+    expect(finishStart).toBeGreaterThan(-1);
+    expect(cancelStart).toBeGreaterThan(finishStart);
+    const finishBlock = moduleSource.slice(finishStart, cancelStart);
+    const delayIdx = finishBlock.indexOf('mainHandler.postDelayed(timeoutRunnable, timeoutMs)');
+    const drainCallIdx = finishBlock.indexOf('pcmWriter.drainAndClose');
+    const stopIdx = finishBlock.indexOf('recognizer.stopListening()');
+    expect(delayIdx).toBeGreaterThan(-1);
+    expect(drainCallIdx).toBeGreaterThan(delayIdx);
+    expect(stopIdx).toBeGreaterThan(drainCallIdx);
+    expect(finishBlock).toContain('mainHandler.removeCallbacks(');
+
+    const cancelBlock = moduleSource.slice(cancelStart);
+    expect(cancelBlock).toContain('pcmWriter.closeImmediately()');
+    expect(moduleSource).toContain('override fun onError(error: Int) {\n      finished.set(true)\n      closeReadEnd()\n      pcmWriter.closeImmediately()');
+  });
 });
 
 describe('mobile file open-with native boundary contracts', () => {
