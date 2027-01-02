@@ -7,6 +7,9 @@ import { promisify } from 'node:util';
 import net from 'node:net';
 import { readBoundedFileNoFollow, readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('browser-native');
 
 type WindowsManifestReader = (key: string) => string | null;
 
@@ -47,6 +50,23 @@ export interface NativeBinding {
   ): Promise<{ ok: true } | { ok: false; error: 'NATIVE_BINDING_UNAVAILABLE'; reason: string }>;
   close(): Promise<void>;
   status(): NativeBindingState;
+}
+
+function registryReadFailureCode(error: unknown): string {
+  if (error instanceof Error) {
+    switch (error.message) {
+      case 'REGISTRY_READ_TIMEOUT':
+      case 'REGISTRY_READ_PARSE_FAILED':
+      case 'REGISTRY_READ_INVALID':
+      case 'REGISTRY_READ_INCOMPLETE':
+      case 'NATIVE_PATH_UNSAFE':
+        return error.message;
+    }
+    if (error instanceof SyntaxError) return 'REGISTRY_READ_PARSE_FAILED';
+  }
+  if ((error as { killed?: boolean })?.killed === true
+      || (error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') return 'REGISTRY_READ_TIMEOUT';
+  return 'REGISTRY_READ_FAILED';
 }
 
 function nativeBinarySourceCandidates(
@@ -284,7 +304,12 @@ $values = @(foreach ($key in $keys) {
     });
   }
 
-  async function unregisterIfUnused(): Promise<void> {
+  function isOwnRegistration(value: string | null): boolean {
+    return value !== null
+      && path.win32.normalize(value).toLowerCase() === path.win32.normalize(registrationFile).toLowerCase();
+  }
+
+  async function unregisterIfUnused(reader?: WindowsManifestReader): Promise<void> {
     const ours = path.join(root, 'cindy-browser-native' + (platform === 'win32' ? '.exe' : ''));
     const registered = await registeredBinary();
     if (registered !== null && registered !== ours) return;
@@ -304,18 +329,60 @@ $values = @(foreach ($key in $keys) {
     if (anyLive) return;
     if (platform === 'win32') {
       const reg = path.join(env.SystemRoot || env.WINDIR || 'C:\\Windows', 'System32', 'reg.exe');
-      for (const key of windowsRegistryKeys) {
-        await run!(
-          reg,
-          [
-            'DELETE',
-            key,
-            '/f',
-          ],
-          { windowsHide: true, timeout: 10000 },
-        ).catch(() => undefined);
+      let currentValues: Map<string, string | null> | null = null;
+      let readFailure: string | null = null;
+      try {
+        const values = await readWindowsRegistryValues(reader);
+        if (values.size !== windowsRegistryKeys.length) {
+          readFailure = 'REGISTRY_READ_INCOMPLETE';
+        } else if (windowsRegistryKeys.some(key => values.get(key) === '')) {
+          readFailure = 'REGISTRY_READ_EMPTY';
+        } else if (windowsRegistryKeys.every(key => {
+          const value = values.get(key);
+          return value === null || (typeof value === 'string' && value.length > 0);
+        })) {
+          currentValues = values;
+        } else {
+          readFailure = 'REGISTRY_READ_INVALID';
+        }
+      } catch (error) {
+        readFailure = registryReadFailureCode(error);
       }
-      await fs.rm(registrationFile, { force: true });
+      let keptEntries = currentValues === null;
+      let keepRegistrationFile = currentValues === null;
+      let failure: { stage: string; code: string } | null = readFailure === null
+        ? null : { stage: 'registry-read', code: readFailure };
+      if (currentValues !== null) {
+        for (const key of windowsRegistryKeys) {
+          const currentValue = currentValues.get(key) ?? null;
+          if (!isOwnRegistration(currentValue)) {
+            if (currentValue !== null) keptEntries = true;
+            continue;
+          }
+          try {
+            await run!(
+              reg,
+              [
+                'DELETE',
+                key,
+                '/f',
+              ],
+              { windowsHide: true, timeout: 10000 },
+            );
+          } catch {
+            keptEntries = true;
+            keepRegistrationFile = true;
+            if (!failure) failure = { stage: 'registry-delete', code: 'REGISTRY_DELETE_FAILED' };
+          }
+        }
+      }
+      if (keptEntries) {
+        log.warn(
+          'Kept Windows native messaging registry entries that are not owned by Cindy or could not be read or removed',
+          ...(failure ? [failure] : []),
+        );
+      }
+      if (!keepRegistrationFile) await fs.rm(registrationFile, { force: true });
       return;
     }
     let registrationStillInUse = false;
@@ -441,18 +508,30 @@ $values = @(foreach ($key in $keys) {
 `;
     const powershell = path.join(env.SystemRoot || env.WINDIR || 'C:\\Windows',
       'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const result = await run!(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive',
-      '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { windowsHide: true, timeout: 10000 }) as { stdout: string };
-    const parsed: unknown = JSON.parse(result.stdout.trim());
-    if (!Array.isArray(parsed)) throw new Error('NATIVE_PATH_UNSAFE');
-    if (parsed.length !== windowsRegistryKeys.length) return values;
+    let result: { stdout: string };
+    try {
+      result = await run!(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive',
+        '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { windowsHide: true, timeout: 10000 }) as { stdout: string };
+    } catch (error) {
+      const timedOut = (error as { killed?: boolean })?.killed === true
+        || (error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT';
+      throw new Error(timedOut ? 'REGISTRY_READ_TIMEOUT' : 'REGISTRY_READ_FAILED');
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(result.stdout.trim());
+    } catch {
+      throw new Error('REGISTRY_READ_PARSE_FAILED');
+    }
+    if (!Array.isArray(parsed)) throw new Error('REGISTRY_READ_INVALID');
+    if (parsed.length !== windowsRegistryKeys.length) throw new Error('REGISTRY_READ_INCOMPLETE');
     const aligned = parsed.map(entry => {
       if (entry === null || typeof entry === 'string') return entry;
       if (typeof entry !== 'object' || entry === null || Array.isArray(entry)
           || !('value' in entry)
           || (entry.value !== null && typeof entry.value !== 'string'))
-        throw new Error('REGISTRY_READ_FAILED');
+        throw new Error('REGISTRY_READ_INVALID');
       return entry.value as string | null;
     });
     windowsRegistryKeys.forEach((key, index) => values.set(key, aligned[index] as string | null));
@@ -773,9 +852,15 @@ $values = @(foreach ($key in $keys) {
     }
     if (saved === token) await fs.rm(config, { force: true });
     config = null;
+    let reader: WindowsManifestReader | undefined;
+    try {
+      reader = platform === 'win32' ? await options.loadWindowsManifestReader?.() : undefined;
+    } catch {
+      reader = undefined;
+    }
     await withSecurityBoundaryLock(path.join(registrationRoot, options.hostName + '.lock'),
       { label: 'browser-native-registration' }, async lock => {
-        if (lock.held) await unregisterIfUnused();
+        if (lock.held) await unregisterIfUnused(reader);
       }).catch(() => undefined);
   }
 
