@@ -838,10 +838,22 @@ async function cleanupAutoSyncedGlobalInstallUnderLease({
   await cleanupBrokenSkillLinks(slug, absolutePath);
 }
 
+async function pathEntryExists(p: string): Promise<boolean> {
+  try {
+    await fs.promises.lstat(p);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== 'ENOENT';
+  }
+}
+
 async function moveDirectory(from: string, to: string): Promise<void> {
   await fs.promises.mkdir(path.dirname(to), { recursive: true });
   try {
-    await renameWithTransientRetry(from, to, { assertCurrent: () => true });
+    await renameWithTransientRetry(from, to, {
+      anchorPaths: [path.dirname(to)],
+      assertCurrent: async () => !(await pathEntryExists(to)),
+    });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
     await fs.promises.cp(from, to, { recursive: true, verbatimSymlinks: true });

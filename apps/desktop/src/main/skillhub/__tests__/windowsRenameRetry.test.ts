@@ -808,6 +808,142 @@ describe('skillhub Windows transient rename retry', () => {
       expect(macRes).toMatchObject({ success: false, errorCode: 'WRITE_FAILED' });
       expect(macCalls).toBe(1);
     });
+
+    it('reports WRITE_FAILED with backup path instead of CANCELLED when restore fails after mid-retry cancellation', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const origRename = fs.promises.rename.bind(fs.promises);
+      const finalDir = path.join(TEST_HOME, '.agents', 'skills', 'mkt-cancel-restore-fail');
+      fs.mkdirSync(finalDir, { recursive: true });
+      fs.writeFileSync(path.join(finalDir, 'SKILL.md'), 'v1-keep');
+      const zipV2 = await makeZip({ 'SKILL.md': '---\nname: mkt-cancel-restore-fail\ndescription: v2\n---\nv2\n' });
+
+      let guardActive = true;
+      let backupPath = '';
+      let restoreAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === finalDir && String(to).includes('.xdt-replacing-mkt-cancel-restore-fail-')) {
+          backupPath = String(to);
+        }
+        if (String(from).includes('.xdt-installing-mkt-cancel-restore-fail-') && String(to) === finalDir) {
+          guardActive = false;
+          throw errnoError('EPERM');
+        }
+        if (backupPath && String(from) === backupPath && String(to) === finalDir) {
+          restoreAttempts += 1;
+          throw errnoError('EACCES');
+        }
+        return origRename(from, to);
+      });
+
+      const failedEvents: Array<{ errorCode?: string; message?: string }> = [];
+      const res = await advanceFakeTimersUntilSettled(
+        install(
+          createInstallPorts(zipV2, 'mkt-cancel-restore-fail', '2.0.0'),
+          { name: 'mkt-cancel-restore-fail', installPath: finalDir, force: true },
+          (event) => {
+            if (event.phase === 'failed') failedEvents.push(event);
+          },
+          { current: () => guardActive, beforeCommit: async () => guardActive },
+        ),
+      );
+
+      expect(res).toMatchObject({ success: false, errorCode: 'WRITE_FAILED' });
+      expect(backupPath).not.toBe('');
+      if (!res.success) {
+        expect(res.message).toContain(backupPath);
+      }
+      expect(restoreAttempts).toBe(7);
+      expect(failedEvents.some((e) => e.errorCode === 'WRITE_FAILED')).toBe(true);
+      expect(failedEvents.some((e) => e.errorCode === 'CANCELLED')).toBe(false);
+      expect(fs.readFileSync(path.join(backupPath, 'SKILL.md'), 'utf8')).toBe('v1-keep');
+      const stagingLeftovers = fs.readdirSync(path.dirname(finalDir)).filter((n) => n.includes('.xdt-installing-mkt-cancel-restore-fail-'));
+      expect(stagingLeftovers).toEqual([]);
+    });
+
+    it('preserves externally created finalDir and backup when destination becomes occupied during retry wait', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const origRename = fs.promises.rename.bind(fs.promises);
+      const finalDir = path.join(TEST_HOME, '.agents', 'skills', 'mkt-ext-occupied');
+      fs.mkdirSync(finalDir, { recursive: true });
+      fs.writeFileSync(path.join(finalDir, 'SKILL.md'), 'v1-orig');
+      const zipV2 = await makeZip({ 'SKILL.md': '---\nname: mkt-ext-occupied\ndescription: v2\n---\nv2\n' });
+
+      let backupPath = '';
+      let swapInAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === finalDir && String(to).includes('.xdt-replacing-mkt-ext-occupied-')) {
+          backupPath = String(to);
+        }
+        if (String(from).includes('.xdt-installing-mkt-ext-occupied-') && String(to) === finalDir) {
+          swapInAttempts += 1;
+          if (swapInAttempts === 1) {
+            fs.mkdirSync(finalDir, { recursive: true });
+            fs.writeFileSync(path.join(finalDir, 'SKILL.md'), 'external-skill-keep');
+            fs.writeFileSync(path.join(finalDir, 'notes.txt'), 'do-not-delete');
+          }
+          throw errnoError('EPERM');
+        }
+        return origRename(from, to);
+      });
+
+      const res = await advanceFakeTimersUntilSettled(
+        install(
+          createInstallPorts(zipV2, 'mkt-ext-occupied', '2.0.0'),
+          { name: 'mkt-ext-occupied', installPath: finalDir, force: true },
+          () => undefined,
+        ),
+      );
+
+      expect(res).toMatchObject({ success: false, errorCode: 'WRITE_FAILED' });
+      expect(swapInAttempts).toBe(1);
+      expect(backupPath).not.toBe('');
+      if (!res.success) {
+        expect(res.message).toContain(backupPath);
+      }
+      expect(fs.readFileSync(path.join(finalDir, 'SKILL.md'), 'utf8')).toBe('external-skill-keep');
+      expect(fs.readFileSync(path.join(finalDir, 'notes.txt'), 'utf8')).toBe('do-not-delete');
+      expect(fs.readFileSync(path.join(backupPath, 'SKILL.md'), 'utf8')).toBe('v1-orig');
+      const stagingLeftovers = fs.readdirSync(path.dirname(finalDir)).filter((n) => n.includes('.xdt-installing-mkt-ext-occupied-'));
+      expect(stagingLeftovers).toEqual([]);
+    });
+
+    it('reports WRITE_FAILED instead of CANCELLED when parent anchor directory is replaced during retry wait', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const origRename = fs.promises.rename.bind(fs.promises);
+      const anchorRoot = path.join(TEST_ROOT, 'anchor-swap');
+      const parentDir = path.join(anchorRoot, 'skills');
+      const displacedParent = path.join(anchorRoot, 'skills-displaced');
+      const finalDir = path.join(parentDir, 'mkt-anchor');
+      fs.mkdirSync(parentDir, { recursive: true });
+      const zipV1 = await makeZip({ 'SKILL.md': '---\nname: mkt-anchor\ndescription: v1\n---\nv1\n' });
+
+      let swapAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (String(from).includes('.xdt-installing-mkt-anchor-') && String(to) === finalDir) {
+          swapAttempts += 1;
+          if (swapAttempts === 1) {
+            const stagingName = path.basename(String(from));
+            fs.renameSync(parentDir, displacedParent);
+            fs.mkdirSync(parentDir, { recursive: true });
+            fs.renameSync(path.join(displacedParent, stagingName), String(from));
+          }
+          throw errnoError('EPERM');
+        }
+        return origRename(from, to);
+      });
+
+      const res = await advanceFakeTimersUntilSettled(
+        install(
+          createInstallPorts(zipV1, 'mkt-anchor', '1.0.0'),
+          { name: 'mkt-anchor', installPath: finalDir },
+          () => undefined,
+        ),
+      );
+
+      expect(res).toMatchObject({ success: false, errorCode: 'WRITE_FAILED' });
+      expect(swapAttempts).toBe(1);
+      expect(fs.existsSync(finalDir)).toBe(false);
+    });
   });
 
   describe('installStage.ts', () => {
