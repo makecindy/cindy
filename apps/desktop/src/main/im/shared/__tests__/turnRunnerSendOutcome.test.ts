@@ -2935,6 +2935,377 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     },
   );
 
+  it('routes admitted Feishu member messages through the guest gate and the group turn runner without owner interaction', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'im-group-turn-'));
+    const account = await import('../../../appSessionState');
+    const storage = vi.spyOn(account, 'ownerScopedUserDataPath').mockImplementation((...parts) => path.join(root, ...parts));
+    const identity = vi.spyOn(account, 'getActiveDataOwnerPushStamp').mockReturnValue({ dataOwnerId: 'example', ownerGeneration: 1 });
+    const { writeImChatSettings } = await import('../chatSettingsStore');
+    const { createPersonalGuestGate } = await import('../guestGate');
+    const { buildFeishuAdapterCore } = await import('../../feishu/adapterCore');
+    const { feishuMemberBinding, memberGroupBinding } = await import('../../feishu/memberAccessCore');
+    const im = {
+      ...mocks.feishuIm,
+      getBotAppId: () => 'cli_test_bot', getOwnerOpenId: () => 'ou_owner', getService: () => 'feishu',
+      getStatus: () => ({ kind: 'connected', appId: 'cli_test_bot' }), cardBindingGeneration: () => 'example',
+      onStatusChange: () => () => {}, onMessage: vi.fn((_handler: (event: IMMessageEvent) => void) => () => {}),
+    };
+    const transport = im as unknown as import('@cindy/im').FeishuIM;
+    const feishu = buildFeishuAdapterCore(transport, fakeAdapter.config, { ui } as never);
+    const adapter = { ...fakeAdapter, im: transport, channelToolScopeFor: feishu.channelToolScopeFor,
+      turnPermissionPolicyFor: feishu.turnPermissionPolicyFor };
+    const h = setupSession(async () => ({ accepted: true }));
+    Object.defineProperty(h.session, 'stablePermissionModeState', { value: { mode: 'bypassPermissions', generation: 1 } });
+    Object.defineProperty(h.session, 'stablePlanModeState', { value: { enabled: false, generation: 0 } });
+    h.session.getTurnGeneration = () => 1;
+    const localRunner = createTurnRunner(adapter, { ...fakeRepo, peekSessionById: mocks.findActiveSession }, fakeCards, {
+      personalGuests: { queueLimit: 5 },
+    });
+    const detach = createMessageHandler(adapter, {} as ImSlashHandlers, localRunner, {
+      guestGate: createPersonalGuestGate('feishu', () => 'paused'),
+    })(transport);
+    try {
+      const group = memberGroupBinding(feishuMemberBinding(transport)!, 'oc_demo');
+      writeImChatSettings('feishu', 'cli_test_bot', 'oc_demo', {
+        members: true, memberLimit: 0, permissionMode: 'bypassPermissions', memberPermission: 'all', memberFullAccessGrant: group + '.' + 'a'.repeat(32),
+      }, null);
+      const deliver = im.onMessage.mock.calls[0]![0];
+      for (const [index, text] of ['Run a local check', 'Edit the report', 'Send the result here'].entries()) {
+        const pending = deliver({
+          channelName: 'feishu', invoked: true, contextId: 'cli_test_bot', chatId: 'oc_demo',
+          senderId: index ? 'g/oc_demo/omt_thread' : 'g/oc_demo',
+          speaker: { id: index ? 'ou_second' : 'ou_first', name: '', isOwner: false },
+          messageId: 'om_msg' + index, text, attachments: [], unsupported: [],
+        });
+        await vi.waitFor(() => expect(h.send).toHaveBeenCalledTimes(index + 1));
+        expect(h.send.mock.calls[index]![1]?.turnPermissionPolicy).toBeUndefined();
+        h.emit({ type: 'done', data: {} });
+        await pending;
+      }
+      expect(im.sendInteractiveCard).not.toHaveBeenCalled();
+    } finally {
+      detach();
+      localRunner.disposeAllSessions();
+      identity.mockRestore();
+      storage.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  async function setupMemberGroup() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'im-member-policy-'));
+    const account = await import('../../../appSessionState');
+    const storage = vi.spyOn(account, 'ownerScopedUserDataPath').mockImplementation((...parts) => path.join(root, ...parts));
+    const { writeImChatSettings } = await import('../chatSettingsStore');
+    writeImChatSettings('feishu', 'cli_test_bot', 'oc_demo', {
+      members: true, permissionMode: 'bypassPermissions', memberPermission: 'all',
+    }, null);
+    return () => {
+      storage.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    };
+  }
+
+  it.each([
+    'pending', 'enabled', 'restored', 'auto', 'tracked', 'conditional', 'plan', 'settled', 'answer',
+  ])('invalidates Feishu member access on Pi mode changes (%s)', async phase => {
+    const cleanupGroup = await setupMemberGroup();
+    const ended = deferred<void>();
+    const terminal = deferred<void>();
+    const update = deferred<void>();
+    const answerDone = deferred<void>();
+    const duringPreparation = ['pending', 'enabled', 'restored'].includes(phase);
+    const abort = vi.fn(async () => {});
+    const change = vi.fn(async () => {});
+    let revoke = () => {};
+    let enabled = false;
+    const handle = {
+      id: 'pi', agentKind: 'pi', model: 'm',
+      setPlanMode: vi.fn(async (next: boolean) => { await update.promise; enabled = next; }),
+      getPlanMode: () => enabled, getExecutionPlanMode: () => enabled,
+      send: vi.fn(async () => {}), isTurnRunning: () => false, setInteractionResolver() {},
+      abort, setPermissionMode: change,
+      close: async () => { terminal.resolve(); answerDone.resolve(); ended.resolve(); },
+      async *events() {
+        await terminal.promise;
+        yield { type: 'done', data: {}, source: 'pi' } as AgentEvent;
+        if (phase === 'answer') {
+          await answerDone.promise;
+          yield { type: 'done', data: { status: 'cancelled' }, source: 'pi' } as AgentEvent;
+        }
+        await ended.promise;
+      },
+    } as unknown as AgentSessionHandle;
+    const session = new Session({ id: 'feishu-session', agentKind: 'pi', workDir: '/repo',
+      handle, permissionMode: 'bypassPermissions', turnStallMs: 0,
+      logger: { ...mocks.logger, trace() {}, fatal() {}, child() { return this; } },
+      capabilities: {
+        planMode: { supported: true }, setPermissionModeMidSession: { supported: true },
+        permissionModes: [{ id: 'auto' }, { id: 'bypassPermissions' }],
+      } as unknown as Capabilities,
+    });
+    const send = vi.spyOn(session, 'send');
+    mocks.getMaker.mockReturnValue(createMakerHarness(session));
+    const stop = vi.fn();
+    const localRunner = createTurnRunner(fakeAdapter, { ...fakeRepo, peekSessionById: mocks.findActiveSession }, fakeCards, {
+      personalGuests: { queueLimit: 5 },
+    });
+    let pending: Promise<void> | undefined;
+    try {
+      const result = await localRunner.dispatchAgentTurn({
+        botContextId: 'cli_test_bot', userId: 'g/oc_demo', userMessageId: 'om_input',
+        text: 'Update the report', attachments: [], queueMode: 'external',
+        turnPermissionPolicy: createFeishuGroupTurnPermissionPolicy('om_input', false), requesterIsOwner: false,
+        channelToolScope: {
+          channel: 'feishu', chatKind: 'group', chatId: 'oc_demo', respondent: 'ou_ben', botId: 'cli_test_bot',
+          laneUserId: 'g/oc_demo', threadId: '', triggerMessageId: 'om_input',
+          im: mocks.feishuIm as never, requesterIsOwner: false, companion: false,
+          memberFullAccess: { current: () => true, watch: cb => { revoke = cb; return stop; } },
+        },
+        beforeProviderStart: async () => {
+          if (!duringPreparation) return;
+          pending = session.setPlanMode(true);
+          if (phase === 'pending') return;
+          update.resolve();
+          await pending;
+          if (phase === 'restored') await session.setPlanMode(false);
+        },
+      });
+      if (!duringPreparation) {
+        expect(result.kind).toBe('accepted');
+        if (result.kind !== 'accepted') return;
+        const { readChannelToolScope } = await import('../channelToolScope');
+        const read = () => readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId });
+        expect(read()?.requesterIsOwner).toBe(false);
+        const original = session.permissionModeState;
+        expect(await session.setPermissionModeIfUnchanged({ ...original, generation: -1 }, 'auto')).toBe(false);
+        expect(abort).not.toHaveBeenCalled();
+        if (phase === 'answer') {
+          const { withTelegramQuestionPolicy } = await import('../../../maker-ipc/telegramQuestionReply');
+          const origin = send.mock.calls[0]![1]?.origin;
+          const previousRevoke = revoke;
+          terminal.resolve();
+          await result.terminal;
+          expect(stop).toHaveBeenCalledOnce();
+          const answer = await withTelegramQuestionPolicy(origin, session, options => session.send('answer', options));
+          expect(answer.accepted).toBe(true);
+          previousRevoke();
+          expect(abort).not.toHaveBeenCalled();
+          await session.setPermissionMode('auto');
+          expect(abort).toHaveBeenCalledOnce();
+          answerDone.resolve();
+          await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2));
+          return;
+        }
+        if (phase !== 'settled') {
+          if (phase === 'plan') {
+            update.resolve();
+            await session.setPlanMode(true);
+          } else if (phase === 'conditional') {
+            expect(await session.setPermissionModeIfUnchanged(original, 'auto')).toBe(true);
+          } else if (phase === 'tracked') await session.setPermissionModeTracked('auto');
+          else await session.setPermissionMode('auto');
+          expect(abort).toHaveBeenCalledOnce();
+          if (phase !== 'plan') expect(abort.mock.invocationCallOrder[0]).toBeLessThan(change.mock.invocationCallOrder[0]!);
+          expect(read).toThrow('FEISHU_MEMBER_ACCESS_CHANGED');
+          revoke();
+          expect(abort).toHaveBeenCalledOnce();
+        }
+        terminal.resolve();
+        await result.terminal;
+        expect(stop).toHaveBeenCalledOnce();
+        expect(read()).toBeNull();
+        await session.setPermissionMode('bypassPermissions');
+        revoke();
+        expect(abort).toHaveBeenCalledTimes(phase === 'settled' ? 0 : 1);
+        return;
+      }
+      expect(handle.setPlanMode).toHaveBeenCalledWith(true);
+      expect(session.stablePlanModeState?.enabled).toBe(phase === 'pending' ? undefined : phase === 'enabled');
+      expect(handle.send).not.toHaveBeenCalled();
+      expect(result.kind).toBe('rejected');
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      terminal.resolve();
+      answerDone.resolve();
+      update.resolve();
+      await pending;
+      await localRunner.disposeAllSessions();
+      await session.close();
+      cleanupGroup();
+    }
+  });
+
+  it.each([
+    ['g/oc_demo', 'ou_alex', 'full'],
+    ['g/oc_demo/omt_topic', 'ou_ben', 'full'],
+    ['g/oc_demo', 'ou_alex', 'revoke'],
+    ['g/oc_demo', 'ou_alex', 'recycle'],
+    ['g/oc_demo', 'ou_alex', 'recycle-lower'],
+    ['g/oc_demo/omt_topic', 'ou_ben', 'retry'],
+    ['g/oc_demo', 'ou_alex', 'off'],
+    ['g/oc_demo', 'ou_ben', 'lower'],
+    ['g/oc_demo', 'ou_ben', 'stale'],
+    ['g/oc_demo', 'ou_ben', 'reassigned'],
+    ['g/oc_demo', 'ou_ben', 'revoked-during-preparation'],
+    ['g/oc_demo', 'ou_ben', 'downgraded-at-acceptance'],
+    ['g/oc_demo', 'ou_ben', 'plan-pending'],
+    ['g/oc_demo', 'ou_ben', 'plan-enabled'],
+    ['g/oc_demo', 'ou_ben', 'plan-armed'],
+    ['g/oc_demo', 'ou_ben', 'plan-pending-at-acceptance'],
+  ])('dispatches the actual Feishu group policy for %s %s (%s)', async (lane, respondent, scenario) => {
+    const h = createSessionHarness(async () => ({ accepted: true }), 'feishu-session', {
+      capabilities: {
+        planMode: { supported: true },
+        setPermissionModeMidSession: { supported: true },
+        permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }],
+        turnPermissionPolicy: { supported: { supported: true }, unsupportedPermissionModes: ['bypassPermissions'] },
+      } as unknown as Capabilities,
+    });
+    h.session.getPlanMode = () => scenario === 'plan-armed' || scenario === 'plan-enabled';
+    const runtime = { mode: scenario === 'lower' ? 'ask' : 'bypassPermissions', generation: 1 };
+    let plan = scenario === 'plan-pending' ? null : { enabled: scenario === 'plan-enabled', generation: 0 };
+    Object.defineProperty(h.session, 'stablePlanModeState', { get: () => plan });
+    if (scenario === 'plan-pending-at-acceptance') {
+      mocks.persistUserMessage.mockImplementationOnce(async () => { plan = null; });
+    }
+    Object.defineProperty(h.session, 'stablePermissionModeState', { get: () => ({ ...runtime }) });
+    h.session.setPermissionModeIfUnchanged = vi.fn<Session['setPermissionModeIfUnchanged']>(async (expected, mode) => {
+      if (runtime.mode !== expected.mode || runtime.generation !== expected.generation) return false;
+      runtime.mode = mode;
+      runtime.generation++;
+      return true;
+    });
+    h.session.getTurnGeneration = () => 1;
+    const recycle = scenario.startsWith('recycle');
+    const previous = createSessionHarness(async () => ({ accepted: true }));
+    Object.defineProperty(previous.session, 'stablePermissionModeState', { value: { mode: 'bypassPermissions', generation: 0 } });
+    Object.defineProperty(previous.session, 'stablePlanModeState', { value: { enabled: false, generation: 0 } });
+    const maker = createMakerHarness(recycle ? previous.session : h.session);
+    if (recycle) maker.recyclePiRuntimeIfResourcesDrifted.mockImplementationOnce(async () => {
+      if (scenario === 'recycle-lower') runtime.mode = 'ask';
+      maker.getSession.mockReturnValue(h.session);
+      return true;
+    });
+    mocks.getMaker.mockReturnValue(maker);
+    if (scenario === 'downgraded-at-acceptance') {
+      mocks.persistUserMessage.mockImplementationOnce(async () => {
+        runtime.mode = 'auto';
+        runtime.generation++;
+      });
+    }
+    const current = vi.fn(() => scenario !== 'off');
+    const ports = readImRuntimePorts();
+    const abandon = vi.fn(async () => {});
+    const stop = vi.fn();
+    const watch = vi.fn((_revoke: () => void) => stop);
+    const peekSessionById = async () => ({ ...(await mocks.findActiveSession()), permissionMode: runtime.mode });
+    const cleanupGroup = await setupMemberGroup();
+    const { isSharedGuestMemoryBlocked } = await import('../../../maker-host/sharedGuestMemoryGuard');
+    const im = { ...mocks.feishuIm, getStatus: () => ({ kind: 'connected', appId: 'cli_test_bot' }) };
+    const localRunner = createTurnRunner({ ...fakeAdapter, im: im as unknown as ChannelIM }, { ...fakeRepo, peekSessionById }, fakeCards, {
+      personalGuests: { queueLimit: 5 },
+      ...(recycle ? { acquirePendingAgentSwitch: async () => vi.fn() } : {}),
+      ...(scenario === 'retry' ? { canSwitchAccount: async () => true, prepareUnhealthySession: async () => {} } : {}),
+    });
+    try {
+      if (scenario === 'revoked-during-preparation') {
+        ports.prepareDirectTurn = async () => {
+          current.mockReturnValue(false);
+          return abandon;
+        };
+      }
+      const result = await localRunner.dispatchAgentTurn({
+        botContextId: 'cli_test_bot', userId: lane, userMessageId: 'om_input',
+        text: 'Update the report and send it here', attachments: [], queueMode: 'external',
+        turnPermissionPolicy: createFeishuGroupTurnPermissionPolicy('om_input', false), requesterIsOwner: false,
+        channelToolScope: {
+          channel: 'feishu', chatKind: 'group', chatId: 'oc_demo', respondent, botId: 'cli_test_bot',
+          laneUserId: lane, threadId: lane.split('/')[2] ?? '', triggerMessageId: 'om_input',
+          im: im as never, requesterIsOwner: false, companion: false,
+          assertCurrent: () => {
+            if (scenario === 'reassigned') throw new Error('FEISHU_SCOPE_COMPANION_CHANGED');
+          },
+          memberFullAccess: scenario === 'off' ? undefined : { current, watch },
+        },
+        beforeProviderStart: async () => {
+          if (scenario === 'stale') current.mockReturnValue(false);
+        },
+      });
+      if (scenario === 'reassigned') {
+        expect(result.kind).toBe('rejected');
+        expect(h.send).not.toHaveBeenCalled();
+        expect(watch).not.toHaveBeenCalled();
+        return;
+      }
+      const options = h.send.mock.calls[0]?.[1];
+      if (recycle) {
+        expect(maker.recyclePiRuntimeIfResourcesDrifted).toHaveBeenCalledWith(previous.session);
+        expect(previous.send).not.toHaveBeenCalled();
+        expect(previous.acquireTurnLease).not.toHaveBeenCalled();
+      }
+      expect(options?.executionActor).toEqual({ version: 1, kind: 'guest', surface: 'im-bot' });
+      if (scenario === 'revoked-during-preparation') {
+        expect(result.kind).toBe('rejected');
+        expect(mocks.persistUserMessage).not.toHaveBeenCalled();
+        expect(abandon).toHaveBeenCalledOnce();
+        expect(stop).toHaveBeenCalledOnce();
+        return;
+      }
+      if (scenario === 'stale' || scenario === 'downgraded-at-acceptance' || scenario === 'plan-pending-at-acceptance') {
+        expect(result.kind).toBe('rejected');
+        expect(stop).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(result.kind).toBe('accepted');
+      if (['lower', 'recycle-lower', 'off', 'plan-pending', 'plan-enabled', 'plan-armed'].includes(scenario)) {
+        expect(options?.turnPermissionPolicy?.autoReviewContext?.requesterAuthority).toBe('guest');
+        expect(runtime.mode).toBe(scenario.includes('lower') ? 'ask' : 'auto');
+        expect(watch).not.toHaveBeenCalled();
+      } else {
+        expect(options?.turnPermissionPolicy).toBeUndefined();
+        expect(isSharedGuestMemoryBlocked(h.session.id)).toBe(true);
+        const { isGuestChannelQuestionOrigin } = await import('../../../maker-ipc/telegramQuestionReply');
+        expect(isGuestChannelQuestionOrigin(options?.origin)).toBe(true);
+        expect(watch).toHaveBeenCalledOnce();
+        if (scenario === 'retry') {
+          vi.useFakeTimers();
+          try {
+            h.emit({ type: 'error', data: {
+              reason: 'upstream-overload', isTerminal: true, message: 'Selected model is at capacity. Please try a different model.',
+            } });
+            await vi.advanceTimersByTimeAsync(1_600);
+            expect(h.send).toHaveBeenCalledTimes(2);
+            const retry = h.send.mock.calls[1]![1];
+            expect(retry?.executionActor).toEqual(options?.executionActor);
+            expect(retry?.turnPermissionPolicy).toBeUndefined();
+            expect(isGuestChannelQuestionOrigin(retry?.origin)).toBe(true);
+            expect(watch).toHaveBeenCalledTimes(2);
+            watch.mock.calls[0]![0]();
+            expect(h.session.abort).not.toHaveBeenCalled();
+          } finally { vi.useRealTimers(); }
+        }
+        if (scenario === 'revoke') {
+          const { readChannelToolScope } = await import('../channelToolScope');
+          const readLive = () => readChannelToolScope({ sessionId: h.session.id, sessionInstanceId: h.session.instanceId });
+          expect(readLive()?.requesterIsOwner).toBe(false);
+          current.mockReturnValue(false);
+          expect(readLive).toThrow('FEISHU_MEMBER_ACCESS_CHANGED');
+          watch.mock.calls[0]![0]();
+          expect(h.session.abort).toHaveBeenCalledOnce();
+        }
+      }
+      h.emit({ type: 'done', data: {} });
+      if (result.kind === 'accepted') await result.terminal;
+      expect(stop).toHaveBeenCalledTimes(watch.mock.calls.length);
+      expect(isSharedGuestMemoryBlocked(h.session.id)).toBe(false);
+    } finally {
+      if (scenario === 'revoked-during-preparation') delete ports.prepareDirectTurn;
+      await localRunner.disposeAllSessions();
+      cleanupGroup();
+    }
+  });
+
   it.each([
     ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false)!, true],
     ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false)!, true],

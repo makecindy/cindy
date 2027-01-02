@@ -87,6 +87,7 @@ export function createMessageHandler(
     im: TextChannelIM,
     event: IMMessageEvent,
     accountGeneration: ImAccountGeneration,
+    initialScope?: ChannelToolScope,
   ): Promise<void> {
     if (event.delivery?.isCancelled?.()) return;
     event.assertCurrent?.();
@@ -427,7 +428,7 @@ export function createMessageHandler(
         : event.speaker?.isOwner === true;
       const fallbackChatId = event.chatId?.trim() || event.senderId?.trim() || '';
       const channelToolScope: ChannelToolScope | undefined = adapter.channelToolScopeFor
-        ? adapter.channelToolScopeFor(event)
+        ? initialScope ?? adapter.channelToolScopeFor(event)
         : isLaneTurnScopeChannel(channel) && fallbackChatId
           ? {
               channel,
@@ -625,13 +626,15 @@ export function createMessageHandler(
         return answer().catch(() => log.warn('IM question reply failed'));
       }
       const key = `${event.contextId}:${event.senderId}:${(threadScoped || isPrivateRoot(event)) ? (event.scopeKey ?? '') : ''}`;
+      const initialScope = channel === 'feishu' && event.invoked && event.speaker?.isOwner === false
+        ? adapter.channelToolScopeFor?.(event) : undefined;
       const prev = userLocks.get(key) ?? Promise.resolve();
       const process = () => prev
         .catch(() => {
         })
         .then(() =>
           runInImAccountGeneration(accountGeneration, () =>
-            processOne(im, event, accountGeneration),
+            processOne(im, event, accountGeneration, initialScope),
           ).catch((err) => {
             if (isImAccountScopeClosedError(err)) {
               log.info(`drop inbound message from stale account generation channel=${channel}`);

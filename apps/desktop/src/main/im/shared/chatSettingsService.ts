@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 
 import { isDeletedCustomRoute } from '../../model-groups/botRoutes.js';
@@ -21,6 +22,7 @@ import { getDbClient } from '../../localDb/client/current.js';
 import { botProfileVersions, botProfiles, botSessionLinks, sessions } from '../../localDb/schema.js';
 import { botSessionPermissionMode } from '../../localDb/ipc/botSessionCore.js';
 import { createLogger } from '../../logger.js';
+import { memberGroupBinding } from '../feishu/memberAccessCore.js';
 import { listImProjectProviders, resolveImProjectRoute } from './chatOverrides.js';
 import {
   allCompanionIds,
@@ -267,6 +269,7 @@ function viewOf(
   projects: ProjectOption[],
   configs: ReadonlyMap<string, ProjectConfig>,
   connectionId?: string | null,
+  readBinding = () => source?.memberAccessBinding?.(),
 ): ImChatSettingsView {
   let project: ImChatSettingsView['project'] = null;
   if (stored?.projectDir) {
@@ -283,6 +286,9 @@ function viewOf(
   const dm = chat.chatId === IM_CHAT_DM_KEY;
   const settingsBotId = settingsKeyForChat(channel, source, botId, chat.chatId, connectionId);
   const members = resolveMembersState(channel, source, settingsBotId, botId, chat.chatId, stored, connectionId);
+  const binding = members && stored?.memberPermission === 'all' && !connectionId && settingsBotId === botId
+    ? readBinding() : undefined;
+  const bindingMatches = !binding || stored?.memberFullAccessGrant?.split('.')[0] === memberGroupBinding(binding, chat.chatId);
   const groupActivation = !dm && source?.groupActivation ? source.groupActivation.get(chat.chatId) : undefined;
   return {
     chatId: chat.chatId,
@@ -295,7 +301,7 @@ function viewOf(
     ...(stored?.inheritedEffort ? { inheritedEffort: stored.inheritedEffort } : {}),
     permissionMode: stored?.permissionMode ?? null,
     members,
-    ...(!dm ? { memberPermission: members && stored?.memberPermission === 'all' ? 'all' : 'default' } : {}),
+    ...(!dm ? { memberPermission: members && bindingMatches && stored?.memberPermission === 'all' ? 'all' : 'default' } : {}),
     ...(groupActivation ? { groupActivation } : {}),
     ...(channel === 'feishu' && !dm ? { receiveTopicVideos: stored?.receiveTopicVideos === true } : {}),
     membersPaused: members && stored?.membersPaused === true,
@@ -402,6 +408,8 @@ export async function listImChatSettingsForUi(
     if (dir) boundDirs.add(dir);
   }
   const configs = options.summary ? new Map<string, ProjectConfig>() : await projectConfigs(projects, boundDirs);
+  let binding: string | null | undefined;
+  const readBinding = () => binding === undefined ? (binding = source.memberAccessBinding?.() ?? null) : binding;
   const chats: ImChatSettingsView[] = [
     viewOf(
       channel,
@@ -423,7 +431,7 @@ export async function listImChatSettingsForUi(
       continue;
     }
     seen.set(chat.chatId, chats.length);
-    chats.push(viewOf(channel, source, botId, chat, storedForChat(chat.chatId), projects, configs, connectionId));
+    chats.push(viewOf(channel, source, botId, chat, storedForChat(chat.chatId), projects, configs, connectionId, readBinding));
   }
   for (const [chatId, settings] of storedPrimary) {
     if (seen.has(chatId)) continue;
@@ -437,6 +445,7 @@ export async function listImChatSettingsForUi(
       projects,
       configs,
       connectionId,
+      readBinding,
     ));
   }
   if (!connectionId && primarySettingsBotId !== botId) {
@@ -452,6 +461,7 @@ export async function listImChatSettingsForUi(
         projects,
         configs,
         connectionId,
+        readBinding,
       ));
     }
   }
@@ -486,6 +496,10 @@ export async function saveImChatSettings(
   if (!botId) throw new ImChatSettingsError('not-configured');
   const settingsBotId = settingsKeyForChat(channel, source, botId, chatId, connectionId);
   const dm = chatId === IM_CHAT_DM_KEY;
+  const bindMembers = channel === 'feishu' && !dm && !connectionId && settingsBotId === botId &&
+    patch.memberPermission === 'all';
+  let binding = bindMembers ? source?.memberAccessBinding?.() : undefined;
+  if (binding === null) throw new ImChatSettingsError('not-configured');
   const projects = await projectOptions();
   const update: ImChatSettingsUpdate = {};
   if (patch.receiveTopicVideos !== undefined) {
@@ -546,11 +560,20 @@ export async function saveImChatSettings(
   const checkBinding = () => {
     beforeWrite();
     const liveSource = resolveImChatSource(channel, connectionId);
-    if (liveSource?.botId() !== botId || settingsKeyForChat(channel, liveSource, botId, chatId, connectionId) !== settingsBotId) {
+    if (liveSource?.botId() !== botId || settingsKeyForChat(channel, liveSource, botId, chatId, connectionId) !== settingsBotId ||
+        (binding && liveSource.memberAccessBinding?.() !== binding)) {
       throw new ImChatSettingsError('not-configured');
     }
   };
   checkBinding();
+  if (binding) {
+    binding = source?.memberAccessBinding?.(true);
+    if (!binding) throw new ImChatSettingsError('not-configured');
+    const group = memberGroupBinding(binding, chatId);
+    if (previousStored?.memberFullAccessGrant?.split('.')[0] !== group) {
+      update.memberFullAccessGrant = group + '.' + randomBytes(16).toString('hex');
+    }
+  }
   if (platformMembers) {
     if (!connectionId && settingsBotId !== botId) {
       if (patch.members === true) {

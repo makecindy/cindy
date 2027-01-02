@@ -50,6 +50,7 @@ export type FeishuToolTransport = Pick<
 
 export interface FeishuToolScope {
   respondent?: string;
+  memberFullAccess?: { current(): boolean; watch(revoke: () => void): () => void };
   channel: 'feishu';
   im: FeishuToolTransport;
   botId: string;
@@ -138,6 +139,7 @@ interface ActiveScope {
   sessionInstanceId: string;
   token: symbol;
   scope: ChannelToolScope;
+  memberTaskCurrent?: () => boolean;
 }
 
 const activeBySession = new Map<string, ActiveScope>();
@@ -146,6 +148,7 @@ export function beginChannelToolScope(args: {
   sessionId: string;
   sessionInstanceId: string;
   scope: ChannelToolScope;
+  memberTaskCurrent?: () => boolean;
 }): () => void {
   if (!args.sessionId) throw new Error('channel tool scope sessionId is required');
   if (!args.sessionInstanceId) throw new Error('channel tool scope sessionInstanceId is required');
@@ -155,6 +158,7 @@ export function beginChannelToolScope(args: {
     sessionInstanceId: args.sessionInstanceId,
     token,
     scope: args.scope,
+    memberTaskCurrent: args.memberTaskCurrent,
   });
   return () => {
     const active = activeBySession.get(args.sessionId);
@@ -162,14 +166,30 @@ export function beginChannelToolScope(args: {
   };
 }
 
-export function readChannelToolScope(args: {
+interface ChannelScopeIdentity {
   sessionId?: string;
   sessionInstanceId?: string;
-}): ChannelToolScope | null {
+}
+
+function findChannelScope(args: ChannelScopeIdentity): ActiveScope | null {
   if (!args.sessionId || !args.sessionInstanceId) return null;
   const active = activeBySession.get(args.sessionId);
-  if (!active || active.sessionInstanceId !== args.sessionInstanceId) return null;
-  return active.scope;
+  return active?.sessionInstanceId === args.sessionInstanceId ? active : null;
+}
+
+export function readChannelEventInputClientId(args: ChannelScopeIdentity): string | undefined {
+  return findChannelScope(args)?.scope.inputClientId;
+}
+
+export function readChannelToolScope(args: ChannelScopeIdentity): ChannelToolScope | null {
+  const active = findChannelScope(args);
+  if (!active) return null;
+  const { scope } = active;
+  if (scope.channel === 'feishu' && scope.memberFullAccess &&
+      (active.memberTaskCurrent?.() === false || !scope.memberFullAccess.current())) {
+    throw new Error('FEISHU_MEMBER_ACCESS_CHANGED');
+  }
+  return scope;
 }
 
 export function resetChannelToolScopeForTests(): void {

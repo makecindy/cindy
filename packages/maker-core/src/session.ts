@@ -476,7 +476,7 @@ export class Session {
   private planModeChangesInFlight = 0;
   private externalPermissionModeChangeChain: Promise<void> = Promise.resolve();
   private externalPermissionModeChangesInFlight = 0;
-  private readonly hostTurnLeases = new Set<Promise<void>>();
+  private readonly hostTurnLeases = new Map<Promise<void>, (() => void) | undefined>();
   private readonly eventListeners = new Set<SessionEventListener>();
   private readonly runtimeRecoveryListeners = new Set<SessionEventListener>();
   private readonly statusListeners = new Set<SessionStatusListener>();
@@ -925,7 +925,7 @@ export class Session {
     const alreadyCancelled = cancelledBeforeReservation();
     if (alreadyCancelled !== null) return alreadyCancelled;
     while (this.hostTurnLeases.size > 0) {
-      if (await this.waitForGateOrAbort(Promise.all([...this.hostTurnLeases]), handleOpts.signal)) {
+      if (await this.waitForGateOrAbort(Promise.all(this.hostTurnLeases.keys()), handleOpts.signal)) {
         return { accepted: false, reason: 'cancelled-before-dispatch' };
       }
     }
@@ -2132,12 +2132,16 @@ export class Session {
     return decision;
   }
 
-  acquireTurnLease(): () => void {
+  private invalidateModeDependentLeases(): void {
+    for (const invalidate of [...this.hostTurnLeases.values()]) invalidate?.();
+  }
+
+  acquireTurnLease(onModeChange?: () => void): () => void {
     let resolveGate!: () => void;
     const gate = new Promise<void>((resolve) => {
       resolveGate = resolve;
     });
-    this.hostTurnLeases.add(gate);
+    this.hostTurnLeases.set(gate, onModeChange);
     let released = false;
     return () => {
       if (released) return;
@@ -2208,6 +2212,7 @@ export class Session {
       this.ensureActive();
       const fromMode = this.permissionModeStateValue.mode;
       assertCurrent?.();
+      this.invalidateModeDependentLeases();
       await this.handle.setPermissionMode!(resolvedMode);
       this.permissionModeStateValue = {
         mode,
@@ -2249,6 +2254,7 @@ export class Session {
         return false;
       }
       assertCurrent?.();
+      this.invalidateModeDependentLeases();
       await this.handle.setPermissionMode!(resolvedMode);
       this.permissionModeStateValue = { mode, generation: current.generation + 1 };
       return true;
@@ -2314,6 +2320,7 @@ export class Session {
     this.planModeGeneration += 1;
     this.planModeChangesInFlight += 1;
     try {
+      this.invalidateModeDependentLeases();
       await this.handle.setPlanMode(enabled);
     } finally {
       this.planModeChangesInFlight -= 1;

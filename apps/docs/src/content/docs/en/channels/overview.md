@@ -12,6 +12,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/ImChatSettingsSection.tsx"
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
@@ -41,6 +42,16 @@ In the reply settings for your Feishu or Lark connection, turn on **Direct messa
 ## Enable cards for a custom Feishu or Lark bot
 
 Open **Manage permissions** and expand the **Permission setup guide** on the connection card in Settings or the companion’s Channels page. Copy the recommended JSON, paste it under Batch import/export scopes → Import, and apply for the scopes you need. Request group message history separately if you use it. For card buttons, open **Configure card callbacks**, select a persistent connection, and add `card.action.trigger`. Follow the console instructions under **Manage versions** to publish a new version.
+
+## How can members of one Feishu group use full access without repeated approvals?
+
+Connect your personal Feishu bot and expand the group under **Settings → IM bots → Feishu / Lark → Your own bot**. Allow members to ask questions and set the group to **Full access**. Under **Member permissions**, select **Same as this group’s permissions (same as me)**. Check the group name and the risks, then choose **Allow**. This also covers all topics in the group.
+
+**Only enable this in a group you fully trust.** In full-access sessions in this group and its topics, all current and future members who can ask questions can run local commands, read, change or delete files, use authorized plugins and send data. Commands can use the host process's OS permissions. The working directory provides no sandbox. Owner-only management commands and independent permissions for other devices, accounts and services still apply. The Feishu file tool still limits members to files inside the current working directory.
+
+- The setting persists across sessions and restarts. Existing sessions keep any lower permissions. Plan mode still requires review. The consecutive question limit still applies. Choosing unlimited allows unattended use and consumes your model quota.
+- You can be offline. The host running Cindy, the bot, the model and any tools in use must remain available.
+- Switch back to **Auto-review at most** to revoke access. Disabling member questions or lowering the group from Full access also clears the grant. If Cindy cannot verify a previous grant after an upgrade or a change of binding, select the option again. Cindy tries to stop active operations but cannot undo sent data, completed commands or independent processes.
 
 ## How do I include a quoted video in a Feishu group thread?
 

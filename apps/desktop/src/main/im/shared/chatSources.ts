@@ -22,6 +22,7 @@ export interface ImChatSource {
   botId(): string | null;
   configuredBotId?(): string | null;
   connected(): boolean;
+  memberAccessBinding?(create?: boolean): string | null | undefined;
   companionBotId?(): string | null;
   companionBotIdForChat?(chatId: string): string | null;
   recordedCompanions?(chatId: string): { botIds: string[]; revision: string | null };

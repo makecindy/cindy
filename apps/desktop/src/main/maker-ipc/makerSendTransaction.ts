@@ -2661,7 +2661,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ...questionOptions,
           executionActor,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
-          ...(beforeProviderStart ? { beforeProviderStart } : {}),
+          beforeProviderStart: beforeProviderStart && questionOptions.beforeProviderStart
+            ? async () => {
+                await beforeProviderStart();
+                await questionOptions.beforeProviderStart?.();
+              }
+            : beforeProviderStart ?? questionOptions.beforeProviderStart,
           ...(assertAppCurrent || deps.assertQuotaContinuation
             ? {
                 resolveAutoReviewUserIntent: async () => {
@@ -2880,6 +2885,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 directPreDispatchHookStarted = true;
               } : undefined,
           onDispatching: () => {
+            questionOptions.onDispatching?.();
             assertRetryCurrent();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
