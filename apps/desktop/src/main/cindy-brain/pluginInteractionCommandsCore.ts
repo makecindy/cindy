@@ -52,6 +52,8 @@ export function runPluginInteraction<T>(check: Guard, operation: () => Promise<T
   });
 }
 
+export function leavePluginInteraction(operation: () => void): void { interaction.exit(operation); }
+
 export async function confirmPluginInteraction(confirm: () => Promise<boolean>, current: () => boolean) {
   if (!current()) return undefined;
   const decision = await confirm();

@@ -491,9 +491,12 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           await hydrateVisible();
         }
       }
+      const candidates = !before && (options.workLines || options.onShape)
+        ? items.slice(outlined ? hydratedStart : historyPageStart(items, safeStarts, false, processFolds, true))
+        : items;
       if (options.workLines && !before) {
         const rows = [...raw, ...live];
-        for (const item of items.filter(isRunningLeafWork)) {
+        for (const item of candidates.filter(isRunningLeafWork)) {
           const start = rows.findIndex((row) => row.id === item.summary.firstMessageId);
           const end = rows.findIndex((row) => row.id === item.summary.lastMessageId);
           try {
@@ -524,7 +527,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
             item.summary.lines = [];
           }
         }
-        const foldedRunningLeaves = historyViewLeaves(items).filter(
+        const foldedRunningLeaves = historyViewLeaves(candidates).filter(
           (item): item is Extract<HistoryViewItem<T>, { type: 'work' }> =>
             item.type === 'work' && !item.children && !item.summary.isStreaming && item.summary.hasRunningTools === true,
         );
@@ -565,7 +568,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         }
       }
       if (hiddenEdits !== undefined) stampContentRevisions(items, [...raw, ...live], `${readerEpoch}:${hiddenEdits}`);
-      const fingerprints = options.onShape && !before ? new Map(items.map((item) => [item,
+      const fingerprints = options.onShape && !before ? new Map(candidates.map((item) => [item,
         isRunningLeafWork(item) ? `running:${item.summary.firstMessageId}` : fingerprint(item)])) : undefined;
       if (outlined) {
         for (const summary of historyWorkSummaries(items)) summary.revision += `:${outlineRevision}`;

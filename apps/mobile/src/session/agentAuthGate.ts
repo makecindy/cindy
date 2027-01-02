@@ -28,7 +28,7 @@ export async function confirmNewSessionAgentAuth(
   agentKind: AgentAuthGateInput['agentKind'],
   read: DeviceProvidersFetcher,
 ) {
-  const fresh = await fetchDeviceProvidersFresh(deviceId, read).catch(() => null);
+  const fresh = await fetchDeviceProvidersFresh(deviceId, read, { background: false }).catch(() => null);
   if (!fresh || getCachedDeviceProviders(deviceId) !== fresh) return { unauthenticated: false, fresh: null };
   return {
     unauthenticated: agentAuthGateVerdict({ providers: fresh.providers, agentKind, loading: false, error: null }) === 'unauthenticated',

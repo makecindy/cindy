@@ -198,6 +198,23 @@ describe('RemoteFileBrowserManager', () => {
     }
   });
 
+  it('upgrades the 0.2.22 daemon, which drops unnamed watch notices, even though the schema matches', async () => {
+    const { deps, calls } = makeDeps({
+      probeResults: [
+        { ...READY_PROBE, bundleVersion: '0.2.22' },
+        READY_PROBE,
+      ],
+    });
+    const mgr = new RemoteFileBrowserManager(deps);
+    try {
+      await mgr.request('h1', 'stat', { workdir, relPath: 'hello.txt' });
+      expect(calls.install).toBe(1);
+      expect(calls.spawn).toBe(1);
+    } finally {
+      await mgr.disposeAll();
+    }
+  });
+
   it('node missing → NODE_MISSING error, nothing spawned', async () => {
     const { deps, calls } = makeDeps({
       probeResults: [{ ...READY_PROBE, nodeReady: false, installed: false, schemaVersion: null }],

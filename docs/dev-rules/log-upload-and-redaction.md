@@ -164,7 +164,7 @@
 
 - 本机请求队列：`LOCAL_QUEUE_EXPIRED` 排队到期仍未轮到，`LOCAL_QUEUE_FULL` 队列已满，`SYSTEM_SUSPEND` 排队时电脑休眠，`RELAY_PROBE_PAUSE` 正在核对中继是否连通，`SESSION_QUEUE_EXPIRED` 等待直连会话时到期。
 - 本机发送：`EXPIRED_BEFORE_WRITE` 已轮到但没能写出，`PEER_SEND_BUFFER_FULL` 发给这台设备的未确认数据已满，`SOCKET_SEND_BUFFER_FULL` 共享连接的发送缓冲或突发额度已满，`SESSION_SEND_BUFFER_FULL` 直连会话的发送缓冲已满。
-- 对端：`REMOTE_EXECUTION_QUEUE_FULL` 对方的执行队列已满。
+- 对端：`REMOTE_EXECUTION_QUEUE_FULL` 对方的执行队列已满，`REMOTE_REPLY_TABLE_FULL` 对方在兼容连接上等待回复的登记已满。后者若长时间持续，先看对方版本：旧版本不会自动清理已作废的登记，重启对方应用可恢复。
 - `OTHER` 是其余情况，包括对方数据库繁忙。`LOCAL_QUEUE_EXPIRED` 只说明本机没有轮到它，占住名额的可能是对端不确认或某个慢请求，不能据此断定是本机的问题。
 
 电脑的 `SYNC_FAILED` 先看 `meta.reason`。没有对应连接错误码的失败也会带固定原因，清单外的错误只记 `UNCLASSIFIED`，不记原文；没有 `reason` 的是旧版本。

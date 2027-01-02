@@ -125,6 +125,102 @@ describe('mobile tool projection', () => {
     }
   });
 
+  it('preserves large ACP Orca dispatch inputs via mcpToolName or cindy_mcp_call_tool', () => {
+    const largeArgs = { target_session_id: 'worker-1', message: 'x'.repeat(20_000) };
+    const acpDirect = {
+      ...tool('Dispatch worker', largeArgs),
+      content: {
+        toolName: 'Dispatch worker',
+        mcpToolName: 'mcp:cindy_orca:send_to_worker',
+        toolUseId: 'use-1',
+        input: largeArgs,
+        turnCompleted: false,
+      },
+    };
+    expect(projectMobileToolMessage(acpDirect)).toBe(acpDirect);
+    const acpDirectPush = { sessionId: 's', event: { type: 'tool_use', data: acpDirect.content } };
+    expect(projectMobileToolPush('maker:event', acpDirectPush)).toBe(acpDirectPush);
+
+    const acpCallTool = {
+      ...tool('Dispatch worker', { name: 'create_workers', args: largeArgs }),
+      content: {
+        toolName: 'Dispatch worker',
+        mcpToolName: 'mcp:cindy_orca:call_tool',
+        toolUseId: 'use-1',
+        input: { name: 'create_workers', args: largeArgs },
+        turnCompleted: false,
+      },
+    };
+    expect(projectMobileToolMessage(acpCallTool)).toBe(acpCallTool);
+    const acpCallToolPush = { sessionId: 's', event: { type: 'tool_use', data: acpCallTool.content } };
+    expect(projectMobileToolPush('maker:event', acpCallToolPush)).toBe(acpCallToolPush);
+
+    const bridgedDirect = tool('cindy_mcp_call_tool', {
+      server: 'cindy_orca',
+      tool: 'send_to_worker',
+      args: largeArgs,
+    });
+    expect(projectMobileToolMessage(bridgedDirect)).toBe(bridgedDirect);
+    const bridgedDirectPush = { sessionId: 's', event: { type: 'tool_use', data: bridgedDirect.content } };
+    expect(projectMobileToolPush('maker:event', bridgedDirectPush)).toBe(bridgedDirectPush);
+
+    const bridgedCallTool = tool('cindy_mcp_call_tool', {
+      server: 'cindy_orca',
+      tool: 'call_tool',
+      args: { name: 'send_to_worker', args: largeArgs },
+    });
+    expect(projectMobileToolMessage(bridgedCallTool)).toBe(bridgedCallTool);
+    const bridgedCallToolPush = { sessionId: 's', event: { type: 'tool_use', data: bridgedCallTool.content } };
+    expect(projectMobileToolPush('maker:event', bridgedCallToolPush)).toBe(bridgedCallToolPush);
+
+    const bridgedNonOrca = tool('cindy_mcp_call_tool', {
+      server: 'cindy_orca',
+      tool: 'list_workers',
+      args: largeArgs,
+    });
+    expect(projectMobileToolMessage(bridgedNonOrca)).toHaveProperty('mobileToolInputProjection');
+
+    const bridgedOtherServerSameTool = tool('cindy_mcp_call_tool', {
+      server: 'custom',
+      tool: 'send_to_worker',
+      args: largeArgs,
+    });
+    expect(projectMobileToolMessage(bridgedOtherServerSameTool)).toHaveProperty('mobileToolInputProjection');
+    const bridgedOtherPush = { sessionId: 's', event: { type: 'tool_use', data: bridgedOtherServerSameTool.content } };
+    expect(projectMobileToolPush('maker:event', bridgedOtherPush)).not.toBe(bridgedOtherPush);
+
+    const acpOtherServerSameTool = {
+      ...tool('Dispatch worker', largeArgs),
+      content: {
+        toolName: 'Dispatch worker',
+        mcpToolName: 'mcp:custom:send_to_worker',
+        toolUseId: 'use-1',
+        input: largeArgs,
+        turnCompleted: false,
+      },
+    };
+    expect(projectMobileToolMessage(acpOtherServerSameTool)).toHaveProperty('mobileToolInputProjection');
+    const acpOtherPush = { sessionId: 's', event: { type: 'tool_use', data: acpOtherServerSameTool.content } };
+    expect(projectMobileToolPush('maker:event', acpOtherPush)).not.toBe(acpOtherPush);
+
+    for (const malformedArgs of ['x'.repeat(20_000), ['x'.repeat(20_000)]]) {
+      const bridgedMalformed = tool('cindy_mcp_call_tool', {
+        server: 'cindy_orca',
+        tool: 'send_to_worker',
+        args: malformedArgs,
+      });
+      const historyPage = projectMobileMessagePage([bridgedMalformed], {}) as Array<typeof bridgedMalformed>;
+      expect(historyPage[0]).toHaveProperty('mobileToolInputProjection');
+      const liveCreated = projectMobileToolPush('local-db:messages:created', {
+        sessionId: 's',
+        message: bridgedMalformed,
+      }) as { message: typeof bridgedMalformed };
+      expect(liveCreated.message).toHaveProperty('mobileToolInputProjection');
+      const liveEvent = { sessionId: 's', event: { type: 'tool_use', data: bridgedMalformed.content } };
+      expect(projectMobileToolPush('maker:event', liveEvent)).not.toBe(liveEvent);
+    }
+  });
+
   it('bounds plain results on UTF-8 boundaries and marks shortened rows', () => {
     const text = '中文😀'.repeat(10_000);
     const result = projectMobileToolResult(text) as string;

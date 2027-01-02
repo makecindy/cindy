@@ -178,13 +178,14 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
       h.receive(draft('run-2', 'new recording'));
     });
     expect(h.getByText('new recording')).toBeTruthy();
+    expect(h.api.restoreSystemAudio.mock.calls.every(([owner]) => owner?.recordingId === oldRecording.recordingId)).toBe(true);
     await act(async () => {
       h.receive(draft('run-2', ''));
       h.receive({ type: 'error', runId: 'run-2', message: 'new recording failed' });
     });
     expect((h.getByRole('button', { name: 'voiceInputOverlay.retry' }) as HTMLButtonElement).disabled).toBe(false);
     expect(h.api.pasteIntoFocusedTarget).not.toHaveBeenCalled();
-    expect(h.api.restoreSystemAudio.mock.calls.every(([owner]) => owner?.recordingId === oldRecording.recordingId)).toBe(true);
+    expect(h.api.restoreSystemAudio).toHaveBeenLastCalledWith({ recordingId: newRecording.recordingId });
     await act(async () => h.command('cancel'));
     expect(h.api.restoreSystemAudio).toHaveBeenLastCalledWith({ recordingId: newRecording.recordingId });
   });
@@ -545,6 +546,157 @@ describe('global overlay silent recording prompt', () => {
     expect(mocks.logWarn).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reason: 'long_silent_recording' }));
     expect(h.queryByText('voiceInputOverlay.noSoundDetectedCheckMicrophone')).toBeNull();
     expect(h.api.pasteIntoFocusedTarget).toHaveBeenCalledOnce();
+  });
+});
+
+describe('global overlay capture teardown after a recognition error', () => {
+  const loudSecond = () => Int16Array.from({ length: 16_000 }, (_, i) => (i % 2 ? 512 : -512)).buffer;
+
+  async function listen(options?: { text?: boolean }) {
+    const h = mount();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    await act(async () => { h.command('start'); await flushAsync(); });
+    const recordingId: string = h.api.start.mock.calls[0]![0].recordingId;
+    await act(async () => {
+      h.captures[0].onPcmCaptured(loudSecond());
+      if (options?.text !== false) h.receive(draft('run-1', 'words before the error'));
+    });
+    return { h, writeText, recordingId };
+  }
+
+  async function fail(h: ReturnType<typeof mount>, options?: { text?: boolean; runId?: string }) {
+    const runId = options?.runId ?? 'run-1';
+    await act(async () => {
+      h.receive({ type: 'state', runId, state: 'error', outcome: 'failed' });
+      h.receive({ type: 'error', runId, message: 'connection lost', transcriptKept: options?.text !== false });
+      await flushAsync();
+    });
+  }
+
+  const restoredIds = (h: ReturnType<typeof mount>): string[] =>
+    h.api.restoreSystemAudio.mock.calls.map(([owner]) => owner?.recordingId);
+
+  it('stops capture and restores system audio while keeping the recognized text', async () => {
+    const append = vi.spyOn(FailedVoiceAudioAccumulator.prototype, 'append');
+    const { h, recordingId } = await listen();
+    expect(h.api.muteSystemAudio).toHaveBeenCalledExactlyOnceWith({ recordingId });
+    await fail(h);
+
+    expect(h.engines[0]!.stop).toHaveBeenCalledOnce();
+    expect(restoredIds(h)).toEqual([recordingId]);
+    expect((append.mock.contexts[0] as FailedVoiceAudioAccumulator).byteLength).toBe(0);
+    expect(h.getByText('words before the error')).toBeTruthy();
+    expect(h.getByText('voiceInputOverlay.copy')).toBeTruthy();
+    append.mockRestore();
+  });
+
+  it('keeps the retry snapshot when nothing was recognized', async () => {
+    const { h, recordingId } = await listen({ text: false });
+    await fail(h, { text: false });
+
+    expect(h.engines[0]!.stop).toHaveBeenCalledOnce();
+    expect(restoredIds(h)).toEqual([recordingId]);
+    expect(h.getByText('connection lost')).toBeTruthy();
+    expect(h.getByRole('button', { name: 'voiceInputOverlay.retryRecognition' })).toBeTruthy();
+  });
+
+  it('stays released through copy, a long wait and a cancelled follow-up recording', async () => {
+    const { h, writeText, recordingId } = await listen();
+    await fail(h);
+    expect(h.engines[0]!.stop).toHaveBeenCalledOnce();
+    expect(restoredIds(h)).toEqual([recordingId]);
+
+    await act(async () => { fireEvent.pointerDown(h.getByText('voiceInputOverlay.copy'), { button: 0 }); await flushAsync(); });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('words before the error');
+    await act(async () => { await vi.advanceTimersByTimeAsync(610_000); });
+    await act(async () => { h.command('start'); await flushAsync(); });
+    const next: string = h.api.start.mock.calls[1]![0].recordingId;
+    await act(async () => { h.command('cancel'); await flushAsync(); });
+
+    expect(h.engines.map((engine) => engine.stop.mock.calls.length)).toEqual([1, 1]);
+    expect(restoredIds(h)).toEqual([recordingId, next]);
+  });
+
+  it('does not let a slow teardown or a late error touch the next recording', async () => {
+    const { h, recordingId } = await listen();
+    const stopping = deferred<void>();
+    h.engines[0]!.stop.mockReturnValueOnce(stopping.promise);
+    await fail(h);
+    expect(h.engines[0]!.stop).toHaveBeenCalledOnce();
+
+    await act(async () => { h.command('start'); await flushAsync(); });
+    await act(async () => { stopping.resolve(); await flushAsync(); });
+    await fail(h, { runId: 'run-1' });
+    await act(async () => { h.receive(draft('run-2', 'next words')); });
+
+    expect(h.engines[1]!.stop).not.toHaveBeenCalled();
+    expect(restoredIds(h)).toEqual([recordingId]);
+    expect(h.getByText('next words')).toBeTruthy();
+  });
+
+  it('still shows the recognition error and copies the text when teardown fails', async () => {
+    const { h, writeText, recordingId } = await listen();
+    h.engines[0]!.stop.mockRejectedValueOnce(new Error('stop failed'));
+    h.api.restoreSystemAudio.mockRejectedValueOnce(new Error('restore failed'));
+    await fail(h);
+
+    expect(h.engines[0]!.stop).toHaveBeenCalledOnce();
+    expect(restoredIds(h)).toEqual([recordingId]);
+    expect(h.getByText('voiceInputOverlay.transcriptKeptOverlay')).toBeTruthy();
+    await act(async () => { fireEvent.pointerDown(h.getByText('voiceInputOverlay.copy'), { button: 0 }); await flushAsync(); });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('words before the error');
+  });
+
+  it.each([
+    ['cancelled', 'cancel'],
+    ['followed by a new recording', 'start'],
+  ] as const)('restores the failed recording once when it is %s before its mute settles', async (_name, command) => {
+    const h = mount();
+    const muted = deferred<{ ok: true }>();
+    h.api.muteSystemAudio.mockReturnValueOnce(muted.promise);
+    await act(async () => { h.command('start'); await flushAsync(); });
+    const recordingId: string = h.api.start.mock.calls[0]![0].recordingId;
+    await act(async () => { h.receive(draft('run-1', 'words before the error')); });
+    await fail(h);
+    await act(async () => { h.command(command); await flushAsync(); });
+    await act(async () => { muted.resolve({ ok: true }); await flushAsync(); });
+
+    expect(restoredIds(h)).toEqual([recordingId]);
+  });
+
+  it('leaves capture to the stop flow when the error arrives while audio is draining', async () => {
+    const h = mount();
+    const draining = deferred<void>();
+    await act(async () => { h.command('start'); await flushAsync(); });
+    const recordingId: string = h.api.start.mock.calls[0]![0].recordingId;
+    await act(async () => { h.receive(draft('run-1', 'words before the error')); });
+    h.engines[0]!.drainBufferedAudio.mockReturnValueOnce(draining.promise);
+    await act(async () => { h.command('submit'); await flushAsync(); });
+    await fail(h);
+
+    expect(h.engines[0]!.stop).not.toHaveBeenCalled();
+    expect(restoredIds(h)).toEqual([]);
+
+    await act(async () => { draining.resolve(); await flushAsync(); });
+
+    expect(h.engines[0]!.stop).toHaveBeenCalledOnce();
+    expect(restoredIds(h)).toEqual([recordingId]);
+  });
+
+  it.each([true, false])('keeps what the user can recover when the error arrives during submit (text %s)', async (text) => {
+    const { h, recordingId } = await listen({ text });
+    const stopping = deferred<{ ok: true }>();
+    h.api.stop.mockReturnValueOnce(stopping.promise);
+    await act(async () => { h.command('submit'); await flushAsync(); });
+    expect(h.api.stop).toHaveBeenCalledOnce();
+    await fail(h, { text });
+    await act(async () => { stopping.resolve({ ok: true }); await flushAsync(); });
+
+    expect(h.engines[0]!.stop).toHaveBeenCalledOnce();
+    expect(restoredIds(h)).toEqual([recordingId]);
+    expect(h.api.pasteIntoFocusedTarget).not.toHaveBeenCalled();
+    expect(h.getByRole('button', { name: text ? 'voiceInputOverlay.copy' : 'voiceInputOverlay.retryRecognition' })).toBeTruthy();
   });
 });
 

@@ -11,7 +11,9 @@ import {
   type OutboundSendGuard,
 } from './client.js';
 import type { DeviceLinkPeerLinkSnapshot } from './directPath.js';
+import { resolveRemoteInvokeTimeoutMs } from './invokePolicy.js';
 import {
+  DeviceLinkError,
   isScopedPeer,
   parseSharedTaskPeer,
   parseDeviceSharePeer,
@@ -35,6 +37,19 @@ function scopedKey(peer: string): string | null {
   if (device) return 'device-share:' + device.shareId;
   const provider = parseProviderSharePeer(peer);
   return provider ? 'provider-share:' + provider.shareId : null;
+}
+
+const LEGACY_REPLY_LIMIT = 10_000;
+const DEFAULT_REPLY_BUDGET_MS = 30_000;
+const MAX_EXECUTION_BUDGETS = 2;
+const MAX_DELIVERY_BUDGETS = 2;
+
+function replyRetentionMs(frame: Envelope): number {
+  const { channel, args } = (frame.kind === 'invoke' && frame.payload ? frame.payload : {}) as { channel?: unknown; args?: unknown };
+  const budgets = typeof channel === 'string'
+    ? (['desktop', 'mobile'] as const).map(platform => resolveRemoteInvokeTimeoutMs(channel, Array.isArray(args) ? args : undefined, platform))
+    : [];
+  return (MAX_EXECUTION_BUDGETS + MAX_DELIVERY_BUDGETS) * Math.max(DEFAULT_REPLY_BUDGET_MS, ...budgets.filter((ms): ms is number => Number.isFinite(ms)));
 }
 
 export interface CrossAccountConnectionOptions {
@@ -66,7 +81,8 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private readonly legacyRoutes = new Set<string>();
   private readonly legacyOutboundPeers = new Set<string>();
   private readonly legacyPrefersPrimary = new Map<string, 'primary' | 'capability-only'>();
-  private readonly legacyReplies = new Set<string>();
+  private readonly legacyReplies = new Map<string, number>();
+  private legacyRepliesExpireFrom = Infinity;
   private readonly primaryReplies = new Set<string>();
   private readonly observedLegacyFrames = new WeakSet<Envelope>();
   private readonly observedPrimaryFrames = new WeakSet<Envelope>();
@@ -170,7 +186,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
         if (reason !== undefined || opts !== undefined) this.legacy?.connectNow(reason, opts);
         else this.legacy?.start();
       } else {
-        this.legacy?.stop(); this.legacyRoutes.clear(); this.legacyOutboundPeers.clear(); this.legacyPrefersPrimary.clear(); this.legacyReplies.clear();
+        this.legacy?.stop(); this.legacyRoutes.clear(); this.legacyOutboundPeers.clear(); this.legacyPrefersPrimary.clear(); this.legacyReplies.clear(); this.legacyRepliesExpireFrom = Infinity;
       }
     }
     const connection = this.crossAccount;
@@ -407,6 +423,24 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     this.primaryReplies.add(key);
   }
 
+  private recordLegacyReply(peer: string, requestId: string, frame: Envelope): boolean {
+    const now = performance.now();
+    if (this.legacyReplies.size >= LEGACY_REPLY_LIMIT && now >= this.legacyRepliesExpireFrom) {
+      this.legacyRepliesExpireFrom = Infinity;
+      for (const [key, expiresAt] of this.legacyReplies) {
+        if (expiresAt <= now) this.legacyReplies.delete(key);
+        else this.legacyRepliesExpireFrom = Math.min(this.legacyRepliesExpireFrom, expiresAt);
+      }
+    }
+    if (this.legacyReplies.size >= LEGACY_REPLY_LIMIT) return false;
+    const key = peer + '\0' + requestId;
+    const expiresAt = now + replyRetentionMs(frame);
+    this.primaryReplies.delete(key);
+    this.legacyReplies.set(key, expiresAt);
+    this.legacyRepliesExpireFrom = Math.min(this.legacyRepliesExpireFrom, expiresAt);
+    return true;
+  }
+
   override onFrame(cb: InboundFrameHandler): () => void {
     return this.both(super.onFrame(frame => {
       if (frame.src && !this.acceptsScopedEvent(this, frame.src)) return;
@@ -450,15 +484,12 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
           if (reason !== 'transport-timeout') this.legacyOutboundPeers.delete(frame.src);
         }
         if (frame.id && (frame.kind === 'link-open' || frame.kind === 'invoke')) {
-          if (this.legacyReplies.size >= 10_000) {
+          if (!this.recordLegacyReply(frame.src, frame.id, frame)) {
             this.blockedLegacyFrames.add(frame);
             if (frame.kind === 'invoke') connection.sendInvokeResult(frame.src, frame.id, { ok: false, error: { code: 'BACKPRESSURE', message: 'Too many pending requests' } });
             else connection.closeLink(frame.src, 'transport-timeout');
             return;
           }
-          const key = frame.src + '\0' + frame.id;
-          this.primaryReplies.delete(key);
-          this.legacyReplies.add(key);
         }
         if (!this.legacyPrefersPrimary.has(frame.src) && !this.legacyRoutes.has(frame.src)) {
           this.legacyRoutes.add(frame.src);
@@ -704,13 +735,14 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     const replyKey = dst + '\0' + requestId;
     const useLegacy = this.legacyReplies.has(replyKey);
     const usePrimary = !useLegacy && this.primaryReplies.has(replyKey);
-    const connection = useLegacy ? this.legacy : usePrimary ? null : this.routed(dst);
-    const sent = connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
-    if (sent) {
-      if (useLegacy) this.legacyReplies.delete(replyKey);
-      else if (usePrimary) this.primaryReplies.delete(replyKey);
+    if (this.legacyRunning && !useLegacy && !usePrimary && !isScopedPeer(dst)) {
+      throw new DeviceLinkError('NOT_CONNECTED', 'link request is no longer tracked');
     }
-    return sent;
+    const connection = useLegacy ? this.legacy : usePrimary ? null : this.routed(dst);
+    const resent = connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
+    if (useLegacy) this.legacyReplies.delete(replyKey);
+    else if (usePrimary) this.primaryReplies.delete(replyKey);
+    return resent;
   }
 
   override sendPush(

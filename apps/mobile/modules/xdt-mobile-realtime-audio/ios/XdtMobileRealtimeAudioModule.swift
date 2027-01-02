@@ -818,7 +818,6 @@ public class XdtMobileRealtimeAudioModule: Module {
     collectChunksLocked(emit: true)
     recoveryState.advanceBaseForNextEngine(resetFirstChunkBudget: false)
     let session = AVAudioSession.sharedInstance()
-    let carRouteFallback = isCarAudioRoute(session)
     do {
       try activateAudioSessionLocked(
         session,
@@ -826,6 +825,7 @@ public class XdtMobileRealtimeAudioModule: Module {
         allowCarRouteFallback: allowBackgroundCapture,
         forceReactivate: true
       )
+      let carRouteFallback = isCarAudioRoute(session)
       _ = try capture.start(
         withSampleRate: targetSampleRate,
         voiceProcessing: true,

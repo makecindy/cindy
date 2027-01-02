@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkClient, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, type DeviceLinkClientOptions, type WsLike } from '../client.js';
+import { DL_SUBSCRIBE_CHANNEL } from '../allowlist.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
 import { DEVICE_SHARE_CHANNEL, DEVICE_SHARE_RELAY_CAPABILITY, deviceShareHostPeer, PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, providerShareGuestPeer, sharedTaskHostPeer, type Envelope } from '../protocol.js';
 import { RELAY_AUTH_CHANNEL } from '../selfHostedRelayAuth.js';
@@ -1694,5 +1695,207 @@ describe('RoutedDeviceLinkClient', () => {
     expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-2')).toBe(true);
     expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-2')).toBe(false);
     client.stop();
+  });
+
+  describe('which connection a reply goes back on', () => {
+    const TABLE_SIZE = 10_000;
+    const DEFAULT_RETENTION_MS = 4 * 30_000;
+    const open = (src: string, id: string, capabilities?: string[]): Envelope => ({
+      v: PROTOCOL_VERSION, kind: 'link-open', src, id,
+      payload: { controllerName: 'unit', protocolVersion: PROTOCOL_VERSION, appVersion: '1', ...(capabilities ? { capabilities } : {}) },
+    });
+    const ask = (src: string, id: string, channel = DL_SUBSCRIBE_CHANNEL, args: unknown[] = [{ topics: ['unit'] }]): Envelope => ({
+      v: PROTOCOL_VERSION, kind: 'invoke', src, id, payload: { channel, args },
+    });
+    const accept = { appVersion: '1', allowlistHash: 'unit' };
+
+    async function host() {
+      const sockets: FakeWs[] = [];
+      let elapsed = 0;
+      const startedAt = performance.now();
+      vi.spyOn(performance, 'now').mockImplementation(() => startedAt + elapsed);
+      const options = (url: string): DeviceLinkClientOptions => ({
+        getWsUrl: () => url, getToken: async () => 'unit-test-token',
+        getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+        createWebSocket: (address, headers) => { const socket = new FakeWs(address, headers); sockets.push(socket); return socket; },
+      });
+      const state = { legacyActive: true };
+      const client = new RoutedDeviceLinkClient(options('ws://primary'), undefined, {
+        active: () => state.legacyActive, useForPeer: () => false, primaryCapability: 'agent-net-v2', options: options('ws://legacy'),
+      });
+      const seen: string[] = [];
+      const acceptResults: (boolean | 'failed')[] = [];
+      client.onFrame((frame) => {
+        if (!frame.src || !frame.id) return;
+        if (frame.kind === 'link-open') {
+          try { acceptResults.push(client.sendLinkAccept(frame.src, frame.id, accept)); } catch { acceptResults.push('failed'); }
+        }
+        if (frame.kind === 'invoke') {
+          seen.push(frame.id);
+          if (!frame.id.startsWith('unanswered')) client.sendInvokeResult(frame.src, frame.id, { ok: true, result: null });
+        }
+      });
+      const connect = async () => {
+        await vi.advanceTimersByTimeAsync(1);
+        for (const url of ['ws://primary', 'ws://legacy']) sockets.filter((s) => s.url === url).at(-1)!.ack();
+        await vi.advanceTimersByTimeAsync(1);
+      };
+      client.start();
+      await connect();
+      const at = (url: string) => sockets.filter((s) => s.url === url).at(-1)!;
+      const replies = (url: string, id: string) => at(url).sent.filter((f) => f.id === id && (f.kind === 'invoke-result' || f.kind === 'link-accept'));
+      const fill = (count: number, prefix = 'unanswered', channel?: string, args?: unknown[]) => {
+        for (let i = 0; i < count; i++) at('ws://legacy').push(ask('busy-device', `${prefix}-${i}`, channel, args));
+      };
+      const tracked = () => {
+        const tables = client as unknown as Record<'legacyReplies' | 'primaryReplies', { size: number }>;
+        return { legacy: tables.legacyReplies.size, primary: tables.primaryReplies.size };
+      };
+      return {
+        client, state, seen, acceptResults, replies, fill, tracked, connect,
+        get legacy() { return at('ws://legacy'); }, get primary() { return at('ws://primary'); },
+        pass: (ms: number) => { elapsed += ms; },
+      };
+    }
+    afterEach(() => vi.restoreAllMocks());
+
+    const BUSY = { payload: { ok: false, error: { code: 'BACKPRESSURE', message: 'Too many pending requests' } } };
+    const OK = { payload: { ok: true } };
+
+    it('keeps serving reads and new links after more links were opened than the table holds', async () => {
+      const h = await host();
+      for (let i = 0; i <= TABLE_SIZE; i++) h.legacy.push(open('phone', `open-${i}`));
+      expect(h.acceptResults).toHaveLength(TABLE_SIZE + 1);
+      expect(h.acceptResults.every((resent) => resent === false)).toBe(true);
+      h.legacy.push(ask('phone', 'read-after'));
+      h.legacy.push(open('tablet', 'open-tablet'));
+      expect(h.seen).toEqual(['read-after']);
+      expect(h.replies('ws://legacy', 'read-after')).toMatchObject([OK]);
+      expect(h.replies('ws://legacy', 'open-tablet')).toHaveLength(1);
+      h.client.stop();
+    });
+
+    it.each(['legacy', 'primary'] as const)('forgets a link request on the %s connection once it was accepted, and keeps it while accepting fails', async (route) => {
+      const h = await host();
+      const socket = h[route];
+      socket.push(open('phone', 'open-1'));
+      expect(h.tracked()).toEqual({ legacy: 0, primary: 0 });
+      socket.push(open('phone', 'open-1'));
+      expect(h.acceptResults).toEqual([false, true]);
+      expect(h.tracked()).toEqual({ legacy: 0, primary: 0 });
+      socket.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+      socket.push(open('phone', 'open-2', route === 'legacy' ? ['agent-net-v2'] : undefined));
+      expect(h.acceptResults.at(-1)).toBe('failed');
+      expect(h.tracked()[route]).toBe(1);
+      socket.bufferedAmount = 0;
+      h.client.sendLinkAccept('phone', 'open-2', accept);
+      expect(h.replies(`ws://${route}`, 'open-2')).toHaveLength(1);
+      expect(h.replies(route === 'legacy' ? 'ws://primary' : 'ws://legacy', 'open-2')).toHaveLength(0);
+      expect(h.tracked()).toEqual({ legacy: 0, primary: 0 });
+      h.client.stop();
+    });
+
+    it('refuses more requests while the table is full of live ones, then recovers once they can no longer be answered', async () => {
+      const h = await host();
+      h.fill(TABLE_SIZE);
+      h.pass(DEFAULT_RETENTION_MS - 1);
+      h.legacy.push(ask('tablet', 'too-early'));
+      h.legacy.push(ask('busy-device', 'unanswered-0'));
+      expect(h.replies('ws://legacy', 'too-early')).toMatchObject([BUSY]);
+      expect(h.replies('ws://legacy', 'unanswered-0')).toMatchObject([BUSY]);
+      expect(h.seen).toHaveLength(TABLE_SIZE);
+      expect(h.tracked().legacy).toBe(TABLE_SIZE);
+      h.pass(1);
+      h.legacy.push(ask('tablet', 'recovered'));
+      expect(h.replies('ws://legacy', 'recovered')).toMatchObject([OK]);
+      h.client.stop();
+    });
+
+    it('reclaims only what expired, and answers a slow request on the connection it came from', async () => {
+      const h = await host();
+      const clone = ['sidebar-settings:set-project-info', [{ create: true, repositoryUrl: 'https://example.com/repo.git' }]] as const;
+      h.legacy.push(ask('phone', 'unanswered-clone', clone[0], [...clone[1]]));
+      h.fill(TABLE_SIZE - 1);
+      h.primary.push(open('phone', 'open-primary'));
+      h.pass(DEFAULT_RETENTION_MS);
+      h.legacy.push(ask('tablet', 'read'));
+      expect(h.replies('ws://legacy', 'read')).toMatchObject([OK]);
+      expect(h.tracked().legacy).toBe(1);
+      h.client.sendInvokeResult('phone', 'unanswered-clone', { ok: true, result: null });
+      expect(h.replies('ws://legacy', 'unanswered-clone')).toMatchObject([OK]);
+      expect(h.replies('ws://primary', 'unanswered-clone')).toHaveLength(0);
+      h.client.stop();
+    });
+
+    it('notices entries that expire sooner than those left by the previous cleanup', async () => {
+      const h = await host();
+      const clone = [{ create: true, repositoryUrl: 'https://example.com/repo.git' }];
+      h.fill(TABLE_SIZE - 1, 'unanswered-long', 'sidebar-settings:set-project-info', clone);
+      h.fill(1, 'unanswered-short');
+      h.pass(DEFAULT_RETENTION_MS);
+      h.fill(1, 'unanswered-next');
+      expect(h.tracked().legacy).toBe(TABLE_SIZE);
+      h.legacy.push(ask('tablet', 'too-early'));
+      expect(h.replies('ws://legacy', 'too-early')).toMatchObject([BUSY]);
+      h.pass(DEFAULT_RETENTION_MS);
+      h.legacy.push(ask('tablet', 'recovered'));
+      expect(h.replies('ws://legacy', 'recovered')).toMatchObject([OK]);
+      h.client.stop();
+    });
+
+    it('recovers again after a cleanup that emptied the table and after the connection restarted', async () => {
+      const h = await host();
+      for (const round of ['first', 'second']) {
+        h.fill(TABLE_SIZE, `unanswered-${round}`);
+        h.pass(DEFAULT_RETENTION_MS);
+        h.legacy.push(ask('tablet', `read-${round}`));
+        expect(h.replies('ws://legacy', `read-${round}`)).toMatchObject([OK]);
+        expect(h.tracked().legacy).toBe(0);
+      }
+      h.fill(5, 'unanswered-before-restart');
+      h.state.legacyActive = false;
+      h.client.connectNow('restart');
+      expect(h.tracked().legacy).toBe(0);
+      h.state.legacyActive = true;
+      h.client.connectNow('restart');
+      await h.connect();
+      h.fill(TABLE_SIZE, 'unanswered-after-restart');
+      h.pass(DEFAULT_RETENTION_MS);
+      h.legacy.push(ask('tablet', 'read-after-restart'));
+      expect(h.replies('ws://legacy', 'read-after-restart')).toMatchObject([OK]);
+      h.client.stop();
+    });
+
+    it.each([
+      ['no payload', undefined],
+      ['no channel', {}],
+      ['a channel that is not text', { channel: 7, args: null }],
+      ['a channel named like a built-in property', { channel: 'constructor', args: 'text' }],
+    ])('still hands over a request with %s, and lets it expire', async (_label, payload) => {
+      const h = await host();
+      h.fill(TABLE_SIZE - 1);
+      h.legacy.push({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone', id: 'unanswered-odd', ...(payload ? { payload } : {}) } as Envelope);
+      expect(h.seen.at(-1)).toBe('unanswered-odd');
+      h.pass(DEFAULT_RETENTION_MS);
+      h.legacy.push(ask('tablet', 'read'));
+      expect(h.replies('ws://legacy', 'read')).toMatchObject([OK]);
+      expect(h.tracked().legacy).toBe(0);
+      h.client.stop();
+    });
+
+    it('never accepts a link on another connection when a very late retry has lost track of its origin', async () => {
+      const h = await host();
+      h.legacy.bufferedAmount = MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES;
+      h.legacy.push(open('phone', 'open-late', ['agent-net-v2']));
+      expect(h.acceptResults).toEqual(['failed']);
+      h.legacy.bufferedAmount = 0;
+      h.fill(TABLE_SIZE - 1);
+      h.pass(DEFAULT_RETENTION_MS);
+      h.legacy.push(ask('tablet', 'read'));
+      expect(() => h.client.sendLinkAccept('phone', 'open-late', accept)).toThrow('no longer tracked');
+      expect(h.primary.sent.some((f) => f.kind === 'link-accept')).toBe(false);
+      expect(h.legacy.sent.some((f) => f.kind === 'link-accept')).toBe(false);
+      h.client.stop();
+    });
   });
 });

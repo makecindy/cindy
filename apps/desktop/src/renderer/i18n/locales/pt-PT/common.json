@@ -11580,6 +11580,8 @@
         "codeDetail": "É executado numa sandbox isolada, sem acesso aos seus ficheiros ou à rede.",
         "resident": "Sempre ativo (inicia ao ativar e mantém um processo em segundo plano mesmo quando inativo)",
         "residentDetail": "Usa uma pequena quantidade de memória quando inativo; o processo para imediatamente quando é desativado ou desinstalado.",
+        "selfUpdate": "Pode atualizar-se a partir das versões no GitHub",
+        "selfUpdateDetail": "Transfere versões estáveis mais recentes apenas de {{repository}} e verifica cada ficheiro antes de instalar. Uma atualização que peça mais permissões continua a aguardar a sua confirmação.",
         "subscribeTopics": "Observa a atividade da sua tarefa (eventos de turnos e tarefas, sem conteúdo de mensagens)",
         "subscribeMessage": "Eventos de conteúdo de mensagens",
         "subscribeMessageDetail": "Recebe mensagens guardadas do utilizador e respostas da IA. Os anexos são lidos e transferidos separadamente.",

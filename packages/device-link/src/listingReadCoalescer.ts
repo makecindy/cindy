@@ -459,8 +459,10 @@ export class RemoteListingReadCoalescer {
     live.forEach((waiter, idx) => {
       const budget = admissionBudgets[idx]!;
       waiter.admissionDeadlineAt = now + budget;
-      if (budget < slotBudgetMs) {
+      if (budget < slotBudgetMs || waiter.everDispatched) {
         this.armWaiterTimer(slot, flight, waiter, budget, waiter.everDispatched);
+      } else {
+        this.clearWaiterTimer(waiter);
       }
     });
 
@@ -538,7 +540,13 @@ export class RemoteListingReadCoalescer {
               continue;
             }
             waiter.settled = true;
-            waiter.reject(cloneFlightFailureForWaiter(error, waiter.timeoutMs));
+            if (!flight.dispatched && waiter.everDispatched && error instanceof DeviceLinkError && error.code === 'BACKPRESSURE') {
+              const timeoutErr = new DeviceLinkError('INVOKE_TIMEOUT', `no invoke-result within ${waiter.timeoutMs}ms`);
+              timeoutErr.inFlight = true;
+              waiter.reject(timeoutErr);
+            } else {
+              waiter.reject(cloneFlightFailureForWaiter(error, waiter.timeoutMs));
+            }
           }
         }
         this.advanceSlot(slot, flight);

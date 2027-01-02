@@ -12,8 +12,18 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SearchInput } from '@/components/ui/search-input';
 import { toast } from '@/components/ui/toast';
 import { resolveContextualDialogueTarget } from '@/features/cc-agent/lib/newTaskEntry';
+import { makeProjectNewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
+import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
 import { ShareAvatar } from '@/features/provider-share/ShareAvatar';
-import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import {
+  clearComposerVoiceDictation,
+  draftHasContent,
+  flushDraft,
+  getDraft,
+  plainTextToTiptapDoc,
+  saveDraft,
+  tiptapDocHasContent,
+} from '@/lib/composerDraftStore';
 import { cn } from '@/lib/utils';
 
 import { patchPeerInboxPreferences, PeerInboxArrivalSelect, reportPeerInboxError } from './PeerInboxSettings';
@@ -154,8 +164,48 @@ function PersonDetail({ person, snapshot }: { person: Listed; snapshot: PeerInbo
   const reachable = person.relation !== 'outgoing' && person.receiving;
   const startMessage = () => {
     const target = resolveContextualDialogueTarget();
+    flushDraft(target.draftKey);
+    const existing = getDraft(target.draftKey);
+    const added = plainTextToTiptapDoc(t('peerInbox.people.sendDraft', { name }));
+    if (existing && draftHasContent(existing)) {
+      const existingContent = tiptapDocHasContent(existing.text) ? existing.text?.content ?? [] : [];
+      if (existingContent.length === 0) clearComposerVoiceDictation(target.draftKey);
+      saveDraft(target.draftKey, {
+        ...existing,
+        text: existingContent.length > 0
+          ? { ...added, content: [...(added.content ?? []), ...existingContent] }
+          : added,
+        focusAtEnd: true,
+      });
+      const workspaceDraft = getWorkspaceDraft();
+      const sshHostId =
+        target.deviceId === null &&
+        (workspaceDraft.deviceLinkDeviceId ?? null) === null &&
+        typeof workspaceDraft.remoteHostId === 'string' &&
+        workspaceDraft.remoteHostId.trim().length > 0
+          ? workspaceDraft.remoteHostId.trim()
+          : null;
+      const sshWorkingDir =
+        sshHostId &&
+        typeof workspaceDraft.workingDir === 'string' &&
+        workspaceDraft.workingDir.trim().length > 0
+          ? workspaceDraft.workingDir
+          : null;
+      navigate('/cc-agent/new', {
+        state: sshHostId && sshWorkingDir
+          ? makeProjectNewMakerRouteState({
+              deviceId: null,
+              remoteHostId: sshHostId,
+              workingDir: sshWorkingDir,
+              preserveWorkspaceIfSameDevice: true,
+              rememberDeviceWorkspace: false,
+            })
+          : resolveContextualDialogueTarget({ preserveWorkspaceIfSameDevice: true }).routeState,
+      });
+      return;
+    }
     clearComposerVoiceDictation(target.draftKey);
-    saveDraft(target.draftKey, { text: plainTextToTiptapDoc(t('peerInbox.people.sendDraft', { name })), attachments: [] });
+    saveDraft(target.draftKey, { text: added, attachments: [], focusAtEnd: true });
     navigate('/cc-agent/new', { state: target.routeState });
   };
   const remove = async () => {

@@ -143,4 +143,57 @@ describe('cloud provider setup stages', () => {
       '[INVALID_PARAMS]',
     );
   });
+
+  describe('a sign-in the user approves late', () => {
+    const MINUTE = 60_000;
+    function slowLogin() {
+      let at = 0;
+      const login = Promise.withResolvers<unknown>();
+      const setup = createProviderSetup(vi.fn(() => login.promise), () => at);
+      const id = setup.stage(OWNER, 'oauth-login', { providerId: 'web-1', method: 'device' });
+      const applied = setup.apply(OWNER, id, undefined, execution);
+      applied.catch(() => undefined);
+      return { login, setup, id, applied, minute: (value: number) => { at = value * MINUTE; } };
+    }
+
+    it('keeps the running stage and returns the real result once', async () => {
+      const h = slowLogin();
+      h.minute(19);
+      expect(h.setup.result(OWNER, h.id)).toEqual({ status: 'pending' });
+      h.login.resolve({ ok: true });
+      await h.applied;
+      h.minute(28);
+      expect(h.setup.result(OWNER, h.id)).toEqual({ status: 'done', value: { ok: true } });
+      expect(() => h.setup.result(OWNER, h.id)).toThrow('[NOT_FOUND]');
+    });
+
+    it('reports a late failure as a failure', async () => {
+      const h = slowLogin();
+      h.minute(19);
+      h.login.reject(new Error('denied'));
+      await expect(h.applied).rejects.toThrow('denied');
+      h.minute(28);
+      expect(h.setup.result(OWNER, h.id)).toEqual({ status: 'failed' });
+    });
+
+    it('drops a finished result ten minutes after it settled', async () => {
+      const h = slowLogin();
+      h.login.resolve({ ok: true });
+      await h.applied;
+      h.minute(10);
+      expect(() => h.setup.result(OWNER, h.id)).toThrow('[NOT_FOUND]');
+    });
+
+    it('frees the slots of runs that never settle', () => {
+      const h = slowLogin();
+      for (let i = 1; i < 32; i++) {
+        const id = h.setup.stage(OWNER, 'oauth-login', { providerId: `web-${i}` });
+        void h.setup.apply(OWNER, id, undefined, execution);
+      }
+      h.minute(20);
+      expect(() => h.setup.stage(OWNER, 'detect', {})).toThrow('[BUSY]');
+      h.minute(21);
+      expect(h.setup.stage(OWNER, 'detect', {})).toEqual(expect.any(String));
+    });
+  });
 });

@@ -7,6 +7,7 @@ import { useRemoteSessionActivityRevision } from '@/features/device-link/remoteS
 import { useSharedTaskRows } from '@/features/device-link/useSharedTaskRows';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import { useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 
 import { useSessionDisplayRunningState } from '../hooks/useSessionDisplayRunningState';
 import { aggregateRailActivity } from './railActivity';
@@ -40,6 +41,7 @@ function SharedTasksButton({
   const hostedHere = useMemo(() => sessions.filter((session) => !session.deviceLinkDeviceId), [sessions]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(hostedHere, runningSessionIds);
   useRemoteSessionActivityRevision('phase');
+  useRestoredAwaitingQuestions();
   const lamp = aggregateRailActivity(
     sessions, displayRunningSessionIds, notifications, attentionKinds, urgentSessionIds,
   );

@@ -54,10 +54,14 @@ function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange,
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const presentationEpoch = useRef(0);
   const nameInput = useRef<TextInputInstance>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
+    presentationEpoch.current += 1;
+    busyRef.current = false;
+    setBusy(false);
     if (!visible) return;
     setName(''); setSelected([]); setNameError(false); setSubmitError(null);
   }, [visible]);
@@ -113,26 +117,31 @@ function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange,
     const nameInvalid = trimmed.length === 0;
     setNameError(nameInvalid);
     if (nameInvalid || ordered.length > BOT_GROUP_MAX_MEMBERS) return;
+    const epoch = presentationEpoch.current;
+    const isCurrent = () => mounted.current && presentationEpoch.current === epoch;
     busyRef.current = true;
     setBusy(true);
     setSubmitError(null);
     try {
       await openLink(host.deviceId);
+      if (!isCurrent()) return;
       const response = await invokeRemoteResourceAction(invoke, host, {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
         actionId: 'create',
         input: { name: trimmed, botIds: ordered },
       }, i18n.language);
-      if (!mounted.current) return;
+      if (!isCurrent()) return;
       const groupId = createdBotGroupId(response.effects);
       if (!groupId) throw new Error('Creation receipt missing');
       onCreated(groupId);
       onClose();
     } catch (error) {
-      if (mounted.current) setSubmitError(botGroupActionErrorText(t, error, 'groupChat.create.failed'));
+      if (isCurrent()) setSubmitError(botGroupActionErrorText(t, error, 'groupChat.create.failed'));
     } finally {
-      busyRef.current = false;
-      if (mounted.current) setBusy(false);
+      if (presentationEpoch.current === epoch) {
+        busyRef.current = false;
+        if (mounted.current) setBusy(false);
+      }
     }
   };
 

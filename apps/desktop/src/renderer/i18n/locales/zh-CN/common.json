@@ -11408,6 +11408,8 @@
         "codeDetail": "在独立沙箱中运行，无法访问你的文件与网络。",
         "resident": "常驻运行(生效后即启动，不调用也保持后台进程)",
         "residentDetail": "空闲时也占用少量内存；停用或卸载后进程立即关闭。",
+        "selfUpdate": "可以从 GitHub 发布页更新自己",
+        "selfUpdateDetail": "只从 {{repository}} 下载更新的正式版，核对文件后再安装。新版要更多权限时，仍会等你确认。",
         "subscribeTopics": "旁听你的任务动态(每轮往来与任务事件，不含消息内容)",
         "subscribeMessage": "消息内容事件",
         "subscribeMessageDetail": "接收已保存的用户消息和 AI 回复；附件通过单独的读取与交接获取。",

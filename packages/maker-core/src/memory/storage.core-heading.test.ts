@@ -63,6 +63,26 @@ describe('native core memory heading', () => {
     expect(await fs.readFile(path.join(dir, filename), 'utf8')).toBe(updated + '\n');
   });
 
+  it('keeps a new core heading typed in a headingless MEMORY.md across autosave without a title field edit', async () => {
+    await storage.writeRaw(filename, '- buy milk');
+    const opened = await storage.read(filename);
+    expect(opened.frontmatter.title).toBe('MEMORY');
+    const body = '- buy milk\n\n# Project planning';
+    const saved = await storage.update(filename, opened.frontmatter.updatedAt, {
+      title: opened.frontmatter.title, description: 'buy milk', body,
+    });
+    expect(saved.body).toBe(body);
+    expect(saved.frontmatter.title).toBe('Project planning');
+    expect(await fs.readFile(path.join(dir, filename), 'utf8')).toBe(`${body}\n`);
+    expect(await storage.read(filename)).toEqual(saved);
+
+    const synced = await storage.update(filename, saved.frontmatter.updatedAt, {
+      title: saved.frontmatter.title, description: 'buy milk', body: '# Stale heading\n- updated',
+    });
+    expect(synced.frontmatter.title).toBe('Project planning');
+    expect(synced.body).toBe('# Project planning\n- updated');
+  });
+
   it('retains fenced examples and unrelated frontmatter when changing a metadata title', async () => {
     const body = ['```markdown', '# Example heading', '```'].join('\n');
     await storage.writeRaw(filename, '---\ntitle: Existing title\ncustom: Keep me\n---\n' + body + '\n');

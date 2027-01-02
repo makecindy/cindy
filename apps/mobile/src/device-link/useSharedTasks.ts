@@ -171,7 +171,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
         }
         return all.length;
       } catch {
-        if (current()) setOwned(null);
+        if (latest()) setOwned(null);
         return null;
       }
     };

@@ -71,3 +71,37 @@ it('clears selections on account change and keeps a rejected remote creation ope
   expect(h.invoke.mock.calls[0][2].input.botIds).toEqual([]);
   expect(created).not.toHaveBeenCalled(); expect(props.onClose).not.toHaveBeenCalled();
 });
+
+it('ignores a stale in-flight creation that completes after the sheet is hidden and reopened', async () => {
+  let resolveStale!: (value: unknown) => void;
+  h.invoke
+    .mockImplementationOnce(() => new Promise(resolve => { resolveStale = resolve; }))
+    .mockResolvedValueOnce({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref: {
+      collectionId: 'bot-groups', kind: 'bot-group', id: 'fresh-group',
+    } } }] });
+
+  await render();
+  await act(async () => h.input.onChangeText('Stale group'));
+  let staleSubmit!: Promise<void>;
+  await act(async () => { staleSubmit = h.submit.onPress(); });
+  expect(h.submit.busy).toBe(true);
+
+  await act(async () => root.render(el(BotGroupCreateSheet, { ...props, visible: false })));
+  await act(async () => root.render(el(BotGroupCreateSheet, { ...props, visible: true })));
+  expect(h.submit.busy).toBe(false);
+  expect(h.input.value).toBe('');
+
+  await act(async () => {
+    resolveStale({ effects: [{ kind: 'navigate', target: { kind: 'resource', ref: {
+      collectionId: 'bot-groups', kind: 'bot-group', id: 'stale-group',
+    } } }] });
+    await staleSubmit;
+  });
+  expect(created).not.toHaveBeenCalled();
+  expect(props.onClose).not.toHaveBeenCalled();
+
+  await act(async () => h.input.onChangeText('Fresh group'));
+  await act(async () => { await h.submit.onPress(); });
+  expect(created).toHaveBeenCalledExactlyOnceWith('fresh-group');
+  expect(props.onClose).toHaveBeenCalledTimes(1);
+});

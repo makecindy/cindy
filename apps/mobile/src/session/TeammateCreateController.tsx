@@ -13,7 +13,7 @@ import { useHomePopupState } from './homePopupState';
 import { TEAMMATE_COLLECTION_ID } from './useTeammateRoster';
 
 type CreateKind = 'bot' | 'group';
-type Choice = { kind: CreateKind; host: RemoteResourceHostTarget };
+type Choice = { kind: CreateKind; host: RemoteResourceHostTarget; sessionId: number };
 type CreateMenuItem = { id: CreateKind | 'invite'; title: string; image: string };
 
 type CreateOptions = {
@@ -35,14 +35,18 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [open, setOpen] = useState<Choice | null>(null);
   const [visible, setVisible] = useHomePopupState(false);
+  const sheetVisible = useRef(visible); sheetVisible.current = visible;
   const [kindChoosing, setKindChoosing] = useHomePopupState(false);
   const pendingKind = useRef<CreateKind | 'invite' | null>(null);
   const receipt = useRef<RemoteResourceRef | null>(null);
   const groupReceipt = useRef<string | null>(null);
+  const nextFormSession = useRef(0);
+  const activeSession = useRef(0);
   if (account !== accountGeneration) {
+    activeSession.current = 0;
     setAccount(accountGeneration); setOpen(null); setVisible(false); setKindChoosing(false);
   }
-  useEffect(() => { pendingKind.current = null; receipt.current = null; groupReceipt.current = null; }, [accountGeneration]);
+  useEffect(() => { activeSession.current = 0; pendingKind.current = null; receipt.current = null; groupReceipt.current = null; }, [accountGeneration]);
   const withGroups = groupTargets.length > 0 && !!onGroupCreated;
   const order = (hosts: readonly RemoteResourceHostTarget[]) => [...hosts]
     .sort((a, b) => Number(b.deviceId === preferredDeviceId) - Number(a.deviceId === preferredDeviceId));
@@ -59,7 +63,15 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
   const start = (kind: CreateKind, deviceId: string) => {
     const target = (kind === 'bot' ? targets : groupTargets).find((item) => item.deviceId === deviceId);
     if (!mounted.current || currentAccount.current !== account || !target) return;
-    setOpen({ kind, host: target }); setVisible(true);
+    const sessionId = ++nextFormSession.current;
+    activeSession.current = sessionId; receipt.current = null; groupReceipt.current = null;
+    sheetVisible.current = true;
+    setOpen({ kind, host: target, sessionId }); setVisible(true);
+  };
+  const closeForm = (sessionId: number) => {
+    if (!sessionId || activeSession.current !== sessionId) return;
+    sheetVisible.current = false;
+    setVisible(false);
   };
   const botLabel = t('devices.companions.createTeammate');
   const groupLabel = t('groupChat.create.title');
@@ -112,11 +124,13 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
   const renderTrigger = (button: ReactElement) => hasMenu
     ? <NativePullDownMenu actions={menuActions} onAction={onMenu} testID="teammates.createMenu">{button}</NativePullDownMenu>
     : button;
+  const botOpen = open?.kind === 'bot' ? open : null;
   const groupOpen = open?.kind === 'group' ? open : null;
+  const groupSessionId = groupOpen?.sessionId ?? 0;
   const changeDevice = (kind: CreateKind, deviceId: string) => {
     const target = (kind === 'bot' ? targets : groupTargets).find((item) => item.deviceId === deviceId);
     if (!mounted.current || currentAccount.current !== account || !target) return;
-    setOpen({ kind, host: target });
+    setOpen((current) => current && current.kind === kind ? { ...current, host: target } : { kind, host: target, sessionId: activeSession.current });
   };
   const sheets = <>
     <CompanionSheet visible={kindChoosing} title={label} testID="teammates.kindChooser" onClose={() => { pendingKind.current = null; setKindChoosing(false); }}
@@ -130,20 +144,24 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
         testID={`teammates.kindChooser.${choice.id}`}
         onPress={() => onKindChoice(choice.id)} />)}
     </CompanionSheet>
-    {open?.kind === 'bot' ? <CompanionCreateSheet visible={visible} deviceId={open.host.deviceId} deviceName={open.host.deviceName}
-      collectionId={TEAMMATE_COLLECTION_ID} online={hostIsOnline('bot', open.host)} deviceOptions={formHosts('bot', open.host)}
+    {botOpen ? <CompanionCreateSheet key={botOpen.sessionId} visible={visible} deviceId={botOpen.host.deviceId} deviceName={botOpen.host.deviceName}
+      collectionId={TEAMMATE_COLLECTION_ID} online={hostIsOnline('bot', botOpen.host)} deviceOptions={formHosts('bot', botOpen.host)}
       onDeviceChange={(deviceId) => changeDevice('bot', deviceId)}
-      onClose={() => setVisible(false)} onCreated={(ref) => { receipt.current = ref; }}
+      onClose={() => closeForm(botOpen.sessionId)} onCreated={(ref) => { if (sheetVisible.current && activeSession.current === botOpen.sessionId) receipt.current = ref; }}
       onClosed={() => {
+        if (sheetVisible.current || activeSession.current !== botOpen.sessionId) return;
+        activeSession.current = 0;
         const ref = receipt.current; receipt.current = null;
-        if (ref && mounted.current && currentAccount.current === account) onCreated(open.host, ref);
+        if (ref && mounted.current && currentAccount.current === account) onCreated(botOpen.host, ref);
       }} /> : null}
     {withGroups ? <BotGroupCreateSheet visible={visible && !!groupOpen} host={groupOpen?.host ?? null}
       online={!!groupOpen && hostIsOnline('group', groupOpen.host)} deviceOptions={groupOpen ? formHosts('group', groupOpen.host) : orderedGroups}
       onDeviceChange={(deviceId) => changeDevice('group', deviceId)}
-      onClose={() => setVisible(false)}
-      onCreated={(groupId) => { groupReceipt.current = groupId; }}
+      onClose={() => closeForm(groupSessionId)}
+      onCreated={(groupId) => { if (sheetVisible.current && groupSessionId && activeSession.current === groupSessionId) groupReceipt.current = groupId; }}
       onClosed={() => {
+        if (sheetVisible.current || !groupSessionId || activeSession.current !== groupSessionId) return;
+        activeSession.current = 0;
         const groupId = groupReceipt.current; groupReceipt.current = null;
         if (groupId && groupOpen && mounted.current && currentAccount.current === account) onGroupCreated?.(groupOpen.host, groupId);
       }} /> : null}

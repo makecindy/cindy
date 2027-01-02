@@ -11408,6 +11408,8 @@
         "codeDetail": "在獨立沙箱中執行，無法存取你的檔案與網路。",
         "resident": "常駐執行（啟用後即啟動，不呼叫也保持背景處理程序）",
         "residentDetail": "空閒時也佔用少量記憶體；停用或解除安裝後處理程序立即關閉。",
+        "selfUpdate": "可以從 GitHub 發布頁更新自己",
+        "selfUpdateDetail": "只從 {{repository}} 下載更新的正式版，核對檔案後再安裝。新版需要更多權限時，仍會等你確認。",
         "subscribeTopics": "旁聽你的任務動態（每輪往來與任務事件，不含訊息內容）",
         "subscribeMessage": "訊息內容事件",
         "subscribeMessageDetail": "接收已儲存的使用者訊息與 AI 回覆；附件透過個別讀取與交接取得。",

@@ -286,6 +286,24 @@ describe('durable Subagent runs', () => {
     expect(transcript.entries.map(entry => entry.content)).toContain('old answer');
   });
 
+  it('clears the ACP effort in run details when a model change explicitly removes it', async () => {
+    insertMessage('parent-acp-effort', 'tool_use', '{}', 'acp-effort', 1);
+    const child = { provider: 'acp', taskId: 'acp-effort', parentToolUseId: 'acp-effort', status: 'running' };
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, model: 'model-a', reasoningEffort: 'high',
+    }, { providerRunIds: ['child'] }));
+    await persistSubagentTaskUpdate('session-1', observed(child, { kind: 'progress' }));
+    const configured = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(configured).toMatchObject({ model: 'model-a', reasoningEffort: 'high' });
+
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, model: 'model-b', reasoningEffort: '',
+    }, { kind: 'progress' }));
+    const updated = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(updated).toMatchObject({ model: 'model-b' });
+    expect(updated).not.toHaveProperty('reasoningEffort');
+  });
+
   it('reads only the verified native Codex thread and tails a completed UTF-8 line', async () => {
     const parent = '00000000-0000-4000-8000-000000000001';
     const child = '00000000-0000-4000-8000-000000000002';

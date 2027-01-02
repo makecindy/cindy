@@ -22,7 +22,6 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.OutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -431,17 +430,14 @@ class CindyHoldToTalkModule : Module() {
 private class AndroidOnDevicePcmSession(
   private val recognizer: SpeechRecognizer,
   private val readFd: ParcelFileDescriptor,
-  private val writeStream: OutputStream,
+  writeStream: OutputStream,
   private val onTranscript: (String, Boolean) -> Unit,
   private val onError: (String) -> Unit,
 ) {
-  private val writerExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-    Thread(runnable, "cindy-android-pcm-writer").apply { isDaemon = true }
-  }
+  private val pcmWriter = PcmPipeWriter(writeStream)
   private val closed = AtomicBoolean(false)
   private val finished = AtomicBoolean(false)
   private val readClosed = AtomicBoolean(false)
-  private val writeClosed = AtomicBoolean(false)
   private val latestText = AtomicReference("")
   private val finishCallback = AtomicReference<((String) -> Unit)?>(null)
 
@@ -465,11 +461,11 @@ private class AndroidOnDevicePcmSession(
     }
 
     override fun onResults(results: Bundle?) {
-      finished.set(true)
-      closeReadEnd()
-      closeWriteEnd()
       val text = extractBestTranscript(results) ?: latestText.get()
       latestText.set(text)
+      finished.set(true)
+      closeReadEnd()
+      pcmWriter.closeImmediately()
       val callback = finishCallback.getAndSet(null)
       if (callback != null) {
         callback(text)
@@ -481,7 +477,7 @@ private class AndroidOnDevicePcmSession(
     override fun onError(error: Int) {
       finished.set(true)
       closeReadEnd()
-      closeWriteEnd()
+      pcmWriter.closeImmediately()
       val callback = finishCallback.getAndSet(null)
       if (callback != null) {
         callback(latestText.get())
@@ -502,21 +498,8 @@ private class AndroidOnDevicePcmSession(
   }
 
   fun enqueuePcm(bytes: ByteArray) {
-    if (writeClosed.get() || closed.get() || finished.get()) return
-    runCatching {
-      writerExecutor.execute {
-        writePcm(bytes)
-      }
-    }
-  }
-
-  private fun writePcm(bytes: ByteArray) {
-    if (writeClosed.get() || closed.get() || finished.get()) return
-    runCatching {
-      writeStream.write(bytes)
-    }.onFailure {
-      closeWriteEnd()
-    }
+    if (closed.get() || finished.get()) return
+    pcmWriter.enqueue(bytes)
   }
 
   fun finish(
@@ -525,26 +508,26 @@ private class AndroidOnDevicePcmSession(
     onDone: (String) -> Unit,
   ) {
     if (closed.get() || finished.get()) {
-      closed.set(true)
-      closeWriteEnd()
-      writerExecutor.shutdownNow()
+      val wasClosed = closed.getAndSet(true)
+      pcmWriter.closeImmediately()
       if (!mainHandler.post {
         runCatching { recognizer.destroy() }
         closeReadEnd()
       }) {
         closeReadEnd()
       }
-      onDone(latestText.get())
+      onDone(if (wasClosed) "" else latestText.get())
       return
     }
     val completed = AtomicBoolean(false)
+    val timeoutRunnableRef = AtomicReference<Runnable?>(null)
     val settle: (String) -> Unit = { text ->
       if (completed.compareAndSet(false, true)) {
         closed.set(true)
         finished.set(true)
         finishCallback.set(null)
-        closeWriteEnd()
-        writerExecutor.shutdownNow()
+        timeoutRunnableRef.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+        pcmWriter.closeImmediately()
         if (!mainHandler.post {
           runCatching { recognizer.destroy() }
           closeReadEnd()
@@ -554,26 +537,38 @@ private class AndroidOnDevicePcmSession(
         onDone(text)
       }
     }
-    finishCallback.set(settle)
-    if (finished.get()) {
+    val timeoutRunnable = Runnable {
+      settle(latestText.get())
+    }
+    timeoutRunnableRef.set(timeoutRunnable)
+    if (!mainHandler.postDelayed(timeoutRunnable, timeoutMs)) {
       settle(latestText.get())
       return
     }
-    closeWriteEnd()
-    mainHandler.post {
-      runCatching { recognizer.stopListening() }
+    finishCallback.set(settle)
+    if (closed.get() || finished.get()) {
+      finishCallback.set(null)
+      settle(if (closed.get()) "" else latestText.get())
+      return
     }
-    mainHandler.postDelayed({
-      settle(latestText.get())
-    }, timeoutMs)
+    pcmWriter.drainAndClose {
+      if (!closed.get() && !finished.get()) {
+        if (!mainHandler.post {
+          if (!closed.get() && !finished.get()) {
+            runCatching { recognizer.stopListening() }
+          }
+        }) {
+          settle(latestText.get())
+        }
+      }
+    }
   }
 
   fun cancel(mainHandler: Handler) {
     if (!closed.compareAndSet(false, true)) return
     finished.set(true)
     finishCallback.getAndSet(null)?.invoke("")
-    closeWriteEnd()
-    writerExecutor.shutdownNow()
+    pcmWriter.closeImmediately()
     if (!mainHandler.post {
       runCatching { recognizer.cancel() }
       runCatching { recognizer.destroy() }
@@ -586,12 +581,6 @@ private class AndroidOnDevicePcmSession(
   private fun closeReadEnd() {
     if (readClosed.compareAndSet(false, true)) {
       runCatching { readFd.close() }
-    }
-  }
-
-  private fun closeWriteEnd() {
-    if (writeClosed.compareAndSet(false, true)) {
-      runCatching { writeStream.close() }
     }
   }
 

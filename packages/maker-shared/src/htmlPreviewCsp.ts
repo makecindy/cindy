@@ -28,7 +28,7 @@ export const HTML_SNAPSHOT_CSP = HTML_PREVIEW_CSP.replace(
   )
   .replace(
     "script-src 'unsafe-inline' data:",
-    "script-src 'self' 'unsafe-inline' data:",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' data:",
   )
   .replace("connect-src 'none'", "connect-src 'self'");
 

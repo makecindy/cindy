@@ -35,6 +35,7 @@ import {
   validateGhostManifest,
   validateStoredGhostManifest,
   getGhostGithubReleaseRepository,
+  getGhostSelfUpdateRepository,
 } from '../manifest.js';
 
 const validManifest = {
@@ -93,6 +94,19 @@ describe('Ghost manifest contract', () => {
     expect(validateStoredGhostManifest({ ...base, githubRelease: historical }))
       .toMatchObject({ ok: true, manifest: { githubRelease: historical } });
     expect(getGhostGithubReleaseRepository({ ...base, githubRelease: historical })).toBeUndefined();
+  });
+
+  it('accepts self-update only with a release source and keeps already installed manifests readable', () => {
+    const base = { ...validManifest, settingsHtml: 'settings.html', githubRelease: 'Example/Plugin' };
+    const declared = validateGhostManifest({ ...base, selfUpdate: true });
+    expect(declared).toMatchObject({ ok: true, manifest: { selfUpdate: true } });
+    expect(getGhostSelfUpdateRepository({ ...base, selfUpdate: true })).toBe('example/plugin');
+    expect(getGhostSelfUpdateRepository(base)).toBeUndefined();
+    expect(validateGhostManifest({ ...validManifest, selfUpdate: true })).toMatchObject({ ok: false });
+    expect(validateGhostManifest({ ...base, selfUpdate: 'yes' })).toMatchObject({ ok: false });
+    const stored = { ...validManifest, selfUpdate: 'yes' };
+    expect(validateStoredGhostManifest(stored)).toMatchObject({ ok: true, manifest: { selfUpdate: 'yes' } });
+    expect(getGhostSelfUpdateRepository(stored)).toBeUndefined();
   });
 
   it('validates exact network origins without accepting paths, credentials or wildcard origins', () => {

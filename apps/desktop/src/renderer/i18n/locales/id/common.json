@@ -11455,6 +11455,8 @@
         "codeDetail": "Berjalan di sandbox terpisah tanpa akses ke berkas dan jaringanmu.",
         "resident": "Selalu berjalan (langsung aktif setelah diaktifkan, proses latar belakang tetap ada walau tidak dipanggil)",
         "residentDetail": "Saat menganggur pun memakai sedikit memori; prosesnya langsung berhenti setelah dinonaktifkan atau dicopot.",
+        "selfUpdate": "Dapat memperbarui dirinya dari rilis GitHub",
+        "selfUpdateDetail": "Mengunduh versi stabil yang lebih baru hanya dari {{repository}} dan memeriksa setiap file sebelum memasang. Pembaruan yang meminta izin tambahan tetap menunggu konfirmasimu.",
         "subscribeTopics": "Mengamati aktivitas tugasmu (giliran dan peristiwa tugas, tanpa isi pesan)",
         "subscribeMessage": "Peristiwa isi pesan",
         "subscribeMessageDetail": "Menerima pesan pengguna yang tersimpan dan balasan AI; lampiran diambil lewat pembacaan dan penyerahan terpisah.",

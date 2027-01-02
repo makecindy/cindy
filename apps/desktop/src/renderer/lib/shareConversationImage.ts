@@ -450,6 +450,45 @@ export function expandScrollableBlocks(root: HTMLElement): void {
   }
 }
 
+const SVG_EXPORT_STYLE_PROPS = [
+  'color',
+  'fill',
+  'fill-opacity',
+  'stroke',
+  'stroke-width',
+  'stroke-opacity',
+  'stroke-dasharray',
+  'stroke-linecap',
+  'stroke-linejoin',
+  'stop-color',
+  'stop-opacity',
+  'opacity',
+  'font-family',
+  'font-size',
+  'font-style',
+  'font-weight',
+  'letter-spacing',
+  'text-anchor',
+  'dominant-baseline',
+] as const;
+
+export function inlineSvgContentStyles(root: HTMLElement): void {
+  const resolved = Array.from(root.querySelectorAll<SVGElement | HTMLElement>('svg *'))
+    .filter((el) => el.localName !== 'style')
+    .map((el) => {
+      const computed = window.getComputedStyle(el);
+      return {
+        el,
+        values: SVG_EXPORT_STYLE_PROPS.map((name) => [name, computed.getPropertyValue(name)] as const),
+      };
+    });
+  for (const { el, values } of resolved) {
+    for (const [name, value] of values) {
+      if (value) el.style.setProperty(name, value);
+    }
+  }
+}
+
 export function expandCollapsedMessages(root: HTMLElement): void {
   root.querySelectorAll<HTMLElement>('[class]').forEach((element) => {
     for (const className of Array.from(element.classList)) {
@@ -656,6 +695,7 @@ export async function buildShareImageBlob({
       Array.from(stage.querySelectorAll('img')).map((img) => img.decode().catch(() => undefined)),
     );
     expandScrollableBlocks(stage);
+    inlineSvgContentStyles(stage);
     assertShareImageReadableSize(stage);
 
     return await domToPngBlob(stage, {

@@ -13,6 +13,7 @@ import {
 } from '@cindy/remote-file-service';
 import { FILE_BROWSER_EVENT_CHANNEL } from '@cindy/device-link';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
+import { setPathWatchBackend, type PathWatcher, type PathWatchListener } from '../../pathWatch.js';
 import type { RemoteWorkingDirCheckResult } from '../../device-link/remote-workdir-guard.js';
 
 const pushSpy = vi.fn();
@@ -1681,6 +1682,28 @@ describe('file-browser device-op', () => {
       await expect(
         handleRemoteOp({ op: 'listDir', workdir: '~/repo' }),
       ).rejects.toThrow(/ambiguous/i);
+    });
+
+    it('fs-watch 收到“可能漏了改动”时通知控制端按原订阅目录重读', async () => {
+      guardMock.mockResolvedValue({ allowed: true, source: 'filesystem', workingDir: workdir });
+      let missedChanges: PathWatchListener = () => undefined;
+      const watcher: PathWatcher = { close: () => undefined, on: () => watcher, once: () => watcher, off: () => watcher };
+      const restoreWatch = setPathWatchBackend((_target, _options, listener) => {
+        missedChanges = listener;
+        return watcher;
+      });
+      try {
+        await onFsWatchSubscribed('~/repo');
+        missedChanges('rename', null);
+        expect(pushSpy).toHaveBeenCalledWith(
+          FILE_BROWSER_EVENT_CHANNEL,
+          { workdir: '~/repo', type: 'rescan', relPath: '' },
+          ownerStampState.current,
+        );
+      } finally {
+        onFsWatchReleased('~/repo');
+        restoreWatch();
+      }
     });
 
     it('fs-watch 监听展开后的绝对目录、释放时按同一目录停止，并保留原订阅 workdir 路由事件', async () => {

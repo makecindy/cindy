@@ -11394,6 +11394,8 @@
         "codeDetail": "於獨立沙箱中運行，不能存取君之檔案與網路。",
         "resident": "常駐運行(生效即啟，不召亦保背後處理程序)",
         "residentDetail": "閒時亦佔少許記憶體；停用或卸除後，進程即闔。",
+        "selfUpdate": "可自 GitHub 發布之頁更新其身",
+        "selfUpdateDetail": "唯自 {{repository}} 取新出之正式版，驗其檔而後裝。新版若求更多權限，仍候君允。",
         "subscribeTopics": "旁聽君之差事動態(每輪往來與差事事件，不含訊之內容)",
         "subscribeMessage": "訊之內容",
         "subscribeMessageDetail": "收已存之君訊與 AI 之答；附件另循讀取與交接之途。",

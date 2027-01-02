@@ -71,6 +71,7 @@ import {
 } from '@/platform/chrome';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
+import { deviceInformationCardBorder } from '@/device-link/deviceInformationStyles';
 import { useTheme, useThemedStyles, iconSize, iconStroke, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
@@ -899,7 +900,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
           {liveSection}
 
-          <SettingsGroup title={t('devices.management.systemSection')}>
+          <SettingsGroup cardStyle={styles.cardBorder} title={t('devices.management.systemSection')}>
             <DeviceAppVersionRow
               appVersion={device.appVersion ?? unknown}
               eligible={monitoring.updateEligible}
@@ -930,7 +931,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           </SettingsGroup>
 
           {canOpen ? (
-            <SettingsGroup title={t('devices.management.manageSection')}>
+            <SettingsGroup cardStyle={styles.cardBorder} title={t('devices.management.manageSection')}>
               <ActionInfoRow
                 accessibilityLabel={t('remoteTerminal.title')}
                 chevron
@@ -972,7 +973,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
           {powerActionsPlacement === 'bottom' ? powerActionsProp : null}
 
-          <SettingsGroup>
+          <SettingsGroup cardStyle={styles.cardBorder}>
             <ActionInfoRow
               accessibilityLabel={t('devices.management.iconEditor.edit')}
               chevron
@@ -995,7 +996,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             />
           </SettingsGroup>
 
-          <SettingsGroup>
+          <SettingsGroup cardStyle={styles.cardBorder}>
             <ActionInfoRow
               accessibilityLabel={t('devices.management.deleteDevice')}
               chevron={false}
@@ -1071,12 +1072,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.lg,
   },
+  cardBorder: deviceInformationCardBorder(colors),
   glyphTile: {
     alignItems: 'center',
     backgroundColor: colors.surfaceElevated,
-    borderColor: colors.border,
-    borderRadius: radius.container,
-    borderWidth: StyleSheet.hairlineWidth,
+    ...deviceInformationCardBorder(colors),
     height: 56,
     justifyContent: 'center',
     width: 56,
