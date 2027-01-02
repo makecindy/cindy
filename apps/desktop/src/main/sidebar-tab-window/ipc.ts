@@ -6,6 +6,7 @@ import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../app
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
 import { focusMainWindow, sendWindowDeepLink } from '../deepLink.js';
+import { hasActiveRsbNativePopupForTab } from '../rsb-browser-bridge/native-popup-surfaces.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireEnum, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { parseGhostPreviewUrl } from '../../shared/ghost.js';
@@ -223,6 +224,10 @@ export function registerSidebarTabWindowIpc(opts: {
     if (!isMainWindowSender(event.sender)) {
       log.warn('SIDEBAR_TAB_WINDOW_OPEN from non-main-window sender, dropped');
       throwIpcError('PERMISSION_DENIED', 'only the main window can pop out a tab');
+    }
+    const isGlobalPluginTab = request.sessionId === null && request.handoff === null && request.tabId.startsWith('g_');
+    if (hasActiveRsbNativePopupForTab(event.sender, request.tabId, { includeUnknownOwnership: !isGlobalPluginTab })) {
+      throwIpcError('PRECONDITION_FAILED', 'active browser popup must be completed or closed first');
     }
     if (!controller.open(request)) {
       throwIpcError('INTERNAL', 'failed to open the sidebar tab window');
