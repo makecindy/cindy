@@ -424,6 +424,9 @@ function ensureSubscribed(): void {
     remoteSpawnDiscoveryFailure = undefined;
     localPending.clear();
     localReportSeq.clear();
+    remoteRetryAt.clear();
+    remoteAttempted.clear();
+    remoteUnread.clear();
     remoteEvictedSpawns.clear();
     remoteOverflowedSpawnSessions.clear();
     remoteEvictedSpawnGlobalOverflow = false;
@@ -705,17 +708,34 @@ const remotePriorityQueues = new Map<string, Map<string, RemoteRestoreEntry>>();
 const remoteRestoreQueues = new Map<string, Map<string, RemoteRestoreEntry>>();
 const remoteRestoreInFlight = new Map<string, Set<symbol>>();
 const REMOTE_RETRY_MS = 30_000;
-const remoteReads = new Map<string, {
-  promise: Promise<void>;
-  sessionId: string;
-  owner: ReturnType<typeof getDataOwnerGeneration>;
-}>();
+const remoteReads = new Map<string, Promise<void>>();
 let remoteSubscribed = false;
 const remoteViews = new Map<string, number>();
 const remoteDirty = new Set<string>();
 const remoteSessionKey = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
 const remoteReadQueueKey = (callId: string) => `read\n${callId}`;
 const remoteDiscoveryQueueKey = (sessionId: string, rootCallId: string) => `discover\n${sessionId}\n${rootCallId}`;
+
+function clearRemoteRecoveryState(callId: string): void {
+  remoteRetryAt.delete(callId);
+  remoteUnread.delete(callId);
+  remoteEvictedSpawns.delete(callId);
+}
+
+function markUnsupportedRemoteHost(deviceId: string): void {
+  unsupportedRemoteHosts.add(deviceId);
+  for (const [callId, source] of remoteUnread) {
+    if (source.deviceId === deviceId) {
+      remoteUnread.delete(callId);
+      remoteRetryAt.delete(callId);
+    }
+  }
+  for (const [callId, source] of remoteEvictedSpawns) {
+    if (source.deviceId === deviceId) {
+      remoteEvictedSpawns.delete(callId);
+    }
+  }
+}
 
 function preserveDroppedQueuedRemoteRead(
   entry: Extract<RemoteRestoreEntry, { kind: 'read' }>,
@@ -729,7 +749,6 @@ function preserveDroppedQueuedRemoteRead(
   if (
     entry.callId.includes(GHOST_CARD_SPAWN_SEP)
     && byCallId.get(entry.callId)?.status !== 'ready'
-    && !remoteUnread.has(entry.callId)
     && !unsupportedRemoteHosts.has(entry.deviceId)
   ) {
     rememberEvictedRemoteSpawn(entry.callId, entry.deviceId, entry.sessionId);
@@ -763,7 +782,12 @@ function drainRemoteRestoreQueue(deviceId: string): void {
     if (!isDataOwnerGenerationCurrent(entry.owner)) continue;
     if (unsupportedRemoteHosts.has(entry.deviceId)) {
       if (entry.kind === 'read' && byCallId.get(entry.callId)?.status === 'loading') {
-        byCallId.set(entry.callId, { status: 'missing' });
+        if (entry.callId.includes(GHOST_CARD_SPAWN_SEP)) {
+          byCallId.delete(entry.callId);
+          remoteAttempted.delete(entry.callId);
+        } else {
+          byCallId.set(entry.callId, { status: 'missing' });
+        }
         snapshotChanged = true;
       }
       continue;
@@ -879,18 +903,6 @@ function clearRemoteRestoreQueues(): void {
   }
   remotePriorityQueues.clear();
   remoteRestoreQueues.clear();
-}
-
-function isRemoteRootRecovering(deviceId: string, sessionId: string, rootCallId: string): boolean {
-  const inFlight = remoteReads.get(`${deviceId}\n${rootCallId}`);
-  if (inFlight?.sessionId === sessionId && isDataOwnerGenerationCurrent(inFlight.owner)) return true;
-  const queueKey = remoteReadQueueKey(rootCallId);
-  for (const queues of [remotePriorityQueues, remoteRestoreQueues]) {
-    const queued = queues.get(deviceId)?.get(queueKey);
-    if (queued?.kind === 'read' && queued.sessionId === sessionId && isDataOwnerGenerationCurrent(queued.owner)) return true;
-  }
-  const unread = remoteUnread.get(rootCallId);
-  return unread?.deviceId === deviceId && unread.sessionId === sessionId;
 }
 
 function dropRemoteRestoreQueueForSession(deviceId: string, sessionId: string): void {
@@ -1026,7 +1038,7 @@ async function discoverRemoteSpawnCards(deviceId: string, sessionId: string, roo
 function readRemoteCard(deviceId: string, sessionId: string, callId: string): Promise<void> {
   const key = `${deviceId}\n${callId}`;
   const running = remoteReads.get(key);
-  if (running) { remoteDirty.add(key); return running.promise; }
+  if (running) { remoteDirty.add(key); return running; }
   const owner = getDataOwnerGeneration();
   const read = (async () => {
     let result: Awaited<ReturnType<typeof window.electronAPI.ghosts.getRemoteCard>> | null = null;
@@ -1038,10 +1050,9 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
     if (!isDataOwnerGenerationCurrent(owner)) return;
     const current = byCallId.get(callId);
     const card = result?.card;
+    const isSpawn = callId.includes(GHOST_CARD_SPAWN_SEP);
     if (card) {
-      remoteRetryAt.delete(callId);
-      remoteUnread.delete(callId);
-      remoteEvictedSpawns.delete(callId);
+      clearRemoteRecoveryState(callId);
       const html = withRemoteCardMedia(card.html, deviceId);
       setReady(callId, {
         status: 'ready',
@@ -1054,7 +1065,7 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
           ...(card.pending !== undefined ? { pending: card.pending } : {}) },
       });
       bump();
-      if (!callId.includes(GHOST_CARD_SPAWN_SEP)) {
+      if (!isSpawn) {
         if (remoteViews.has(remoteSessionKey(deviceId, sessionId))) {
           const spawnPrefix = callId + GHOST_CARD_SPAWN_SEP;
           for (const [spawnCallId, source] of [...remoteEvictedSpawns]) {
@@ -1074,15 +1085,37 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
       return;
     }
     if (result?.unsupported) {
-      unsupportedRemoteHosts.add(deviceId);
-      remoteEvictedSpawns.delete(callId);
+      markUnsupportedRemoteHost(deviceId);
+      clearRemoteRecoveryState(callId);
     } else if (!result || result.failed) {
+      if (isSpawn) {
+        remoteRetryAt.delete(callId);
+        remoteUnread.delete(callId);
+        if (current?.status === 'ready') return;
+        rememberEvictedRemoteSpawn(callId, deviceId, sessionId);
+        if (current !== undefined) {
+          deleteCachedCardSize(callId);
+          byCallId.delete(callId);
+          remoteAttempted.delete(callId);
+          bump();
+        }
+        return;
+      }
       remoteRetryAt.set(callId, Date.now() + REMOTE_RETRY_MS);
       remoteUnread.set(callId, { deviceId, sessionId });
     } else {
-      remoteEvictedSpawns.delete(callId);
+      clearRemoteRecoveryState(callId);
     }
     if (current?.status === 'ready' && (!result || result.failed)) return;
+    if (isSpawn) {
+      if (current !== undefined) {
+        deleteCachedCardSize(callId);
+        byCallId.delete(callId);
+        remoteAttempted.delete(callId);
+        bump();
+      }
+      return;
+    }
     if (current?.status !== 'missing') {
       deleteCachedCardSize(callId);
       byCallId.set(callId, { status: 'missing' });
@@ -1096,7 +1129,7 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
     else
       scheduleTrim();
   });
-  remoteReads.set(key, { promise: read, sessionId, owner });
+  remoteReads.set(key, read);
   return read;
 }
 
@@ -1115,21 +1148,24 @@ function ensureRemoteSubscribed(): void {
       try { ids = JSON.parse(ref.id); } catch { continue; }
       if (!Array.isArray(ids) || ids.length !== 2 || typeof ids[0] !== 'string' || typeof ids[1] !== 'string') continue;
       const [sessionId, callId] = ids as [string, string];
-      if (!remoteViews.has(remoteSessionKey(push.deviceId, sessionId))) continue;
+      if (!callId || callId.length > 128) continue;
+      if (!remoteViews.has(remoteSessionKey(push.deviceId, sessionId)) || unsupportedRemoteHosts.has(push.deviceId)) continue;
       const entry = byCallId.get(callId);
       const reading = remoteReads.has(`${push.deviceId}\n${callId}`);
       const known = entry?.status === 'ready' && entry.remote?.deviceId === push.deviceId && entry.remote.sessionId === sessionId;
+      if (entry?.status === 'ready' && !known) continue;
       const isSpawn = callId.includes(GHOST_CARD_SPAWN_SEP);
-      const rootCallId = isSpawn ? ghostCardRootCallId(callId) : undefined;
-      const root = rootCallId ? byCallId.get(rootCallId) : undefined;
-      const spawned = !entry && root?.status === 'ready' && root.remote?.deviceId === push.deviceId && root.remote.sessionId === sessionId;
+      const rootCallId = isSpawn ? ghostCardRootCallId(callId) : '';
+      if (isSpawn && !rootCallId) continue;
+      const root = isSpawn ? byCallId.get(rootCallId) : undefined;
+      const rootReadyForPush = root?.status === 'ready' && root.remote?.deviceId === push.deviceId && root.remote.sessionId === sessionId;
+      if (isSpawn && root?.status === 'ready' && !rootReadyForPush) continue;
+      const spawned = !entry && rootReadyForPush;
       const unread = remoteUnread.get(callId);
       const retried = unread?.deviceId === push.deviceId && unread.sessionId === sessionId;
-      const evictedSpawn = remoteEvictedSpawns.get(callId);
-      const restoredSpawn = evictedSpawn?.deviceId === push.deviceId && evictedSpawn.sessionId === sessionId;
-      if (known || spawned || retried || restoredSpawn || reading) {
+      if (known || spawned || retried || reading) {
         enqueueRemoteRead(push.deviceId, sessionId, callId);
-      } else if (!entry && isSpawn && rootCallId && isRemoteRootRecovering(push.deviceId, sessionId, rootCallId)) {
+      } else if (!entry && isSpawn) {
         rememberEvictedRemoteSpawn(callId, push.deviceId, sessionId);
       }
     }
@@ -1144,7 +1180,7 @@ export function ensureRemoteCard(deviceId: string, sessionId: string, callId: st
   ensureSubscribed();
   ensureRemoteSubscribed();
   if (unsupportedRemoteHosts.has(deviceId)) {
-    if (entry?.status !== 'missing') {
+    if (!callId.includes(GHOST_CARD_SPAWN_SEP) && entry?.status !== 'missing') {
       byCallId.set(callId, { status: 'missing' });
       bump();
     }

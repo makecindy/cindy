@@ -21,7 +21,9 @@ import {
   __resetGhostCardStoreForTest,
   ensureRemoteCard,
   getGhostCardEntry,
+  getGhostCardSnapshot,
   ensureSessionCards,
+  isUnloadedRemoteCard,
   listSpawnCards,
   MAX_EVICTED_REMOTE_SPAWN_REFS,
   MAX_REMOTE_CACHE_BYTES,
@@ -1694,5 +1696,232 @@ describe('remote plugin cards', () => {
     }
     expect(active).toBe(0);
     expect(maxActive).toBeLessThanOrEqual(MAX_REMOTE_RESTORE_CONCURRENCY);
+  });
+
+  it('recovers a first-push spawn pushed after retaining a session but before ensureRemoteCard starts loading the evicted root', async () => {
+    const { api, push } = stubApi();
+    const release = retainRemoteCardSession('host', 'pre-load-task');
+    ensureRemoteCard('host', 'pre-load-task', 'pre-load-root');
+    await flush();
+    expect(getGhostCardEntry('pre-load-root')?.status).toBe('ready');
+    release();
+
+    for (let i = 0; i < MAX_REMOTE_CACHE_CARDS + 10; i += 1) {
+      ensureRemoteCard('host', `evict-preload-${i}`, `evict-preload-card-${i}`);
+    }
+    await flush();
+    expect(getGhostCardEntry('pre-load-root')).toBeUndefined();
+
+    api.ghosts.getRemoteCard.mockClear();
+    api.deviceLink.invoke.mockClear();
+
+    const reopen = retainRemoteCardSession('host', 'pre-load-task');
+    const foreignKeep = retainRemoteCardSession('other-host', 'foreign-task');
+    ensureRemoteCard('other-host', 'foreign-task', 'foreign-root');
+    await flush();
+    expect(getGhostCardEntry('foreign-root')?.status).toBe('ready');
+    api.ghosts.getRemoteCard.mockClear();
+
+    const pushBeforeRoot = () => push({
+      deviceId: 'host',
+      channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: {
+        collectionId: 'plugin-results',
+        resourceRefs: [
+          {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['pre-load-task', 'pre-load-root::sp-before-root']),
+          },
+          {
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['pre-load-task', 'foreign-root::sp-spoofed']),
+          },
+        ],
+      },
+    });
+    pushBeforeRoot();
+    pushBeforeRoot();
+    await flush();
+    expect(getGhostCardEntry('pre-load-root::sp-before-root')).toBeUndefined();
+    expect(getGhostCardEntry('foreign-root::sp-spoofed')).toBeUndefined();
+    expect(api.ghosts.getRemoteCard).not.toHaveBeenCalled();
+
+    ensureRemoteCard('host', 'pre-load-task', 'pre-load-root');
+    await vi.waitFor(() => {
+      expect(getGhostCardEntry('pre-load-root')?.status).toBe('ready');
+      expect(listSpawnCards('pre-load-root').map((item) => item.callId)).toEqual(['pre-load-root::sp-before-root']);
+    });
+    expect(listSpawnCards('foreign-root')).toEqual([]);
+    expect(api.deviceLink.invoke).not.toHaveBeenCalled();
+    reopen();
+    api.ghosts.getRemoteCard.mockClear();
+    const reopenAfterForeign = retainRemoteCardSession('host', 'pre-load-task');
+    await flush();
+    expect(api.ghosts.getRemoteCard.mock.calls.map(([, , id]) => id)).not.toContain('foreign-root::sp-spoofed');
+    reopenAfterForeign();
+    foreignKeep();
+  });
+
+  it('keeps bulk discovered spawn read failures bounded without accumulating remoteUnread or missing tombstones', async () => {
+    const { api } = stubApi();
+    const taskCount = 60;
+    const spawnsPerTask = 20;
+
+    for (let t = 0; t < taskCount; t += 1) {
+      ensureRemoteCard('host', `fail-task-${t}`, `fail-root-${t}::sp-seed`);
+    }
+    const totalOverflow = MAX_EVICTED_REMOTE_SPAWN_REFS + 20;
+    for (let i = 0; i < totalOverflow; i += 1) {
+      ensureRemoteCard('host', `seed-fail-${i}`, `seed-fail-root-${i}::sp1`);
+    }
+    for (let i = 0; i < MAX_REMOTE_CACHE_CARDS + 10; i += 1) {
+      ensureRemoteCard('host', `seed-flush-${i}`, `seed-flush-card-${i}`);
+    }
+    await vi.waitFor(() => {
+      expect(getGhostCardEntry(`seed-flush-card-${MAX_REMOTE_CACHE_CARDS + 9}`)?.status).toBe('ready');
+      expect(getGhostCardEntry(`fail-root-${taskCount - 1}::sp-seed`)).toBeUndefined();
+    });
+
+    let failDiscoveredSpawns = true;
+    let listDiscoveryCalls = 0;
+    let failedSpawnReads = 0;
+    const discoveredSpawnIds: string[] = [];
+
+    api.deviceLink.invoke.mockImplementation(async (_device, channel, [raw]) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { effects: [] };
+      listDiscoveryCalls += 1;
+      const req = raw as { query?: string };
+      const [sessionId, rootCallId] = JSON.parse(req.query ?? '[]') as [string, string];
+      const items = Array.from({ length: spawnsPerTask }, (_, idx) => {
+        const spawnId = `${rootCallId}::sp-${idx}`;
+        return { ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify([sessionId, spawnId]) } };
+      });
+      return { collectionId: 'plugin-results', items };
+    });
+
+    api.ghosts.getRemoteCard.mockImplementation(async (_device: string, _session: string, callId: string) => {
+      if (failDiscoveredSpawns && callId.startsWith('fail-root-') && callId.includes('::')) {
+        failedSpawnReads += 1;
+        return { card: null, failed: true } as never;
+      }
+      return {
+        card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+      };
+    });
+
+    for (let t = 0; t < taskCount; t += 1) {
+      const sessionId = `fail-task-${t}`;
+      const rootId = `fail-root-${t}`;
+      for (let s = 0; s < spawnsPerTask; s += 1) discoveredSpawnIds.push(`${rootId}::sp-${s}`);
+      const release = retainRemoteCardSession('host', sessionId);
+      ensureRemoteCard('host', sessionId, rootId);
+      await vi.waitFor(() => {
+        expect(failedSpawnReads).toBe((t + 1) * spawnsPerTask);
+      });
+      release();
+    }
+    expect(listDiscoveryCalls).toBe(taskCount);
+    expect(failedSpawnReads).toBe(taskCount * spawnsPerTask);
+
+    for (let i = 0; i < MAX_REMOTE_CACHE_CARDS + 10; i += 1) {
+      ensureRemoteCard('host', `post-flush-${i}`, `post-flush-card-${i}`);
+    }
+    await vi.waitFor(() => {
+      expect(getGhostCardEntry(`post-flush-card-${MAX_REMOTE_CACHE_CARDS + 9}`)?.status).toBe('ready');
+      expect(getGhostCardEntry(`fail-root-${taskCount - 1}`)).toBeUndefined();
+    });
+
+    for (const spawnId of discoveredSpawnIds) {
+      expect(getGhostCardEntry(spawnId)).toBeUndefined();
+      expect(isUnloadedRemoteCard(spawnId)).toBe(false);
+    }
+    const missingSpawnsInCache = [...getGhostCardSnapshot().byCallId.entries()]
+      .filter(([id, entry]) => id.startsWith('fail-root-') && id.includes('::') && entry.status === 'missing');
+    expect(missingSpawnsInCache).toHaveLength(0);
+
+    failDiscoveredSpawns = false;
+    api.ghosts.getRemoteCard.mockClear();
+    api.deviceLink.invoke.mockClear();
+
+    const reopenFirst = retainRemoteCardSession('host', 'fail-task-0');
+    await flush();
+    const directCallsBeforeRoot = api.ghosts.getRemoteCard.mock.calls.map(([, , id]) => id);
+    expect(directCallsBeforeRoot.filter((id) => id.startsWith('fail-root-0::'))).toHaveLength(0);
+
+    ensureRemoteCard('host', 'fail-task-0', 'fail-root-0');
+    await vi.waitFor(() => {
+      expect(listSpawnCards('fail-root-0')).toHaveLength(spawnsPerTask);
+    });
+    expect(api.deviceLink.invoke).toHaveBeenCalledWith(
+      'host',
+      REMOTE_RESOURCE_LIST_CHANNEL,
+      expect.any(Array),
+    );
+    reopenFirst();
+  });
+
+  it('clears retry and recovery state when a previously failed card is confirmed missing or host becomes unsupported', async () => {
+    const { api } = stubApi();
+    const release = retainRemoteCardSession('host', 'confirm-miss-task');
+    ensureRemoteCard('host', 'confirm-miss-task', 'confirm-root');
+    await flush();
+    expect(getGhostCardEntry('confirm-root')?.status).toBe('ready');
+
+    api.ghosts.getRemoteCard.mockImplementation(async (_device: string, _session: string, callId: string) => {
+      if (callId === 'deleted-root' || callId === 'confirm-root::sp-deleted') {
+        return { card: null, failed: true } as never;
+      }
+      return {
+        card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+      };
+    });
+    ensureRemoteCard('host', 'confirm-miss-task', 'deleted-root');
+    ensureRemoteCard('host', 'confirm-miss-task', 'confirm-root::sp-deleted');
+    await flush();
+    expect(isUnloadedRemoteCard('deleted-root')).toBe(true);
+    expect(isUnloadedRemoteCard('confirm-root::sp-deleted')).toBe(false);
+    expect(getGhostCardEntry('confirm-root::sp-deleted')).toBeUndefined();
+    release();
+
+    api.ghosts.getRemoteCard.mockImplementation(async (_device: string, _session: string, callId: string) => {
+      if (callId === 'deleted-root' || callId === 'confirm-root::sp-deleted') {
+        return { card: null } as never;
+      }
+      return {
+        card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+      };
+    });
+    const reopenConfirm = retainRemoteCardSession('host', 'confirm-miss-task');
+    await flush();
+    expect(isUnloadedRemoteCard('deleted-root')).toBe(false);
+    expect(getGhostCardEntry('confirm-root::sp-deleted')).toBeUndefined();
+    reopenConfirm();
+
+    api.ghosts.getRemoteCard.mockClear();
+    const reopenAgain = retainRemoteCardSession('host', 'confirm-miss-task');
+    await flush();
+    const requestedIds = api.ghosts.getRemoteCard.mock.calls.map(([, , id]) => id);
+    expect(requestedIds).not.toContain('deleted-root');
+    expect(requestedIds).not.toContain('confirm-root::sp-deleted');
+    reopenAgain();
+
+    api.ghosts.getRemoteCard.mockResolvedValueOnce({ card: null, failed: true } as never);
+    ensureRemoteCard('legacy-host', 'legacy-task', 'legacy-root');
+    await flush();
+    expect(isUnloadedRemoteCard('legacy-root')).toBe(true);
+
+    api.ghosts.getRemoteCard.mockResolvedValueOnce({ card: null, unsupported: true } as never);
+    const reopenLegacy = retainRemoteCardSession('legacy-host', 'legacy-task');
+    await flush();
+    expect(isUnloadedRemoteCard('legacy-root')).toBe(false);
+    reopenLegacy();
+
+    api.ghosts.getRemoteCard.mockClear();
+    const reopenLegacyAgain = retainRemoteCardSession('legacy-host', 'legacy-task');
+    await flush();
+    expect(api.ghosts.getRemoteCard).not.toHaveBeenCalled();
+    reopenLegacyAgain();
   });
 });
