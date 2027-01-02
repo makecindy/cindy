@@ -629,3 +629,129 @@ it('resumes the original file after a click and reuses the receipt when the gate
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('cancelling during link refresh does not revoke a subsequent authorization request pending bind', async () => {
+  const authorizer = new SlackUploadAuthorizer();
+  const cards = new GhostSetupInteractionBridge({ broadcast: () => {} });
+  const firstUrl = 'https://slack.com/oauth/v2/authorize?state=first&team=T1&user_scope=files:write';
+  const secondUrl = 'https://slack.com/oauth/v2/authorize?state=second&team=T1&user_scope=files:write';
+  const view = {
+    pendingBind: null as SlackHookView['pendingBind'],
+    bindings: [{ teamId: 'T1', slackUserId: 'U1', teamName: 'Billing', communicationsEnabled: true }],
+  } as unknown as SlackHookView;
+  let callCount = 0;
+  let releaseRefresh!: (val: { ok: true; result: { status: string; teamId: string; scope: string } }) => void;
+  const manager = {
+    snapshot: () => view,
+    cancelPendingBind: vi.fn(() => {
+      view.pendingBind = null;
+      return true;
+    }),
+    renewPendingBind: () => false,
+    callSlackTool: vi.fn(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        view.pendingBind = {
+          state: 'pending',
+          authorizeUrl: firstUrl,
+          teamId: 'T1',
+          purpose: 'communications',
+          reason: null,
+          installUrl: null,
+          intent: 'add',
+          message: null,
+        };
+        authorizer.onUpdate({
+          state: 'pending',
+          teamId: 'T1',
+          purpose: 'communications',
+          slackUserId: null,
+          slackUserName: null,
+          message: null,
+          authorizeUrl: firstUrl,
+        });
+        return { ok: true as const, result: { status: 'authorization_required', teamId: 'T1', scope: 'files:write' } };
+      }
+      if (callCount === 2) {
+        return await new Promise<{ ok: true; result: { status: string; teamId: string; scope: string } }>((resolve) => {
+          releaseRefresh = resolve;
+        });
+      }
+      view.pendingBind = {
+        state: 'pending',
+        authorizeUrl: secondUrl,
+        teamId: 'T1',
+        purpose: 'communications',
+        reason: null,
+        installUrl: null,
+        intent: 'add',
+        message: null,
+      };
+      authorizer.onUpdate({
+        state: 'pending',
+        teamId: 'T1',
+        purpose: 'communications',
+        slackUserId: null,
+        slackUserName: null,
+        message: null,
+        authorizeUrl: secondUrl,
+      });
+      return { ok: true as const, result: { status: 'authorization_required', teamId: 'T1', scope: 'files:write' } };
+    }),
+  };
+  const openCard = (input: Parameters<typeof openRetryableAuthorizationCard>[0]) =>
+    openRetryableAuthorizationCard(input, {
+      bridge: cards,
+      openExternal: vi.fn(async () => {}),
+      copy: { title: 'Allow Slack uploads', description: 'Billing' },
+    });
+
+  const firstAbort = new AbortController();
+  const firstReq = authorizer.request(
+    { sessionId: 'task-1', teamId: 'T1', slackUserId: 'U1', current: () => true, signal: firstAbort.signal },
+    manager,
+    openCard,
+  );
+  await vi.waitFor(() => expect(cards.pendingSnapshots('task-1')).toHaveLength(1));
+
+  view.pendingBind = null;
+  authorizer.onUpdate({
+    state: 'expired',
+    teamId: 'T1',
+    purpose: 'communications',
+    slackUserId: null,
+    slackUserName: null,
+    message: null,
+  });
+  const card1 = cards.pendingSnapshots('task-1')[0].request;
+  const target = { id: 1, isDestroyed: () => false, send: vi.fn() };
+  cards.resolve(
+    card1.requestId,
+    { kind: 'plugin_setup', action: 'run_action', actionId: card1.steps[0].action!.id, expectedRevision: card1.revision },
+    target,
+  );
+  await vi.waitFor(() => expect(callCount).toBe(2));
+
+  firstAbort.abort();
+  expect(await firstReq).toBe('cancelled');
+  expect(manager.cancelPendingBind).not.toHaveBeenCalled();
+
+  const secondAbort = new AbortController();
+  const secondReq = authorizer.request(
+    { sessionId: 'task-2', teamId: 'T1', slackUserId: 'U1', current: () => true, signal: secondAbort.signal },
+    manager,
+    openCard,
+  );
+  await vi.waitFor(() => expect(cards.pendingSnapshots('task-2')).toHaveLength(1));
+  expect(view.pendingBind?.authorizeUrl).toBe(secondUrl);
+
+  releaseRefresh({ ok: true, result: { status: 'authorization_required', teamId: 'T1', scope: 'files:write' } });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(manager.cancelPendingBind).not.toHaveBeenCalled();
+  expect(view.pendingBind?.authorizeUrl).toBe(secondUrl);
+
+  secondAbort.abort();
+  expect(await secondReq).toBe('cancelled');
+});
