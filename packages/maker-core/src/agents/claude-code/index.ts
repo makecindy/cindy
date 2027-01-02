@@ -62,6 +62,7 @@ import {
   AgentNotAuthenticatedError,
   AgentStartupStoppedError,
   AgentStartupCleanupPendingError,
+  TurnDispatchCancelledError,
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
   PINNED_SKILL_INVOCATION,
@@ -81,6 +82,7 @@ import {
   isolatedBotProfile,
 } from '../base-agent.js';
 import { preparePinnedClaudeSkillInvocation } from './pinned-skill-invocation.js';
+import { markSessionSendTerminal } from '../../session-send-terminal.js';
 import { isBotMcpServerAllowed } from '../shared/bot-runtime-policy.js';
 import { ORCA_DISCOVERY_PROMPT, SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
 import { loadMemoryContext } from '../../memory/context.js';
@@ -4889,10 +4891,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       };
     }
 
+    let lastTurnBoundary: { generation: number; event: AgentEvent } | null = null;
     function emitTurnBoundary(
       reason: string,
       doneData?: Record<string, unknown>,
       trackContinuationTerminal = false,
+      ownerSendOpts?: SendOptions,
     ): boolean {
       const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
       eventQueue.push({
@@ -4905,11 +4909,15 @@ export class ClaudeCodeAgent extends BaseAgent {
         data: { ...(settledDoneData ?? {}), reason },
         source: 'claude-code',
       };
+      markSessionSendTerminal(ownerSendOpts ?? activeRewindSendOpts, doneEvent);
       if (trackContinuationTerminal) {
         continuationTerminalBoundaryEvents.add(doneEvent);
         pendingContinuationTerminalBoundaries += 1;
       }
       const accepted = eventQueue.push(doneEvent);
+      if (accepted) {
+        lastTurnBoundary = { generation: turnState.generation, event: doneEvent };
+      }
       if (trackContinuationTerminal) {
         if (!accepted) {
           continuationTerminalBoundaryEvents.delete(doneEvent);
@@ -4926,6 +4934,27 @@ export class ClaudeCodeAgent extends BaseAgent {
     const stopRetiringQueries = new WeakSet<Query>();
     let lastSteerTurnGeneration: number | null = null;
     let unconsumedSteeredMessageUuids: string[] = [];
+    const takeDiscardedSteerDoneData = (): Record<string, unknown> | undefined => {
+      if (unconsumedSteeredMessageUuids.length === 0) return undefined;
+      const discardedSteerMessageUuids = unconsumedSteeredMessageUuids;
+      unconsumedSteeredMessageUuids = [];
+      return { discardedSteerMessageUuids };
+    };
+    const emitDiscardedSteersStatusIfNeeded = (
+      steerDoneData: Record<string, unknown> | undefined,
+    ): void => {
+      if (!steerDoneData) return;
+      eventQueue.push({
+        type: 'status',
+        data: {
+          status: 'Done',
+          ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId),
+          isRunning: false,
+          ...steerDoneData,
+        },
+        source: 'claude-code',
+      });
+    };
     let lastTopLevelApiMessageId: string | null = null;
     let requestingSteers: { uuids: string[]; afterApiMessageId: string | null } | null = null;
     const canceledQueryClosePromises = new WeakMap<Query, Promise<void>>();
@@ -6512,6 +6541,8 @@ export class ClaudeCodeAgent extends BaseAgent {
     notifySupportedModels(q);
 
     let acceptingRebuiltSend = false;
+    let activeRewindReplay: AbortController | undefined;
+    let activeRewindSendOpts: SendOptions | undefined;
     let idleResumeRebuildGate: Promise<void> | null = null;
     let cancellationRebuildGate: Promise<void> | null = null;
     let rewindOperationsInFlight = 0;
@@ -6595,8 +6626,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       );
       log.debug('applied route effort', { model, effort, sdk: appliedEffort, downgraded: appliedEffort !== sdkEffort });
     }
-    async function replayRuntimeDrift(snapshot: QueryRuntimeSnapshot, label: string): Promise<void> {
+    async function replayRuntimeDrift(snapshot: QueryRuntimeSnapshot, label: string, signal?: AbortSignal): Promise<void> {
       for (let pass = 0; pass < 5; pass += 1) {
+        if (signal?.aborted) return;
         let replayed = false;
         if (mutableModel !== snapshot.model) {
           replayed = true;
@@ -6605,7 +6637,9 @@ export class ClaudeCodeAgent extends BaseAgent {
             await q.applyFlagSettings({
               availableModels: currentAvailableSdkModels(targetModel),
             });
+            if (signal?.aborted) return;
             await q.setModel(sdkModelFor(targetModel));
+            if (signal?.aborted) return;
             snapshot.model = targetModel;
             log.debug(`${label}: replayed setModel`, { model: targetModel });
             const targetEffort = mutableEffort;
@@ -6617,6 +6651,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             log.warn(`${label}: replay setModel failed`, { error: String(e) });
           }
         }
+        if (signal?.aborted) return;
         if (mutableEffort !== snapshot.effort || mutableProviderId !== snapshot.providerId) {
           replayed = true;
           const targetEffort = mutableEffort;
@@ -6630,6 +6665,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           snapshot.effort = targetEffort;
           snapshot.providerId = targetProviderId;
         }
+        if (signal?.aborted) return;
         if (mutableFastMode !== snapshot.fastMode) {
           replayed = true;
           const targetFastMode = mutableFastMode;
@@ -6641,6 +6677,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
           snapshot.fastMode = targetFastMode;
         }
+        if (signal?.aborted) return;
         const sdkMode = currentTurnSdkPermissionMode();
         if (sdkMode !== confirmedSdkPermissionMode()) {
           replayed = true;
@@ -6945,6 +6982,29 @@ export class ClaudeCodeAgent extends BaseAgent {
         });
 
         let runtimeReplaySnapshot: QueryRuntimeSnapshot | undefined;
+        let rewindReplay: AbortController | undefined;
+        let replaySignal = sendOpts?.signal;
+        async function replayRewindSettings(snapshot: QueryRuntimeSnapshot, label: string): Promise<void> {
+          const signal = replaySignal;
+          if (!rewindReplay || !signal) return replayRuntimeDrift(snapshot, label);
+          if (signal.aborted) return;
+          activeRewindReplay = rewindReplay;
+          activeRewindSendOpts = sendOpts;
+          let resume!: () => void;
+          const cancelled = new Promise<void>(resolve => { resume = resolve; });
+          const onAbort = () => {
+            if (!bridgeStateActive()) rollbackUnacceptedFork?.();
+            resume();
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          try {
+            await Promise.race([replayRuntimeDrift(snapshot, label, signal), cancelled]);
+          } finally {
+            signal.removeEventListener('abort', onAbort);
+            if (activeRewindReplay === rewindReplay) activeRewindReplay = undefined;
+            if (activeRewindSendOpts === sendOpts) activeRewindSendOpts = undefined;
+          }
+        }
         function finishSendBeforeUserInput(reason: string, error?: unknown): void {
           if (
             bridgeCompactQueued &&
@@ -6961,6 +7021,8 @@ export class ClaudeCodeAgent extends BaseAgent {
             restoreBridgeAutoCompactSnapshot('bridge_send_abandoned');
             autoCompactController?.onCompactCanceled('bridge_send_abandoned');
             const suppressedDoneData = takeBridgeSuppressedDoneData();
+            const steerDoneData = takeDiscardedSteerDoneData();
+            lastSteerTurnGeneration = null;
             clearBridgeState();
             inputQueue.clear();
             try {
@@ -6976,7 +7038,12 @@ export class ClaudeCodeAgent extends BaseAgent {
             clearPendingTools();
             acceptingRebuiltSend = false;
             preserveBridgeRetryTarget(abandonedBridgeKind, abandonedRewindResumeAt);
-            emitTurnBoundary('bridge_send_abandoned', suppressedDoneData);
+            emitTurnBoundary(
+              'bridge_send_abandoned',
+              steerDoneData ? { ...(suppressedDoneData ?? {}), ...steerDoneData } : suppressedDoneData,
+              false,
+              sendOpts,
+            );
             rollbackUnacceptedFork?.();
             return;
           }
@@ -6988,6 +7055,9 @@ export class ClaudeCodeAgent extends BaseAgent {
             reason,
             error: error === undefined ? undefined : String(error),
           });
+          const queryCanceled = canceledBridgeQueries.has(q) || Boolean(rollbackUnacceptedFork);
+          const steerDoneData = queryCanceled ? takeDiscardedSteerDoneData() : undefined;
+          if (queryCanceled) lastSteerTurnGeneration = null;
           turnInFlight = false;
           sendInAcceptPhase = false;
           turnState.interruptRequested = false;
@@ -6995,7 +7065,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           acceptingRebuiltSend = false;
           clearUpstreamResponseIdle();
           if (stopTerminalEmittedGeneration !== turnState.generation) {
-            emitTurnBoundary(reason);
+            emitTurnBoundary(reason, steerDoneData, false, sendOpts);
+          } else {
+            emitDiscardedSteersStatusIfNeeded(steerDoneData);
           }
           rollbackUnacceptedFork?.();
         }
@@ -7061,9 +7133,12 @@ export class ClaudeCodeAgent extends BaseAgent {
           rollbackUnacceptedFork = () => {
             rollbackUnacceptedFork = undefined;
             if (!forkSourceId || q !== rebuiltQuery || sdkSessionId !== forkDestinationId) return;
-            canceledBridgeQueries.add(rebuiltQuery);
-            recordCanceledQueryClose(rebuiltQuery, 'unaccepted fork');
+            if (!canceledBridgeQueries.has(rebuiltQuery)) {
+              canceledBridgeQueries.add(rebuiltQuery);
+              recordCanceledQueryClose(rebuiltQuery, 'unaccepted fork');
+            }
             releaseRequestSessions();
+            inputQueue.clear();
             inputQueue.end();
             sdkSessionId = forkSourceId;
             unacceptedForks.delete(rebuiltQuery);
@@ -7085,9 +7160,14 @@ export class ClaudeCodeAgent extends BaseAgent {
             effort: snapEffort,
             fastMode: snapFastMode,
           };
-          await replayRuntimeDrift(runtimeReplaySnapshot, 'rewind rebuild');
-          if (sendOpts?.signal?.aborted) {
-            rollbackUnacceptedFork();
+          if (!directoryGrantRebuild && forkSourceId && unacceptedForks.has(rebuiltQuery)) {
+            rewindReplay = new AbortController();
+            replaySignal = replaySignal ? AbortSignal.any([replaySignal, rewindReplay.signal]) : rewindReplay.signal;
+          }
+          await replayRewindSettings(runtimeReplaySnapshot, 'rewind rebuild');
+          if (replaySignal?.aborted) {
+            rollbackUnacceptedFork?.();
+            if (rewindReplay) throw new TurnDispatchCancelledError('Claude send cancelled before acceptance');
             throw new Error('Claude send cancelled before acceptance');
           }
           if (resumeAt) bridgeCompactQueued = queueAutoCompactBridge('rewind', resumeAt);
@@ -7120,10 +7200,15 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (acceptingRebuiltSend) {
           acceptingRebuiltSend = false;
           if (runtimeReplaySnapshot) {
-            await replayRuntimeDrift(runtimeReplaySnapshot, 'rewind accept');
+            await replayRewindSettings(runtimeReplaySnapshot, 'rewind accept');
           }
-          if (sendOpts?.signal?.aborted) {
+          if (replaySignal?.aborted) {
             finishSendBeforeUserInput('send_cancelled_before_acceptance');
+            const terminalEvent =
+              lastTurnBoundary?.generation === turnState.generation ? lastTurnBoundary.event : undefined;
+            if (rewindReplay) {
+              throw new TurnDispatchCancelledError('Claude send cancelled before acceptance', { terminalEvent });
+            }
             throw new Error('Claude send cancelled before acceptance');
           }
         }
@@ -7339,8 +7424,12 @@ export class ClaudeCodeAgent extends BaseAgent {
         const bashStopGeneration = lastExplicitSendGeneration;
         clearUpstreamResponseIdle();
         clearPendingTools();
+        activeRewindReplay?.abort();
         if (canceledBridgeQueries.has(q)) {
           if (turnStop) turnStop.rejected = false;
+          const steerDoneData = takeDiscardedSteerDoneData();
+          lastSteerTurnGeneration = null;
+          emitDiscardedSteersStatusIfNeeded(steerDoneData);
           log.debug('abort ignored because bridge query was already canceled');
           return;
         }
@@ -7404,27 +7493,6 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         const stopRequests = stopRunningWakeBackgroundTasks('user_stop');
         const hasPendingSteeredInput = lastSteerTurnGeneration !== null;
-        const takeDiscardedSteerDoneData = (): Record<string, unknown> | undefined => {
-          if (unconsumedSteeredMessageUuids.length === 0) return undefined;
-          const discardedSteerMessageUuids = unconsumedSteeredMessageUuids;
-          unconsumedSteeredMessageUuids = [];
-          return { discardedSteerMessageUuids };
-        };
-        const emitDiscardedSteersStatusIfNeeded = (
-          steerDoneData: Record<string, unknown> | undefined,
-        ): void => {
-          if (!steerDoneData) return;
-          eventQueue.push({
-            type: 'status',
-            data: {
-              status: 'Done',
-              ...claudeDoneUsageSnapshot(usageTracker, !!configuredResumeSessionId),
-              isRunning: false,
-              ...steerDoneData,
-            },
-            source: 'claude-code',
-          });
-        };
         if (hasPendingSteeredInput) {
           stop.rejected = false;
           void settleWakeStopRequests(stopRequests);
