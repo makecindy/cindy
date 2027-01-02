@@ -174,6 +174,55 @@ it('opens linked PRs and MRs from the primary menu with status labels and handle
   }
 });
 
+it.each(['newer success', 'retry pending', 'newer failure', 'other row', 'reopened menu'] as const)(
+  'keeps only the current PR link open error on Android (%s)', async scenario => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    await i18n.changeLanguage('en');
+    prStoreTesting.reset();
+    const ref = { id: 'one', sessionId: 'a', owner: 'team', repo: 'app', prNumber: 12, firstSeenAt: 1, lastSeenAt: 1, url: '' };
+    prFixture.value = { ref, status: null, additional: [{ ref: { ...ref, id: 'two', prNumber: 13 }, status: null }] };
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const show = (visible: boolean) => act(async () => root.render(
+      <SessionMenuPrLinks deviceId="d" sessionId="a" visible={visible} />,
+    ));
+    const press = (id: string) => act(async () => host.querySelector<HTMLElement>(`[data-testid="session.menuPr.${id}"]`)!.click());
+    const error = i18n.t('devices.glance.openFailed');
+    let finish!: () => void;
+    const first = new Promise<void>((resolve, reject) => {
+      finish = scenario === 'newer failure' ? resolve : () => reject(new Error('First attempt failed'));
+    });
+    prFixture.openURL.mockClear();
+    prFixture.openURL.mockReturnValueOnce(first);
+    try {
+      await show(true);
+      await press('one');
+      if (scenario === 'reopened menu') { await show(false); await show(true); }
+      let finishRetry!: () => void;
+      if (scenario === 'retry pending') {
+        prFixture.openURL.mockReturnValueOnce(new Promise<void>(resolve => { finishRetry = resolve; }));
+      } else if (scenario === 'newer failure') {
+        prFixture.openURL.mockRejectedValueOnce(new Error('Retry failed'));
+      }
+      await press(scenario === 'other row' ? 'two' : 'one');
+      await act(async () => { finish(); });
+      if (scenario === 'retry pending') await act(async () => { finishRetry(); });
+      expect(prFixture.openURL).toHaveBeenCalledTimes(2);
+      const hasError = scenario === 'newer failure' || scenario === 'other row';
+      expect(host.textContent?.includes(error)).toBe(hasError);
+      if (hasError) {
+        await press('one');
+        expect(host.textContent).not.toContain(error);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      prFixture.openURL.mockReset();
+      prFixture.value = null;
+      prStoreTesting.reset();
+    }
+  },
+);
+
 it('shows edited associations when returning from details to the primary menu', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   await i18n.changeLanguage('en');
