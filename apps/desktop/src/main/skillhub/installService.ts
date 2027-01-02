@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 import { stageIo } from './installStage.js';
+import {
+  renameWithTransientRetry,
+  TransientRetryAbortedError,
+  TransientRetrySourceChangedError,
+} from '../utils/renameWithTransientRetry.js';
 import { runInstallTransaction, type InstallTransactionGuard } from './installTransaction.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -186,7 +191,7 @@ async function movePersistentBackup(tempDir: string, skillName: string, userData
   await fs.promises.mkdir(root, { recursive: true });
   const dest = path.join(root, `${Date.now()}-${rand()}`);
   try {
-    await fs.promises.rename(tempDir, dest);
+    await renameWithTransientRetry(tempDir, dest, { assertCurrent: () => true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
     await fs.promises.cp(tempDir, dest, { recursive: true, verbatimSymlinks: true });
@@ -205,7 +210,7 @@ async function rollbackFinalSwitch(
     await fs.promises.rm(finalDir, { recursive: true, force: true });
   }
   if (state.backupDir) {
-    await fs.promises.rename(state.backupDir, finalDir);
+    await renameWithTransientRetry(state.backupDir, finalDir, { assertCurrent: () => true });
   }
 }
 
@@ -242,7 +247,7 @@ async function quarantineRolledBackInstall(finalDir: string, skillName: string):
     path.dirname(finalDir),
     `.xdt-rollback-registry-failed-${skillName}-${Date.now()}-${rand()}`,
   );
-  await fs.promises.rename(finalDir, dest);
+  await renameWithTransientRetry(finalDir, dest, { assertCurrent: () => true });
   return dest;
 }
 
@@ -759,13 +764,24 @@ export async function install(
       backupDir: null,
       finalDirCreated: false,
     };
+    const assertSwitchCurrent = async (): Promise<boolean> => {
+      if (
+        signal.aborted ||
+        (remoteGuard !== undefined && !(remoteGuard.current() && await remoteGuard.beforeCommit())) ||
+        !ports.canUseSkillHubCloud() ||
+        ports.getCurrentDataOwnerId() !== installOwnerId
+      ) {
+        return false;
+      }
+      return true;
+    };
     try {
       if (await pathExists(finalDir)) {
         const replaceDir = path.join(path.dirname(finalDir), `.xdt-replacing-${p.name}-${rand()}`);
-        await fs.promises.rename(finalDir, replaceDir);
+        await renameWithTransientRetry(finalDir, replaceDir, { assertCurrent: assertSwitchCurrent });
         rollbackState.backupDir = replaceDir;
         try {
-          await fs.promises.rename(stagingDir, finalDir);
+          await renameWithTransientRetry(stagingDir, finalDir, { assertCurrent: assertSwitchCurrent });
           rollbackState.finalDirCreated = true;
         } catch (err) {
           await rollbackFinalSwitch(finalDir, rollbackState).catch((restoreErr) => {
@@ -774,10 +790,17 @@ export async function install(
           throw err;
         }
       } else {
-        await fs.promises.rename(stagingDir, finalDir);
+        await renameWithTransientRetry(stagingDir, finalDir, { assertCurrent: assertSwitchCurrent });
         rollbackState.finalDirCreated = true;
       }
     } catch (err) {
+      if (err instanceof TransientRetryAbortedError && !(err instanceof TransientRetrySourceChangedError)) {
+        await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+        if (!checkAbort()) {
+          onProgress({ phase: 'failed', name: p.name, errorCode: 'CANCELLED', message: '已取消' });
+        }
+        return { success: false, errorCode: 'CANCELLED', message: '已取消' };
+      }
       const prefix = rollbackState.backupDir ? '安装失败，已尝试恢复旧目录' : '安装失败';
       const message = `${prefix}：${err instanceof Error ? err.message : String(err)}`;
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});

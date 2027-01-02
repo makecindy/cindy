@@ -1,4 +1,6 @@
 import { stageIo } from './installStage.js';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
+import { renameWithTransientRetry } from '../utils/renameWithTransientRetry.js';
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -153,13 +155,22 @@ async function readZipEntryLimited(
 
 async function moveDir(src: string, dst: string): Promise<void> {
   try {
-    await fs.promises.rename(src, dst);
+    await renameWithTransientRetry(src, dst, { assertCurrent: () => true });
     return;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
   }
   await fs.promises.cp(src, dst, { recursive: true, verbatimSymlinks: true });
   await fs.promises.rm(src, { recursive: true, force: true });
+}
+
+function renameSyncWin32Transient(from: string, to: string, beforeRename: () => void): void {
+  if (process.platform === 'win32') {
+    renameSyncWithRetry(from, to, true, beforeRename);
+    return;
+  }
+  beforeRename();
+  fs.renameSync(from, to);
 }
 
 async function movePersistentBackup(tempDir: string, skillName: string, userDataDir: string): Promise<void> {
@@ -463,11 +474,22 @@ export async function importLocalSkill(
     try {
       const current = fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false });
       if (publishedIdentity && directoryIdentity(current) === publishedIdentity && !fs.lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false })) {
-        fs.renameSync(finalDir, stagingDir);
+        renameSyncWin32Transient(finalDir, stagingDir, () => {
+          if (directoryIdentity(fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false })) !== publishedIdentity
+            || fs.lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false })) {
+            throw new Error('Published skill directory changed during rollback');
+          }
+        });
       }
       if (replaceDir && replacementIdentity && !fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false })
         && directoryIdentity(fs.lstatSync(replaceDir, { bigint: true, throwIfNoEntry: false })) === replacementIdentity) {
-        fs.renameSync(replaceDir, finalDir);
+        const backupDir = replaceDir;
+        renameSyncWin32Transient(backupDir, finalDir, () => {
+          if (fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false })
+            || directoryIdentity(fs.lstatSync(backupDir, { bigint: true, throwIfNoEntry: false })) !== replacementIdentity) {
+            throw new Error('Backup skill directory changed during rollback');
+          }
+        });
       }
       if (!publishedIdentity || directoryIdentity(fs.lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false })) === publishedIdentity) {
         await fs.promises.rm(stagingDir, { recursive: true, force: true });
@@ -522,10 +544,23 @@ export async function importLocalSkill(
         }
         replacementIdentity = directoryIdentity(existing);
         if (!replacementIdentity) throw new Error('Could not identify installed skill directory');
-        replaceDir = path.join(path.dirname(finalDir), `.xdt-replacing-${name}-${rand()}`);
-        fs.renameSync(finalDir, replaceDir);
+        const backupDir = path.join(path.dirname(finalDir), `.xdt-replacing-${name}-${rand()}`);
+        replaceDir = backupDir;
+        renameSyncWin32Transient(finalDir, backupDir, () => {
+          assertOwner();
+          if (directoryIdentity(fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false })) !== replacementIdentity
+            || fs.lstatSync(backupDir, { bigint: true, throwIfNoEntry: false })) {
+            throw new Error('Installed skill directory changed before replacement');
+          }
+        });
       }
-      fs.renameSync(stagingDir, finalDir);
+      renameSyncWin32Transient(stagingDir, finalDir, () => {
+        assertOwner();
+        if (directoryIdentity(fs.lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false })) !== stagingIdentity
+          || fs.lstatSync(finalDir, { bigint: true, throwIfNoEntry: false })) {
+          throw new Error('Skill directory changed before install switch');
+        }
+      });
       publishedIdentity = stagingIdentity;
     } catch (err) {
       await rollback();
