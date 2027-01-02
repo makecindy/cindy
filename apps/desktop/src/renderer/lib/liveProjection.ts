@@ -25,9 +25,8 @@ html, body, #root, [data-plugin-ui-element="workspace"] { height: 100vh !importa
   [data-scroll-container] pre { overflow-wrap: anywhere; white-space: pre-wrap; }
 }`;
 
-const canvasProbeSize = 32;
-const canvasConfirmMaxSide = 512;
 const browserCanvasAttribute = 'data-live-projection-browser-canvas';
+const preserveFrameAttribute = 'data-live-projection-preserve-frame';
 
 function isMirroredBrowserCanvas(node: Node) {
   return node.nodeType === Node.ELEMENT_NODE && (node as Element).hasAttribute(browserCanvasAttribute);
@@ -319,33 +318,6 @@ export function projectLiveView(host: Document, view: Document) {
   host.addEventListener('scroll', onScroll, true);
   host.addEventListener('input', onInput, true);
   const stopPanels = mirrorBrowserPanels(host, view);
-  let probe: HTMLCanvasElement | undefined;
-  function readsVisible(source: HTMLCanvasElement, width: number, height: number): boolean {
-    probe ??= view.createElement('canvas');
-    probe.width = width;
-    probe.height = height;
-    const context = probe.getContext('2d', { willReadFrequently: true });
-    if (!context) return true;
-    context.clearRect(0, 0, width, height);
-    context.drawImage(source, 0, 0, source.width, source.height, 0, 0, width, height);
-    const { data } = context.getImageData(0, 0, width, height);
-    for (let index = 3; index < data.length; index += 4) if (data[index]) return true;
-    return false;
-  }
-  function confirmSize(source: HTMLCanvasElement): [number, number] {
-    const scale = Math.min(1, canvasConfirmMaxSide / Math.max(source.width, source.height));
-    return [Math.max(1, Math.round(source.width * scale)), Math.max(1, Math.round(source.height * scale))];
-  }
-  function hasVisiblePixels(source: HTMLCanvasElement): boolean {
-    try {
-      return (
-        readsVisible(source, canvasProbeSize, canvasProbeSize) ||
-        readsVisible(source, ...confirmSize(source))
-      );
-    } catch {
-      return true;
-    }
-  }
   const tick = window.setInterval(() => {
     for (const canvas of canvases) {
       if (!canvas.isConnected) {
@@ -355,7 +327,9 @@ export function projectLiveView(host: Document, view: Document) {
       const copy = nodes.get(canvas) as HTMLCanvasElement;
       if (canvas.width && canvas.height && copy?.isConnected) {
         const context = copy.getContext('2d');
-        if (hasVisiblePixels(canvas)) context?.clearRect(0, 0, copy.width, copy.height);
+        if (!canvas.hasAttribute(preserveFrameAttribute)) {
+          context?.clearRect(0, 0, copy.width, copy.height);
+        }
         context?.drawImage(canvas, 0, 0);
       }
     }

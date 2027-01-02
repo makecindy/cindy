@@ -2062,6 +2062,7 @@ export function CindyCatSdfPet({
         ref={canvasRef}
         data-testid={testId}
         data-companion-cat-interactive={interactive ? 'true' : undefined}
+        data-live-projection-preserve-frame=""
         draggable={false}
         onDragStart={
           interactive
