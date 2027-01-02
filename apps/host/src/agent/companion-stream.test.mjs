@@ -8,9 +8,15 @@ import { setImmediate } from 'node:timers/promises';
 import { createCompanionHomeRegistry } from '../../../desktop/src/main/companion-cloud/homes.ts';
 import { createCompanionCloudState } from '../../../desktop/src/main/companion-cloud/state.ts';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.ts';
+import {
+  isBotInvitationPersistencePaused,
+  queueBotInvitation,
+  setBotInvitationRuntimeReady,
+} from '../../../desktop/src/main/maker-ipc/botInvitationCore.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { CompanionDeviceIdentityMismatch, createHostCompanionEntry } from './companion-entry.ts';
+import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { startHostCompanionRuntime } from './companion-runtime.ts';
 
@@ -1188,6 +1194,194 @@ test('companion-entry serves the remote create form and creates one buddy per re
 
   held = true;
   await assert.rejects(entry.get(context, { ref, client }), err => err?.code === 'NOT_FOUND');
+});
+
+test('projects breaker-paused ordinary invitations as failed with Retry in Host remote teammate resources', async t => {
+  const { default: Database } = await import('better-sqlite3');
+  const { drizzle } = await import('drizzle-orm/better-sqlite3');
+  const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-paused-'));
+  const sqlite = new Database(':memory:');
+  sqlite.exec(`
+    CREATE TABLE bot_profiles (
+      id TEXT PRIMARY KEY, display_name TEXT NOT NULL, description TEXT NOT NULL, avatar TEXT NOT NULL,
+      avatar_color TEXT NOT NULL, status TEXT NOT NULL, current_version INTEGER NOT NULL, hidden_at INTEGER,
+      pinned_at INTEGER, attention_at INTEGER, attention_reason TEXT, canonical_session_id TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE bot_profile_versions (
+      id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, version INTEGER NOT NULL, identity_source TEXT NOT NULL,
+      capabilities_json TEXT NOT NULL, created_at INTEGER NOT NULL
+    );
+    CREATE TABLE sessions (
+      id TEXT PRIMARY KEY, status TEXT NOT NULL
+    );
+    CREATE TABLE bot_session_links (
+      bot_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, archived_at INTEGER
+    );
+  `);
+  configureHostOwner({ userDataDir: profile, ownerId: 'companion-paused-fixture' });
+  configureAppDataDir(path.join(profile, 'app-data'));
+  let failWrites = true;
+  let failedAttempts = 0;
+  let onFailedAttempt;
+  const dbClient = {
+    drizzle: drizzle(sqlite),
+    async tx(name) {
+      if (failWrites && name === 'bots.updateProfile') {
+        failedAttempts += 1;
+        onFailedAttempt?.(failedAttempts);
+        throw new Error('UNIQUE constraint failed: bot_profile_versions.bot_id, bot_profile_versions.version');
+      }
+      return {};
+    },
+  };
+  setCurrentDbClient(dbClient, 'companion-paused-fixture');
+  setBotInvitationRuntimeReady({});
+  t.after(() => {
+    clearCurrentDbClient();
+    sqlite.close();
+    rmSync(profile, { recursive: true, force: true });
+  });
+
+  const retriedInvitations = [];
+  const resumedInvitationBotIds = [];
+  let remoteActors = [];
+  const entry = createHostCompanionEntry({
+    selfDeviceId: () => 'host-1',
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    async request(route) {
+      if (route === '/me') {
+        return { actor: { id: 'human-1' }, deviceId: 'host-1', capabilities: { companionHome: true } };
+      }
+      if (route === '/actors') return remoteActors;
+      throw new Error(`Unexpected route ${route}`);
+    },
+    async createCompanion() {},
+    async retryCompanionInvitation(botId, assertAccess) {
+      assertAccess();
+      retriedInvitations.push(botId);
+      queueBotInvitation(botId, {
+        createCanonicalSession: async () => null,
+        broadcastProfileChanged() {},
+      }, true, {
+        translate: key => key,
+        insertOpening: async () => ({}),
+      });
+    },
+    resumeCompanionInvitation(botId) {
+      resumedInvitationBotIds.push(botId);
+    },
+  });
+  t.after(() => entry.dispose());
+
+  const context = { controllerDeviceId: 'laptop-1' };
+  const client = { protocolVersion: 1, primitives: ['form', 'action'], locale: 'zh-CN' };
+  const requestId = 'request-paused-0123456789';
+  const botId = `bot_mobile_${(await import('node:crypto')).createHash('sha256')
+    .update(JSON.stringify([activeOwnerScopeKey(), context.controllerDeviceId, requestId]))
+    .digest('hex').slice(0, 40)}`;
+  sqlite.prepare(`INSERT INTO bot_profiles VALUES (?, 'Mochi', '', '', 'violet', 'active', 1, NULL, NULL, NULL, NULL, NULL, 1, 1)`)
+    .run(botId);
+  sqlite.prepare(`INSERT INTO bot_profile_versions VALUES (?, ?, 1, '', ?, 1)`)
+    .run(`${botId}-v1`, botId, JSON.stringify({ invitation: { id: 'inv-paused', stage: 'profile', locale: 'zh-CN', avatarRequested: false } }));
+
+  const beforePause = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  assert.deepEqual(beforePause.blocks?.find(block => block.id === 'invitation')?.data, { stage: 'profile' });
+  assert.equal(beforePause.actions, undefined);
+
+  const attempt1 = Promise.withResolvers();
+  const attempt2 = Promise.withResolvers();
+  const paused = Promise.withResolvers();
+  onFailedAttempt = count => {
+    if (count === 1) attempt1.resolve();
+    if (count === 2) attempt2.resolve();
+  };
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    queueBotInvitation(botId, {
+      createCanonicalSession: async () => null,
+      broadcastProfileChanged: ({ botId: id }) => {
+        if (id === botId && isBotInvitationPersistencePaused(botId, dbClient)) paused.resolve();
+      },
+    }, false, {
+      translate: key => key,
+      insertOpening: async () => ({}),
+    });
+    await attempt1.promise;
+    await flushMicrotasks();
+    t.mock.timers.tick(2_000);
+    await attempt2.promise;
+    await flushMicrotasks();
+    t.mock.timers.tick(10_000);
+    await paused.promise;
+  } finally {
+    t.mock.timers.reset();
+  }
+  assert.equal(isBotInvitationPersistencePaused(botId, dbClient), true);
+
+  const pausedList = await entry.list(context, { collectionId: 'teammates', client });
+  assert.equal(pausedList.items[0].ref.id, botId);
+  assert.notEqual(pausedList.items[0].revision, beforePause.revision);
+
+  const pausedResource = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  assert.equal(pausedResource.actions?.length, 1);
+  assert.deepEqual(pausedResource.blocks?.find(block => block.id === 'invitation')?.data, {
+    stage: 'failed',
+    operationActions: { 'retry-invitation': pausedResource.actions[0].id },
+  });
+
+  const createRef = { collectionId: 'teammates', kind: 'bot', id: 'create' };
+  const createForm = await entry.get(context, { ref: createRef, client });
+  await entry.invokeSettingsAction(context, {
+    client,
+    collectionId: 'teammates',
+    actionId: createForm.actions[0].id,
+    resourceRef: createRef,
+    input: { name: 'Mochi', avatarImageBase64: 'aW1n', requestId },
+  }, () => {});
+  assert.deepEqual(retriedInvitations, [botId]);
+  assert.deepEqual(resumedInvitationBotIds, []);
+
+  await flushMicrotasks();
+  assert.equal(isBotInvitationPersistencePaused(botId, dbClient), true);
+
+  const retryAgainResource = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  assert.equal(retryAgainResource.actions?.length, 1);
+  failWrites = false;
+  const retryResult = await entry.invokeSettingsAction(context, {
+    client,
+    collectionId: 'teammates',
+    resourceRef: { collectionId: 'teammates', kind: 'bot', id: botId },
+    actionId: retryAgainResource.actions[0].id,
+    input: {},
+  }, () => {});
+  assert.deepEqual(retryResult, { effects: [{ kind: 'refresh-collection', collectionId: 'teammates' }] });
+  assert.deepEqual(retriedInvitations, [botId, botId]);
+  assert.equal(isBotInvitationPersistencePaused(botId, dbClient), false);
+
+  await assert.rejects(entry.invokeSettingsAction(context, {
+    client,
+    collectionId: 'teammates',
+    resourceRef: { collectionId: 'teammates', kind: 'bot', id: botId },
+    actionId: retryAgainResource.actions[0].id,
+    input: {},
+  }, () => {}), err => err?.code === 'PRECONDITION_FAILED');
+
+  sqlite.prepare(`INSERT INTO sessions VALUES ('session-avatar', 'active')`).run();
+  sqlite.prepare(`INSERT INTO bot_session_links VALUES (?, 'session-avatar', 'canonical', NULL)`).run(botId);
+  sqlite.prepare(`UPDATE bot_profiles SET canonical_session_id = 'session-avatar' WHERE id = ?`).run(botId);
+  sqlite.prepare(`UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?`)
+    .run(JSON.stringify({ invitation: { id: 'inv-avatar', stage: 'avatar', locale: 'zh-CN', avatarRequested: false } }), botId);
+  remoteActors = [{ id: 'actor-1', kind: 'bot', externalId: botId, name: 'Mochi', homeDeviceId: 'host-1' }];
+  entry.invalidate();
+  const avatarReady = await entry.get(context, { ref: { collectionId: 'teammates', kind: 'bot', id: botId }, client });
+  assert.equal(Boolean(avatarReady.blocks?.some(block => block.id === 'invitation')), false);
+  assert.equal(avatarReady.links.some(link =>
+    link.rel === 'conversation' && link.target.kind === 'session' && link.target.sessionId === 'session-avatar'), true);
 });
 
 for (const [randomness, wait] of [[0, 1_000], [0.5, 5_500], [1, 10_000]]) {

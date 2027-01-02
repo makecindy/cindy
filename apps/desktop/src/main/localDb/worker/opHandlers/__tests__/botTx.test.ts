@@ -1461,4 +1461,39 @@ describe('Bot named worker transactions', () => {
     expect(db.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'clr-archived-clear-s1' AND role = 'context_rebuild'").pluck().get()).toBe(0);
   });
 
+  it('reconciles next version past existing higher bot_profile_versions rows while keeping optimistic locking', () => {
+    const h = savedModelFixture();
+    db.prepare(`INSERT INTO bot_profile_versions
+      (id, bot_id, version, identity_source, capabilities_json, created_at)
+      VALUES ('saved-bot:v2', 'saved-bot', 2, 'identity', '{"model":"v2"}', 2),
+             ('saved-bot:v3', 'saved-bot', 3, 'identity', '{"model":"v3"}', 3)`).run();
+
+    expect(() => h.save('permanent', 3)).toThrowError(expect.objectContaining({ code: 'PRECONDITION_FAILED' }));
+    expect(db.prepare("SELECT current_version FROM bot_profiles WHERE id = 'saved-bot'").pluck().get()).toBe(1);
+
+    expect(tx(db, { name: 'bots.updateProfile', args: {
+      id: 'saved-bot',
+      expectedCurrentVersion: 1,
+      profileContentChanged: true,
+      identitySource: 'identity-v4',
+      capabilitiesJson: JSON.stringify({ modelChain: [{ harness: 'codex', model: 'permanent', providerId: 'connected-custom', effort: 'high', fastMode: false }] }),
+      now: 4,
+    } })).toEqual({ currentVersion: 4 });
+
+    expect(db.prepare("SELECT current_version FROM bot_profiles WHERE id = 'saved-bot'").pluck().get()).toBe(4);
+    expect(db.prepare("SELECT id, version, identity_source AS identity FROM bot_profile_versions WHERE bot_id = 'saved-bot' AND version = 4").get())
+      .toEqual({ id: 'saved-bot:v4', version: 4, identity: 'identity-v4' });
+    expect(db.prepare("SELECT profile_version FROM bot_session_links WHERE bot_id = 'saved-bot'").pluck().get()).toBe(4);
+    expect(JSON.parse(h.readBaseline()!)).toMatchObject({ pendingBotProfileVersion: 4 });
+
+    expect(tx(db, { name: 'bots.updateProfile', args: {
+      id: 'saved-bot',
+      expectedCurrentVersion: 4,
+      profileContentChanged: true,
+      identitySource: 'identity-v5',
+      capabilitiesJson: JSON.stringify({ modelChain: [{ harness: 'codex', model: 'next', providerId: 'connected-custom', effort: 'high', fastMode: false }] }),
+      now: 5,
+    } })).toEqual({ currentVersion: 5 });
+  });
+
 });

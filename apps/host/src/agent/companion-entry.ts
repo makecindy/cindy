@@ -12,6 +12,7 @@ import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-
 import type { CompanionAutomationRestoreIssue } from '../../../desktop/src/main/companion-cloud/types.js';
 import { COMPANION_AUTOMATION_PREFIX } from '../../../desktop/src/main/companion-cloud/uploader.js';
 import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { projectBotInvitationProgress } from '../../../desktop/src/main/maker-ipc/botInvitationCore.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
@@ -344,7 +345,7 @@ export function createHostCompanionEntry(ports: {
     scope: ReadScope,
     registeredActors: readonly CompanionRuntimeActor[],
     botId?: string,
-  ): Promise<Array<BotRemoteResourceSource & { ordinaryInvitation: boolean }>> {
+  ): Promise<Array<BotRemoteResourceSource & { ordinaryInvitation: boolean; rawInvitationStage: BotInvitationProgress['stage'] }>> {
     const unavailableIds = unavailableCloudActorIds(registeredActors, scope.self);
     if (botId !== undefined && unavailableIds.has(botId)) return [];
     const rows = await scope.db.client.drizzle.select({
@@ -373,7 +374,14 @@ export function createHostCompanionEntry(ports: {
       if (unavailableIds.has(profile.id)) return [];
       const capabilities = parseCapabilities(profile.capabilitiesJson);
       if (!capabilities.ok) return [];
-      const invitation = botInvitationProgress(capabilities.value.invitation);
+      const rawInvitation = botInvitationProgress(capabilities.value.invitation);
+      if (!rawInvitation || rawInvitation.stage === 'ready') return [];
+      const invitation = projectBotInvitationProgress(
+        profile.id,
+        rawInvitation,
+        scope.db.client,
+        scope.owner,
+      );
       if (!invitation || invitation.stage === 'ready') return [];
       return [{
         id: profile.id,
@@ -383,6 +391,7 @@ export function createHostCompanionEntry(ports: {
         avatarColor: profile.avatarColor,
         status: profile.status,
         invitation,
+        rawInvitationStage: rawInvitation.stage,
         ordinaryInvitation: isOrdinaryInvitation(capabilities.value),
         lastMessagePreview: null,
         lastMessageAt: null,
@@ -393,7 +402,7 @@ export function createHostCompanionEntry(ports: {
         activityAt: profile.updatedAt,
         currentVersion: profile.currentVersion,
         updatedAt: profile.updatedAt,
-      } satisfies BotRemoteResourceSource & { ordinaryInvitation: boolean }];
+      } satisfies BotRemoteResourceSource & { ordinaryInvitation: boolean; rawInvitationStage: BotInvitationProgress['stage'] }];
     });
   }
 
@@ -427,7 +436,7 @@ export function createHostCompanionEntry(ports: {
     botId?: string;
   } = {}): Promise<{
     ready: Array<BotRemoteResourceSource & { actorId: string }>;
-    pending: Array<BotRemoteResourceSource & { ordinaryInvitation: boolean }>;
+    pending: Array<BotRemoteResourceSource & { ordinaryInvitation: boolean; rawInvitationStage: BotInvitationProgress['stage'] }>;
     registeredActors: CompanionRuntimeActor[];
   }> {
     const scope = readScope();
@@ -461,7 +470,7 @@ export function createHostCompanionEntry(ports: {
       if (pending.length) {
         pending = pending.flatMap(source => {
           const canonicalSessionId = ownActors.has(source.id) ? canonical.get(source.id) : undefined;
-          if (canonicalSessionId && source.invitation?.stage === 'avatar') return [];
+          if (canonicalSessionId && source.rawInvitationStage === 'avatar') return [];
           return [canonicalSessionId ? { ...source, canonicalSessionId } : source];
         });
       }
@@ -598,7 +607,14 @@ export function createHostCompanionEntry(ports: {
           hiddenAt: profile.hiddenAt,
           currentVersion: profile.currentVersion,
           capabilitiesValid: capabilities.ok,
-          invitation: capabilities.ok ? (botInvitationProgress(capabilities.value.invitation) ?? null) : null,
+          invitation: capabilities.ok
+            ? (projectBotInvitationProgress(
+                profile.id,
+                botInvitationProgress(capabilities.value.invitation),
+                scope.db.client,
+                scope.owner,
+              ) ?? null)
+            : null,
           ordinaryInvitation: capabilities.ok && isOrdinaryInvitation(capabilities.value),
           canonicalLinkSessionId: link?.sessionId ?? null,
           hasActiveCanonicalSession: Boolean(link && link.sessionStatus === 'active'),
