@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginTaskPreferences } from '@cindy/device-link';
-import { RemotePluginPreferences } from '../remotePluginPreferences';
+import { RemotePluginPreferences, type RemotePluginPreferenceSidebar } from '../remotePluginPreferences';
 import type { InstalledGhost } from '../../../shared/ghost';
 
 function fixture() {
@@ -44,9 +44,10 @@ function fixture() {
     },
     sidebar: {
       read: vi.fn(() => visible),
-      write: vi.fn(async (...[, value, check]: [string, boolean, () => void]) => {
-        check();
+      write: vi.fn<RemotePluginPreferenceSidebar['write']>(async (_id, value, guard) => {
+        guard.assertWritable();
         visible = value;
+        guard.assertResultCurrent();
       }),
     },
   };

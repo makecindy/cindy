@@ -486,11 +486,17 @@ function broadcastHiddenMainViewGhostIdsChanged(
   );
 }
 
-export function broadcastSidebarSettingsFromFile(): void {
+export function broadcastSidebarSettingsFromFile(reason: 'settings-changed' | 'host-attached' = 'settings-changed'): void {
   if (isAppSessionBoundaryPending() || sidebarStoreAccessResult() === 'blocked') return;
   const snapshot = loadSidebarSettingsSnapshot();
   if (currentStore().isUnreadable()) return;
   const owner = { dataOwnerId: snapshot.dataOwnerId, ownerGeneration: snapshot.ownerGeneration };
+  if (reason === 'host-attached') {
+    if (snapshot.pinnedOrderIsAuthoritative) broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
+    platform.broadcast('sidebar-settings:hidden-project-keys-changed', snapshot.hiddenProjectKeys, owner, 'trusted');
+    broadcastHiddenMainViewGhostIdsChanged(snapshot.hiddenMainViewGhostIds, owner);
+    return;
+  }
   broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
   const previous = pushedHiddenProjectKeys?.scopeKey === activeOwnerScopeKey() ? pushedHiddenProjectKeys.projectKeys : null;
   const hiddenChanged = !previous || !sameStringArray(previous, snapshot.hiddenProjectKeys);
@@ -498,7 +504,12 @@ export function broadcastSidebarSettingsFromFile(): void {
   broadcastHiddenMainViewGhostIdsChanged(snapshot.hiddenMainViewGhostIds, owner);
 }
 
-export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
+export interface SidebarWriteGuard {
+  assertWritable: () => void;
+  assertResultCurrent?: () => void;
+}
+
+export async function savePinnedOrder(rawRequest: unknown, guard?: SidebarWriteGuard): Promise<string[]> {
   const request = requireWriteRequest(rawRequest);
   const mutation = requirePinnedMutation(request.mutation);
   assertRequestedOwner(request);
@@ -523,9 +534,10 @@ export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
         );
         changed = !sameStringArray(current.value.pinnedOrder, nextOrder);
         return { pinnedOrder: nextOrder };
-      }, SIDEBAR_WRITE_OPTIONS),
+      }, { ...SIDEBAR_WRITE_OPTIONS, assertWritable: guard?.assertWritable }),
     );
     assertScopeCurrent(scopeKey);
+    guard?.assertResultCurrent?.();
   } catch (err) {
     if (isIpcError(err)) throw err;
     if (activeOwnerScopeKey() !== scopeKey || isAppSessionBoundaryPending()) {
@@ -558,7 +570,7 @@ export async function setLocalProjectHidden(
   return setProjectHidden({ ...ownerStamp, projectKey: normalizeProjectKey(workingDir), hidden }, assertCurrent);
 }
 
-export async function setProjectHidden(rawRequest: unknown, guard?: (() => void) | { assertWritable: () => void },
+export async function setProjectHidden(rawRequest: unknown, guard?: (() => void) | SidebarWriteGuard,
   settlement?: { show: string[]; publish(hiddenKeys: readonly string[]): void }): Promise<boolean> {
   const assertWritable = typeof guard === 'object' ? guard.assertWritable : undefined;
   const assertCurrent = typeof guard === 'function' ? guard : assertWritable;
@@ -620,6 +632,7 @@ export async function setProjectHidden(rawRequest: unknown, guard?: (() => void)
     );
     if (settlement && changed) nextSettings = store.readState().value;
     assertScopeCurrent(scopeKey);
+    if (typeof guard === 'object') guard.assertResultCurrent?.();
   } catch (err) {
     if (isIpcError(err)) throw err;
     if (activeOwnerScopeKey() !== scopeKey || isAppSessionBoundaryPending()) {
@@ -637,9 +650,9 @@ export async function setProjectHidden(rawRequest: unknown, guard?: (() => void)
 
 export async function setMainViewHidden(
   rawRequest: unknown,
-  assertCurrent?: () => void,
+  guard?: SidebarWriteGuard,
 ): Promise<string[]> {
-  assertCurrent?.();
+  guard?.assertWritable();
   const request = requireWriteRequest(rawRequest);
   const ghostId = requireGhostId(request.ghostId);
   if (typeof request.hidden !== 'boolean') {
@@ -659,7 +672,6 @@ export async function setMainViewHidden(
   try {
     nextSettings = await enqueueWrite(scopeKey, () =>
       store.updateAtomic((current) => {
-        assertCurrent?.();
         requireSidebarStoreAccess({ rejectSnapshotChange: true });
         const currentIds = current.value.hiddenMainViewGhostIds;
         const alreadyHidden = currentIds.includes(ghostId);
@@ -673,9 +685,10 @@ export async function setMainViewHidden(
             ? [...currentIds, ghostId]
             : currentIds.filter((entry) => entry !== ghostId),
         };
-      }, SIDEBAR_WRITE_OPTIONS),
+      }, { ...SIDEBAR_WRITE_OPTIONS, assertWritable: guard?.assertWritable }),
     );
     assertScopeCurrent(scopeKey);
+    guard?.assertResultCurrent?.();
   } catch (err) {
     if (isIpcError(err)) throw err;
     if (activeOwnerScopeKey() !== scopeKey || isAppSessionBoundaryPending()) {
@@ -693,10 +706,10 @@ export async function setMainViewHidden(
 export async function setLocalMainViewHidden(
   ghostId: string,
   hidden: boolean,
-  assertCurrent: () => void,
+  guard: Required<SidebarWriteGuard>,
 ): Promise<void> {
   const { dataOwnerId, ownerGeneration } = loadSidebarSettingsSnapshot();
-  await setMainViewHidden({ dataOwnerId, ownerGeneration, ghostId, hidden }, assertCurrent);
+  await setMainViewHidden({ dataOwnerId, ownerGeneration, ghostId, hidden }, guard);
 }
 
 type SidebarPathState = 'missing' | 'regular-file' | 'blocked';

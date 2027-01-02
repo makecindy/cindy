@@ -6,6 +6,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { buildManualPinnedReorder } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
+import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
+import type { RemotePluginPreferenceSnapshot } from '../../shared/pluginPreferences.js';
+import { bindRosterCallback } from '../cindy-brain/__tests__/rosterCallbackFixture.js';
+import { RemotePluginManagement } from '../cindy-brain/remotePluginManagement.js';
+import { RemotePluginPreferences } from '../cindy-brain/remotePluginPreferences.js';
+
 type TestMode = 'signed-out' | 'local' | 'cloud';
 
 const harness = vi.hoisted(() => ({
@@ -681,6 +687,465 @@ describe('sidebarSettingsStore', () => {
     );
     expect(harness.untrustedSend).not.toHaveBeenCalled();
     expect(harness.destroyedSend).not.toHaveBeenCalled();
+  });
+
+  it('persists delegated sidebar writes and broadcasts the window owner stamp', async () => {
+    const { registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    const windowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+    const attachment = new AbortController().signal;
+    registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+    const projectKey = 'local:/workspace/alpha';
+    const pinnedOrder = [`project:${projectKey}`];
+    const hiddenProjectKeys = [projectKey];
+
+    expect(loadSnapshot()).toMatchObject(windowOwner);
+    expect(loadSnapshot()).not.toHaveProperty('attachment');
+    await expect(hiddenHandler({ ...windowOwner, projectKey, hidden: true })).resolves.toBe(true);
+    await expect(pinnedHandler({
+      ...windowOwner,
+      mutation: { kind: 'promote', entryId: pinnedOrder[0] },
+    })).resolves.toEqual(pinnedOrder);
+
+    expect(JSON.parse(fs.readFileSync(ownerFile(), 'utf-8'))).toMatchObject({ pinnedOrder, hiddenProjectKeys });
+    expect(loadSnapshot()).toMatchObject({ ...windowOwner, pinnedOrder, hiddenProjectKeys });
+    for (const send of [harness.send, harness.sendSecond]) {
+      expect(send).toHaveBeenCalledWith('sidebar-settings:hidden-project-keys-changed', hiddenProjectKeys, windowOwner);
+      expect(send).toHaveBeenCalledWith('sidebar-settings:pinned-order-changed', pinnedOrder, windowOwner);
+    }
+  });
+
+  it('restores hidden and pinned settings in windows that read during a Host disconnect', async () => {
+    const { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    const windowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+    const initialAttachment = new AbortController();
+    let attachment = initialAttachment.signal;
+    registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+    const projectKey = 'local:/workspace/alpha';
+    const pinnedOrder = ['project:local:/workspace/beta'];
+    await hiddenHandler({ ...windowOwner, projectKey, hidden: true });
+    await pinnedHandler({ ...windowOwner, mutation: { kind: 'promote', entryId: pinnedOrder[0] } });
+    const persisted = fs.readFileSync(ownerFile(), 'utf-8');
+    expect(JSON.parse(persisted)).toMatchObject({ pinnedOrder, hiddenProjectKeys: [projectKey] });
+    harness.send.mockClear();
+    harness.sendSecond.mockClear();
+
+    initialAttachment.abort();
+    expect(loadSnapshot()).toBeNull();
+    broadcastSidebarSettingsFromFile('host-attached');
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.sendSecond).not.toHaveBeenCalled();
+
+    attachment = new AbortController().signal;
+    broadcastSidebarSettingsFromFile('host-attached');
+    for (const send of [harness.send, harness.sendSecond]) {
+      expect(send.mock.calls).toEqual([
+        ['sidebar-settings:pinned-order-changed', pinnedOrder, windowOwner],
+        ['sidebar-settings:hidden-project-keys-changed', [projectKey], windowOwner],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', [], windowOwner],
+      ]);
+    }
+    expect(fs.readFileSync(ownerFile(), 'utf-8')).toBe(persisted);
+  });
+
+  it('leaves legacy pin migration available when a Host attachment has no saved pin order', async () => {
+    const { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    const windowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+    const attachment = new AbortController().signal;
+    registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+    const projectKey = 'local:/workspace/alpha';
+    await hiddenHandler({ ...windowOwner, projectKey, hidden: true });
+    harness.send.mockClear();
+    harness.sendSecond.mockClear();
+
+    broadcastSidebarSettingsFromFile('host-attached');
+
+    expect(loadSnapshot().pinnedOrderIsAuthoritative).toBe(false);
+    for (const send of [harness.send, harness.sendSecond]) {
+      expect(send.mock.calls).toEqual([
+        ['sidebar-settings:hidden-project-keys-changed', [projectKey], windowOwner],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', [], windowOwner],
+      ]);
+    }
+  });
+
+  it('replays only the current attached owner’s readable main-view state', async () => {
+    const { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    let windowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+    const attachment = new AbortController().signal;
+    registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+    const oldFile = ownerFile();
+    const oldBytes = JSON.stringify({ hiddenMainViewGhostIds: ['old-owner-view'] });
+    fs.mkdirSync(path.dirname(oldFile), { recursive: true });
+    fs.writeFileSync(oldFile, oldBytes);
+
+    harness.boundaryPending = true;
+    broadcastSidebarSettingsFromFile('host-attached');
+    harness.boundaryPending = false;
+    setSession('cloud', 'owner-b');
+    const currentFile = ownerFile();
+    const newBytes = JSON.stringify({ hiddenMainViewGhostIds: ['current-owner-view'] });
+    fs.mkdirSync(path.dirname(currentFile), { recursive: true });
+    fs.writeFileSync(currentFile, newBytes);
+    broadcastSidebarSettingsFromFile('host-attached');
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.sendSecond).not.toHaveBeenCalled();
+
+    windowOwner = request({ ownerGeneration: windowOwner.ownerGeneration + 1 });
+    fs.writeFileSync(currentFile, '{');
+    broadcastSidebarSettingsFromFile('host-attached');
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.sendSecond).not.toHaveBeenCalled();
+
+    fs.writeFileSync(currentFile, newBytes);
+    broadcastSidebarSettingsFromFile('host-attached');
+    for (const send of [harness.send, harness.sendSecond]) {
+      expect(send.mock.calls).toEqual([
+        ['sidebar-settings:hidden-project-keys-changed', [], windowOwner],
+        ['sidebar-settings:hidden-main-view-ghost-ids-changed', ['current-owner-view'], windowOwner],
+      ]);
+    }
+    expect(fs.readFileSync(oldFile, 'utf-8')).toBe(oldBytes);
+    expect(fs.readFileSync(currentFile, 'utf-8')).toBe(newBytes);
+    expect(harness.untrustedSend).not.toHaveBeenCalled();
+    expect(harness.destroyedSend).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current local preference claim during a Host disconnect and fences shared writes', async () => {
+    const { registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    const localOwner = request({});
+    const windowOwner = { ...localOwner, ownerGeneration: localOwner.ownerGeneration + 1 };
+    let attachment: AbortSignal | undefined = new AbortController().signal;
+    registerSidebarSettingsIpc(() => attachment ? { ...windowOwner, attachment } : null);
+    expect(claimLegacyRendererOwner()).toMatchObject({ ...localOwner, claimed: true });
+    const markerPath = path.join(harness.root, sidebarTesting.LEGACY_RENDERER_OWNER_MARKER_FILE);
+    const persistedMarker = fs.readFileSync(markerPath, 'utf-8');
+    const projectKey = 'local:/workspace/alpha';
+    await hiddenHandler({ ...windowOwner, projectKey, hidden: true });
+    const persistedSettings = fs.readFileSync(ownerFile(), 'utf-8');
+
+    attachment = undefined;
+    harness.sharedLegacyExclusive = false;
+    expect(claimLegacyRendererOwner()).toMatchObject({ ...localOwner, claimed: true, canInitialize: false });
+    expect(loadSnapshot()).toBeNull();
+    await expect(hiddenHandler({ ...windowOwner, projectKey, hidden: false })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(pinnedHandler({
+      ...windowOwner,
+      mutation: { kind: 'promote', entryId: `project:${projectKey}` },
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(fs.readFileSync(ownerFile(), 'utf-8')).toBe(persistedSettings);
+
+    harness.boundaryPending = true;
+    expect(claimLegacyRendererOwner()).toMatchObject({ claimed: false, canInitialize: false });
+    harness.boundaryPending = false;
+    setSession('cloud', 'owner-b');
+    expect(claimLegacyRendererOwner()).toMatchObject({ dataOwnerId: 'owner-b', claimed: false, canInitialize: false });
+    expect(fs.readFileSync(markerPath, 'utf-8')).toBe(persistedMarker);
+  });
+
+  it('rejects a stale delegated window stamp and a request from the previous account', async () => {
+    const { registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    let windowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+    const attachment = new AbortController().signal;
+    registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+    const hidden = { projectKey: 'local:/workspace/alpha', hidden: true };
+    const staleWindowRequest = { ...windowOwner, ...hidden };
+    windowOwner = { ...windowOwner, ownerGeneration: windowOwner.ownerGeneration + 1 };
+
+    await expect(hiddenHandler(staleWindowRequest)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    const previousAccountRequest = { ...windowOwner, ...hidden };
+    setSession('cloud', 'owner-b');
+    await expect(hiddenHandler(previousAccountRequest)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    windowOwner = request({ ownerGeneration: windowOwner.ownerGeneration + 1 });
+    await expect(hiddenHandler(previousAccountRequest)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(fs.existsSync(ownerFile('owner-a'))).toBe(false);
+    expect(fs.existsSync(ownerFile('owner-b'))).toBe(false);
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.sendSecond).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pin after a window generation change', pinnedHandler, { mutation: { kind: 'promote', entryId: 'project:local:/workspace/alpha' } }, 'generation'],
+    ['hide after a window generation change', hiddenHandler, { projectKey: 'local:/workspace/alpha', hidden: true }, 'generation'],
+    ['hide after reattaching with the same window stamp', hiddenHandler, { projectKey: 'local:/workspace/alpha', hidden: true }, 'attachment'],
+  ] as const)('rejects a waiting delegated %s', async (_scenario, handler, mutation, changed) => {
+    const { registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+    const localOwner = request({});
+    const originalWindowOwner = request({ ownerGeneration: localOwner.ownerGeneration + 1 });
+    let windowOwner = originalWindowOwner;
+    const originalAttachment = new AbortController();
+    let attachment = originalAttachment;
+    registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment: attachment.signal }));
+    const file = ownerFile();
+    const lock = `${file}.lock`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{}', 'utf-8');
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: Date.now() }), 'utf-8');
+    const open = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof open>) => {
+      try {
+        return await open(...args);
+      } catch (error) {
+        if (args[0] === lock && args[1] === 'wx' && (error as NodeJS.ErrnoException).code === 'EEXIST') {
+          if (changed === 'attachment') {
+            attachment.abort();
+            attachment = new AbortController();
+          } else {
+            windowOwner = { ...windowOwner, ownerGeneration: windowOwner.ownerGeneration + 1 };
+          }
+          fs.unlinkSync(lock);
+        }
+        throw error;
+      }
+    });
+
+    await expect(handler({ ...windowOwner, ...mutation })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(request({})).toEqual(localOwner);
+    expect(windowOwner.ownerGeneration).toBe(originalWindowOwner.ownerGeneration + (changed === 'generation' ? 1 : 0));
+    expect(originalAttachment.signal.aborted).toBe(changed === 'attachment');
+    expect(fs.readFileSync(file, 'utf-8')).toBe('{}');
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(harness.sendSecond).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    {
+      setting: 'pin',
+      write: pinnedHandler,
+      payload: { mutation: { kind: 'promote', entryId: 'project:local:/workspace/alpha' } },
+      field: 'pinnedOrder',
+      initial: {},
+      value: ['project:local:/workspace/alpha'],
+    },
+    {
+      setting: 'main-view hide',
+      write: mainViewHiddenHandler,
+      payload: { ghostId: 'fixture-main-view', hidden: true },
+      field: 'hiddenMainViewGhostIds',
+      initial: {},
+      value: ['fixture-main-view'],
+    },
+    {
+      setting: 'main-view show',
+      write: mainViewHiddenHandler,
+      payload: { ghostId: 'fixture-main-view', hidden: false },
+      field: 'hiddenMainViewGhostIds',
+      initial: { hiddenMainViewGhostIds: ['fixture-main-view'] },
+      value: [],
+    },
+  ])('acknowledging a committed $setting mutation', ({ write, payload, field, initial, value }) => {
+    it.each(['disconnect', 'generation change', 'account switch'] as const)(
+      'fences the result after a %s during lock release',
+      async (transition) => {
+        const { broadcastSidebarSettingsFromFile, registerSidebarSettingsIpc } = await import('../sidebarSettingsStore');
+        const originalWindowOwner = request({ ownerGeneration: harness.session.generation + 1 });
+        let windowOwner = originalWindowOwner;
+        const connection = new AbortController();
+        let attachment = connection.signal;
+        registerSidebarSettingsIpc(() => ({ ...windowOwner, attachment }));
+        const file = ownerFile();
+        const lock = `${file}.lock`;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, JSON.stringify(initial));
+        let valueAtRelease: unknown = null;
+        const rename = fs.promises.rename;
+        vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+          if (from === lock && String(to).startsWith(`${lock}.release-`)) {
+            valueAtRelease = JSON.parse(fs.readFileSync(file, 'utf-8'));
+            connection.abort();
+            if (transition === 'account switch') setSession('cloud', 'owner-b');
+            if (transition !== 'disconnect') {
+              windowOwner = request({ ownerGeneration: originalWindowOwner.ownerGeneration + 1 });
+            }
+          }
+          return rename(from, to);
+        });
+
+        const result = await write({ ...originalWindowOwner, ...payload }).then(
+          response => ({ response }),
+          (error: unknown) => ({ error }),
+        );
+
+        expect(valueAtRelease).toMatchObject({ [field]: value });
+        expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual(valueAtRelease);
+        expect(fs.existsSync(lock)).toBe(false);
+        expect(fs.existsSync(ownerFile('owner-b'))).toBe(false);
+        expect(harness.send).not.toHaveBeenCalled();
+        expect(harness.sendSecond).not.toHaveBeenCalled();
+        if (transition === 'disconnect') {
+          expect(result).toEqual({ response: value });
+          expect(loadSnapshot()).toBeNull();
+          attachment = new AbortController().signal;
+          broadcastSidebarSettingsFromFile('host-attached');
+          const channel = field === 'pinnedOrder'
+            ? 'sidebar-settings:pinned-order-changed'
+            : 'sidebar-settings:hidden-main-view-ghost-ids-changed';
+          for (const send of [harness.send, harness.sendSecond]) {
+            expect(send).toHaveBeenCalledWith(channel, value, originalWindowOwner);
+          }
+          expect(harness.untrustedSend).not.toHaveBeenCalled();
+          expect(harness.destroyedSend).not.toHaveBeenCalled();
+          expect(loadSnapshot()).toMatchObject({ ...originalWindowOwner, [field]: value });
+          expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual(valueAtRelease);
+        } else {
+          expect(result).toMatchObject({ error: { code: 'PRECONDITION_FAILED' } });
+        }
+      },
+    );
+  });
+
+  describe('remote sidebar visibility through the Desktop ports', () => {
+    const id = 'sample';
+    const hiddenChannel = 'sidebar-settings:hidden-main-view-ghost-ids-changed';
+
+    async function fixture() {
+      const { loadSidebarSettingsSnapshot, setLocalMainViewHidden } = await import('../sidebarSettingsStoreCore.js');
+      const desktopSidebar = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'sidebar', {
+        loadSidebarSettingsSnapshot, setLocalMainViewHidden,
+      });
+      const sidebar = bindRosterCallback(new URL('../cindy-brain/index.ts', import.meta.url), 'sidebar', {
+        requireRemotePluginManagementServices: () => ({ sidebar: desktopSidebar }),
+      });
+      const ghost: InstalledGhost = {
+        manifest: { schemaVersion: 3, minCindyVersion: '0.1.61', id, name: 'Sample', kind: 'chip',
+          entry: 'main.js', version: '1.0.0', mainView: { html: 'main.html' } },
+        dir: path.join(harness.root, id),
+        namespace: null, namespaceState: 'confirmed', enabled: true,
+        approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+      };
+      const file = ownerFile();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '{}');
+      let revoked = false;
+      const capture = () => {
+        const owner = request({});
+        return () => !revoked && !harness.boundaryPending &&
+          owner.dataOwnerId === harness.session.dataOwnerId && owner.ownerGeneration === harness.session.generation;
+      };
+      const service = new RemotePluginManagement({
+        list: () => [ghost],
+        capture, captureReceipt: capture,
+        setEnabled: vi.fn(), uninstall: vi.fn(),
+        preferences: new RemotePluginPreferences({
+          auxiliaryModelLabel: () => null,
+          tasks: { read: vi.fn(), update: vi.fn() },
+          sidebar,
+        }),
+      });
+      const expectedInstalledApproval = ghostInstallApprovalToken(ghost.approval);
+      async function invoke(actionId: string, input: Record<string, unknown> = {}) {
+        const response = await service.invoke('fixture-desktop', {
+          collectionId: 'plugins',
+          actionId,
+          input: { ...input, expectedInstalledApproval },
+          client: { protocolVersion: 1, primitives: ['action'] },
+          resourceRef: { collectionId: 'plugins', kind: 'plugin', id },
+        });
+        return response.result as RemotePluginPreferenceSnapshot;
+      }
+      return {
+        file, lock: `${file}.lock`,
+        read: () => invoke('management:preferences'),
+        write: (visible: boolean, expectedRevision: string) =>
+          invoke('management:preferences-set', { kind: 'sidebar', visible, expectedRevision }),
+        revoke: () => { revoked = true; },
+      };
+    }
+
+    it.each([false, true])('returns a new revision and broadcasts after persisting visible=%s', async (visible) => {
+      const f = await fixture();
+      if (visible) fs.writeFileSync(f.file, JSON.stringify({ hiddenMainViewGhostIds: [id] }));
+      const initial = await f.read();
+      expect(initial.sidebarVisible).toBe(!visible);
+      const hidden = visible ? [] : [id];
+      let hiddenAtRelease: string[] | undefined;
+      const rename = fs.promises.rename;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (from === f.lock && String(to).startsWith(`${f.lock}.release-`)) {
+          hiddenAtRelease = JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds;
+        }
+        return rename(from, to);
+      });
+
+      const result = await f.write(visible, initial.revision).then(value => ({ value }), error => ({ error: error.code }));
+      expect(hiddenAtRelease).toEqual(hidden);
+      expect(JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds).toEqual(hidden);
+      const expected = await f.read();
+      expect(result).toEqual({ value: expected });
+      expect(expected.sidebarVisible).toBe(visible);
+      expect(expected.revision).not.toBe(initial.revision);
+      expect(harness.send.mock.calls).toEqual([[hiddenChannel, hidden, request({})]]);
+      expect(harness.sendSecond.mock.calls).toEqual(harness.send.mock.calls);
+      await expect(f.write(!visible, initial.revision)).rejects.toThrow('PLUGIN_SETTINGS_CHANGED');
+      expect(JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds).toEqual(hidden);
+      expect(harness.send).toHaveBeenCalledOnce();
+    });
+
+    it('lets only the first concurrent write consume the same revision', async () => {
+      const f = await fixture();
+      const { revision } = await f.read();
+      const [first, second] = await Promise.allSettled([f.write(false, revision), f.write(true, revision)]);
+      expect(first).toMatchObject({ status: 'fulfilled', value: { sidebarVisible: false } });
+      expect(second).toMatchObject({ status: 'rejected' });
+      expect(harness.loggerError).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        message: 'PLUGIN_SETTINGS_CHANGED',
+      }));
+      expect(JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds).toEqual([id]);
+      expect(harness.send.mock.calls).toEqual([[hiddenChannel, [id], request({})]]);
+    });
+
+    it('rechecks the revision under the lock before publishing', async () => {
+      const f = await fixture();
+      const { revision } = await f.read();
+      const committedByOtherWriter = JSON.stringify({ hiddenMainViewGhostIds: [id] });
+      const open = fs.promises.open;
+      let locked = false;
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof open>) => {
+        if (args[0] === f.lock && args[1] === 'wx' && !locked) {
+          fs.writeFileSync(f.file, committedByOtherWriter);
+          locked = true;
+        }
+        return open(...args);
+      });
+
+      await expect(f.write(true, revision)).rejects.toMatchObject({ code: 'INTERNAL' });
+      expect(locked).toBe(true);
+      expect(harness.loggerError).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        message: 'PLUGIN_SETTINGS_CHANGED',
+      }));
+      expect(fs.readFileSync(f.file, 'utf-8')).toBe(committedByOtherWriter);
+      expect(harness.send).not.toHaveBeenCalled();
+    });
+
+    it.each(['owner change', 'generation change', 'revocation'] as const)(
+      'fences response and broadcast after durable publication and %s',
+      async (transition) => {
+        const f = await fixture();
+        const { revision } = await f.read();
+        let hiddenAtRelease: string[] | undefined;
+        const rename = fs.promises.rename;
+        vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+          if (from === f.lock && String(to).startsWith(`${f.lock}.release-`)) {
+            hiddenAtRelease = JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds;
+            if (transition === 'owner change') setSession('cloud', 'owner-b');
+            if (transition === 'generation change') setSession('cloud', 'owner-a');
+            if (transition === 'revocation') f.revoke();
+          }
+          return rename(from, to);
+        });
+
+        await expect(f.write(false, revision)).rejects.toMatchObject({
+          code: transition === 'revocation' ? 'NOT_FOUND' : 'PRECONDITION_FAILED',
+        });
+        expect(hiddenAtRelease).toEqual([id]);
+        expect(JSON.parse(fs.readFileSync(f.file, 'utf-8')).hiddenMainViewGhostIds).toEqual([id]);
+        expect(fs.existsSync(ownerFile('owner-b'))).toBe(false);
+        expect(harness.send).not.toHaveBeenCalled();
+        expect(harness.sendSecond).not.toHaveBeenCalled();
+        if (transition === 'revocation') {
+          await expect(f.write(true, revision)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        }
+      },
+    );
   });
 
   it('releases settled per-owner write chains after success and failure', async () => {
