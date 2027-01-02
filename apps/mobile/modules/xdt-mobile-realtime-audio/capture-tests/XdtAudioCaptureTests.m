@@ -586,4 +586,76 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
   XCTAssertFalse(capture.hasUnfinishedPlayback);
   [capture stop];
 }
+
+- (void)testDroppedNewReplyReportsZeroHeardMsAfterPreviousReplyPlayed {
+  for (NSNumber *firstDone in @[@NO, @YES]) {
+    NSError *error = nil;
+    XdtAudioCapture *capture = [XdtAudioCapture new];
+    AVAudioEngine *engine = [capture prepareOfflinePlaybackAtRate:24000 error:&error];
+    XCTAssertNotNil(engine);
+    NSMutableArray *finished = [NSMutableArray new];
+    capture.onPlaybackFinished = ^(NSString *itemId, double playedMs) { [finished addObject:@[itemId, @(playedMs)]]; };
+
+    [self enqueueReply:@"reply-a" ms:1000 done:firstDone.boolValue into:capture];
+    [self renderEngine:engine ms:400];
+    [capture drain];
+    [engine stop];
+
+    NSMutableData *pcm = [NSMutableData dataWithLength:2400 * sizeof(int16_t)];
+    XCTAssertEqual([capture enqueuePlaybackItemId:@"reply-b" pcm16:pcm sampleRate:24000 done:YES],
+                   XdtPlaybackEnqueueResultEngineStopped);
+    FakeEngine *restarted = [self fakeEngineAtRate:48000];
+    FakePlayer *player = [FakePlayer new];
+    player.engine = restarted;
+    [capture useEngine:restarted];
+    [capture usePlayer:player];
+    XCTAssertTrue([capture restartAfterConfigurationChange:&error]);
+    restarted.isRunning = NO;
+    XCTAssertEqual([capture enqueuePlaybackItemId:@"reply-b" pcm16:pcm sampleRate:24000 done:YES],
+                   XdtPlaybackEnqueueResultEngineStopped);
+    [capture endDroppedPlayback:@"reply-b"];
+    XCTAssertTrue([capture restartAfterConfigurationChange:&error]);
+    [capture finishInterruptedPlayback];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+
+    if (firstDone.boolValue) {
+      XCTAssertEqual(finished.count, 2u);
+      XCTAssertEqualObjects(finished[0][0], @"reply-a");
+      XCTAssertEqualWithAccuracy([finished[0][1] doubleValue], 400.0, 25.0);
+      XCTAssertEqualObjects(finished[1][0], @"reply-b");
+      XCTAssertEqual([finished[1][1] doubleValue], 0.0);
+    } else {
+      XCTAssertEqualObjects(finished, (@[@[@"reply-b", @0]]));
+    }
+    [capture stop];
+  }
+}
+
+- (void)testInterruptPlaybackReportsEachPendingReplysOwnHeardPosition {
+  NSError *error = nil;
+  XdtAudioCapture *capture = [XdtAudioCapture new];
+  AVAudioEngine *engine = [capture prepareOfflinePlaybackAtRate:24000 error:&error];
+  XCTAssertNotNil(engine);
+  NSMutableArray *finished = [NSMutableArray new];
+  capture.onPlaybackFinished = ^(NSString *itemId, double playedMs) { [finished addObject:@[itemId, @(playedMs)]]; };
+
+  [self enqueueReply:@"reply-a" ms:1000 done:YES into:capture];
+  [self renderEngine:engine ms:400];
+  [self enqueueReply:@"reply-b" ms:500 done:YES into:capture];
+  [self renderEngine:engine ms:200];
+  [capture drain];
+  [engine stop];
+
+  [capture useEngine:[self fakeEngineAtRate:48000]];
+  XCTAssertTrue([capture restartAfterConfigurationChange:&error]);
+  [capture finishInterruptedPlayback];
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+
+  XCTAssertEqual(finished.count, 2u);
+  XCTAssertEqualObjects(finished[0][0], @"reply-a");
+  XCTAssertEqualWithAccuracy([finished[0][1] doubleValue], 600.0, 25.0);
+  XCTAssertEqualObjects(finished[1][0], @"reply-b");
+  XCTAssertEqual([finished[1][1] doubleValue], 0.0);
+  [capture stop];
+}
 @end

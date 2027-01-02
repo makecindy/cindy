@@ -112,9 +112,13 @@ static NSError *UnsupportedInputFormatError(void) {
 @property(nonatomic, readonly) NSString *itemId;
 @property(nonatomic, assign) BOOL done;
 @property(nonatomic, readonly) BOOL settled;
+@property(nonatomic, assign) double queuedMs;
+@property(nonatomic, assign) double scheduledEndMs;
+@property(nonatomic, assign) double heardMs;
 - (instancetype)initWithItemId:(NSString *)itemId onFinished:(void (^)(NSString *, double))onFinished;
 - (BOOL)settle;
-- (void)interruptAtMs:(double)heardMs;
+- (void)recordHeardAtClock:(double)clock;
+- (void)interrupt;
 - (void)finishPlayedMs:(double)playedMs;
 - (void)finishInterrupted;
 @end
@@ -123,7 +127,7 @@ static NSError *UnsupportedInputFormatError(void) {
   void (^_onFinished)(NSString *, double);
   atomic_bool _settled;
   atomic_bool _interrupted;
-  double _heardMs;
+  double _interruptedHeardMs;
 }
 - (instancetype)initWithItemId:(NSString *)itemId onFinished:(void (^)(NSString *, double))onFinished {
   if ((self = [super init])) {
@@ -134,8 +138,13 @@ static NSError *UnsupportedInputFormatError(void) {
 }
 - (BOOL)settled { return atomic_load(&_settled); }
 - (BOOL)settle { return !atomic_exchange(&_settled, true); }
-- (void)interruptAtMs:(double)heardMs {
-  if (!atomic_exchange(&_interrupted, true)) _heardMs = heardMs;
+- (void)recordHeardAtClock:(double)clock {
+  if (self.settled || atomic_load(&_interrupted) || _queuedMs <= 0 || clock < 0) return;
+  const double played = _queuedMs - fmax(0.0, _scheduledEndMs - clock);
+  _heardMs = fmin(_queuedMs, fmax(0.0, played));
+}
+- (void)interrupt {
+  if (!atomic_exchange(&_interrupted, true)) _interruptedHeardMs = _heardMs;
 }
 - (void)finishPlayedMs:(double)playedMs {
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -144,7 +153,7 @@ static NSError *UnsupportedInputFormatError(void) {
 }
 - (void)finishInterrupted {
   if (!atomic_load(&_interrupted)) return;
-  const double heardMs = _heardMs;
+  const double heardMs = _interruptedHeardMs;
   dispatch_async(dispatch_get_main_queue(), ^{ [self reportPlayedMs:heardMs]; });
 }
 - (void)reportPlayedMs:(double)playedMs {
@@ -381,9 +390,15 @@ static NSError *UnsupportedInputFormatError(void) {
 }
 
 - (void)interruptPlayback {
+  [self rememberHeardPosition];
   atomic_fetch_add(&_playbackGeneration, 1);
   for (XdtPlayback *playback in _playbacks) {
-    if (playback.done) [playback interruptAtMs:_activePlaybackHeardMs];
+    if (playback.done) {
+      [playback interrupt];
+    } else if (!playback.settled) {
+      playback.queuedMs = playback.heardMs;
+      playback.scheduledEndMs = 0;
+    }
   }
   _activePlaybackQueuedMs = _activePlaybackHeardMs;
   _activePlaybackStartMs = NSDate.date.timeIntervalSince1970 * 1000.0 - _activePlaybackHeardMs;
@@ -421,7 +436,7 @@ static NSError *UnsupportedInputFormatError(void) {
   for (XdtPlayback *playback in _playbacks) {
     if (playback.settled || ![playback.itemId isEqualToString:itemId]) continue;
     playback.done = YES;
-    [playback interruptAtMs:_activePlaybackHeardMs];
+    [playback interrupt];
   }
 }
 
@@ -449,6 +464,7 @@ static NSError *UnsupportedInputFormatError(void) {
   const NSUInteger inputFrames = pcm16.length / sizeof(int16_t);
   const double nowMs = NSDate.date.timeIntervalSince1970 * 1000.0;
   if (![_activePlaybackItemId isEqualToString:itemId]) {
+    [self rememberHeardPosition];
     _activePlaybackItemId = [itemId copy];
     _activePlaybackStartMs = nowMs;
     _activePlaybackQueuedMs = 0;
@@ -480,6 +496,8 @@ static NSError *UnsupportedInputFormatError(void) {
     _activePlaybackQueuedMs += chunkMs;
     const double clock = [self playerClockMs];
     _scheduledEndMs = fmax(_scheduledEndMs, clock) + chunkMs;
+    playback.queuedMs += chunkMs;
+    playback.scheduledEndMs = _scheduledEndMs;
     const double rms = sqrt(sumSq / (double)outputFrames);
     const double level = fmin(1.0, rms * 3.5);
     const double playedMs = [self playedMsAtClock:clock];
@@ -631,7 +649,9 @@ static NSError *UnsupportedInputFormatError(void) {
 - (void)rememberHeardPosition {
   if (!self.hasUnfinishedPlayback) return;
   const double clock = [self playerClockMs];
-  if (clock >= 0) _activePlaybackHeardMs = [self playedMsAtClock:clock];
+  if (clock < 0) return;
+  _activePlaybackHeardMs = [self playedMsAtClock:clock];
+  for (XdtPlayback *playback in _playbacks) [playback recordHeardAtClock:clock];
 }
 
 - (NSArray<NSDictionary *> *)drain {

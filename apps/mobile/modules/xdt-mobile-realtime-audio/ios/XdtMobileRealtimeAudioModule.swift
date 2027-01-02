@@ -66,7 +66,8 @@ public class XdtMobileRealtimeAudioModule: Module {
   private let firstChunkWatchdogSeconds: TimeInterval = 2.5
   private var firstChunkWatchdogWorkItem: DispatchWorkItem?
   private var voiceCallRecoveryWorkItem: DispatchWorkItem?
-  private var voiceCallAwaitsFirstFrame = false
+  private var voiceCallRecoveryRound = 0
+  private var voiceCallAwaitedRecoveryRound: Int?
   private var voiceCallRecovery = XdtVoiceCallRecoveryTrace()
   private var deactivateWorkItem: DispatchWorkItem?
   private let sessionKeepAliveSeconds: TimeInterval = 10
@@ -820,6 +821,8 @@ public class XdtMobileRealtimeAudioModule: Module {
     case .queued:
       return true
     case .engineStopped, .interrupted:
+      voiceCallRecoveryRound += 1
+      voiceCallAwaitedRecoveryRound = nil
       if done { capture.endDroppedPlayback(itemId) }
       handleEngineConfigurationChange(for: capture.engine)
       return true
@@ -848,6 +851,8 @@ public class XdtMobileRealtimeAudioModule: Module {
     case .proceed:
       break
     }
+    voiceCallRecoveryRound += 1
+    voiceCallAwaitedRecoveryRound = nil
     scheduleVoiceCallRecoveryCheckLocked(reason: reason, after: recoveryState.voiceCallRecoverySeconds)
     collectChunksLocked(emit: true)
     voiceCallRecovery.restarted(at: now)
@@ -906,12 +911,14 @@ public class XdtMobileRealtimeAudioModule: Module {
   private func voiceCallEngineRecoveredLocked() {
     engineStartedAt = Date().timeIntervalSince1970 * 1000
     recoveryState.recordVoiceCallEngineStart(now: ProcessInfo.processInfo.systemUptime)
-    voiceCallAwaitsFirstFrame = true
+    voiceCallAwaitedRecoveryRound = voiceCallRecoveryRound
   }
 
   private func finishInterruptedPlaybackLocked() {
-    guard voiceCallAwaitsFirstFrame, capture.receivedFrames else { return }
-    voiceCallAwaitsFirstFrame = false
+    guard voiceCallAwaitedRecoveryRound == voiceCallRecoveryRound,
+          capture.engine.isRunning,
+          capture.receivedFrames else { return }
+    voiceCallAwaitedRecoveryRound = nil
     capture.finishInterruptedPlayback()
   }
 
@@ -954,7 +961,8 @@ public class XdtMobileRealtimeAudioModule: Module {
   private func cancelVoiceCallRecoveryLocked() {
     voiceCallRecoveryWorkItem?.cancel()
     voiceCallRecoveryWorkItem = nil
-    voiceCallAwaitsFirstFrame = false
+    voiceCallRecoveryRound += 1
+    voiceCallAwaitedRecoveryRound = nil
     voiceCallRecovery = XdtVoiceCallRecoveryTrace()
     recoveryState.endVoiceCallRecovery()
   }

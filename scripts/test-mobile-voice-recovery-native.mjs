@@ -85,7 +85,8 @@ final class XdtAudioCapture {
   static var voiceProcessingAfterRestart = true
   static var firstFrameDelay = 0.01
   static var startSeconds = 0.0
-  var playbackBroken = false, chunksToInterrupt = 0, restartError: Error?
+  var playbackBroken = false, chunksToInterrupt = 0, restartError: Error?, failAfterRestarts: Int?
+  var stopAfterFirstFrameOnEnqueue = false, enqueueDelay = 0.0, drainedWhileDropped = false
   var unfinished = Set<String>(), done = Set<String>(), dropped = Set<String>()
   var hasUnfinishedPlayback: Bool { !unfinished.isEmpty }
   var engine = AVAudioEngine()
@@ -125,6 +126,7 @@ final class XdtAudioCapture {
   }
   func start(withSampleRate: Double, voiceProcessing: Bool, playbackSampleRate: Double, allowCarRouteFallback: Bool) throws -> Bool {
     tearDownEngine(); engine = AVAudioEngine(); engines += 1; chunkIndex = 0
+    if let limit = failAfterRestarts, restarts > limit { throw NSError(domain: "test", code: -10875) }
     voiceProcessingActive = voiceProcessing
     run(Self.newEngineAlwaysStops ? .notified : Self.stops.isEmpty ? .none : Self.stops.removeFirst())
     return true
@@ -132,6 +134,7 @@ final class XdtAudioCapture {
   func restartAfterConfigurationChange() throws {
     restarts += 1
     dropped.formUnion(done)
+    if let limit = failAfterRestarts, restarts > limit { throw NSError(domain: "test", code: -10875) }
     if let restartError { throw restartError }
     voiceProcessingActive = Self.voiceProcessingAfterRestart
     run(Self.stops.isEmpty ? .none : Self.stops.removeFirst())
@@ -145,11 +148,23 @@ final class XdtAudioCapture {
   }
   func endDroppedPlayback(_ id: String) { if unfinished.contains(id) { done.insert(id); dropped.insert(id) } }
   func finishInterruptedPlayback() { for id in dropped { finish(id) } }
-  func drain() -> [Any] { deliverIfDue(); defer { chunks.removeAll() }; return chunks }
+  func drain() -> [Any] { if !dropped.isEmpty { drainedWhileDropped = true }; deliverIfDue(); defer { chunks.removeAll() }; return chunks }
   func enqueuePlaybackItemId(_ id: String, pcm16: Data, sampleRate: Double, done isLast: Bool) -> XdtPlaybackEnqueueResult {
     if playbackBroken { return .failed }
     unfinished.insert(id)
     guard engine.isRunning else { return .engineStopped }
+    if stopAfterFirstFrameOnEnqueue {
+      stopAfterFirstFrameOnEnqueue = false
+      deliverIfDue()
+      if enqueueDelay > 0 { Thread.sleep(forTimeInterval: enqueueDelay) }
+      engine.isRunning = false
+      if chunksToInterrupt > 0 {
+        if isLast { done.insert(id) }
+        chunksToInterrupt -= 1
+        return .interrupted
+      }
+      return .engineStopped
+    }
     if isLast { done.insert(id) }
     if chunksToInterrupt > 0 { chunksToInterrupt -= 1; engine.isRunning = false; return .interrupted }
     queued.append(id); return .queued
@@ -337,6 +352,22 @@ scenario("a dropped reply is not finished when a muted call cannot recover") {
     XdtAudioCapture.everyStop = .notified
     call.stopEngine(); wait(0.5)
     check(call.errors.count == 1 && call.errors.first?["playbackFailed"] as? Bool == true, "errors: \(call.errors)")
+  }
+}
+scenario("a drain tick after a second stop does not finish a dropped reply before recovery fails") {
+  for interrupted in [false, true] {
+    let call = Call(muted: true); wait(0.05)
+    XdtAudioCapture.firstFrameDelay = 0
+    call.stopEngine(notify: false)
+    call.capture.stopAfterFirstFrameOnEnqueue = true
+    call.capture.enqueueDelay = 0.03
+    call.capture.failAfterRestarts = 1
+    if interrupted { call.capture.chunksToInterrupt = 1 }
+    check(call.play("reply", done: true), "interrupted \(interrupted): reply refused")
+    wait(0.2)
+    check(call.capture.drainedWhileDropped, "interrupted \(interrupted): drain did not run before recovery failed")
+    check(call.finished == 0, "interrupted \(interrupted): finished \(call.finished) times")
+    check(call.errors.count == 1 && call.errors.first?["playbackFailed"] as? Bool == true, "interrupted \(interrupted): errors \(call.errors)")
   }
 }
 scenario("an engine restarted just before the deadline gets time for its first frame") {
