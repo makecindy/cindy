@@ -1149,6 +1149,39 @@ describe('remote provider file paths', () => {
         .toBe(`part=-backup; false && part=/sub; cat "${localSibling}"$part/file`);
       expect(workspace.mapCommand(`part=-backup; bash -c ": # \\"; part=/sub; :"\nfalse && part=/sub; cat "${SHADOW}"$part/file`))
         .toBe(`part=-backup; bash -c ": # \\"; part=/sub; :"\nfalse && part=/sub; cat "${localSibling}"$part/file`);
+      expect(workspace.mapCommand(`unset part; part=-backup; test -d / && export part=/sub; bash -c 'cat "${SHADOW}"$part/file'`))
+        .toBe(`unset part; part=-backup; test -d / && export part=/sub; bash -c 'cat "${localWorkspace}"$part/file'`);
+      expect(workspace.mapCommand(`unset part; part=-backup; test -d / && export part; bash -c 'cat "${SHADOW}"$part/file'`))
+        .toBe(`unset part; part=-backup; test -d / && export part; bash -c 'cat "${localSibling}"$part/file'`);
+      expect(workspace.mapCommand(`part=/sub; test -f /tmp/x || part=/other || part=-backup; cat "${SHADOW}"$part/file`))
+        .toBe(`part=/sub; test -f /tmp/x || part=/other || part=-backup; cat "${localWorkspace}"$part/file`);
+      expect(workspace.mapCommand(`part=/sub; test -f /tmp/x && false && part=-backup; cat "${SHADOW}"$part/file`))
+        .toBe(`part=/sub; test -f /tmp/x && false && part=-backup; cat "${localWorkspace}"$part/file`);
+      expect(workspace.mapCommand(`part=/sub; test -f /tmp/x || part="$(false)" || part=-backup; cat "${SHADOW}"$part/file`))
+        .toBe(`part=/sub; test -f /tmp/x || part="$(false)" || part=-backup; cat "${localSibling}"$part/file`);
+      if (resolveExecutorShell().dialect === 'bash') {
+        fs.mkdirSync(path.join(workingDir, 'sub'), { recursive: true });
+        fs.mkdirSync(path.join(workingDir, 'other'), { recursive: true });
+        fs.writeFileSync(path.join(workingDir, 'file'), 'root-file\n');
+        fs.writeFileSync(path.join(workingDir, 'sub', 'file'), 'sub-file\n');
+        fs.writeFileSync(path.join(workingDir, 'other', 'file'), 'other-file\n');
+        const exportTrue = await executor.handle('exec.run', {
+          command: `unset part; part=-backup; test -d / && export part=/sub; bash -c 'cat "${SHADOW}"$part/file'`,
+        }) as { output: string };
+        expect(Buffer.from(exportTrue.output, 'base64').toString('utf8')).toBe('sub-file\n');
+        const exportFalse = await executor.handle('exec.run', {
+          command: `unset part; part=-backup; test -d /dev/null/absent && export part=/sub; bash -c 'cat "${SHADOW}"$part/file'`,
+        }) as { output: string };
+        expect(Buffer.from(exportFalse.output, 'base64').toString('utf8')).toBe('root-file\n');
+        const orExists = await executor.handle('exec.run', {
+          command: `part=/sub; test -f "${SHADOW}/file" || part=/other || part=-backup; cat "${SHADOW}"$part/file`,
+        }) as { output: string };
+        expect(Buffer.from(orExists.output, 'base64').toString('utf8')).toBe('sub-file\n');
+        const orMissing = await executor.handle('exec.run', {
+          command: `part=/sub; test -f "${SHADOW}/missing" || part=/other || part=-backup; cat "${SHADOW}"$part/file`,
+        }) as { output: string };
+        expect(Buffer.from(orMissing.output, 'base64').toString('utf8')).toBe('other-file\n');
+      }
     } finally {
       await executor.close();
     }

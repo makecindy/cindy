@@ -501,12 +501,12 @@ function assignedVariableValue(
   codeEnd: (index: number) => number | undefined,
   outerDoubleQuoted = false,
   initialBoundary: VariableBoundaryKind = 'other',
-): { boundary: VariableBoundaryKind; exported: boolean | undefined; assigned: boolean } {
+): { boundary: VariableBoundaryKind; exportedBoundary: VariableBoundaryKind } {
   type Scope = {
     exported: boolean | undefined;
     segmentStart: number;
     boundary: VariableBoundaryKind;
-    assigned: boolean;
+    exportedBoundary: VariableBoundaryKind;
     status: boolean | undefined;
     connector: string;
   };
@@ -514,7 +514,7 @@ function assignedVariableValue(
     segmentStart: start,
     exported: false,
     boundary: initialBoundary,
-    assigned: false,
+    exportedBoundary: initialBoundary,
     status: undefined,
     connector: '',
   };
@@ -533,7 +533,14 @@ function assignedVariableValue(
     const parent = parents.at(-1);
     if (operator === '(' || (operator === '\x60' && parent?.close !== operator)) {
       parents.push({ scope, close: operator === '(' ? ')' : operator });
-      scope = { segmentStart: index + 1, exported: scope.exported, boundary: scope.boundary, assigned: scope.assigned, status: undefined, connector: '' };
+      scope = {
+        segmentStart: index + 1,
+        exported: scope.exported,
+        boundary: scope.boundary,
+        exportedBoundary: scope.exportedBoundary,
+        status: undefined,
+        connector: '',
+      };
       continue;
     }
     if (operator === ')' || operator === '\x60') {
@@ -561,38 +568,58 @@ function assignedVariableValue(
       const simple = segment.trim();
       const exportName = /^export\s+([A-Za-z_][A-Za-z0-9_]*)$/.exec(simple);
       const unsetNames = literalUnsetNames(simple);
-      if (executes && synchronous) {
+      if (synchronous) {
+        let nextBoundary = scope.boundary;
+        let nextExported = scope.exported;
+        let nextExportedBoundary = scope.exportedBoundary;
         if (standalone && prefix?.[2] === name) {
-          scope.boundary = valueBoundaryKind(assigned.value);
-          scope.assigned = true;
-          if (prefix[1]) scope.exported = true;
-        }
-        if (exportName?.[1] === name) scope.exported = true;
-        if (unsetNames?.includes(name)) {
-          scope.boundary = 'empty';
-          scope.assigned = true;
-          scope.exported = false;
-        }
-      } else if (executes === undefined && synchronous) {
-        if (standalone && prefix?.[2] === name) {
-          scope.boundary = joinBoundaryKind(scope.boundary, valueBoundaryKind(assigned.value));
-          if (prefix[1] && scope.exported === false) {
-            scope.exported = undefined;
+          const assignedBoundary = valueBoundaryKind(assigned.value);
+          nextBoundary = assignedBoundary;
+          if (prefix[1]) {
+            nextExported = true;
+            nextExportedBoundary = assignedBoundary;
+          } else if (nextExported === true) {
+            nextExportedBoundary = assignedBoundary;
+          } else if (nextExported === false) {
+            nextExportedBoundary = 'empty';
+          } else {
+            nextExportedBoundary = joinBoundaryKind(assignedBoundary, 'empty');
           }
         }
-        if (exportName?.[1] === name && scope.exported === false) {
-          scope.exported = undefined;
+        if (exportName?.[1] === name) {
+          nextExported = true;
+          nextExportedBoundary = nextBoundary;
         }
         if (unsetNames?.includes(name)) {
-          scope.boundary = joinBoundaryKind(scope.boundary, 'empty');
-          if (scope.exported === true) {
-            scope.exported = undefined;
-          }
+          nextBoundary = 'empty';
+          nextExported = false;
+          nextExportedBoundary = 'empty';
+        }
+        if (executes) {
+          scope.boundary = nextBoundary;
+          scope.exported = nextExported;
+          scope.exportedBoundary = nextExportedBoundary;
+        } else {
+          scope.boundary = joinBoundaryKind(scope.boundary, nextBoundary);
+          scope.exported = scope.exported === nextExported ? scope.exported : undefined;
+          scope.exportedBoundary = joinBoundaryKind(scope.exportedBoundary, nextExportedBoundary);
         }
       }
-      scope.status = executes && synchronous
-        ? (standalone || exportName || unsetNames ? true : staticCommandStatus(simple, outerDoubleQuoted))
+      const standaloneStatus = standalone
+        ? (segment[prefix[0].length] === "'" || !/[$\x60]/.test(assigned.value) ? true : undefined)
         : undefined;
+      const commandStatus = synchronous
+        ? (standaloneStatus ?? (exportName || unsetNames ? true : staticCommandStatus(simple, outerDoubleQuoted)))
+        : undefined;
+      if (executes) {
+        scope.status = commandStatus;
+      } else if (scope.connector === '||' && commandStatus === true) {
+        scope.status = true;
+      } else if (scope.connector === '&&' && commandStatus === false) {
+        scope.status = false;
+      } else {
+        scope.status = undefined;
+      }
     }
     scope.segmentStart = index + operator.length;
     scope.connector = operator;
@@ -1789,10 +1816,7 @@ export class ExecutorWorkspace {
           if (prefix.value !== undefined) {
             initialBoundary = valueBoundaryKind(prefix.value);
           } else {
-            const parent = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0));
-            if (parent.exported === true) initialBoundary = parent.boundary;
-            else if (parent.exported === false) initialBoundary = parent.assigned ? 'empty' : 'other';
-            else initialBoundary = parent.assigned ? joinBoundaryKind(parent.boundary, 'empty') : 'other';
+            initialBoundary = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0)).exportedBoundary;
           }
         }
         return assignedVariableValue(
