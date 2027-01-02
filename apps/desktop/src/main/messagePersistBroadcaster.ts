@@ -2181,8 +2181,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
           usedBufferedContent = true;
         }
-        bufferedIsError = buffered.isError;
         bufferedHasOutput = buffered.hasOutput;
+      }
+      if (buffered?.isError !== undefined) {
+        bufferedIsError = bufferedIsError === true || buffered.isError;
       }
       pending.delete(id);
     }
