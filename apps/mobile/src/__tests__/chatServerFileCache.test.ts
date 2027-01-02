@@ -5,6 +5,7 @@ vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('expo-file-system', async () => (await import('./fixtures/memoryFileSystem')).memoryFileSystem(disk));
 vi.mock('expo-file-system/legacy', async () => (await import('./fixtures/memoryFileSystem')).memoryLegacyFileSystem(disk));
 
+import { Paths } from 'expo-file-system';
 import { clearChatServerFiles, readChatServerFile } from '@/chat/chatServerFileCache';
 
 const signed = (name: string) => ({ url: `https://media/${name}`, mimeType: 'application/pdf', size: 2_000 });
@@ -16,6 +17,7 @@ beforeEach(() => {
   clearChatServerFiles();
   disk.files.clear();
   disk.downloads.length = 0;
+  (Paths as { availableDiskSpace: number }).availableDiskSpace = 1e12;
   for (const name of ['first', 'renewed']) disk.files.set(`https://media/${name}`, new Uint8Array(2_000));
 });
 
@@ -46,4 +48,11 @@ it('leaves no folder or index behind when the cache is cleared during a download
   await vi.waitFor(() => expect([...disk.files.keys()].filter(uri => uri.includes('/chat-files/'))).toEqual([]));
   expect((await read('renewed'))?.url).toMatch(/^file:/);
   expect(disk.downloads).toEqual(['https://media/first', 'https://media/renewed']);
+});
+
+it('skips downloading when disk space remains insufficient after pruning', async () => {
+  (Paths as { availableDiskSpace: number }).availableDiskSpace = 0;
+  expect(await read('first')).toBeNull();
+  expect(disk.downloads).toEqual([]);
+  expect(cachedFiles()).toEqual([]);
 });
