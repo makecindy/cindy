@@ -33,7 +33,7 @@ export type SlackUploadConsentEvent =
 
 export class SlackUploadAuthorizer {
   private active?: { update(payload: BindUpdatePayload): void; cancel(): void };
-  private requestSeq = 0;
+  private bindOwnerSeq = 0;
   constructor(private readonly trace: (event: SlackUploadConsentEvent) => void = () => {}) {}
   onUpdate(payload: BindUpdatePayload) {
     this.active?.update(payload);
@@ -52,7 +52,6 @@ export class SlackUploadAuthorizer {
   ): Promise<SlackUploadConsentResult> {
     const { teamId, slackUserId, sessionId, signal } = input;
     if (this.active || signal.aborted || !input.current()) return 'unavailable';
-    const mySeq = ++this.requestSeq;
     const pendingAddress = () => {
       const pending = manager.snapshot().pendingBind;
       if (pending?.state !== 'pending') return null;
@@ -84,11 +83,14 @@ export class SlackUploadAuthorizer {
     const lifetime = new AbortController();
     let deliverLink: ((address: string | null) => void) | undefined;
     let accepted = false;
+    let myBindSeq = 0;
+    const claimBindOwnership = () => {
+      if (myBindSeq === 0) myBindSeq = ++this.bindOwnerSeq;
+    };
     let confirmed = false;
     let opening = false;
     let begun = false;
     let refreshing: Promise<string | null> | undefined;
-    let refreshCreatedPending = false;
     let reason: SlackUploadConsentResult = 'cancelled';
     const release = () => {
       if (lifetime.signal.aborted) return;
@@ -101,7 +103,7 @@ export class SlackUploadAuthorizer {
         void pendingRefresh
           .catch(() => {})
           .then(() => {
-            if (this.requestSeq !== mySeq || !refreshCreatedPending) return;
+            if (this.bindOwnerSeq !== myBindSeq || confirmed) return;
             const bind = manager.snapshot().pendingBind;
             if (
               bind?.state === 'pending' &&
@@ -157,9 +159,7 @@ export class SlackUploadAuthorizer {
         timer = setTimeout(() => done(null), LINK_WAIT_MS);
       });
       try {
-        refreshCreatedPending = false;
         const status = await requestAccess();
-        if (status === 'authorization_required') refreshCreatedPending = true;
         if (status === 'already_authorized') {
           confirmed = true;
           return null;
@@ -231,6 +231,7 @@ export class SlackUploadAuthorizer {
             return;
           }
           url = next;
+          claimBindOwnership();
           deliverLink?.(next);
           show();
         } else if (payload.state === 'confirmed' && begun && card && payload.slackUserId === slackUserId) {
@@ -263,6 +264,7 @@ export class SlackUploadAuthorizer {
       if (!status) return 'unavailable';
       if (status === 'already_authorized') return 'authorized';
       accepted = true;
+      claimBindOwnership();
       show();
       if (!(await completed)) return reason;
       const check = await manager.callSlackTool('status', undefined, teamId);
