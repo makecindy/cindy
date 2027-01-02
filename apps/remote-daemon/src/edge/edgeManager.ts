@@ -554,13 +554,18 @@ export class RemoteDaemonEdgeManager {
         }
       } else {
         this.activeConfig = next;
+        let retryPersistError: unknown;
         if (
           this.credentialStore &&
           (this.retryPersistence || !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn))
         ) {
           if (this.retryPersistence) {
-            await this.persist(sanitizeAgentNetForPersistence(next));
-            this.retryPersistence = false;
+            try {
+              await this.persist(sanitizeAgentNetForPersistence(next));
+              this.retryPersistence = false;
+            } catch (error) {
+              retryPersistError = error;
+            }
           } else {
             await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
           }
@@ -570,6 +575,9 @@ export class RemoteDaemonEdgeManager {
             this.activeConfig?.mode !== 'agent-net' ||
             this.activeConfig.certificate.signature !== next.certificate.signature
           ) {
+            if (retryPersistError !== undefined) {
+              throw retryPersistError;
+            }
             return;
           }
         }
@@ -580,9 +588,12 @@ export class RemoteDaemonEdgeManager {
           this.pendingLiveCertSignature === next.certificate.signature
         ) {
           await this.syncLiveAgentNetClient(activeEdge, this.activeConfig);
-          if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
-            return;
-          }
+        }
+        if (retryPersistError !== undefined) {
+          throw retryPersistError;
+        }
+        if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
+          return;
         }
       }
       if (legacyTokenUpdated && next.fallbackAccessToken && this.legacyIssue === 'auth-failed') {

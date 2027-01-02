@@ -881,6 +881,36 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     releaseReplace();
     await Promise.all([turnUpdate, followUp]);
     expect((credStore.stored as { desktopTurn?: { grantId?: string } })?.desktopTurn?.grantId).toBe(updatedTurn.grantId);
+
+    const retryFailCert = {
+      ...createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 30_000, identity: initial }),
+      desktopTurn: { baseUrl: 'https://turn.example.test', grantId: 'D'.repeat(43), expiresAt: now + 95_000 },
+    };
+    let releaseRetryFailGate!: () => void;
+    let retryFailWrites = 0;
+    const retryFailGate = new Promise<void>((resolve) => { releaseRetryFailGate = resolve; });
+    credStore.store.write = async (cfg) => {
+      retryFailWrites += 1;
+      if (retryFailWrites === 1) {
+        await retryFailGate;
+        await baseWrite(cfg);
+        return;
+      }
+      throw new Error('disk still failing');
+    };
+    socket.replaceClient.mockRejectedValueOnce(new Error('socket busy during renewal'));
+    const retryFailRenewal = edgeManager.applyConfig(retryFailCert as never);
+    await Promise.resolve();
+    edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] });
+    releaseRetryFailGate();
+    await expect(retryFailRenewal).rejects.toThrow('EDGE_CONFIG_PERSISTENCE_FAILED');
+    const callsBeforeFailedRetryPersist = socket.replaceClient.mock.calls.length;
+    await expect(edgeManager.applyConfig({ ...retryFailCert, desktopTurn: undefined } as never))
+      .rejects.toThrow('EDGE_CONFIG_PERSISTENCE_FAILED');
+    expect(socket.replaceClient).toHaveBeenCalledTimes(callsBeforeFailedRetryPersist + 1);
+    credStore.store.write = baseWrite;
+    await edgeManager.applyConfig({ ...retryFailCert, desktopTurn: undefined } as never);
+    expect((credStore.stored as { desktopTurn?: unknown })?.desktopTurn).toBeUndefined();
   });
 
   it('requires complete authorization after daemon startup and keeps authorized remote desktop alive after bridge disconnects', async () => {
