@@ -35,6 +35,17 @@ describe('SVG documents', () => {
     expect(isSvg(bytes(text), 'text/plain')).toBe(false);
   });
 
+  it.each([
+    ['an HTML error page', '<!DOCTYPE html><html><body>502 Bad Gateway</body></html>'],
+    ['an HTML page without a doctype', '<html><body>Forbidden</body></html>'],
+    ['a JSON error', '{"error":{"message":"quota exceeded"}}'],
+    ['plain text', 'Internal Server Error'],
+    ['an XML document that is not an SVG', '<?xml version="1.0"?><error><code>500</code></error>'],
+    ['an empty body', ''],
+  ])('does not accept %s just because the provider declared an SVG', (_label, text) => {
+    expect(isSvg(bytes(text), 'image/svg+xml')).toBe(false);
+  });
+
   it('believes the bytes of other media over a declared SVG type', () => {
     expect(isSvg(PNG, 'image/svg+xml')).toBe(false);
   });
