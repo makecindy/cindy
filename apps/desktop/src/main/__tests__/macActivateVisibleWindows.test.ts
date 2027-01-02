@@ -2,6 +2,7 @@ import type { BrowserWindow } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createGhostProductionCallbacks } from '../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
+import { resolveDockActivationTarget } from '../deepLink.js';
 import {
   isPrewarmedSecondaryWindow,
   markPrewarmedSecondaryWindow,
@@ -68,13 +69,14 @@ function createFakeWindow(opts: {
 }
 
 describe('macOS app activate visible window handling', () => {
-  it('keeps the main window hidden and does not steal focus when a standalone task window is visible', () => {
+  it('keeps the main window hidden and raises the visible standalone task window instead', () => {
     const main = createFakeWindow({ visible: false, appContent: true });
     const standalone = createFakeWindow({ visible: true, appContent: true });
     const allWindows = [main.win, standalone.win];
-    const focusMainWindow = vi.fn(() => {
-      main.win.show();
-      main.win.focus();
+    const focusAppWindow = vi.fn((win: BrowserWindow | null) => {
+      if (!win || win.isDestroyed()) return false;
+      if (!win.isVisible()) win.show();
+      win.focus();
       return true;
     });
     const createWindow = vi.fn();
@@ -83,32 +85,36 @@ describe('macOS app activate visible window handling', () => {
       BrowserWindow: { getAllWindows: () => allWindows },
       isAppContentWindow,
       isPrewarmedSecondaryWindow,
+      resolveDockActivationTarget,
       startupGate: { canRunPrimaryLifecycle: true },
       isGlobalVoiceInputOverlayVisible: () => false,
       startupWindowCreationAllowed: true,
-      focusMainWindow,
+      mainWindowRef: main.win,
+      lastFocusedAppContentWindowRef: null,
+      focusAppWindow,
       createWindow,
     });
 
     activate({}, true);
 
-    expect(focusMainWindow).not.toHaveBeenCalled();
+    expect(focusAppWindow).toHaveBeenCalledExactlyOnceWith(standalone.win);
     expect(createWindow).not.toHaveBeenCalled();
     expect(main.win.isVisible()).toBe(false);
     expect(main.showCalls).toBe(0);
     expect(main.focusCalls).toBe(0);
+    expect(standalone.focusCalls).toBe(1);
   });
 
-  it('restores a hidden main window once or creates one window when only a prewarmed spare window remains', () => {
+  it('restores and raises the main window or creates one window when only a prewarmed spare window remains', () => {
     const main = createFakeWindow({ visible: false, appContent: true });
     const prewarmed = createFakeWindow({ visible: true, appContent: true, prewarmed: true });
     const allWindows = [main.win, prewarmed.win];
     const createdWindows: FakeWindow[] = [];
     const state: { currentMain: FakeWindow | null } = { currentMain: main };
-    const focusMainWindow = vi.fn(() => {
-      if (!state.currentMain || state.currentMain.win.isDestroyed()) return false;
-      state.currentMain.win.show();
-      state.currentMain.win.focus();
+    const focusAppWindow = vi.fn((win: BrowserWindow | null) => {
+      if (!win || win.isDestroyed()) return false;
+      if (!win.isVisible()) win.show();
+      win.focus();
       return true;
     });
     const createWindow = vi.fn(() => {
@@ -118,48 +124,55 @@ describe('macOS app activate visible window handling', () => {
       allWindows.push(created.win);
     });
 
-    const { activate } = bind({
-      BrowserWindow: { getAllWindows: () => allWindows },
-      isAppContentWindow,
-      isPrewarmedSecondaryWindow,
-      startupGate: { canRunPrimaryLifecycle: true },
-      isGlobalVoiceInputOverlayVisible: () => false,
-      startupWindowCreationAllowed: true,
-      focusMainWindow,
-      createWindow,
-    });
+    const invokeActivate = () =>
+      bind({
+        BrowserWindow: { getAllWindows: () => allWindows },
+        isAppContentWindow,
+        isPrewarmedSecondaryWindow,
+        resolveDockActivationTarget,
+        startupGate: { canRunPrimaryLifecycle: true },
+        isGlobalVoiceInputOverlayVisible: () => false,
+        startupWindowCreationAllowed: true,
+        mainWindowRef: state.currentMain?.win ?? null,
+        lastFocusedAppContentWindowRef: null,
+        focusAppWindow,
+        createWindow,
+      }).activate({}, true);
 
-    activate({}, true);
-    activate({}, true);
+    invokeActivate();
+    invokeActivate();
 
-    expect(focusMainWindow).toHaveBeenCalledOnce();
+    expect(focusAppWindow).toHaveBeenCalledTimes(2);
+    expect(focusAppWindow).toHaveBeenNthCalledWith(1, main.win);
+    expect(focusAppWindow).toHaveBeenNthCalledWith(2, main.win);
     expect(createWindow).not.toHaveBeenCalled();
     expect(main.showCalls).toBe(1);
-    expect(main.focusCalls).toBe(1);
+    expect(main.focusCalls).toBe(2);
 
     main.destroy();
     state.currentMain = null;
-    focusMainWindow.mockClear();
+    focusAppWindow.mockClear();
 
-    activate({}, true);
-    activate({}, true);
+    invokeActivate();
+    invokeActivate();
 
     expect(createWindow).toHaveBeenCalledOnce();
-    expect(focusMainWindow).toHaveBeenCalledTimes(2);
+    expect(focusAppWindow).toHaveBeenCalledExactlyOnceWith(createdWindows[0]!.win);
     expect(createdWindows).toHaveLength(1);
     expect(createdWindows[0]!.win.isVisible()).toBe(true);
   });
 
-  it('blocks activation while startup is gated or voice overlay is visible, then evaluates current visible windows once lifted', () => {
+  it('blocks activation while startup is gated or voice overlay is visible, then raises the active target once lifted', () => {
     const main = createFakeWindow({ visible: false, appContent: true });
     const standalone = createFakeWindow({ visible: true, appContent: true });
     const allWindows = [main.win, standalone.win];
     const startupGate = { canRunPrimaryLifecycle: false };
     let overlayVisible = false;
     let windowCreationAllowed = false;
-    const focusMainWindow = vi.fn(() => {
-      main.win.show();
-      main.win.focus();
+    const focusAppWindow = vi.fn((win: BrowserWindow | null) => {
+      if (!win || win.isDestroyed()) return false;
+      if (!win.isVisible()) win.show();
+      win.focus();
       return true;
     });
     const createWindow = vi.fn();
@@ -169,10 +182,13 @@ describe('macOS app activate visible window handling', () => {
         BrowserWindow: { getAllWindows: () => allWindows },
         isAppContentWindow,
         isPrewarmedSecondaryWindow,
+        resolveDockActivationTarget,
         startupGate,
         isGlobalVoiceInputOverlayVisible: () => overlayVisible,
         startupWindowCreationAllowed: windowCreationAllowed,
-        focusMainWindow,
+        mainWindowRef: main.win,
+        lastFocusedAppContentWindowRef: null,
+        focusAppWindow,
         createWindow,
       }).activate;
 
@@ -183,17 +199,19 @@ describe('macOS app activate visible window handling', () => {
     overlayVisible = true;
     makeActivate()({}, false);
 
-    expect(focusMainWindow).not.toHaveBeenCalled();
+    expect(focusAppWindow).not.toHaveBeenCalled();
     expect(createWindow).not.toHaveBeenCalled();
 
     overlayVisible = false;
     makeActivate()({}, true);
-    expect(focusMainWindow).not.toHaveBeenCalled();
+    expect(focusAppWindow).toHaveBeenCalledExactlyOnceWith(standalone.win);
     expect(createWindow).not.toHaveBeenCalled();
+    expect(main.win.isVisible()).toBe(false);
 
     standalone.setVisible(false);
     makeActivate()({}, false);
-    expect(focusMainWindow).toHaveBeenCalledOnce();
+    expect(focusAppWindow).toHaveBeenCalledTimes(2);
+    expect(focusAppWindow).toHaveBeenLastCalledWith(main.win);
     expect(main.win.isVisible()).toBe(true);
   });
 });

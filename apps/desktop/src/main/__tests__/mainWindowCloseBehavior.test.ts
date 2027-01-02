@@ -5,6 +5,7 @@ import {
   applyLinuxMainWindowCloseBehavior,
   cancelPendingWindowHide,
   createCloseBehaviorPromptFallbackController,
+  hideWindowAfterLeavingFullscreen,
   minimizeDesktopWindow,
   requestMainWindowCloseBehavior,
   type MainWindowClosePromptWindow,
@@ -349,5 +350,76 @@ describe('applyCloseOnce', () => {
       expect(fixture.applyWindows).not.toHaveBeenCalled();
       expect(fixture.applyLinux).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('hideWindowAfterLeavingFullscreen', () => {
+  function fullscreenHarness() {
+    const listeners = new Map<string, Set<() => void>>();
+    const window = {
+      visible: true,
+      fullscreen: false,
+      destroyed: false,
+      throwOnSetFullScreen: false,
+      leaveFullscreen: () => {},
+      hide() {
+        this.visible = false;
+      },
+      isDestroyed() {
+        return this.destroyed;
+      },
+      isFullScreen() {
+        return this.fullscreen;
+      },
+      once(event: 'leave-full-screen' | 'show' | 'focus' | 'closed', listener: () => void) {
+        if (event === 'leave-full-screen') this.leaveFullscreen = listener;
+        const callbacks = listeners.get(event) ?? new Set();
+        callbacks.add(listener);
+        listeners.set(event, callbacks);
+      },
+      removeListener(event: string, listener: () => void) {
+        listeners.get(event)?.delete(listener);
+      },
+      emit(event: string) {
+        for (const listener of [...(listeners.get(event) ?? [])]) {
+          listeners.get(event)?.delete(listener);
+          listener();
+        }
+      },
+      setFullScreen(value: boolean) {
+        if (this.throwOnSetFullScreen) throw new Error('fullscreen failed');
+        this.fullscreen = value;
+      },
+    };
+    return { window, listeners };
+  }
+
+  it('hides immediately when not in fullscreen', () => {
+    const { window } = fullscreenHarness();
+    hideWindowAfterLeavingFullscreen(window);
+    expect(window.visible).toBe(false);
+  });
+
+  it('defers hiding until leave-full-screen and cleans up on cancel or reopen', () => {
+    const { window, listeners } = fullscreenHarness();
+    window.fullscreen = true;
+    hideWindowAfterLeavingFullscreen(window);
+    expect(window.fullscreen).toBe(false);
+    expect(window.visible).toBe(true);
+
+    const stale = window.leaveFullscreen;
+    cancelPendingWindowHide(window);
+    stale();
+
+    expect(window.visible).toBe(true);
+    expect([...listeners.values()].every((set) => set.size === 0)).toBe(true);
+  });
+
+  it('cleans up pending listeners if setFullScreen throws', () => {
+    const { window, listeners } = fullscreenHarness();
+    window.fullscreen = true;
+    window.throwOnSetFullScreen = true;
+    expect(() => hideWindowAfterLeavingFullscreen(window)).toThrow('fullscreen failed');
+    expect([...listeners.values()].every((set) => set.size === 0)).toBe(true);
   });
 });
