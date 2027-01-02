@@ -11,6 +11,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { getActiveCatalog, setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
+import { commitRenewedCodexLogin } from '../../../desktop/src/main/maker-host/codexRenewedLoginCore.js';
 import { restoreCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.js';
 import { accountDirectory, defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -56,7 +57,7 @@ async function fixture(context: TestContext, engine: (listed: ListedModels) => P
     },
     now: () => state.now,
   });
-  const login = async () => (await accounts.profile(id, undefined, () => {})).readCodexTokens;
+  const login = async (assertLease: () => void = () => {}) => (await accounts.profile(id, undefined, assertLease)).readCodexTokens;
   const link = (identity: string) => updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => ({
     ...account, linkedLogin: { directory: path.dirname(file), identity, accountKey: codexAccountDisplayKey(identity, 'workspace')! } })) }));
   const takeOver = (released: boolean) => { state.holds++; state.current = released; };
@@ -66,12 +67,17 @@ async function fixture(context: TestContext, engine: (listed: ListedModels) => P
 
 test('a rejected token is not used again; the task asks for one renewal and saves it in the account\'s own login', async t => {
   const f = await fixture(t);
-  const read = await f.login();
+  let renewing = false, checksAtStartAndAfterReading = 0;
+  const bothHaveRead = Promise.withResolvers<void>();
+  const read = await f.login(() => { if (renewing && ++checksAtStartAndAfterReading === 4) bothHaveRead.resolve(); });
   const first = await read();
   assert.equal(first.canDispatch(), true);
 
   f.accounts.rejectToken(f.id, first.accessToken);
   assert.equal(first.canDispatch(), false);
+  const answer = f.state.answer;
+  f.state.answer = async () => { await bothHaveRead.promise; return answer(); };
+  renewing = true;
   const [one, two] = await Promise.all([read(true), read(true)]);
 
   assert.equal(f.state.renewals, 1);
@@ -79,6 +85,23 @@ test('a rejected token is not used again; the task asks for one renewal and save
   assert.notEqual(one.accessToken, first.accessToken);
   assert.equal(one.canDispatch(), true);
   assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).tokens.refresh_token, 'next');
+});
+
+test('a login renewed by another task while this task reads it is read again, not refused', async t => {
+  const f = await fixture(t);
+  const read = await f.login();
+  for (let turns = 0; turns < 12; turns++) {
+    const signedIn = token(100 + turns), renewed = token(200 + turns);
+    f.signIn(signedIn);
+    const reading = read();
+    for (let turn = 0; turn < turns; turn++) await new Promise(resolve => setImmediate(resolve));
+    commitRenewedCodexLogin(f.file, 'refresh', { tokens: { access_token: renewed, refresh_token: 'next', account_id: 'workspace',
+      id_token: encoded({ email: EMAIL, sub: 'second', 'https://api.openai.com/auth': { chatgpt_account_id: 'workspace' } }) } });
+
+    const login = await reading;
+    assert.ok([signedIn, renewed].includes(login.accessToken));
+    assert.equal(login.canDispatch(), login.accessToken === renewed);
+  }
 });
 
 test('a renewal that fails leaves the login file alone and the rejected token unusable', async t => {
