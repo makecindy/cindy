@@ -17865,6 +17865,7 @@
         "send": "此訊未獲接收，文已留。",
         "speech": "回覆朗讀未成，文字回覆仍留言談中。",
         "liveRequestRejected": "GPT Live 拒此請求，通話已畢。",
+        "liveEndpointUnreachable": "此網絡或地域暫不能通 GPT Live。",
         "liveFrameTooLarge": "訊息逾 GPT Live 大小之限，通話已畢。",
         "guideOutdated": "模型之語音設定已變，請開啟語音設定再試。",
         "speechTimeout": "聲應逾時",

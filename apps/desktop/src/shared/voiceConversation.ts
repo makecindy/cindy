@@ -102,6 +102,7 @@ export type VoiceCallSnapshot = {
     | 'speechTimeout'
     | 'guideOutdated'
     | 'liveRequestRejected'
+    | 'liveEndpointUnreachable'
     | 'liveFrameTooLarge'
     | 'companionSpeechUnsupported'
     | 'modelUnavailable'

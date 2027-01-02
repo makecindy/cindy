@@ -17865,6 +17865,7 @@
         "send": "메시지가 접수되지 않았습니다. 텍스트는 유지됩니다.",
         "speech": "답변을 읽지 못했습니다. 텍스트 답변은 대화에 남아 있습니다.",
         "liveRequestRejected": "GPT Live가 요청을 거부하여 통화가 종료되었습니다.",
+        "liveEndpointUnreachable": "이 네트워크 또는 지역에서 GPT Live에 연결할 수 없습니다.",
         "liveFrameTooLarge": "메시지가 크기 제한을 초과하여 GPT Live 통화가 종료되었습니다.",
         "guideOutdated": "모델의 음성 설정이 변경되었습니다. 음성 설정을 열고 다시 시도하세요.",
         "speechTimeout": "음성 응답 시간이 초과되었습니다",

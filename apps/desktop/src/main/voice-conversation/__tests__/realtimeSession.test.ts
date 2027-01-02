@@ -189,6 +189,21 @@ it('uses Live sessions for audio, captions, client delegation and graceful shutd
   ]);
 });
 
+it('starts a Live call with Marin when the gateway guide is missing', async () => {
+  const f = await fixture('openai-live', {
+    providerId: 'xd',
+    modelId: 'openai/gpt-live-1.2',
+    voice: 'unverified-saved-voice',
+  }, { loadGuide: async () => undefined });
+
+  expect(f.received).toEqual([expect.objectContaining({
+    type: 'session.start',
+    session: expect.objectContaining({
+      audio: { format: { type: 'audio/pcm', rate: 24_000 }, output: { voice: 'marin' } },
+    }),
+  })]);
+});
+
 it.each([
   { frame: { type: 'error', error: { code: 'unsupported_delegation' } }, expected: 'live_request_rejected' },
   { closeCode: 1008, expected: 'live_request_rejected' },

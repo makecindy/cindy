@@ -17865,6 +17865,7 @@
         "send": "這則訊息未被接收，文字已保留。",
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
         "liveRequestRejected": "GPT Live 拒絕了這次請求，通話已結束。",
+        "liveEndpointUnreachable": "目前的網路或地區無法連線至 GPT Live。",
         "liveFrameTooLarge": "訊息超過 GPT Live 的大小限制，通話已結束。",
         "guideOutdated": "模型的語音設定已變更，請開啟語音設定後再試一次。",
         "speechTimeout": "語音回應逾時",

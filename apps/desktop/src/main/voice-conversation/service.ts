@@ -3,6 +3,7 @@ import { observeAssistantReply } from '../cindy-brain/assistantReplyHook.js';
 import { buildVoiceOpeningGreeting } from '@cindy/maker-core';
 import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
 import { RealtimeVoicePreview } from './realtimePreview.js';
+import { isOpenAILiveFailureReason } from './openaiLive.js';
 import {
   RealtimeVoiceSession,
   appendReconnectAudioChunk,
@@ -429,7 +430,7 @@ export class VoiceConversationService {
           if (session.isStopped()) {
             const stoppedInfo = session.getLastDisconnect();
             throw new Error(
-              stoppedInfo?.reason === 'realtime_guide_outdated' || stoppedInfo?.reason === 'live_request_rejected' || stoppedInfo?.reason === 'live_frame_too_large'
+              stoppedInfo?.reason === 'realtime_guide_outdated' || isOpenAILiveFailureReason(stoppedInfo?.reason)
                 ? stoppedInfo.reason
                 : stoppedInfo?.quotaExceeded
                   ? 'quota_exceeded'
@@ -473,7 +474,7 @@ export class VoiceConversationService {
           if (!canRetry) {
             if (this.call === call && this.deps.owner() === call.owner) {
               const errorText =
-                failure?.reason === 'realtime_guide_outdated' || failure?.reason === 'live_request_rejected' || failure?.reason === 'live_frame_too_large'
+                failure?.reason === 'realtime_guide_outdated' || isOpenAILiveFailureReason(failure?.reason)
                   ? failure.reason
                   : failure?.quotaExceeded
                     ? 'quota'

@@ -30,7 +30,14 @@ import type {
 } from './taskBridge.js';
 import type { IncomingMessage } from 'node:http';
 import WebSocket from 'ws';
-import { openAILiveProtocolFailure, OPENAI_LIVE_CLOSE_TIMEOUT_MS, OPENAI_LIVE_TEXT_MAX_BYTES, OPENAI_LIVE_TIMEOUT_MS } from './openaiLive.js';
+import {
+  isOpenAILiveFailureReason,
+  openAILiveProtocolFailure,
+  OPENAI_LIVE_CLOSE_TIMEOUT_MS,
+  OPENAI_LIVE_DEFAULT_VOICE,
+  OPENAI_LIVE_TEXT_MAX_BYTES,
+  OPENAI_LIVE_TIMEOUT_MS,
+} from './openaiLive.js';
 import type { AudioGate, AudioTrace } from '@cindy/voice-input-core';
 import { isTlsCertificateErrorCode } from '@cindy/maker-shared/error-redaction';
 import {
@@ -365,6 +372,7 @@ const ALLOCATED_QUOTA_EXCEEDED = /^allocated quota exceeded[.!]?$/i;
 const NON_RECOVERABLE_REASONS = new Set([
   'live_request_rejected',
   'live_frame_too_large',
+  'live_endpoint_unreachable',
   'connection_changed',
   'call_ended',
   'call_limit',
@@ -996,8 +1004,9 @@ export class RealtimeVoiceSession {
               ? selection.speed ?? DEFAULT_OPENAI_REALTIME_SPEED : undefined,
           };
       const speed = omitSpeed ? undefined : output.speed;
+      const voice = this.adapter.openAILive && !output.voice ? OPENAI_LIVE_DEFAULT_VOICE : output.voice ?? '';
       lastStartEventId = loadGuide ? crypto.randomUUID() : undefined;
-      this.appliedVoice = output.voice ?? '';
+      this.appliedVoice = voice;
       this.appliedSpeed = speed;
       this.appliedGuideSignature = openingGreetingGuideSignature(guide);
       this.toolsSupported = !this.adapter.openAILive && guide?.tools.supported !== false;
@@ -1005,7 +1014,7 @@ export class RealtimeVoiceSession {
         { ...this.adapter.start({
           kind: 'call',
           model: this.deps.selection.modelId,
-          voice: output.voice ?? '',
+          voice,
           speedRange: guide?.speed,
           toolsSupported: guide?.tools.supported,
           ...(speed !== undefined ? { speed } : {}),
@@ -1089,7 +1098,10 @@ export class RealtimeVoiceSession {
           settled = true;
           if (cancel && this.cancelHandshakeRead === cancel) this.cancelHandshakeRead = undefined;
           if (!this.stopped) {
-            this.fail(refusal.quotaExceeded ? 'quota_exceeded' : 'socket_error', refusal);
+            this.fail(
+              refusal.quotaExceeded ? 'quota_exceeded' : this.adapter.openAILive ? 'live_endpoint_unreachable' : 'socket_error',
+              refusal,
+            );
           }
         });
         if (!settled && !this.stopped) {
@@ -3123,7 +3135,7 @@ export class RealtimeVoiceSession {
     if (this.stopped) return;
     const wasReady = this.ready;
     if (reason === 'realtime_guide_outdated' || reason === 'realtime_guide_reconnect' ||
-      reason === 'live_request_rejected' || reason === 'live_frame_too_large') {
+      isOpenAILiveFailureReason(reason)) {
       this.dialReject?.(new Error(reason));
       this.dialReject = undefined;
     }
@@ -3195,7 +3207,7 @@ export class RealtimeVoiceSession {
     this.disconnectedPendingAudio = null;
     if (!handled && reason !== 'realtime_guide_reconnect') {
       const errorText =
-        reason === 'realtime_guide_outdated' || reason === 'live_request_rejected' || reason === 'live_frame_too_large'
+        reason === 'realtime_guide_outdated' || isOpenAILiveFailureReason(reason)
           ? reason
           : info.quotaExceeded
             ? 'quota'

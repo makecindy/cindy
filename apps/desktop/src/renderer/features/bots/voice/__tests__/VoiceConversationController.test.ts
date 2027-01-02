@@ -2973,6 +2973,7 @@ describe('microphone-only mute', () => {
   it.each([
     ['VOICE_LIVE_REQUEST_REJECTED', 'live_request_rejected', 'liveRequestRejected'],
     ['VOICE_LIVE_FRAME_TOO_LARGE', 'live_frame_too_large', 'liveFrameTooLarge'],
+    ['VOICE_LIVE_ENDPOINT_UNREACHABLE', 'live_endpoint_unreachable', 'liveEndpointUnreachable'],
   ])('shows the Live failure on startup and during a call (%s)', async (code, text, expected) => {
     const f = fixture();
     const selection = {

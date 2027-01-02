@@ -3,6 +3,13 @@ export const OPENAI_LIVE_TIMEOUT_MS = 30_000;
 export const OPENAI_LIVE_CLOSE_TIMEOUT_MS = 4_500;
 
 export const OPENAI_LIVE_TEXT_MAX_BYTES = 480;
+export const OPENAI_LIVE_DEFAULT_VOICE = 'marin';
+
+export function isOpenAILiveFailureReason(reason: string | undefined):
+  reason is 'live_request_rejected' | 'live_frame_too_large' | 'live_endpoint_unreachable' {
+  return reason === 'live_request_rejected' || reason === 'live_frame_too_large' ||
+    reason === 'live_endpoint_unreachable';
+}
 
 export function openAILiveProtocolFailure(code: unknown, closeCode?: number) {
   if (code === 'request_too_large' || closeCode === 1009) return 'live_frame_too_large';

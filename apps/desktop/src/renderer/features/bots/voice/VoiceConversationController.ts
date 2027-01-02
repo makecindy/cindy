@@ -590,6 +590,10 @@ export class VoiceConversationController {
           return;
         }
         if (event.type === 'error' && this.streamManaged) {
+          if (event.text === 'live_endpoint_unreachable') {
+            this.fail('liveEndpointUnreachable');
+            return;
+          }
           if (event.text === 'live_request_rejected' || event.text === 'live_frame_too_large') {
             this.fail(event.text === 'live_request_rejected' ? 'liveRequestRejected' : 'liveFrameTooLarge');
             return;
@@ -792,6 +796,10 @@ export class VoiceConversationController {
     } catch (error) {
       if (current()) {
         const code = extractIpcError(error)?.code;
+        if (code === 'VOICE_LIVE_ENDPOINT_UNREACHABLE') {
+          this.fail('liveEndpointUnreachable');
+          return;
+        }
         if (code === 'VOICE_LIVE_REQUEST_REJECTED' || code === 'VOICE_LIVE_FRAME_TOO_LARGE') {
           this.fail(code === 'VOICE_LIVE_REQUEST_REJECTED' ? 'liveRequestRejected' : 'liveFrameTooLarge');
           return;

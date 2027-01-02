@@ -17865,6 +17865,7 @@
         "send": "メッセージは受け付けられませんでした。テキストは保持されています。",
         "speech": "読み上げに失敗しました。返答のテキストは会話に残っています。",
         "liveRequestRejected": "GPT Live がリクエストを拒否し、通話を終了しました。",
+        "liveEndpointUnreachable": "このネットワークまたは地域から GPT Live に接続できませんでした。",
         "liveFrameTooLarge": "メッセージがサイズ制限を超えたため、GPT Live が通話を終了しました。",
         "guideOutdated": "モデルの音声設定が変更されました。音声設定を開いてもう一度お試しください。",
         "speechTimeout": "音声の応答がタイムアウトしました",

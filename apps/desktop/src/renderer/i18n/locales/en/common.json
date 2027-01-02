@@ -17974,6 +17974,7 @@
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "liveRequestRejected": "GPT Live rejected the request and ended the call.",
+        "liveEndpointUnreachable": "GPT Live could not be reached from this network or region.",
         "liveFrameTooLarge": "GPT Live ended the call because a message was too large.",
         "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
         "speechTimeout": "Speech response timed out",

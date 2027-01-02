@@ -18159,6 +18159,7 @@
         "send": "Ce message n'a pas été accepté. Votre texte est conservé ci-dessous.",
         "speech": "Impossible de lire la réponse à voix haute. La réponse écrite reste dans la conversation.",
         "liveRequestRejected": "GPT Live a refusé la demande et mis fin à l’appel.",
+        "liveEndpointUnreachable": "GPT Live est inaccessible depuis ce réseau ou cette région.",
         "liveFrameTooLarge": "GPT Live a mis fin à l’appel car un message était trop volumineux.",
         "guideOutdated": "Les paramètres vocaux du modèle ont changé. Ouvrez les paramètres vocaux et réessayez.",
         "speechTimeout": "Délai de réponse vocale dépassé",

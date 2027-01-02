@@ -99,7 +99,7 @@ const voiceIpcReasons = new Set([
   'call_owner_changed', 'call_profile_unavailable', 'call_record_unavailable', 'changing_account',
   'connection_changed', 'dev_only', 'input_ended', 'invalid_companion', 'invalid_handoff',
   'invalid_realtime_model', 'invalid_reply', 'invalid_session', 'model_unavailable', 'playback_only',
-  'preview_ended', 'quota_exceeded', 'live_request_rejected', 'live_frame_too_large', 'realtime_guide_outdated', 'realtime_unavailable',
+  'preview_ended', 'quota_exceeded', 'live_request_rejected', 'live_frame_too_large', 'live_endpoint_unreachable', 'realtime_guide_outdated', 'realtime_unavailable',
   'remote_host_offline', 'remote_model_unavailable', 'remote_unsupported_host', 'speech_model_required',
   'VOICE_PREFERENCE_CHANGED',
 ]);
@@ -482,6 +482,8 @@ export function registerVoiceConversationIpc(deps: {
           throwIpcError('VOICE_LIVE_REQUEST_REJECTED', 'GPT Live rejected the call request.');
         if (error instanceof Error && error.message === 'live_frame_too_large')
           throwIpcError('VOICE_LIVE_FRAME_TOO_LARGE', 'GPT Live closed the call because a message was too large.');
+        if (error instanceof Error && error.message === 'live_endpoint_unreachable')
+          throwIpcError('VOICE_LIVE_ENDPOINT_UNREACHABLE', 'GPT Live could not be reached from this network or region.');
         if (error instanceof Error && error.message === 'realtime_guide_outdated')
           throwIpcError(
             'VOICE_REALTIME_GUIDE_OUTDATED',

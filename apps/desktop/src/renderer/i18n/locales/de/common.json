@@ -17975,6 +17975,7 @@
         "send": "Diese Nachricht wurde nicht angenommen. Dein Text bleibt unten erhalten.",
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
         "liveRequestRejected": "GPT Live hat die Anfrage abgelehnt und den Anruf beendet.",
+        "liveEndpointUnreachable": "GPT Live ist über dieses Netzwerk oder in dieser Region nicht erreichbar.",
         "liveFrameTooLarge": "GPT Live hat den Anruf beendet, weil eine Nachricht zu groß war.",
         "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
         "speechTimeout": "Zeitüberschreitung bei der Sprachantwort",
