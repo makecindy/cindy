@@ -577,7 +577,9 @@ public class XdtMobileRealtimeAudioModule: Module {
 
   private func emitError(_ message: String, interruptionOutcome: String? = nil, playbackFailed: Bool = false) {
     var fields: [String: Any] = ["message": message, "captureId": captureId]
-    if playbackFailed { fields["playbackFailed"] = true }
+    if playbackFailed || (ownedVoiceProcessing && capture.hasUnfinishedPlayback) {
+      fields["playbackFailed"] = true
+    }
     if let trace = voiceCallRecovery.fields { fields["captureRecovery"] = trace }
     if let interruptionOutcome {
       fields["interruptionOutcome"] = interruptionOutcome
@@ -721,10 +723,15 @@ public class XdtMobileRealtimeAudioModule: Module {
       awaitingResumedChunk = true
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
-      recoveryState.beginVoiceCallStartup(now: ProcessInfo.processInfo.systemUptime)
+      let now = ProcessInfo.processInfo.systemUptime
+      recoveryState.beginVoiceCallStartup(now: now)
       if capture.hasUnfinishedPlayback {
         voiceCallRecoveryRound += 1
-        voiceCallAwaitedRecoveryRound = voiceCallRecoveryRound
+        voiceCallEngineRecoveredLocked(now: now)
+        scheduleVoiceCallRecoveryCheckLocked(
+          reason: XdtDictationRecoveryState.noAudioFramesReason,
+          after: recoveryState.voiceCallRecoverySeconds
+        )
       }
       installEngineConfigurationObserver()
       startDrainTimerLocked()
@@ -917,9 +924,9 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  private func voiceCallEngineRecoveredLocked() {
+  private func voiceCallEngineRecoveredLocked(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
     engineStartedAt = Date().timeIntervalSince1970 * 1000
-    recoveryState.recordVoiceCallEngineStart(now: ProcessInfo.processInfo.systemUptime)
+    recoveryState.recordVoiceCallEngineStart(now: now)
     voiceCallAwaitedRecoveryRound = voiceCallRecoveryRound
   }
 
@@ -942,7 +949,7 @@ public class XdtMobileRealtimeAudioModule: Module {
 
   private func failVoiceCallRecoveryLocked(_ reason: String, _ failure: XdtVoiceCallRecoveryTrace.Failure) {
     voiceCallRecovery.failure = failure
-    emitError(reason, playbackFailed: capture.hasUnfinishedPlayback)
+    emitError(reason)
     stopCaptureLocked(deactivateImmediately: true)
   }
 
@@ -994,7 +1001,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     case .ignore:
       return
     case .failVoiceCall(let reason):
-      emitError(reason, playbackFailed: capture.hasUnfinishedPlayback)
+      emitError(reason)
       stopCaptureLocked(deactivateImmediately: true)
     case .recoverDictation(let reason):
       recoverDictationCaptureLocked(

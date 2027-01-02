@@ -112,11 +112,13 @@ static NSError *UnsupportedInputFormatError(void) {
 @property(nonatomic, readonly) NSString *itemId;
 @property(nonatomic, assign) BOOL done;
 @property(nonatomic, readonly) BOOL settled;
+@property(nonatomic, assign) double startMs;
 @property(nonatomic, assign) double queuedMs;
 @property(nonatomic, assign) double scheduledEndMs;
 @property(nonatomic, assign) double heardMs;
 - (instancetype)initWithItemId:(NSString *)itemId onFinished:(void (^)(NSString *, double))onFinished;
 - (BOOL)settle;
+- (double)playedMsAtClock:(double)clock nowMs:(double)nowMs;
 - (void)recordHeardAtClock:(double)clock;
 - (void)interrupt;
 - (void)finishPlayedMs:(double)playedMs;
@@ -138,6 +140,14 @@ static NSError *UnsupportedInputFormatError(void) {
 }
 - (BOOL)settled { return atomic_load(&_settled); }
 - (BOOL)settle { return !atomic_exchange(&_settled, true); }
+- (double)playedMsAtClock:(double)clock nowMs:(double)nowMs {
+  if (atomic_load(&_interrupted)) return _interruptedHeardMs;
+  if (_queuedMs <= 0.0) return 0.0;
+  const double played = clock >= 0.0
+    ? _queuedMs - fmax(0.0, _scheduledEndMs - clock)
+    : (_startMs > 0.0 ? nowMs - _startMs : _heardMs);
+  return fmin(_queuedMs, fmax(0.0, played));
+}
 - (void)recordHeardAtClock:(double)clock {
   if (self.settled || atomic_load(&_interrupted) || _queuedMs <= 0 || clock < 0) return;
   const double played = _queuedMs - fmax(0.0, _scheduledEndMs - clock);
@@ -179,10 +189,6 @@ static NSError *UnsupportedInputFormatError(void) {
   uint64_t _pendingMuteState;
   NSInteger _chunkIndex;
   _Atomic(NSUInteger) _playbackGeneration;
-  NSString *_activePlaybackItemId;
-  double _activePlaybackStartMs;
-  double _activePlaybackQueuedMs;
-  double _activePlaybackHeardMs;
   NSMutableArray<XdtPlayback *> *_playbacks;
   double _scheduledEndMs;
   double _lastLevelEmitMs;
@@ -314,9 +320,6 @@ static NSError *UnsupportedInputFormatError(void) {
     _pending = [NSMutableData new];
     _hostAnchor = mach_absolute_time();
     _wallAnchor = NSDate.date.timeIntervalSince1970 * 1000;
-    _activePlaybackItemId = nil;
-    _activePlaybackStartMs = 0;
-    _activePlaybackQueuedMs = 0;
     _scheduledEndMs = 0;
     _lastLevelEmitMs = 0;
     atomic_fetch_add(&_playbackGeneration, 1);
@@ -398,10 +401,9 @@ static NSError *UnsupportedInputFormatError(void) {
     } else if (!playback.settled) {
       playback.queuedMs = playback.heardMs;
       playback.scheduledEndMs = 0;
+      playback.startMs = 0;
     }
   }
-  _activePlaybackQueuedMs = _activePlaybackHeardMs;
-  _activePlaybackStartMs = NSDate.date.timeIntervalSince1970 * 1000.0 - _activePlaybackHeardMs;
   _scheduledEndMs = 0;
 }
 
@@ -471,12 +473,9 @@ static NSError *UnsupportedInputFormatError(void) {
     ? sampleRate : _playbackRate;
   const NSUInteger inputFrames = pcm16.length / sizeof(int16_t);
   const double nowMs = NSDate.date.timeIntervalSince1970 * 1000.0;
-  if (![_activePlaybackItemId isEqualToString:itemId]) {
+  if (playback.startMs <= 0.0) {
     [self rememberHeardPosition];
-    _activePlaybackItemId = [itemId copy];
-    _activePlaybackStartMs = nowMs;
-    _activePlaybackQueuedMs = 0;
-    _activePlaybackHeardMs = 0;
+    playback.startMs = nowMs - playback.heardMs;
   }
   const NSUInteger generation = atomic_load(&_playbackGeneration);
   __weak AVAudioEngine *weakEngine = _engine;
@@ -501,15 +500,14 @@ static NSError *UnsupportedInputFormatError(void) {
       sumSq += (double)sample * (double)sample;
     }
     const double chunkMs = (double)outputFrames / _playbackRate * 1000.0;
-    _activePlaybackQueuedMs += chunkMs;
     const double clock = [self playerClockMs];
     _scheduledEndMs = fmax(_scheduledEndMs, clock) + chunkMs;
     playback.queuedMs += chunkMs;
     playback.scheduledEndMs = _scheduledEndMs;
     const double rms = sqrt(sumSq / (double)outputFrames);
     const double level = fmin(1.0, rms * 3.5);
-    const double playedMs = [self playedMsAtClock:clock];
-    const double queuedMs = _activePlaybackQueuedMs;
+    const double playedMs = [playback playedMsAtClock:clock nowMs:nowMs];
+    const double queuedMs = playback.queuedMs;
 
     if (self.onPlaybackLevel && (nowMs - _lastLevelEmitMs >= 50.0)) {
       _lastLevelEmitMs = nowMs;
@@ -542,7 +540,7 @@ static NSError *UnsupportedInputFormatError(void) {
     if (!marker) return XdtPlaybackEnqueueResultFailed;
     marker.frameLength = 1;
     marker.floatChannelData[0][0] = 0.0f;
-    const double queuedMs = _activePlaybackQueuedMs;
+    const double queuedMs = playback.queuedMs;
     @try {
       [_player scheduleBuffer:marker
             completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
@@ -574,22 +572,13 @@ static NSError *UnsupportedInputFormatError(void) {
   return -1.0;
 }
 
-- (double)playedMsAtClock:(double)clock {
-  if (!_player || !_activePlaybackItemId) return 0.0;
-  const double played = clock >= 0.0
-    ? _activePlaybackQueuedMs - fmax(0.0, _scheduledEndMs - clock)
-    : (NSDate.date.timeIntervalSince1970 * 1000.0) - _activePlaybackStartMs;
-  return fmin(_activePlaybackQueuedMs, fmax(0.0, played));
-}
-
 - (NSDictionary *)stopPlayback {
-  NSString *itemId = _activePlaybackItemId;
-  double playedMs = [self playedMsAtClock:[self playerClockMs]];
+  XdtPlayback *active = _playbacks.lastObject;
+  NSString *itemId = active.itemId;
+  const double nowMs = NSDate.date.timeIntervalSince1970 * 1000.0;
+  const double clock = _player ? [self playerClockMs] : -1.0;
+  const double playedMs = active ? [active playedMsAtClock:clock nowMs:nowMs] : 0.0;
   atomic_fetch_add(&_playbackGeneration, 1);
-  _activePlaybackItemId = nil;
-  _activePlaybackStartMs = 0;
-  _activePlaybackQueuedMs = 0;
-  _activePlaybackHeardMs = 0;
   [self cancelPlayback];
   _scheduledEndMs = 0;
   if (_player) {
@@ -658,7 +647,6 @@ static NSError *UnsupportedInputFormatError(void) {
   if (!self.hasUnfinishedPlayback) return;
   const double clock = [self playerClockMs];
   if (clock < 0) return;
-  _activePlaybackHeardMs = [self playedMsAtClock:clock];
   for (XdtPlayback *playback in _playbacks) [playback recordHeardAtClock:clock];
 }
 
@@ -709,10 +697,11 @@ static NSError *UnsupportedInputFormatError(void) {
 
 - (void)tearDownEngine {
   [self interruptPlayback];
-  _activePlaybackItemId = nil;
-  _activePlaybackStartMs = 0;
-  _activePlaybackQueuedMs = 0;
-  _activePlaybackHeardMs = 0;
+  NSMutableArray<XdtPlayback *> *remaining = [NSMutableArray new];
+  for (XdtPlayback *playback in _playbacks) {
+    if (!playback.settled) [remaining addObject:playback];
+  }
+  _playbacks = remaining.count > 0 ? remaining : nil;
   _scheduledEndMs = 0;
   _voiceProcessingActive = NO;
   @try {
