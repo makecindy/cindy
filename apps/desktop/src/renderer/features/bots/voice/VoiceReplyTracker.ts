@@ -5,6 +5,7 @@ import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import type { ChatMessage, SessionChatState } from '@/lib/makerChatStore';
 import { completeSpeechPrefix, streamingSpeechText } from '@/../shared/speechTextBuffer';
+import { speechAfterBareUrl } from '@cindy/maker-shared/speech-text';
 
 export type VoiceReply = { id: string; text: string; complete: boolean; invalidated?: true };
 export type VoiceTaskFailure = { clientId: string; reason: 'error' | 'cancelled' };
@@ -158,7 +159,7 @@ export function speechText(markdown: string): string {
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/gm, '')
     .replace(/(\d~(?=\d))|[`*_~]/g, '$1')
-    .replace(/https?:\/\/\S+/g, '')
+    .replace(/https?:\/\/\S+/gi, speechAfterBareUrl)
     .replace(/\s+/g, ' ')
     .trim();
 }
