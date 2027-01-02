@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { GHOST_HARNESS_MODEL_ID_MAX, GHOST_HARNESS_MODELS_MAX } from '@cindy/plugin-protocol';
 import { normalizeModelSpeeds, type ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
 import { getDataOwnerLifetime, ownerScopedUserDataPath } from '../appSessionState.js';
@@ -9,6 +10,7 @@ import {
   type PluginEngineEffort,
   type PluginEngineReportedModelDetails,
 } from '../../shared/pluginEngines.js';
+import { MAX_SUBSCRIPTION_ACCOUNTS } from '../../shared/subscriptionAccounts.js';
 
 export interface CachedPluginEngineModel {
   id: string;
@@ -22,6 +24,9 @@ export interface CachedPluginEngineModel {
 
 const MODELS_FILE = 'plugin-engine-models.json';
 const MAX_HARNESSES = 32;
+export const MAX_MODEL_CATALOGS = MAX_HARNESSES * MAX_SUBSCRIPTION_ACCOUNTS;
+const MAX_CATALOG_KEY_LEN = 512;
+const MAX_MODELS_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_TEXT = 200;
 const MAX_REPORTED_CONTEXT_WINDOW = 4_000_000;
 
@@ -55,7 +60,7 @@ export function observePluginEngineContextWindow(providerId: string) {
     if (models.size > GHOST_HARNESS_MODELS_MAX) models.delete(models.keys().next().value!);
     handoffWindows.delete(providerId);
     handoffWindows.set(providerId, models);
-    if (handoffWindows.size > MAX_HARNESSES) handoffWindows.delete(handoffWindows.keys().next().value!);
+    if (handoffWindows.size > MAX_MODEL_CATALOGS) handoffWindows.delete(handoffWindows.keys().next().value!);
   };
 }
 
@@ -144,24 +149,38 @@ function normalizeHarnessResumeKey(keyOrProviderId: string): string | null {
   return normalized.length > 0 && normalized.length <= MAX_TEXT ? normalized : null;
 }
 
+function fileExceedsLimit(filePath: string): boolean {
+  for (const candidate of [filePath, `${filePath}.bak`]) {
+    try {
+      return fs.statSync(candidate, { bigint: true }).size > BigInt(MAX_MODELS_FILE_BYTES);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue;
+      return false;
+    }
+  }
+  return false;
+}
+
 function load(): void {
   const file = ownerScopedUserDataPath(MODELS_FILE);
   if (harnessModelsFile === file) return;
   harnessModelsFile = file;
   harnessModels.clear();
   harnessResumeSupport.clear();
+  if (fileExceedsLimit(file)) return;
   try {
     const text = readAtomicFileSync(file);
     const parsed = text ? (JSON.parse(text) as { harnesses?: unknown; resumeSupport?: unknown }) : null;
     const entries = parsed?.harnesses && typeof parsed.harnesses === 'object' ? Object.entries(parsed.harnesses) : [];
-    for (const [key, models] of entries.slice(0, MAX_HARNESSES)) {
+    for (const [key, models] of entries.slice(-MAX_MODEL_CATALOGS)) {
+      if (!key || key.length > MAX_CATALOG_KEY_LEN) continue;
       const list = toCachedModels(models);
       if (list.length) harnessModels.set(key, list);
     }
     const resumeEntries = parsed?.resumeSupport && typeof parsed.resumeSupport === 'object'
       ? Object.entries(parsed.resumeSupport as Record<string, unknown>)
       : [];
-    for (const [key, supported] of resumeEntries.slice(0, MAX_HARNESSES)) {
+    for (const [key, supported] of resumeEntries.slice(-MAX_HARNESSES)) {
       const normalized = normalizeHarnessResumeKey(key);
       if (normalized && typeof supported === 'boolean') harnessResumeSupport.set(normalized, supported);
     }
@@ -171,20 +190,39 @@ function load(): void {
   }
 }
 
-function save(): void {
-  if (!harnessModelsFile) return;
+function save(): boolean {
+  if (!harnessModelsFile) return false;
   try {
-    const harnesses = Object.fromEntries([...harnessModels].slice(-MAX_HARNESSES));
     const resumeSupport = Object.fromEntries([...harnessResumeSupport].slice(-MAX_HARNESSES));
-    atomicWriteFileSync(
-      harnessModelsFile,
-      JSON.stringify({
-        version: 1,
-        harnesses,
-        ...(Object.keys(resumeSupport).length ? { resumeSupport } : {}),
-      }),
-    );
+    const resumeSuffix = Object.keys(resumeSupport).length
+      ? `},"resumeSupport":${JSON.stringify(resumeSupport)}}`
+      : '}}';
+    const prefix = '{"version":1,"harnesses":{';
+    const baseBytes = Buffer.byteLength(prefix, 'utf8') + Buffer.byteLength(resumeSuffix, 'utf8');
+    const entries = [...harnessModels].slice(-MAX_MODEL_CATALOGS);
+    const droppedKeys = [...harnessModels.keys()].slice(0, Math.max(0, harnessModels.size - entries.length));
+    const keptReversed: string[] = [];
+    let totalBytes = baseBytes;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const [key, value] = entries[i]!;
+      const encoded = `${JSON.stringify(key)}:${JSON.stringify(value)}`;
+      const nextBytes = totalBytes + Buffer.byteLength(encoded, 'utf8') + (keptReversed.length > 0 ? 1 : 0);
+      if (nextBytes > MAX_MODELS_FILE_BYTES) {
+        for (let j = 0; j <= i; j += 1) droppedKeys.push(entries[j]![0]);
+        break;
+      }
+      totalBytes = nextBytes;
+      keptReversed.push(encoded);
+    }
+    keptReversed.reverse();
+    atomicWriteFileSync(harnessModelsFile, `${prefix}${keptReversed.join(',')}${resumeSuffix}`);
+    let evicted = false;
+    for (const key of droppedKeys) {
+      if (harnessModels.delete(key)) evicted = true;
+    }
+    return evicted;
   } catch {
+    return false;
   }
 }
 
@@ -198,7 +236,7 @@ export function rememberPluginHarnessResumeSupport(key: string, supported: boole
   if (harnessResumeSupport.size > MAX_HARNESSES) {
     harnessResumeSupport.delete(harnessResumeSupport.keys().next().value!);
   }
-  save();
+  if (save()) notifyModelsChanged();
 }
 
 export function getPluginEngineResumeSupport(providerId: string): boolean | null {
@@ -324,18 +362,34 @@ export function observePluginHarnessCapabilities(key: string) {
 }
 
 export function rememberPluginHarnessModels(key: string, offered: unknown): void {
+  if (!key || key.length > MAX_CATALOG_KEY_LEN) return;
   load();
   const previous = harnessModels.get(key);
   const next = withLastSeenSpeeds(withLastSeenEfforts(toCachedModels(offered), offered, previous), offered, previous);
-  if (JSON.stringify(previous ?? []) === JSON.stringify(next)) return;
+  if (JSON.stringify(previous ?? []) === JSON.stringify(next)) {
+    if (previous) {
+      harnessModels.delete(key);
+      harnessModels.set(key, previous);
+    }
+    return;
+  }
   harnessModels.delete(key);
-  if (next.length) harnessModels.set(key, next);
+  if (next.length) {
+    harnessModels.set(key, next);
+    while (harnessModels.size > MAX_MODEL_CATALOGS) {
+      harnessModels.delete(harnessModels.keys().next().value!);
+    }
+  }
   saveAndNotifyModelsChanged();
+}
+
+function notifyModelsChanged(): void {
+  for (const listener of [...listeners]) {
+    try { listener(); } catch { }
+  }
 }
 
 function saveAndNotifyModelsChanged(): void {
   save();
-  for (const listener of listeners) {
-    try { listener(); } catch { }
-  }
+  notifyModelsChanged();
 }
