@@ -316,19 +316,20 @@ export function useSingleDeviceLiveMonitoring(
 
   const statusKind = statusEntry?.kind;
   const remoteSessionKind = remoteSessionEntry?.kind;
+  const remoteSessionPollStopped = remoteSessionKind === 'unsupported' || remoteSessionKind === 'disabled';
   useEffect(() => {
     if (!activeOnline || !statusEligible || !deviceId) return;
-    if (statusKind === 'update-required' && remoteSessionKind === 'unsupported') return;
+    if (statusKind === 'update-required' && remoteSessionPollStopped) return;
     const timer = setInterval(() => {
       if (statusKind !== 'update-required') {
         void probeMachineStatus(link.invoke, deviceId, { force: true });
       }
-      if (remoteSessionKind !== 'unsupported') {
+      if (!remoteSessionPollStopped) {
         void probeMobileRemoteDesktopSessions(link.invoke, deviceId, { force: true });
       }
     }, DETAIL_LIVE_STATUS_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, remoteSessionKind, statusEligible, statusKind]);
+  }, [activeOnline, deviceId, link.connectionEpoch, link.invoke, remoteSessionPollStopped, statusEligible, statusKind]);
 
   const verificationOnline = link.status === 'online' && updateEligible;
   const lastVerificationConnection = useRef<{

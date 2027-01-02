@@ -20,8 +20,16 @@ import {
 
 export type MobileRemoteDesktopSessionEntry =
   | { kind: 'ready'; sessions: RemoteDesktopActiveSession[]; fetchedAt: number }
+  | { kind: 'disabled'; fetchedAt: number }
   | { kind: 'unsupported'; fetchedAt: number }
   | { kind: 'unavailable'; fetchedAt: number };
+
+export function canLockMobileRemoteDesktop(
+  statusEligible: boolean,
+  entry: MobileRemoteDesktopSessionEntry | undefined,
+): boolean {
+  return statusEligible && entry?.kind !== 'unsupported' && entry?.kind !== 'disabled';
+}
 
 export type MobileRemoteDesktopActionResult =
   | { ok: true; stopped?: number; locked?: boolean }
@@ -200,6 +208,14 @@ export async function probeMobileRemoteDesktopSessions(
         publish();
         return next;
       }
+      if (errorCodeOf(error) === 'DESKTOP_DISABLED') {
+        const next: MobileRemoteDesktopSessionEntry = { kind: 'disabled', fetchedAt };
+        probedAt.set(deviceId, fetchedAt);
+        if (version) observedVersions.set(deviceId, version);
+        entries.set(deviceId, next);
+        publish();
+        return next;
+      }
       const prior = entries.get(deviceId);
       if (!options.force && prior?.kind === 'ready') {
         probedAt.set(deviceId, fetchedAt);
@@ -303,6 +319,14 @@ export async function lockMobileRemoteDesktopScreen(
     if (!reply) return { ok: false, code: 'DESKTOP_LOCK_FAILED' };
     return { ok: true, locked: true };
   } catch (error) {
-    return { ok: false, code: errorCodeOf(error) };
+    const code = errorCodeOf(error);
+    if (code === 'DESKTOP_DISABLED' && isScopeCurrent()) {
+      const fetchedAt = Date.now();
+      bumpEpoch(deviceId);
+      probedAt.set(deviceId, fetchedAt);
+      entries.set(deviceId, { kind: 'disabled', fetchedAt });
+      publish();
+    }
+    return { ok: false, code };
   }
 }

@@ -2,8 +2,9 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DeviceLinkError, PEER_APP_UPDATE_CHANNEL, type DeviceView, type PeerAppUpdateRequest } from '@cindy/device-link';
+import { DeviceLinkError, PEER_APP_UPDATE_CHANNEL, REMOTE_DESKTOP_CHANNEL, type DeviceView, type PeerAppUpdateRequest } from '@cindy/device-link';
 import { DeviceInformationNativeList } from '@/device-link/DeviceInformationNativeList.ios';
+import { mobileRemoteDesktopSessionStore } from '@/device-link/remoteDesktopSessionStore';
 import { useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
 import {
   PEER_UPDATE_PROBE_COOLDOWN_MS,
@@ -156,6 +157,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
   peerAppUpdateStore.resetForTests();
+  mobileRemoteDesktopSessionStore.resetForTests();
   Object.assign(fixture.link, { status: 'online', connectionEpoch: 1, peerEpoch: 1, peerOnline: true });
   fixture.link.invoke.mockReset();
   root = createRoot(document.createElement('div'));
@@ -164,6 +166,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   peerAppUpdateStore.resetForTests();
+  mobileRemoteDesktopSessionStore.resetForTests();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -680,4 +683,40 @@ it('keeps saved auto-update policy when a background update watcher receives a d
     autoUpdateWindow: { startHour: 3, durationHours: 2 },
     timeZone: 'Asia/Shanghai',
   });
+});
+
+it('stops 15s remote desktop session polling after DESKTOP_DISABLED and recovers on manual refresh', async () => {
+  let remoteDesktopEnabled = false;
+  let sessionProbes = 0;
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+    if (channel === REMOTE_DESKTOP_CHANNEL) {
+      sessionProbes += 1;
+      if (!remoteDesktopEnabled) {
+        throw new DeviceLinkError('INTERNAL', 'DESKTOP_DISABLED');
+      }
+      return { sessions: [] };
+    }
+    return null;
+  });
+
+  await render(true);
+  expect(sessionProbes).toBe(1);
+  expect(result.remoteSessionEntry?.kind).toBe('disabled');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(45_000);
+  });
+  expect(sessionProbes).toBe(1);
+
+  remoteDesktopEnabled = true;
+  await act(async () => {
+    await result.refreshAll();
+  });
+  expect(sessionProbes).toBe(2);
+  expect(result.remoteSessionEntry?.kind).toBe('ready');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000);
+  });
+  expect(sessionProbes).toBe(3);
 });
