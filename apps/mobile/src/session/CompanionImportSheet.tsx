@@ -48,6 +48,7 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
       activeRun.current = null;
       intent.current = undefined;
       setBusy(false);
+      setLoadingSourceId(undefined);
       setResult(undefined);
     }
   }, [visible]);

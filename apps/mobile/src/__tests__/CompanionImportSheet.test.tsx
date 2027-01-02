@@ -13,7 +13,7 @@ vi.mock('expo-crypto', () => ({ randomUUID: () => h.uuid() }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
 vi.mock('@/device-link/remoteResources', () => ({ invokeRemoteResourceAction: (...args: unknown[]) => h.submit(...args) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', {}, children), TextInput: ({ value, editable, onChangeText }: any) => createElement('input', { value, disabled: !editable, onInput: (e: any) => onChangeText(e.target.value), onChange() {} }) }));
-vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: any) => createElement('button', { onClick: action.onPress, disabled: action.disabled }, action.label) }));
+vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: any) => createElement('button', { onClick: action.onPress, disabled: action.disabled, 'aria-busy': Boolean(action.busy) }, action.label) }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: (props: any) => { h.sheet = props; return props.children; } }));
 vi.mock('@/session/CompanionPortraitPicker', () => ({ randomCompanionPortrait: async () => 'original-portrait', CompanionPortraitPicker: ({ onChange }: any) => createElement('button', { onClick: () => onChange('chosen-existing-portrait') }, 'existing portrait picker') }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useThemedStyles: () => ({}) }));
@@ -306,4 +306,51 @@ it('ignores a stale import completion after the sheet is hidden and reopened wit
   await act(async () => { finishSubmit(); });
   expect(firstCreated).not.toHaveBeenCalled();
   expect(secondCreated).not.toHaveBeenCalled();
+});
+
+it('clears source loading state when hidden mid-preview and reopened', async () => {
+  let finishPreview!: () => void;
+  h.invoke.mockImplementation((_host: string, _channel: string, args: any[]) => {
+    const id = args[0].ref.id;
+    if (id === 'sources') {
+      return Promise.resolve({ blocks: [{ primitive: 'companion-import', data: { sources: [{ id: 'src', name: 'Scout', kind: 'openclaw' }] } }] });
+    }
+    if (id.startsWith('preview:')) {
+      return new Promise(resolve => {
+        finishPreview = () => resolve({
+          blocks: [{
+            primitive: 'companion-import',
+            data: {
+              preview: {
+                id: 'prev',
+                name: 'Scout',
+                source: { id: 'src', name: 'Scout', kind: 'openclaw' },
+                entries: [{ id: 'personality', name: 'Role', category: 'personality', selected: true }],
+              },
+            },
+          }],
+        });
+      });
+    }
+    return Promise.resolve({ blocks: [{ primitive: 'companion-import', data: { result: null } }] });
+  });
+  const container = document.createElement('div'); root = createRoot(container);
+  await act(async () => root!.render(createElement(CompanionImportSheet, { visible: true, deviceId: 'host', deviceName: 'Mac', online: true, onClose() {}, onCreated: h.created })));
+  const findSourceButton = () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Scout · OpenClaw');
+  await act(async () => {
+    const button = findSourceButton();
+    expect(button).toBeDefined();
+    button!.click();
+  });
+  expect(findSourceButton()?.getAttribute('aria-busy')).toBe('true');
+
+  await act(async () => root!.render(createElement(CompanionImportSheet, { visible: false, deviceId: 'host', deviceName: 'Mac', online: true, onClose() {}, onCreated: h.created })));
+  await act(async () => root!.render(createElement(CompanionImportSheet, { visible: true, deviceId: 'host', deviceName: 'Mac', online: true, onClose() {}, onCreated: h.created })));
+  const reopenedButton = findSourceButton();
+  expect(reopenedButton).toBeDefined();
+  expect(reopenedButton!.getAttribute('aria-busy')).toBe('false');
+  expect(reopenedButton!.disabled).toBe(false);
+
+  await act(async () => { finishPreview(); });
+  expect(findSourceButton()?.getAttribute('aria-busy')).toBe('false');
 });
