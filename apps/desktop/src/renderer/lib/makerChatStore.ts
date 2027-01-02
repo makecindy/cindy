@@ -1009,7 +1009,6 @@ interface RemoteOptimisticSendRecord {
   clearBoundaryProbeInFlight: boolean;
   clearBoundaryProbeCompleted: boolean;
   timeoutRecovery?: 'ready' | 'stopped' | 'released';
-  stoppedWhileSaving?: boolean;
   clearBoundaryRecoveryAttempted: boolean;
   forceClearBoundaryProbe: boolean;
   deliveryMode: MessageDeliveryMode;
@@ -4152,7 +4151,6 @@ function noteRemoteInputProjectionSuccess(
 function setTimeoutRecoveryState(sessionId: string, next: 'ready' | 'stopped' | 'released'): void {
   let pauseChanged = false;
   for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
-    if (next === 'stopped' && record.outboxPersistence) record.stoppedWhileSaving = true;
     if (!record.timeoutRecovery) continue;
     pauseChanged ||= (record.timeoutRecovery === 'stopped') !== (next === 'stopped');
     record.timeoutRecovery = next;
@@ -14056,9 +14054,14 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
       || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
   const deadline = record.autoRecheckUntil;
   if (!automatic) record.autoRecheckUntil = undefined;
-  if (!automatic && record.timeoutRecovery === 'stopped') record.timeoutRecovery = 'released';
+  const releaseStopped = () => {
+    if (automatic || record.timeoutRecovery !== 'stopped') return;
+    record.timeoutRecovery = 'released';
+    record.stopOnArrival = undefined;
+  };
   if (delivery.state === 'failed' && !record.needsDeliveryProof) {
     record.autoRecheckUntil = undefined;
+    releaseStopped();
     showRemoteQueueDelivery(sessionId, record);
     await pumpRemoteOptimisticSends(sessionId);
     return;
@@ -14088,6 +14091,7 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
   record.retryProofCurrent = automatic && deadline !== undefined
     ? () => Date.now() <= deadline && confirmation.isCurrent()
     : confirmation.isCurrent;
+  releaseStopped();
   showRemoteQueueDelivery(sessionId, record);
   await pumpRemoteOptimisticSends(sessionId);
 }
@@ -18171,6 +18175,7 @@ async function sendMessageCore(
       )
     : undefined;
   if (deviceLinkRemote && !remoteRecord) return false;
+  if (remoteRecord) setTimeoutRecoveryState(sessionId, 'released');
   if (remoteRecord?.outboxPersistence) {
     const persisted = await remoteRecord.outboxPersistence;
     if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
@@ -18186,7 +18191,6 @@ async function sendMessageCore(
     }
     remoteRecord.outboxPersistence = undefined;
   }
-  if (remoteRecord && !remoteRecord.stoppedWhileSaving) setTimeoutRecoveryState(sessionId, 'released');
 
   const current = getOrCreateState(sessionId);
   const wasFirst = current.isFirstMessage;
@@ -18655,6 +18659,7 @@ async function steerMessageCore(
       )
     : undefined;
   if (deviceLinkRemote && !remoteRecord) return false;
+  if (remoteRecord) setTimeoutRecoveryState(sessionId, 'released');
   if (remoteRecord?.outboxPersistence) {
     const persisted = await remoteRecord.outboxPersistence;
     if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
@@ -18669,7 +18674,6 @@ async function steerMessageCore(
     }
     remoteRecord.outboxPersistence = undefined;
   }
-  if (remoteRecord && !remoteRecord.stoppedWhileSaving) setTimeoutRecoveryState(sessionId, 'released');
   if (deviceLinkRemote) {
     const optimisticSteerMessage = { ...queued.chatMessage, isPendingPersist: true };
     if (typeof owningTurnPlanMode === 'boolean') {
