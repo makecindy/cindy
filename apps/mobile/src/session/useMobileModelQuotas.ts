@@ -1142,21 +1142,24 @@ function useMobilePluginEngineQuotas(
     const items = JSON.parse(targets) as [string, string, string][];
     void Promise.all(
       items.map(async ([choiceKey, targetDeviceId, key]) => {
-        const usage = await pluginUsageReader.read(owner, targetDeviceId, key, () =>
+        const read = pluginUsageReader.read(owner, targetDeviceId, key, () =>
           isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
             ? invoke<unknown>(targetDeviceId, "maker:get-plugin-engine-usage", [key])
             : undefined,
-        ).result;
-        return [choiceKey, targetDeviceId, key, usage] as const;
+        );
+        const usage = await read.result;
+        return [choiceKey, targetDeviceId, key, usage, read.lastReadFailed === true] as const;
       }),
     ).then((entries) => {
       if (!active || !isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration) return;
       const nowMs = Date.now();
       const values: Record<string, GhostHarnessUsage> = {};
-      for (const [choiceKey, targetDeviceId, key, usage] of entries) {
+      for (const [choiceKey, targetDeviceId, key, usage, lastReadFailed] of entries) {
         if (usage) {
           values[choiceKey] = usage;
-          putCachedPluginEngineUsage(owner, capturedRelayGeneration, targetDeviceId, key, usage, nowMs);
+          if (!lastReadFailed) {
+            putCachedPluginEngineUsage(owner, capturedRelayGeneration, targetDeviceId, key, usage, nowMs);
+          }
         }
       }
       setState({ binding: displayBinding, values });
