@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   store: {
     loading: false,
     skills: [] as SkillhubSkill[],
+    get marketSyncSkills() { return this.skills; },
     sources: [] as SkillhubSourceReport[],
     error: null as string | null,
     projects: [],

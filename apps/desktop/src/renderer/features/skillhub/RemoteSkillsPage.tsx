@@ -68,6 +68,7 @@ export function RemoteSkillsPage({
 }) {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<RemoteSkillsSnapshot | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [capabilities, setCapabilities] = useState({ management: false, catalog: false });
   const [status, setStatus] = useState<'readFailed' | 'unknown' | null>(null);
   const [checked, setChecked] = useState(false);
@@ -79,6 +80,7 @@ export function RemoteSkillsPage({
   const alive = useRef(true),
     onlineRef = useRef(online),
     revision = useRef(0);
+  const activeRead = useRef<number | null>(null);
   onlineRef.current = online;
   const operation = useRef<{
     id: string;
@@ -147,15 +149,19 @@ export function RemoteSkillsPage({
     },
     [rootFor],
   );
-  const refresh = useCallback(async () => {
-    if (!writable()) return [];
+  const refresh = useCallback(async (knownManagement = false) => {
+    if (!writable() || (knownManagement && activeRead.current !== null)) return [];
     const read = ++revision.current;
+    activeRead.current = read;
+    setRefreshing(true);
     try {
-      const nextCapabilities = await remoteSkillsCapabilities(device.deviceId);
-      if (!writable() || read !== revision.current) return [];
-      setCapabilities(nextCapabilities);
-      setChecked(true);
-      if (!nextCapabilities.management) return [];
+      if (!knownManagement) {
+        const nextCapabilities = await remoteSkillsCapabilities(device.deviceId);
+        if (!writable() || read !== revision.current) return [];
+        setCapabilities(nextCapabilities);
+        setChecked(true);
+        if (!nextCapabilities.management) return [];
+      }
       const next = parseRemoteSkills(await invoke('snapshot', { installedOnly: true }));
       if (!writable() || read !== revision.current) return [];
       needsSnapshot.current = false;
@@ -166,8 +172,17 @@ export function RemoteSkillsPage({
     } catch {
       if (writable() && read === revision.current) setStatus('readFailed');
       return [];
+    } finally {
+      if (activeRead.current === read) {
+        activeRead.current = null;
+        if (current()) setRefreshing(false);
+      }
     }
-  }, [device.deviceId, invoke, toSkill, writable]);
+  }, [current, device.deviceId, invoke, toSkill, writable]);
+  const rescan = useCallback(async () => {
+    if (!active || !capabilities.management || operation.current) return [];
+    return refresh(true);
+  }, [active, capabilities.management, refresh]);
   const accept = useCallback(
     (next: RemoteSkillReceipt) => {
       const pending = operation.current;
@@ -231,6 +246,8 @@ export function RemoteSkillsPage({
   useEffect(() => {
     if (!online) {
       revision.current++;
+      activeRead.current = null;
+      setRefreshing(false);
       return;
     }
     if (active) {
@@ -434,9 +451,11 @@ export function RemoteSkillsPage({
       name: device.name,
       ready: online && capabilities.catalog,
       writable: online && capabilities.management && !operation.current && !needsSnapshot.current,
+      refreshing,
       state,
       projects,
       api,
+      rescan,
       refresh,
       current,
       mutate,
@@ -469,6 +488,8 @@ export function RemoteSkillsPage({
     online,
     capabilities,
     api,
+    refreshing,
+    rescan,
     refresh,
     current,
     mutate,
@@ -487,6 +508,7 @@ export function RemoteSkillsPage({
           <Button
             size="sm"
             variant="secondary"
+            loading={refreshing && !operation.current}
             onClick={() => {
               if (operation.current) void poll();
               else void refresh();
