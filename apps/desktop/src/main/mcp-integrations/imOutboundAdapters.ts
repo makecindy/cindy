@@ -1724,6 +1724,10 @@ export function createImOutboundAdapter(ports: ImOutboundAdapterPorts): ImOutbou
                 }
                 const res = await personal.wechat.sendFile(target.chatId, tempPath, params.fileName, { assertCurrent: assertDelivery });
                 if (!res.ok) {
+                  if (res.reason === 'DELIVERY_UNKNOWN') {
+                    assertCurrent();
+                    throw Object.assign(new Error('WeChat delivery could not be confirmed.'), { code: res.reason });
+                  }
                   assertDelivery();
                   throw new Error(res.reason ?? 'SEND_FAIL');
                 }

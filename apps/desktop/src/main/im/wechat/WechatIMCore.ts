@@ -131,6 +131,10 @@ interface ActiveTask {
   terminalCommitted: boolean;
 }
 
+function isMissingWechatReceipt(error: unknown): error is WechatIlinkError {
+  return error instanceof WechatIlinkError && ['TIMEOUT', 'NETWORK_ERROR', 'BAD_RESPONSE', 'ABORTED'].includes(error.code);
+}
+
 function activePeerIdForSession<
   T extends { routeSessionId?: string; task: { sessionId: string } },
 >(activeTasks: ReadonlyMap<string, T>, sessionId: string | undefined): string | null {
@@ -225,6 +229,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   readonly #statusHandlers = new Set<(status: IMStatus) => void>();
   readonly #messageHandlers = new Set<(event: IMMessageEvent) => void>();
   readonly #activeTasks = new Map<string, ActiveTask>();
+  readonly #receiptWarningAt = new Map<string, number>();
   readonly #pendingInteractions = new Map<string, PendingWechatInteraction>();
   #state: Omit<WechatBotState, 'bound'> = { phase: 'disconnected', queuedTasks: 0 };
   #deferredPollState: { epoch: object; phase: WechatBotPhase; errorCode?: string } | null = null;
@@ -724,15 +729,21 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     opts?.assertCurrent?.();
     if (this.#compatibilityDisabled || epoch.signal.aborted) throw new Error('WECHAT_NO_ACTIVE_CONTEXT');
     const clientId = randomUUID();
-    await epoch.transport.sendMessage(
-      {
-        peerId: userId,
-        text,
-        contextToken,
-        clientId,
-      },
-      epoch.signal,
-    );
+    try {
+      await epoch.transport.sendMessage(
+        {
+          peerId: userId,
+          text,
+          contextToken,
+          clientId,
+        },
+        epoch.signal,
+      );
+    } catch (error) {
+      if (!isMissingWechatReceipt(error)) throw error;
+      this.#warnMissingReceipt('sendText', error.code);
+      throw Object.assign(new Error('WeChat delivery could not be confirmed.'), { code: 'DELIVERY_UNKNOWN' });
+    }
     return { messageId: clientId };
   }
 
@@ -875,7 +886,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         })
       )?.contextToken;
     if (!contextToken) return { ok: false, reason: 'SEND_FAIL' };
-    let uploadedSuccessfully = false;
+    let phase: 'upload' | 'uploaded' | 'sending' = 'upload';
     try {
       const check = () => {
         epoch.scope?.assertCurrent();
@@ -889,13 +900,14 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         local => epoch.transport.uploadMedia({ peerId: userId, ...local }, epoch.signal),
         opts?.expectedFileIdentity,
       );
-      uploadedSuccessfully = true;
+      phase = 'uploaded';
       epoch.scope?.assertCurrent();
       opts?.assertCurrent?.();
       if (this.#compatibilityDisabled || epoch.signal.aborted) {
         return { ok: false, reason: 'SEND_FAIL' };
       }
       const clientId = randomUUID();
+      phase = 'sending';
       await epoch.transport.sendMedia(
         {
           peerId: userId,
@@ -921,8 +933,21 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       if (code === 'ENOENT') return { ok: false, reason: 'NOT_FOUND' };
       if (code === 'WECHAT_FILE_EMPTY') return { ok: false, reason: 'EMPTY' };
       if (code === 'WECHAT_FILE_TOO_LARGE') return { ok: false, reason: 'TOO_LARGE' };
-      return { ok: false, reason: uploadedSuccessfully ? 'SEND_FAIL' : 'UPLOAD_FAIL' };
+      if (phase === 'sending' && isMissingWechatReceipt(error)) {
+        this.#warnMissingReceipt('sendFile', error.code);
+        return { ok: false, reason: 'DELIVERY_UNKNOWN' };
+      }
+      return { ok: false, reason: phase === 'upload' ? 'UPLOAD_FAIL' : 'SEND_FAIL' };
     }
+  }
+
+  #warnMissingReceipt(operation: 'sendText' | 'sendFile', code: WechatIlinkError['code']): void {
+    const key = operation + ':' + code;
+    const now = this.#now();
+    const previous = this.#receiptWarningAt.get(key);
+    if (previous !== undefined && now - previous < 60_000) return;
+    this.#receiptWarningAt.set(key, now);
+    this.log.warn('WeChat delivery could not be confirmed', { operation, phase: 'sending', code });
   }
 
   sendInteractiveCard(): Promise<{ messageId: string }> {
