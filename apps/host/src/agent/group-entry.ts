@@ -168,6 +168,7 @@ export interface HostGroupEntryPorts {
   profileHoldGeneration(): number;
   profileHeld(): boolean;
   untitledAttachment?(): string;
+  translate(key: string): string;
   changed?(groupId: string): void;
   endpoint?(): string | null | undefined;
   token?(): string | null;
@@ -1714,6 +1715,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       blobStore: hostBlobStore,
       prepareReplyFiles: (...args) => prepareChatReplyFiles(...args),
       prepareReplyImages: (...args) => agentReplyImages(...args),
+      translate: key => ports.translate(key),
     },
   });
   const hostAgentTools: typeof agentTools = {

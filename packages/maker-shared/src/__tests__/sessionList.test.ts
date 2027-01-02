@@ -1343,6 +1343,7 @@ describe('isImSidebarSession / getImSidebarSessionChannel', () => {
     ['official discord-hook', { source: 'discord-hook' }, 'discord'],
     ['official wecom-hook', { source: 'wecom-hook' }, 'wecom'],
     ['official dingtalk-hook', { source: 'dingtalk-hook' }, 'dingtalk'],
+    ['official taptap-hook', { source: 'taptap-hook' }, 'taptap'],
     ['personal wecom', { source: 'wecom' }, 'wecom'],
     ['official slack projected via imChannel', { source: 'desktop', imChannel: 'slack' }, 'slack'],
     ['IM plugin projected via imChannel', { source: 'plugin', imChannel: 'wechat' }, 'wechat'],

@@ -149,12 +149,19 @@ export function poolReserveHoldError(holds: readonly PoolReserveHold[]): Error {
   return new Error('[MODEL_SELECTION_UNAVAILABLE] ' + formatUnavailableModelGroup('', [...new Set(holds)]));
 }
 
-export function poolBoundBelowReserve(
+export function poolBoundReserveHold(
   provider: SubscriptionProvider, usage: UsageInput, model: string, reservePercent: number, now: number,
-): boolean | undefined {
-  if (poolReserveHold(provider, usage, model, reservePercent, now) === 'quotaUnreadable') return true;
+): PoolReserveHold | false | undefined {
+  if (poolReserveHold(provider, usage, model, reservePercent, now) === 'quotaUnreadable') return 'quotaUnreadable';
   const facts = providerGroupMemberUsageState(usage, nativeModel(provider, model), now, provider === 'openai' ? 'codex' : 'claude-code');
-  return facts.limited || (facts.minWindowLeft != null ? facts.minWindowLeft <= reservePercent : undefined);
+  if (facts.limited) return 'belowReserve';
+  if (facts.minWindowLeft == null) return undefined;
+  return facts.minWindowLeft <= reservePercent ? 'belowReserve' : false;
+}
+
+export function poolBoundBelowReserve(...args: Parameters<typeof poolBoundReserveHold>): boolean | undefined {
+  const hold = poolBoundReserveHold(...args);
+  return hold === undefined ? undefined : hold !== false;
 }
 
 export function poolProfileGroups<T extends { id: string }>(

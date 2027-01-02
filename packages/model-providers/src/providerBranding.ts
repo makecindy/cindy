@@ -65,6 +65,7 @@ const connectionBrandCatalog = {
   voight: ['mark-voight', 'Voight'],
   martllm: ['mark-martllm', 'MartLLM'],
   modelscope: ['mark-modelscope', 'ModelScope'],
+  builditomi: ['mark-builditomi', 'BuildItOmi'],
   quicksilverpro: ['mark-quicksilverpro', 'QuickSilver Pro'],
   hinoki: ['mark-hinoki', 'Hinoki'],
   magpie: ['mark-magpie', 'Magpie'],
@@ -114,6 +115,7 @@ export const PROVIDER_LOGO_PATHS = {
   voight: 'M3.75 2.775h16.5v1.95H3.75zM1.858 5.443l1.684-.986 8.55 14.55-1.684.986zM20.458 4.457l1.684.986-8.55 14.55-1.684-.986z',
   martllm: 'M4.3 9.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8zM4 11h3.6l4.7-4.7a1 1 0 0 1 1.4 1.4L9.4 12l4.3 4.3a1 1 0 0 1-1.4 1.4L7.6 13H4zM18.4 2a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM18.4 4a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM18.4 10a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM18.4 12a2 2 0 1 1 0 4 2 2 0 1 1 0-4z',
   modelscope: 'M2.667 5.333V8H0v5.333h2.667v-2.666H.5V8.5h2.166v2.166h2.666V8H8V5.333Zm0 8v5.334H8V16H5.333v-2.667Zm13.333-8V8h2.667v2.667h2.666V8.5H23.5v2.166h-2.166v2.666H24V8h-2.667V5.333Zm5.333 8h-2.666V16H16v2.667h5.333zM8 10.667v2.666h2.667v-2.666zm2.667 2.666V16h2.666v-2.667zm2.666 0H16v-2.666h-2.667z',
+  builditomi: 'M6 3h7.1a4.8 4.8 0 0 1 3.6 8A5.1 5.1 0 0 1 13.6 21H6V3Zm3 3v4h4a2 2 0 1 0 0-4H9Zm0 7v5h4.6a2.5 2.5 0 1 0 0-5H9Z',
   quicksilverpro: 'M2.82 6.7C3.23 6 4.12 5.76 4.82 6.16L13.22 11.01C13.37 11.1 13.47 11.26 13.47 11.44L13.47 21.13C13.47 21.94 12.81 22.6 12 22.6C11.19 22.6 10.53 21.94 10.53 21.13V14.54L4.82 17.84C4.12 18.24 3.23 18 2.82 17.3C2.41 16.6 2.66 15.7 3.36 15.3L9.06 12L3.36 8.7C2.66 8.3 2.41 7.4 2.82 6.7ZM20.64 15.3C21.34 15.7 21.58 16.6 21.18 17.3C20.77 18 19.88 18.24 19.17 17.84L16 16C15.84 15.91 15.75 15.75 15.75 15.58V12.75C15.75 12.63 15.89 12.55 16 12.61L20.64 15.3ZM12 1.4C12.81 1.4 13.47 2.06 13.47 2.87V8.23C13.47 8.36 13.33 8.44 13.22 8.38L10.78 6.96C10.63 6.88 10.53 6.71 10.53 6.54V2.87C10.53 2.06 11.19 1.4 12 1.4ZM19.17 6.16C19.88 5.76 20.77 6 21.18 6.7C21.59 7.4 21.34 8.3 20.64 8.7L17.54 10.5C16.83 10.9 15.94 10.66 15.53 9.96C15.13 9.26 15.37 8.36 16.07 7.96L19.17 6.16Z',
   agnes: 'M3.60592 14.2175C3.60592 14.2175 2.17859 18.6203 4.8093 19.0639C7.44 19.5076 11.8014 18.2425 16.6225 9.01437C16.6225 9.01437 16.0276 11.9121 15.7039 13.5727C15.6059 14.078 15.1639 14.4439 14.6493 14.4482L14.0062 14.4524C13.8169 14.4541 13.7451 14.6958 13.9006 14.8039C14.5099 15.2256 15.2915 16.1392 15.4166 18.0752C15.4437 18.4885 15.878 18.7538 16.2558 18.5831C16.4248 18.507 16.5887 18.3752 16.7146 18.1538C16.8203 17.9687 16.8693 17.7558 16.8777 17.5428L16.7907 16.7358C16.7442 16.3082 17.0003 15.9101 17.4042 15.7639C17.9755 15.5569 18.747 15.1234 19.1248 14.2344C19.1696 14.1296 19.0656 14.0206 18.9583 14.0594C18.5763 14.1963 17.8504 14.4228 17.2192 14.4194C17.0315 14.4186 16.8896 14.2479 16.9166 14.062L17.793 7.93945C17.8437 7.58706 17.5766 7.26762 17.2208 7.26002C17.0231 7.25579 16.7839 7.2803 16.5093 7.36227C15.8949 7.54565 15.3135 7.85579 14.9949 8.46761C13.4907 11.3611 6.28732 20.0341 3.60592 14.2175Z M16.6766 6.02113C17.4943 6.02113 18.1572 5.35825 18.1572 4.54056C18.1572 3.72286 17.4943 3.06 16.6766 3.06C15.8589 3.06 15.1961 3.72286 15.1961 4.54056C15.1961 5.35825 15.8589 6.02113 16.6766 6.02113Z',
   siliconflow: 'M22.956 6.521H12.522c-.577 0-1.044.468-1.044 1.044v3.13c0 .577-.466 1.044-1.043 1.044H1.044c-.577 0-1.044.467-1.044 1.044v4.174C0 17.533.467 18 1.044 18h10.434c.577 0 1.044-.467 1.044-1.043v-3.13c0-.578.466-1.044 1.043-1.044h9.391c.577 0 1.044-.467 1.044-1.044V7.565c0-.576-.467-1.044-1.044-1.044z',
@@ -205,6 +207,7 @@ const PROVIDER_LOGO_KIND_BY_ID: Readonly<Record<string, ProviderLogoKind>> = {
   voight: 'voight',
   martllm: 'martllm',
   modelscope: 'modelscope',
+  builditomi: 'builditomi',
   quicksilverpro: 'quicksilverpro',
   openhubs: 'openhubs',
   sub2api: 'sub2api',
@@ -303,6 +306,7 @@ const PROVIDER_LOGO_KIND_BY_HOST: readonly (readonly [string, ProviderLogoKind])
   ['gateway.voight.xyz', 'voight'],
   ['api.martllm.com', 'martllm'],
   ['api-inference.modelscope.cn', 'modelscope'],
+  ['api.builditomi.com', 'builditomi'],
   ['api.quicksilverpro.io', 'quicksilverpro'],
   ['openhubs.zhidemai.com', 'openhubs'],
   ["api.ant-ling.com", "antgroup"],
@@ -366,7 +370,7 @@ function hostMatches(hostname: string, brandHost: string): boolean {
   }
   if (brandHost === 'ai-gateway.vercel.sh' || brandHost === 'api.ainestracloud.com' || brandHost === 'api.trustedrouter.com'
     || brandHost === 'api.martllm.com' || brandHost === 'gateway.voight.xyz' || brandHost === 'api-inference.modelscope.cn'
-    || brandHost === 'api.quicksilverpro.io')
+    || brandHost === 'api.builditomi.com' || brandHost === 'api.quicksilverpro.io')
     return hostname === brandHost;
   return hostname === brandHost || hostname.endsWith(`.${brandHost}`);
 }

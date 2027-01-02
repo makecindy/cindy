@@ -163,6 +163,14 @@
       "value": "发送结果待确认"
     },
     {
+      "name": "feedback_stop_not_delivered",
+      "value": "停止没有送到那台电脑，任务可能仍在运行"
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "请求已过期或已由另一端处理"
+    },
+    {
       "name": "feedback_send_not_received",
       "value": "电脑尚未收到原消息"
     },

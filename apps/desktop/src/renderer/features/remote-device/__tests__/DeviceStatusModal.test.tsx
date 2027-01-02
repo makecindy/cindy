@@ -534,6 +534,21 @@ describe('status and devices dialog', () => {
     expect(self.getByText('remoteDesktop.backgroundService')).toBeTruthy();
   });
 
+  it.each([
+    ['ready', true, 'remoteDesktop.windowsPersistentReady'],
+    ['ready', false, 'statusDevices.self.lock.ready'],
+    ['ready', undefined, 'statusDevices.self.lock.ready'],
+    ['mismatch', true, 'remoteDesktop.windowsmismatch'],
+    ['stopped', true, 'statusDevices.self.lock.stopped'],
+  ] as const)('describes lock screen control for %s with persistent approval %s', async (windowsSupport, windowsPersistentApproval, hint) => {
+    const state = vi.fn().mockResolvedValue({ enabled: true, windowsSupport, windowsPersistentApproval });
+    Object.assign(window.electronAPI, { platform: 'win32', remoteDesktop: { state } });
+    await open(deviceLinkSettings([{ ...SELF, platform: 'win32' }, MINI]), { tab: 'this-device' });
+    const self = page('this-device');
+    expect(self.getByText(hint)).toBeTruthy();
+    if (windowsPersistentApproval) expect(self.queryByText('statusDevices.self.lock.ready')).toBeNull();
+  });
+
   it('lets others switch this computer off only when that is allowed here', async () => {
     const { show } = await open(deviceLinkSettings([SELF, MINI]), { tab: 'this-device' });
     await click(page('this-device').getByRole('switch', { name: 'statusDevices.self.power' }));

@@ -112,7 +112,16 @@ const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) =
   }
   return null;
 });
-const flush = async (ms = 1) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+let testRun: { stop: AbortController; acting: Promise<void> };
+async function actInTest(work: (stop: AbortSignal) => Promise<void>) {
+  const { signal } = testRun.stop;
+  signal.throwIfAborted();
+  const acting = Promise.resolve(act(() => work(signal)));
+  testRun.acting = acting;
+  await acting;
+  signal.throwIfAborted();
+}
+const flush = (ms = 1) => actInTest(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const receivedAnswers = () => invoke.mock.calls.filter(([, channel]) => channel === 'maker:resolve-interaction');
 function setRemote(t: BotWorkspaceTaskItem, requests: ReturnType<typeof permission>[]) {
   remote.set(t.session.id, requests.map(request => ({ request })));
@@ -127,6 +136,8 @@ function input(t: BotWorkspaceTaskItem, requestId: string) {
 }
 
 beforeEach(() => {
+  testRun = { stop: new AbortController(), acting: Promise.resolve() };
+  decisions = [];
   vi.useFakeTimers();
   remote.clear();
   snapshotReplies.clear();
@@ -158,7 +169,9 @@ beforeEach(() => {
   } });
   makerChatStore.initGlobalListeners();
 });
-afterEach(() => {
+afterEach(async () => {
+  testRun.stop.abort();
+  await testRun.acting.catch(() => undefined);
   cleanup();
   makerChatStore.__teardownGlobalListeners();
   makerChatStore.purgeSession(taskA.session.id);
@@ -178,8 +191,9 @@ async function saturate(source = taskA) {
   await flush();
   expect(decisions).toHaveLength(stale.length);
 
-  await act(async () => {
+  await actInTest(async (stop) => {
     for (const item of stale) {
+      stop.throwIfAborted();
       expect(input(source, item.requestId)).toBe(true);
       await vi.advanceTimersByTimeAsync(0);
     }
@@ -235,7 +249,7 @@ it.each(['dismissal pushes', 'a pending snapshot'] as const)('releases capacity 
   });
   await flush();
   if (evidence === 'a pending snapshot') {
-    await act(async () => { expect(await makerChatStore.refreshPendingInteractions(taskA.session.id)).toBe(true); });
+    await actInTest(async () => { expect(await makerChatStore.refreshPendingInteractions(taskA.session.id)).toBe(true); });
   }
   const emptied = makerChatStore.peekPendingInteractions(taskA.session.id);
   expect(emptied?.pendingPermission).toBeNull();

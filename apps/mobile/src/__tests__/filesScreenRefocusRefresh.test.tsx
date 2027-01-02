@@ -716,3 +716,39 @@ describe('Android files screen save to phone', () => {
     expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/img/pic.png', 'pic.png', 'image/png');
   });
 });
+
+it('lets the user reload a directory after the app on the other computer is opened again', async () => {
+  state.captureBanner = true;
+  await renderScreen();
+  await rejectListing(0, new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'));
+  expect(state.banner?.error).toBe('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED');
+  const { onSync } = state.banner!;
+  state.banner = null;
+  await act(async () => { onSync(); });
+  await resolveListing(1, { entries: entriesA });
+  expect(names()).not.toHaveLength(0);
+  expect(state.banner).toBeNull();
+});
+
+it('reads the task again from the banner when the app was not running before the task was known', async () => {
+  state.captureBanner = true;
+  state.sessions = [];
+  const maker = state.maker as { getSession: () => Promise<unknown> };
+  const original = maker.getSession;
+  try {
+    const getSession = vi.fn().mockRejectedValueOnce(new Error('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED'))
+      .mockResolvedValue({ id: 'task', workingDir: '/repo' });
+    maker.getSession = getSession;
+    await renderScreen();
+    await settle();
+    expect(state.banner?.error).toBe('[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED');
+    expect(state.listDir).not.toHaveBeenCalled();
+    await act(async () => { state.banner!.onSync(); });
+    await settle();
+    expect(getSession).toHaveBeenCalledTimes(2);
+    await resolveListing(0, { entries: entriesA });
+    expect(names()).not.toHaveLength(0);
+  } finally {
+    maker.getSession = original;
+  }
+});

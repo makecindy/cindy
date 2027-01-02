@@ -31,7 +31,7 @@ import {
 import { artifactSessionRoot, RsbWebviewArtifacts, type BrowserArtifact } from './rsb-webview-artifacts.js';
 import { RsbWebviewDialogs } from './rsb-webview-dialogs.js';
 import { RsbWebviewNetwork } from './rsb-webview-network.js';
-import { resolveUploadFiles } from './rsb-webview-upload-policy.js';
+import { resolveUploadFiles, UploadPathError } from './rsb-webview-upload-policy.js';
 
 interface BackendLogger {
   info(message: string, ...args: unknown[]): void;
@@ -243,6 +243,10 @@ export class RsbWebviewBackend implements BrowserBackend {
         this.recordActivity(request, result.ok);
         return result;
       } catch (err) {
+        if (!this.disposing && request.action === 'upload' && err instanceof UploadPathError) {
+          this.recordActivity(request, false);
+          return err.toResult();
+        }
         this.opts.logger.warn('rsb-webview backend.call threw', {
           action: request.action,
           err,
