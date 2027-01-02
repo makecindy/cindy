@@ -359,6 +359,7 @@ export interface MenubarView {
   routing?: MenubarRouting;
   details: Record<string, MenubarDetail>;
   taskSummary: string;
+  taskTotals?: { tokens: number; value: number };
   tasks: MenubarTask[];
   usage: MenubarUsage;
   manage: MenubarManageRow[];

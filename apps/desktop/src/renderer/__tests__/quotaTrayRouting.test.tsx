@@ -320,6 +320,25 @@ describe('QuotaTray routing UI parity with macOS', () => {
     cleanup();
   });
 
+  it.each([
+    { tokens: 10, value: 1, expected: '310 token' },
+    { tokens: 0, value: 1, expected: '$31.00' },
+  ])('uses the full task summary despite the row limit ($expected)', ({ tokens, value, expected }) => {
+    const view = makeView({
+      locale: 'en', moneySymbol: '¥', taskMoneySymbol: '$',
+      taskSummary: '31 today · 31 running',
+      taskTotals: { tokens: 31 * tokens, value: 31 * value },
+      tasks: Array.from({ length: 30 }, (_, index) => ({
+        sessionId: String(index), title: 'Task', harness: 'codex' as const, logoSvg: SVG,
+        tokens, value, running: true, startedAtMs: 1, idleStatus: '', meta: '',
+      })),
+    });
+    const { container } = render(<QuotaTray />);
+    act(() => publishView?.(view));
+    fireEvent.click(screen.getByRole('button', { name: view.strings.tabUsage }));
+    expect(container.querySelector('.task-summary .metric')?.textContent).toBe(expected);
+  });
+
   it('offers pin controls only when supported and follows the window state', () => {
     render(<QuotaTray/>);
     act(() => publishView?.(makeView()));
