@@ -29,6 +29,7 @@ import {
 import { writeSessionContextWindowBudget, readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
 import { createSessionContextBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import { projectSessionContextWindow, resolveSessionContextWindowBudget } from '../../../desktop/src/main/maker-ipc/sessionContextWindowControl.js';
+import { createSessionControlService } from '../../../desktop/src/main/maker-ipc/sessionControlService.ts';
 import { readHostSessionContextWindowRoute } from './maker-context-window.ts';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.js';
 import { createSilentEncryptedRetryStore } from '../../../desktop/src/main/maker-host/silentEncryptedRetryCore.js';
@@ -530,6 +531,35 @@ test('maker-context-window resolves remote/share sessions from execution device 
     assert.deepEqual(view.options, []);
     assert.equal(resolveSessionContextWindowBudget(view, 'max').ok, false);
   }
+
+  await h.invoke('maker:set-context-window-budget', 'sess-same-name', 700_000);
+  remoteMode = 'throw';
+  const storedRoute = await readHostSessionContextWindowRoute('sess-same-name', null, resolveBounds, remotePort);
+  assert.ok(storedRoute);
+  assert.equal(storedRoute.bounds, null);
+  assert.equal(storedRoute.storedBudget, 700_000);
+  assert.equal(storedRoute.storedBudgetCustomized, true);
+  const storedView = projectSessionContextWindow({ ...storedRoute, runtimeWindow: 640_000 });
+  assert.equal(storedView.available, false);
+  assert.equal(storedView.budget, 700_000);
+  assert.equal(storedView.customized, true);
+  assert.equal(storedView.currentWindow, 640_000);
+  const hostSvc = createSessionControlService({
+    sessionExists: async id => id === 'sess-same-name',
+    isPluginEngineTask: async () => false,
+    getLiveSession: () => null,
+    readSessionContextWindow: id => readHostSessionContextWindowRoute(id, null, resolveBounds, remotePort),
+    commitSessionContextWindowBudget: async ({ sessionId, budget, beforeMutation }) => {
+      await beforeMutation();
+      await h.invoke('maker:set-context-window-budget', sessionId, budget);
+    },
+  });
+  const resetResult = await hostSvc.setSessionContextWindow({ targetSessionId: 'sess-same-name', window: 'default' });
+  assert.equal(resetResult.ok, true);
+  assert.equal(resetResult.changed, true);
+  assert.equal(resetResult.contextWindow.budget, null);
+  assert.equal(resetResult.contextWindow.customized, false);
+  assert.equal(readSessionContextWindowBudget('sess-same-name'), null);
 
   const noRemoteRoute = await readHostSessionContextWindowRoute('sess-same-name', null, resolveBounds);
   assert.ok(noRemoteRoute);

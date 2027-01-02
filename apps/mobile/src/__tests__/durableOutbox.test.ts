@@ -660,6 +660,45 @@ describe('resending a missing remote input after explicit confirmation', () => {
     expect(deps.enqueue).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['found', 'missing'] as const)('reconciles a requested confirmation without send markers when host history is %s and unblocks later messages', async (outcome) => {
+    const { store, deps, runner } = await setup();
+    const unconfirmedHead: DurableOutboxRecord = {
+      ...message('id-1'),
+      state: 'failed',
+      historyConfirmation: 'requested',
+    };
+    expect(isDurableOutboxUnsent(unconfirmedHead)).toBe(true);
+    await store.add(unconfirmedHead);
+    await store.add({ ...message('id-2'), createdAt: 2 });
+    if (outcome === 'found') {
+      deps.history.mockResolvedValueOnce(true);
+      deps.projection.mockResolvedValue(empty());
+      deps.enqueue.mockResolvedValue(projection('id-2', 'pending'));
+    } else {
+      deps.history.mockRejectedValueOnce(missing());
+      deps.projection.mockResolvedValue(empty());
+      deps.enqueue
+        .mockResolvedValueOnce(projection('id-1', 'pending'))
+        .mockResolvedValueOnce(projection('id-2', 'pending'));
+    }
+
+    await runner.run();
+    await runner.run();
+
+    expect(deps.history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: unconfirmedHead.item }), true);
+    if (outcome === 'found') {
+      expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-2']);
+      expect(store.getSnapshot().map(r => [r.item.clientId, r.state])).toEqual([['id-2', 'host-owned']]);
+    } else {
+      expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-1', 'id-2']);
+      expect(store.getSnapshot().map(r => [r.item.clientId, r.state])).toEqual([
+        ['id-1', 'host-owned'],
+        ['id-2', 'host-owned'],
+      ]);
+      expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
+    }
+  });
+
   it.each([true, false])('releases the next send from synced history when direct enqueue and projection both time out (cached=%s)', async cached => {
     const { store, deps } = await setup();
     await store.add({ ...message(), clearBoundaryMs: null });

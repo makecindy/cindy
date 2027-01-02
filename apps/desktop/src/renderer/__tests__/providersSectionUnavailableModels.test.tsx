@@ -1786,6 +1786,17 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(providerRows[1]?.textContent).toContain('Custom');
   });
 
+  it.each(['首次记录可见项', '拖动排序'])('%s保存失败后重新读取已保存的顺序', async (step) => {
+    const first = step === '首次记录可见项';
+    providerSnapshotState.order = first ? ['anthropic', 'xd'] : ['anthropic', 'xd', 'custom'];
+    setProviderOrderSpy.mockRejectedValueOnce(new Error('failed to persist provider order'));
+    render(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));
+    const handles = await screen.findAllByRole('button', { name: 'settings.providers.order.handle' });
+    if (!first) fireEvent.keyDown(handles[0]!, { key: 'ArrowDown' });
+    await waitFor(() => expect(refetchProvidersSpy).toHaveBeenCalledOnce());
+    expect(setProviderOrderSpy).toHaveBeenCalledOnce();
+  });
+
   it('切换数据 owner 后会按新 owner 重新记录可见项', async () => {
     providerSnapshotState.order = ['anthropic', 'xd'];
     const view = render(

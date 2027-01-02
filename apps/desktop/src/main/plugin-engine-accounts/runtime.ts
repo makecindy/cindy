@@ -35,6 +35,11 @@ import {
   reconcilePluginCapacityPlan,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
+  ADAPTIVE_QUOTA_TIERS,
+  nextExponentialBackoffMs,
+  shouldRefreshAdaptiveQuota,
+} from '../usage/adaptiveQuotaRefresh.js';
+import {
   canReadPersistedUsageSnapshots,
   readPersistedUsageSnapshot,
   usagePersistenceKey,
@@ -157,6 +162,10 @@ interface StatusSnapshot {
   confirmedPlan?: { email: string; plan: string };
   capacityPlan?: GoogleCapacityPlan;
   quotaLogin?: QuotaLogin;
+  refreshedActivitySeq?: number;
+  backgroundFailures?: number;
+  backoffMs?: number;
+  backoffUntil?: number;
   at: number;
   requestedAt: number;
 }
@@ -184,6 +193,7 @@ interface PluginUsageEntry {
 interface RuntimeState {
   owner: string;
   status: Map<string, StatusSnapshot>;
+  statusActivitySeq: Map<string, number>;
   modelCatalogs: Map<string, { key?: string; pending?: unknown[] }>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
   usage: Map<string, PluginUsageEntry>;
@@ -229,6 +239,7 @@ function currentRuntime(): RuntimeState {
     runtime = {
       owner,
       status: new Map(),
+      statusActivitySeq: new Map(),
       modelCatalogs: new Map(),
       statusFlights: new Map(),
       usage: new Map(),
@@ -388,6 +399,35 @@ function isStatusFresh(snapshot: StatusSnapshot | undefined, now: number): boole
   return !!snapshot && now - snapshot.at < (snapshot.failed ? STATUS_FAILURE_FRESH_MS : STATUS_FRESH_MS);
 }
 
+function recordStatusActivity(state: RuntimeState, key: string): void {
+  state.statusActivitySeq.set(key, (state.statusActivitySeq.get(key) ?? 0) + 1);
+}
+
+function isBackgroundStatusFresh(
+  state: RuntimeState,
+  key: string,
+  snapshot: StatusSnapshot | undefined,
+  now: number,
+): boolean {
+  if (!snapshot) return false;
+  if (snapshot.failed) {
+    if (!snapshot.backoffUntil) {
+      return now >= snapshot.at && now - snapshot.at < STATUS_FAILURE_FRESH_MS;
+    }
+    if (snapshot.at > now + 60_000) return false;
+    return now < snapshot.backoffUntil;
+  }
+  const isRunning = (state.running.get(key)?.size ?? 0) > 0;
+  const hasActivitySinceRefresh = isRunning
+    || (state.statusActivitySeq.get(key) ?? 0) > (snapshot.refreshedActivitySeq ?? 0);
+  return !shouldRefreshAdaptiveQuota({
+    now,
+    lastRefreshAt: snapshot.at,
+    hasActivitySinceRefresh,
+    timing: ADAPTIVE_QUOTA_TIERS.pluginHarness,
+  });
+}
+
 function canReusePassiveStatus(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig, now: number) {
   return !!snapshot && !snapshot.failed && signedInFor(snapshot, account) && !needsVerification(snapshot)
     && now - snapshot.at < PASSIVE_STATUS_FRESH_MS;
@@ -411,10 +451,16 @@ export function readPluginEnginePoolModels(
     const key = accountKey(ref.engineKey, account.id);
     const snapshot = state.status.get(key);
     const catalog = state.modelCatalogs.get(key);
-    const reuseStatus = options?.passive && !state.statusFlights.has(key) && canReusePassiveStatus(snapshot, account, now);
-    if (!snapshot || (!reuseStatus && !isStatusFresh(snapshot, now))) {
+    const background = Boolean(options?.allowStale && !pending);
+    const passive = !background && Boolean(options?.passive);
+    const reusePassive = passive && !state.statusFlights.has(key) && canReusePassiveStatus(snapshot, account, now);
+    const statusFresh = background
+      ? isBackgroundStatusFresh(state, key, snapshot, now)
+      : reusePassive || isStatusFresh(snapshot, now);
+    if (!snapshot || !statusFresh) {
       if (!options?.cachedOnly && (legacy.length || catalog?.pending || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
-        const refresh = state.statusFlights.get(key) ?? readStatus(state, ref, account.id);
+        const refresh = state.statusFlights.get(key)
+          ?? readStatus(state, ref, account.id, false, background ? 'background' : passive ? 'passive' : 'foreground');
         if (pending) pending.push(refresh);
         else void refresh.catch(() => undefined);
       }
@@ -437,7 +483,10 @@ function isUsageFresh(cached: { usage: GhostHarnessUsage | null; at: number } | 
   return !!cached && now - cached.at < USAGE_FRESH_MS;
 }
 
-export async function warmPluginEnginePoolAccounts(providerId: string): Promise<void> {
+export async function warmPluginEnginePoolAccounts(
+  providerId: string,
+  options?: { background?: boolean },
+): Promise<void> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return;
   const state = currentRuntime();
@@ -445,12 +494,22 @@ export async function warmPluginEnginePoolAccounts(providerId: string): Promise<
   const pool = effectivePluginEnginePool(ref.engineKey);
   const now = Date.now();
   const reportsUsage = Boolean(liveEngine(ref.engineKey)?.reportsUsage);
+  const background = options?.background === true;
   const reads = providerAccounts(pool, ref.suffix)
-    .filter((account) => !account.paused
-      && ![...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id)
-      && (!isStatusFresh(state.status.get(accountKey(ref.engineKey, account.id)), now)
-        || (reportsUsage && !isUsageFresh(state.usage.get(accountKey(ref.engineKey, account.id)), now))))
-    .map((account) => readAccountStatusAndUsage(state, ref, account.id).catch(() => undefined));
+    .filter((account) => {
+      if (account.paused) return false;
+      if ([...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id)) {
+        return false;
+      }
+      const key = accountKey(ref.engineKey, account.id);
+      const snapshot = state.status.get(key);
+      const statusStale = background
+        ? !isBackgroundStatusFresh(state, key, snapshot, now)
+        : !isStatusFresh(snapshot, now);
+      const usageStale = reportsUsage && !(background && blocksUsageFor(snapshot, ref.engineKey, account.id)) && !isUsageFresh(state.usage.get(key), now);
+      return statusStale || usageStale;
+    })
+    .map((account) => readAccountStatusAndUsage(state, ref, account.id, background ? { statusCadence: 'background' } : undefined).catch(() => undefined));
   if (reads.length === 0) return;
   await Promise.all(reads);
 }
@@ -721,19 +780,28 @@ function sameReportedModels(
   return true;
 }
 
+type StatusReadCadence = 'foreground' | 'passive' | 'background';
+
 async function readStatus(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
   accountId: string,
   force: boolean | 'retry' = false,
+  cadence: StatusReadCadence = 'foreground',
 ): Promise<StatusSnapshot> {
   const key = accountKey(ref.engineKey, accountId);
   const cached = state.status.get(key);
-  const fresh = cached && Date.now() - cached.at < (cached.failed ? STATUS_FAILURE_FRESH_MS : STATUS_FRESH_MS);
-  if (!force && fresh) return cached;
+  const now = Date.now();
+  const fresh = cadence === 'background'
+    ? isBackgroundStatusFresh(state, key, cached, now)
+    : cadence === 'passive' && cached?.failed
+      ? isBackgroundStatusFresh(state, key, cached, now)
+      : isStatusFresh(cached, now);
+  if (!force && fresh) return cached!;
   const flight = state.statusFlights.get(key);
   if (flight && force !== true) return flight;
-  const requestedAt = Date.now();
+  const requestedAt = now;
+  const attemptActivitySeq = state.statusActivitySeq.get(key) ?? 0;
   const read: Promise<StatusSnapshot> = (async (): Promise<StatusSnapshot> => {
     try {
       const status = await readPluginHarnessAccountStatus(ref.engineKey, dirOf(ref, accountId));
@@ -751,8 +819,30 @@ async function readStatus(
     if (snapshot.failed) {
       snapshot.lastKnownSignedOut = previous?.status?.state === 'signed-out' || previous?.lastKnownSignedOut;
       if (!hasActiveLogin(state, ref.engineKey, accountId)) snapshot.confirmedPlan = previous?.confirmedPlan;
-    } else if (status?.state === 'signed-in' && !status.verification && status.plan && status.identity?.email?.trim()) {
-      snapshot.confirmedPlan = { email: status.identity.email, plan: status.plan };
+      if (cadence !== 'foreground') {
+        const failures = (previous?.backgroundFailures ?? 0) + 1;
+        snapshot.backgroundFailures = failures;
+        if (failures >= 2) {
+          const backoffMs = nextExponentialBackoffMs(previous?.backoffMs ?? 0, ADAPTIVE_QUOTA_TIERS.pluginHarness);
+          snapshot.backoffMs = backoffMs;
+          snapshot.backoffUntil = backoffMs > 0 ? snapshot.at + backoffMs : 0;
+        } else {
+          snapshot.backoffMs = 0;
+          snapshot.backoffUntil = 0;
+        }
+      } else {
+        snapshot.backgroundFailures = previous?.backgroundFailures ?? 0;
+        snapshot.backoffMs = previous?.backoffMs ?? 0;
+        snapshot.backoffUntil = previous?.backoffUntil ?? 0;
+      }
+    } else {
+      snapshot.backgroundFailures = 0;
+      snapshot.backoffMs = 0;
+      snapshot.backoffUntil = 0;
+      snapshot.refreshedActivitySeq = Math.max(previous?.refreshedActivitySeq ?? 0, attemptActivitySeq);
+      if (status?.state === 'signed-in' && !status.verification && status.plan && status.identity?.email?.trim()) {
+        snapshot.confirmedPlan = { email: status.identity.email, plan: status.plan };
+      }
     }
     const priorLogin = previous?.quotaLogin;
     const reportedIdentity = quotaAccountIdentity(snapshot.status);
@@ -926,6 +1016,7 @@ async function readAccountStatusAndUsage(
   accountId: string,
   options: {
     statusForce?: boolean | 'retry';
+    statusCadence?: StatusReadCadence;
     usageForce?: boolean | 'usage-only';
     skipStatus?: boolean;
     skipUsage?: boolean;
@@ -972,7 +1063,7 @@ async function readAccountStatusAndUsage(
   const [status, outcome] = await Promise.all([
     options.skipStatus
       ? Promise.resolve(state.status.get(key))
-      : readStatus(state, ref, accountId, options.statusForce).catch(() => undefined),
+      : readStatus(state, ref, accountId, options.statusForce, options.statusCadence).catch(() => undefined),
     usageRead,
   ]);
   if ((state.usageGeneration.get(key) ?? 0) === genBefore) {
@@ -1504,6 +1595,7 @@ export async function refreshPluginEngineAccountForSend(engineKey: string, accou
   const ref = parsePluginEngineProviderId(pluginEngineProviderId(engineKey));
   if (!ref || !isPoolMember(ref.engineKey, accountId)) return;
   const state = currentRuntime();
+  recordStatusActivity(state, accountKey(ref.engineKey, accountId));
   const read = readAccountStatusAndUsage(state, ref, accountId).catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -1802,6 +1894,7 @@ export async function acquirePluginEngineAccount(
     state.pendingStarts.delete(pendingKey);
   }
   active.set(token, undefined);
+  recordStatusActivity(state, key);
   state.lastPicked.set(selectionProvider, selected);
   if (weightStep?.pickedKey === selected)
     state.weightCounters.set(selectionProvider, applyRouteWeightStep(state.weightCounters.get(selectionProvider), weightStep));
@@ -1827,10 +1920,16 @@ export async function acquirePluginEngineAccount(
     const before = active.get(token);
     if (!value) active.delete(token);
     else if (currentModel === undefined) {
-      if (!was) active.set(token, undefined);
+      if (!was) {
+        active.set(token, undefined);
+        recordStatusActivity(state, key);
+      }
     } else {
-      const model = concretePluginQuotaModel(currentModel);
-      if (!before || before.model !== model) active.set(token, { login: quotaLogin, model });
+      if (!before || before.model !== concretePluginQuotaModel(currentModel)) {
+        const model = concretePluginQuotaModel(currentModel);
+        active.set(token, { login: quotaLogin, model });
+        recordStatusActivity(state, key);
+      }
     }
     if (was !== active.has(token)) changed(engineKey, 'load');
     else if (before !== active.get(token) && runtime === state && !isAppSessionBoundaryPending())
@@ -1952,6 +2051,7 @@ export async function acquirePluginEngineAccount(
     observeQuotaUse(models) {
       if (released || !quotaLogin || runtime !== state || isAppSessionBoundaryPending()
         || quotaLogin !== state.status.get(key)?.quotaLogin) return;
+      recordStatusActivity(state, key);
       const at = Date.now();
       const before = localQuotaModels(state, key, at);
       quotaLogin.recent = models.length ? { models, at } : undefined;
@@ -2373,7 +2473,7 @@ export async function readPluginEnginePoolAccountUsages(
         const genAfter = state.usageGeneration.get(key) ?? 0;
         return { account, status, usage, genAfter };
       }
-      const { status, usage } = await readAccountStatusAndUsage(state, ref, account.id);
+      const { status, usage } = await readAccountStatusAndUsage(state, ref, account.id, { statusCadence: 'background' });
       const genAfter = state.usageGeneration.get(key) ?? 0;
       return { account, status, usage, genAfter };
     }),
@@ -2519,7 +2619,7 @@ function displayedPluginEngineAccounts(
 export async function readPluginEnginePoolView(
   providerId: string,
   taskId?: string,
-  refresh: boolean | 'background' | { retryStatus?: true | string; refreshUsageAccountId?: string; forceRefresh?: boolean; staleWhileRevalidate?: boolean } = false,
+  refresh: boolean | 'background' | { retryStatus?: true | string; refreshUsageAccountId?: string; forceRefresh?: boolean; staleWhileRevalidate?: boolean; background?: boolean } = false,
 ): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && liveEngine(ref.engineKey);
@@ -2527,10 +2627,14 @@ export async function readPluginEnginePoolView(
   const state = currentRuntime();
   const pool = effectivePluginEnginePool(ref.engineKey);
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
-  const displayRead = typeof refresh === 'object' && !taskId;
+  const displayRead = typeof refresh === 'object' && !refresh.background && !taskId;
   const forceAll = refresh === true || (typeof refresh === 'object' && refresh.forceRefresh === true);
+  const background = refresh === 'background' || (typeof refresh === 'object' && refresh.background === true
+    && !forceAll && !refresh.retryStatus && refresh.refreshUsageAccountId === undefined);
   const staleWhileRevalidate = typeof refresh === 'object' && refresh.staleWhileRevalidate === true
     && !forceAll && !refresh.retryStatus && refresh.refreshUsageAccountId === undefined;
+  const isPassiveSwr = staleWhileRevalidate && !taskId;
+  const useBackgroundStatus = background || isPassiveSwr;
   if (typeof refresh === 'object' && refresh.refreshUsageAccountId !== undefined) {
     const target = accounts.find(account => account.id === refresh.refreshUsageAccountId);
     if (!engine.reportsUsage || !target || blocksUsageFor(state.status.get(accountKey(ref.engineKey, target.id)), ref.engineKey, target.id))
@@ -2542,13 +2646,30 @@ export async function readPluginEnginePoolView(
       const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
       const key = accountKey(ref.engineKey, account.id);
       const cachedStatus = state.status.get(key);
+      const pausedStatusHealthy = Boolean(account.paused && cachedStatus && !cachedStatus.failed);
+      if (background && !staleWhileRevalidate && pausedStatusHealthy) return;
       const cachedUsage = state.usage.get(key);
-      const reuseStatus = (refresh === 'background' || (staleWhileRevalidate && !taskId))
-        && !hasActiveLogin(state, ref.engineKey, account.id) && canReusePassiveStatus(cachedStatus, account, now);
+      const statusFresh = background
+        ? isBackgroundStatusFresh(state, key, cachedStatus, now)
+        : isPassiveSwr
+          ? (!hasActiveLogin(state, ref.engineKey, account.id)
+            && (cachedStatus?.failed
+              ? isBackgroundStatusFresh(state, key, cachedStatus, now)
+              : canReusePassiveStatus(cachedStatus, account, now)))
+          : isStatusFresh(cachedStatus, now);
+      const cadence: StatusReadCadence = retry || forceAll
+        ? 'foreground'
+        : background
+          ? 'background'
+          : isPassiveSwr
+            ? 'passive'
+            : 'foreground';
+      const skipStatus = (useBackgroundStatus && pausedStatusHealthy)
+        || (statusFresh && cadence !== 'foreground');
       const returnCached = staleWhileRevalidate && cachedStatus && !cachedStatus.failed;
       const reuseUsage = staleWhileRevalidate && cachedUsage && !cachedUsage.timedOut && !cachedUsage.hydrated;
       if (returnCached || reuseUsage) {
-        const statusPromise = reuseStatus ? undefined : readStatus(state, ref, account.id, retry ? 'retry' : forceAll);
+        const statusPromise = skipStatus ? undefined : readStatus(state, ref, account.id, retry ? 'retry' : forceAll, cadence);
         if (returnCached) void statusPromise?.catch(() => undefined);
         const usagePromise = reuseUsage
           ? (isUsageFresh(cachedUsage, now)
@@ -2559,8 +2680,9 @@ export async function readPluginEnginePoolView(
         return;
       }
       await readAccountStatusAndUsage(state, ref, account.id, {
-        skipStatus: reuseStatus,
+        skipStatus,
         statusForce: retry ? 'retry' : forceAll,
+        statusCadence: cadence,
         usageForce: forceAll,
         firstReading: displayRead,
       }).catch(() => {});

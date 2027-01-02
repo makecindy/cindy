@@ -84,15 +84,31 @@ export function chooseAutomaticComputer(
     : { deviceId: current.id, checkedOn: today, behindDays };
 }
 
+export function resolveAutoUsageDeviceId(store: UsageWidgetStore | null): string | undefined {
+  if (!store) return undefined;
+  const off = store.remoteControlOff;
+  if (store.autoDeviceId && !off?.includes(store.autoDeviceId)) {
+    return store.autoDeviceId;
+  }
+  const computers = store.computers;
+  if (computers.length === 1 && !off?.includes(computers[0]!.id)) {
+    return computers[0]!.id;
+  }
+  return undefined;
+}
+
 export function automaticUsageComputers(store: UsageWidgetStore | null): { name?: string; standsInFor?: string } {
+  const off = store?.remoteControlOff;
+  const autoDeviceId = store?.autoDeviceId && !off?.includes(store.autoDeviceId) ? store.autoDeviceId : null;
+  const usualId = store?.automatic?.deviceId && !off?.includes(store.automatic.deviceId) ? store.automatic.deviceId : null;
   const nameOf = (id: string | null | undefined) => {
     const state = id ? store?.states[id] : undefined;
     return store?.computers.find(computer => computer.id === id)?.name
       ?? (state?.kind === 'snapshot' ? state.deviceName : undefined);
   };
-  const usual = nameOf(store?.automatic?.deviceId);
+  const usual = nameOf(usualId);
   return {
-    name: nameOf(store?.autoDeviceId),
-    ...(usual && store?.autoDeviceId && store.automatic?.deviceId !== store.autoDeviceId ? { standsInFor: usual } : {}),
+    name: nameOf(autoDeviceId),
+    ...(usual && autoDeviceId && usualId !== autoDeviceId ? { standsInFor: usual } : {}),
   };
 }

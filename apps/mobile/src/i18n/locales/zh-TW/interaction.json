@@ -520,7 +520,8 @@
       "titleFileRead": "允許讀取檔案？",
       "titleFileWrite": "允許修改檔案？",
       "titleBrowser": "允許瀏覽器執行這一步？",
-      "titlePlugin": "允許使用插件「{{plugin}}」？"
+      "titlePlugin": "允許使用插件「{{plugin}}」？",
+      "titlePluginRemote": "允許在「{{device}}」上使用插件「{{plugin}}」？"
     },
     "ask": {
       "progress": "第 {{current}}/{{total}} 個問題",

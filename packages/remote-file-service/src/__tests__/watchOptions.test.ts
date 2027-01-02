@@ -598,4 +598,88 @@ describe('WorkdirWatchManager 过滤开关', () => {
       vi.useRealTimers();
     }
   });
+
+  it('监听说不清哪个文件变了时请控制端重读；持续通知每分钟最多一次，停止后不再发', async () => {
+    vi.useFakeTimers();
+    const manager = new WorkdirWatchManager((event) => emitted.push(event));
+    try {
+      await manager.start('/repo', {});
+      const unknownChange = () => h.created.at(-1)!.cb?.('rename', null);
+      unknownChange();
+      expect(emitted).toEqual([{ workdir: '/repo', type: 'rescan', relPath: '' }]);
+
+      for (let second = 0; second < 600; second += 1) {
+        unknownChange();
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(emitted).toHaveLength(11);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(emitted).toHaveLength(11);
+
+      unknownChange();
+      unknownChange();
+      await manager.start('/repo', { showIgnoredDirs: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(emitted).toHaveLength(13);
+
+      unknownChange();
+      manager.stop('/repo');
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(emitted).toHaveLength(13);
+      expect(emitted.every((event) => event.type === 'rescan')).toBe(true);
+    } finally {
+      manager.stopAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('并发启动失败回滚最后一个消费者时清除待补发 rescan，且重新订阅后首次通知立即发送', async () => {
+    vi.useFakeTimers();
+    const manager = new WorkdirWatchManager((event) => emitted.push(event));
+    try {
+      await manager.start('/repo', {}, 'consumer-a');
+      h.created.at(-1)!.cb?.('rename', null);
+      h.created.at(-1)!.cb?.('rename', null);
+      expect(emitted).toEqual([{ workdir: '/repo', type: 'rescan', relPath: '' }]);
+
+      let failB = (_err: Error): void => {};
+      h.gate = new Promise<void>((_resolve, reject) => {
+        failB = reject;
+      });
+      const startB = manager.start('/repo', { showIgnoredDirs: true }, 'consumer-b');
+      manager.stop('/repo', 'consumer-a');
+      failB(new Error('matcher load failed'));
+      await expect(startB).rejects.toThrow('matcher load failed');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(emitted).toHaveLength(1);
+
+      emitted = [];
+      await manager.start('/repo', {}, 'consumer-c');
+      h.created.at(-1)!.cb?.('rename', null);
+      h.created.at(-1)!.cb?.('rename', null);
+      expect(emitted).toEqual([{ workdir: '/repo', type: 'rescan', relPath: '' }]);
+
+      let failD = (_err: Error): void => {};
+      h.gate = new Promise<void>((_resolve, reject) => {
+        failD = reject;
+      });
+      const startD = manager.start('/repo', { showIgnoredDirs: true }, 'consumer-d');
+      manager.stop('/repo', 'consumer-c');
+      failD(new Error('matcher load failed'));
+      await expect(startD).rejects.toThrow('matcher load failed');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(emitted).toHaveLength(1);
+
+      await manager.start('/repo', {}, 'consumer-e');
+      h.created.at(-1)!.cb?.('rename', null);
+      expect(emitted).toHaveLength(2);
+      expect(emitted[1]).toEqual({ workdir: '/repo', type: 'rescan', relPath: '' });
+    } finally {
+      manager.stopAll();
+      vi.useRealTimers();
+    }
+  });
 });

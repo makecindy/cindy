@@ -107,7 +107,8 @@ import { clearSessionScheduleIndexCache, loadSharedSessionScheduleIndex, noteSch
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
 import { useDeviceProviders } from '../device-link/useDeviceProviders';
-import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
+import { evictDeviceProviders, fetchDeviceProvidersFresh, getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
+import { confirmNewSessionAgentAuth } from '../session/agentAuthGate';
 import { cachedHostModelGroups, resetHostModelGroupsCacheForTests, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
 import { useAutomationsData } from '../scheduler/useAutomationsData';
@@ -2798,6 +2799,55 @@ describe('pending catalog recovery', () => {
       expect(reads().filter(c => c === 'maker:provider:list')).toHaveLength(1);
       expect(reads().filter(c => c === 'maker:get-capabilities')).toHaveLength(3);
     } finally {
+      release();
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends foreground listProviders pre-checks immediately during cellular recovery while holding background reads', async () => {
+    vi.useFakeTimers();
+    const release = focusRecoverySession('host', 'visible');
+    const client = transport.clients[0]!;
+    const peer = 'cellular-precheck';
+    client.openLink.mockResolvedValue(accepted(supported));
+    client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+      options?.preSend?.();
+      return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: peer, invoke: context.invoke });
+      await act(async () => {
+        networkEvents.network({ type: 'NONE', isConnected: false });
+        networkEvents.network({ type: 'CELLULAR', isConnected: true, isInternetReachable: true });
+      });
+      let backgroundDone = false;
+      const backgroundRead = fetchDeviceProvidersFresh(peer, () => maker.listProviders()).then(() => { backgroundDone = true; });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(backgroundDone).toBe(false);
+
+      let foregroundDone = false;
+      const foregroundRead = confirmNewSessionAgentAuth(
+        peer,
+        'claude-code',
+        () => maker.listProviders(undefined, { background: false }),
+      ).then((verdict) => {
+        foregroundDone = verdict.fresh !== null;
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(foregroundDone).toBe(true);
+      expect(backgroundDone).toBe(false);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await Promise.all([foregroundRead, backgroundRead]);
+      expect(backgroundDone).toBe(true);
+    } finally {
+      evictDeviceProviders(peer);
       release();
       vi.useRealTimers();
     }

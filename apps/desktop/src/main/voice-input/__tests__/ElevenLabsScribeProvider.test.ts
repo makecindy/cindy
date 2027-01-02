@@ -1,5 +1,5 @@
-import { WebSocketServer, type WebSocket } from 'ws';
-import { describe, expect, it } from 'vitest';
+import WebSocket, { WebSocketServer } from 'ws';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { resolveVoiceInputProviderKindAlias, voiceInputProviderModel } from '../../../shared/voiceInputAsrProfiles.js';
 import {
@@ -271,9 +271,123 @@ describe('ElevenLabsScribeProvider helpers', () => {
   });
 });
 
-function makePcmChunk(): ArrayBuffer {
+describe('ElevenLabsScribeProvider audio ordering', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function withOrderingServer(
+    run: (ctx: {
+      provider: ElevenLabsScribeProvider;
+      sockets: WebSocket[];
+      received: number[][];
+      events: string[];
+      append: (seq: number) => void;
+      holdNextSend: () => Promise<{ socket: WebSocket; release: () => void }>;
+    }) => Promise<void>,
+  ) {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    const sockets: WebSocket[] = [];
+    const received: number[][] = [];
+    server.on('connection', (socket) => {
+      const chunks: number[] = [];
+      sockets.push(socket);
+      received.push(chunks);
+      socket.send(JSON.stringify({ message_type: 'session_started' }));
+      socket.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString()) as { message_type?: string; audio_base_64?: string };
+        if (msg.message_type === 'input_audio_chunk' && msg.audio_base_64) {
+          chunks.push(Buffer.from(msg.audio_base_64, 'base64').readInt16LE(0));
+        }
+      });
+    });
+    await waitFor(() => server.address() !== null);
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected local test server address.');
+    const provider = new ElevenLabsScribeProvider({ apiKey: 'test-key', baseUrl: `http://127.0.0.1:${address.port}` });
+    const events: string[] = [];
+    provider.onEvent((event) => events.push(event.type));
+    const rawSend = WebSocket.prototype.send;
+    let onHold: ((held: { socket: WebSocket; release: () => void }) => void) | undefined;
+    let releaseHeld: (() => void) | undefined;
+    vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (this: WebSocket, ...args: unknown[]) {
+      const [data, cb] = args;
+      if (onHold && typeof data === 'string' && data.includes('"input_audio_chunk"') && typeof cb === 'function') {
+        const notify = onHold;
+        onHold = undefined;
+        return Reflect.apply(rawSend, this, [data, (err?: Error) => {
+          releaseHeld = () => (cb as (error?: Error) => void)(err);
+          notify({ socket: this, release: releaseHeld });
+        }]);
+      }
+      return Reflect.apply(rawSend, this, args);
+    });
+    try {
+      await run({
+        provider,
+        sockets,
+        received,
+        events,
+        append: (seq) => provider.appendAudio(makePcmChunk(seq), makeTrace(seq)),
+        holdNextSend: () => new Promise((resolve) => { onHold = resolve; }),
+      });
+    } finally {
+      releaseHeld?.();
+      await provider.stop();
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  it('replays buffered audio before live chunks arriving mid-replay', () =>
+    withOrderingServer(async ({ provider, sockets, received, events, append, holdNextSend }) => {
+      await provider.start();
+      append(1);
+      append(2);
+      await waitFor(() => received[0]?.length === 2);
+      sockets[0]!.terminate();
+      await waitFor(() => events.includes('disconnected'));
+      append(3);
+
+      const nextHeld = holdNextSend();
+      const recovery = provider.recover();
+      append(4);
+      const held = await nextHeld;
+      append(5);
+      append(6);
+      held.release();
+      await recovery;
+      await waitFor(() => received[1]?.length === 6);
+      expect(received[1]).toEqual([1, 2, 3, 4, 5, 6]);
+    }));
+
+  it('skips queued replay sends cleanly when the reconnected socket closes mid-replay', () =>
+    withOrderingServer(async ({ provider, sockets, received, events, append, holdNextSend }) => {
+      await provider.start();
+      append(1);
+      append(2);
+      append(3);
+      await waitFor(() => received[0]?.length === 3);
+      sockets[0]!.terminate();
+      await waitFor(() => events.includes('disconnected'));
+
+      const nextHeld = holdNextSend();
+      const interrupted = provider.recover();
+      const held = await nextHeld;
+      held.socket.terminate();
+      append(4);
+      held.release();
+      await interrupted;
+
+      await provider.recover();
+      await waitFor(() => received[2]?.length === 4);
+      expect(received[1]).toEqual([1]);
+      expect(received[2]).toEqual([1, 2, 3, 4]);
+      expect(events).not.toContain('error');
+    }));
+});
+
+function makePcmChunk(sample = 256): ArrayBuffer {
   const buffer = new ArrayBuffer(320);
-  new Int16Array(buffer).fill(256);
+  new Int16Array(buffer).fill(sample);
   return buffer;
 }
 

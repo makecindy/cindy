@@ -87,6 +87,25 @@ export interface PluginTargetAdapter {
 const fail = (code: string): never => {
   throw Object.assign(new Error(code), { code });
 };
+const PLUGIN_TARGET_AUTHORIZATION_ERROR_CODES = new Set([
+  'PERMISSION_DENIED',
+  'TARGET_UNAVAILABLE',
+  'TASK_NOT_FOUND',
+  'TASK_BUSY',
+  'HOST_NOT_READY',
+  'UNSUPPORTED_CAPABILITY',
+  'INVALID_PARAMS',
+  'INVALID_REQUEST',
+  'NOT_FOUND',
+  'PRECONDITION_FAILED',
+  'ROUTE_UNAVAILABLE',
+]);
+export function isPluginTargetDeliveryAuthorizationError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if ((error as { name?: unknown }).name === 'AcceptedCallbackDispatchCancelled') return true;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && PLUGIN_TARGET_AUTHORIZATION_ERROR_CODES.has(code);
+}
 const keyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 200 && !value.includes('\0');
 const validTaskScope = (task: unknown): task is string =>
