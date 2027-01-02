@@ -93,6 +93,13 @@ export interface LspServerProcessOptions {
   shutdownTimeoutMs?: number;
 }
 
+interface ProjectCheck {
+  hash: string | undefined;
+  ready: Promise<unknown>;
+  waiting: number;
+  drop: AbortController;
+}
+
 interface SourceState {
   hash: string;
   signature: string | null;
@@ -104,6 +111,8 @@ interface OpenDocument extends SourceState {
 }
 
 const RECENT_CHANGE_MS = 2_000;
+const LOADING_WAIT_MS = 30_000;
+const FILE_START: Position = { line: 0, character: 0 };
 const SAFE_SOURCE_ERROR_CODES = new Set([
   'FILE_TOO_LARGE',
   ...Array.from(getSystemErrorMap().values(), ([code]) => code),
@@ -112,6 +121,8 @@ const SAFE_SOURCE_ERROR_CODES = new Set([
 export class LspServerProcess {
   private readonly rpc: LspJsonRpcClient;
   private readonly documents = new Map<string, OpenDocument>();
+  private readonly firstDiagnostics: Promise<void>;
+  private readonly projectChecks = new Map<string, ProjectCheck>();
   private syncQueue: Promise<unknown> = Promise.resolve();
   private initialized = false;
 
@@ -130,6 +141,10 @@ export class LspServerProcess {
     this.rpc.onRequest('client/registerCapability', () => null);
     this.rpc.onRequest('client/unregisterCapability', () => null);
     this.rpc.onRequest('workspace/workspaceFolders', () => null);
+    this.firstDiagnostics = new Promise((resolve) => {
+      this.rpc.onNotification('textDocument/publishDiagnostics', () => resolve());
+      this.rpc.onClose(resolve);
+    });
   }
 
   spawn(): void {
@@ -167,6 +182,7 @@ export class LspServerProcess {
           documentSymbol: { dynamicRegistration: false, hierarchicalDocumentSymbolSupport: true },
           hover: { dynamicRegistration: false, contentFormat: ['markdown', 'plaintext'] },
           callHierarchy: { dynamicRegistration: false },
+          publishDiagnostics: {},
         },
       },
     });
@@ -242,7 +258,8 @@ export class LspServerProcess {
     }
   }
 
-  workspaceSymbol(query: string): Promise<WorkspaceSymbolResult> {
+  async workspaceSymbol(query: string, anchorUri?: string, signal?: AbortSignal): Promise<WorkspaceSymbolResult> {
+    if (anchorUri) await this.waitForProject(anchorUri, signal);
     return this.rpc.request('workspace/symbol', { query });
   }
 
@@ -250,11 +267,18 @@ export class LspServerProcess {
     return this.rpc.request('textDocument/documentSymbol', { textDocument: { uri } });
   }
 
-  definition(uri: string, position: Position): Promise<DefinitionResult> {
+  async definition(uri: string, position: Position, signal?: AbortSignal): Promise<DefinitionResult> {
+    await this.waitForProject(uri, signal);
     return this.rpc.request('textDocument/definition', { textDocument: { uri }, position });
   }
 
-  references(uri: string, position: Position, includeDeclaration: boolean): Promise<ReferencesResult> {
+  async references(
+    uri: string,
+    position: Position,
+    includeDeclaration: boolean,
+    signal?: AbortSignal,
+  ): Promise<ReferencesResult> {
+    await this.waitForProject(uri, signal);
     return this.rpc.request('textDocument/references', {
       textDocument: { uri },
       position,
@@ -262,11 +286,17 @@ export class LspServerProcess {
     });
   }
 
-  hover(uri: string, position: Position): Promise<Hover | null> {
+  async hover(uri: string, position: Position, signal?: AbortSignal): Promise<Hover | null> {
+    await this.waitForProject(uri, signal);
     return this.rpc.request('textDocument/hover', { textDocument: { uri }, position });
   }
 
-  prepareCallHierarchy(uri: string, position: Position): Promise<CallHierarchyPrepareResult> {
+  async prepareCallHierarchy(
+    uri: string,
+    position: Position,
+    signal?: AbortSignal,
+  ): Promise<CallHierarchyPrepareResult> {
+    await this.waitForProject(uri, signal);
     return this.rpc.request('textDocument/prepareCallHierarchy', { textDocument: { uri }, position });
   }
 
@@ -276,6 +306,69 @@ export class LspServerProcess {
 
   outgoingCalls(item: CallHierarchyItem): Promise<CallHierarchyOutgoingResult> {
     return this.rpc.request('callHierarchy/outgoingCalls', { item });
+  }
+
+  private async waitForProject(uri: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const check = this.joinProjectCheck(uri);
+    let timer: NodeJS.Timeout | undefined;
+    let onCancel = (): void => {};
+    const gaveUp = new Promise<never>((_, reject) => {
+      onCancel = () => reject(signal?.reason);
+      signal?.addEventListener('abort', onCancel, { once: true });
+      timer = setTimeout(() => {
+        this.retireProjectCheck(uri, check);
+        reject(
+          new LspMcpError(
+            'LSP_TIMEOUT',
+            'The TypeScript project is still loading, so there is no result yet. Loading continues in the background; try again shortly, or use lsp_outline or text search in the meantime.',
+          ),
+        );
+      }, LOADING_WAIT_MS);
+    });
+    try {
+      await Promise.race([check.ready, gaveUp]);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onCancel);
+      check.waiting -= 1;
+      if (check.waiting === 0) {
+        this.retireProjectCheck(uri, check);
+        check.drop.abort();
+      }
+    }
+    if (!this.rpc.isUsable()) {
+      throw new Error(this.rpc.describeFailure('language server stopped while the project was loading'));
+    }
+    await this.ensureFileOpen(fileURLToPath(uri));
+    signal?.throwIfAborted();
+  }
+
+  private joinProjectCheck(uri: string): ProjectCheck {
+    const hash = this.documents.get(uri)?.hash;
+    let check = this.projectChecks.get(uri);
+    if (!check || check.hash !== hash) {
+      const drop = new AbortController();
+      const answered = this.rpc.request(
+        'textDocument/prepareCallHierarchy',
+        { textDocument: { uri }, position: FILE_START },
+        undefined,
+        drop.signal,
+      ).catch((err: { code?: unknown }) => {
+        if (typeof err.code !== 'number') throw err;
+      });
+      const created = { hash, ready: Promise.all([answered, this.firstDiagnostics]), waiting: 0, drop };
+      const retire = () => this.retireProjectCheck(uri, created);
+      void created.ready.then(retire, retire);
+      this.projectChecks.set(uri, created);
+      check = created;
+    }
+    check.waiting += 1;
+    return check;
+  }
+
+  private retireProjectCheck(uri: string, check: ProjectCheck): void {
+    if (this.projectChecks.get(uri) === check) this.projectChecks.delete(uri);
   }
 
   async shutdown(): Promise<void> {

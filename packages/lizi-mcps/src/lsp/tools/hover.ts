@@ -21,11 +21,11 @@ export function registerHoverTool(registry: LspToolRegistry): void {
       line: z.number().int().min(1).describe('1-based line number, as shown in editors.'),
       character: z.number().int().min(1).describe('1-based character offset, as shown in editors.'),
     },
-    handler: async ({ file, line, character }) => {
+    handler: async ({ file, line, character }, signal) => {
       const proc = await registry.deps.pool.getOrSpawn(registry.deps.workdir, LANGUAGE);
       const absPath = resolveFileInWorkdir(registry.deps.workdir, file);
       const uri = await proc.ensureFileOpen(absPath);
-      const hover = await proc.hover(uri, toLspPosition(line, character));
+      const hover = await proc.hover(uri, toLspPosition(line, character), signal);
       if (!hover) return NO_HOVER;
 
       const text = hoverContentsToText(hover.contents);
