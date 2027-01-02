@@ -10,6 +10,7 @@ import { iconSize, iconStroke, useTheme } from '@/theme';
 import { DimmingPressable } from './HomeReadingRow';
 import { TaskRowAge, useTeammateTaskStyles, animateExpandToggle } from './HomeTeammateTasks';
 import { PendingOpenFill } from './PendingOpenFill';
+import { TopicRenameMenu } from './TopicRenameMenu';
 import type { RemoteSession } from './types';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 
@@ -33,26 +34,34 @@ function CompanionTopicRow({ deviceId, thread, active, refreshKey, onOpen }: Com
     [thread.sessionId], { active, refreshKey });
   const session = query.value;
   if (session && (session.id !== thread.sessionId || session.source !== 'bot' || session.status !== 'active')) return null;
-  const title = session?.title?.trim() || t('groupChat.thread.title');
   const pending = !session && !query.error && !query.missing;
-  const label = pending ? t('devices.resources.loading')
-    : query.error || !session ? t('devices.resources.retry') : title;
+  const ready = session !== null && !query.error;
   return (
-    <DimmingPressable
-      accessibilityRole="button"
-      accessibilityLabel={session && !query.error ? `${t('groupChat.thread.title')}, ${title}` : label}
-      disabled={!active || !query.online || pending}
-      onPress={() => session && !query.error ? onOpen(session, thread) : query.refresh()}
-      style={styles.nestedRow}
-      testID={`home.teammateThread.${thread.sessionId}`}
-    >
-      <PendingOpenFill kind="task" id={thread.sessionId} deviceId={deviceId} style={styles.pendingFill} />
-      <MessageSquare size={iconSize.md} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
-      <Text numberOfLines={1} style={styles.taskTitle}>
-        {label}
-      </Text>
-      <TaskRowAge timestampMs={thread.lastReplyAt ?? thread.createdAt} />
-    </DimmingPressable>
+    <TopicRenameMenu deviceId={deviceId} session={session} writable={ready && active && query.online}
+      testID={`home.teammateThread.menu.${thread.sessionId}`}>
+      {({ title: topicTitle, onLongPress }) => {
+        const title = topicTitle || t('groupChat.thread.title');
+        const label = pending ? t('devices.resources.loading') : ready ? title : t('devices.resources.retry');
+        return (
+          <DimmingPressable
+            accessibilityRole="button"
+            accessibilityLabel={ready ? `${t('groupChat.thread.title')}, ${title}` : label}
+            disabled={!active || !query.online || pending}
+            onPress={() => ready ? onOpen({ ...session, title: topicTitle ?? session.title }, thread) : query.refresh()}
+            onLongPress={onLongPress}
+            style={styles.nestedRow}
+            testID={`home.teammateThread.${thread.sessionId}`}
+          >
+            <PendingOpenFill kind="task" id={thread.sessionId} deviceId={deviceId} style={styles.pendingFill} />
+            <MessageSquare size={iconSize.md} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+            <Text numberOfLines={1} style={styles.taskTitle}>
+              {label}
+            </Text>
+            <TaskRowAge timestampMs={thread.lastReplyAt ?? thread.createdAt} />
+          </DimmingPressable>
+        );
+      }}
+    </TopicRenameMenu>
   );
 }
 

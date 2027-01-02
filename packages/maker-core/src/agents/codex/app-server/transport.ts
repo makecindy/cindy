@@ -15,10 +15,14 @@ export interface TransportCloseInfo {
 
 export type CloseHandler = (info: TransportCloseInfo) => void;
 
+export interface RequestDelivery {
+  awaitingReply: boolean;
+}
+
 export interface Transport {
   sampleResumeStack?(): Promise<string[]>;
   nativeSqliteInitializationFailed?(): boolean;
-  writeLine(line: string): Promise<void>;
+  writeLine(line: string, delivery?: RequestDelivery): Promise<void>;
 
   onLine(handler: LineHandler): () => void;
 

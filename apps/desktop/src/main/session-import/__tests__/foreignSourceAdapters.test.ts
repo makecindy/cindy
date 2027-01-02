@@ -62,6 +62,7 @@ function mockProjectDecoder(onRequest: (project: string) => string | null | unde
   class Child extends EventEmitter {
     kill = vi.fn(() => true);
     postMessage(request: { encodedProject: string }) {
+      this.emit('message', { started: true });
       const cwd = onRequest(request.encodedProject);
       if (cwd !== undefined) queueMicrotask(() => this.emit('message', cwd));
     }
@@ -574,6 +575,47 @@ describe('foreign source adapters', () => {
     }
   });
 
+  it('leaves out every Cursor session of a project whose helper crashed before looking', async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), 'cursor-import-'));
+    const dir = path.join(sandbox, '.cursor', 'projects', 'Z-repo', 'agent-transcripts');
+    await mkdir(dir, { recursive: true });
+    const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: 'fixture' }] } });
+    await Promise.all(['one', 'two'].map(id => writeFile(path.join(dir, id + '.jsonl'), line)));
+    const decoder = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
+      const child = new EventEmitter();
+      return Object.assign(child, { kill: () => true, postMessage: () => child.emit('exit', 1) }) as unknown as Electron.UtilityProcess;
+    });
+    try {
+      const listed = await cursorAdapter.list({ homeDir: sandbox, cindyUserDataDir: null });
+      expect(listed.sessions).toEqual([]);
+      expect(listed.unreadableCount).toBe(2);
+      expect(decoder).toHaveBeenCalledTimes(1);
+    } finally {
+      decoder.mockRestore();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves out Cursor sessions whose project could not be checked in time instead of listing them as dialogues', async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), 'cursor-import-'));
+    const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: 'fixture' }] } });
+    for (const name of ['Z-repo', 'empty-window']) {
+      const dir = path.join(sandbox, '.cursor', 'projects', name, 'agent-transcripts');
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, name + '.jsonl'), line);
+    }
+    const decoder = mockProjectDecoder(() => 'never-reached');
+    try {
+      const listed = await cursorAdapter.list({ homeDir: sandbox, cindyUserDataDir: null, probeDeadline: performance.now() - 1 });
+      expect(listed.sessions.map(s => [s.sourceSessionId, s.dialogue])).toEqual([['empty-window', true]]);
+      expect(listed.unreadableCount).toBe(1);
+      expect(decoder).not.toHaveBeenCalled();
+    } finally {
+      decoder.mockRestore();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it('WorkBuddy titles come from the source title or the user query, never the injected context', async () => {
     const dir = '.workbuddy/projects/-work-wb-titles';
     const injected = '<system-reminder data-role="user-context">\n<user_info>\nOS Version: darwin 25.1\n</user_info>\n</system-reminder>';
@@ -769,7 +811,7 @@ describe('foreign source adapters', () => {
     }
   });
 
-  it('Antigravity reads transcripts and sets preferredPluginEngine to antigravity', async () => {
+  it('Antigravity reads transcripts and continues them in the matching plugin engine', async () => {
     const agyRoot = path.join(home, 'agy-home');
     const prev = process.env.ANTIGRAVITY_HOME;
     process.env.ANTIGRAVITY_HOME = agyRoot;
@@ -785,7 +827,9 @@ describe('foreign source adapters', () => {
       db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)').run('conv-sub', 'Subagent run', JSON.stringify([`file://${project()}`]), 1, 'conv-1', 1700000001000, 1700000002000);
       db.close();
 
-      expect(antigravityAdapter.preferredPluginEngine).toBe('antigravity');
+      const engine = { ghostId: 'cindy-antigravity-acp', harnessId: 'agy', providerId: 'acp-plugin:cindy-antigravity-acp:agy', name: 'Antigravity' };
+      expect(antigravityAdapter.preferredPluginEngine!(engine)).toBe(true);
+      expect(antigravityAdapter.preferredPluginEngine!({ ghostId: 'other', harnessId: 'x', providerId: 'acp-plugin:other:x', name: 'Other' })).toBe(false);
       const { listed, messages } = await readAll(antigravityAdapter);
       expect(listed.internalCount).toBe(1);
       expect(listed.sessions.map((s) => [s.sourceSessionId, s.title, path.resolve(s.cwd!)])).toEqual([['conv-1', 'Refactor Auth Flow', project()]]);

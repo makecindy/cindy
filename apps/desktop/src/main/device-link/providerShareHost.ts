@@ -1,4 +1,4 @@
-import { prepareShareAvailability } from './providerShareAvailability.js';
+import type { prepareShareAvailability } from './providerShareAvailability.js';
 import {
   parseProviderSharePeer,
   type ProviderShareOwned,
@@ -9,6 +9,7 @@ import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending 
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { createLogger } from '../logger.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
+import { agentNetPoolGuest, isAgentNetPoolGuest } from './agentNetPoolGuest.js';
 import { isProviderShareInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -28,7 +29,7 @@ import {
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { ProviderShareListContinuity, ProviderShareListUnavailableError, onProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { ownedSharePollDelay, revokeChangedShareMembers, checkOwnedShareGuestAccess, observeOwnedShareAuthority, readOwnedShares, withdrawOwnedShares, type OwnedProviderShareGuestDenial,
-  type OwnedShareGuestAccessCheck, type OwnedShareSnapshotPorts, type ProviderShareGuestAccess,
+  type OwnedShareGuestAccessCheck, type OwnedShareSnapshotPorts, type OwnedShareSnapshotState, type ProviderShareGuestAccess,
   applyOwnedShareLinkRevocation, applyOwnedShareMemberChange, applyOwnedShareRequestDecision, OWNED_SHARE_HOT_AFTER_LINK_MS,
 } from './providerShareOwnedSnapshotCore.js';
 
@@ -81,6 +82,8 @@ interface Runtime {
   retryAfterMs?: number;
   fetchedAt: number;
   complete: boolean;
+  completeFrom?: number;
+  unprepared?: OwnedShareSnapshotState['unprepared'];
   hotUntil: number;
   timer: ReturnType<typeof setTimeout> | null;
   timerDueAt: number | null;
@@ -280,10 +283,16 @@ export function getProviderShareHostLoadedSnapshot(): readonly ProviderShareOwne
   return rt.shares;
 }
 
-export function getProviderShareHostCompleteSnapshot(): readonly ProviderShareOwned[] | null {
+export function getProviderShareHostCompleteSnapshot(requestedSince = 0): readonly ProviderShareOwned[] | null {
   const rt = runtime;
-  return rt && rt.complete && rt.unavailable.size === 0 && rt.continuity.unavailable().size === 0
+  return rt && rt.complete && (rt.completeFrom ?? 0) >= requestedSince && rt.unavailable.size === 0 && rt.continuity.unavailable().size === 0
     ? getProviderShareHostLoadedSnapshot() : null;
+}
+
+export function getProviderShareHostUnpreparedShares(requestedSince = 0): readonly ProviderShareOwned[] | null {
+  const rt = runtime;
+  return rt?.unprepared && rt.unprepared.from >= requestedSince && current(rt) && rt.unavailable.size === 0
+    && rt.continuity.unavailable().size === 0 ? rt.unprepared.shares : null;
 }
 
 function applyWatched(rt: Runtime, hostDeviceId: string, shares: readonly ProviderShareWatchedSnapshot[]): void {
@@ -408,6 +417,7 @@ export function refreshProviderShareHost(reason: string): Promise<void> {
   const local = rt.refreshing ?? readLocal().finally(() => {
     rt.refreshing = null;
     schedule(rt, true);
+    if (rt.unprepared) for (const listener of [...refreshListeners]) listener();
   });
   rt.refreshing = local;
   schedule(rt);
@@ -598,6 +608,7 @@ function readGuestAccess(controller: string): OwnedShareGuestAccessCheck {
 }
 
 export function providerShareGuestAccess(controller: string): ProviderShareGuestAccess | null {
+  if (isAgentNetPoolGuest(controller)) return agentNetPoolGuest(controller)?.access ?? null;
   const result = checkGuestAccess(controller);
   return 'access' in result ? result.access : delegatedProviderShareGuestAccess(controller);
 }
@@ -627,9 +638,9 @@ export function providerShareGuestDenial(controller: string): ProviderShareGuest
   return result.denied;
 }
 
-export async function ensureProviderSharePeerKnown(controller: string): Promise<void> {
+export async function ensureProviderSharePeerKnown(controller: string, prepare: typeof prepareShareAvailability): Promise<void> {
   const rt = runtime;
-  if (!rt || ownedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
+  if (!rt || isAgentNetPoolGuest(controller) || ownedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
   if (!readDeviceLinkSettings().remoteControlEnabled) return;
   const peer = parseProviderSharePeer(controller);
   const selfDeviceId = getDeviceId();
@@ -637,7 +648,7 @@ export async function ensureProviderSharePeerKnown(controller: string): Promise<
     share => share.shareId === peer.shareId && (!selfDeviceId || !share.hostDeviceId || share.hostDeviceId === selfDeviceId),
   );
   if (!ownedShareOnThisDevice) {
-    try { await prepareShareAvailability(controller, { opportunistic: true, forLinkOpen: true }); } catch { }
+    try { await prepare(controller, { opportunistic: true, forLinkOpen: true }); } catch { }
   }
   if (providerShareGuestAccess(controller)) return;
   const now = Date.now();

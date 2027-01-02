@@ -1,10 +1,11 @@
 import { once } from 'node:events';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
-import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { WebTunnelRequest } from '@cindy/device-link';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { WEB_TUNNEL_MAX_PORTS_PER_CONTROLLER, type WebTunnelRequest } from '@cindy/device-link';
 import { connectLoopback } from '../connectLoopback.js';
 import { createWebGateways, WebGatewayError, type WebGateways } from '../webGateway.js';
+import { createPluginPreviewAddresses, type PluginPreviewAddresses } from '../pluginPreviewAddresses.js';
 import { createWebTunnelTarget, type WebTunnelTarget } from '../webTunnelTarget.js';
 
 const DEVICE = 'studio-0011223344556677';
@@ -20,19 +21,23 @@ let gateways: WebGateways;
 let owner: string | null;
 let controlEnabled: boolean;
 let targetAnswers: boolean;
+let mentioned: boolean;
 let isolated: boolean;
 let linkClosed: Array<() => void>;
 let requests: WebTunnelRequest[];
 let clock: number;
+let previews: PluginPreviewAddresses;
 
 beforeEach(async () => {
   owner = 'account-1';
   controlEnabled = true;
   targetAnswers = true;
+  mentioned = true;
   isolated = true;
   linkClosed = [];
   requests = [];
   clock = 0;
+  previews = createPluginPreviewAddresses();
   handler = (_req, res) => res.end('hello');
   site = http.createServer((req, res) => handler(req, res));
   site.listen(0, '127.0.0.1');
@@ -41,7 +46,8 @@ beforeEach(async () => {
   const log = { info() {}, warn() {} };
   target = createWebTunnelTarget({
     task: async () => ({ open: true, runsElsewhere: false }),
-    mentions: async () => true,
+    mentions: async () => mentioned,
+    preview: (sessionId, address) => previews.find(sessionId, address),
     ownPort: () => false,
     relayed: () => false,
     connect: connectLoopback,
@@ -94,8 +100,8 @@ function request(url: string, options: { method?: string; headers?: http.Outgoin
   });
 }
 
-async function openPage(path = '/', sessionId = TASK) {
-  const { url } = await gateways.open({ deviceId: DEVICE, sessionId, url: siteUrl + path });
+async function openPage(path = '/', sessionId = TASK, pluginPreview?: true) {
+  const { url } = await gateways.open({ deviceId: DEVICE, sessionId, url: siteUrl + path, pluginPreview });
   const entry = await request(url);
   const cookie = entry.headers['set-cookie']![0]!.split(';')[0]!;
   return { url, entry, cookie, origin: new URL(url).origin, landing: entry.headers.location! };
@@ -346,17 +352,17 @@ it('reports a stopped web service without closing the page', async () => {
   expect(gateways.openCount()).toBe(1);
 });
 
-it('reuses the page of the same address and replaces the oldest beyond four', async () => {
+it('reuses the page of the same address and replaces the oldest beyond the limit', async () => {
   const first = await openPage();
   clock += 1;
   expect((await openPage('/again')).origin).toBe(first.origin);
-  for (const n of [2, 3, 4, 5]) {
+  for (let n = 0; n < WEB_TUNNEL_MAX_PORTS_PER_CONTROLLER; n += 1) {
     clock += 1;
-    await openPage('/', `task-${n}`);
+    await openPage('/', `other-${n}`);
   }
-  expect(gateways.openCount()).toBe(4);
+  expect(gateways.openCount()).toBe(WEB_TUNNEL_MAX_PORTS_PER_CONTROLLER);
   await expect(request(first.origin, { headers: { Cookie: first.cookie } })).resolves.toMatchObject({ status: 410 });
-  expect(target.portCount()).toBe(4);
+  expect(target.portCount()).toBe(WEB_TUNNEL_MAX_PORTS_PER_CONTROLLER);
 });
 
 it('tells an older computer, a wrong address and a refused task apart', async () => {
@@ -369,4 +375,181 @@ it('tells an older computer, a wrong address and a refused task apart', async ()
   owner = null;
   await expect(failure({ deviceId: DEVICE, sessionId: TASK, url: siteUrl })).resolves.toBe('WEB_TUNNEL_UNAVAILABLE');
   expect(gateways.openCount()).toBe(0);
+});
+
+describe('a plugin preview', () => {
+  const sites: http.Server[] = [];
+  let enabled: boolean;
+
+  beforeEach(() => { enabled = true; });
+  afterEach(() => {
+    for (const server of sites.splice(0)) {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  async function openLinked(path = '/studio', also: string[] = []) {
+    const seen: Array<{ url: string; headers: http.IncomingHttpHeaders }> = [];
+    const content = http.createServer((req, res) => {
+      seen.push({ url: req.url!, headers: req.headers });
+      if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+      res.setHeader('Referrer-Policy', 'unsafe-url');
+      res.end('game');
+    });
+    content.listen(0, '127.0.0.1');
+    await once(content, 'listening');
+    sites.push(content);
+    const contentUrl = `http://127.0.0.1:${(content.address() as AddressInfo).port}`;
+    previews.note({ sessionId: TASK, url: siteUrl + path, linkedOrigins: [contentUrl, ...also], isCurrent: () => enabled });
+    const opened = await gateways.open({ deviceId: DEVICE, sessionId: TASK, url: siteUrl + path, pluginPreview: true });
+    const entry = await request(opened.url);
+    const cookie = entry.headers['set-cookie']![0]!.split(';')[0]!;
+    const { origin } = new URL(opened.url);
+    const linked = async () => JSON.parse((await visit(origin, cookie, '/origins')).body) as Record<string, string>;
+    return { ...opened, origin, cookie, contentUrl, seen, linked };
+  }
+
+  const visit = (origin: string, cookie: string, path: string) => request(origin + path, { headers: { Cookie: cookie } });
+
+  beforeEach(() => {
+    handler = (req, res) => {
+      if (req.url === '/origins') return res.end(req.headers['x-cindy-linked-origins'] ?? '{}');
+      return res.end('studio');
+    };
+  });
+
+  it('opens every address on this computer and tells each server which addresses the page uses', async () => {
+    isolated = false;
+    const page = await openLinked('/studio?game=1#look');
+    expect(page.pageUrl).toBe(`${page.origin}/studio?game=1#look`);
+    const origins = await page.linked();
+    expect(Object.keys(origins)).toEqual([siteUrl, page.contentUrl]);
+    expect(origins[siteUrl]).toBe(page.origin);
+    const game = origins[page.contentUrl]!;
+    expect(new URL(game).hostname).toMatch(/^cindy-[0-9a-f]{16}\.localhost$/);
+    expect(game).not.toBe(page.origin);
+    await expect(request(`${game}/index.html`, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).resolves.toMatchObject({ status: 200, body: 'game' });
+    expect((await request(`${game}/index.html`)).headers['referrer-policy']).toBe('no-referrer');
+    expect((await visit(page.origin, page.cookie, '/studio')).headers['referrer-policy']).toBe('no-referrer');
+    expect(page.seen[0]!.headers).toMatchObject({ host: new URL(page.contentUrl).host, 'x-cindy-linked-origins': JSON.stringify(origins) });
+  });
+
+  it('lets the sandboxed game and the page read embedded files, and nobody else', async () => {
+    const page = await openLinked();
+    const game = (await page.linked())[page.contentUrl]!;
+    const load = (headers: http.OutgoingHttpHeaders) => request(`${game}/pack.json`, { headers });
+    expect((await load({ Origin: 'null' })).headers['access-control-allow-origin']).toBe('null');
+    const fromPage = await load({ Origin: page.origin, 'X-Cindy-Linked-Origins': '{"forged":"1"}' });
+    expect(fromPage.headers['access-control-allow-origin']).toBe(page.origin);
+    expect(page.seen.at(-1)!.headers.origin).toBe(siteUrl);
+    expect(page.seen.at(-1)!.headers['x-cindy-linked-origins']).not.toContain('forged');
+    const reached = page.seen.length;
+    for (const headers of [
+      { Origin: 'https://attacker.example' },
+      { Host: `127.0.0.1:${new URL(game).port}` },
+      { Host: `localhost:${new URL(game).port}` },
+    ]) await expect(load(headers), JSON.stringify(headers)).resolves.toMatchObject({ status: 403 });
+    expect(page.seen).toHaveLength(reached);
+    await expect(request(page.origin, { headers: { Origin: 'null', Cookie: page.cookie } })).resolves.toMatchObject({ status: 403 });
+    await expect(request(page.origin)).resolves.toMatchObject({ status: 403 });
+  });
+
+  it('follows redirects between its own addresses and still stops the others', async () => {
+    let to = '';
+    handler = (req, res) => {
+      if (req.url === '/origins') return res.end(req.headers['x-cindy-linked-origins']);
+      return res.writeHead(302, { Location: to }).end();
+    };
+    const page = await openLinked();
+    const game = (await page.linked())[page.contentUrl]!;
+    to = `${page.contentUrl}/feed?game=1`;
+    expect((await visit(page.origin, page.cookie, '/feed')).headers).toMatchObject({
+      location: `${game}/feed?game=1`,
+      'referrer-policy': 'no-referrer',
+    });
+    to = 'http://127.0.0.1:1/';
+    expect((await visit(page.origin, page.cookie, '/feed')).status).toBe(502);
+  });
+
+  it('follows a redirect to another name on the same port instead of looping back', async () => {
+    const feed = siteUrl.replace('localhost', '127.0.0.1');
+    handler = (req, res) => {
+      if (req.url === '/origins') return res.end(req.headers['x-cindy-linked-origins']);
+      if (req.headers.host!.startsWith('localhost')) return res.writeHead(302, { Location: feed + req.url }).end();
+      return res.end('feed');
+    };
+    const page = await openLinked('/studio', [feed]);
+    const { location } = (await visit(page.origin, page.cookie, '/feed?game=1')).headers;
+    expect(location).toBe(`${(await page.linked())[feed]}/feed?game=1`);
+    await expect(request(location!)).resolves.toMatchObject({ status: 200, body: 'feed' });
+  });
+
+  it.each([
+    ['a single origin', false],
+    ['linked origins', true],
+  ] as const)('recovers a preview with %s after the connection drops and returns', async (_label, linked) => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('event: reload\n\n');
+    };
+    if (!linked) previews.note({ sessionId: TASK, url: siteUrl, linkedOrigins: [], isCurrent: () => enabled });
+    const page = linked ? await openLinked() : await openPage('/', TASK, true);
+    const listen = () => new Promise<{ first: string; closed: Promise<unknown> }>((resolve, reject) => {
+      const { port, host } = new URL(page.origin);
+      const req = http.get({ host: '127.0.0.1', port, path: '/events', agent: false, headers: { Host: host, Cookie: page.cookie, Accept: 'text/event-stream' } }, (res) => {
+        const closed = new Promise((done) => res.once('close', done));
+        res.on('error', () => undefined);
+        res.once('data', (chunk: Buffer) => resolve({ first: chunk.toString(), closed }));
+      });
+      req.on('error', reject);
+    });
+    const events = await listen();
+    expect(events.first).toBe('event: reload\n\n');
+    linkClosed.forEach((listener) => listener());
+    target.closeAll();
+    await events.closed;
+    targetAnswers = false;
+    await expect(listen()).rejects.toThrow();
+    await expect(visit(page.origin, page.cookie, '/')).resolves.toMatchObject({ status: 502 });
+    requests = [];
+    targetAnswers = true;
+    expect((await listen()).first).toBe('event: reload\n\n');
+    expect(requests.filter(({ action }) => action === 'authorize')).toEqual([
+      { action: 'authorize', sessionId: TASK, host: 'localhost', port: Number(new URL(siteUrl).port), pluginPreview: true },
+    ]);
+    expect(gateways.openCount()).toBe(linked ? 2 : 1);
+  });
+
+  it('keeps the same addresses when reopened, so an open page is not reloaded', async () => {
+    const first = await openLinked();
+    const before = await first.linked();
+    const again = await gateways.open({ deviceId: DEVICE, sessionId: TASK, url: `${siteUrl}/studio`, pluginPreview: true });
+    expect(again.pageUrl).toBe(first.pageUrl);
+    expect(again.url).not.toBe(first.url);
+    expect(await first.linked()).toEqual(before);
+    expect(gateways.openCount()).toBe(2);
+  });
+
+  it('asks for access again when the other computer reclaimed an idle address', async () => {
+    const page = await openLinked();
+    const game = (await page.linked())[page.contentUrl]!;
+    target.closeAll();
+    requests = [];
+    await expect(request(`${game}/late.js`)).resolves.toMatchObject({ status: 200 });
+    expect(requests.map(({ action }) => action)).toContain('authorize');
+    await expect(visit(page.origin, page.cookie, '/')).resolves.toMatchObject({ status: 200, body: 'studio' });
+  });
+
+  it('ends all addresses together once the plugin is turned off', async () => {
+    const page = await openLinked();
+    const game = (await page.linked())[page.contentUrl]!;
+    enabled = false;
+    mentioned = false;
+    target.closeAll();
+    expect(previews.find(TASK, { host: '127.0.0.1', port: Number(new URL(page.contentUrl).port) })).toBeNull();
+    await expect(request(game)).resolves.toMatchObject({ status: 410 });
+    await expect(visit(page.origin, page.cookie, '/')).resolves.toMatchObject({ status: 410 });
+    expect(gateways.openCount()).toBe(0);
+  });
 });

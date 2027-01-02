@@ -1,7 +1,44 @@
 import { validateAdditionalSettingsOverrides } from '../shared/settingsEditableCatalog.js';
 import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
+import { inspectSettingsFile } from './maker-host/settings-inspection.js';
 
 export const MAX_SETTINGS_BYTES = 64 * 1024;
+const ANALYTICS_BOOLEAN_FIELDS = [
+  'privacyConsentAccepted',
+  'analyticsEnabled',
+  'legacyConsentMigrationClosed',
+] as const;
+
+export function isValidAnalyticsSettingsObject(raw: unknown): raw is Readonly<Record<string, unknown>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  if (Object.keys(obj).length === 0) return false;
+  for (const field of ANALYTICS_BOOLEAN_FIELDS) {
+    if (field in obj && typeof obj[field] !== 'boolean') return false;
+  }
+  return true;
+}
+
+export function inspectAnalyticsSettingsFile(filePath: () => string) {
+  return inspectSettingsFile({
+    filePath,
+    defaults: DEFAULTS,
+    normalize,
+    maxBytes: MAX_SETTINGS_BYTES,
+    validate: (raw) => {
+      if (!isValidAnalyticsSettingsObject(raw)) throw new Error('Invalid setting');
+    },
+  });
+}
+
+export function readCompanyTokenReportingPreferenceFromFile(
+  filePath: () => string,
+  reportingBuild: () => boolean,
+): boolean | null {
+  if (!reportingBuild()) return false;
+  const settings = inspectAnalyticsSettingsFile(filePath);
+  return settings.status === 'ready' ? settings.value.analyticsEnabled : null;
+}
 
 export interface AnalyticsSettings {
   privacyConsentAccepted: boolean;

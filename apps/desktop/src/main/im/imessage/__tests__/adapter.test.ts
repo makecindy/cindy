@@ -103,6 +103,34 @@ it('routes plan review to the verified owner and dismisses it when the owner cha
   } finally { await im.dispose(); }
 });
 
+it('keeps digit-prefixed iMessage question replies verbatim while mapping exact option numbers', async () => {
+  const im = new BlueBubblesIM({} as never, {} as never);
+  const replies = [' 2 ', '3 天后再上线', '1个都不要', '2点前必须完成', '0', '99', '下周'];
+  vi.spyOn(im, 'requestTextReply').mockImplementation(async (_chat, _prompt, parse) => parse(replies.shift()!, true)!);
+  const adapter = wireIMessageOrchestrator(im, {} as never, {
+    instanceKey: 'test', companionBotId: 'bot-test', connectionId: 'connection-test',
+  }) as unknown as ImChannelAdapter;
+  const request: InteractionRequest = {
+    kind: 'ask_user_question',
+    requestId: 'imessage-exact-option',
+    questions: [
+      {
+        question: '什么时候上线？',
+        options: [{ label: '今天' }, { label: '明天' }, { label: '取消上线' }],
+      },
+    ],
+  };
+  try {
+    for (const expected of ['明天', '3 天后再上线', '1个都不要', '2点前必须完成', '0', '99', '下周']) {
+      await expect(adapter.handleTextInteraction!('chat-1', request)).resolves.toEqual({
+        kind: 'ask_user_question',
+        answers: { '什么时候上线？': expected },
+        answeredBy: { kind: 'owner' },
+      });
+    }
+  } finally { await im.dispose(); }
+});
+
 it.each(['abort', 'release'])('clears the matching question waiter on host %s', async action => {
   const im = new BlueBubblesIM({} as never, {} as never);
   vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'question-prompt' });

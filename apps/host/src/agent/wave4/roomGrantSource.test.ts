@@ -117,6 +117,7 @@ async function fixture(t: TestContext) {
     if (type === 'subscribe') subscribed.resolve();
   }));
   entry = createHostGroupEntry({
+    translate: key => key,
     endpoint: () => 'http://127.0.0.1:' + address.port, token: () => tokenFor(issuer, ownerId), openSocket: async url => client = new WebSocket(url),
     changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
     captureAccess: unexpected,
@@ -372,7 +373,7 @@ test('correlated archive delivers, external revision and subsequent owner replac
 const localKeys = ['maker:bot-group:create', 'maker:bot-group:update', 'maker:bot-group:set-members', 'maker:bot-group:delete',
   'maker:bot-group:continue', 'maker:bot-group:stop'] as const;
 const cloudKeys = ['maker:bot-group:plan-start', 'maker:bot-group:plan-edit', 'maker:bot-group:plan-retry',
-  'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:chat-server:followThread', 'maker:chat-server:reply',
+  'maker:bot-group:plan-continue', 'maker:bot-group:plan-dismiss', 'maker:chat-server:followThread', 'maker:chat-server:reply', 'maker:chat-server:reply:v2',
   'maker:chat-server:shareToMain', 'maker:chat-server:listThreads', 'maker:chat-server:previewInvite',
   'maker:chat-server:readers', 'maker:chat-server:reactors', 'maker:chat-server:thread', 'maker:chat-server:acceptInvite',
   'maker:chat-server:createInvite', 'maker:chat-server:manage', 'maker:chat-server:mask', 'maker:chat-server:mentions',

@@ -26,6 +26,7 @@ import {
   rebuildQueuedOrcaWorkerMessage,
 } from '../orcaInterAgentDispatcher.js';
 import { AgentInputCoordinator, type AgentInputSendOpts } from '../agent-input-coordinator.js';
+import type { AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { finalizeAppliedSessionModelChoice } from '../../localDb/sessionModelChoice.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
@@ -2149,6 +2150,16 @@ describe('Orca lead/worker dispatcher', () => {
   });
 });
 
+function leadAuthorizationHistory(texts: string[]): AutoReviewHistoryMessage[] {
+  return texts.map((text, index) => ({
+    clientId: `lead-${index}`,
+    role: 'user',
+    content: text,
+    createdAt: index + 1,
+    agentMeta: { delivery: 'turn', autoReviewUserText: text },
+  }));
+}
+
 it.each(['Do not publish', ''])('ordinary live continuation retains the last accepted intent %j', async live => {
   const h = createHarness();
   h.liveSession.send.mockImplementation(async (message, opts) => {
@@ -2159,6 +2170,50 @@ it.each(['Do not publish', ''])('ordinary live continuation retains the last acc
   });
   const result=await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({targetSessionId:'target-session',rawContent:'Publish now',source:'lead',senderLabel:'Lead',meta:{source:'orca',context:'ordinary-live'}});
   expect(result.ok).toBe(true);
+});
+
+it('gives a running Worker the latest Lead authorization when it is dispatched again', async () => {
+  const limit = 'Run node --test once.';
+  const grant = 'That limit covered the last round only; run node --check once.';
+  const seen: unknown[] = [];
+  const h = createHarness({ readAutoReviewHistory: async () => leadAuthorizationHistory([limit, grant]) });
+  h.liveSession.send.mockImplementation(async (message, opts) => {
+    seen.push(appendAutoReviewUserIntent(limit, message.content, opts));
+    await opts?.onAccepted?.();
+    return {accepted:true};
+  });
+  const result=await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({targetSessionId:'target-session',rawContent:'Check the syntax now.',source:'lead',senderLabel:'Lead',meta:{source:'orca',context:'second-round'}});
+  expect(result.ok).toBe(true);
+  expect(seen).toEqual([{ earlierUserMessages: [limit], currentUserMessage: grant }]);
+  expect(JSON.stringify(seen)).not.toContain('Check the syntax now.');
+});
+
+it('keeps live references when the restored authorization repeats the live text', async () => {
+  const live = {
+    earlierUserMessages: [],
+    currentUserMessage: 'Inspect this attachment.',
+    currentUserReferences: {
+      attachments: { images: 1, files: 0 },
+      quotedMessages: [{ author: '群友', text: '看这个', attachmentCount: 1 }],
+    },
+  };
+  const seen: unknown[] = [];
+  const h = createHarness({ readAutoReviewHistory: async () => leadAuthorizationHistory(['Inspect this attachment.']) });
+  h.liveSession.send.mockImplementation(async (message, opts) => {
+    seen.push(appendAutoReviewUserIntent(live, message.content, opts));
+    await opts?.onAccepted?.();
+    return {accepted:true};
+  });
+  const result=await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({targetSessionId:'target-session',rawContent:'Worker report ready.',source:'lead',senderLabel:'Lead',meta:{source:'orca',context:'same-authorization'}});
+  expect(result.ok).toBe(true);
+  expect(seen).toEqual([live]);
+});
+
+it('does not widen a Worker authorization when the Lead authorization read fails', async () => {
+  const h = createHarness({ readAutoReviewHistory: async () => { throw new Error('authorization history unavailable'); } });
+  const result=await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({targetSessionId:'target-session',rawContent:'Check the syntax now.',source:'lead',senderLabel:'Lead',meta:{source:'orca',context:'unreadable-authorization'}});
+  expect(result.ok).toBe(false);
+  expect(h.liveSession.send).not.toHaveBeenCalled();
 });
 
 const switchAgentKinds = ['claude-code', 'codex', 'pi'] as const;
@@ -2993,4 +3048,34 @@ it('adds the roster to an idle Lead’s direct report without changing the saved
 
   await expect(dispatch('report-2')).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
   expect(JSON.stringify(h.liveSession.send.mock.lastCall?.[0])).not.toContain('团队名单');
+});
+
+it('invokes onDirectSendSettled on both accepted and failed live dispatches', async () => {
+  const settled: string[] = [];
+  const h = createHarness({
+    onDirectSendSettled: (sessionId) => {
+      settled.push(sessionId);
+    },
+  });
+
+  const okRes = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    targetSessionId: 'target-session',
+    rawContent: 'first task',
+    source: 'lead',
+    senderLabel: 'Lead',
+    meta: { source: 'test', context: 'settled-ok' },
+  });
+  expect(okRes).toMatchObject({ ok: true, mode: 'dispatched' });
+  expect(settled).toEqual(['target-session']);
+
+  h.liveSession.send.mockRejectedValueOnce(new Error('beforeTurn failed'));
+  const failRes = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    targetSessionId: 'target-session',
+    rawContent: 'second task',
+    source: 'lead',
+    senderLabel: 'Lead',
+    meta: { source: 'test', context: 'settled-fail' },
+  });
+  expect(failRes.ok).toBe(false);
+  expect(settled).toEqual(['target-session', 'target-session']);
 });

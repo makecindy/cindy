@@ -3,6 +3,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GhostCardSessionLink } from '../GhostCardSessionLink';
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ReactNode } from 'react';
@@ -26,8 +27,10 @@ const mocks = vi.hoisted(() => ({
     title: `Session ${sessionId}`,
     status: 'active',
   })),
-  resolveSessionMessageText: vi.fn(async () => 'Target message\nfull text'),
+  resolveSessionMessageText: vi.fn<(sessionId: string, messageClientId: string, deviceId?: string | null) => Promise<string | null>>(async () => 'Target message\nfull text'),
   listSessions: vi.fn(async (): Promise<unknown[]> => []),
+  isSidebarWindow: vi.fn(() => false),
+  getSessionTurnActive: vi.fn(async (_sessionId: string) => ({ inTurn: false })),
 }));
 
 function deferred<T>() {
@@ -83,6 +86,7 @@ vi.mock('@/lib/makerTransport', async (original) => ({ ...await original<typeof 
 vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession, list: mocks.listSessions,
   resolveReferences: async ([sessionId]: string[]) => [{ sessionId, state: 'missing' }] }));
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, success: vi.fn() } }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: mocks.isSidebarWindow }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'this-mac' }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [
@@ -146,9 +150,13 @@ describe('sidebar-embedded session navigation boundary', () => {
     vi.clearAllMocks();
     mocks.remoteSessions = [];
     mocks.getSessionDeviceId.mockReset();
+    mocks.isSidebarWindow.mockReturnValue(false);
     __resetStickySessionOriginForTest();
     Object.defineProperty(window, 'electronAPI', {
-      configurable: true, value: { maker: { openSessionInNewWindow: mocks.openSessionInNewWindow } },
+      configurable: true, value: { maker: {
+        openSessionInNewWindow: mocks.openSessionInNewWindow,
+        getSessionTurnActive: mocks.getSessionTurnActive,
+      } },
     });
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true, value: { writeText: mocks.writeText },
@@ -193,7 +201,123 @@ describe('sidebar-embedded session navigation boundary', () => {
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/local-task', undefined));
     expect(mocks.pinSessionOrigin).not.toHaveBeenCalled();
     view.rerender(embedded(<BotStartedTasksFooter tasks={[task]} />));
+    const user = userEvent.setup();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Local work' }));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(mocks.openSessionInNewWindow).toHaveBeenCalledExactlyOnceWith('local-task', undefined, null));
+    expect(mocks.navigate).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveSessionRoute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['footer', 'chip', 'letter'] as const)('opens an embedded %s on the target computer without leaving the host', async (kind) => {
+    const task = { sessionId: 'studio::build', title: 'Build', created: false };
+    render(embedded(kind === 'footer' ? <BotStartedTasksFooter tasks={[task]} />
+      : kind === 'chip' ? <BotStartedTasks tasks={[task]} />
+      : <BotTaskLetterOpen senderSessionId={task.sessionId} senderMessageClientId="answer" />));
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(mocks.openSessionInNewWindow)
+      .toHaveBeenCalledExactlyOnceWith('build', 'studio', kind === 'letter' ? 'answer' : null));
+    expect(mocks.resolveSessionRoute).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('keeps an invalid embedded task target non-interactive', () => {
+    render(embedded(<BotStartedTasksFooter tasks={[{ sessionId: 'studio::', title: 'Incomplete', created: false }]} />));
+    expect(screen.getByText('Incomplete')).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('keeps a linked task in its split pane', async () => {
+    const onNavigate = vi.fn();
+    render(splitPane(<BotTaskLetterOpen senderSessionId="linked-task" />, onNavigate));
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('linked-task', 'linked-task'));
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/linked-task', undefined);
+    expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  });
+
+  it('opens one window per task for repeated clicks and lets a different task open right away', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(5000);
+    try {
+      render(embedded(<BotStartedTasksFooter tasks={['task-a', 'task-b'].map((sessionId) => ({ sessionId, title: sessionId, created: false }))} />));
+      const click = async (title: string) => { await act(async () => { fireEvent.click(screen.getByText(title)); }); };
+      const opened = () => mocks.openSessionInNewWindow.mock.calls.map((call) => (call as unknown[])[0]);
+      await click('task-a');
+      await click('task-a');
+      expect(opened()).toEqual(['task-a']);
+      await click('task-b');
+      await click('task-b');
+      await click('task-a');
+      expect(opened()).toEqual(['task-a', 'task-b']);
+      now.mockReturnValue(6001);
+      await click('task-a');
+      expect(opened()).toEqual(['task-a', 'task-b', 'task-a']);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('scopes the repeat guard to the current target when one entry switches tasks', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(5000);
+    const first = Promise.withResolvers<undefined>();
+    mocks.openSessionInNewWindow.mockReturnValueOnce(first.promise);
+    try {
+      const entry = (sessionId: string) => embedded(<BotTaskLetterOpen senderSessionId={sessionId} />);
+      const click = () => act(async () => { fireEvent.click(screen.getByRole('button')); });
+      const view = render(entry('task-a'));
+      await click();
+      view.rerender(entry('task-a'));
+      await click();
+      expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(1);
+      view.rerender(entry('task-b'));
+      await click();
+      expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(2);
+      expect(mocks.openSessionInNewWindow).toHaveBeenLastCalledWith('task-b', undefined, null);
+      await act(async () => { first.reject(new Error('late failure')); });
+      await click();
+      expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('retries a failed separate window right away', async () => {
+    mocks.openSessionInNewWindow.mockRejectedValueOnce(new Error('unavailable'));
+    render(embedded(<BotStartedTasksFooter tasks={[{ sessionId: 'task-a', title: 'Task A', created: false }]} />));
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledExactlyOnceWith('chat.markdownRenderer.openLinkFailed'));
+    await act(async () => { fireEvent.click(screen.getByRole('button')); });
+    expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(2);
+    expect(mocks.error).toHaveBeenCalledTimes(1);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('opens one window while Enter is held on an embedded task, however long it is held', async () => {
+    const now = vi.spyOn(performance, 'now');
+    try {
+      render(embedded(<BotStartedTasksFooter tasks={[{ sessionId: 'task-a', title: 'Task A', created: false }]} />));
+      const button = screen.getByRole('button');
+      for (const [index, repeat] of [false, true, true, true].entries()) {
+        now.mockReturnValue(5000 + index * 2000);
+        await act(async () => { if (fireEvent.keyDown(button, { key: 'Enter', repeat })) fireEvent.click(button); });
+      }
+      expect(mocks.openSessionInNewWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each(['route-owner', 'split-pane'] as const)('leaves repeated activation untouched in %s mode', async (mode) => {
+    const task = <BotStartedTasksFooter tasks={[{ sessionId: 'task-a', title: 'Task A', created: false }]} />;
+    render(mode === 'split-pane' ? splitPane(task, vi.fn()) : task);
+    const button = screen.getByRole('button');
+    for (const expected of [1, 2]) {
+      expect(fireEvent.keyDown(button, { key: 'Enter', repeat: expected === 2 })).toBe(true);
+      await act(async () => { fireEvent.click(button); });
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(expected));
+    }
+    expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
   });
 
   it('shows the live state of a started task beside its link', () => {
@@ -367,6 +491,31 @@ describe('sidebar-embedded session navigation boundary', () => {
       expect(screen.getAllByTestId('bot-started-task-status').map((node) => node.getAttribute('data-status'))).toEqual(['idle']);
     } finally {
       act(() => { clearSessionAttention('known-archived', { intent: 'explicit' }); sessionsStore.reset(); });
+    }
+  });
+
+  it('checks an already running linked task when its topic opens in a detached window', async () => {
+    const now = new Date().toISOString();
+    const running = { id: 'detached-running', title: 'Running', status: 'active', source: 'desktop', createdAt: now, updatedAt: now, activeTurnStartedAt: Date.parse(now) };
+    const idle = { ...running, id: 'detached-idle', title: 'Idle', activeTurnStartedAt: null };
+    mocks.isSidebarWindow.mockReturnValue(true);
+    mocks.getSessionTurnActive.mockResolvedValueOnce({ inTurn: true });
+    mocks.listSessions.mockResolvedValueOnce([running, idle]);
+    await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
+    const statuses = () => screen.getAllByTestId('bot-started-task-status').map(node => node.getAttribute('data-status'));
+    const view = render(<BotStartedTasksFooter tasks={[running, idle].map(({ id, title }) => ({
+      sessionId: id, title, created: true,
+    }))} />);
+    try {
+      await waitFor(() => expect(statuses()).toEqual(['running', 'idle']));
+      expect(mocks.getSessionTurnActive).toHaveBeenCalledExactlyOnceWith(running.id);
+
+      mocks.listSessions.mockResolvedValueOnce([{ ...running, lastTurnEndedAt: running.activeTurnStartedAt + 1 }, idle]);
+      await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
+      expect(statuses()).toEqual(['idle', 'idle']);
+    } finally {
+      view.unmount();
+      sessionsStore.reset();
     }
   });
 
@@ -924,6 +1073,30 @@ describe('sidebar-embedded session navigation boundary', () => {
         },
       },
     });
+  });
+
+  it('shows the quoted message fallback when resolved message text is empty', async () => {
+    const pendingRead = deferred<string | null>();
+    mocks.resolveSessionMessageText.mockReturnValueOnce(pendingRead.promise);
+    const { container } = render(
+      <SessionLinkChip href="cindy://session/session-message?message=empty-body" />,
+    );
+    const label = () =>
+      container.querySelector('button[data-session-message-link]')?.getAttribute('aria-label');
+
+    await waitFor(() =>
+      expect(mocks.resolveSessionMessageText).toHaveBeenCalledWith('session-message', 'empty-body'),
+    );
+    let resolved: string | null | undefined;
+    await act(async () => {
+      pendingRead.resolve(null);
+      resolved = await pendingRead.promise;
+    });
+    expect(resolved).toBeNull();
+    expect(mocks.resolveSessionMessageText).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(label()).toBe('chat.userMessage.messageLinkFallback'),
+    );
   });
 
   it('caps anchored message labels before mounting them in the DOM', async () => {

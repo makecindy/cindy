@@ -281,7 +281,7 @@ describe('questionsLookLikeGoalClarification', () => {
 class FakeSession implements SessionLike {
   readonly id: string;
   readonly agentKind: SessionLike['agentKind'];
-  readonly sends: Array<{ content: string; originKind?: string }> = [];
+  readonly sends: Array<{ content: string; originKind?: string; executionActor?: unknown }> = [];
   private listener: ((event: AgentEvent) => void) | null = null;
   running = false;
   generation = 0;
@@ -297,10 +297,10 @@ class FakeSession implements SessionLike {
 
   async send(
     message: { type: 'user'; content: string } | string,
-    opts?: { origin?: { kind?: string }; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
+    opts?: { origin?: { kind?: string }; executionActor?: unknown; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
   ): Promise<SessionSendResult> {
     const content = typeof message === 'string' ? message : message.content;
-    this.sends.push({ content, originKind: opts?.origin?.kind });
+    this.sends.push({ content, originKind: opts?.origin?.kind, executionActor: opts?.executionActor });
     opts?.onDispatching?.();
     const accepted = opts?.onAccepted?.();
     if (accepted) await accepted;
@@ -1711,6 +1711,30 @@ describe('GoalController', () => {
     expect(h.session.sends[0].content).toContain('new objective');
     expect(h.session.sends[0].content).toContain('[Goal] Continue working toward this goal');
     expect(h.persistedLimits).toHaveLength(0);
+  });
+
+  it('setGoal starts fresh from zero usage when storage holds a complete goal row', async () => {
+    await h.storage.set(seededGoal({
+      objective: 'finished objective',
+      maxTurns: 3,
+      budgetTokens: 500,
+      noProgressLimit: 2,
+      turnsUsed: 3,
+      tokensUsed: 450,
+      startedAt: 123,
+      status: 'complete',
+    }));
+    await h.controller.setGoal({ sessionId: 's1', objective: 'brand new objective' });
+    const st = await h.storage.get('s1');
+    expect(st?.objective).toBe('brand new objective');
+    expect(st?.status).toBe('active');
+    expect(st?.turnsUsed).toBe(0);
+    expect(st?.tokensUsed).toBe(0);
+    expect(st?.maxTurns).toBe(DEFAULT_LIMITS.maxTurns);
+    expect(st?.budgetTokens).toBe(DEFAULT_LIMITS.budgetTokens);
+    expect(st?.noProgressLimit).toBe(DEFAULT_LIMITS.noProgressLimit);
+    expect(h.session.sends).toHaveLength(1);
+    expect(h.session.sends[0].content).toContain('[Goal] Work autonomously toward this goal');
   });
 
   it('keeps a goal edit alive when a normal turn resets while session hydration is pending', async () => {
@@ -4004,6 +4028,434 @@ describe('GoalController', () => {
     }
   });
 
+  it.each(['limits', 'failed edit', 'open', 'objective', 'pause', 'dispose'])(
+    'handles a quota reset during an idle goal operation: %s',
+    async (scenario) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      const local = makeController({ now: () => Date.now() });
+      try {
+        await local.storage.set(seededGoal({
+          status: 'usageLimited', usageResetAt: 2_000, lastReason: 'usage limit reached',
+        }));
+        await local.controller.resumeActiveGoals();
+        const get = local.storage.get.bind(local.storage);
+        const update = local.storage.update.bind(local.storage);
+        if (scenario === 'open') {
+          vi.spyOn(local.storage, 'get').mockImplementationOnce(async (id) => {
+            entered.resolve();
+            await gate.promise;
+            return get(id);
+          });
+        } else {
+          vi.spyOn(local.storage, 'update').mockImplementationOnce(async (id, patch) => {
+            entered.resolve();
+            await gate.promise;
+            if (scenario === 'failed edit') throw new Error('save failed');
+            return update(id, patch);
+          });
+        }
+        const operation = scenario === 'open'
+          ? local.controller.resumeOnOpen('s1')
+          : local.controller.updateGoal('s1', scenario === 'limits' || scenario === 'failed edit'
+            ? { maxTurns: 30, budgetTokens: 500 }
+            : { objective: 'new objective' });
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(local.session.sends).toHaveLength(0);
+        const stop = scenario === 'pause' ? local.controller.pauseGoal('s1')
+          : scenario === 'dispose' ? local.controller.dispose() : undefined;
+        gate.resolve();
+        if (scenario === 'failed edit') await expect(operation).rejects.toThrow('save failed');
+        else await operation;
+        await stop;
+        await vi.advanceTimersByTimeAsync(5_000);
+        const state = await get('s1');
+        if (scenario === 'limits') expect(state).toMatchObject({ maxTurns: 30, budgetTokens: 500 });
+        if (scenario === 'objective') expect(state?.objective).toBe('new objective');
+        expect(state?.status).toBe(scenario === 'pause' ? 'paused' : scenario === 'dispose' ? 'usageLimited' : 'active');
+        expect(local.session.sends).toHaveLength(stop ? 0 : 1);
+        expect(local.notices.filter((n) => n.kind === 'usage-resumed')).toHaveLength(
+          stop || scenario === 'objective' ? 0 : 1,
+        );
+      } finally {
+        gate.resolve();
+        await local.controller.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    'read failed',
+    'ensure failed',
+    'update failed',
+    'update null',
+    'clarification',
+  ] as const)(
+    'resumes once after quota reset fires during idle manual resume or clarification: %s',
+    async (scenario) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      let ensureCalls = 0;
+      const local: ReturnType<typeof makeController> = makeController({
+        now: () => Date.now(),
+        ...(scenario === 'ensure failed'
+          ? {
+              ensureSession: async (id: string): Promise<SessionLike | undefined> => {
+                ensureCalls += 1;
+                if (ensureCalls === 1) {
+                  entered.resolve();
+                  await gate.promise;
+                  throw new Error('restore failed');
+                }
+                return id === 's1' ? local.session : undefined;
+              },
+            }
+          : {}),
+      });
+      try {
+        await local.storage.set(seededGoal({
+          status: 'usageLimited',
+          usageResetAt: 2_000,
+          lastReason: 'usage limit reached',
+        }));
+        await local.controller.resumeActiveGoals();
+        const get = local.storage.get.bind(local.storage);
+        if (scenario === 'read failed' || scenario === 'clarification') {
+          vi.spyOn(local.storage, 'get').mockImplementationOnce(async (id) => {
+            entered.resolve();
+            await gate.promise;
+            if (scenario === 'read failed') throw new Error('read failed');
+            return get(id);
+          });
+        } else if (scenario === 'update failed' || scenario === 'update null') {
+          vi.spyOn(local.storage, 'update').mockImplementationOnce(async () => {
+            entered.resolve();
+            await gate.promise;
+            if (scenario === 'update failed') throw new Error('write failed');
+            return null;
+          });
+        }
+        const operation = scenario === 'clarification'
+          ? local.controller.applyClarificationAnswer('s1', { q: 'clarified objective' }, [
+              { options: [{ label: 'old objective' }, { label: 'clarified objective' }] },
+            ])
+          : local.controller.resumeGoal('s1');
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(local.session.sends).toHaveLength(0);
+        gate.resolve();
+        if (scenario === 'read failed') {
+          await expect(operation).rejects.toThrow('read failed');
+        } else if (scenario === 'ensure failed') {
+          await expect(operation).rejects.toBeInstanceOf(GoalSessionRestoreError);
+        } else if (scenario === 'update failed') {
+          await expect(operation).rejects.toThrow('write failed');
+        } else {
+          await operation;
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await get('s1')).toMatchObject({
+          status: 'active',
+          usageResetAt: null,
+        });
+        expect(local.session.sends).toHaveLength(1);
+        expect(local.notices.filter((n) => n.kind === 'usage-resumed')).toHaveLength(1);
+      } finally {
+        gate.resolve();
+        await local.controller.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    'resume succeeded',
+    'resume paused',
+    'resume cleared',
+    'resume disposing',
+    'clarification paused',
+    'clarification cleared',
+    'clarification disposing',
+  ] as const)(
+    'does not trigger an extra quota auto-resume when operation succeeds, stops, or disposes: %s',
+    async (scenario) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000);
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      let ensureCalls = 0;
+      const isResumeFailureStop =
+        scenario === 'resume paused' ||
+        scenario === 'resume cleared' ||
+        scenario === 'resume disposing';
+      const local: ReturnType<typeof makeController> = makeController({
+        now: () => Date.now(),
+        ...(isResumeFailureStop
+          ? {
+              ensureSession: async (id: string): Promise<SessionLike | undefined> => {
+                ensureCalls += 1;
+                if (ensureCalls === 1) {
+                  entered.resolve();
+                  await gate.promise;
+                  throw new Error('restore failed');
+                }
+                return id === 's1' ? local.session : undefined;
+              },
+            }
+          : {}),
+      });
+      try {
+        await local.storage.set(seededGoal({
+          status: 'usageLimited',
+          usageResetAt: 2_000,
+          lastReason: 'usage limit reached',
+        }));
+        await local.controller.resumeActiveGoals();
+        const get = local.storage.get.bind(local.storage);
+        const update = local.storage.update.bind(local.storage);
+        if (scenario === 'resume succeeded') {
+          vi.spyOn(local.storage, 'update').mockImplementationOnce(async (id, patch) => {
+            entered.resolve();
+            await gate.promise;
+            return update(id, patch);
+          });
+        } else if (scenario.startsWith('clarification')) {
+          vi.spyOn(local.storage, 'get').mockImplementationOnce(async (id) => {
+            entered.resolve();
+            await gate.promise;
+            return get(id);
+          });
+        }
+        const operation = scenario.startsWith('clarification')
+          ? local.controller.applyClarificationAnswer('s1', { q: 'clarified objective' }, [
+              { options: [{ label: 'old objective' }, { label: 'clarified objective' }] },
+            ])
+          : local.controller.resumeGoal('s1');
+        await entered.promise;
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(local.session.sends).toHaveLength(0);
+        const stop =
+          scenario === 'resume paused' || scenario === 'clarification paused'
+            ? local.controller.pauseGoal('s1')
+            : scenario === 'resume cleared' || scenario === 'clarification cleared'
+              ? local.controller.clearGoal('s1')
+              : scenario === 'resume disposing' || scenario === 'clarification disposing'
+                ? local.controller.dispose()
+                : undefined;
+        gate.resolve();
+        if (isResumeFailureStop) {
+          await expect(operation).rejects.toBeInstanceOf(GoalSessionRestoreError);
+        } else {
+          await operation;
+        }
+        await stop;
+        await vi.advanceTimersByTimeAsync(5_000);
+        const state = await get('s1');
+        if (scenario === 'resume succeeded') {
+          expect(state?.status).toBe('active');
+          expect(local.session.sends).toHaveLength(1);
+        } else if (scenario === 'resume paused' || scenario === 'clarification paused') {
+          expect(state?.status).toBe('paused');
+          expect(local.session.sends).toHaveLength(0);
+        } else if (scenario === 'resume cleared' || scenario === 'clarification cleared') {
+          expect(state).toBeNull();
+          expect(local.session.sends).toHaveLength(0);
+        } else {
+          expect(state?.status).toBe('usageLimited');
+          expect(local.session.sends).toHaveLength(0);
+        }
+        expect(local.notices.filter((n) => n.kind === 'usage-resumed')).toHaveLength(0);
+      } finally {
+        gate.resolve();
+        await local.controller.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('attempts quota auto-resume only once after manual resume restore failure keeps failing', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    let ensureCalls = 0;
+    const ensureSession = vi.fn(async (_id: string): Promise<SessionLike | undefined> => {
+      ensureCalls += 1;
+      if (ensureCalls === 1) {
+        entered.resolve();
+        await gate.promise;
+      }
+      throw new Error('restore still failing');
+    });
+    const local = makeController({
+      now: () => Date.now(),
+      ensureSession,
+    });
+    try {
+      await local.storage.set(seededGoal({
+        status: 'usageLimited',
+        usageResetAt: 2_000,
+        lastReason: 'usage limit reached',
+      }));
+      await local.controller.resumeActiveGoals();
+      const operation = local.controller.resumeGoal('s1');
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      gate.resolve();
+      await expect(operation).rejects.toBeInstanceOf(GoalSessionRestoreError);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ensureSession).toHaveBeenCalledTimes(2);
+      expect((await local.storage.get('s1'))?.status).toBe('usageLimited');
+      expect(local.session.sends).toHaveLength(0);
+      expect(local.notices.filter((n) => n.kind === 'usage-resumed')).toHaveLength(0);
+    } finally {
+      gate.resolve();
+      await local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not duplicate or lose quota auto-resume when deferred manual resume fails after reset', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    let ensureCalls = 0;
+    const local: ReturnType<typeof makeController> = makeController({
+      now: () => Date.now(),
+      ensureSession: async (id: string): Promise<SessionLike | undefined> => {
+        ensureCalls += 1;
+        if (ensureCalls === 1) {
+          entered.resolve();
+          await gate.promise;
+          throw new Error('restore failed');
+        }
+        return id === 's1' ? local.session : undefined;
+      },
+    });
+    try {
+      await local.storage.set(seededGoal({
+        status: 'usageLimited',
+        usageResetAt: 2_000,
+        lastReason: 'usage limit reached',
+      }));
+      await local.controller.resumeActiveGoals();
+      local.session.running = true;
+      await local.controller.resumeGoal('s1');
+      local.session.running = false;
+      await local.controller.maybeContinueActiveGoal('s1');
+      await vi.advanceTimersByTimeAsync(0);
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(local.session.sends).toHaveLength(0);
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'active',
+        usageResetAt: null,
+      });
+      expect(local.session.sends).toHaveLength(1);
+      expect(local.notices.filter((n) => n.kind === 'usage-resumed')).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      await local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('resumes immediately once when quota is restored early while deferred manual resume write returns null', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const local = makeController({ now: () => Date.now() });
+    try {
+      await local.storage.set(seededGoal({
+        status: 'usageLimited',
+        usageResetAt: 10_000,
+        lastReason: 'usage limit reached',
+      }));
+      await local.controller.resumeActiveGoals();
+      local.session.running = true;
+      await local.controller.resumeGoal('s1');
+      vi.spyOn(local.storage, 'update').mockImplementationOnce(async () => {
+        entered.resolve();
+        await gate.promise;
+        return null;
+      });
+      local.session.running = false;
+      await local.controller.maybeContinueActiveGoal('s1');
+      await vi.advanceTimersByTimeAsync(0);
+      await entered.promise;
+      await local.controller.resumeRestoredQuota(async (id) => id === 's1');
+      expect(local.session.sends).toHaveLength(0);
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'active',
+        usageResetAt: null,
+      });
+      expect(local.session.sends).toHaveLength(1);
+      expect(local.notices.filter((n) => n.kind === 'usage-resumed')).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      await local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves due quota auto-resume when objective edit triggers resumeGoal and ensureSession fails', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    let ensureCalls = 0;
+    const local: ReturnType<typeof makeController> = makeController({
+      now: () => Date.now(),
+      ensureSession: async (id: string): Promise<SessionLike | undefined> => {
+        ensureCalls += 1;
+        if (ensureCalls === 1) {
+          entered.resolve();
+          await gate.promise;
+          throw new Error('restore failed');
+        }
+        return id === 's1' ? local.session : undefined;
+      },
+    });
+    try {
+      await local.storage.set(seededGoal({
+        status: 'usageLimited',
+        usageResetAt: 2_000,
+        lastReason: 'usage limit reached',
+      }));
+      await local.controller.resumeActiveGoals();
+      const operation = local.controller.updateGoal('s1', { objective: 'new objective' });
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(local.session.sends).toHaveLength(0);
+      gate.resolve();
+      await expect(operation).rejects.toBeInstanceOf(GoalSessionRestoreError);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'active',
+        objective: 'new objective',
+        usageResetAt: null,
+      });
+      expect(local.session.sends).toHaveLength(1);
+      expect(local.notices.filter((n) => n.kind === 'usage-resumed')).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      await local.controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('restores quota auto-resume when resetAt passes while a busy /goal is being rejected', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
@@ -5799,6 +6251,45 @@ describe('GoalController', () => {
       await local.controller.resumeRestoredQuota(async () => true);
       expect(tryModelGroupRecovery).not.toHaveBeenCalled();
       expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
+    } finally {
+      await local.controller.dispose();
+    }
+  });
+
+  it.each([
+    'Policy denied due to quota rule',
+    'Policy denied: rate limit policy triggered',
+    'Policy denied: request timeout or overloaded_error',
+    'Policy cancelled and stopped this guest turn',
+  ])('blocks a goal without pausing or retrying on acp-policy-refusal: %s', async (message) => {
+    const session = new FakeSession('s1', 'acp');
+    const tryModelGroupRecovery = vi.fn(async () => true);
+    const local = makeController({ getSession: () => session, ensureSession: async () => session, tryModelGroupRecovery });
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'Check the workspace' });
+      session.emit({
+        type: 'error', turnOrigin: { kind: 'goal' },
+        data: {
+          type: 'acp/prompt_end', isTerminal: true, reason: 'acp-policy-refusal', message,
+        },
+      });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'blocked', turnsUsed: 1, lastReason: `turn failed: ${message}`, usageResetAt: null,
+      });
+      await local.controller.resumeRestoredQuota(async () => true);
+      expect(tryModelGroupRecovery).not.toHaveBeenCalled();
+      expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
     } finally {
       await local.controller.dispose();
     }

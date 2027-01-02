@@ -1,6 +1,7 @@
 import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
+import { CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON } from '@cindy/maker-shared/context-overflow-error';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
-import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
@@ -11,7 +12,7 @@ import { isMemberBudgetPaused, isMemberTokenLimitPaused } from '../../../shared/
 import { pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../shared/pluginEngines';
 
 import { useRef, useState } from 'react';
-import { Play, RotateCcw } from 'lucide-react';
+import { Play, RotateCcw, Wallet } from 'lucide-react';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -47,7 +48,8 @@ import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { chatRemoteErrorGuidanceKey, hasAutoReviewRecoveryActions } from '../../lib/autoReviewUnavailableGuidance';
 import { decodeRemoteErrorMessage, remoteErrorI18nKey } from '../../lib/makerChatStore';
-import { errorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
+import { errorReasonI18nKey, localizeCodexLocalRequestBodyLimit, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
+import { localizePiContextWindowBudget } from './ErrorBanner';
 import { getToolLoopFailureDetails, getToolLoopI18nKey } from './toolLoopI18n';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 
@@ -70,12 +72,14 @@ export function ErrorMessageCard({
   kind = 'reply-error',
   onDiagnose,
   onRetry,
+  onViewBalance,
   onReselectFailedModel,
 }: {
   message: string;
   savedInterruptedReply?: boolean;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   onRetry?: () => Promise<void>;
+  onViewBalance?: () => void;
   onReselectFailedModel?: () => void;
   kind?: 'reply-error' | 'blocked-input';
   reason?: string;
@@ -123,7 +127,7 @@ export function ErrorMessageCard({
     && remoteKey === 'chat.remoteError.DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteGuidance = localizeUnavailableModelGroup(message, t)
     ?? (remoteKey && i18n.exists(remoteKey) ? t(remoteKey) : undefined);
-  const i18nKey = errorReasonI18nKey(reason, decoded);
+  const i18nKey = errorReasonI18nKey(reason, decoded, sessionSource);
   const isProviderSafetyRefusal = isProviderSafetyRefusalError(decoded, reason);
   const isStreamInterrupted = !isProviderSafetyRefusal && isStreamInterruptedErrorMessage(message, reason);
   const isOverloadError = !isProviderSafetyRefusal && isOverloadErrorMessage(decoded, undefined, reason);
@@ -136,7 +140,7 @@ export function ErrorMessageCard({
   const toolLoopFailureDetails =
     reason === 'tool_use_loop_detected' ? getToolLoopFailureDetails(toolLoop, t) : undefined;
   const remoteRunKey = remoteRunInterruptionKey(reason, message);
-  const localizedReasonError =
+  const localizedReasonError = localizeCodexLocalRequestBodyLimit(t, reason, decoded) ?? (
     remoteRunKey ? t(`chat.errorBanner.${remoteRunKey}`) :
     reason === 'codex_reconnect_stalled' ? localizeReconnectStall(t, reconnectHandoff) :
     reason === 'output-limit'
@@ -144,8 +148,8 @@ export function ErrorMessageCard({
       : toolLoopI18nKey && toolLoop
         ? t(toolLoopI18nKey, { count: toolLoop.count })
         : i18nKey
-          ? t(i18nKey)
-          : undefined;
+          ? localizePiContextWindowBudget(t, reason, decoded) ?? t(i18nKey)
+          : undefined);
   const pluginManagedSignIn = usePluginManagedSignIn(
     canOpenPluginSettings && kind === 'reply-error'
       && (isAcpSignInRequiredStartupError(decoded)
@@ -164,6 +168,7 @@ export function ErrorMessageCard({
   const piRetryHistoryKey =
     i18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
     || i18nKey === 'chat.errorBanner.piRetryContextUnavailable'
+    || i18nKey === 'chat.errorBanner.piRetryContextCompactionNoop'
     || i18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
     || i18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
       ? i18nKey
@@ -177,8 +182,10 @@ export function ErrorMessageCard({
     && !accountGuidance
     ? providerLimitFromMessage(decoded) : undefined;
 
-  const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !accountGuidance;
+  const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && reason !== CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON
+    && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !accountGuidance;
   let showRetry = false;
+  let viewBalance: (() => void) | undefined;
   let explain: NoticeExplainContent | undefined;
   let fallbackText: string;
   const ipc = extractIpcError(new Error(message));
@@ -209,7 +216,7 @@ export function ErrorMessageCard({
     explain = buildChatErrorExplain('streamInterrupted', t, { providerName: externalProviderName });
   } else if (isGatewayProxyTokenInvalid) {
     fallbackText = t('chat.errorBanner.gatewayProxyTokenInvalidNoRetry');
-  } else if (parsedRemoteKey?.startsWith('sharedTaskRecovery.') && remoteGuidance) {
+  } else if ((parsedRemoteKey?.startsWith('sharedTaskRecovery.') || parsedRemoteKey === 'ccAgent.remoteSession.agentAppNotRunning') && remoteGuidance) {
     fallbackText = remoteGuidance;
   } else if (piRetryHistoryKey) {
     fallbackText = t(piRetryHistoryKey);
@@ -276,6 +283,15 @@ export function ErrorMessageCard({
   } else if (providerLimit === 'RATE_LIMITED' && !remoteGuidance && (!localizedReasonError || reason === 'turn-failed')) {
     showRetry = canOfferRetry;
     fallbackText = providerRateLimitText(t, formatUsageLimitResetAt(usageResetAt, i18n.resolvedLanguage ?? i18n.language));
+  } else if (
+    kind === 'reply-error' && providerId?.trim() === 'xd' && !remoteKey && !remoteGuidance &&
+    (i18nKey === 'chat.errorBanner.requestBudgetExceeded' ||
+      (providerLimit === 'QUOTA_EXCEEDED' && (!localizedReasonError || i18nKey === 'logic.errors.turnFailed')))
+  ) {
+    viewBalance = onViewBalance;
+    fallbackText = i18nKey === 'chat.errorBanner.requestBudgetExceeded'
+      ? t(i18nKey)
+      : t(viewBalance ? 'chat.errorBanner.gatewayQuotaExhausted' : 'providerError.QUOTA_EXCEEDED');
   } else if (providerLimit === 'QUOTA_EXCEEDED' && providerId?.trim() !== 'xd' && !remoteGuidance && !localizedReasonError) {
     fallbackText = externalProviderName
       ? t('chat.errorBanner.providerQuotaExhaustedWithProvider', { provider: externalProviderName })
@@ -298,6 +314,17 @@ export function ErrorMessageCard({
       ? explain
       : undefined;
   const showRawToggle = kind === 'reply-error' && Boolean(decoded) && !pluginManagedSignIn;
+
+  if (reason === ACP_POLICY_REFUSAL_REASON) {
+    return (
+      <ErrorNotice
+        key={`${reason}:${kind}`}
+        className="p-2"
+        data-testid="error-message-card"
+        message={message.trim() || t('chat.errorBanner.acpPolicyRefusal')}
+      />
+    );
+  }
 
   if (reason === ACP_ACTION_REQUIRED_REASON) {
     return (
@@ -332,6 +359,12 @@ export function ErrorMessageCard({
       details={showRawToggle ? toolLoopFailureDetails ?? message : undefined}
       actions={pluginManagedSignIn ? (
         <PluginEngineSignInAction engineKey={pluginManagedSignIn.key} pluginInstanceId={pluginManagedSignIn.ghostId} />
+      ) : viewBalance ? (
+        <Button size="sm" compact type="button" data-split-pane-route-action="" onClick={viewBalance}
+          title={t('chat.errorBanner.viewBalanceTitle')}>
+          <Wallet size={12} />
+          {t('chat.errorBanner.viewBalance')}
+        </Button>
       ) : kind === 'reply-error' && (remoteWindow || requiresDifferentModel(i18nKey)) && onReselectFailedModel ? (
         <Button size="sm" compact type="button" onClick={onReselectFailedModel}>
           {t(remoteWindow ? 'chat.forkRecovery.selectModel' : 'chat.errorBanner.chooseAnotherModel')}

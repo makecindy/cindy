@@ -174,6 +174,7 @@ export interface DesktopControllerDeps {
   startInput(displayId: string, window?: DesktopHandoffWindow, lease?: string): Promise<void>;
   handoffWindow?(requestId: string, peer: string): Promise<DesktopHandoffWindow | null>;
   handoffCurrent?(requestId: string): boolean;
+  handoffFinished?(requestId: string): boolean;
   handoffEnded?(requestId: string): void;
   liveScreens?: {
     list(): Promise<RemoteLiveScreen[]>;
@@ -532,6 +533,7 @@ export class RemoteDesktopController {
   private userStopped = new Map<string, Set<string>>();
   private coveredExits = new Map<string, Set<string>>();
   private lastEnded: { peer: string; lease: string } | null = null;
+  private finishedHandoff: { peer: string; lease: string } | null = null;
   private standaloneLockState: {
     promise: Promise<void>;
     abort: AbortController;
@@ -872,6 +874,9 @@ export class RemoteDesktopController {
     active.windowSequence = undefined;
     active.windowTarget = undefined;
     this.leases.delete(active.lease);
+    for (const item of this.leases.values()) {
+      if (active.lastInputAt > item.lastInputAt) item.lastInputAt = active.lastInputAt;
+    }
     const recoveryCancelled =
       this.inputRecovery?.leases.delete(active) === true && this.inputRecovery.leases.size === 0;
     if (recoveryCancelled) this.settleInputRecovery('cancelled');
@@ -1033,6 +1038,13 @@ export class RemoteDesktopController {
       return pending;
     }
     if (active) this.lastEnded = { peer: active.peer, lease: active.lease };
+    if (
+      active?.handoff &&
+      reason === 'handoff-ended' &&
+      active.expires > this.now() &&
+      this.deps.handoffFinished?.(active.handoff.requestId) === true
+    )
+      this.finishedHandoff = { peer: active.peer, lease: active.lease };
     this.clipboardTransfer.reset();
     this.deps.files?.reset();
     this.controlRevocation++;
@@ -1515,13 +1527,19 @@ export class RemoteDesktopController {
     }
     return this.stop(active.peer, terminateOnly ? false : undefined, 'privacy-failed');
   }
-  private require(peer: string, lease: string): ActiveLease {
+  private require(peer: string, lease: string, op?: RemoteDesktopRequest['op']): ActiveLease {
     this.tick();
     if (this.isUserStoppedLease(peer, lease))
       throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
     const active = this.leases.get(lease);
     if (!active || active.peer !== peer || (this.locking && active.privacyActive))
-      throw new Error('DESKTOP_LEASE_EXPIRED');
+      throw new Error(
+        (op === 'heartbeat' || op === 'stop') &&
+        this.finishedHandoff?.lease === lease &&
+        this.finishedHandoff.peer === peer
+          ? 'DESKTOP_HANDOFF_ENDED'
+          : 'DESKTOP_LEASE_EXPIRED',
+      );
     return active;
   }
   viewHeartbeat(lease: string): void {
@@ -2095,11 +2113,9 @@ export class RemoteDesktopController {
     )
       throw new Error('DESKTOP_BUSY');
     const lastInputAt =
-      resumesActive && matchingDisplayLease
-        ? matchingDisplayLease.lastInputAt
-        : coexisting
-          ? this.latestInputAt()
-          : this.idleNow();
+      resumesActive || coexisting
+        ? this.latestInputAt()
+        : this.idleNow();
     this.starting = true;
     this.startingPeer = peer;
     const generation = this.startGeneration;
@@ -2256,7 +2272,8 @@ export class RemoteDesktopController {
         peer,
         sourceDisplayId: display.id,
         expires: this.now() + REMOTE_DESKTOP_LEASE_MS,
-        lastInputAt,
+        lastInputAt:
+          this.leases.size > 0 ? Math.max(lastInputAt, this.latestInputAt()) : lastInputAt,
         idleTimeoutMinutes:
           !handoff && this.deps.lockScreen && !this.deps.hostIdle?.()
             ? request.idleTimeoutMinutes
@@ -2431,7 +2448,7 @@ export class RemoteDesktopController {
     >,
     source: 'relay' | 'media',
   ): Promise<unknown> {
-    const active = this.require(peer, request.lease);
+    const active = this.require(peer, request.lease, request.op);
     if (active.privacyActive && ['switchDisplay', 'viewerDisplay', 'restoreViewerDisplay', 'resolution'].includes(request.op))
       throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     if (active.handoff && !HANDOFF_WINDOW_OPS.has(request.op) && !handoffPaste(request))

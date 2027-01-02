@@ -98,6 +98,12 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     link('../../keys/service.pem', work, 'credential.txt');
     link('credential.txt', work, 'chain.txt');
     link('../../documents/diary.txt', work, 'memo.txt');
+    link('../../documents/diary.txt', work, 'a b');
+    link('../../documents/diary.txt', work, 'c d');
+    if (process.platform !== 'win32') {
+      link('../../documents/diary.txt', work, 'a\nb');
+      link('../../documents/diary.txt', work, 'e\nf');
+    }
     link('../../documents', work, 'docs');
     link('../../documents', work, 'my docs');
     link('../../missing/file.txt', work, 'dangling.txt');
@@ -138,6 +144,13 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
       expect(read(name), name).toEqual([]);
       expect(command(`cat ${name}`), name).toEqual([]);
     }
+  });
+
+  it.skipIf(process.platform === 'win32')('保留解码后文件名中的真实换行', () => {
+    expect(command("cat $'a\\nb'", { root: work })).toEqual([outside]);
+    expect(command("cat $'a\\x20b'", { root: work })).toEqual([]);
+    expect(command("cat $'c\\nd'", { root: work })).toEqual([]);
+    expect(command("cat $'e\\nf'", { root: work })).toEqual([outside]);
   });
 
   it('项目目录本身经过链接时，两种写法都算项目内', () => {
@@ -184,6 +197,18 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     it('项目目录本身经过链接时，命令里的绝对路径算项目内', () => {
       expect(command(`cat ${work}/readme.txt`, { root: path.join(home, 'repo-link') })).toEqual([]);
     });
+
+    it('前一段命中解码后的凭据字样时，仍继续收集后续软链接读取', () => {
+      const cmd = "find readme.txt -exec echo $'a\\n.env' \\; ; cat memo.txt";
+      const linked = find({ kind: 'exec', command: cmd });
+      expect(linked.map((item) => item.resolvedPath)).toEqual([outside]);
+      expect(reviewAction({ kind: 'exec', command: cmd, linkedReads: linked }, [work], {
+        cwd: work,
+        platform: process.platform,
+      })).toBe('prompt-each-time');
+      expect(command("find readme.txt -exec echo $'a\\n.env' \\; ; cat $'memo.txt'")).toEqual([outside]);
+      expect(command(`find readme.txt -exec sh -c 'echo .env; cat ${work}/memo.txt' \\;`)).toEqual([outside]);
+    });
   });
 
   it('简单的读取命令按实际位置判断', () => {
@@ -198,7 +223,8 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
 
   it('大量文件参数共用一次解析上限，超出后送审', () => {
     for (let index = 0; index < 40; index += 1) link(`r${index + 1}/r${index + 1}`, work, `r${index}`);
-    expect(command(`cat ${Array(1_000).fill('r0').join(' ')} memo.txt`)).toEqual([outside]);
+    const repeatedOperandCount = process.platform === 'win32' ? 100 : 1_000;
+    expect(command(`cat ${Array(repeatedOperandCount).fill('r0').join(' ')} memo.txt`)).toEqual([outside]);
     const names = Array.from({ length: 100 }, (_, index) => `r0/${index}`).join(' ');
     expect(command(`cat ${names} memo.txt`)).toHaveLength(1);
     expect(command(`cat memo.txt ${names}`)).toHaveLength(2);

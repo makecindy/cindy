@@ -448,4 +448,39 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     expect(h.state.alignItemsAtEnd).toBe(false);
     expect(h.state.isAwayFromBottom).toBe(true);
   });
+
+  it('re-expands a folded WorkGroupCard on repeated focus after focus clears and the user collapses it', () => {
+    let setFocusKey!: React.Dispatch<React.SetStateAction<string | null>>;
+    function FocusHarness() {
+      const [focusKey, setKey] = React.useState<string | null>('jump:1:msg-a');
+      setFocusKey = setKey;
+      return React.createElement(WorkGroupCard, {
+        item: {
+          type: 'work_group',
+          key: 'wg-refocus',
+          isStreaming: false,
+          children: [{
+            type: 'thinking',
+            key: 'th-refocus',
+            message: { role: 'thinking', kind: 'thinking', body: 'Investigated issue', source: {} },
+          }],
+        },
+        actions: { screenWidth: 402 },
+        focusExpandKey: focusKey,
+      });
+    }
+
+    mountViewport(() => React.createElement(FocusHarness));
+    const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="message.workGroupToggle"]')!;
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+
+    act(() => toggle().click());
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+
+    act(() => setFocusKey(null));
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+
+    act(() => setFocusKey('jump:1:msg-a'));
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+  });
 });

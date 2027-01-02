@@ -1,14 +1,18 @@
-import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useContext, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, Puzzle, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { groupPluginLink, groupPluginPreviews, groupPluginSummary, groupPluginSummaryReference, organizationPluginDenied, organizationPluginPreviews, type GroupPluginPreview } from '@cindy/maker-shared/botGroupChat';
+import { groupPluginCaption, resolveGroupPluginLinks, type BotGroupPluginCard, type GroupPluginLinkResult, groupPluginPreviews, groupPluginSummary, groupPluginSummaryReference, organizationPluginDenied, marketPluginPreviews, type GroupPluginPresentation, type GroupPluginScope, type GroupPluginPreview } from '@cindy/maker-shared/botGroupChat';
+import { groupPluginPresentation, groupPluginUrls } from '../../../../../../packages/maker-shared/src/botGroupPluginPreview';
 import { extractIpcError } from '@/utils/ipcError';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SearchInput } from '@/components/ui/search-input';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
+import { getDataOwnerAuthMode } from '@/lib/authService';
+import { peekPublicMarketItem, peekPublicMarketShare, pluginCatalogOwnerKey } from '../plugin/lib/pluginCatalogMemory';
+import { marketDetailCacheFor } from '../plugin/lib/marketDetailCache';
 import { usePluginMarketIcon } from '../plugin/lib/usePluginMarketIcon';
 import type { PluginMarketItem } from '../../../shared/pluginMarket';
 
@@ -16,34 +20,62 @@ export function groupPluginMarket() {
   return window.electronAPI.sidebarTabWindow?.groupPluginShare ?? window.electronAPI.pluginMarket;
 }
 
-const readPreview = groupPluginPreviews(async url => groupPluginMarket().publicSharePreview(url));
-const readOrganizationPreview = organizationPluginPreviews();
+const readPreview = groupPluginPreviews(async url => ({ plugin: await groupPluginMarket().publicSharePreview(url) }), getDataOwnerGeneration);
+const marketPreviews = { public: marketPluginPreviews(), organization: marketPluginPreviews() };
 
 export function useGroupPluginSummary(text: string) {
   const { t } = useTranslation();
   const ref = groupPluginSummaryReference(text);
   const preview = useGroupPluginPreview(ref ?? '', !!ref);
-  return groupPluginSummary(text, t('settings.tabs.ghosts'), preview?.plugin ? preview.url : undefined);
+  return groupPluginSummary(text, t('settings.tabs.ghosts'), preview?.links[0]);
 }
 
-export function useGroupPluginPreview(body: string, enabled: boolean) {
-  const link = enabled ? groupPluginLink(body) : null;
-  const url = link?.organizationPluginId ? undefined : link?.url;
-  const [result, setResult] = useState<{ url: string; plugin: GroupPluginPreview }>();
+function useMarketOwner(enabled: boolean) {
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const mode = enabled ? getDataOwnerAuthMode(owner) : undefined;
+  const { i18n } = useTranslation();
+  const key = mode ? pluginCatalogOwnerKey(mode, owner.dataOwnerId, owner.generation, i18n.resolvedLanguage ?? i18n.language) : undefined;
+  return { owner, key };
+}
+
+export function useGroupPluginPreview(body: string, enabled: boolean, card?: BotGroupPluginCard, active = true) {
+  const caption = enabled ? groupPluginCaption(body, card) : '';
+  const base = window.electronAPI?.clientEndpoints?.shareBaseUrl ?? '';
+  const { owner, key } = useMarketOwner(caption.includes('/s/'));
+  const initial = useMemo(() => groupPluginUrls(caption, base).map(url => ({
+    url, plugin: key ? peekPublicMarketShare(key, url) : undefined,
+  })), [caption, owner, key, base]);
+  const [result, setResult] = useState<GroupPluginLinkResult>();
+  const links = result?.initial === initial ? result.links : initial;
+  const displayed = useEffectEvent(() => links);
   useEffect(() => {
-    if (!url) return;
-    let live = true;
-    void readPreview(url).then(plugin => { if (live) setResult(plugin ? { url, plugin } : undefined); });
-    return () => { live = false; };
-  }, [url]);
-  if (link?.organizationPluginId) return { ...link, plugin: null };
-  return link && result && result.url === url ? { ...link, plugin: result.plugin } : null;
+    if (!active || !initial.length) return;
+    let cancel: (() => void) | undefined;
+    const refresh = () => {
+      cancel?.();
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      const at = Date.now();
+      cancel = resolveGroupPluginLinks(displayed(), url => key ? peekPublicMarketShare(key, url) : undefined,
+        readPreview, (plugin, url) => {
+          if (key && isDataOwnerGenerationCurrent(owner)) marketDetailCacheFor(key).rememberPreview(plugin, at, url);
+        }, next => { if (isDataOwnerGenerationCurrent(owner)) setResult({ initial, links: next }); });
+    };
+    refresh();
+    window.addEventListener('online', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      cancel?.();
+      window.removeEventListener('online', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [initial, active, owner, key]);
+  return enabled ? groupPluginPresentation(body, card, links) : null;
 }
 
 export async function readOrganizationPlugin(id: string) {
   const topic = window.electronAPI.sidebarTabWindow?.groupPluginShare;
   if (topic) {
-    const item = (await topic.organizationPreviews([id])).find(plugin => plugin.pluginId === id);
+    const item = (await topic.groupPreviews([id])).find(plugin => plugin.pluginId === id);
     if (!item) throw Error('NOT_FOUND');
     return item;
   }
@@ -70,23 +102,26 @@ function useOpenGroupPlugin() {
   };
 }
 
-const organizationCards = new Set<{ id: string; refresh: () => void; deny: () => void }>();
+const marketCards = new Set<{ id: string; scope: GroupPluginScope; refresh: () => void; deny: () => void }>();
 
-function refreshOrganizationCards() {
-  for (const card of organizationCards) card.refresh();
+function refreshMarketCards() {
+  for (const card of marketCards) card.refresh();
 }
 
 function hideOrganizationPlugin(id: string) {
-  for (const card of organizationCards) if (card.id === id) card.deny();
+  for (const card of marketCards) if (card.scope === 'organization' && card.id === id) card.deny();
 }
 
-function OrganizationPluginCard({ id }: { id: string }) {
+function MarketPluginCard({ id, scope }: { id: string; scope: GroupPluginScope }) {
   const { t } = useTranslation();
   const open = useOpenGroupPlugin();
-  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const { owner, key } = useMarketOwner(scope === 'public');
+  const cached = key ? peekPublicMarketItem(key, id) : undefined;
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined');
-  const [result, setResult] = useState<{ owner: typeof owner; item: GroupPluginPreview | null | undefined }>();
+  const [result, setResult] = useState<{
+    owner: typeof owner; key?: string; market?: ReturnType<typeof peekPublicMarketItem>; item?: GroupPluginPreview | null;
+  }>();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (!ref.current || typeof IntersectionObserver === 'undefined') return;
@@ -99,36 +134,46 @@ function OrganizationPluginCard({ id }: { id: string }) {
     const refresh = () => {
       if (!visible || !isDataOwnerGenerationCurrent(owner)) return;
       const request = ++revision;
-      void readOrganizationPreview(owner, id, ids => groupPluginMarket().organizationPreviews(ids)
+      const current = key ? peekPublicMarketItem(key, id) : undefined;
+      if (current) {
+        setResult({ owner, key, market: current });
+        return;
+      }
+      const at = Date.now();
+      void marketPreviews[scope](owner, id, ids => groupPluginMarket().groupPreviews(ids, scope)
         .catch(error => { throw extractIpcError(error) ?? error; })).then(item => {
         if (request !== revision || !isDataOwnerGenerationCurrent(owner)) return;
-        if (item === null) hideOrganizationPlugin(id);
-        else setResult({ owner, item });
+        if (item && key) marketDetailCacheFor(key).rememberPreview(item, at);
+        if (item === null && scope === 'organization') hideOrganizationPlugin(id);
+        else setResult({ owner, key, item });
       });
     };
-    const card = { id, refresh, deny: () => {
+    const card = { id, scope, refresh, deny: () => {
       revision++;
       setResult({ owner, item: null });
     } };
-    if (!organizationCards.size) window.addEventListener('focus', refreshOrganizationCards);
-    organizationCards.add(card);
+    if (!marketCards.size) window.addEventListener('focus', refreshMarketCards);
+    marketCards.add(card);
     refresh();
     return () => {
       revision++;
-      organizationCards.delete(card);
-      if (!organizationCards.size) window.removeEventListener('focus', refreshOrganizationCards);
+      marketCards.delete(card);
+      if (!marketCards.size) window.removeEventListener('focus', refreshMarketCards);
     };
-  }, [id, owner, visible, retry]);
-  const item = result?.owner === owner ? result.item : undefined;
-  return <div ref={ref} className="flex max-w-full flex-col">{result?.owner !== owner
-    ? <span aria-busy className="my-1 h-28 w-72 max-w-full rounded-xl bg-[var(--surface-chip)]" />
+  }, [id, scope, owner, visible, retry, key, !!cached]);
+  const current = result?.owner === owner && result.key === key ? result : undefined;
+  const market = cached ?? current?.market;
+  const item = current?.item;
+  return <div ref={ref} className="flex max-w-full flex-col">{market ? 'sourceType' in market
+    ? <CachedMarketCard item={market} /> : <PluginCard plugin={market} /> : !current
+    ? <PluginPlaceholder />
     : item === undefined ? <button type="button" className="my-1 flex items-center gap-2 rounded-lg border border-[var(--border-default)] px-3 py-2 text-13 text-[var(--text-secondary)]"
       onClick={() => { setResult(undefined); setRetry(value => value + 1); }}>
-      {t('bots.groupChat.composer.organizationPlugins')}<span>{t('bots.retry')}</span>
+      {t(scope === 'public' ? 'settings.tabs.ghosts' : 'bots.groupChat.composer.organizationPlugins')}<span>{t('bots.retry')}</span>
     </button>
     : !item ? <span className="my-1 flex items-center gap-2 rounded-lg border border-[var(--border-default)] px-3 py-2 text-13 text-[var(--text-secondary)]">
-    <Puzzle size={16} aria-hidden />{t('bots.groupChat.composer.organizationPluginDenied')}
-  </span> : <PluginCard plugin={item} onOpen={async () => {
+    <Puzzle size={16} aria-hidden />{t(scope === 'public' ? 'settings.ghosts.market.errors.notFound' : 'bots.groupChat.composer.organizationPluginDenied')}
+  </span> : scope === 'public' ? <PluginCard plugin={item} /> : <PluginCard plugin={item} onOpen={async () => {
     try {
       await readOrganizationPlugin(id);
       if (isDataOwnerGenerationCurrent(owner)) open(id);
@@ -140,9 +185,40 @@ function OrganizationPluginCard({ id }: { id: string }) {
   }} />}</div>;
 }
 
-export function GroupPluginCard({ plugin, organizationPluginId }: { plugin: GroupPluginPreview | null; organizationPluginId?: string }) {
-  if (organizationPluginId) return <OrganizationPluginCard key={organizationPluginId} id={organizationPluginId} />;
-  return plugin ? <PluginCard plugin={plugin} /> : null;
+function CachedMarketCard({ item }: { item: PluginMarketItem }) {
+  const { iconDataUrl } = usePluginMarketIcon(item, { deferUntilVisible: false });
+  return <PluginCard plugin={{ pluginId: item.pluginId, name: item.name, description: item.description, icon: iconDataUrl }} />;
+}
+
+const pluginTitleClass = 'text-14 leading-[1.4286]';
+const pluginDescriptionClass = 'mt-1 h-[2lh] text-12 leading-[1.3333]';
+
+function PluginPlaceholder() {
+  return <span aria-busy className="my-1 flex w-72 max-w-full flex-col rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+    <span className="flex gap-3 p-3">
+      <span className="size-11 shrink-0 rounded-xl bg-[var(--surface-chip)]" />
+      <span className="min-w-0 flex-1">
+        <span className={`flex h-[1lh] items-center ${pluginTitleClass}`}>
+          <span className="h-3 w-1/2 rounded bg-[var(--surface-chip)]" />
+        </span>
+        <span className={`flex flex-col justify-around ${pluginDescriptionClass}`}>
+          <span className="h-2.5 rounded bg-[var(--surface-chip)]" />
+          <span className="h-2.5 w-3/4 rounded bg-[var(--surface-chip)]" />
+        </span>
+      </span>
+    </span>
+    <span className="flex h-9 items-center justify-between border-t border-[var(--border-default)] px-3">
+      <span className="h-2.5 w-1/3 rounded bg-[var(--surface-chip)]" />
+      <span className="h-2.5 w-1/4 rounded bg-[var(--surface-chip)]" />
+    </span>
+  </span>;
+}
+
+export function GroupPluginCard({ market, links }: GroupPluginPresentation) {
+  return <>
+    {market && <MarketPluginCard key={market.scope + market.pluginId} id={market.pluginId} scope={market.scope} />}
+    {links.map(({ url, plugin }) => plugin ? <PluginCard key={url} plugin={plugin} /> : <PluginPlaceholder key={url} />)}
+  </>;
 }
 
 function PluginCard({ plugin, onOpen }: {
@@ -153,17 +229,17 @@ function PluginCard({ plugin, onOpen }: {
   const open = useOpenGroupPlugin();
   return (
     <button type="button" className="my-1 flex w-72 max-w-full flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] text-left text-[var(--text-primary)] hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-      onClick={event => { event.stopPropagation(); if (onOpen) onOpen(); else open(plugin.pluginId); }}>
+      onClick={event => { event.stopPropagation(); if (onOpen) onOpen(); else open(plugin.marketId ?? plugin.pluginId); }}>
       <span className="flex w-full items-start gap-3 p-3">
         <span className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--surface-chip)]">
           {plugin.icon ? <img src={plugin.icon} alt="" className="size-full object-contain" /> : <Puzzle size={22} aria-hidden />}
         </span>
         <span className="min-w-0">
-          <span className="block truncate text-14 font-medium">{plugin.name}</span>
-          {plugin.description && <span className="mt-1 line-clamp-2 break-words text-12 leading-[1.33] text-[var(--text-secondary)]">{plugin.description}</span>}
+          <span className={`block truncate font-medium ${pluginTitleClass}`}>{plugin.name}</span>
+          <span className={`line-clamp-2 break-words text-[var(--text-secondary)] ${pluginDescriptionClass}`}>{plugin.description}</span>
         </span>
       </span>
-      <span className="flex w-full items-center gap-1 border-t border-[var(--border-default)] px-3 py-2 text-12 text-[var(--text-secondary)]">
+      <span className="flex min-h-9 w-full items-center gap-1 border-t border-[var(--border-default)] px-3 text-12 text-[var(--text-secondary)]">
         Cindy · {t(onOpen ? 'bots.groupChat.composer.organizationPlugins' : 'settings.tabs.ghosts')}
         <span className="ml-auto text-[var(--text-primary)]">{t('bots.groupChat.composer.pluginDetails')}</span><ChevronRight size={14} aria-hidden />
       </span>

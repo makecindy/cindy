@@ -43,6 +43,7 @@ const declarations = {
   'maker:chat-server:ownedBots': 'actor',
   'maker:chat-server:react': 'chat',
   'maker:chat-server:reply': 'chat',
+  'maker:chat-server:reply:v2': 'chat',
   'maker:chat-server:revokeInvite': 'invite',
   'maker:chat-server:shareToMain': 'chat',
   'maker:chat-server:listThreads': 'read',

@@ -182,3 +182,28 @@ it.each([[4_900, false], [5_100, true]])('calls a dial slow only after five seco
     expect(h.slow).toHaveBeenCalledTimes(slow ? 1 : 0);
   } finally { h.dispose(); }
 });
+
+it('keeps dialing a listed computer without any request and announces it once it answers', async () => {
+  const h = await setup();
+  try {
+    h.hello();
+    for (let round = 0; round < 8; round++) {
+      await h.fail();
+      await h.retry();
+    }
+    expect(h.errors()).toEqual([]);
+
+    let receive: (bytes: Uint8Array) => void = () => undefined;
+    h.dials.at(-1)!.resolve({ ...h.channel().value, onData(callback) { receive = callback; } });
+    await vi.advanceTimersByTimeAsync(0);
+    const before = h.frames.length;
+    const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+      payload: { deviceId: 'm-studio', deviceName: 'Studio', online: true, remoteControlEnabled: true } }));
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(body.length);
+    receive(Buffer.concat([size, body]));
+    expect(h.frames.slice(before)).toEqual([
+      expect.objectContaining({ kind: 'presence-changed', payload: expect.objectContaining({ deviceId: 'm-studio', online: true }) }),
+    ]);
+  } finally { h.dispose(); }
+});

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { sharedTaskRecoveryFor, sharedTaskRecoveryStage } from '../../shared/sharedTaskRecovery';
+import { remoteAppNotRunningI18nKey } from '../../shared/remoteAppNotRunning';
 import { extractUsageLimitRecoveryHint } from '../../shared/usageLimitRecovery';
 import { makerChatStore } from '@/lib/makerChatStore';
 
@@ -12,11 +13,13 @@ export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId
   const [manual, setManual] = useState<{ episode?: string; nonce: number }>({ nonce: 0 });
   const [picker, setPicker] = useState<{ sessionId?: string; nonce: number }>({ nonce: 0 });
   const [consumed, setConsumed] = useState<{ sessionId?: string; nonce: number }>({ nonce: 0 });
+  const pickerNonceRef = useRef(0);
   const accountLimit = input.agentKind === 'codex'
     && extractUsageLimitRecoveryHint({ message: input.error })?.isAccountUsageLimit;
   const reason = input.handledUsageLimit || accountLimit ? undefined : sharedTaskRecoveryFor(input.error, input.agentDeviceId);
   const remoteRunKey = remoteRunInterruptionKey(input.errorReason, input.error);
-  const reasonKey = remoteRunKey ? `chat.errorBanner.${remoteRunKey}` : `sharedTaskRecovery.reason.${reason}`;
+  const reasonKey = remoteRunKey ? `chat.errorBanner.${remoteRunKey}`
+    : remoteAppNotRunningI18nKey(input.error) ?? `sharedTaskRecovery.reason.${reason}`;
   const stage = sharedTaskRecoveryStage(input.error) ?? 'unknown';
   const episode = JSON.stringify([input.sessionId, input.agentDeviceId, input.error]);
   const request = manual.episode === episode ? manual.nonce : 0;
@@ -42,12 +45,19 @@ export function useSharedTaskRecovery(input: { sessionId?: string; agentDeviceId
       makerChatStore.acknowledgeSharedTaskRecovery(sessionId, episode);
       setManual(value => value.episode === episode && value.nonce === request
         ? { nonce: value.nonce } : value);
-      if (accepted) setPicker(value => ({ sessionId, nonce: value.nonce + 1 }));
+      if (accepted) {
+        const nonce = ++pickerNonceRef.current;
+        setPicker({ sessionId, nonce });
+      }
     });
     return () => abort.abort();
   }, [input.active, input.sessionId, key, episode, request, reason, reasonKey, stage, confirm, t]);
   const askAgain = useCallback(() => setManual(value => ({ episode, nonce: value.nonce + 1 })), [episode]);
-  const openModelPicker = () => setPicker(value => ({ sessionId: input.sessionId, nonce: value.nonce + 1 }));
+  const openModelPicker = useCallback(() => {
+    const nonce = ++pickerNonceRef.current;
+    setPicker({ sessionId: input.sessionId, nonce });
+    return nonce;
+  }, [input.sessionId]);
   const consumeModelPickerRequest = useCallback((nonce: number) => {
     setConsumed({ sessionId: input.sessionId, nonce });
   }, [input.sessionId]);

@@ -174,6 +174,7 @@ export interface SessionActivityProjectionInput {
 
 export interface SessionInterruptionState {
   interruptedTurnStartedAt?: number | null;
+  interruptedAwaitingAnswerAt?: number | null;
   activeTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
   clearedAt?: string | null;
@@ -192,6 +193,13 @@ export function hasPendingSessionInterruption(
     started > (session.lastTurnEndedAt ?? 0) &&
     started > (session.clearedAt ? Date.parse(session.clearedAt) : 0)
   );
+}
+
+export function pendingSessionInterruptionKind(
+  session: SessionInterruptionState | undefined,
+): 'awaiting-answer' | 'interrupted' | null {
+  if (!session || !hasPendingSessionInterruption(session)) return null;
+  return session.interruptedAwaitingAnswerAt === session.interruptedTurnStartedAt ? 'awaiting-answer' : 'interrupted';
 }
 
 const WORKFLOW_RULES: readonly {
@@ -252,17 +260,18 @@ function resolvePhase(input: SessionActivityProjectionInput): SessionActivityPha
 export function projectSessionActivity(
   input: SessionActivityProjectionInput,
 ): SessionActivitySnapshot {
-  const interrupted = hasPendingSessionInterruption(input.interruption);
+  const interruption = pendingSessionInterruptionKind(input.interruption);
+  const activity = interruption === 'awaiting-answer' ? { ...input, waitingForUser: true } : input;
   return {
     sessionId: input.sessionId,
-    phase: interrupted ? 'error' : resolvePhase(input),
+    phase: interruption === 'interrupted' ? 'error' : resolvePhase(activity),
     currentTurnActive: input.running === true || input.livePhase === 'running',
     ...(input.recordStatus ? { recordStatus: input.recordStatus } : {}),
     startedAtMs: input.startedAtMs ?? null,
     lastActivityAtMs: input.lastActivityAtMs ?? null,
     currentActionSummary: input.currentActionSummary?.trim() || null,
     ...(input.interactionKind ? { interactionKind: input.interactionKind } : {}),
-    attention: interrupted || input.attention === true,
+    attention: interruption !== null || input.attention === true,
     workflow: sessionWorkflowFromTitle(input.title),
     turnGeneration: input.turnGeneration ?? null,
     gracefulStopState: input.gracefulStopState ?? 'none',

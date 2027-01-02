@@ -22,7 +22,7 @@ vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaRe
 vi.mock('../../utility-model/UtilityModelSelection.js', () => ({ getUtilityModelChainProfiles: () => { throw new Error('legacy profile chain read'); } }));
 vi.mock('../createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../active-catalog.js');
-  return { getDesktopSelectableCatalog: () => getActiveCatalog() };
+  return { getDesktopAuxiliaryRoutingCatalog: () => getActiveCatalog() };
 });
 vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: async () => null }));
 
@@ -87,7 +87,7 @@ beforeAll(async () => {
   const { configureHostOwner } = (await import(/* @vite-ignore */ ownerModule)) as { configureHostOwner(o: { userDataDir: string; ownerId: string | null }): void };
   configureHostOwner({ userDataDir: h.root, ownerId: 'auto-review-parity' });
   getModelAccessCredentialsStore().setServerCredentials(h.url);
-  setXdGatewayModels(['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'].map(id => ({ id, agents: ['claude-code', 'codex', 'pi'] })));
+  setXdGatewayModels(['deepseek/deepseek-v4-flash', 'tencent/hy4-flash', 'qwen/qwen3.8-flash'].map(id => ({ id, agents: ['claude-code', 'codex', 'pi'] })));
   const hostModule = '../../../../../host/src/agent/auto-review.ts';
   const { createHostAutoReview } = (await import(/* @vite-ignore */ hostModule)) as { createHostAutoReview(o: unknown): typeof host };
   host = createHostAutoReview({
@@ -160,7 +160,7 @@ describe('the Host reviews as the desktop reviews', () => {
   });
 
   it('Auto review falls back to the customized auxiliary chain', async () => {
-    setChain(['litellm-deepseek-v4-flash', 'cat:xd:codex:tencent/hy3']);
+    setChain(['litellm-deepseek-v4-flash', 'cat:xd:codex:tencent/hy4-flash']);
     answer = body => body?.model === 'cindy/auto-review' ? { status: 500 } : { status: 200, content: '{"verdict":"block","reason":"remote script"}' };
     const { result, requests } = await both(side => side.auto(request()));
     expect(result).toMatchObject({ verdict: 'block', reason: 'remote script' });

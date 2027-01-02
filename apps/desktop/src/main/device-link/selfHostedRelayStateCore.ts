@@ -64,7 +64,8 @@ export function projectSelfHostedRelayState(facts: RelayStateFacts): SelfHostedR
   const agentNetOn = settings.agentNetEnabled === true;
   const identityRefused = !relay && agentNetOn && agentNet.identityRefused();
   const reenrollmentApproval = !relay && agentNetOn && agentNet.reenrollmentApprovalRequired();
-  const refusalCode = identityRefused ? agentNet.refusalReason() : null;
+  const refusalCode = !relay && agentNetOn ? agentNet.refusalReason() : null;
+  const untrustedEnrollment = refusalCode === 'UNTRUSTED_ENROLLMENT';
   const unreadableIdentity = !relay && agentNetOn && agentNet.identityUnreadable();
   const unreadableSharingVault = agentNet.sharingVaultUnreadable();
   const localCredentialsUnreadable = facts.authenticated && facts.secureStorage
@@ -76,14 +77,14 @@ export function projectSelfHostedRelayState(facts: RelayStateFacts): SelfHostedR
     agentNetOnlyEncrypted: settings.agentNetOnlyEncrypted === true,
     agentNetChangedBy: settings.agentNetChangedBy ?? null,
     agentNetRemoved: !relay && settings.agentNetRemoved === true && !agentNetOn,
-    ...(identityRefused || reenrollmentApproval
+    ...(identityRefused || reenrollmentApproval || untrustedEnrollment
       ? {
           agentNetIdentityRefused: true,
           agentNetIdentityRefusedReason: reenrollmentApproval || refusalCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
             ? 'reenrollment-approval' as const
             : refusalCode === 'AGENT_NET_IDENTITY_UNREADABLE'
               ? 'identity-unreadable' as const
-              : 'refused' as const,
+              : untrustedEnrollment ? 'enrollment-untrusted' as const : 'refused' as const,
         }
       : {}),
     ...(localCredentialsUnreadable ? { agentNetLocalCredentialsUnreadable: localCredentialsUnreadable } : {}),

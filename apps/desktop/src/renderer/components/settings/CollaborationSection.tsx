@@ -1,4 +1,4 @@
-import { BotRotationSettingsCard } from './BotRotationSettingsCard';
+import { BotRotationSettingsCard, type RotationDraft } from './BotRotationSettingsCard';
 import type { BotRotationSettings } from '../../../shared/botRotationSettings';
 import { collaborationSettings } from './CollaborationSection.settings-search';
 
@@ -75,6 +75,7 @@ export function CollaborationSection() {
   const translate = useRef(t);
   translate.current = t;
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
+  const [rotationDraft, setRotationDraft] = useState<RotationDraft>({});
   const revision = useRef(0);
   const mounted = useRef(false);
   const latestKeyRequest = useRef<Partial<Record<CollaborationSettingKey | 'remoteWorkerModel' | 'botRotation', number>>>({});
@@ -187,7 +188,7 @@ export function CollaborationSection() {
       settings={settings}
       persist={persist}
       rotationField={
-        <BotRotationSettingsCard value={settings.botRotation} save={async (limits) => {
+        <BotRotationSettingsCard draft={rotationDraft} setDraft={setRotationDraft} value={settings.botRotation} save={async (limits) => {
           const { request, owner, fail } = beginSave('botRotation');
           try {
             const next = await window.electronAPI.localDb.orcaWorkflows.setCollaborationSetting('botRotation', limits);
@@ -226,6 +227,14 @@ export function CollaborationSection() {
           .then((next) => {
             if (!isDataOwnerGenerationCurrent(owner)) return;
             confirm(request, next as CollaborationSettings);
+            if ((latestKeyRequest.current.botRotation ?? 0) > request) return;
+            setRotationDraft(current => {
+              const remaining = { ...current };
+              for (const key of Object.keys(rotationDraft) as (keyof RotationDraft)[]) {
+                if (current[key] === rotationDraft[key]) delete remaining[key];
+              }
+              return remaining;
+            });
             if (request !== revision.current) return;
             toast.success(t('settings.defaults.restored'));
           })

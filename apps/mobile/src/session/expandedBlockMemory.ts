@@ -29,6 +29,12 @@ export function useFoldableExpandedState(
   return [expanded, toggleExpanded];
 }
 
+export const subscribeFoldableBlocks = store.subscribe;
+
+export function setFoldableBlocksExpanded(blockIds: readonly string[], expanded: boolean): void {
+  for (const blockId of blockIds) store.setExpanded(blockId, expanded);
+}
+
 export function isFoldableBlockExpanded(blockId: string): boolean {
   return store.isExpanded(blockId);
 }

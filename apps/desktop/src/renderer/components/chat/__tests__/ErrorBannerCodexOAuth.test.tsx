@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
-import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
 
@@ -199,6 +199,22 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(retry).not.toHaveBeenCalled();
     expect(continueAfterError).not.toHaveBeenCalled();
   });
+  it.each([['original input'], [null]])(
+    'offers one explicit resend of the failed input after the task is rerouted (retry text %s)', async (retryText) => {
+      const retry = vi.fn();
+      const resend = vi.fn();
+      const continueAfterError = vi.fn();
+      render(<ErrorBanner error="LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer"
+        retryText={retryText} onRetry={retry} onContinueAfterError={continueAfterError}
+        onResendAfterReroute={resend} agentKind="codex" agentDeviceId="share:one" />);
+      expect(retry).not.toHaveBeenCalled();
+      expect(resend).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+      });
+      expect(retry.mock.calls.length + resend.mock.calls.length).toBe(1);
+      expect(continueAfterError).not.toHaveBeenCalled();
+    });
   it.each([
     '[REMOTE_AGENT_INVALID] invalid request',
     '[REMOTE_AGENT_OFFLINE] connection timed out',
@@ -258,6 +274,60 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(recover).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.readableHistoryRecovery' }));
     expect(recover).toHaveBeenCalledOnce();
+  });
+
+  it.each(['live', 'tail'] as const)('offers readable-history recovery beside retry for a text encrypted-content failure on the %s banner', surface => {
+    const recover = vi.fn();
+    const retry = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="Encrypted content could not be decrypted or parsed." agentKind="codex" retryText="original"
+          silentEncryptedRetryEnabled onForkStripEncrypted={recover} onRetry={retry} />
+      : <ErrorTailErrorBanner errorText="Encrypted content could not be decrypted or parsed." agentKind="codex"
+          silentEncryptedRetryEnabled onForkStripEncrypted={recover} onContinue={retry} onDismiss={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.invalidEncryptedContent')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.readableHistoryRecoveryDescription')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.forkStripEncrypted' }));
+    expect(recover).toHaveBeenCalledOnce();
+  });
+
+  it.each(['live', 'tail'] as const)('keeps manual encrypted-history recovery without retry on the %s banner', surface => {
+    const recover = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="invalid_encrypted_content" agentKind="codex" retryText="original"
+          onForkStripEncrypted={recover} onRetry={vi.fn()} />
+      : <ErrorTailErrorBanner errorText="invalid_encrypted_content" agentKind="codex"
+          onForkStripEncrypted={recover} onContinue={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.forkStripEncrypted' }));
+    expect(recover).toHaveBeenCalledOnce();
+  });
+
+  it.each(['live', 'tail'] as const)('keeps retry without local fork for remote agent encrypted-content failure on the %s banner', surface => {
+    const recover = vi.fn();
+    const retry = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="Encrypted content could not be decrypted or parsed." agentKind="codex" agentDeviceId="remote-agent"
+          retryText="original" onForkStripEncrypted={recover} onRetry={retry} />
+      : <ErrorTailErrorBanner errorText="Encrypted content could not be decrypted or parsed." agentKind="codex" agentDeviceId="remote-agent"
+          onForkStripEncrypted={recover} onContinue={retry} onDismiss={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.forkStripEncrypted' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.readableHistoryRecovery' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(recover).not.toHaveBeenCalled();
+  });
+
+  it.each(['live', 'tail'] as const)('keeps retry when no history recovery callback is available on the %s banner', surface => {
+    const retry = vi.fn();
+    render(surface === 'live'
+      ? <ErrorBanner error="Encrypted content could not be decrypted or parsed." agentKind="codex"
+          retryText="original" onRetry={retry} />
+      : <ErrorTailErrorBanner errorText="Encrypted content could not be decrypted or parsed." agentKind="codex"
+          onContinue={retry} onDismiss={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(retry).toHaveBeenCalledOnce();
   });
 
   it.each(['live', 'persisted'])('preserves a hidden %s error when Escape exits sidebar maximize', (kind) => {
@@ -459,6 +529,24 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(dismiss).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])('explains an unknown Codex outcome without any resend control (attachments=%s)', attachments => {
+    const props = { agentKind: 'codex' as const, errorReason: TURN_OUTCOME_UNKNOWN_REASON, failedInputHasAttachments: attachments };
+    const copy = attachments ? 'chat.errorBanner.turnOutcomeUnknownWithAttachments' : 'chat.errorBanner.turnOutcomeUnknown';
+    const resend = vi.fn();
+    const live = render(<ErrorBanner {...props} error={TURN_OUTCOME_UNKNOWN_MESSAGE} retryText="original"
+      onRetry={resend} onContinueAfterError={resend} onCancel={vi.fn()} />);
+    expect(screen.getByText(copy)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /retry|continue/i })).toBeNull();
+    live.unmount();
+    const restored = render(<ErrorTailErrorBanner {...props} errorText={TURN_OUTCOME_UNKNOWN_MESSAGE}
+      onContinue={resend} onDismiss={vi.fn()} />);
+    expect(screen.getByText(copy)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /retry|continue/i })).toBeNull();
+    restored.unmount();
+    render(<MemoryRouter><ErrorMessageCard message={TURN_OUTCOME_UNKNOWN_MESSAGE} reason={TURN_OUTCOME_UNKNOWN_REASON} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.turnOutcomeUnknown')).toBeTruthy();
+  });
+
   it('shows Retry for enterprise BYOK model revocation and calls onRetry once', () => {
     const onRetry = vi.fn();
     render(<ErrorBanner agentKind="acp" errorReason={ACP_BYOK_MODEL_RELAY_REVOKED_REASON}
@@ -485,6 +573,42 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   const mediaError = 'ACP session/prompt failed (-32603): mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+
+  const unreadable = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+
+  it.each(['live', 'restored', 'history'])('explains how to recover from unreadable ACP media (%s)', kind => {
+    const props = { agentKind: 'acp' as const, sessionSource: 'desktop' as const, errorReason: 'acp-request-failed' };
+    const retry = vi.fn();
+    render(kind === 'live'
+      ? <ErrorBanner {...props} error={unreadable} onRetry={retry} retryText="describe the clip" />
+      : kind === 'restored'
+        ? <ErrorTailErrorBanner {...props} errorText={unreadable} onContinue={vi.fn()} onDismiss={vi.fn()} />
+        : <MemoryRouter><ErrorMessageCard message={unreadable} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.acpUnreadableMedia')).toBeTruthy();
+    if (kind === 'live') {
+      fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+      expect(retry).toHaveBeenCalledExactlyOnceWith('describe the clip');
+    }
+  });
+
+  it.each(['live', 'restored', 'history'])('directs an unreadable Feishu ACP task to a new session on desktop (%s)', kind => {
+    const props = { agentKind: 'acp' as const, sessionSource: 'feishu', errorReason: 'acp-request-failed' };
+    const { container } = render(kind === 'live'
+      ? <ErrorBanner {...props} error={unreadable} onRetry={vi.fn()} retryText="previous request" />
+      : kind === 'restored'
+        ? <ErrorTailErrorBanner {...props} errorText={unreadable} onContinue={vi.fn()} onDismiss={vi.fn()} />
+        : <MemoryRouter><ErrorMessageCard message={unreadable} sessionSource={props.sessionSource} /></MemoryRouter>);
+    expect(container.textContent).toContain('chat.errorBanner.acpUnreadableMediaNewTask');
+  });
+
+  it.each([
+    [unreadable, 'acp-usage-limit'],
+    [unreadable.replace(/Unable to process input:.*/, 'Request contains an invalid argument.'), 'acp-request-failed'],
+    [`User quoted: ${unreadable}`, 'acp-request-failed'],
+  ])('does not suggest media recovery for %s with reason %s', (error, errorReason) => {
+    render(<ErrorBanner agentKind="acp" error={error} errorReason={errorReason} onRetry={vi.fn()} />);
+    expect(screen.queryByText('chat.errorBanner.acpUnreadableMedia')).toBeNull();
+  });
 
   it.each(['live', 'restored'])('offers a text continuation for an inline media error without resending the old prompt (%s)', async kind => {
     const retry = vi.fn();
@@ -623,6 +747,14 @@ describe('ErrorBanner OpenAI connection recovery', () => {
         expect(screen.getByText('/plugins?ghost=org%3Aexample&section=settings&device=local')).toBeTruthy();
       }
     });
+
+  it('renders acp-policy-refusal directly without retry or model-switch controls', () => {
+    render(<MemoryRouter><ErrorMessageCard message="Policy declined this guest turn." reason="acp-policy-refusal"
+      providerId={boundProvider} canOpenPluginSettings onRetry={vi.fn()} onReselectFailedModel={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByText('Policy declined this guest turn.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.chooseAnotherModel' })).toBeNull();
+  });
 
   it('localizes a recorded plugin login error without adding a generic retry', () => {
     render(<MemoryRouter><ErrorMessageCard message="Plugin diagnostic" reason="acp-auth-required"

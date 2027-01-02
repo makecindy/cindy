@@ -11,6 +11,11 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+} from '@/contexts/dataOwnerGeneration';
 
 import type {
   ModelPriceOverrideDesiredQuote,
@@ -119,6 +124,22 @@ function parseOptionalPrice(value: string): number | null | 'invalid' {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 'invalid';
 }
 
+function isEdited(value: FormState[keyof FormState], base: FormState[keyof FormState]): boolean {
+  if (value === base) return false;
+  if (typeof value !== 'string' || typeof base !== 'string') return true;
+  const amount = parseOptionalPrice(value);
+  return amount === 'invalid' || amount !== parseOptionalPrice(base);
+}
+
+function mergeDraft(previous: ModelPriceOverrideView, next: ModelPriceOverrideView, current: FormState): FormState | null {
+  const fresh = formFromView(next);
+  const baseline = formFromView(previous);
+  if (fresh.currency !== baseline.currency || previous.timeOfUseSchedule !== next.timeOfUseSchedule ||
+      JSON.stringify(previous.allowedCurrencies?.toSorted()) !== JSON.stringify(next.allowedCurrencies?.toSorted())) return null;
+  return Object.assign(fresh, Object.fromEntries(Object.entries(current)
+    .filter(([field, value]) => fresh[field as keyof FormState] === baseline[field as keyof FormState] || isEdited(value, baseline[field as keyof FormState]))));
+}
+
 function parseRequiredPrice(value: string): number | null {
   const parsed = parseOptionalPrice(value);
   return parsed === 'invalid' ? null : parsed;
@@ -168,8 +189,10 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     }
   };
   const pendingRef = useRef(false);
+  const writeRevisionRef = useRef(0);
   const currencyOpenRef = useRef(false);
   const setPending = (pending: boolean) => {
+    if (pending) writeRevisionRef.current += 1;
     pendingRef.current = pending;
     setSaving(pending);
     onPendingChange?.(pending);
@@ -180,9 +203,10 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   const maker = () => sourceRef.current?.maker ?? window.electronAPI.maker;
 
   const model = row.byAgent[agent];
+  const modelId = model?.id;
   const target = useMemo(
-    () => (model ? { providerId: provider.id, agent, modelId: model.id } : null),
-    [agent, model, provider.id],
+    () => (open && modelId ? { providerId: provider.id, agent, modelId } : null),
+    [agent, modelId, open, provider.id],
   );
 
   const primaryInputRef = useRef<HTMLInputElement | null>(null);
@@ -195,7 +219,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   useEffect(() => {
     mutationEpochRef.current += 1;
     if (inline) setPending(false);
-  }, [open, target]);
+  }, [open, target, inline ? null : model]);
   useEffect(
     () => () => {
       mutationEpochRef.current += 1;
@@ -212,17 +236,21 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
   useEffect(() => {
     if (!open || !target) return;
     let cancelled = false;
-    setLoading(true);
+    const previous = inline && loadedQuote?.target === target ? loadedQuote.view : null;
+    const writeRevision = pendingRef.current ? null : writeRevisionRef.current;
+    const stale = () => cancelled || (inline && writeRevision !== writeRevisionRef.current);
+    if (!previous) setLoading(true);
     if (!inline) setLoadedQuote(null);
     void maker()
       .getModelPriceOverride(target)
       .then((next) => {
-        if (cancelled) return;
+        if (stale()) return;
         setLoadedQuote({ target, view: next });
-        setForm(formFromView(next));
+        setForm(current => (previous && formFromView(next).currency === current.currency &&
+          mergeDraft(previous, next, current)) || formFromView(next));
       })
       .catch(() => {
-        if (cancelled) return;
+        if (stale()) return;
         setLoadedQuote(null);
         toast.error(t('settings.providers.models.priceOverride.loadFailed'));
       })
@@ -232,12 +260,9 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
     return () => {
       cancelled = true;
     };
-  }, [open, target, t, inline]);
+  }, [open, target, model, t, inline]);
 
-  const save = async (overrideForm?: FormState) => {
-    const activeForm = overrideForm ?? form;
-    const canWriteActiveCurrency = writableCurrencies.includes(activeForm.currency);
-    if (!target || !view || !canWriteActiveCurrency || pricingPending || (inline && (pendingRef.current || !view.editable))) return false;
+  const quoteFrom = (activeForm: FormState, view: ModelPriceOverrideView, live: boolean) => {
     const inputPerMtok = parseRequiredPrice(activeForm.input);
     const outputPerMtok = parseRequiredPrice(activeForm.output);
     const cacheReadPerMtok = parseOptionalPrice(activeForm.cacheRead);
@@ -259,6 +284,7 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
         offPeakCacheCreatePerMtok === 'invalid'
       ))
     ) {
+      if (!live) return false;
       if (inline) setForm(formFromView(view));
       const invalidLabels = [
         inputPerMtok === null && ['input', activeForm.input, 'peakRates'],
@@ -324,14 +350,53 @@ export function ModelPriceOverrideDialog({ provider, row, open, onOpenChange, pr
           offPeakCacheCreatePerMtok === parseOptionalPrice(previous.offPeakCacheCreate)
         ));
       if (samePeak && sameTimeOfUse) {
-        setForm(previous);
+        if (live) setForm(previous);
         return true;
       }
     }
+    return desired;
+  };
+
+  const save = async (overrideForm?: FormState) => {
+    const activeForm = overrideForm ?? form;
+    const canWriteActiveCurrency = writableCurrencies.includes(activeForm.currency);
+    if (!target || !view || !canWriteActiveCurrency || pricingPending || (inline && (pendingRef.current || !view.editable))) return false;
+    let quote = quoteFrom(activeForm, view, true);
+    if (typeof quote === 'boolean') return quote;
     setPending(true);
     const epoch = mutationEpochRef.current;
+    const api = maker();
     try {
-      const next = await maker().setModelPriceOverride(target, desired);
+      if (inline) {
+        const owner = getDataOwnerGeneration();
+        const latest = await api.getModelPriceOverride(target).catch((error: unknown) => {
+          if (isDataOwnerGenerationCurrent(owner)) throw error;
+          return null;
+        });
+        const live = mutationEpochRef.current === epoch;
+        if (!latest || !isDataOwnerGenerationCurrent(owner)) {
+          if (live && isDataOwnerIdCurrent(owner)) toast.error(t('settings.providers.models.priceOverride.saveFailed'));
+          return false;
+        }
+        const before = formFromView(view);
+        const merged = mergeDraft(view, latest, activeForm);
+        const relabels = activeForm.currency !== before.currency || (activeForm.timeOfUseEnabled && !before.timeOfUseEnabled);
+        const offPeakLost = activeForm.timeOfUseEnabled && !merged?.timeOfUseEnabled &&
+          Object.entries(activeForm).some(([field, value]) => field.startsWith('offPeak') && isEdited(value, before[field as keyof FormState]));
+        const keep = merged && latest.editable && latest.allowedCurrencies?.includes(merged.currency) && !offPeakLost &&
+          !(relabels && JSON.stringify(formFromView(latest)) !== JSON.stringify(before)) ? merged : null;
+        if (live) {
+          setLoadedQuote({ target, view: latest });
+          setForm(keep ?? formFromView(latest));
+        }
+        if (!keep) {
+          if (live) toast.error(t('settings.providers.models.priceOverride.saveFailed'));
+          return false;
+        }
+        quote = quoteFrom(keep, latest, live);
+        if (typeof quote === 'boolean') return quote;
+      }
+      const next = await api.setModelPriceOverride(target, quote);
       if (mutationEpochRef.current !== epoch) return false;
       setLoadedQuote({ target, view: next });
       setForm(formFromView(next));

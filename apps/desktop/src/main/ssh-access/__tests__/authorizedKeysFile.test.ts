@@ -23,8 +23,8 @@ let home: string;
 beforeEach(async () => { home = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-keys-')); });
 afterEach(async () => { await fs.rm(home, { recursive: true, force: true }); });
 
-async function apply(target: AuthorizedKeysTarget, profileKey: string, lines: AuthorizedKeyLine[], takeOver = false) {
-  const snapshot = await readAuthorizedKeys(target, profileKey);
+async function apply(target: AuthorizedKeysTarget, profileKey: string, lines: AuthorizedKeyLine[], takeOver = false, retired: string[] = []) {
+  const snapshot = await readAuthorizedKeys(target, profileKey, retired);
   const next = renderAuthorizedKeys(snapshot, lines, { takeOver });
   if (next !== null) await writeAuthorizedKeys(snapshot, next);
   return { snapshot, next };
@@ -88,12 +88,31 @@ describe('user authorized_keys block', () => {
     expect(await read(target)).not.toContain('Cindy SSH access dev');
   });
 
-  it('refuses a damaged Cindy block and a symlinked file instead of rewriting them', async () => {
+  it.each([[], ['new'], ['new', 'older']])('replaces the blocks of retired profiles and keeps every other byte: also present %j', async (...present) => {
+    const target = authorizedKeysTarget(home, 'user');
+    await fs.mkdir(target.sshDir, { recursive: true });
+    const block = (profileKey: string, line: AuthorizedKeyLine) =>
+      `# >>> Cindy SSH access ${profileKey} >>>\n${line.publicKey} ${line.comment}\n# <<< Cindy SSH access ${profileKey} <<<\n`;
+    const [before, between, after] = [`# mine\r\n${KEY_C} caf\u00e9\n`, `\n${block('other', device(KEY_C, 'other'))}# between\n`, '# no final newline'];
+    const extra = present.map((profileKey) => block(profileKey, device(KEY_B, 'studio'))).join('');
+    await fs.writeFile(target.filePath, Buffer.from(before + block('old', device(KEY_A, 'laptop')) + between + extra + after, 'latin1'));
+
+    const { snapshot } = await apply(target, 'new', [device(KEY_B, 'studio')], false, ['old', 'older']);
+    expect(snapshot.current).toEqual([KEY_A, ...present.map(() => KEY_B)]);
+    expect(await read(target)).toBe(before + block('new', device(KEY_B, 'studio')) + between + after);
+    expect((await apply(target, 'new', [device(KEY_B, 'studio')], false, ['old', 'older'])).next).toBeNull();
+    await apply(target, 'new', [], false, ['old', 'older']);
+    expect(await read(target)).toBe(before + between + after);
+  });
+
+  it('refuses a damaged Cindy block, an invalid profile key and a symlinked file instead of rewriting them', async () => {
     const target = authorizedKeysTarget(home, 'user');
     await fs.mkdir(target.sshDir, { recursive: true });
     await fs.writeFile(target.filePath, `# >>> Cindy SSH access p1 >>>\n${KEY_A} cindy-device:x\n`);
     await expect(readAuthorizedKeys(target, 'p1')).rejects.toBeInstanceOf(AuthorizedKeysError);
     await fs.rm(target.filePath);
+    for (const [key, retired] of [['p 1', []], ['p1', ['old', 'p 1']]] as const)
+      await expect(readAuthorizedKeys(target, key, retired)).rejects.toThrow('invalid SSH access profile key');
     const elsewhere = path.join(home, 'dotfiles-authorized_keys');
     await fs.writeFile(elsewhere, `${KEY_C}\n`);
     await fs.symlink(elsewhere, target.filePath);
@@ -114,6 +133,18 @@ describe('cloud guest authorized keys file', () => {
     expect(content).toContain(`${KEY_A} cindy-device:laptop`);
     expect(content).toContain(`${KEY_B} cindy-device:studio`);
     expect(content).not.toContain('hand-added');
+  });
+
+  it.each([false, true])('replaces the block of a retired profile and keeps the blocks of the others: both written %s', async (both) => {
+    const target = authorizedKeysTarget(home, 'cloud-guest');
+    await apply(target, 'old', [device(KEY_A, 'laptop')]);
+    await apply(target, 'other', [device(KEY_C, 'phone')]);
+    if (both) await apply(target, 'new', [device(KEY_B, 'studio')]);
+    await apply(target, 'new', [device(KEY_B, 'studio')], false, ['old']);
+    const other = `# >>> Cindy SSH access other >>>\n${KEY_C} cindy-device:phone\n# <<< Cindy SSH access other <<<\n`;
+    expect(await read(target)).toBe(`${CLOUD_GUEST_FILE_MARKER}\n# >>> Cindy SSH access new >>>\n${KEY_B} cindy-device:studio\n# <<< Cindy SSH access new <<<\n${other}`);
+    await apply(target, 'new', [], false, ['old']);
+    expect(await read(target)).toBe(`${CLOUD_GUEST_FILE_MARKER}\n${other}`);
   });
 
   it('leaves a hand-maintained file alone unless it is taken over, and reports what it can import', async () => {

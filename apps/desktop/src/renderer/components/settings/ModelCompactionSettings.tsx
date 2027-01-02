@@ -157,6 +157,7 @@ export function ModelCompactionSettings({
             max={MAX_MODEL_COMPACTION_PCT}
             step={1}
             disabled={disabled}
+            commitOnReturnToStart={!customized}
             onValueCancel={() => {
               cancelling.current = true;
               setDraft(null);

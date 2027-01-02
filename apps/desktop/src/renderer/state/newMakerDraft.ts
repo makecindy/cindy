@@ -6,7 +6,8 @@ import { readNewTaskTeamDraft, type NewTaskTeamDraft } from '@/features/cc-agent
 
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
-  sanitizeLocalCustomModelGroupSelection,
+  isExpandedModelGroupId,
+  sanitizeLocalDraftModelGroupSelection,
   sanitizeModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups';
@@ -26,6 +27,43 @@ import {
 } from '../../shared/appDefaultModelSelection';
 import type { BotModelRoute } from '../../shared/botModelChain';
 import type { ModelRoute } from '@cindy/maker-shared/model-route';
+import {
+  recordHostDefaultsImportAction,
+  runAsStorageEventSync,
+  runWithHostDefaultsImportRecord,
+} from './hostDefaultsImportReplay';
+
+const SHARED_DEFAULTS_PATCH_KEYS: ReadonlySet<keyof NewMakerDraft> = new Set([
+  'vendor',
+  'localBuiltinVendor',
+  'lastByVendor',
+  'modelChosenByVendor',
+  'fastModeByModel',
+  'effortByModel',
+  'permissionMode',
+  'modelGroup',
+  'pluginModel',
+  'pluginEngine',
+  'remoteModelChoice',
+  'agentDeviceId',
+  'agentDeviceName',
+  'sourcePinned',
+  'pluginEngineSourcePinned',
+  'remoteTargetSourcePinned',
+  'defaultTupleCustomized',
+  'defaultTupleSelectionCustomized',
+]);
+
+function extractSharedDefaultsPatch(patch: Partial<NewMakerDraft>): Partial<NewMakerDraft> | null {
+  const out: Partial<NewMakerDraft> = {};
+  let hasAny = false;
+  for (const key of Object.keys(patch) as Array<keyof NewMakerDraft>) {
+    if (!SHARED_DEFAULTS_PATCH_KEYS.has(key)) continue;
+    (out as Record<string, unknown>)[key] = structuredClone(patch[key]);
+    hasAny = true;
+  }
+  return hasAny ? out : null;
+}
 
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { isSelectableVendor, type SelectableVendor } from '@/lib/agentVendors';
@@ -954,7 +992,7 @@ const removeStorageListener = (() => {
       const team = readStoredTeamCollab();
       if (team || currentDraft.collab.team) {
         currentDraft = { ...currentDraft, collab: team ?? sanitize(readStoredDraftRecord() ?? {}).collab };
-        emit();
+        runAsStorageEventSync(emit);
       }
       return;
     }
@@ -1008,7 +1046,7 @@ const removeStorageListener = (() => {
     currentDraft = worktreeChanged && nextWorktreePreference
       ? mergeStoredWorktreePreference(baseDraft, nextWorktreePreference)
       : baseDraft;
-    emit();
+    runAsStorageEventSync(emit);
   };
   window.addEventListener('storage', onStorage);
   return () => window.removeEventListener('storage', onStorage);
@@ -1056,6 +1094,270 @@ export function setNewMakerDraftOwner(ownerId: string | null): void {
   emit();
 }
 
+export function applyHostNewMakerDefaultsSnapshot(ownerId: string | null, raw: unknown): void {
+  const normalized = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
+  if (activeDataOwnerId !== normalized) return;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const snap = raw as Record<string, unknown>;
+  const hasField = (key: string) => key in snap && snap[key] !== undefined;
+  const base = currentDraft;
+  const isRemoteDraftTarget = Boolean(base.remoteHostId || base.deviceLinkDeviceId);
+  let permissionMode: PermissionMode | null = hasField('permissionMode') ? null : base.permissionMode;
+  let newChatDefaultPermissionMode: 'auto' | 'bypassPermissions' | null =
+    hasField('permissionMode') ? null : (base.newChatDefaultPermissionMode ?? null);
+  if (typeof snap.permissionMode === 'string' && isSharedPermissionMode(snap.permissionMode) && snap.permissionMode !== 'plan') {
+    permissionMode = snap.permissionMode as PermissionMode;
+    newChatDefaultPermissionMode =
+      base.newChatDefaultPermissionMode != null
+      && (snap.permissionMode === 'auto' || snap.permissionMode === 'bypassPermissions')
+        ? snap.permissionMode
+        : null;
+  }
+  const fallbackVendorPermission: PermissionMode = newChatDefaultPermissionMode ?? permissionMode ?? 'auto';
+  const nextLastByVendor: NewMakerDraft['lastByVendor'] = hasField('lastByVendor')
+    ? {
+        cc: { ...defaultVendorPrefs('cc'), permissionMode: fallbackVendorPermission },
+        codex: { ...defaultVendorPrefs('codex'), permissionMode: fallbackVendorPermission },
+        pi: { ...defaultVendorPrefs('pi'), permissionMode: fallbackVendorPermission },
+        orca: { ...base.lastByVendor.orca },
+      }
+    : {
+        cc: { ...base.lastByVendor.cc },
+        codex: { ...base.lastByVendor.codex },
+        pi: { ...base.lastByVendor.pi },
+        orca: { ...base.lastByVendor.orca },
+      };
+  if (snap.lastByVendor && typeof snap.lastByVendor === 'object' && !Array.isArray(snap.lastByVendor)) {
+    const rawLast = snap.lastByVendor as Record<string, unknown>;
+    for (const vendor of ['cc', 'codex', 'pi'] as const) {
+      const entry = rawLast[vendor];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const rec = entry as Record<string, unknown>;
+      const fallback = nextLastByVendor[vendor];
+      const perm = typeof rec.permissionMode === 'string' && isSharedPermissionMode(rec.permissionMode) && rec.permissionMode !== 'plan'
+        ? (rec.permissionMode as PermissionMode)
+        : fallback.permissionMode;
+      nextLastByVendor[vendor] = {
+        ...fallback,
+        ...(typeof rec.model === 'string' && rec.model.length > 0 ? { model: rec.model } : {}),
+        ...(typeof rec.effort === 'string' && rec.effort.length > 0 ? { effort: rec.effort as Effort } : {}),
+        permissionMode: perm,
+        permissionModeCustomized: perm !== 'auto',
+        providerId: typeof rec.providerId === 'string' && rec.providerId.length > 0 ? rec.providerId : null,
+      };
+    }
+  }
+  const nextModelChosen: Partial<Record<MakerVendor, boolean>> = hasField('modelChosenByVendor')
+    ? {}
+    : { ...base.modelChosenByVendor };
+  if (snap.modelChosenByVendor && typeof snap.modelChosenByVendor === 'object' && !Array.isArray(snap.modelChosenByVendor)) {
+    const rawChosen = snap.modelChosenByVendor as Record<string, unknown>;
+    for (const vendor of ['cc', 'codex', 'pi'] as const) {
+      if (rawChosen[vendor] === true) nextModelChosen[vendor] = true;
+    }
+  }
+  const fastModeByModel: Record<string, boolean | 'ultrafast'> = hasField('fastModeByModel')
+    ? {}
+    : { ...base.fastModeByModel };
+  if (snap.fastModeByModel && typeof snap.fastModeByModel === 'object' && !Array.isArray(snap.fastModeByModel)) {
+    for (const [k, v] of Object.entries(snap.fastModeByModel as Record<string, unknown>)) {
+      if (k && (typeof v === 'boolean' || v === 'ultrafast')) fastModeByModel[k] = v;
+    }
+  }
+  const effortByModel: Record<string, Effort> = hasField('effortByModel')
+    ? {}
+    : { ...base.effortByModel };
+  if (snap.effortByModel && typeof snap.effortByModel === 'object' && !Array.isArray(snap.effortByModel)) {
+    for (const [k, v] of Object.entries(snap.effortByModel as Record<string, unknown>)) {
+      if (k && typeof v === 'string' && v.length > 0) effortByModel[k] = v as Effort;
+    }
+  }
+  const modelGroup = hasField('selectedModelGroup')
+    ? (sanitizeModelGroupSelection(snap.selectedModelGroup) ?? null)
+    : base.modelGroup;
+  const overlay = snap.selectedOverlay && typeof snap.selectedOverlay === 'object' && !Array.isArray(snap.selectedOverlay)
+    ? (snap.selectedOverlay as Record<string, unknown>)
+    : null;
+  let pluginModel = hasField('selectedOverlay')
+    ? (overlay && 'pluginModel' in overlay ? sanitizePluginModel(overlay.pluginModel) : null)
+    : base.pluginModel;
+  let pluginEngine = hasField('selectedPluginEngine')
+    ? sanitizePluginEngine(snap.selectedPluginEngine)
+    : base.pluginEngine;
+  let vendor: MakerVendor = base.vendor;
+  let localBuiltinVendor = base.localBuiltinVendor;
+  let sourcePinned = base.sourcePinned;
+  let pluginEngineSourcePinned = base.pluginEngineSourcePinned ?? false;
+  let remoteModelChoice: NewMakerDraft['remoteModelChoice'] = hasField('selectedAppDefaultRoute')
+    ? undefined
+    : base.remoteModelChoice;
+  let agentDeviceId: string | null = hasField('selectedAppDefaultRoute') && !isRemoteDraftTarget ? null : base.agentDeviceId;
+  let agentDeviceName: string | null = hasField('selectedAppDefaultRoute') && !isRemoteDraftTarget ? null : base.agentDeviceName;
+  let remoteTargetSourcePinned = hasField('selectedAppDefaultRoute') ? false : base.remoteTargetSourcePinned;
+  const applyLocalBuiltInRoute = (route: Record<string, unknown>) => {
+    const routeVendor: SelectableVendor | null =
+      route.harness === 'claude' ? 'cc' : route.harness === 'codex' ? 'codex' : route.harness === 'pi' ? 'pi' : null;
+    if (!routeVendor) return;
+    vendor = routeVendor;
+    localBuiltinVendor = routeVendor;
+    sourcePinned = !modelGroup && nextModelChosen[routeVendor] === true;
+    if (typeof route.model === 'string' && route.model.length > 0) {
+      nextLastByVendor[routeVendor] = {
+        ...nextLastByVendor[routeVendor],
+        model: route.model,
+        ...(typeof route.effort === 'string' && route.effort.length > 0 ? { effort: route.effort as Effort } : {}),
+        ...(route.providerId === null || typeof route.providerId === 'string' ? { providerId: route.providerId } : {}),
+      };
+    }
+  };
+  if (snap.selectedRoute && typeof snap.selectedRoute === 'object' && !Array.isArray(snap.selectedRoute)) {
+    applyLocalBuiltInRoute(snap.selectedRoute as Record<string, unknown>);
+  }
+  const effectiveRoute = snap.selectedAppDefaultRoute && typeof snap.selectedAppDefaultRoute === 'object' && !Array.isArray(snap.selectedAppDefaultRoute)
+    ? (snap.selectedAppDefaultRoute as Record<string, unknown>)
+    : null;
+  if (effectiveRoute) {
+    const rawDeviceId = typeof effectiveRoute.agentDeviceId === 'string' ? sanitizeAgentDeviceId(effectiveRoute.agentDeviceId) : null;
+    if (effectiveRoute.harness === 'acp') {
+      const fromRoute = sanitizePluginEngine({
+        providerId: effectiveRoute.providerId,
+        modelId: effectiveRoute.model,
+        ...(rawDeviceId ? { deviceId: rawDeviceId } : {}),
+        ...(permissionMode ? { permissionMode } : {}),
+        ...(typeof effectiveRoute.effort === 'string' ? { effort: effectiveRoute.effort } : {}),
+        ...(effectiveRoute.fastMode === true || effectiveRoute.fastMode === 'ultrafast' ? { fastMode: effectiveRoute.fastMode } : {}),
+      });
+      if (fromRoute) pluginEngine = fromRoute;
+      if (!hasField('selectedOverlay')) pluginModel = null;
+    } else if (rawDeviceId) {
+      const routeVendor: SelectableVendor | null =
+        effectiveRoute.harness === 'claude' ? 'cc' : effectiveRoute.harness === 'codex' ? 'codex' : effectiveRoute.harness === 'pi' ? 'pi' : null;
+      const model = typeof effectiveRoute.model === 'string' ? effectiveRoute.model.trim() : '';
+      const providerId = typeof effectiveRoute.providerId === 'string' ? effectiveRoute.providerId.trim() : '';
+      if (routeVendor && model && providerId) {
+        vendor = routeVendor;
+        pluginEngine = null;
+        if (!hasField('selectedOverlay')) pluginModel = null;
+        const preservedName = base.remoteModelChoice?.deviceId === rawDeviceId
+          ? base.remoteModelChoice.deviceName
+          : (base.agentDeviceId === rawDeviceId ? base.agentDeviceName ?? undefined : undefined);
+        agentDeviceId = isRemoteDraftTarget ? base.agentDeviceId : rawDeviceId;
+        agentDeviceName = isRemoteDraftTarget ? base.agentDeviceName : (preservedName ?? null);
+        remoteModelChoice = {
+          deviceId: rawDeviceId,
+          ...(preservedName ? { deviceName: preservedName } : {}),
+          vendor: routeVendor,
+          model,
+          providerId,
+          effort: (typeof effectiveRoute.effort === 'string' && effectiveRoute.effort.length > 0
+            ? effectiveRoute.effort
+            : nextLastByVendor[routeVendor].effort) as Effort,
+          fastMode: effectiveRoute.fastMode === true || effectiveRoute.fastMode === 'ultrafast'
+            ? effectiveRoute.fastMode
+            : false,
+          sourcePinned: !modelGroup,
+        };
+        remoteTargetSourcePinned = !modelGroup;
+      }
+    } else {
+      pluginEngine = null;
+      applyLocalBuiltInRoute(effectiveRoute);
+    }
+  }
+  if (pluginEngine) {
+    if (hasField('selectedPluginEngine') && !hasField('selectedOverlay')) pluginModel = null;
+    pluginEngineSourcePinned = !modelGroup;
+  } else {
+    pluginEngineSourcePinned = false;
+  }
+  if (modelGroup) {
+    sourcePinned = false;
+  }
+  const hasExplicitHostSelection = Boolean(
+    pluginEngine
+    || pluginModel
+    || modelGroup
+    || remoteModelChoice
+    || Object.values(nextModelChosen).some(Boolean)
+    || Object.keys(effortByModel).length > 0
+    || Object.keys(fastModeByModel).length > 0,
+  );
+  let worktreeEnabled = base.worktreeEnabled;
+  let worktreeMode = base.worktreeMode;
+  let worktreePreferenceCustomized = base.worktreePreferenceCustomized;
+  if (typeof snap.worktreeEnabled === 'boolean') {
+    if (snap.worktreeEnabled === false) {
+      worktreePreferenceCustomized = true;
+      worktreeEnabled = false;
+      worktreeMode = 'main';
+    } else if (snap.worktreeMode !== 'on-demand') {
+      worktreePreferenceCustomized = true;
+      worktreeEnabled = true;
+      worktreeMode = worktreeModeForPreference(true);
+    } else if (snap.worktreeCustomized === true) {
+      worktreePreferenceCustomized = true;
+      worktreeEnabled = true;
+      worktreeMode = 'on-demand';
+    } else {
+      worktreePreferenceCustomized = false;
+      worktreeEnabled = DEFAULT_WORKTREE_ENABLED;
+      worktreeMode = undefined;
+    }
+  }
+  const next: NewMakerDraft = {
+    ...base,
+    vendor,
+    ...(localBuiltinVendor ? { localBuiltinVendor } : {}),
+    lastByVendor: nextLastByVendor,
+    modelChosenByVendor: nextModelChosen,
+    fastModeByModel,
+    effortByModel,
+    permissionMode,
+    newChatDefaultPermissionMode,
+    defaultTupleCustomized: base.defaultTupleCustomized || hasExplicitHostSelection,
+    defaultTupleSelectionCustomized: base.defaultTupleSelectionCustomized || hasExplicitHostSelection,
+    modelGroup,
+    pluginModel,
+    pluginEngine,
+    sourcePinned,
+    pluginEngineSourcePinned,
+    remoteModelChoice,
+    agentDeviceId,
+    agentDeviceName,
+    remoteTargetSourcePinned,
+    worktreeEnabled,
+    worktreePreferenceCustomized,
+    ...(worktreeMode !== undefined ? { worktreeMode } : { worktreeMode: undefined }),
+  };
+  if (worktreeMode === undefined) delete next.worktreeMode;
+  if (typeof window !== 'undefined') {
+    try {
+      const { remoteTargetSourcePinned: _windowLocalPinned, ...persistedDraft } = next;
+      const stored = readStoredDraftRecord();
+      const persistedRecord: Record<string, unknown> = {
+        ...(stored ?? persistedDraft),
+        ...defaultTuplePreferenceOf(next),
+        vendor: persistedDraftVendor(activeDataOwnerId, next.vendor),
+        worktreeEnabled: next.worktreeEnabled,
+        worktreePreferenceCustomized: next.worktreePreferenceCustomized,
+      };
+      if (next.worktreeMode !== undefined) persistedRecord.worktreeMode = next.worktreeMode;
+      else delete persistedRecord.worktreeMode;
+      if (!next.localBuiltinVendor) delete persistedRecord.localBuiltinVendor;
+      if (next.remoteModelChoice === undefined) delete persistedRecord.remoteModelChoice;
+      if (hasField('selectedAppDefaultRoute') && !stored?.remoteHostId && !stored?.deviceLinkDeviceId) {
+        persistedRecord.agentDeviceId = next.remoteModelChoice?.deviceId ?? null;
+        persistedRecord.agentDeviceName = next.remoteModelChoice?.deviceName ?? null;
+      }
+      writeLegacyDraft(persistedRecord);
+    } catch {
+    }
+  }
+  currentDraft = next;
+  preferenceSyncFallback = null;
+  emit();
+}
+
 export function setWorktreePreference(enabled: boolean, mode?: WorktreeMode): void {
   const worktreeMode = worktreeModeForPreference(enabled, mode);
   const worktreeEnabled = enabled === true;
@@ -1085,6 +1387,7 @@ export function setWorktreePreference(enabled: boolean, mode?: WorktreeMode): vo
     worktreePreferenceCustomized,
   };
   emit();
+  recordHostDefaultsImportAction(() => setWorktreePreference(enabled, mode));
 }
 
 export function setProjectWorktreePreference(repoOrCwd: string, enabled: boolean, mode?: WorktreeMode): void {
@@ -1174,6 +1477,7 @@ export function setNewChatDefaultPermissionMode(mode: PermissionMode | null): vo
   currentDraft = { ...currentDraft, newChatDefaultPermissionMode: mode, lastByVendor, pluginEngine };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
+  recordHostDefaultsImportAction(() => setNewChatDefaultPermissionMode(mode));
 }
 
 export function setDraftPermissionMode(mode: PermissionMode): void {
@@ -1196,6 +1500,7 @@ export function setDraftPermissionMode(mode: PermissionMode): void {
   };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
+  recordHostDefaultsImportAction(() => setDraftPermissionMode(mode));
 }
 
 export function isOmittedHostAcpCollabIncompatibleWithLead(
@@ -1326,6 +1631,10 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   currentDraft = next;
   scheduleWrite({ preserveStoredWorktreePreference: true, preserveStoredDefaultTuplePreference: false, persistTeam });
   emit();
+  const sharedPatch = extractSharedDefaultsPatch(patch);
+  if (sharedPatch) {
+    recordHostDefaultsImportAction(() => patchDraft(sharedPatch));
+  }
 }
 
 export interface PluginEngineEffortExpectedRouting {
@@ -1380,6 +1689,11 @@ export function updatePluginEngineEffortIfCurrent(
     preserveStoredDefaultTuplePreference: false,
   });
   emit();
+  const clonedSelection = structuredClone(selection);
+  const clonedRouting = expectedRouting ? structuredClone(expectedRouting) : undefined;
+  recordHostDefaultsImportAction(() => {
+    updatePluginEngineEffortIfCurrent(clonedSelection, clonedRouting);
+  });
   return true;
 }
 
@@ -1412,6 +1726,9 @@ export function clearUnavailableRemoteAgentDevice(expectedDeviceId: string): boo
     preserveStoredDefaultTuplePreference: false,
   });
   emit();
+  recordHostDefaultsImportAction(() => {
+    clearUnavailableRemoteAgentDevice(expectedDeviceId);
+  });
   return true;
 }
 
@@ -1447,6 +1764,10 @@ export function clearUnavailableRemotePluginEngine(expected: {
     preserveStoredDefaultTuplePreference: false,
   });
   emit();
+  const clonedExpected = { ...expected };
+  recordHostDefaultsImportAction(() => {
+    clearUnavailableRemotePluginEngine(clonedExpected);
+  });
   return true;
 }
 
@@ -1487,6 +1808,8 @@ export function switchVendor(next: MakerVendor, options?: { remoteFollow?: boole
   };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
+  const clonedOptions = options ? { ...options } : undefined;
+  recordHostDefaultsImportAction(() => switchVendor(next, clonedOptions));
 }
 
 export function readLocalBuiltinFallbackRoute(draft: NewMakerDraft): ModelRoute | null {
@@ -1765,8 +2088,36 @@ export function applyRemoteDraftModelGroupPreference(
     emit();
     return true;
   }
-  const valid = sanitizeLocalCustomModelGroupSelection(selection);
+  const valid = sanitizeLocalDraftModelGroupSelection(selection);
   if (!valid) return false;
+  if (isExpandedModelGroupId(valid.id)) {
+    const remoteChoice = currentDraft.remoteModelChoice;
+    const alreadyAttached =
+      currentDraft.modelGroup?.type === 'route'
+      && currentDraft.modelGroup.id === valid.id
+      && !currentDraft.modelGroup.deviceId
+      && currentDraft.pluginModel === null
+      && currentDraft.sourcePinned === false
+      && !currentDraft.pluginEngineSourcePinned
+      && (!remoteChoice || remoteChoice.sourcePinned === false)
+      && currentDraft.defaultTupleCustomized
+      && currentDraft.defaultTupleSelectionCustomized;
+    if (alreadyAttached) return false;
+    const next: NewMakerDraft = {
+      ...currentDraft,
+      modelGroup: valid,
+      pluginModel: null,
+      sourcePinned: false,
+      pluginEngineSourcePinned: false,
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+      ...(remoteChoice ? { remoteModelChoice: { ...remoteChoice, sourcePinned: false } } : {}),
+    };
+    currentDraft = next;
+    scheduleWrite({ preserveStoredDefaultTuplePreference: false });
+    emit();
+    return true;
+  }
   const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
   const alreadyActive =
     currentDraft.modelGroup?.type === 'route'
@@ -1815,33 +2166,42 @@ export interface AgentDeviceModelChoice {
 }
 
 export function applyAgentDeviceModelChoice(choice: AgentDeviceModelChoice): boolean {
-  const agentDeviceId = sanitizeAgentDeviceId(choice.agentDeviceId);
-  const providerId = choice.providerId.trim();
-  const model = choice.model.trim();
-  if (!agentDeviceId || !providerId || !model) return false;
-  const vendor: MakerVendor = choice.agent === 'claude-code' ? 'cc' : choice.agent;
-  rebaseStoredDefaultTuplePreference();
-  const knownName = currentDraft.remoteModelChoice?.deviceId === agentDeviceId
-    ? currentDraft.remoteModelChoice.deviceName
-    : undefined;
-  const agentDeviceName = (typeof choice.agentDeviceName === 'string' && choice.agentDeviceName.trim()) || knownName;
-  const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
-  patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
-  patchDraft({
-    ...(isLocalTaskDraft ? { agentDeviceId, agentDeviceName: agentDeviceName ?? null } : {}),
-    remoteModelChoice: {
-      deviceId: agentDeviceId,
-      ...(agentDeviceName ? { deviceName: agentDeviceName } : {}),
-      vendor,
-      model,
-      providerId,
-      effort: choice.effort,
-      fastMode: choice.fastMode,
-      sourcePinned: true,
+  const clonedChoice = structuredClone(choice);
+  return runWithHostDefaultsImportRecord(
+    () => {
+      applyAgentDeviceModelChoice(clonedChoice);
     },
-  });
-  switchVendor(vendor, { userSelected: true });
-  return true;
+    () => {
+      const agentDeviceId = sanitizeAgentDeviceId(choice.agentDeviceId);
+      const providerId = choice.providerId.trim();
+      const model = choice.model.trim();
+      if (!agentDeviceId || !providerId || !model) return false;
+      const vendor: MakerVendor = choice.agent === 'claude-code' ? 'cc' : choice.agent;
+      rebaseStoredDefaultTuplePreference();
+      const knownName = currentDraft.remoteModelChoice?.deviceId === agentDeviceId
+        ? currentDraft.remoteModelChoice.deviceName
+        : undefined;
+      const agentDeviceName = (typeof choice.agentDeviceName === 'string' && choice.agentDeviceName.trim()) || knownName;
+      const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
+      patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null });
+      patchDraft({
+        ...(isLocalTaskDraft ? { agentDeviceId, agentDeviceName: agentDeviceName ?? null } : {}),
+        remoteModelChoice: {
+          deviceId: agentDeviceId,
+          ...(agentDeviceName ? { deviceName: agentDeviceName } : {}),
+          vendor,
+          model,
+          providerId,
+          effort: choice.effort,
+          fastMode: choice.fastMode,
+          sourcePinned: true,
+        },
+      });
+      switchVendor(vendor, { userSelected: true });
+      return true;
+    },
+    applied => applied,
+  );
 }
 
 export function applyRemoteDraftPluginEnginePreference(
@@ -1937,51 +2297,66 @@ export function applyPluginEngineDraftRoute(route: {
   effort?: string;
   fastMode?: boolean | 'ultrafast';
 }): boolean {
-  if (!pluginEngineKeyFromProviderId(route.providerId) || !route.modelId.trim()) return false;
-  rebaseStoredDefaultTuplePreference();
-  const current = getDraft();
-  const previous = current.pluginEngine;
-  const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
-  const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
-  if (current.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
-  patchDraft({
-    ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
-    pluginEngine: {
-      providerId: route.providerId,
-      modelId: route.modelId,
-      ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
-      ...(effort ? { effort } : {}),
-      ...(route.fastMode ? { fastMode: route.fastMode } : {}),
+  const clonedRoute = structuredClone(route);
+  return runWithHostDefaultsImportRecord(
+    () => {
+      applyPluginEngineDraftRoute(clonedRoute);
     },
-    pluginModel: null,
-    modelGroup: null,
-    pluginEngineSourcePinned: true,
-    ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
-    ...localTaskTargetPatch(current),
-  });
-  pendingLocalPluginEngineNavigation = true;
-  return true;
+    () => {
+      if (!pluginEngineKeyFromProviderId(route.providerId) || !route.modelId.trim()) return false;
+      rebaseStoredDefaultTuplePreference();
+      const current = getDraft();
+      const previous = current.pluginEngine;
+      const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
+      const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
+      if (current.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
+      patchDraft({
+        ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
+        pluginEngine: {
+          providerId: route.providerId,
+          modelId: route.modelId,
+          ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
+          ...(effort ? { effort } : {}),
+          ...(route.fastMode ? { fastMode: route.fastMode } : {}),
+        },
+        pluginModel: null,
+        modelGroup: null,
+        pluginEngineSourcePinned: true,
+        ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
+        ...localTaskTargetPatch(current),
+      });
+      pendingLocalPluginEngineNavigation = true;
+      return true;
+    },
+    applied => applied,
+  );
 }
 
 export function applyLocalBuiltinDraftRoute(
   vendor: MakerVendor,
   prefs: Pick<VendorPrefs, 'model' | 'providerId'> & { effort?: Effort },
 ): void {
-  rebaseStoredDefaultTuplePreference();
-  resetRemoteDraftEngineFollow();
-  if (currentDraft.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
-  patchDraft({
-    pluginEngine: null,
-    pluginModel: null,
-    modelGroup: null,
-    remoteModelChoice: undefined,
-    agentDeviceId: null,
-    agentDeviceName: null,
-    ...localTaskTargetPatch(currentDraft),
-    sourcePinned: true,
-  });
-  patchVendorPrefs(vendor, prefs, { selectVendor: true });
-  pendingLocalPluginEngineNavigation = true;
+  const clonedPrefs = structuredClone(prefs);
+  runWithHostDefaultsImportRecord(
+    () => applyLocalBuiltinDraftRoute(vendor, clonedPrefs),
+    () => {
+      rebaseStoredDefaultTuplePreference();
+      resetRemoteDraftEngineFollow();
+      if (currentDraft.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
+      patchDraft({
+        pluginEngine: null,
+        pluginModel: null,
+        modelGroup: null,
+        remoteModelChoice: undefined,
+        agentDeviceId: null,
+        agentDeviceName: null,
+        ...localTaskTargetPatch(currentDraft),
+        sourcePinned: true,
+      });
+      patchVendorPrefs(vendor, prefs, { selectVendor: true });
+      pendingLocalPluginEngineNavigation = true;
+    },
+  );
 }
 
 export function fallbackUnavailableVendor(
@@ -2201,6 +2576,9 @@ function patchVendorPrefsInternal(
   currentDraft = nextDraft;
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
+  const clonedPatch = structuredClone(patch);
+  const clonedOpts = { ...opts };
+  recordHostDefaultsImportAction(() => patchVendorPrefsInternal(vendor, clonedPatch, clonedOpts));
 }
 
 export function patchVendorPrefs(
@@ -2259,6 +2637,7 @@ export function setEffortForModel(modelId: string, effort: Effort): void {
   };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
+  recordHostDefaultsImportAction(() => setEffortForModel(modelId, effort));
 }
 
 export function getFastModeForModel(modelId: string | null | undefined): boolean | 'ultrafast' {
@@ -2278,6 +2657,7 @@ export function setFastModeForModel(modelId: string, enabled: boolean | 'ultrafa
   };
   scheduleWrite({ preserveStoredDefaultTuplePreference: false });
   emit();
+  recordHostDefaultsImportAction(() => setFastModeForModel(modelId, enabled));
 }
 
 export function clearDraft(): void {

@@ -5,7 +5,9 @@ import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import { admitDispatchedPluginEngineTarget } from '../../../../main/maker-ipc/pluginEngineSessionAdmission';
 // @vitest-environment jsdom
 import { reconcileTeamRoleSources, rememberTeamRoleEdit, teamRoleDraftDefaults } from '../workerTeamRoleSettings';
-import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
+import { WorkerProjectField, shareWorkerProjectContext, useWorkerProjectSelection } from '../WorkerProjectField';
+import { installRepositoryTrustPrompt } from '@/lib/repositoryTrust';
+import { trustRepository } from '@/lib/__tests__/repositoryTrustFixture';
 import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from '../newTaskTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
 import { resolveDefaultOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
@@ -10183,6 +10185,85 @@ describe('local Worker project selection', () => {
       <button disabled={!selection.ready} onClick={() => onCreate(selection.fields)}>Create</button>
     </>;
   }
+  describe('after a repository is trusted', () => {
+    const shared = { ...project, directory: '/shared', baseRepo: null, branch: null };
+    const trustedShared = { ...shared, baseRepo: '/shared', branch: 'main' };
+    const selectionFor = (open = true) => renderHook(
+      ({ open }) => useWorkerProjectSelection(open, 'lead', true), { initialProps: { open } },
+    );
+
+    it('offers a worktree when the same folder is declined first and accepted later', async () => {
+      let trusted = false;
+      projectContext.mockImplementation(async (_lead: string, directory?: string) =>
+        directory ? trusted ? trustedShared : shared : context);
+      const confirmTrust = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      onTestFinished(installRepositoryTrustPrompt({ confirm: confirmTrust, reportFailure: vi.fn() }));
+      Object.assign(window.electronAPI, {
+        showOpenDirectoryDialog: vi.fn().mockResolvedValue({ canceled: false, path: '/shared' }),
+        worktreeRepositoryTrust: vi.fn(async ({ confirmedRepository }: { confirmedRepository?: string }) => {
+          trusted = confirmedRepository === '/shared';
+          return trusted ? { status: 'trusted' } : { status: 'confirm', repository: '/shared' };
+        }),
+      });
+      render(<Tooltip.Provider><ProjectForm onCreate={vi.fn()} /></Tooltip.Provider>);
+      const choose = async (current: RegExp) => {
+        fireEvent.click(await screen.findByRole('button', { name: current }));
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' })));
+      };
+      await choose(/orca.workerProject.current/);
+      await screen.findByText('orca.workerProject.notGit /shared');
+      expect(screen.queryByRole('checkbox', { name: 'orca.workerProject.newWorktree' })).toBeNull();
+      await choose(/shared/);
+      expect(confirmTrust).toHaveBeenCalledTimes(2);
+      expect(await screen.findByRole('checkbox', { name: 'orca.workerProject.newWorktree' })).toBeTruthy();
+    });
+
+    it('keeps the chosen branch and the visible project while reading again', async () => {
+      const { result } = selectionFor();
+      await waitFor(() => expect(result.current.context).toBeTruthy());
+      act(() => result.current.setChecked(true));
+      act(() => result.current.setSourceBranch('refs/heads/release'));
+      const refreshed = Promise.withResolvers<WorkerProjectContext>();
+      projectContext.mockReturnValueOnce(refreshed.promise);
+      await act(() => trustRepository());
+      expect(projectContext).toHaveBeenCalledTimes(2);
+      expect(result.current).toMatchObject({ checked: true, branch: 'refs/heads/release', canWorktree: true, ready: true });
+      await act(async () => refreshed.reject(new Error('temporary')));
+      expect(result.current).toMatchObject({ checked: true, branch: 'refs/heads/release', canWorktree: true, ready: true });
+    });
+
+    it('ignores an earlier read that finishes last', async () => {
+      const early = Promise.withResolvers<typeof shared>();
+      const { result } = selectionFor();
+      await waitFor(() => expect(result.current.context).toBeTruthy());
+      projectContext.mockImplementation(async (_lead: string, directory?: string) => directory ? trustedShared : context);
+      projectContext.mockReturnValueOnce(early.promise);
+      act(() => result.current.select('/shared', 'browse'));
+      await act(() => trustRepository());
+      await waitFor(() => expect(result.current.canWorktree).toBe(true));
+      await act(async () => early.resolve(shared));
+      expect(result.current.context?.selected).toEqual(trustedShared);
+    });
+
+    it('does not read again once the form is closed', async () => {
+      const { result, rerender } = selectionFor();
+      await waitFor(() => expect(result.current.context).toBeTruthy());
+      rerender({ open: false });
+      await act(() => trustRepository());
+      expect(projectContext).toHaveBeenCalledOnce();
+    });
+
+    it('reads shared team project details once more for all members', async () => {
+      const load = vi.fn(async () => context);
+      const read = shareWorkerProjectContext(load);
+      await Promise.all([read(), read()]);
+      expect(load).toHaveBeenCalledOnce();
+      await trustRepository();
+      await Promise.all([read(), read()]);
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it.each([true, false])('shares the directory notice and two-step worktree picker (panel %s)', async (panel) => {
     render(<Tooltip.Provider><ProjectForm onCreate={vi.fn()} panel={panel} /></Tooltip.Provider>);
     await screen.findByText(/orca.workerProject.shared/);

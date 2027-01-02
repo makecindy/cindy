@@ -292,6 +292,9 @@ test('a public group preview reads anonymously from the configured share endpoin
   const channel = 'plugin-market:public-share-preview';
   assert.equal(await f.core.invoke(channel, win.req(), ['https://other.invalid/s/' + shareId]), null);
   assert.equal(f.calls.length, 0);
+  f.state.beforeDispatch = async () => { throw new Error('offline'); };
+  await assert.rejects(f.core.invoke(channel, win.req(), [shareBase + '/s/' + shareId]), /SHARE_READ_FAILED/);
+  f.state.beforeDispatch = undefined;
   assert.deepEqual(await f.core.invoke(channel, win.req(), [shareBase + '/s/' + shareId]), {
     pluginId, name: 'Public Tool', description: null,
   });

@@ -11,6 +11,8 @@ import { CHAT_HEADER_GLYPH_STROKE, CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, Ch
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
 import type { SessionSidebarToggleState } from './sessionSidebarIntent';
 import { CompanionThreadIndex, companionTopicUnreadCount, type ProfileSession } from './CompanionThreadIndex';
+import { CompanionPinnedTopics } from './CompanionPinnedTopics';
+import { useCompanionTopicPins } from './companionTopicPins';
 import { unreadCountLabel } from './teammateUnread';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { CompanionGlanceSheet } from './CompanionGlanceSheet';
@@ -65,10 +67,11 @@ function CompanionHeaderContent({ nativeHeader, sidebarToggle, topicsEnabled = f
     topicsRead.current = { resource, summary, count: topicsRead.current.count + Number(changed) };
   }
   const profileQuery = useRemoteCompanionQuery<{ dmThreadsSupported?: boolean; canonicalSessionId?: string; sessions?: ProfileSession[] }>(
-    deviceId, 'local-db:bots:get', [resource.ref.id], { enabled: topicsEnabled, refreshKey: `${topicsRevision}:${topicsRead.current.count}` });
+    deviceId, 'local-db:bots:get', [resource.ref.id], { enabled: topicsEnabled, clearedWith: sessionId, refreshKey: `${topicsRevision}:${topicsRead.current.count}` });
   const canBrowse = topicsEnabled && profileQuery.value?.dmThreadsSupported === true && profileQuery.value.canonicalSessionId === sessionId;
   const sessions = profileQuery.value?.sessions;
   const unreadTopics = useMemo(() => companionTopicUnreadCount(sessions ?? []), [sessions]);
+  const topicPins = useCompanionTopicPins(deviceId, sessions, { enabled: canBrowse, refreshKey: topicsRevision });
   const [homeSheet, setHomeSheet] = useState(false);
   const [profile, setProfile] = useState(false);
   const [glance, setGlance] = useState(false);
@@ -118,8 +121,10 @@ function CompanionHeaderContent({ nativeHeader, sidebarToggle, topicsEnabled = f
       onOpenIdentity={() => setGlance(true)}
       onOpenSettings={() => { setInitialPage('home'); setProfile(true); }}
       settingsLabel={t('devices.companionProfile.settingsTitle')} />
+    {canBrowse && <CompanionPinnedTopics deviceId={deviceId} deviceName={deviceName} botId={resource.ref.id}
+      topics={topicPins.pinned} online={online && profileQuery.online} />}
     {canBrowse && <CompanionThreadIndex key={JSON.stringify([deviceId, resource.ref.id, sessionId])} deviceId={deviceId} deviceName={deviceName}
-      botId={resource.ref.id} sessions={profileQuery.value?.sessions ?? []} online={online && profileQuery.online && !profileQuery.error} visible={topics} onClose={() => setTopics(false)} onCoverChange={onTopicsCoverChange} />}
+      botId={resource.ref.id} sessions={profileQuery.value?.sessions ?? []} pinnedAt={topicPins.pinnedAt} titleOf={topicPins.titleOf} online={online && profileQuery.online && !profileQuery.error} visible={topics} onClose={() => setTopics(false)} onCoverChange={onTopicsCoverChange} />}
     <CompanionGlanceSheet visible={glance} onClose={() => setGlance(false)} name={name} avatar={resource.display.avatar} botId={resource.ref.id}
       deviceId={deviceId} deviceName={displayDeviceName} sessionId={sessionId} online={online} cloudHome={homed}
       onOpenTask={(taskId, taskDeviceId) => router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId: taskDeviceId ?? deviceId } })}

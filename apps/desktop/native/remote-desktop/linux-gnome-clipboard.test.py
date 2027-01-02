@@ -291,6 +291,73 @@ class GnomeClipboardTests(unittest.TestCase):
                 self.assertEqual(backend.unset_count, 0 if stage == "before" else 1)
                 self.assertEqual(session.owner_types, ["text/html"])
 
+    def test_wait_transfer_detects_completed_read_and_times_out_when_unread(self):
+        backend = FakeBackend()
+        session = module.GnomeClipboardSession(backend)
+        backend.on_set_selection = (
+            lambda _mimes: session.on_owner_changed({"session-is-owner": True}) or True
+        )
+        written = session.handle_request(
+            {"id": 1, "op": "write", "content": {"text": "你好终端"}}
+        )
+        self.assertTrue(written.get("ok"))
+        self.assertEqual(written.get("transfers"), 0)
+
+        unread = session.handle_request(
+            {"id": 2, "op": "waitTransfer", "after": written["transfers"], "timeoutMs": 30}
+        )
+        self.assertEqual(unread, {"id": 2, "transferred": False, "transfers": 0})
+
+        triggered = False
+
+        def trigger_read():
+            nonlocal triggered
+            if triggered:
+                return
+            triggered = True
+            session.on_transfer("text/plain;charset=utf-8", 42)
+            read_fd = backend.write_pipes[42]
+            data = os.read(read_fd, 1024)
+            os.close(read_fd)
+            self.assertEqual(data.decode("utf-8"), "你好终端")
+
+        backend.on_pump = trigger_read
+        read_reply = session.handle_request(
+            {"id": 3, "op": "waitTransfer", "after": written["transfers"], "timeoutMs": 200}
+        )
+        self.assertEqual(read_reply, {"id": 3, "transferred": True, "transfers": 1})
+
+        backend.on_pump = None
+        session.on_owner_changed({"session-is-owner": False, "mime-types": ["text/plain"]})
+        lost = session.handle_request(
+            {"id": 4, "op": "waitTransfer", "after": 1, "timeoutMs": 100}
+        )
+        self.assertEqual(lost, {"id": 4, "error": "DESKTOP_CLIPBOARD_CHANGED"})
+
+    def test_transfers_refreshes_baseline_after_background_read(self):
+        backend = FakeBackend()
+        session = module.GnomeClipboardSession(backend)
+        backend.on_set_selection = (
+            lambda _mimes: session.on_owner_changed({"session-is-owner": True}) or True
+        )
+        written = session.handle_request(
+            {"id": 1, "op": "write", "content": {"text": "文本框"}}
+        )
+        self.assertEqual(written.get("transfers"), 0)
+
+        session.on_transfer("text/plain;charset=utf-8", 99)
+        read_fd = backend.write_pipes[99]
+        os.read(read_fd, 1024)
+        os.close(read_fd)
+
+        refreshed = session.handle_request({"id": 2, "op": "transfers"})
+        self.assertEqual(refreshed, {"id": 2, "transfers": 1})
+
+        unread = session.handle_request(
+            {"id": 3, "op": "waitTransfer", "after": refreshed["transfers"], "timeoutMs": 30}
+        )
+        self.assertEqual(unread, {"id": 3, "transferred": False, "transfers": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

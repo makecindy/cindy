@@ -26,6 +26,7 @@ import type { SelectableCompanion } from '../WorkerFormFields';
 import { workerTeamMemberDraft, type WorkerTeamDevice, type WorkerTeamDraft, type WorkerTeamExistingMember, type WorkerTeamLimits } from '../workerTeamDraft';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
 import { favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, workerTeamDraftSignature, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
+import { trustRepository } from '@/lib/__tests__/repositoryTrustFixture';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
 const liveMembers = vi.hoisted(() => ({
@@ -2252,6 +2253,15 @@ describe('team favorites', () => {
     view.rerender(planner(false));
     expect(within(favorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
     view.rerender(planner(true));
+    const [saved] = listOrcaTeamFavorites(ownerId);
+    const stamp = { scope: dataOwnerStorageKey(ownerId), generation: getDataOwnerGeneration().generation };
+    await act(async () => {
+      expect(await window.electronAPI.orcaSavedTeams.apply(stamp, {
+        kind: 'rename', id: saved.id, expectedRevision: saved.revision, name: 'Renamed',
+      })).toMatchObject({ ok: true });
+    });
+    expect(nav.getByRole('button', { name: 'Renamed' })).toBeTruthy();
+    expect(screen.getByText('orca.teamView.favorites.saved')).toBeTruthy();
     await user.click(nav.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
     await user.click(favorite);
     expect(within(favorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
@@ -2698,6 +2708,55 @@ describe('team favorites', () => {
     fireEvent.click(start());
     expect(projectContext).toHaveBeenCalledTimes(checksAfterApply);
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { field: 'project', settings: { projectPath: '/shared' } },
+    { field: 'worktree', settings: { worktree: { sourceBranch: 'release' } } },
+  ])('clears the $field notice of a saved team once its repository is trusted', async ({ field, settings }) => {
+    const projectContext = setUpFavoriteStorage();
+    const read = projectContext.getMockImplementation()!;
+    await makeFavorite('Shared setup', '/shared/service', settings);
+    openFavorites();
+    await act(async () => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Shared setup' })));
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 1' });
+    const notice = () => {
+      const card = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+      return document.getElementById(card.getAttribute('aria-describedby') ?? '')?.textContent ?? '';
+    };
+    expect(notice()).toBe('orca.teamView.favorites.fix.' + field);
+    expect(start().disabled).toBe(true);
+
+    await act(() => trustRepository('/elsewhere'));
+    expect(notice()).toBe('orca.teamView.favorites.fix.' + field);
+
+    projectContext.mockImplementation(async (lead, directory) => {
+      const result = await read(lead, directory);
+      return directory ? { ...result, baseRepo: '/shared', branch: 'main' } : result;
+    });
+    await act(() => trustRepository());
+    expect(notice()).not.toContain('orca.teamView.favorites.fix.');
+    expect(start().disabled).toBe(false);
+  });
+
+  it('checks a saved team again on reopening when its repository was trusted while the planner was closed', async () => {
+    const projectContext = setUpFavoriteStorage();
+    const read = projectContext.getMockImplementation()!;
+    await makeFavorite('Shared setup', '/shared/service', { projectPath: '/shared' });
+    openFavorites();
+    await act(async () => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Shared setup' })));
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 1' });
+    expect(start().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+    projectContext.mockImplementation(async (lead, directory) => {
+      const result = await read(lead, directory);
+      return directory ? { ...result, baseRepo: '/shared', branch: 'main' } : result;
+    });
+    const reads = projectContext.mock.calls.length;
+    await act(() => trustRepository());
+    expect(projectContext).toHaveBeenCalledTimes(reads);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    await waitFor(() => expect(start().disabled).toBe(false));
   });
 
   it('distinguishes a missing companion during refresh from a confirmed mismatch or a replaced draft', () => {
@@ -3149,6 +3208,33 @@ describe('team favorites', () => {
     expect(saved.find(({ id }) => id !== original.id)?.members.map(({ role }) => role)).toEqual(['reviewer', 'developer']);
     expect(footer.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }).textContent)
       .toBe('orca.teamView.favorites.saved');
+  });
+
+  it.each(['overwrite', 'rename'] as const)('checks the displayed setup after another window performs a %s', async (kind) => {
+    setUpFavoriteStorage();
+    const favorite = await makeFavorite('Release review');
+    openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
+    const footer = within(screen.getByRole('dialog').querySelector('footer')!);
+    expect(footer.getByText('orca.teamView.favorites.saved')).toBeTruthy();
+
+    const stamp = { scope: dataOwnerStorageKey(ownerId), generation: getDataOwnerGeneration().generation };
+    const target = { id: favorite.id, expectedRevision: favorite.revision };
+    await act(async () => {
+      expect(await window.electronAPI.orcaSavedTeams.apply(stamp, kind === 'rename'
+        ? { ...target, kind, name: 'Renamed' }
+        : { ...target, kind, members: [{ ...favorite.members[0], role: 'tester' }] })).toMatchObject({ ok: true });
+    });
+    if (kind === 'rename') {
+      expect(nav.getByRole('button', { name: 'Renamed' })).toBeTruthy();
+      expect(footer.getByText('orca.teamView.favorites.saved')).toBeTruthy();
+      return;
+    }
+    expect(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeTruthy();
+    expect(footer.queryByText('orca.teamView.favorites.saved')).toBeNull();
+    await act(async () => fireEvent.click(footer.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+    expect(listOrcaTeamFavorites(ownerId).map(team => team.members[0].role)).toEqual(['reviewer', 'tester']);
   });
 
   it.each(['active', 'parked'])('rejects a save based on a stale %s draft after the notification refresh', async (state) => {

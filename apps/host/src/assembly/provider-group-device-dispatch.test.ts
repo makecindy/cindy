@@ -297,6 +297,7 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
 
 
 const MINI_ROUTE = { providerId: MINI.providerId, agentDeviceId: 'mini', memberKey: MINI_KEY };
+const DESK_ROUTE = { providerId: DESK.providerId, agentDeviceId: 'desk' };
 const noop = () => {};
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 const at = (f: Fixture) => ({ providerId: f.turn.row.providerId, agentDeviceId: f.turn.row.agentDeviceId });
@@ -412,6 +413,21 @@ test('outside the reserving turn nobody is admitted and the single start cannot 
   assert.deepEqual(await f.run(MINI_ROUTE, noop), ['ran:hello']);
   assert.deepEqual(f.hosted.sends, ['hello']);
   target.release();
+});
+
+test('a task that left its group starts on the computer its user picked, while one still in the group stays fenced', async t => {
+  const f = await fixture(t);
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: MINI_KEY }, Date.now(), host.lease.assertCurrent);
+  const target = await reserved(f);
+  assert.deepEqual(await f.run(MINI_ROUTE, noop), ['ran:hello']);
+  await f.storage.bindings.writeProviderGroupBinding(f.id, null, Date.now(), host.lease.assertCurrent);
+  await assert.rejects(f.start(DESK_ROUTE, noop), /different computer/, 'the turn still holds its reservation');
+  target.release();
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: MINI_KEY }, Date.now(), host.lease.assertCurrent);
+  await assert.rejects(f.start(DESK_ROUTE, noop), /different computer/, 'the task is still in its group');
+  await f.storage.bindings.writeProviderGroupBinding(f.id, null, Date.now(), host.lease.assertCurrent);
+  assert.deepEqual(await f.start(DESK_ROUTE, noop, 'picked'), ['ran:picked']);
+  assert.deepEqual(f.starterCalls, ['mini', 'desk']);
 });
 
 test('one live reservation per task; duplicate reserve, second start and late start are refused', async t => {

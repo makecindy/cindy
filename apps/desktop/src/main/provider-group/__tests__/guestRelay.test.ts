@@ -237,7 +237,7 @@ describe('provider group guest relay planner', () => {
     env.relay.noteStartFailure('anthropic', mini, new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] gone'));
     expect(env.router.markCooling).not.toHaveBeenCalled();
     env.relay.noteStartFailure('anthropic', mini, new Error('401 unauthorized'));
-    expect(env.router.markCooling).toHaveBeenCalledWith('anthropic', MINI.key, expect.any(Number), undefined);
+    expect(env.router.markCooling).toHaveBeenCalledWith('anthropic', MINI.key, expect.any(Number), undefined, 'auth');
     expect(env.router.markCooling.mock.calls[0][2]).toBeLessThan(1_000 + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS);
   });
 
@@ -302,11 +302,11 @@ describe('provider group guest relay planner', () => {
     expect(env.relay.noteRunFailure('anthropic', mini, { message: 'prompt is too long', sdkError: 'invalid_request' })).toBe(false);
     expect(env.router.markCooling).not.toHaveBeenCalled();
     expect(env.relay.noteRunFailure('anthropic', mini, { usageLimit: true, message: 'usage limit' }, 'claude-fable-5')).toBe(true);
-    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, 'claude-fable-5');
+    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, 'claude-fable-5', 'usage-limit');
     expect(env.relay.noteRunFailure('anthropic', mini, { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }, 'gpt-6.2-astra')).toBe(true);
-    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
+    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra', 'overload');
     expect(env.relay.noteStartFailure('anthropic', mini, new Error('Selected model is at capacity.'), 'gpt-6.2-astra')).toBe(true);
-    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
+    expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra', 'overload');
     const cooled = env.router.markCooling.mock.calls.length;
     expect(env.relay.noteRunFailure('anthropic', mini, { reason: 'remote_agent_closed' })).toBe(true);
     expect(env.router.markCooling.mock.calls.length).toBe(cooled);
@@ -357,17 +357,17 @@ describe('provider group guest relay planner', () => {
     });
     const mini = { memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true };
     relay.noteRunFailure('anthropic', mini, { usageLimit: true }, 'claude-fable-5');
-    expect(router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, resetAt, 'claude-fable-5');
+    expect(router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, resetAt, 'claude-fable-5', 'usage-limit');
     resetAt = 1_000 + 30 * 24 * 60 * 60_000;
     relay.noteRunFailure('anthropic', mini, { usageLimit: true }, 'claude-fable-5');
-    expect(router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS, 'claude-fable-5');
+    expect(router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS, 'claude-fable-5', 'usage-limit');
   });
 
   it('still cools the computer but offers no switch when the group has automatic switching turned off', () => {
     const env = setup([MINI], { ...CONFIG, autoSwitch: false });
     const mini = { memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true };
     expect(env.relay.noteRunFailure('anthropic', mini, { usageLimit: true, message: 'usage limit' }, 'claude-fable-5')).toBe(false);
-    expect(env.router.markCooling).toHaveBeenCalledWith('anthropic', MINI.key, expect.any(Number), 'claude-fable-5');
+    expect(env.router.markCooling).toHaveBeenCalledWith('anthropic', MINI.key, expect.any(Number), 'claude-fable-5', 'usage-limit');
   });
 
   it('counts the picked computer in the same step it is picked, when asked to', async () => {

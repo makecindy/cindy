@@ -257,6 +257,23 @@ describe('formatBrowserCommentsForSend', () => {
     const out = formatBrowserCommentsForSend([item()], '');
     expect(out.startsWith(BROWSER_COMMENTS_SECTION_HEADER)).toBe(true);
   });
+
+  it('omits the screenshot caption when a restored comment screenshot file is missing', () => {
+    const missingShot = item({
+      screenshot: {
+        id: 'att-missing',
+        name: 'browser-comment-1.png',
+        path: '',
+        ext: '.png',
+        size: 1024,
+        category: 'image',
+        mimeType: 'image/png',
+      },
+    });
+    const out = formatBrowserCommentsForSend([missingShot], 'fix this');
+    expect(out).toContain('button overflows');
+    expect(out).not.toContain('attached as a labeled image');
+  });
 });
 
 describe('removeBrowserCommentAndRepairChains', () => {

@@ -8,6 +8,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { watchScreenLock } from '@/hooks/screenLock';
 import { isShortQuotaWindow } from '@cindy/maker-shared/quota-pool-math';
 import {
   combineWeeklyWithShortWindow,
@@ -201,13 +202,22 @@ export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuo
     if (entry.expiry) clearTimeout(entry.expiry);
     entry.expiry = null;
     const current = () => alive && valid && isDataOwnerGenerationCurrent(entry.owner);
+    let readOwed = false;
+    const lock = watchScreenLock(() => {
+      if (readOwed) load();
+    });
+    const loadWhenDue = () => {
+      if (lock.locked()) readOwed = true;
+      else load();
+    };
     const load = () => {
       if (timer) clearTimeout(timer);
+      readOwed = false;
       if (!current()) return;
       if (document.visibilityState === 'hidden') { clear(entry); return; }
       const remaining = Math.max(entry.readNotBefore, entry.lastRead + RECHECK_MS) - Date.now();
       if (remaining > 0) {
-        timer = setTimeout(load, remaining);
+        timer = setTimeout(loadWhenDue, remaining);
         return;
       }
       if (!entry.pending) {
@@ -234,7 +244,7 @@ export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuo
       void entry.pending.finally(() => {
         if (current()) {
           if (timer) clearTimeout(timer);
-          timer = setTimeout(load, Math.max(0, RECHECK_MS - (Date.now() - entry.lastRead)));
+          timer = setTimeout(loadWhenDue, Math.max(0, RECHECK_MS - (Date.now() - entry.lastRead)));
         }
       });
     };
@@ -259,6 +269,7 @@ export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuo
     return () => {
       alive = false;
       off();
+      lock.stop();
       if (timer) clearTimeout(timer);
       document.removeEventListener('visibilitychange', visibility);
       entry.listeners.delete(notify);

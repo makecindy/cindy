@@ -23,17 +23,18 @@ function ExternalChangePreview() {
 mountPage({
   host: ctx => {
     let reads = 0;
+    const lateSave = ctx.case === 'late-save';
     return {
       onSelectionContextMenuAddToChat: subscription('selectionContextMenu'),
       fileBrowser: {
         onEvent: subscription('file-event'),
         readFile: async () => {
           reads += 1;
-          if (ctx.case === 'external-change') {
+          if (ctx.case === 'external-change' || lateSave) {
             const content = reads === 1 ? 'const version = 1;\n' : 'const version = 2;\n';
             return {
               ok: true,
-              data: { relPath: 'src/app.ts', content, size: content.length, mtimeMs: reads, truncated: false, resolvedPath: 'src/app.ts' },
+              data: { relPath: 'src/app.ts', content, size: content.length, mtimeMs: reads === 1 ? 1 : 3, truncated: false, resolvedPath: 'src/app.ts' },
             };
           }
           return {
@@ -45,7 +46,14 @@ mountPage({
         },
         cachePut: async () => ({ ok: true }),
         fetchRemote: forbid('fetchRemote while preserving the draft'),
-        writeFile: ctx.case === 'external-change'
+        writeFile: lateSave
+          ? async ({ content }: { content: string }) => {
+              await new Promise<void>(resolve => {
+                const off = subscription('save-receipt')(() => { off(); resolve(); });
+              });
+              return { ok: true, size: content.length, mtimeMs: 2, resolvedPath: 'src/app.ts' };
+            }
+          : ctx.case === 'external-change'
           ? forbid('first manual save must be blocked on external change')
           : async () => ({ ok: false, message: 'FILE_TARGET_CHANGED' }),
       },
@@ -57,7 +65,7 @@ mountPage({
   },
   render: ctx => (
     <div className="flex h-screen min-w-0 flex-col overflow-hidden" data-error-viewport>
-      {ctx.case === 'external-change' ? <ExternalChangePreview /> : ctx.case === 'target-changed' ? <RemotePreview /> : ctx.case === 'not-utf8' ? <FileBodyView
+      {ctx.case === 'external-change' || ctx.case === 'late-save' ? <ExternalChangePreview /> : ctx.case === 'target-changed' ? <RemotePreview /> : ctx.case === 'not-utf8' ? <FileBodyView
         workdir="/fixture"
         relPath="legacy.txt"
         content={{ kind: 'text', relPath: 'legacy.txt', content: String(ctx.data.content), size: 48, mtimeMs: 0, truncated: false, notUtf8: true }}

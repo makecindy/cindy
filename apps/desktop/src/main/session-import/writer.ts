@@ -197,6 +197,7 @@ export interface ImportCardMeta {
   mode: 'native' | 'handoff';
   harness: string;
   harnessLabel?: string | null;
+  originalHistory?: 'shown' | 'unavailable';
 }
 
 export async function writeImportCards(params: {

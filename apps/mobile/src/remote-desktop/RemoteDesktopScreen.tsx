@@ -174,6 +174,7 @@ import {
   MobileVideoRoute,
   type MobileVideoPreference,
 } from "./videoRoutePreference";
+import { createFirstFrameWatch } from "./firstFrameEvidence";
 import { usePictureInPicturePreference } from "./usePictureInPicturePreference";
 import { LiveScreenSettings } from "./LiveScreenSettings";
 import { PermissionGuide } from "./PermissionGuide";
@@ -469,6 +470,7 @@ export function RemoteDesktopSession({
   const streaming = useRef(false);
   const mediaAttempt = useRef<string | null>(null);
   const rtcDiagnosticThrottle = useRef(createRtcDiagnosticThrottle());
+  const firstFrameWatch = useRef(createFirstFrameWatch());
   const receiveWindow = useRef({
     since: Date.now(),
     bytes: 0,
@@ -479,7 +481,9 @@ export function RemoteDesktopSession({
   const { getNetworkStats, setNetworkStats } = networkStats;
   const hasVideoQuality = useNetworkHasVideoQuality(networkStats);
   const liveLatencyMs = useNetworkLatency(networkStats, Boolean(screenPlugin));
-  const frameBusy = useRef<string | null>(null);
+  const frameBusy = useRef<{ lease: string; revision: number } | null>(null);
+  const requestPreview = useRef<() => void>(() => {});
+  const previewReady = useRef(false);
   const unlockFrame = useRef<((presented: boolean) => void) | null>(null);
   const inputBusy = useRef<{ lease: string } | null>(null);
   const [lease, setLease] = useState<RemoteDesktopLease | null>(null);
@@ -1223,6 +1227,7 @@ export function RemoteDesktopSession({
       preserveLease = false,
     ) => {
       timing.current?.("stopped");
+      previewReady.current = false;
       timing.current = null;
       generation.current++;
       if (privacyRequired.current) {
@@ -1268,6 +1273,7 @@ export function RemoteDesktopSession({
       mediaAttempt.current = null;
       viewerMedia.reset();
       videoRoute.rebuild();
+      firstFrameWatch.current = createFirstFrameWatch();
       streaming.current = false;
       receiveWindow.current = {
         since: Date.now(),
@@ -1697,10 +1703,8 @@ export function RemoteDesktopSession({
         setStatus("compatibility");
         audioUnavailable.current = false;
         setSettingNotice(null);
-        if (
-          NativeRemoteDesktopView ||
-          (result.systemAudio && videoSettingsRef.current.audio)
-        ) {
+        const prepareAudio = async () => {
+          if (!NativeRemoteDesktopView && !(result.systemAudio && videoSettingsRef.current.audio)) return;
           try {
             await remotePresentation?.playback(true);
           } catch {
@@ -1709,19 +1713,17 @@ export function RemoteDesktopSession({
             setSettingNotice(t("remoteDesktop.audioUnavailable"));
             await remotePresentation?.playback(false).catch(() => {});
           }
-          if (current !== generation.current) return;
-        }
-        if (
-          await applyRememberedDisplay.current(
+        };
+        const [changedDisplay] = await Promise.all([
+          applyRememberedDisplay.current(
             next,
             result,
             () => current === generation.current && active.current === next,
-          )
-        ) {
-          if (current !== generation.current) return;
-          setLease({ ...next });
-        }
+          ),
+          prepareAudio(),
+        ]);
         if (current !== generation.current || active.current !== next) return;
+        if (changedDisplay) setLease({ ...next });
         send({
           type: "init",
           trickleIce: result.trickleIce === true,
@@ -1737,6 +1739,9 @@ export function RemoteDesktopSession({
             videoSettingsRef.current.audio &&
             !audioUnavailable.current,
         });
+        previewReady.current = true;
+        if (result.platform === "darwin" && !handoff && !screenPlugin)
+          requestPreview.current();
         send({
           type: "mode",
           mode: next.controlling && !viewOnlyRef.current ? inputModeRef.current : "pan",
@@ -2127,12 +2132,14 @@ export function RemoteDesktopSession({
           if (heartbeatBusy === current.lease) heartbeatBusy = null;
         });
     }, 3000);
-    const frames = setInterval(() => {
+    requestPreview.current = () => {
       const current = active.current;
-      if (!current || streaming.current || frameBusy.current === current.lease)
-        return;
-      frameBusy.current = current.lease;
       const displayRevision = viewerMedia.displayRevision;
+      if (!current || !previewReady.current || streaming.current ||
+          (frameBusy.current?.lease === current.lease && frameBusy.current.revision === displayRevision))
+        return;
+      const pending = { lease: current.lease, revision: displayRevision };
+      frameBusy.current = pending;
       const requestedAt = Date.now();
       void request<{
         jpeg: string | null;
@@ -2187,9 +2194,10 @@ export function RemoteDesktopSession({
           if (active.current === current) fail(cause);
         })
         .finally(() => {
-          if (frameBusy.current === current.lease) frameBusy.current = null;
+          if (frameBusy.current === pending) frameBusy.current = null;
         });
-    }, 350);
+    };
+    const frames = setInterval(requestPreview.current, 350);
     const metrics = setInterval(() => {
       if (!active.current) return;
       const now = Date.now();
@@ -2221,6 +2229,7 @@ export function RemoteDesktopSession({
       subscription.remove();
       clearInterval(heartbeat);
       clearInterval(frames);
+      requestPreview.current = () => {};
       clearInterval(metrics);
       stop();
     };
@@ -2559,6 +2568,7 @@ export function RemoteDesktopSession({
         break;
       case "reconnecting":
         if (viewerMedia.matches(message.attemptId)) {
+          firstFrameWatch.current = createFirstFrameWatch();
           setNetworkStats(null);
           setStatus("reconnecting");
         }
@@ -2771,6 +2781,7 @@ export function RemoteDesktopSession({
         const waiting = viewerMedia.waitingForDisplay;
         if (message.type === "streaming") {
           if (!viewerMedia.streaming(message.attemptId)) return;
+          videoRoute.pictureShown();
           if (NativeRemoteDesktopView)
             send({ type: "nativeVideo", epoch: current.lease, active: true });
           timing.current?.("video-presented");
@@ -2800,11 +2811,17 @@ export function RemoteDesktopSession({
             reason: remoteDesktopAttemptEndReason(reason),
           });
         recentDirect.current = null;
-        const directFailed = videoRoute.attemptEnded(reason);
+        const directFailed = videoRoute.attemptEnded(
+          reason,
+          firstFrameWatch.current.silentDirect(message.attemptId),
+        );
         if (directFailed && connectionRouteRef.current === "direct" &&
           !pendingRouteChange.current && !screenPlugin)
           setDirectFailure(true);
-        recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
+        recordRemoteDesktopMediaFallbackDiagnostic(
+          message.reason,
+          firstFrameWatch.current.read(message.attemptId),
+        );
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
           appState: getSceneAppState(),
@@ -2838,6 +2855,8 @@ export function RemoteDesktopSession({
       }
       case "network": {
         const transport = message.transport;
+        if (!streaming.current && viewerMedia.matches(message.attemptId))
+          firstFrameWatch.current.observe(message);
         if (
           !streaming.current || status === "reconnecting" || getSceneAppState() !== "active" ||
           (message.attemptId !== undefined && !viewerMedia.matches(message.attemptId)) ||
@@ -3416,13 +3435,14 @@ export function RemoteDesktopSession({
           send({ type: "nativeVideo", epoch: current.lease, active: false });
       }
       applyDisplay(next, true, false, next.videoKept);
+      if (!next.videoKept) requestPreview.current();
     } catch (cause) {
       if (active.current !== current) return;
       if (remoteDesktopErrorCode(cause) === "DESKTOP_DISPLAY_BUSY")
         setWindowTarget(displayId);
       else if (
         serial === undefined &&
-        remoteDesktopErrorCode(cause) === "DESKTOP_INPUT_UNSUPPORTED"
+        ["DESKTOP_INPUT_UNSUPPORTED", "INVALID_REQUEST", "DESKTOP_CHANNEL_UNSUPPORTED"].includes(remoteDesktopErrorCode(cause) ?? "")
       )
         void connect(displayId);
       else fail(cause);
@@ -3442,7 +3462,8 @@ export function RemoteDesktopSession({
     setOperations(false);
     setFollowWindow(false);
     setWindowTarget(null);
-    if (caps?.windowDisplay && canInput) void switchDisplay(displayId);
+    if ((caps?.windowDisplay || caps?.multiDisplay) && canInput && !privacyRequired.current &&
+        !active.current?.privacyActive && !fittedDisplay) void switchDisplay(displayId);
     else void connect(displayId);
   };
   const moveWindowHere = async () => {

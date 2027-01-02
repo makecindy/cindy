@@ -8,6 +8,7 @@ import {
   fileTransferPath,
   filePeerReuseMs,
   createFileStreamReadWindow,
+  isScopedPeer,
   isInterruptedFileRead,
   FILE_PEER_RANGE_BYTES,
   FILE_PEER_WRITE_BATCH_BYTES,
@@ -1182,6 +1183,24 @@ export function PeerFileTransport() {
           if (uri) releasePeerMedia(uri);
           throw new Error("FILE_PEER_CANCELLED");
         };
+        const readCached = async (cache: Awaited<typeof fileCache>) => {
+          if (!cache || metadata?.skipCache) return null;
+          const cached = normalizedPreview
+            ? (await cache.readImagePreview?.(device, cacheUrl, normalizedPreview, metadata, live).catch(() => null))
+              ?? (await cache.read(device, cacheUrl, metadata, live).catch(() => null))
+            : await cache.read(device, cacheUrl, metadata, live).catch(() => null);
+          check(cached);
+          if (cached) {
+            try { onProgress?.(cached.size, cached.size); } catch { }
+            mobileDebugLog('debug', 'files', 'file cache hit', { trace: readTrace, size: cached.size });
+          }
+          return cached;
+        };
+        if (busy && !range && !metadata?.skipCache && validFileVersion(metadata?.version) && !isScopedPeer(device)) {
+          check();
+          const hit = await readCached(await fileCache);
+          if (hit) return hit;
+        }
         const readWhole = (firstAttempt: boolean) => takeTurn<LocalMedia | null | typeof CONTINUE_PARTIAL>(
           async () => {
             check();
@@ -1200,18 +1219,8 @@ export function PeerFileTransport() {
                 await cache?.invalidate(device, cacheUrl).catch(() => undefined);
               }
             }
-            const cached = metadata?.skipCache
-              ? null
-              : normalizedPreview
-                ? (await cache?.readImagePreview?.(device, cacheUrl, normalizedPreview, metadata, () => active() && !signal?.aborted).catch(() => null))
-                  ?? (await cache?.read(device, cacheUrl, metadata, () => active() && !signal?.aborted).catch(() => null))
-                : await cache?.read(device, cacheUrl, metadata, () => active() && !signal?.aborted).catch(() => null);
-            check(cached);
-            if (cached) {
-              try { onProgress?.(cached.size, cached.size); } catch { }
-              mobileDebugLog('debug', 'files', 'file cache hit', { trace: readTrace, size: cached.size });
-              return cached;
-            }
+            const cached = await readCached(cache);
+            if (cached) return cached;
             const partialKey = resumable
               ? await cache?.partialKey?.(device, cacheUrl, metadata).catch(() => undefined) : undefined;
             if (firstAttempt && partialKey && cache?.hasPartial(partialKey)) return CONTINUE_PARTIAL;

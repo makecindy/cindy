@@ -17,6 +17,7 @@ export interface HostShareInsightsSources {
   owner(): { displayName: string; avatarUrl: string | null };
   visibility: { read(providerId: string): { quota: boolean; usage: boolean; revision: number } };
   quota: ProviderShareGroupQuotaSources;
+  reshareAllows?(peer: string, key: string): boolean;
   usage: ProviderShareUsageStore;
   partyUsage: ProviderPartyUsageStore;
   pricing: ProviderShareUsagePricing;
@@ -55,6 +56,11 @@ function assembleInsights(
     owner: () => inputs.owner(),
     history: provider => readProviderShareUsageHistory(views, provider),
     quota: createProviderShareGroupQuotaReader(quota),
+    reshareAllows: (peer, key) => inputs.reshareAllows?.(peer, key) === true,
+    async reshareQuota(provider) {
+      const accounts = await quota.quotaAccounts.accounts(provider);
+      return { group: accounts.length > 1, partial: false, accounts };
+    },
     budget: async (provider, member) => budget.status(provider, member),
     async tokenLimit(provider, member) {
       const assertOwner = scope.captureOwner();

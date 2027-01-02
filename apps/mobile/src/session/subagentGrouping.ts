@@ -95,7 +95,7 @@ export function buildSubagentAwareRenderItems(
   });
   if (leftover.length > 0) {
     if (!options.preserveSourceOrder) leftover.sort(compareByCreatedAt);
-    out.push(...buildMessageRenderItems(leftover, options));
+    for (const item of buildMessageRenderItems(leftover, options)) out.push(item);
   }
   return out;
 }
@@ -118,11 +118,11 @@ function buildLevel(
       && (level[nextUserIndex].kind !== 'user' || isSteerUserRow(level[nextUserIndex].source))) nextUserIndex++;
     const boundary = level[nextUserIndex];
     if (boundary && isContinuationMessage(boundary.source)) {
-      out.push(...buildMessageRenderItems([...run, boundary], options).filter(
-        item => !(item.type === 'message' && item.message === boundary),
-      ));
+      for (const item of buildMessageRenderItems([...run, boundary], options)) {
+        if (!(item.type === 'message' && item.message === boundary)) out.push(item);
+      }
     } else {
-      out.push(...buildMessageRenderItems(run, options));
+      for (const item of buildMessageRenderItems(run, options)) out.push(item);
     }
     run = [];
   };

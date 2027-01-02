@@ -47,6 +47,7 @@ export function parkWorkerTeamDraft(
   return selection?.favoriteId != null
     ? { ...memory, favoriteDrafts: new Map(memory.favoriteDrafts).set(selection.favoriteId, {
       members, revision: selection.revision, signature: selection.signature, justSavedSignature: selection.justSavedSignature,
+      persistedSignature: selection.persistedSignature,
     }) }
     : { ...memory, unsavedDraft: members };
 }

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { userDataPath } from '../userDataPath.js';
@@ -131,3 +133,24 @@ export function createCompanionCloudState(options: {
 }
 
 export type CompanionCloudState = ReturnType<typeof createCompanionCloudState>;
+
+export function deferCompanionRetirement(botId: string, options: {
+  keepLocalProject?: boolean; expectedActorId?: string; repairOnRead?: boolean;
+}): void {
+  const directory = ownerScopedUserDataPath('companion-cloud');
+  let names: string[];
+  try { names = readdirSync(directory); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  for (const name of names) {
+    if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
+    const state = createCompanionCloudState({ filePath: path.join(directory, name), repairOnRead: options.repairOnRead });
+    const entry = state.bot(botId);
+    if (!entry || entry.demoted || (options.expectedActorId && entry.actorId !== options.expectedActorId)) continue;
+    state.update(botId, entry.actorId, next => {
+      next.retirePending = true;
+      next.retireDisposition = options.keepLocalProject ? 'keep_project' : 'purge';
+    }, { required: true });
+  }
+}

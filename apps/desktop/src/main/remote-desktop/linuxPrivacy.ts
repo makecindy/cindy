@@ -1,11 +1,220 @@
 import { app, nativeTheme } from 'electron';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { AwayGuardFailure } from '../../shared/awayGuard';
 import { t } from '../i18n.desktop';
-import { AWAY_GUARD_RETRY_MS } from './awayGuard';
+import { createLogger } from '../logger';
+import { AWAY_GUARD_RETRY_MS, awayGuardFailure } from './awayGuard';
+
+const log = createLogger('remote-desktop:linux-privacy');
+
+export const LINUX_LOCK_FALLBACK_DELAY_MS = 10_000;
+const OMARCHY_LOCK_EXECUTABLE = '/usr/bin/omarchy-shell';
+const LOGINCTL_EXECUTABLE = '/usr/bin/loginctl';
+const DIRECT_LOCKER_EXECUTABLES = [
+  '/usr/bin/hyprlock',
+  '/usr/bin/swaylock',
+  '/usr/bin/waylock',
+  '/usr/bin/gtklock',
+] as const;
+const LOCK_LISTENER_COMMS = new Set(['hypridle', 'swayidle', 'systemd-lock-ha']);
+
+async function isExecutable(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function findLinuxDirectLockers(
+  checkExecutable: (filePath: string) => Promise<boolean> = isExecutable,
+): Promise<string[]> {
+  const available: string[] = [];
+  for (const candidate of DIRECT_LOCKER_EXECUTABLES) {
+    if (await checkExecutable(candidate)) available.push(candidate);
+  }
+  return available;
+}
+
+export async function hasLinuxLockListener(
+  procDir = '/proc',
+  uid: number | null = typeof process.getuid === 'function' ? process.getuid() : null,
+): Promise<boolean> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir(procDir);
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pidDir = path.join(procDir, entry);
+    let comm: string;
+    try {
+      comm = (await fs.readFile(path.join(pidDir, 'comm'), 'utf8')).trim();
+    } catch {
+      continue;
+    }
+    if (!LOCK_LISTENER_COMMS.has(comm)) continue;
+    try {
+      if (uid !== null) {
+        const info = await fs.stat(pidDir);
+        if (info.uid !== uid) continue;
+      }
+      const cmdline = await fs.readFile(path.join(pidDir, 'cmdline'), 'utf8');
+      if (!cmdline) continue;
+      if (
+        comm === 'systemd-lock-ha' &&
+        path.basename(cmdline.split('\0')[0] ?? '') !== 'systemd-lock-handler'
+      ) {
+        continue;
+      }
+      return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+export async function hasLinuxScreenLocker(
+  deps: {
+    isExecutable?: (filePath: string) => Promise<boolean>;
+    hasLockListener?: () => Promise<boolean>;
+  } = {},
+): Promise<boolean> {
+  const checkExecutable = deps.isExecutable ?? isExecutable;
+  if (await checkExecutable(OMARCHY_LOCK_EXECUTABLE)) return true;
+  if ((await findLinuxDirectLockers(checkExecutable)).length > 0) return true;
+  if (await checkExecutable(LOGINCTL_EXECUTABLE)) {
+    const checkListener = deps.hasLockListener ?? hasLinuxLockListener;
+    if (await checkListener()) return true;
+  }
+  return false;
+}
+
+function errnoDiagnosticCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : 'SPAWN_FAILED';
+}
+
+function exitDiagnosticCode(code: number | null, signal: NodeJS.Signals | null): string {
+  if (typeof code === 'number' && Number.isInteger(code)) return `EXIT_${code}`;
+  if (typeof signal === 'string' && /^[A-Z0-9_]{1,31}$/.test(signal)) return `SIGNAL_${signal}`;
+  return 'EXITED_EARLY';
+}
+
+const LOCKER_SPAWN_SETTLE_MS = 250;
+
+export interface LinuxDirectLockerAttemptOptions {
+  skipLockers?: ReadonlySet<string>;
+  priorFailure?: { locker: string; code: string } | null;
+  onLaunched?: (launched: {
+    locker: string;
+    executable: string;
+    exited?: Promise<string>;
+  }) => void;
+}
+
+function spawnDetachedLocker(
+  executable: string,
+  settleMs = LOCKER_SPAWN_SETTLE_MS,
+): Promise<{ ok: true; exited: Promise<string> } | { ok: false; code: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let markExited!: (code: string) => void;
+    const exited = new Promise<string>((done) => {
+      markExited = done;
+    });
+    const finish = (
+      result: { ok: true; exited: Promise<string> } | { ok: false; code: string },
+    ) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(executable, [], {
+        detached: true,
+        stdio: 'ignore',
+      });
+    } catch (error) {
+      finish({ ok: false, code: errnoDiagnosticCode(error) });
+      return;
+    }
+    child.once('error', (error) => {
+      const code = errnoDiagnosticCode(error);
+      markExited(code);
+      finish({ ok: false, code });
+    });
+    child.once('exit', (code, signal) => {
+      const diag = exitDiagnosticCode(code, signal);
+      markExited(diag);
+      finish({ ok: false, code: diag });
+    });
+    child.once('spawn', () => {
+      child.unref();
+      if (settleMs <= 0) {
+        finish({ ok: true, exited });
+        return;
+      }
+      timer = setTimeout(() => {
+        finish({ ok: true, exited });
+      }, settleMs);
+      timer.unref();
+    });
+  });
+}
+
+export async function launchLinuxDirectLocker(
+  deps: {
+    isExecutable?: (filePath: string) => Promise<boolean>;
+    launch?: (
+      executable: string,
+    ) => Promise<boolean | { ok: true; exited?: Promise<string> } | { ok: false; code: string }>;
+    onDiagnostic?: (detail: { locker: string; code: string }) => void;
+  } & LinuxDirectLockerAttemptOptions = {},
+): Promise<boolean> {
+  const lockers = (await findLinuxDirectLockers(deps.isExecutable ?? isExecutable)).filter(
+    (locker) => !deps.skipLockers?.has(locker),
+  );
+  const launch = deps.launch ?? spawnDetachedLocker;
+  const recordDiagnostic =
+    deps.onDiagnostic ?? ((detail) => log.warn('fallback direct locker launch failed', detail));
+  let lastFailure: { locker: string; code: string } | null = deps.priorFailure ?? null;
+  for (const locker of lockers) {
+    try {
+      const outcome = await launch(locker);
+      if (outcome === true || (typeof outcome === 'object' && outcome.ok)) {
+        deps.onLaunched?.({
+          locker: path.basename(locker),
+          executable: locker,
+          exited: typeof outcome === 'object' ? outcome.exited : undefined,
+        });
+        return true;
+      }
+      lastFailure = {
+        locker: path.basename(locker),
+        code: typeof outcome === 'object' ? outcome.code : 'LAUNCH_FAILED',
+      };
+    } catch (error) {
+      lastFailure = {
+        locker: path.basename(locker),
+        code: errnoDiagnosticCode(error),
+      };
+    }
+  }
+  recordDiagnostic(lastFailure ?? { locker: 'none', code: 'NO_DIRECT_LOCKER' });
+  return false;
+}
 
 const exec = promisify(execFile);
 async function run(args: string[]): Promise<string> {
@@ -93,12 +302,15 @@ export async function prepareLinuxPrivacy(
   }
   if (state !== identity || !currentOwner()) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
 }
-interface Runtime {
+export interface LinuxPrivacyRuntime {
   prepare(): Promise<void>;
   call(request: Record<string, unknown>): Promise<string>;
   labels(): string[];
+  hasLocker?(): Promise<boolean>;
+  launchDirectLocker?(options?: LinuxDirectLockerAttemptOptions): Promise<boolean>;
+  now?(): number;
 }
-const runtime: Runtime = {
+const runtime: LinuxPrivacyRuntime = {
   prepare: () => prepareLinuxPrivacy(() => true),
   call: (request) => run(['cindy-privacy', JSON.stringify(request)]),
   labels: () => [
@@ -108,6 +320,9 @@ const runtime: Runtime = {
     t('awayGuard.status'),
     t('awayGuard.hintLinux'),
   ],
+  hasLocker: () => hasLinuxScreenLocker(),
+  launchDirectLocker: (options) => launchLinuxDirectLocker(options),
+  now: Date.now,
 };
 
 export async function readLinuxPhysicalIdleMs(): Promise<number | null> {
@@ -123,6 +338,11 @@ export class LinuxPrivacyScreen {
   private generation = 0;
   private persistent = false;
   private lockRequested = false;
+  private lockingSince: number | null = null;
+  private fallbackLockerRunning = false;
+  private fallbackLockerExhausted = false;
+  private triedFallbackLockers = new Set<string>();
+  private lastFallbackFailure: { locker: string; code: string } | null = null;
   private token: string | null = null;
   private covering: Promise<void> | null = null;
   private timer?: ReturnType<typeof setTimeout>;
@@ -138,15 +358,21 @@ export class LinuxPrivacyScreen {
   constructor(
     private readonly stopped: () => void | Promise<void>,
     private readonly suspendInput: () => Promise<() => Promise<void>>,
-    private readonly native: Runtime = runtime,
+    private readonly native: LinuxPrivacyRuntime = runtime,
     private readonly keepAwake: (awake: boolean) => void = () => {},
     private readonly failed: () => void | Promise<void> = stopped,
   ) {}
+  private now(): number {
+    return this.native.now?.() ?? Date.now();
+  }
   private async requestLock(token: string): Promise<void> {
     if (this.token !== token || !this.persistent || this.lockRequested) return;
     this.lockRequested = true;
     try {
-      await this.native.call({ op: 'lock', token });
+      const state = await this.native.call({ op: 'lock', token });
+      if (this.token === token && state === 'locking' && this.lockingSince === null) {
+        this.lockingSince = this.now();
+      }
     } catch (error) {
       if (this.token === token) this.lockRequested = false;
       throw error;
@@ -157,6 +383,10 @@ export class LinuxPrivacyScreen {
     if (this.covering) return this.covering;
     const hadToken = this.token !== null;
     const pending = (async () => {
+      if (this.native.hasLocker && !(await this.native.hasLocker())) {
+        throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+      }
+      if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
       await this.set(true, current);
       const token = this.token;
       if (!token || !current()) {
@@ -174,6 +404,8 @@ export class LinuxPrivacyScreen {
         )
           throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
         this.persistent = true;
+        this.resetFallbackState();
+        this.lockingSince = state === 'locking' ? this.now() : null;
         this.keepAwake(true);
         this.schedule(adoptGeneration, () => true);
       } catch (error) {
@@ -262,9 +494,57 @@ export class LinuxPrivacyScreen {
         return;
       }
       if (this.persistent && state === 'locking') {
+        const now = this.now();
+        if (this.lockingSince === null) this.lockingSince = now;
+        if (
+          !this.fallbackLockerRunning &&
+          !this.fallbackLockerExhausted &&
+          now - this.lockingSince >= LINUX_LOCK_FALLBACK_DELAY_MS
+        ) {
+          this.fallbackLockerRunning = true;
+          let launched = false;
+          let exitTracked = false;
+          if (this.native.launchDirectLocker) {
+            launched = await this.native
+              .launchDirectLocker({
+                skipLockers: this.triedFallbackLockers,
+                priorFailure: this.lastFallbackFailure,
+                onLaunched: ({ locker, executable, exited }) => {
+                  this.triedFallbackLockers.add(executable);
+                  if (!exited) return;
+                  exitTracked = true;
+                  void exited.then((code) => {
+                    if (
+                      this.token !== token ||
+                      generation !== this.generation ||
+                      !this.persistent
+                    ) {
+                      return;
+                    }
+                    this.lastFallbackFailure = { locker, code };
+                    this.fallbackLockerRunning = false;
+                  });
+                },
+              })
+              .catch((error) => {
+                log.warn('fallback direct locker launch failed', {
+                  code: errnoDiagnosticCode(error),
+                });
+                return false;
+              });
+          }
+          if (!valid()) return;
+          if (!launched) {
+            this.fallbackLockerRunning = false;
+            this.fallbackLockerExhausted = true;
+          } else if (!exitTracked) {
+            this.fallbackLockerExhausted = true;
+          }
+        }
         this.schedule(generation, () => true);
         return;
       }
+      this.resetFallbackState();
       if (this.persistent) this.keepAwake(true);
       if (state === 'pending') {
         const pausing = this.suspendInput();
@@ -301,9 +581,17 @@ export class LinuxPrivacyScreen {
       if (generation === this.generation) this.stop();
     }
   }
+  private resetFallbackState(): void {
+    this.lockingSince = null;
+    this.fallbackLockerRunning = false;
+    this.fallbackLockerExhausted = false;
+    this.triedFallbackLockers.clear();
+    this.lastFallbackFailure = null;
+  }
   stop(): void {
     this.persistent = false;
     this.lockRequested = false;
+    this.resetFallbackState();
     this.keepAwake(false);
     this.generation++;
     clearTimeout(this.timer);
@@ -320,6 +608,7 @@ export interface LinuxAwayCoverDeps {
   coverActive(): boolean;
   remoteSessionActive(): boolean;
   isUnlocked(): Promise<boolean>;
+  hasLocker?(): Promise<boolean>;
   prepare(): Promise<void>;
   readIdleMs(): Promise<number | null>;
   awayAfterMs(): number;
@@ -327,19 +616,33 @@ export interface LinuxAwayCoverDeps {
   keepAwake(awake: boolean): void;
   now(): number;
   onError(error: unknown): void;
+  notifyFailure?(reason: AwayGuardFailure): void;
+  clearFailure?(): void;
 }
 
 export class LinuxAwayCoverController {
   private loaded = false;
   private busy = false;
   private retryAt = 0;
+  private lastFailure?: AwayGuardFailure;
 
   constructor(private readonly deps: LinuxAwayCoverDeps) {}
+
+  get backgroundFailure(): AwayGuardFailure | undefined {
+    return this.lastFailure;
+  }
+
+  resetBackoff(): void {
+    this.retryAt = 0;
+    this.lastFailure = undefined;
+  }
 
   async tick(): Promise<void> {
     if (this.busy || this.deps.coverActive() || this.deps.remoteSessionActive()) return;
     if (!this.deps.enabled()) {
       this.retryAt = 0;
+      this.lastFailure = undefined;
+      this.deps.clearFailure?.();
       this.deps.keepAwake(false);
       return;
     }
@@ -355,6 +658,9 @@ export class LinuxAwayCoverController {
         }
         return;
       }
+      if (this.deps.hasLocker && !(await this.deps.hasLocker())) {
+        throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+      }
       if (!this.loaded) {
         await this.deps.prepare();
         this.loaded = true;
@@ -365,9 +671,20 @@ export class LinuxAwayCoverController {
         this.deps.keepAwake(false);
         return;
       }
-      this.deps.keepAwake(true);
-      if (idle < this.deps.awayAfterMs()) return;
+      if (idle < this.deps.awayAfterMs()) {
+        if (this.lastFailure !== undefined) {
+          this.lastFailure = undefined;
+          this.deps.clearFailure?.();
+        }
+        this.deps.keepAwake(true);
+        return;
+      }
       await this.deps.cover();
+      if (this.lastFailure !== undefined) {
+        this.lastFailure = undefined;
+        this.deps.clearFailure?.();
+      }
+      this.deps.keepAwake(true);
     } catch (error) {
       this.loaded = false;
       this.retryAt = this.deps.now() + AWAY_GUARD_RETRY_MS;
@@ -375,6 +692,11 @@ export class LinuxAwayCoverController {
         this.deps.keepAwake(false);
       }
       this.deps.onError(error);
+      const reason = awayGuardFailure(error);
+      if (this.deps.enabled() && reason !== this.lastFailure) {
+        this.lastFailure = reason;
+        this.deps.notifyFailure?.(reason);
+      }
     } finally {
       this.busy = false;
     }

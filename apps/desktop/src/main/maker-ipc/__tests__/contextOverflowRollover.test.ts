@@ -2,6 +2,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../../../../../../packages/maker-core/src/agents/pi/native-provider-adapter-source.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
+import { registerLocalAgentVisibleRuntime } from '../../local-agent/visibleSessions.js';
 import { contextRecoveryRebuilt, replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
@@ -412,6 +413,35 @@ describe('createContextOverflowRollover', () => {
     };
   }
 
+  it.each([
+    ['pi', true, false], ['cc', true, false], ['pi', false, false], ['pi', true, true],
+  ] as const)('scopes file receipts on %s to complete (%s), local (remote=%s) replay', async (agentKind, complete, remote) => {
+    const source: OverflowSourceMessage[] = [
+      msg('user', '改好邀请函与海报，先不要发。', 'u1', 1),
+      { ...msg('tool_use', { toolName: 'write', input: { path: 'invite.md' } }, 'c1', 2), toolUseId: 'a' },
+      { ...msg('tool_result', 'busy', 'r1', 3), toolUseId: 'a', agentMeta: { toolResultIsError: true } },
+      { ...msg('tool_use', { toolName: 'write', input: { path: 'poster.md' } }, 'c2', 4), toolUseId: 'b' },
+      { ...msg('tool_result', 'done', 'r2', 5), toolUseId: 'b', agentMeta: { toolResultIsError: false } },
+      msg('assistant', '正在核对。'.repeat(2400), 'a1', 6),
+      msg('user', '接着做。', 'u2', 7),
+    ];
+    const deps = makeDeps(source, agentKind);
+    const row = await deps.getSessionRow();
+    const rollover = createContextOverflowRollover({
+      ...deps,
+      getSessionRow: async () => ({ ...row, agentDeviceId: remote ? 'other-device' : null }),
+      listReplayMessages: async () => ({ messages: source, complete }),
+      resolveHandoffWindow: async () => 5500,
+    });
+    await expect(rollover.tryRecover('s1', { reason: 'context-overflow' })).resolves.toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    if (complete && !remote) expect(handoff).toContain('Writes:\nERR invite.md\nOK poster.md');
+    else expect(handoff).not.toContain('\nWrites:\n');
+    expect(deps.replayUserMessage).toHaveBeenCalledTimes(1);
+    expect(deps.replayUserMessage.mock.calls[0]?.[1]).toBe('接着做。');
+    expect(handoff).not.toContain('接着做。');
+  });
+
   it.each(['cc', 'pi', 'acp', 'codex'])('limits invalid-image history recovery to Claude: %s', async agentKind => {
     const source: OverflowSourceMessage[] = [
       { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT keep this request' },
@@ -450,6 +480,48 @@ describe('createContextOverflowRollover', () => {
     deps.findLatestRebuildMeta.mockResolvedValue({ createdAt: 3, rowid: 2, reason: 'native-session-recovery' });
     expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).toBe(expected);
     expect(deps.commitRebuild).toHaveBeenCalledTimes(expected ? 1 : 0);
+  });
+
+  it('stops an unhealthy-session rebuild before closing or committing when the caller authority is lost', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    const assertCanCommit = vi.fn(() => { throw new Error('authority lost'); });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true, undefined, undefined, assertCanCommit))
+      .rejects.toThrow('authority lost');
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it('still sets pending handoff when the caller guard signal aborts while commitRebuild is writing', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    const callerAbort = new AbortController();
+    const commitRebuild = vi.fn(async (
+      _id: string,
+      _handoff: string,
+      _meta: unknown,
+      _signal?: AbortSignal,
+      beforeCommit?: () => void,
+    ) => {
+      beforeCommit?.();
+      callerAbort.abort(new Error('caller cancelled during commit'));
+    });
+    const rebuilt = await createContextOverflowRollover({ ...deps, commitRebuild }).prepareUnhealthySession(
+      's',
+      undefined,
+      true,
+      undefined,
+      undefined,
+      { signal: callerAbort.signal },
+    );
+    expect(rebuilt).toBe(true);
+    expect(commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.setPendingHandoff).toHaveBeenCalledOnce();
   });
 
   it('does not publish a media handoff if the recovery commit fails', async () => {
@@ -2756,6 +2828,10 @@ describe('createContextOverflowRollover', () => {
     '413 {"error":{"type":"request_too_large"}}',
     '413 length limit exceeded',
     '413 Upstream rejected this request as too large.',
+    'Upstream rejected this request as too large.',
+    'Request body too large',
+    'Payload Too Large',
+    'request body too large: 73166403 bytes exceeds proxy limit of 33554432 bytes',
   ])('keeps the failed request in a cold Pi handoff only for a fresh input after %s', async sdkError => {
     const deps = makeDeps([
       msg('user', 'Compare the remaining diagrams', 'failed'),
@@ -2943,6 +3019,7 @@ describe('createContextOverflowRollover', () => {
   });
 
   it.each([
+    { sdkError: 'upload failed: Payload Too Large' }, { sdkError: '429 Request body too large' },
     { sdkError: '413' }, { sdkError: 'upload failed: HTTP 413 request_too_large' },
     { sdkError: 'HTTP 413 file upload failed' }, { sdkError: '400 invalid_request_error' },
     { sdkError: '429 request_too_large' }, { message: 'HTTP 413 request_too_large' },
@@ -3064,11 +3141,15 @@ describe('createContextOverflowRollover', () => {
     expect(deps.onRebuilt).not.toHaveBeenCalled();
   });
 
-  it('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery', async () => {
+  it.each([
+    'HTTP 413 request_too_large: request body exceeds 33554432 bytes',
+    'Upstream rejected this request as too large.',
+    'request body too large: >73166403 bytes exceeds proxy limit of 33554432 bytes',
+  ])('excludes a newly queued companion message from handoff when preparing a Pi 413 recovery: %s', async sdkError => {
     const source = [
       msg('user', 'Compare screenshots', 'u1'),
       { ...msg('tool_result', { content: [{ type: 'text', text: 'First screenshot read' }, { type: 'image', data: 'IMG_BYTES_1' }] }, 'tr1'), toolUseId: 'read-1' },
-      msg('error', { sdkError: 'HTTP 413 request_too_large: request body exceeds 33554432 bytes' }, 'e1'),
+      msg('error', { sdkError }, 'e1'),
       msg('user', 'Continue with summary', 'queued-1'),
     ];
     const deps = makeDeps(source, 'pi');
@@ -3497,6 +3578,192 @@ describe('createContextOverflowRollover', () => {
 
   const compact413 = 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
     'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes, url: http://127.0.0.1:50626/responses';
+  const localBodyFailure = { reason: 'codex-local-request-body-limit',
+    message: 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes',
+    codexBodyLimitInputClientId: 'u1' };
+
+  it('prepares the same Codex task for a fresh text after a verified local request body rejection', async () => {
+    const failure = { ...localBodyFailure, errorStatus: 413, isTerminal: true };
+    const deps = makeDeps([
+      msg('user', 'Retained earlier work', 'old'),
+      msg('assistant', 'Previous result', 'a'),
+      msg('user', 'Review the recordings', 'u1', 1),
+      msg('error', failure, 'e1', 2),
+      msg('user', 'Continue with the text summary', 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+
+    await expect(rollover.tryRecover('s1', failure)).resolves.toBe(false);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    await expect(rollover.prepareUnhealthySession('s1', 'u2')).resolves.toBe(false);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined, { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Previous result'),
+      expect.objectContaining({ sourceUserClientId: 'u2', expectedSdkSessionId: '/tmp/dead.jsonl' }), expect.any(AbortSignal));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.not.stringContaining('Continue with the text summary'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('recovers before persisting a verified short Codex input and prevents another rebuild', async () => {
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2')).resolves.toBe(false);
+    const next = () => rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined, { codexPlainTextFollowup: true });
+    await expect(next()).resolves.toBe(true);
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('Review the recordings'), 3);
+    deps.findLatestRebuildMeta.mockResolvedValue({ reason: 'context-overflow', sourceUserClientId: 'u2', createdAt: 3 });
+    await expect(next()).resolves.toBe(false);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['persisted', 'pending'] as const)('recovers a short Codex follow-up after an empty model-change marker with %s input', async form => {
+    const marker = msg('assistant', '', 'model-change:u1', 2);
+    marker.agentMeta = { modelChange: { fromModel: 'gpt-6-sol', toModel: 'gpt-6-astra', modelOnly: true } };
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      marker,
+      msg('error', localBodyFailure, 'e1', 3),
+      ...(form === 'persisted' ? [msg('user', 'Continue with the text summary', 'u2', 4)] : []),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined, { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Review the recordings'),
+      expect.objectContaining({ sourceUserClientId: 'u2' }), expect.any(AbortSignal));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.not.stringContaining('Continue with the text summary'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['SSH', 'remote executor', 'external owner', 'side effects', 'unknown 413', 'different input', 'missing input proof', 'attachment', 'long text'])(
+    'leaves local Codex body-limit recovery unchanged for %s', async (boundary) => {
+      const progress = boundary === 'side effects' ? [msg('tool_result', 'Saved the file', 't1')] : [];
+      const failure = boundary === 'unknown 413' ? { message: 'unexpected status 413: Payload Too Large' }
+        : { ...localBodyFailure, codexBodyLimitInputClientId: boundary === 'different input' ? 'old'
+          : boundary === 'missing input proof' ? undefined : 'u1' };
+      const input = boundary === 'attachment' ? { text: 'Continue', files: [{ name: 'fixture.mp3' }] }
+        : boundary === 'long text' ? 'a'.repeat(4097) : 'Continue';
+      const deps = makeDeps([msg('user', 'Review audio', 'u1'), ...progress, msg('error', failure, 'e1'), msg('user', input, 'u2')], 'codex');
+      const row = await deps.getSessionRow();
+      vi.mocked(deps.getSessionRow).mockResolvedValue(Object.assign(row, {
+        remoteHostId: boundary === 'SSH' ? 'fixture-ssh' : null,
+        agentDeviceId: boundary === 'remote executor' ? 'fixture-remote' : null,
+      }));
+      const rollover = createContextOverflowRollover({ ...deps, hasExternalRecoveryOwner: () => boundary === 'external owner' });
+      await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined, { codexPlainTextFollowup: true })).resolves.toBe(false);
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it('prepares a local Codex companion conversation after a verified local request body rejection', async () => {
+    const deps = makeDeps([
+      msg('user', 'Review the recordings', 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+    ], 'codex');
+    deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'canonical' });
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.any(String),
+      expect.objectContaining({ sourceUserClientId: 'u2' }), expect.any(AbortSignal));
+  });
+
+  it.each([
+    ['desktop', null, 'none', true, true],
+    ['bot', 'canonical', 'none', true, true],
+    ['plugin', null, 'none', false, false],
+    ['side-chat', null, 'none', false, false],
+    ['bot', 'thread', 'none', false, false],
+    ['bot', 'routine', 'none', false, false],
+    ['bot', 'group', 'none', false, false],
+    ['desktop', null, 'external', false, false],
+    ['desktop', null, 'managed', false, false],
+    ['desktop', null, 'remote', false, false],
+    ['desktop', null, 'device', false, false],
+  ] as const)('aligns local Codex body-limit guidance with recovery eligibility: %s %s %s', async (source, botRole, restriction, prepareExpected, eligible) => {
+    const deps = makeDeps([
+      msg('user', 'Review the recordings', 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+      msg('user', 'continue', 'u2', 3),
+    ], 'codex');
+    deps.getSessionRow.mockResolvedValue({
+      ...await deps.getSessionRow(),
+      source,
+      botRole,
+      ...(restriction === 'remote' ? { remoteHostId: 'remote-1' } : {}),
+      ...(restriction === 'device' ? { agentDeviceId: 'device-1' } : {}),
+    });
+    if (restriction === 'external') deps.hasExternalRecoveryOwner.mockReturnValue(true);
+    const unregister = restriction === 'managed'
+      ? registerLocalAgentVisibleRuntime('s1', 'native', async () => {}, vi.fn())
+      : undefined;
+    try {
+      const rollover = createContextOverflowRollover(deps);
+      await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+        { codexPlainTextFollowup: true })).resolves.toBe(prepareExpected);
+      expect(rollover.isLocalCodexBodyLimitRecoveryEligible('s1')).toBe(eligible);
+    } finally {
+      unregister?.();
+    }
+  });
+
+  it.each(['{"text":"continue","lang":"en"}', '{"text":""}'])('accepts plain JSON follow-up text stored as a string: %s', async content => {
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+      msg('user', content, 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+  });
+
+  it('accepts plain JSON follow-up text inside the persisted renderer envelope', async () => {
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+      msg('user', {
+        text: '{"answer":"continue"}', images: [], files: [], slashCommandRanges: [],
+      }, 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+  });
+
+  it.each(['serialized', 'parsed'] as const)('accepts clipboard plain text with pastedTextRanges as a Codex follow-up: %s', async form => {
+    const text = JSON.stringify({ notes: Array.from({ length: 24 }, (_, index) => index) }, null, 2);
+    const stored = {
+      text, images: [], files: [],
+      pastedTextRanges: [{ start: 0, end: text.length, display: 'Pasted text (26 lines)' }],
+    };
+    const deps = makeDeps([
+      msg('user', { text: 'Review the recordings', files: [{ name: 'fixture.mp3' }] }, 'u1', 1),
+      msg('error', localBodyFailure, 'e1', 2),
+      msg('user', form === 'serialized' ? JSON.stringify(stored) : stored, 'u2', 3),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+  });
+
+  it('independent review does not rebuild when the rejected Codex turn showed assistant output', async () => {
+    const deps = makeDeps([
+      msg('user', 'First input', 'u1'),
+      msg('assistant', 'Already shown to the user', 'a1'),
+      msg('error', localBodyFailure, 'e1'),
+    ], 'codex');
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareUnhealthySession('s1', 'u2', false, undefined, undefined,
+      { codexPlainTextFollowup: true })).resolves.toBe(false);
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
 
   const budgetMessage = 'Request text exceeds the local 32 MiB request budget after image recovery.';
   const compactFailures = [

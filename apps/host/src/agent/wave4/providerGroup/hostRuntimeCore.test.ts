@@ -20,7 +20,7 @@ function harness(t: TestContext) {
   const captured = { runtime: [] as HostProviderGroupRuntimeDeps[], command: [] as HostProviderGroupCommandSources[], warnings: [] as string[], poolViews: [] as string[] };
   const scheduled = {
     probes: [] as ((sessionId: string) => boolean)[], running: new Set<string>(), cooling: [] as string[], coolingFails: false,
-    prepared: [] as string[], recovered: [] as string[][], accountListeners: new Set<unknown>(),
+    prepared: [] as string[], recovered: [] as string[][], refreshed: [] as number[], accountListeners: new Set<unknown>(),
   };
   const invalidated: string[] = [];
   const guestAccess = {
@@ -124,7 +124,7 @@ function harness(t: TestContext) {
     createCommand(command) {
       captured.command.push(command);
       const owner = captured.command.length;
-      return { command: async () => null, close: async () => {}, captureShareRecovery: () => async ids => { scheduled.recovered.push([`owner ${owner}`, ...ids]); } };
+      return { command: async () => null, close: async () => {}, startFastPolicyRefresh: () => { scheduled.refreshed.push(owner); }, captureShareRecovery: () => async ids => { scheduled.recovered.push([`owner ${owner}`, ...ids]); } };
     },
     warn: code => { captured.warnings.push(code); },
   };
@@ -195,6 +195,18 @@ test('each owner keeps its own rebalance decisions, shared by its command and bu
   assert.notEqual(second.rebalance, first.rebalance);
   assert.equal(h.captured.command[1]!.rebalance, second.rebalance);
   assert.equal(second.rebalance.take('s1', 'm1'), null);
+});
+
+test('each owner starts sending its group Fast policies again on its own, once', async t => {
+  const h = harness(t);
+  const runtime = createProviderGroupHostRuntime(h.sources);
+  assert.ok(runtime.current());
+  assert.ok(runtime.providerGroupCommand());
+  assert.deepEqual(h.scheduled.refreshed, [1]);
+  h.retire();
+  await runtime.drained();
+  assert.ok(runtime.current());
+  assert.deepEqual(h.scheduled.refreshed, [1, 2]);
 });
 
 test('each owner gets its own quota refresh, which is refused once that owner retires', async t => {

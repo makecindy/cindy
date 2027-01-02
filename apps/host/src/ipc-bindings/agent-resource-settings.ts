@@ -15,9 +15,10 @@ interface AgentResourceWire {
   processPriority: 'normal' | 'low' | 'lowest';
   capToolchainThreads: boolean;
   maxDelegationDepth?: number;
+  saveWhenPowerIsShort?: boolean;
   isCustomized: boolean;
   customizedKeys: string[];
-  defaults: { maxConcurrentCommands: number; processPriority: 'normal' | 'low' | 'lowest'; capToolchainThreads: boolean; maxDelegationDepth?: number };
+  defaults: { maxConcurrentCommands: number; processPriority: 'normal' | 'low' | 'lowest'; capToolchainThreads: boolean; maxDelegationDepth?: number; saveWhenPowerIsShort?: boolean };
 }
 
 const AGENT_RESOURCE_VALUES_FIELDS = {
@@ -25,6 +26,7 @@ const AGENT_RESOURCE_VALUES_FIELDS = {
   processPriority: 'required',
   capToolchainThreads: 'required',
   maxDelegationDepth: 'optional',
+  saveWhenPowerIsShort: 'optional',
 } as const satisfies ResultFields<AgentResourceWire['defaults']>;
 
 const AGENT_RESOURCE_WIRE_FIELDS = {
@@ -32,6 +34,7 @@ const AGENT_RESOURCE_WIRE_FIELDS = {
   processPriority: 'required',
   capToolchainThreads: 'required',
   maxDelegationDepth: 'optional',
+  saveWhenPowerIsShort: 'optional',
   isCustomized: 'required',
   customizedKeys: 'required',
   defaults: 'required',

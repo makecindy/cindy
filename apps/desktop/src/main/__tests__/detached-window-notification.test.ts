@@ -159,6 +159,9 @@ vi.mock('@/lib/localSessionReadFlight', () => ({
 
 import * as service from '../notificationService';
 import { markSessionNeedsAttention } from '../appBadgeService';
+import { sendMobileSessionNotify } from '../device-link';
+import { drainPersistQueue } from '../messagePersistBroadcaster.desktop';
+import { forgetInputHandoffNotice, notifyInputHandoffOnce } from '../im/shared/inputHandoffChannelNotice';
 import * as deepLink from '../deepLink';
 import * as secondary from '../secondaryWindowRegistry';
 import * as renderer from '../../renderer/lib/sessionEventNotification';
@@ -286,15 +289,25 @@ function freshWorld() {
   return { service, deepLink, secondary, renderer };
 }
 
-function initService(mainWindow: FakeWindow) {
+function initService(
+  mainWindow: FakeWindow,
+  options: {
+    feishuOwnerOpenId?: string | null;
+    pendingInteractionAlert?: service.NotificationServiceDeps['pendingInteractionAlert'];
+  } = {},
+) {
+  const sendText = vi.fn(async () => ({ messageId: 'm1' }));
+  const sendMarkdownText = vi.fn(async () => ({ messageId: 'm2' }));
   service.initNotificationService({
     getWindow: () => mainWindow as never,
+    ...(options.pendingInteractionAlert ? { pendingInteractionAlert: options.pendingInteractionAlert } : {}),
     feishuIm: {
-      getOwnerOpenId: () => null,
-      sendText: vi.fn(async () => ({ messageId: 'm1' })),
-      sendMarkdownText: vi.fn(async () => ({ messageId: 'm2' })),
+      getOwnerOpenId: () => options.feishuOwnerOpenId ?? null,
+      sendText,
+      sendMarkdownText,
     } as never,
   });
+  return { sendText, sendMarkdownText };
 }
 
 function installRendererBridge(rendererCalls: unknown[]) {
@@ -324,6 +337,8 @@ describe('detached window task notifications', () => {
   beforeEach(() => {
     testSeq += 1;
     vi.restoreAllMocks();
+    vi.mocked(sendMobileSessionNotify).mockClear();
+    vi.mocked(drainPersistQueue).mockImplementation(async () => undefined);
     state.instances.length = 0;
     state.handlers.clear();
     state.appFocus.mockClear();
@@ -920,6 +935,207 @@ describe('detached window task notifications', () => {
     ]]);
     expect(main.__log.focus).toBe(0);
     expect(main.__log.sends).toEqual([]);
+  });
+
+  it('suppresses desktop, mobile push, and Feishu notifications while a focused detached window views the local task', async () => {
+    const { deepLink: link } = freshWorld();
+    const sessionId = sid('push-quiet');
+    const main = makeWindow('file:///app/index.html#/cc-agent/other', { focused: false });
+    const detached = makeWindow(`file:///app/index.html#/cc-agent/${sessionId}`, { focused: true });
+    link.setDeepLinkMainWindow(main as never);
+    registerWindow(detached, { bootSession: sessionId, bootDeviceId: null });
+    const feishu = initService(main, { feishuOwnerOpenId: 'ou_owner' });
+    const handler = state.handlers.get('notification:show-session-event')!;
+
+    for (const kind of ['done', 'error', 'needs-reply'] as const) {
+      await handler({ sender: { id: 1 } }, {
+        sessionId,
+        title: `Task ${kind}`,
+        kind,
+        channels: { desktop: true, mobile: true, feishu: true },
+      });
+      await flushAsync();
+    }
+
+    expect(state.instances).toHaveLength(0);
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(feishu.sendMarkdownText).not.toHaveBeenCalled();
+    expect(feishu.sendText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unfocused', { focused: false, visible: true, minimized: false }],
+    ['minimized', { focused: true, visible: true, minimized: true }],
+    ['hidden', { focused: true, visible: false, minimized: false }],
+  ] as const)('still sends desktop, mobile push, and Feishu notifications when the detached window is %s', async (_name, options) => {
+    const { deepLink: link } = freshWorld();
+    const sessionId = sid('push-not-viewing');
+    const main = makeWindow('file:///app/index.html#/cc-agent/other', { focused: false });
+    const detached = makeWindow(`file:///app/index.html#/cc-agent/${sessionId}`, options);
+    link.setDeepLinkMainWindow(main as never);
+    registerWindow(detached, { bootSession: sessionId, bootDeviceId: null });
+    const feishu = initService(main, { feishuOwnerOpenId: 'ou_owner' });
+    const handler = state.handlers.get('notification:show-session-event')!;
+
+    for (const kind of ['done', 'needs-reply'] as const) {
+      await handler({ sender: { id: 1 } }, {
+        sessionId,
+        title: `Task ${kind}`,
+        kind,
+        channels: { desktop: true, mobile: true, feishu: true },
+      });
+      await flushAsync();
+    }
+
+    expect(state.instances).toHaveLength(2);
+    expect(sendMobileSessionNotify).toHaveBeenCalledTimes(2);
+    expect(feishu.sendMarkdownText).toHaveBeenCalledTimes(2);
+  });
+
+  it('still delivers mobile push and Feishu needs-reply alerts when the focused detached window views another task', async () => {
+    const { deepLink: link } = freshWorld();
+    const sessionId = sid('other-task-needs-reply');
+    const main = makeWindow('file:///app/index.html#/cc-agent/other', { focused: false });
+    const detached = makeWindow('file:///app/index.html#/cc-agent/different-task', { focused: true });
+    link.setDeepLinkMainWindow(main as never);
+    registerWindow(detached, { bootSession: 'different-task', bootDeviceId: null });
+    const feishu = initService(main, {
+      feishuOwnerOpenId: 'ou_owner',
+      pendingInteractionAlert: () => ({
+        permission: { requestId: 'perm-1', toolName: 'Bash', summary: 'Run command' } as never,
+      }),
+    });
+    const handler = state.handlers.get('notification:show-session-event')!;
+
+    await handler({ sender: { id: 1 } }, {
+      sessionId,
+      title: 'Approval needed',
+      kind: 'needs-reply',
+      channels: { desktop: true, mobile: true, feishu: true },
+    });
+    await flushAsync();
+
+    expect(state.instances).toHaveLength(1);
+    expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId,
+      kind: 'needs-reply',
+      permission: expect.objectContaining({ requestId: 'perm-1' }),
+    }));
+    expect(feishu.sendMarkdownText).toHaveBeenCalledTimes(1);
+  });
+
+  it('still sends desktop, mobile push, and Feishu notifications when the focused detached window only shows task files', async () => {
+    const { deepLink: link } = freshWorld();
+    const sessionId = sid('files-view-push');
+    const main = makeWindow('file:///app/index.html#/cc-agent/other', { focused: false });
+    const files = makeWindow(`file:///app/index.html#/cc-agent/files/${sessionId}`, { focused: true });
+    link.setDeepLinkMainWindow(main as never);
+    registerWindow(files, { bootSession: sessionId, bootDeviceId: null });
+    const feishu = initService(main, { feishuOwnerOpenId: 'ou_owner' });
+    const handler = state.handlers.get('notification:show-session-event')!;
+
+    await handler({ sender: { id: 1 } }, {
+      sessionId,
+      title: 'Files task',
+      kind: 'needs-reply',
+      channels: { desktop: true, mobile: true, feishu: true },
+    });
+    await flushAsync();
+
+    expect(state.instances).toHaveLength(1);
+    expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+    expect(feishu.sendMarkdownText).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps remote device notifications untouched while a focused detached window views a local task with the same id', async () => {
+    const { deepLink: link } = freshWorld();
+    const sessionId = sid('remote-same-id-push');
+    const main = makeWindow('file:///app/index.html#/cc-agent/other', { focused: false });
+    const detached = makeWindow(`file:///app/index.html#/cc-agent/${sessionId}`, { focused: true });
+    link.setDeepLinkMainWindow(main as never);
+    registerWindow(detached, { bootSession: sessionId, bootDeviceId: null });
+    const feishu = initService(main, { feishuOwnerOpenId: 'ou_owner' });
+    const handler = state.handlers.get('notification:show-session-event')!;
+
+    await handler({ sender: { id: 1 } }, {
+      sessionId,
+      title: 'Remote task',
+      kind: 'done',
+      markAttention: false,
+      remoteDeviceId: 'remote-mac',
+      channels: { desktop: false, mobile: false, feishu: true },
+    });
+    await flushAsync();
+
+    expect(feishu.sendMarkdownText).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses desktop, mobile push, and Feishu notifications when the detached window gains focus during preview drain', async () => {
+    const { deepLink: link } = freshWorld();
+    const sessionId = sid('focus-during-drain');
+    const main = makeWindow('file:///app/index.html#/cc-agent/other', { focused: false });
+    const detached = makeWindow(`file:///app/index.html#/cc-agent/${sessionId}`, { focused: false });
+    link.setDeepLinkMainWindow(main as never);
+    registerWindow(detached, { bootSession: sessionId, bootDeviceId: null });
+    const feishu = initService(main, { feishuOwnerOpenId: 'ou_owner' });
+    let releaseDrain!: () => void;
+    vi.mocked(drainPersistQueue).mockImplementation(
+      () => new Promise<void>((resolve) => { releaseDrain = resolve; }),
+    );
+    const handler = state.handlers.get('notification:show-session-event')!;
+
+    await handler({ sender: { id: 1 } }, {
+      sessionId,
+      title: 'Draining task',
+      kind: 'done',
+      channels: { desktop: true, mobile: true, feishu: true },
+    });
+    await flushAsync();
+    detached.focus();
+    releaseDrain();
+    await flushAsync();
+
+    expect(state.instances).toHaveLength(0);
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(feishu.sendMarkdownText).not.toHaveBeenCalled();
+  });
+
+  it('suppresses input-handoff Feishu notifications while a focused detached window views the local task', async () => {
+    const { deepLink: link } = freshWorld();
+    const sessionId = sid('handoff-quiet');
+    const requestId = `req-${sessionId}`;
+    const main = makeWindow('file:///app/index.html#/cc-agent/other', { focused: false });
+    const detached = makeWindow(`file:///app/index.html#/cc-agent/${sessionId}`, { focused: false });
+    link.setDeepLinkMainWindow(main as never);
+    registerWindow(detached, { bootSession: sessionId, bootDeviceId: null });
+    const feishu = initService(main, { feishuOwnerOpenId: 'ou_owner' });
+    const handler = state.handlers.get('notification:show-session-event')!;
+
+    let resolveOwnership!: (handled: boolean) => void;
+    void notifyInputHandoffOnce(
+      sessionId,
+      requestId,
+      () => new Promise<boolean>((resolve) => { resolveOwnership = resolve; }),
+    );
+    try {
+      const pending = handler({ sender: { id: 1 } }, {
+        sessionId,
+        title: 'Handoff task',
+        kind: 'needs-reply',
+        markAttention: false,
+        inputHandoffRequestId: requestId,
+        channels: { desktop: false, mobile: false, feishu: true },
+      });
+      await flushAsync();
+      detached.focus();
+      resolveOwnership(false);
+      await pending;
+
+      expect(feishu.sendMarkdownText).not.toHaveBeenCalled();
+    } finally {
+      forgetInputHandoffNotice(sessionId, requestId);
+    }
   });
 });
 

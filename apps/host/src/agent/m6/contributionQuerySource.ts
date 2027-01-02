@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { User } from '../../../../desktop/src/shared/authUser.js';
+import { delistRequest } from '../../../../desktop/src/shared/pluginContributionContract.js';
 import type { MyPluginSummary } from '../../../../desktop/src/shared/pluginContributionContract.js';
 import type { MyPluginLocalInstallation, MyPluginLocalInstance } from '../../../../desktop/src/shared/pluginContributions.js';
 import { hasDeliveryNamespace, installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../../desktop/src/shared/pluginIdentity.js';
@@ -45,6 +46,7 @@ const inputs = {
     query: z.string().max(200), filter: z.enum(['all', 'pending', 'needs_action', 'published']), cursor,
   }).strict(),
   'plugin-contributions:detail': page,
+  'plugin-contributions:delist': delistRequest,
   'plugin-contributions:releases': page,
   'plugin-contributions:submission': z.object({ pluginId: id, submissionId: id }).strict(),
   'plugin-contributions:cancel-review': z.object({
@@ -266,6 +268,7 @@ export function createContributionQuerySource(sources: ContributionSources) {
     const executeQuery = async () => {
       const args = input.data;
       if ('query' in args) return query.listMyPlugins(args);
+      if ('expectedListingRevision' in args) return query.delistPlugin(args);
       if ('release' in args) return query.cancelPluginReview(args.pluginId, args.release);
       if ('submissionId' in args) return query.myPluginSubmission(args.pluginId, args.submissionId);
       if (channel === 'plugin-contributions:releases') return query.myPluginReleases(args.pluginId, args.cursor);

@@ -176,12 +176,12 @@ test('agent resource settings read without writing, write under the owner and st
   const h = await fixture(t);
   const before = tree(h.profile);
   const defaults = await h.invoke('maker:agent-resource-settings:get');
-  assert.deepEqual(defaults.defaults, { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false, maxDelegationDepth: 4 });
+  assert.deepEqual(defaults.defaults, { maxConcurrentCommands: Math.min(64, Math.max(2, Math.ceil(os.availableParallelism() / 2))), processPriority: 'low', capToolchainThreads: true, maxDelegationDepth: 4, saveWhenPowerIsShort: true });
   assert.equal(defaults.isCustomized, false);
   assert.deepEqual(tree(h.profile), before, 'a read must not create the settings file');
 
-  const written = await h.invoke('maker:agent-resource-settings:set', [{ key: 'maxConcurrentCommands', value: 4 }]);
-  assert.equal(written.maxConcurrentCommands, 4);
+  const written = await h.invoke('maker:agent-resource-settings:set', [{ key: 'maxConcurrentCommands', value: 63 }]);
+  assert.equal(written.maxConcurrentCommands, 63);
   assert.equal(written.isCustomized, true);
   assert.ok(written.customizedKeys.includes('maxConcurrentCommands'));
   assert.deepEqual(await h.invoke('maker:agent-resource-settings:get'), written, 'the read-only get answers what set answered');
@@ -192,7 +192,7 @@ test('agent resource settings read without writing, write under the owner and st
   await assert.rejects(h.invoke('maker:agent-resource-settings:set', [{ key: 'processPriority', value: 'low' }]), { code: 'PRECONDITION_FAILED' });
   assert.equal(fs.readFileSync(file, 'utf8'), onDisk, 'a hold must not change the file');
   const heldRead = await h.invoke('maker:agent-resource-settings:get');
-  assert.equal(heldRead.maxConcurrentCommands, 4, 'reads stay available during a hold');
+  assert.equal(heldRead.maxConcurrentCommands, 63, 'reads stay available during a hold');
   h.hold(false);
 
   await assert.rejects(h.invoke('maker:agent-resource-settings:set', [{ key: 'maxConcurrentCommands', value: 999 }]), { code: 'INVALID_PARAMS' });
@@ -393,9 +393,10 @@ test('agent resource settings get keeps an unreadable file byte for byte, during
   await assert.rejects(h.invoke('maker:agent-resource-settings:get'), { code: 'PRECONDITION_FAILED' });
   assert.equal(fs.readFileSync(file, 'utf8'), truncated, 'a read never repairs the file');
 
-  const repaired = await h.invoke('maker:agent-resource-settings:set', [{ key: 'processPriority', value: 'low' }]);
-  assert.equal(repaired.processPriority, 'low');
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { processPriority: 'low' });
+  const repaired = await h.invoke('maker:agent-resource-settings:set', [{ key: 'processPriority', value: 'lowest' }]);
+  assert.equal(repaired.processPriority, 'lowest');
+  const { maxConcurrentCommands, capToolchainThreads } = repaired.defaults;
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { maxConcurrentCommands, processPriority: 'lowest', capToolchainThreads });
   assert.deepEqual(await h.invoke('maker:agent-resource-settings:get'), repaired);
   h.assertNoMismatch();
 });

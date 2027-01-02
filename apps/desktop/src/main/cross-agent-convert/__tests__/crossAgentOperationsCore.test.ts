@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -144,4 +144,54 @@ it('rechecks the caller before returning a conversion summary even without step 
   current = false;
   result.resolve({ total: 1, successCount: 1, skippedCount: 0, failedCount: 0 });
   await rejected;
+});
+
+it('allows converting files inside the filesystem root while rejecting the root itself', async () => {
+  const realProject = await realpath(project);
+  const fsRoot = path.parse(realProject).root;
+  const sourceFile = path.join(realProject, 'CLAUDE.md');
+  const targetFile = path.join(realProject, 'AGENTS.md');
+  await writeFile(sourceFile, '# Rules\n');
+
+  const validItem: MigrationItem = {
+    id: 'agents-md:root-child',
+    kind: 'agents-md',
+    direction: 'to-codex',
+    label: 'rules',
+    source: sourceFile,
+    target: targetFile,
+  };
+  const rootTargetItem: MigrationItem = {
+    id: 'agents-md:root-self',
+    kind: 'agents-md',
+    direction: 'to-codex',
+    label: 'root',
+    source: sourceFile,
+    target: fsRoot,
+  };
+  const emitted: unknown[] = [];
+  const operations = createCrossAgentOperations({
+    emitStep: (_caller, event) => emitted.push(event),
+    detect: async () => ({ items: [validItem, rootTargetItem] }),
+    convert: async (accepted) => ({
+      total: accepted.length,
+      successCount: accepted.length,
+      skippedCount: 0,
+      failedCount: 0,
+    }),
+  });
+  const caller = { caller: 'renderer:root', assertCurrent() {} };
+  await operations.detect(caller, fsRoot, 'codex');
+
+  await expect(operations.convert(caller, [validItem, rootTargetItem])).resolves.toEqual({
+    total: 2,
+    successCount: 1,
+    skippedCount: 0,
+    failedCount: 1,
+  });
+  expect(emitted).toContainEqual({
+    itemId: rootTargetItem.id,
+    status: 'failed',
+    detail: '[OUTSIDE_PROJECT]',
+  });
 });

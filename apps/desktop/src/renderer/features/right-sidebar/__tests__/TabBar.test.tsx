@@ -24,6 +24,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({ useRemoteProjectS
 vi.mock('../lib/openSideChatTab', () => ({ canOpenSideChat: () => false, openSideChatTab: vi.fn() }));
 
 import { TabStrip } from '../TabBar';
+import {
+  applyBrowserAutomationFeedback,
+  resetBrowserAutomationFeedback,
+} from '../lib/browserAutomationFeedback';
 import { requestRevealSessionTab } from '../globalTabs';
 import { TabGroupHostProvider } from '../tabGroupHost';
 import { unregisterTabKind } from '../registry';
@@ -477,5 +481,37 @@ describe('TabStrip 未知 kind 前向兼容(2026-07-09 React #130 事故回归)'
     );
     fireAux(pillFor(LABEL_UNKNOWN), 1);
     expect(onClose).toHaveBeenCalledWith('tab-future');
+  });
+});
+
+describe('TabStrip browser agent-controlling inner glow', () => {
+  afterEach(() => {
+    resetBrowserAutomationFeedback();
+  });
+
+  it('highlights only controlled web-browser tab pills and clears when control ends', () => {
+    renderStrip();
+    const webPill = pillFor(LABEL_WEB);
+    const filePill = pillFor(LABEL_FILE);
+
+    expect(webPill.getAttribute('data-agent-controlling')).toBeNull();
+    expect(webPill.className).not.toContain('rsb-browser-tab-pill-controlling');
+
+    act(() => {
+      applyBrowserAutomationFeedback({ kind: 'control-state', tabId: 'tab-web', active: true });
+      applyBrowserAutomationFeedback({ kind: 'control-state', tabId: 'tab-file', active: true });
+    });
+
+    expect(webPill.getAttribute('data-agent-controlling')).toBe('true');
+    expect(webPill.className).toContain('rsb-browser-tab-pill-controlling');
+    expect(filePill.getAttribute('data-agent-controlling')).toBeNull();
+    expect(filePill.className).not.toContain('rsb-browser-tab-pill-controlling');
+
+    act(() => {
+      applyBrowserAutomationFeedback({ kind: 'control-state', tabId: 'tab-web', active: false });
+    });
+
+    expect(webPill.getAttribute('data-agent-controlling')).toBeNull();
+    expect(webPill.className).not.toContain('rsb-browser-tab-pill-controlling');
   });
 });

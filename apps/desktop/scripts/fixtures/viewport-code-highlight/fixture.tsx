@@ -17,7 +17,7 @@ function buildOversizedListMarkdown(itemCount: number): string {
   for (let i = 0; i < itemCount; i += 1) {
     lines.push(`- sample_item_${i + 1}: synthetic checklist row`);
   }
-  return lines.join('\n');
+  return lines.slice(0, 4).join('\r') + '\r\n' + lines.slice(4).join('\n');
 }
 
 mountPage({

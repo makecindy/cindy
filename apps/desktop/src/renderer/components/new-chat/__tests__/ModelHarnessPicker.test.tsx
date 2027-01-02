@@ -257,6 +257,23 @@ describe('model harness choices', () => {
     expect(match()).toEqual([byokId, 'personal-messages', 'byok', 'xai~acct']);
   });
 
+  it('shows the Antigravity harness instead of the subscription brand for a routed model', () => {
+    const onSelect = vi.fn();
+    const engine: PluginEngineChoice = {
+      key: 'fixture:agy', providerId: 'acp-plugin:fixture:agy', ghostId: 'fixture', harnessId: 'agy',
+      name: 'Google Gemini', harnessBrand: 'antigravity', availability: { state: 'available' },
+      models: [], permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+      hostModelRouting: { protocols: ['google-generative-ai'] },
+    };
+    render(<ModelHarnessPicker entry={entry()} value="pi" onChange={vi.fn()}
+      pluginHarnesses={[{ engine, active: false, onSelect }]} />);
+    const choice = screen.getByRole('button', { name: 'Antigravity' });
+    expect(choice.textContent).toBe('Antigravity');
+    expect(choice.title).toBe('Antigravity');
+    fireEvent.click(choice);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
   it('renders and selects compatible host-routed plugin harnesses alongside built-in engines', () => {
     const onChange = vi.fn();
     const onSelectPlugin = vi.fn();

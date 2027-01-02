@@ -845,6 +845,212 @@ describe('resolveBoundScheduleModelGroup', () => {
     const allowed = resolve.mock.calls[0]?.[1]?.autoSwitchCandidate;
     expect(candidates.map(candidate => allowed?.(candidate))).toEqual([false, false, true, false]);
   });
+
+  it('stops warm-reusing a round-2 source below reservePercent, switches to a healthy peer, blocks when all peers are below reserve, and keeps sources above reserve', async () => {
+    const reserveRoute: ModelGroupRoute = {
+      ...workerRoute(),
+      reservePercent: 20,
+    };
+    const config: ModelGroupsConfig = { routes: [reserveRoute] };
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-reserve-1',
+    });
+    const round2Target: BoundScheduleTargetSnapshot = {
+      source: 'user',
+      agentKind: 'codex',
+      providerId: 'openai-a',
+      model: 'gpt-6.2-sol',
+      agentDeviceId: null,
+      sdkSessionId: 'sdk-reserve-1',
+      lastTurnEndedAt: NOW - 30_000,
+      contextTokens: 20_000,
+      scheduledModelBaseline: baseline,
+    };
+    const views: ProviderView[] = [
+      {
+        id: 'openai-a',
+        name: 'OpenAI A',
+        source: 'user',
+        connected: true,
+        agents: ['codex'],
+        routing: { codex: { enabled: true } },
+        models: { codex: [{ id: 'gpt-6.2-sol', name: 'gpt-6.2-sol', mode: 'chat', contextWindow: 200_000 }] },
+      } as unknown as ProviderView,
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        source: 'user',
+        connected: true,
+        agents: ['claude-code'],
+        routing: { 'claude-code': { enabled: true } },
+        models: { 'claude-code': [{ id: 'claude-sonnet-4-6', name: 'claude-sonnet-4-6', mode: 'chat', contextWindow: 200_000 }] },
+      } as unknown as ProviderView,
+    ];
+    const windowWithUsed = (usedPercent: number) => [{
+      usedPercent,
+      resetAtMs: NOW + 7 * 24 * 3_600_000,
+      windowMs: 7 * 24 * 3_600_000,
+    }];
+    const runWithUsage = async (openaiUsed: number, anthropicUsed: number) => {
+      const resolver = createModelGroupResolver({
+        config: () => config,
+        scope: () => 'test-scope',
+        views: async () => views,
+        agents: () => ['codex', 'claude-code'],
+        harnessInstalled: async () => true,
+        quotaWindows: async () => new Map([
+          ['openai-a', windowWithUsed(openaiUsed)],
+          ['anthropic', windowWithUsed(anthropicUsed)],
+        ]),
+        now: () => NOW,
+      });
+      const resolveSpy = vi.spyOn(resolver, 'resolve');
+      const result = await resolveBoundScheduleModelGroup(
+        {
+          config: () => config,
+          now: () => NOW,
+          readPermanentBinding: async () => ({ type: 'route', id: 'expert' }),
+          candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
+          resolve: (request, limits) => resolver.resolve(request, limits),
+        },
+        {
+          sessionId: 'sess-reserve',
+          groupId: 'worker',
+          target: round2Target,
+          localOnly: false,
+        },
+      );
+      return { result, resolveSpy };
+    };
+
+    const switched = await runWithUsage(95, 10);
+    expect(switched.result).toMatchObject({
+      kind: 'route',
+      route: {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        agentDeviceId: null,
+      },
+    });
+    expect(switched.resolveSpy).toHaveBeenCalledTimes(1);
+
+    const atBoundary = await runWithUsage(80, 10);
+    expect(atBoundary.result).toMatchObject({
+      kind: 'route',
+      route: {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        agentDeviceId: null,
+      },
+    });
+    expect(atBoundary.resolveSpy).toHaveBeenCalledTimes(1);
+
+    const blocked = await runWithUsage(95, 95);
+    expect(blocked.result).toEqual({
+      kind: 'unavailable',
+      groupName: 'Worker',
+      message: 'Route unavailable: {"name":"Worker","reasons":["belowReserve"]}',
+    });
+    expect(blocked.resolveSpy).toHaveBeenCalledTimes(1);
+
+    const kept = await runWithUsage(40, 10);
+    expect(kept.result).toEqual({
+      kind: 'route',
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+      },
+    });
+    expect(kept.resolveSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips warm reuse when inner pool quota falls below candidate reservePercent', async () => {
+    const baseline = JSON.stringify({
+      agentKind: 'claude-code',
+      providerId: 'anthropic',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: null,
+      scopeId: 'scope-inner-reserve-1',
+    });
+    const config: ModelGroupsConfig = {
+      routes: [
+        workerRoute([
+          { agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6.2-sol', reservePercent: 20 },
+          { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+        ]),
+      ],
+    };
+    const innerLow = makePorts({
+      config,
+      facts: [
+        {
+          available: true,
+          modelName: 'gpt-6.2-sol',
+          sourceName: 'OpenAI A',
+          providerType: 'openai',
+          contextWindow: 200_000,
+          windows: null,
+          inner: { limited: false, urgency: null, fiveHourTight: false, headroom: 15, minWindowLeft: 15 },
+        },
+        {
+          available: true,
+          modelName: 'claude-sonnet-4-6',
+          sourceName: 'Anthropic',
+          providerType: 'anthropic',
+          contextWindow: 200_000,
+          windows: null,
+        },
+      ],
+      resolveResult: {
+        outcome: 'routed',
+        groupName: 'Worker',
+        route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+        modelName: 'claude-sonnet-4-6',
+        sourceName: 'Anthropic',
+        why: 'order',
+        quota: null,
+        trace: [],
+        decisionId: 'dec-inner-reserve-2',
+      },
+    });
+    expect(await resolveBoundScheduleModelGroup(innerLow.ports, {
+      sessionId: 'sess-inner-reserve',
+      groupId: 'worker',
+      target: {
+        source: 'user',
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        agentDeviceId: null,
+        sdkSessionId: 'sdk-inner-reserve-1',
+        lastTurnEndedAt: NOW - 10_000,
+        scheduledModelBaseline: baseline,
+      },
+      localOnly: false,
+    })).toEqual({
+      kind: 'route',
+      route: {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        agentDeviceId: null,
+      },
+      decisionId: 'dec-inner-reserve-2',
+    });
+    expect(innerLow.resolve).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('createModelGroupResolver scheduled ACP admission', () => {

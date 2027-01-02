@@ -108,10 +108,8 @@ describe('waiting goal controls', () => {
   });
 
   it('keeps a remote client wake on the device tunnel', async () => {
-    const invoke = vi
-      .fn()
-      .mockResolvedValueOnce({ ...waiting, sessionId: 'remote' })
-      .mockResolvedValue({ ok: true });
+    const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) =>
+      channel === 'maker:goal:resume' ? { ok: true } : { ...waiting, sessionId: 'remote' });
     const resumeGoal = vi.fn();
     vi.stubGlobal('window', {
       electronAPI: { hostClientMode: true, maker: { resumeGoal }, deviceLink: { invoke } },
@@ -121,7 +119,7 @@ describe('waiting goal controls', () => {
       render(createElement(GoalIndicator, { sessionId: 'remote' }));
       await act(async () => {});
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
-      expect(invoke).toHaveBeenLastCalledWith('peer', 'maker:goal:resume', ['remote']);
+      expect(invoke).toHaveBeenCalledWith('peer', 'maker:goal:resume', ['remote']);
       expect(resumeGoal).not.toHaveBeenCalled();
     } finally {
       cleanup();
@@ -145,7 +143,7 @@ describe('waiting goal controls', () => {
     expect(resumeGoal).toHaveBeenCalledWith('A');
     await act(async () => gate.reject(new Error('[UNSUPPORTED_CAPABILITY] unavailable')));
     expect(error).toHaveBeenCalledWith('logic.errors.remoteCapabilityUnavailable');
-    await act(async () => fireEvent.click(wake));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'goal.wake' })));
     expect(resumeGoal).toHaveBeenCalledTimes(2);
     update({ ...waiting, waitingSince: null });
     expect(screen.queryByRole('button', { name: 'goal.wake' })).toBeNull();
@@ -275,6 +273,36 @@ it.each([
     expect(screen.queryByText('goal.status.blocked')).toBeNull();
   },
 );
+
+it.each([
+  ['goal.pause', 'pauseGoal', 'goal.status.paused'],
+  ['goal.clear', 'clearGoal', null],
+] as const)('%s changes the goal before the host answers and brings it back when refused', async (button, action, shown) => {
+  vi.spyOn(toast, 'error').mockReturnValue('error');
+  const gate = Promise.withResolvers<{ ok: boolean }>();
+  const running = goal('A', 'Goal A');
+  let stored: GoalStatusPayload | null = running;
+  const change = vi.fn().mockReturnValueOnce(gate.promise).mockImplementationOnce(async () => {
+    stored = shown ? { ...running, status: 'paused' } : null;
+    return { ok: true };
+  });
+  vi.stubGlobal('window', { electronAPI: { maker: {
+    getGoalStatus: async () => stored, onGoalStatusChanged: () => () => {}, [action]: change,
+  } } });
+  render(createElement(GoalIndicator, { sessionId: 'A' }));
+  await act(async () => {});
+  const expectChanged = () => {
+    expect(screen.queryByText('goal.status.active')).toBeNull();
+    if (shown) expect(screen.getByText(shown)).toBeTruthy();
+  };
+  fireEvent.click(screen.getByRole('button', { name: button }));
+  expectChanged();
+  await act(async () => gate.reject(new Error('offline')));
+  expect(screen.getByText('goal.status.active')).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
+  expectChanged();
+  expect(change).toHaveBeenCalledTimes(2);
+});
 
 describe('useGoalStatus session switch', () => {
   it('clears the previous goal synchronously when sessionId changes, before the new fetch resolves', async () => {

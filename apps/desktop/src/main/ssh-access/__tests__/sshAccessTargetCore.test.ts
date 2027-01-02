@@ -62,11 +62,12 @@ afterEach(async () => {
   await fs.rm(path.dirname(h.home), { recursive: true, force: true });
 });
 
-function makeTarget(platform = 'linux'): SshAccessTarget {
+function makeTarget(platform = 'linux', profileKey = 'profileA', retired: string[] = []): SshAccessTarget {
   const target = createSshAccessTarget({
     platform,
     homeDir: () => h.home,
-    profileKey: 'profileA',
+    profileKey,
+    retiredProfileKeys: () => retired,
     ownerScope: () => (h.owner ? `cloud:${h.owner}:1` : null),
     recordPath: () => (h.owner ? path.join(h.userData, 'owners', h.owner, 'ssh-access.json') : null),
     managedCloudInstance: () => false,
@@ -182,6 +183,31 @@ describe('SSH access target: effective setting', () => {
     await target.setEnabled(null);
     expect(await readText(cloudFile())).toContain(KEY_A);
     expect(await readText(userFile())).toBeNull();
+  });
+
+  it.each([false, true])('ends access through keys a retired profile left behind: cloud guest %s', async (cloudGuest) => {
+    h.cloudGuest = cloudGuest;
+    h.settings = { ...h.settings, sshAccessEnabled: true };
+    const file = cloudGuest ? cloudFile() : userFile();
+    const before = makeTarget('linux', 'old');
+    await before.activate();
+    await enroll(before, 'laptop', KEY_A);
+    await before.addManualKey(KEY_B);
+    before.deactivate();
+    const left = await readText(file);
+
+    const target = makeTarget('linux', 'new', ['old']);
+    await target.activate();
+    expect(await readText(file)).toBe(left!.replaceAll('access old', 'access new'));
+    expect(h.terminated).toEqual([]);
+    await target.removeDevice('laptop');
+    expect(await readText(file)).not.toContain(KEY_A);
+    expect(h.terminated).toEqual([[FP_A]]);
+
+    await fs.writeFile(file, left!);
+    await target.signedOut();
+    expect(await readText(file)).toBe(cloudGuest ? `${CLOUD_GUEST_FILE_MARKER}\n` : '');
+    expect(h.terminated).toEqual([[FP_A], [FP_B, FP_A].sort()]);
   });
 
   it('reports Windows as unsupported and never writes there', async () => {

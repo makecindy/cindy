@@ -1,8 +1,66 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { listRunningSessions } from '../sessions.mjs';
 import { createHostSessionActivityTracker } from './session-status-activity.ts';
 import { setSilencedRunProbe } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
 import { SILENCED_RELAY_HOLD_MAX_MS } from '../../../desktop/src/main/agent-island/silencedRelayHold.ts';
+
+test('Host keeps the unread completion without a runtime in v2 until it is read', async t => {
+  let now = 1_000;
+  const tracker = createHostSessionActivityTracker({ emit: () => {}, now: () => now });
+  t.after(() => tracker.dispose());
+  const options = { summary: true, snapshotVersion: 2 };
+  const snapshot = (live = [], opts = options, provisioning = []) => listRunningSessions(
+    { listActiveSessions: () => live }, opts, tracker.getSessionActivityMap, () => provisioning, tracker.getPublishableActivityMap,
+  );
+  const runtime = { id: 'a', agentKind: 'codex', isTurnRunning: () => false };
+  tracker.handleEvent({ sessionId: 'a', event: { type: 'status', data: { isRunning: true } } });
+  tracker.handleEvent({ sessionId: 'a', event: { type: 'done', data: {} } });
+  const token = tracker.getSessionActivity('a')?.completionToken;
+  assert.ok(token);
+  now += 31 * 60_000;
+  assert.equal(snapshot([runtime]).sessions.length, 1);
+  assert.deepEqual(snapshot([], { summary: true }), []);
+  const failed = snapshot([], options, [{ sessionId: 'a', status: 'failed', startedAt: now }]);
+  assert.deepEqual(failed.sessions.map(row => row.activityPhase), ['error']);
+  const rows = snapshot().sessions;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].sessionId, 'a');
+  assert.equal(rows[0].isTurnRunning, false);
+  assert.equal(rows[0].activityAttention, true);
+  assert.equal(rows[0].activityPhase, 'completed');
+  assert.equal(rows[0].activityCompletionToken, token);
+  await tracker.acknowledgeRead('a', 'explicit', token);
+  assert.deepEqual(snapshot().sessions, []);
+});
+
+test('Host retains unread completions without runtimes after a day and excludes archived tasks', t => {
+  let now = 1_000;
+  const tracker = createHostSessionActivityTracker({
+    emit: () => {}, now: () => now, isSessionMuted: id => id === 'muted',
+  });
+  t.after(() => tracker.dispose());
+  for (const sessionId of ['muted', 'archived', 'ordinary']) {
+    tracker.handleEvent({ sessionId, event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId, event: { type: 'done', data: {} } });
+  }
+  tracker.handleEvent({ type: 'session_changed', sessionId: 'archived', patch: { status: 'archived' } });
+  const snapshot = () => listRunningSessions({ listActiveSessions: () => [] },
+    { summary: true, snapshotVersion: 2 }, tracker.getSessionActivityMap, undefined, tracker.getPublishableActivityMap);
+  const checkUnread = () => {
+    const replayed = [];
+    tracker.replay(activity => replayed.push(activity));
+    const unread = replayed.filter(row => row.phase === 'completed' && row.attention);
+    assert.deepEqual(unread.map(row => row.sessionId).sort(), ['muted', 'ordinary']);
+    assert.deepEqual(
+      new Map(snapshot().sessions.map(row => [row.sessionId, row.activityCompletionToken])),
+      new Map(unread.map(row => [row.sessionId, row.completionToken])),
+    );
+  };
+  checkUnread();
+  now += 24 * 60 * 60_000;
+  checkUnread();
+});
 
 test('Host session activity tracker emits running, interaction, completed, and read-clear transitions', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -647,6 +705,9 @@ test('Host session activity expires unread error attention after 4 hours and bro
     assert.equal(emitted.at(-1)?.phase, 'error');
     assert.equal(emitted.at(-1)?.attention, true);
     assert.equal(emitted.at(-1)?.lastActivityAtMs, now);
+    const released = () => listRunningSessions({ listActiveSessions: () => [] },
+      { summary: true, snapshotVersion: 2 }, tracker.getSessionActivityMap, undefined, tracker.getPublishableActivityMap).sessions;
+    assert.equal(released()[0]?.activityLastActivityAtMs, failedAt);
     now += SESSION_ERROR_ATTENTION_TTL_MS - 1;
     tracker.handleEvent({ sessionId: 's-host-err', event: {
       type: 'tool_result',
@@ -662,9 +723,11 @@ test('Host session activity expires unread error attention after 4 hours and bro
     const replayed = [];
     tracker.replay(payload => replayed.push(payload));
     assert.equal(replayed.at(-1)?.lastActivityAtMs, failedAt);
+    assert.equal(released()[0]?.activityLastActivityAtMs, failedAt);
 
     now += 1;
     assert.equal(tracker.getSessionActivity('s-host-err'), null);
+    assert.deepEqual(released(), []);
     assert.ok(scheduled);
     scheduled.fn();
 

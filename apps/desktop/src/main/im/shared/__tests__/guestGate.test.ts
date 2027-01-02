@@ -50,11 +50,35 @@ describe('personal guest gate', () => {
     const key = (botId: string, buddy: string) =>
       'companion.' + createHash('sha256').update(JSON.stringify([botId, buddy])).digest('hex');
     writePersonalChannelChoice('feishu', { companionBotId: 'buddy-b' }, otherRoot);
+    writePersonalChannelChoice('telegram', { companionBotId: 'buddy-tg' }, otherRoot);
     expect(imCompanionChatSettingsBotId('feishu', 'cli_bot', otherRoot)).toBe(key('cli_bot', 'buddy-b'));
     expect(imChatMemberSettingsBotId('feishu', 'cli_bot', otherRoot)).toBe(key('cli_bot', 'buddy-b'));
-    expect(imChatMemberSettingsBotId('telegram', 'cli_bot', otherRoot)).toBe('cli_bot');
+    expect(imChatMemberSettingsBotId('telegram', 'cli_bot', otherRoot)).toBe(key('cli_bot', 'buddy-tg'));
     expect(imCompanionChatSettingsBotId('feishu', 'cli_bot')).toBe('cli_bot');
     expect(imChatMemberSettingsBotId('feishu', 'cli_bot')).toBe('cli_bot');
+  });
+
+  it('scopes dedicated companion guest gate per companionBotId and lets iMessage DMs pass through', async () => {
+    const companionKey = 'companion.' + createHash('sha256').update(JSON.stringify(['cli_bot', 'buddy-c'])).digest('hex');
+    writeImChatSettings('feishu', companionKey, 'oc_g1', { members: true }, '群');
+    const gateC = createPersonalGuestGate('feishu', () => 'paused', { companionBotId: 'buddy-c' });
+    const gateD = createPersonalGuestGate('feishu', () => 'paused', { companionBotId: 'buddy-d' });
+    expect(await gateC.admit(event(false), vi.fn())).toBe(true);
+    expect(await gateD.admit(event(false), vi.fn())).toBe(false);
+
+    const imessageGate = createPersonalGuestGate('imessage', () => 'paused', { companionBotId: 'buddy-c' });
+    const dmEvent: IMMessageEvent = {
+      channelName: 'imessage',
+      senderId: 'any;-;guest@example.com',
+      chatId: 'any;-;guest@example.com',
+      contextId: 'imsg_bot',
+      messageId: 'im_1',
+      text: 'hi',
+      speaker: { id: 'guest@example.com', name: 'Guest', isOwner: false },
+      attachments: [],
+      unsupported: [],
+    };
+    expect(await imessageGate.admit(dmEvent, vi.fn())).toBe(true);
   });
 
   it('没勾「群成员也能提问」的群不回答成员', async () => {

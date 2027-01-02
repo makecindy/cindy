@@ -26,6 +26,7 @@ const repoTemplate = new TestDirectoryTemplate('xdt-codex-restore-', async (dir)
   await gitExec(['config', 'user.name', 'XDT Test'], dir);
   await gitExec(['config', 'commit.gpgsign', 'false'], dir);
   await gitExec(['config', 'core.autocrlf', 'false'], dir);
+  await gitExec(['config', 'core.hooksPath', '.git/hooks'], dir);
 });
 
 async function initRepo(): Promise<string> {

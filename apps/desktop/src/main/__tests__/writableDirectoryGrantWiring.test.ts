@@ -61,8 +61,9 @@ describe('writable directory grant wiring', () => {
     const draft = read('renderer/features/cc-agent/NewMakerDraftRoute.tsx');
     expect(draft).toContain('const localDraftSessionIdRef = useRef(provisionalDraftTaskIdForCurrentOwner() ?? makeDraftSessionId())');
     expect(draft).toContain('writableGrantScope={localDraftSessionIdRef.current}');
-    const localCreateIds = [...draft.matchAll(/const sessionId = prepareProvisionalDraftForSend\(([^;]+)\);/g)];
+    const localCreateIds = [...draft.matchAll(/const sessionId = (?:sharedSessionId \?\? )?prepareProvisionalDraftForSend\(([^;]+)\);/g)];
     expect(localCreateIds).toHaveLength(2);
+    expect(localCreateIds.map(([call]) => call.startsWith('const sessionId = sharedSessionId ?? '))).toEqual([false, true]);
     for (const [, args] of localCreateIds) {
       expect(args).toContain('id: localDraftSessionIdRef.current,');
       expect(args).toContain('writableDirs: effectiveWritableDirs,');

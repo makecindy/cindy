@@ -59,6 +59,7 @@ export function createHostSessionControl(ports: {
   commitSessionContextWindowBudget: SessionControlServiceDeps['commitSessionContextWindowBudget'];
   detachSessionModelGroup: SessionControlServiceDeps['detachSessionModelGroup'];
   assertLocalOrcaExecution?(sessionId: string, row: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>): Promise<void>;
+  authorizeSessionQueueRead?(targetSessionId: string, callerSessionId?: string): Promise<{ allowed: true } | { allowed: false; errorCode: 'NOT_AUTHORIZED'; message: string }>;
 }) {
   const guards = new WeakMap<AgentInputQueuedMessage, TaskActionDeliveryGuard>();
   const coordinator = (): AgentInputCoordinator => ports.input.orcaCoordinator();
@@ -179,8 +180,8 @@ export function createHostSessionControl(ports: {
     readSessionContextWindow: id => ports.readSessionContextWindow(id),
     commitSessionContextWindowBudget: params => ports.commitSessionContextWindowBudget(params),
     detachSessionModelGroup: (id, beforeMutation) => ports.detachSessionModelGroup(id, beforeMutation),
-    setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) =>
-      ports.runtime.commitSessionPermissionModeForControl(sessionId, mode, beforeMutation),
+    setSessionPermissionMode: ({ sessionId, mode, beforeMutation, reportUnsupportedPiPermissionMode }) =>
+      ports.runtime.commitSessionPermissionModeForControl(sessionId, mode, beforeMutation, reportUnsupportedPiPermissionMode),
     setSessionRuntime: params => ports.runtime.setSessionRuntimeForControl({ ...params,
       patch: typeof params.patch.agentDeviceId === 'string' && ports.isSelfDeviceId(params.patch.agentDeviceId)
         ? { ...params.patch, agentDeviceId: null }
@@ -344,7 +345,14 @@ export function createHostSessionControl(ports: {
         beforeMutation: before(check, params.beforeMutation),
         preserveLocalTaskActionBaseline: !params.beforeMutation,
       }), false, params.action === 'compact'),
-    listSessionQueue: (id: string) => read(id, async check => {
+    listSessionQueue: (id: string, callerSessionId?: string) => read(id, async check => {
+      if (ports.authorizeSessionQueueRead) {
+        const auth = await ports.authorizeSessionQueueRead(id, callerSessionId);
+        if (!auth.allowed) {
+          return { ok: false as const, errorCode: auth.errorCode, message: auth.message };
+        }
+        check();
+      }
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();
       const liveQueue = () => ports.input.profileHoldReason()

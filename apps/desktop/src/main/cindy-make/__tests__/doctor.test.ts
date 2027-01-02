@@ -118,6 +118,36 @@ describe('read-only personal-build diagnostics', () => {
     expect(JSON.stringify(report)).not.toContain('secret');
   });
 
+  it.each([
+    ['git version 1.9.5', 'incompatible'],
+    ['git version 2.34.1', 'incompatible'],
+    ['git version 2.35.9.windows.1', 'incompatible'],
+    ['git version 2.36.0', 'passed'],
+    ['git version 2.36.0.windows.1', 'passed'],
+    ['git version 2.38.0', 'passed'],
+    ['git version 2.39.5 (Apple Git-154)', 'passed'],
+    ['git version 2.55.0.windows.1', 'passed'],
+    ['git version 3.0.0', 'passed'],
+    ['git version unknown', 'failed'],
+  ])('enforces the Git 2.36 floor: %s → %s', async (stdout, status) => {
+    const env = environment();
+    const original = env.probe;
+    env.probe = vi.fn<MakeDoctorEnvironment['probe']>((name, args, signal) =>
+      name === 'git' && args[0] === '--version'
+        ? Promise.resolve({ status: 'ok', stdout })
+        : original(name, args, signal),
+    );
+    const report = await checkCindyMakeEnvironment('git-version', env, new AbortController().signal);
+    expect(report.checks.find((check) => check.id === 'git')?.status).toBe(status);
+    if (status !== 'passed') {
+      expect(report.checks.find((check) => check.id === 'gitLfs')).toMatchObject({
+        status: 'missing',
+        reason: 'dependency',
+      });
+      expect(env.probe).not.toHaveBeenCalledWith('git', ['lfs', 'version'], expect.anything());
+    }
+  });
+
   it('keeps requirement checks aligned with the repository manifest', () => {
     const manifest = JSON.parse(
       readFileSync(new URL('../../../../../../package.json', import.meta.url), 'utf8'),

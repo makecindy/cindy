@@ -19,6 +19,7 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
   type TextareaHTMLAttributes,
 } from 'react';
@@ -53,6 +54,10 @@ import { parseVoiceQuestionSelection, type VoiceQuestionBridge, type VoiceQuesti
 
 const ASK_USER_ANSWER_MAX_HEIGHT_PX = 148;
 const askAnswerMaxHeight = () => ASK_USER_ANSWER_MAX_HEIGHT_PX;
+
+function isImeComposingKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
 
 interface AutoGrowingAnswerTextareaProps extends Omit<
   TextareaHTMLAttributes<HTMLTextAreaElement>,
@@ -332,6 +337,25 @@ function AskUserQuestionForm({
     ? options.find((opt) => selectedLabels.has(opt.label))?.label ?? ''
     : '';
   const cardRef = useRef<HTMLElement | null>(null);
+  const optionPress = useRef<{ x: number; y: number } | null>(null);
+  const optionSelectionHandlers = {
+    onMouseDown(event: React.MouseEvent<HTMLElement>) {
+      optionPress.current = event.target instanceof HTMLInputElement
+        ? null
+        : { x: event.clientX, y: event.clientY };
+    },
+    onClickCapture(event: React.MouseEvent<HTMLElement>) {
+      const start = optionPress.current;
+      optionPress.current = null;
+      if (!start || !event.detail || (start.x === event.clientX && start.y === event.clientY)) return;
+      const row = event.currentTarget;
+      const selection = row.ownerDocument.getSelection();
+      if (selection && !selection.isCollapsed && row.contains(selection.anchorNode)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+  };
   const setCardNode = useCallback((node: HTMLElement | null) => {
     cardRef.current = node;
   }, []);
@@ -867,7 +891,22 @@ function AskUserQuestionForm({
       isBusy: () => dictationRef.current.isBusy || pendingVoiceStartRef.current,
       canStart: () => viewerState !== 'minimized' && hostVisible,
     });
-    const claim = (phase?: 'start' | 'tap' | 'end') => {
+    const claim = (phase?: 'start' | 'tap' | 'end' | 'cancel') => {
+      if (phase === 'cancel') {
+        const startedFromPress = voiceShortcutStartedPressRef.current;
+        voiceShortcutStartedPressRef.current = false;
+        if (!startedFromPress) return;
+        const hadPendingStart = pendingVoiceStartRef.current;
+        pendingVoiceStartRef.current = false;
+        if (
+          !hadPendingStart &&
+          dictationRef.current.state !== 'submitting' &&
+          dictationRef.current.state !== 'refining'
+        ) {
+          void dictationRef.current.cancel();
+        }
+        return;
+      }
       const now = performance.now();
       if (now - voiceShortcutAtRef.current < 250) return;
       voiceShortcutAtRef.current = now;
@@ -1390,7 +1429,8 @@ function AskUserQuestionForm({
                   e.preventDefault();
                   return;
                 }
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (isImeComposingKeyDown(e)) return;
+                if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   if (isMultiSelect) handleNext();
                   else handleCustomSubmit();
@@ -1781,13 +1821,13 @@ function AskUserQuestionForm({
               const optionText = (
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
+                    <div className="min-w-0 select-text break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
                       {displayLabel}
                     </div>
                     {recommended && <AskOptionRecommendationBadge />}
                   </div>
                   {opt.description && (
-                    <div className="mt-1 break-words text-13 text-[var(--ask-option-desc)] [overflow-wrap:anywhere]">
+                    <div className="mt-1 select-text break-words text-13 text-[var(--ask-option-desc)] [overflow-wrap:anywhere]">
                       {opt.description}
                     </div>
                   )}
@@ -1804,6 +1844,7 @@ function AskUserQuestionForm({
                   {idx > 0 && <div className="h-px bg-[var(--ask-option-divider)]" />}
                   {isMultiSelect ? (
                     <label
+                      {...optionSelectionHandlers}
                       className={cn(
                         rowClassName,
                         voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',
@@ -1825,6 +1866,7 @@ function AskUserQuestionForm({
                       type="button"
                       disabled={voiceLocked}
                       aria-pressed={singleSelectDraftMode ? selectedLabels.has(opt.label) : undefined}
+                      {...optionSelectionHandlers}
                       className={cn(
                         rowClassName,
                         voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',
@@ -1890,7 +1932,8 @@ function AskUserQuestionForm({
                     e.preventDefault();
                     return;
                   }
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  if (isImeComposingKeyDown(e)) return;
+                  if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     submitDirectAnswer();
                   }

@@ -46,6 +46,7 @@ export interface FeishuIMOptions {
   registerAsDefault?: boolean;
   directTopics?: () => boolean;
   guests?: boolean | ((chatId: string) => boolean);
+  prepareGuests?: () => Promise<void>;
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
   requestGuard?: FeishuRequestGuard;
@@ -87,6 +88,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       secretKeyPrefix: options.secretKeyPrefix ?? '',
       ipc: options.ipc !== false,
       ...(options.guests !== undefined ? { guests: options.guests } : {}),
+      prepareGuests: options.prepareGuests,
       directTopics: options.directTopics,
       shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
       redactRestErrors: options.redactRestErrors,
@@ -512,9 +514,17 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
+    opts?: { threadTs?: string; turn?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
+  }
+
+  beginOutboundTurn(userId: string, sourceMessageId?: string): string {
+    return outbound.beginRoundAnchor(userId, sourceMessageId);
+  }
+
+  endOutboundTurn(token: string): void {
+    outbound.endRoundAnchor(token);
   }
 
   resolveGroupTopicReplyAnchor(
@@ -939,6 +949,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   getBotAppId(): string | null {
     return wsClient.getCurrentBotAppId();
+  }
+
+  getQuestionAccountKey(): string | undefined {
+    return outbound.getBoundQuestionAccountKey();
   }
 
   setLifecycleAnnouncement(enabled: boolean): boolean {

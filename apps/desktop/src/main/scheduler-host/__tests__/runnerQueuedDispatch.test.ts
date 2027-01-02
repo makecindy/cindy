@@ -19,6 +19,7 @@ import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-acc
 import { isScheduleFailureSupersededBySession, scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
+import { remotePluginEngineNotice } from '../../remote-agent/controller/pluginEngineNotice';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/cindy-scheduler-test' } }));
@@ -52,6 +53,7 @@ import {
 } from '../../maker-ipc/scheduledModelSelection';
 import { createScheduledSessionBootstrap, ScheduledOwnerChangedError } from '../../maker-ipc/scheduledSessionBootstrap';
 import {
+  registerCodexScopedCustomProviderRoutes,
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
@@ -484,6 +486,7 @@ function createRunnerHarness(
     hookEnv?: MakerScheduleRunnerDeps['hookEnv'];
     modelGroupStart?: MakerScheduleRunnerDeps['modelGroupStart'];
     resolveBoundModelGroup?: MakerScheduleRunnerDeps['resolveBoundModelGroup'];
+    remoteSourceName?: MakerScheduleRunnerDeps['remoteSourceName'];
   } = {},
 ) {
   const logger = createLogger();
@@ -536,6 +539,7 @@ function createRunnerHarness(
     hookEnv: opts.hookEnv,
     modelGroupStart: opts.modelGroupStart,
     resolveBoundModelGroup: opts.resolveBoundModelGroup,
+    remoteSourceName: opts.remoteSourceName,
   });
   return {
     runner,
@@ -849,6 +853,31 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     } finally { begin.mockRestore(); match.mockRestore(); }
   });
 
+  it('releases a late-resolving Feishu delivery handle when signal aborts during preparation', async () => {
+    const delivery = await import('../feishuDelivery.js');
+    const match = vi.spyOn(delivery, 'scheduledFeishuTarget').mockReturnValue('official');
+    const release = vi.fn();
+    let resolveDelivery!: (value: { finish: () => Promise<undefined>; release: () => void }) => void;
+    const begin = vi.spyOn(delivery, 'beginScheduledFeishuDelivery').mockImplementation(
+      () => new Promise((resolve) => { resolveDelivery = resolve; }),
+    );
+    try {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: false });
+      const { runner } = createRunnerHarness(h.session, queue.deps);
+      const schedule = heartbeatSchedule();
+      runner.attachScheduler({ get: async () => schedule, isRunSilenced: () => false } as unknown as Scheduler);
+      const ctx = createFireContext();
+      const fire = runner.fire(schedule, ctx);
+      await vi.waitFor(() => expect(begin).toHaveBeenCalledOnce());
+      ctx.abortController.abort();
+      await expect(fire).rejects.toThrow();
+      expect(release).not.toHaveBeenCalled();
+      resolveDelivery({ finish: async () => undefined, release });
+      await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    } finally { begin.mockRestore(); match.mockRestore(); }
+  });
+
   it.each([
     { result: '  NO_REPLY  ', group: true, stop: true },
     { result: 'The literal NO_REPLY is documented', group: true, stop: false },
@@ -881,7 +910,19 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(prompt.includes('Reply with exactly NO_REPLY')).toBe(group);
       expect(prompt.includes('NO_REPLY would appear in chat')).toBe(!group);
       expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
-      if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      if (group) {
+        expect(finishCindy).toHaveBeenCalledExactlyOnceWith(
+          stop ? '' : result,
+          stop,
+          expect.objectContaining({
+            sessionId: 'bound-session',
+            inputClientId: 'client-1',
+            workingDir: null,
+            turnStartedAt: expect.any(Number),
+            turnEndedAt: expect.any(Number),
+          }),
+        );
+      }
       else expect(beginCindy).not.toHaveBeenCalled();
       if (stop) expect(notifier.notify).not.toHaveBeenCalled();
       else if (group) expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success', resultText: result, groupNeedsConfirmation: true });
@@ -1840,6 +1881,44 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     h.emit({ type: 'done', data: {} });
     expect(String(await outcome)).toContain('Scheduled model route changed');
     expect(admitPluginEngine).toHaveBeenCalledOnce();
+    expect(ctx.onTurnActive).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { recovered: false, queuedOn: 'studio-device' },
+    { recovered: true, queuedOn: 'old-device' },
+  ])('names the computer checked after queueing when its app disconnects (recovered=$recovered)', async ({ recovered, queuedOn }) => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model', agentDeviceId: queuedOn });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active', agentKind: 'acp', userSendAt: null, providerId: 'acp-plugin:test:engine', agentDeviceId: queuedOn,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const refusal = remotePluginEngineNotice({ code: 'IPC_ERROR', message: 'CINDY_UPSTREAM_DISCONNECTED' })!;
+    const admitPluginEngine = vi.fn((_route: { agentDeviceId?: string | null }) => ({ model: 'plugin-model', effort: '' }));
+    const remoteSourceName = vi.fn((id: string) => id === 'studio-device' ? 'Studio' : 'Old computer');
+    const { runner, notifier } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'plugin-model', admitPluginEngine, remoteSourceName,
+    });
+    const ctx = createFireContext();
+    const outcome = runner.fire(heartbeatSchedule(), ctx).catch((error: Error) => error.message);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const [item] = queue.enqueueCalls;
+    await item.onPreparing?.();
+    Object.assign(h.session, { agentDeviceId: 'studio-device' });
+    admitPluginEngine.mockImplementation(() => { throw refusal; });
+    try {
+      await item.onAccepted({ permissionMode: 'ask', planMode: false, recovered });
+    } catch (error) {
+      if (!(error instanceof AcceptedCallbackDispatchCancelled)) throw error;
+    }
+    const detail = `schedule route unavailable: ${refusal.message}\nSource: Studio`;
+    expect(await outcome).toBe(detail);
+    expect(notifier.notify).toHaveBeenCalledOnce();
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: detail });
+    expect(admitPluginEngine).toHaveBeenCalledTimes(2);
+    expect(admitPluginEngine).toHaveBeenLastCalledWith(expect.objectContaining({ agentDeviceId: 'studio-device' }));
+    expect(queue.enqueueCalls).toHaveLength(1);
     expect(ctx.onTurnActive).not.toHaveBeenCalled();
   });
 
@@ -5245,6 +5324,81 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.send).not.toHaveBeenCalled();
   });
 
+  it('仅登记在按范围代理的自定义图片供应商在排队心跳与空闲心跳下均不误报身份不一致', async () => {
+    const routeA = queuedImageGenerationRoutes[0]!;
+    const release = registerCodexScopedCustomProviderRoutes('scoped-proxy:hb', queuedImageGenerationRoutes);
+    try {
+      setCodexAppliedCustomProviderRoutes([]);
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        userSendAt: null,
+        providerId: routeA.providerId,
+      });
+      mocks.getSessionProvider.mockReturnValue(routeA.providerId);
+
+      const busyHarness = createSessionHarness(async () => ({ accepted: true }));
+      Object.defineProperties(busyHarness.session, {
+        agentKind: { value: 'codex' },
+        model: { value: 'shared-model', writable: true },
+        codexProxyActive: { value: true },
+        codexThreadModelProviderId: { value: routeA.modelProviderId },
+      });
+      const busyQueue = createQueueHarness({ busy: true });
+      const { runner: busyRunner, maker: busyMaker } = createRunnerHarness(busyHarness.session, busyQueue.deps, {
+        metaModel: 'shared-model',
+      });
+
+      const busyFire = busyRunner.fire(
+        heartbeatSchedule({
+          agentKind: 'codex',
+          model: 'shared-model',
+          providerId: routeA.providerId,
+        }),
+        createFireContext(),
+      );
+      await vi.waitFor(() => expect(busyQueue.enqueueCalls).toHaveLength(1));
+      await busyQueue.accept();
+      await vi.waitFor(() => expect(busyHarness.listenerCount()).toBe(1));
+      busyHarness.emit({ type: 'done', data: {}, source: 'codex' });
+
+      await expect(busyFire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(busyMaker.closeSession).not.toHaveBeenCalled();
+
+      const idleHarness = createSessionHarness(async () => ({ accepted: true }));
+      Object.defineProperties(idleHarness.session, {
+        agentKind: { value: 'codex' },
+        model: { value: 'shared-model', writable: true },
+        codexProxyActive: { value: true },
+        codexThreadModelProviderId: { value: routeA.modelProviderId },
+      });
+      const idleQueue = createQueueHarness({ busy: false });
+      const { runner: idleRunner, maker: idleMaker } = createRunnerHarness(idleHarness.session, idleQueue.deps, {
+        metaModel: 'shared-model',
+      });
+      (idleMaker as unknown as { listActiveSessions: () => unknown[] }).listActiveSessions = vi.fn(() => [
+        idleHarness.session,
+      ]);
+
+      const idleFire = idleRunner.fire(
+        heartbeatSchedule({
+          agentKind: 'codex',
+          model: 'shared-model',
+          providerId: routeA.providerId,
+        }),
+        createFireContext(),
+      );
+      await vi.waitFor(() => expect(idleQueue.enqueueCalls).toHaveLength(1));
+      await idleQueue.accept();
+      await vi.waitFor(() => expect(idleHarness.listenerCount()).toBe(1));
+      idleHarness.emit({ type: 'done', data: {}, source: 'codex' });
+
+      await expect(idleFire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(idleMaker.closeSession).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
   it.each(['valid', 'revoked', 'changed-group', 'independent-source'] as const)(
     'dispatches a mixed-pool heartbeat exactly once only on a valid reservation (%s)', async mode => {
       vi.useFakeTimers();
@@ -5626,6 +5780,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const queue = createQueueHarness({ busy: false });
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
     const archiveIfUntouched = vi.fn(async () => {});
+    const archivePerRoundIfUntouched = vi.fn(async () => {});
     const deleteUnusedIfUntouched = vi.fn(async () => {});
     if (!fresh) {
       mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'archived' })
@@ -5634,6 +5789,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const wrapped = withQuietRunArchive(runner, {
       isRunSilenced: () => false,
       archiveIfUntouched,
+      archivePerRoundIfUntouched,
       deleteUnusedIfUntouched,
       warn: vi.fn(),
     });
@@ -5653,9 +5809,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     if (fresh) {
       expect(deleteUnusedIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, ctx.runId);
       expect(archiveIfUntouched).not.toHaveBeenCalled();
+      expect(archivePerRoundIfUntouched).not.toHaveBeenCalled();
     } else {
       expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
       expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, 500, ctx.runId);
+      expect(archivePerRoundIfUntouched).not.toHaveBeenCalled();
     }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();

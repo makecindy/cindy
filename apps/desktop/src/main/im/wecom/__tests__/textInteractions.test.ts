@@ -216,6 +216,41 @@ describe('formatWecomInteractionPrompt', () => {
   });
 });
 
+it.each(['denied', 'timeout', 'send-failed', 'disconnected', 'stopped'] as const)('dismisses the plan instead of revising it after %s', async (arm) => {
+  let intercept!: (event: IMMessageEvent) => boolean;
+  let changeStatus!: (status: IMStatus) => void;
+  const sendMarkdownText = vi.fn(async () => {
+    if (arm === 'send-failed') throw new Error('Request failed with status code 500');
+    return { messageId: 'prompt' };
+  });
+  const im = {
+    onTextMessageIntercept: (handler: typeof intercept) => { intercept = handler; },
+    onStatusChange: (handler: typeof changeStatus) => { changeStatus = handler; },
+    sendMarkdownText,
+    sendText: vi.fn(async () => ({ messageId: 'notice' })),
+  } as unknown as WecomIM;
+  vi.useFakeTimers();
+  try {
+    const interactions = new WecomTextInteractions(im);
+    const result = interactions.handle('owner', { kind: 'plan_review', requestId: 'plan', plan: 'Plan' });
+    await vi.advanceTimersByTimeAsync(0);
+    if (arm === 'denied') {
+      expect(intercept({ senderId: 'owner', text: 'User denied' } as IMMessageEvent)).toBe(true);
+      expect(intercept({ senderId: 'owner', text: '拒绝' } as IMMessageEvent)).toBe(true);
+    }
+    if (arm === 'timeout') await vi.advanceTimersByTimeAsync(10 * 60_000);
+    if (arm === 'disconnected') changeStatus({ kind: 'idle' });
+    if (arm === 'stopped') expect(intercept({ senderId: 'owner', text: '!stop' } as IMMessageEvent)).toBe(false);
+    await expect(result).resolves.toEqual({
+      kind: 'plan_review',
+      behavior: 'deny',
+      reason: { denied: 'wecom_user_denied', timeout: 'wecom_interaction_timeout', 'send-failed': 'wecom_interaction_send_failed',
+        disconnected: 'wecom_interaction_disconnected', stopped: 'wecom_interaction_cancelled_by_stop' }[arm],
+      dismissed: true,
+    });
+  } finally { vi.useRealTimers(); }
+});
+
 it.each([
   ['permission', 'erlauben', 'allow'], ['permission', 'ablehnen', 'deny'],
   ['plan_review', 'genehmigen', 'allow'], ['plan_review', 'ablehnen', 'deny'],
@@ -237,4 +272,45 @@ it.each([
   expect(im.sendText).toHaveBeenCalledWith('user', expect.stringContaining('erlauben'));
   intercept({ senderId: 'user', text: reply } as IMMessageEvent);
   await expect(result).resolves.toMatchObject({ kind, behavior });
+});
+
+it('maps only exact option numbers and preserves digit-prefixed free text for ask_user_question', async () => {
+  let intercept!: (event: IMMessageEvent) => boolean;
+  const im = {
+    onTextMessageIntercept: (handler: typeof intercept) => { intercept = handler; },
+    onStatusChange: vi.fn(),
+    sendMarkdownText: vi.fn(async () => ({ messageId: 'prompt' })),
+    sendText: vi.fn(async () => ({ messageId: 'ack' })),
+  } as unknown as WecomIM;
+  const interactions = new WecomTextInteractions(im);
+  const request: InteractionRequest = {
+    kind: 'ask_user_question',
+    requestId: 'q-exact-option',
+    questions: [
+      {
+        question: '什么时候上线？',
+        options: [{ label: '今天' }, { label: '明天' }, { label: '取消上线' }],
+      },
+    ],
+  };
+
+  for (const [reply, expected] of [
+    ['1', '今天'],
+    [' 2 ', '明天'],
+    ['3 天后再上线', '3 天后再上线'],
+    ['1个都不要', '1个都不要'],
+    ['2点前必须完成', '2点前必须完成'],
+    ['1.5 小时后', '1.5 小时后'],
+    ['0', '0'],
+    ['99', '99'],
+    ['下周', '下周'],
+  ] as const) {
+    const result = interactions.handle('owner', request);
+    await Promise.resolve();
+    expect(intercept({ senderId: 'owner', text: reply } as IMMessageEvent)).toBe(true);
+    await expect(result).resolves.toEqual({
+      kind: 'ask_user_question',
+      answers: { '什么时候上线？': expected },
+    });
+  }
 });

@@ -3,6 +3,7 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { i18n } from '@/i18n';
 import { categorizeMobileAttachment, extractRemoteFileExt, MOBILE_MAX_ATTACHMENTS, mimeTypeForMobileAttachment } from './attachments';
 import { isDurableCreationDraft, isDurableOutboxUnsent, isUnclaimedFailedCreation, type DurableOutboxRecord } from './durableOutbox';
+import { syncCreationOrcaEnable } from './orcaEnableOptions';
 import { hasLiveNewSessionCreation } from './newSessionCreation';
 import { discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox } from './mobileDurableOutbox';
 import type { RemoteSerializedAttachment } from './types';
@@ -72,7 +73,15 @@ export async function mergeNewSessionEditFollowUps(sessionId: string, deviceId: 
       guard();
       const firstMessage = text.filter(Boolean).join('\n\n');
       first = await mobileDurableOutbox.update(first, {
-        creation: { ...creation, draft: { ...creation.draft, firstMessage },
+        creation: {
+          ...creation,
+          draft: { ...creation.draft, firstMessage },
+          orcaEnable: syncCreationOrcaEnable({
+            collabDraft: creation.collabDraft,
+            firstMessage,
+            existingOrcaEnable: creation.orcaEnable,
+            collabApplied: creation.collabApplied,
+          }),
           mergedFollowUpClientIds: [...copied, ...pending.map(r => r.item.clientId)],
           notice: [creation.notice, omitted ? i18n.t('session.screen.attachmentsNotCarriedBack', { count: omitted }) : null]
             .filter(Boolean).join('\n') || undefined,

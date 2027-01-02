@@ -12,8 +12,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
-verified: 2026-12-27
-verifiedRevision: 110a486fefa82984dee322719526f535f727f3c3
+verified: 2026-12-29
+verifiedRevision: e094eb4403b67a0498009d766c9f9a295cf2b722
 ---
 
 1. 在侧边栏打开 **插件**，进入 **插件市场**。你可以按用途（如「创作设计」）筛选，再选「官方」或「社区」，也可以搜索服务名称。打开详情查看所需权限，然后安装。
@@ -31,7 +31,7 @@ verifiedRevision: 110a486fefa82984dee322719526f535f727f3c3
 
 在桌面端发布企业插件时，或在已发布的插件详情里修改**可见范围**时，选择**指定部门和成员**。已有选择时，先点**添加**。点**批量导入邮箱**，粘贴邮箱列表或选择不超过 1 MB 的 CSV、XLSX 文件。Excel 只读取第一个工作表。表格有多列时，把目标列命名为「邮箱」或「Email」。
 
-核对预览里的新增地址和跳过的项目。邮箱总数不能超过 500 个。点**添加**后，原有部门和成员仍会保留。确认选择，再保存或确认发布。以后用这些邮箱加入组织的成员也能看到插件。
+核对预览里的新增地址和跳过的项目。长名单可以翻页查看。去重后，已有和新增的邮箱合计最多 5,000 个。点**添加**后，原有部门和成员仍会保留。确认选择，再保存或确认发布。以后用这些邮箱加入组织的成员也能看到插件。
 
 ## 让 Cindy 卸载插件
 

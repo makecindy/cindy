@@ -43,7 +43,7 @@ export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind
 export function CompanionListRow({
   avatar, title, titleBadge, pinned = false, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
   unread = false, unreadCount, mentioned = false, mutedLabel, unreadLabel, active, selected = active, disabled = false, last = false, accessibilityLabel,
-  accessibilityActions, onAccessibilityAction, onPress, onLongPress, testID, opens,
+  accessibilityActions, onAccessibilityAction, onPress, onPressIn, onLongPress, testID, opens,
 }: {
   opens?: PendingOpenTarget;
   avatar: ReactNode;
@@ -70,6 +70,7 @@ export function CompanionListRow({
   accessibilityActions?: readonly AccessibilityActionInfo[];
   onAccessibilityAction?(event: AccessibilityActionEvent): void;
   onPress(): void;
+  onPressIn?(): void;
   onLongPress?(): void;
   testID?: string;
 }) {
@@ -118,7 +119,7 @@ export function CompanionListRow({
   if (!trailingAction) {
     return <DimmingReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(selected === undefined ? {} : { selected }) }}
       accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction}
-      disabled={disabled} onPress={onPress} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
+      disabled={disabled} onPress={onPress} onPressIn={onPressIn} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
       rowStyle={styles.row} style={active && { backgroundColor: activeFill }} testID={testID}>
       {pendingFill}
       <View style={styles.avatar}>{avatar}</View>
@@ -130,7 +131,7 @@ export function CompanionListRow({
       {pendingFill}
       <DimmingPressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(selected === undefined ? {} : { selected }) }}
         accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction}
-        disabled={disabled} onPress={onPress} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
+        disabled={disabled} onPress={onPress} onPressIn={onPressIn} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
         style={styles.rowMain} testID={testID}>
         <View style={styles.avatar}>{avatar}</View>
         <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>

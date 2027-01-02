@@ -9,7 +9,7 @@ import {
   groupAssistantNoticeCode, groupAssistantNoticeReason, isBotGroupAssistantNoticeHidden,
   normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle,
   readBotGroupAssistantNotice, readBotGroupCapabilityNotice, readBotGroupChatModeChangeEvent,
-  readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupProcessCard, readBotGroupQuote, readBotGroupQuoteCard,
+  readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupProcessCard, readBotGroupQuote, readBotGroupPluginCard, readBotGroupQuoteCard,
   readBotGroupTaskCard, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   resolveBotGroupBotInvitePermission, resolveBotGroupMemberInvitePermission, stripBotGroupAttachmentLinks,
   type BotGroupAttachment, type BotGroupChatMode, type BotGroupInvitePermission, type BotGroupJoinScope,
@@ -418,7 +418,7 @@ export function createChatGroupProjection(ports: {
       isSelf: m.authorId === selfId, threadRootId: m.threadRootId, ...(topicTitle ? { title: topicTitle } : {}), replyCount: m.replyCount ?? 0, reactions: m.reactions ?? [], ...(quote ? { quote } : {}), ...(task ? { task } : {}), ...(process ? { process } : {}),
       ...(liveTasks.length ? { liveTask: liveTasks[0], liveTasks } : {}),
       authorBotId: ports.botId(m.authorId) ?? m.authorId, authorName: legacy?.authorKind === 'system' && typeof legacy.authorName === 'string' ? legacy.authorName
-        : member ? memberName(member, ownerMembers) : m.author.name, content: displayText(m),
+        : member ? memberName(member, ownerMembers) : m.author.name, content: displayText(m), pluginCard: readBotGroupPluginCard(m),
       mentions: { all: m.mentionAudience === 'humans' || m.mentionAudience === 'everyone', ...(m.mentionAudience === 'bots' || m.mentionAudience === 'everyone' ? { allBots: true } : {}), botIds: (m.mentions ?? []).map(actorId => ports.botId(actorId) ?? actorId) }, noticeCode: null, planId: typeof planCard?.data?.planId === 'string' ? planCard.data.planId : null, files: [], attachments: [], createdAt: Date.parse(m.createdAt) };
   }
   function incomingMessageTimes(messages: Message[], members: Member[]): string[] {
@@ -603,7 +603,7 @@ export function projectThreadShare(card: { messageId: string; threadRootId: stri
   const resolved = source && source.threadRootId === card.threadRootId ? views.get(source.id) : undefined;
   return source && resolved ? {
     ...card, status: 'available', authorKind: resolved.authorKind, authorBotId: resolved.authorBotId, authorName: resolved.authorName,
-    sharedByAuthor: source.authorId === sharerId, content: resolved.content, attachments: resolved.attachments,
+    sharedByAuthor: source.authorId === sharerId, content: resolved.content, pluginCard: resolved.pluginCard, attachments: resolved.attachments,
     createdAt: resolved.createdAt, edited: (source.revision ?? 1) > 1, version,
   } : { ...card, status: sources.has(card.messageId) ? 'unavailable' : 'loading', authorKind: 'user', authorBotId: null, authorName: '', sharedByAuthor: false,
     content: '', attachments: [], createdAt: null, edited: false, version };
@@ -1067,4 +1067,41 @@ export function createChatGroupManagement(ports: {
       }, actorId);
     },
   };
+}
+
+export function isStandaloneGroupTopicRoot(message: Message): boolean {
+  return !message.threadRootId
+    && !message.deleted
+    && message.origin !== 'system'
+    && message.origin !== 'integration'
+    && !readBotGroupThreadShareCard(message)
+    && !message.content.some(block =>
+      block.type === 'card'
+      && (block.namespace === 'cindy.plan'
+        || block.namespace === 'cindy.group-notice'
+        || block.namespace === 'cindy.local-history'),
+    );
+}
+
+export function hasGroupThreadReplyHydrationHint(params: {
+  rootId: string;
+  rootSeq?: string;
+  followedRootIds: ReadonlySet<string>;
+  mentionRootIds?: ReadonlySet<string>;
+  readSeqByRoot: ReadonlyMap<string, bigint>;
+  priorityRootIds: ReadonlySet<string>;
+}): boolean {
+  if (params.mentionRootIds?.has(params.rootId) || params.followedRootIds.has(params.rootId)) {
+    return true;
+  }
+  return params.rootSeq !== undefined
+    ? (params.readSeqByRoot.get(params.rootId) ?? 0n) > BigInt(params.rootSeq)
+    : params.priorityRootIds.has(params.rootId);
+}
+
+export function resolveGroupThreadSummaryLocked(
+  root: Pick<Message, 'locked'> | undefined,
+  cachedLocked: boolean | undefined,
+): boolean | undefined {
+  return root ? Boolean(root.locked) : cachedLocked;
 }

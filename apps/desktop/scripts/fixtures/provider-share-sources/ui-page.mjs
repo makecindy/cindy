@@ -10,7 +10,7 @@ export default {
   name: 'provider-share-sources',
   entry: './fixture.tsx',
   viewport: { width: 1000, height: 720 },
-  real: 'ProvidersSection rail, real AddProviderWizard and Radix exit/reopen lifecycle, outgoing-share classification, remote group rows, translations and themes',
+  real: 'ProvidersSection rail, received share store and catalog refresh, real AddProviderWizard and Radix exit/reopen lifecycle, outgoing-share classification, remote group rows, translations and themes',
   notCovered: 'Live accounts, actual local runtime connection, device catalogs, sharing authorization and live provider-level usage readers',
   stubs: {
     'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ mode: "local", dataOwnerId: "fixture-owner", user: null }); export const useOptionalAuthUser = () => null; export const useOptionalAuthDeviceId = () => "fixture-self"; export const useOptionalDataOwnerGeneration = () => 1;',
@@ -22,13 +22,13 @@ export default {
     'src/renderer/hooks/useModelAccessStatus': 'export const useModelAccessStatus = () => ({ state: "failed" });',
     'src/renderer/components/settings/useProviderSubscriptionCard': 'export const useProviderSubscriptionCard = () => null; export const useDeviceProviderSubscriptionCard = () => null; export const useLiveQuotaForeground = () => true;',
     'src/renderer/components/settings/ProviderAccountUsageModule': 'export const ProviderAccountUsageModule = () => null;',
-    'src/renderer/features/provider-share/providerShareStore': { partial: 'export const useProviderShareReceived = () => window.providerSourcesFixture.received;' },
   },
   cases: {
     'narrow-key-editor': { about: 'Select a provider, edit and save a fixture API key at minimum width', viewport: { width: 360, height: 600 } },
     'custom-owner-scope': { about: 'Disconnect and delete a custom provider using a payload accepted by the Host contract' },
     'wide-key-editor': { about: 'Keep the provider list beside the editable details at ordinary width' },
     'received-note': { about: 'Edit the second received share and reopen its details with the private note saved' },
+    'received-rename': { about: 'Refresh a shared provider after a public rename without losing the private note' },
     'slow-group': { about: 'Fast member status, then the slow member, then confirmed quota exhaustion in the remote provider detail' },
     'legacy-upgrade': { about: 'Old connection IDs remain in the host snapshot, while the actual settings rail shows one OpenAI supplier and both migrated accounts' },
     'legacy-upgrade-shared': { about: 'A migrated connection with an existing share keeps its selective revocation entry even when disconnected and paused, without duplicating unshared connections' },
@@ -98,6 +98,31 @@ export default {
       await page.waitForFunction(() => window.providerSourcesFixture.keySaveControl.pending);
       await page.evaluate(() => window.providerSourcesFixture.keySaveControl.release());
       await input.waitFor({ state: 'hidden' });
+      return;
+    }
+    if (ui.case === 'received-rename') {
+      const toggle = page.getByRole('button', { name: await ui.t('settings.tabs.providers'), exact: true });
+      const narrow = await toggle.isVisible();
+      if (narrow) await toggle.click();
+      const row = page.getByTestId('provider-share-received-row');
+      await row.getByText('Anthropic', { exact: true }).waitFor();
+      await row.click();
+      const detail = page.getByTestId('provider-share-received-detail');
+      const refresh = detail.getByRole('button', { name: await ui.t('settings.providers.models.refreshBuiltinAria') });
+      await refresh.waitFor();
+      await detail.getByText('Anthropic', { exact: true }).waitFor();
+      await ui.capture('before-rename');
+      await refresh.click();
+      await detail.getByText('Studio Gateway', { exact: true }).waitFor({ timeout: 5000 });
+      await detail.getByText('项目组', { exact: true }).waitFor();
+      if (narrow) {
+        await ui.capture('renamed-detail');
+        await toggle.click();
+      }
+      await row.getByText('Studio Gateway', { exact: true }).waitFor();
+      await row.getByText('项目组', { exact: true }).waitFor();
+      assert.match(await row.getAttribute('aria-label'), /^Studio Gateway/);
+      await ui.capture('after-rename');
       return;
     }
     if (ui.case === 'received-note') {

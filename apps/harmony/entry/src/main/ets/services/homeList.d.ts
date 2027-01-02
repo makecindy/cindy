@@ -1,5 +1,6 @@
 import type { AutomationGroup, Companion, Row, ViewState } from './workspace';
 export interface HomeDirectoryState {
+  homeGuide?: ViewState['homeGuide']; directoryStatus?: ViewState['directoryStatus'] | 'offline';
   account: string; devices: Row[]; device: string; relay: string; linked: boolean; liveHosts: string[];
   tasks: Map<string, Row>; homeDisplay?: HomeDisplay; homeIndex?: Row[]; companions?: Companion[]; companionsCollapsed: boolean;
   showCollapsedCompanionAvatars: boolean; companionError?: boolean; networkUnavailable?: boolean;

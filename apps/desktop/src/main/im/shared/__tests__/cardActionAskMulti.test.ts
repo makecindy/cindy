@@ -374,7 +374,7 @@ describe('ask 多题/多选打勾卡', () => {
     const last = calls[1]![1] as ReturnType<typeof cards.buildResolvedCard>;
     expect(last.buttons).toEqual([]);
     expect(last.body).toContain('卡片已过期');
-    await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
+    await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
   });
 
   it('buildAskUserCard 与 buildAskMultiCard 渲染选项 preview（保留缩进并限制总字节）', () => {

@@ -2,6 +2,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { listMainSources, traceMainSources } from './main-source-reach.mjs';
+
 const require = createRequire(import.meta.url);
 let ts;
 try {
@@ -16,7 +18,17 @@ try {
 
 const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = 'tsconfig.json';
-const SHARDS = ['tsconfig.main.json', 'tsconfig.main-tests.json', 'tsconfig.main-tests-b.json', 'tsconfig.renderer.json'];
+const RENDERER_SHARD = 'tsconfig.renderer.json';
+const RENDERER_MAIN_FILE_LIMIT = 300;
+const SHARDS = [
+  'tsconfig.main.json',
+  'tsconfig.main-tests.json',
+  'tsconfig.main-tests-b.json',
+  'tsconfig.renderer.json',
+  'tsconfig.renderer-tests.json',
+  'tsconfig.renderer-tests-b.json',
+  'tsconfig.renderer-tests-c.json',
+];
 
 const host = {
   ...ts.sys,
@@ -29,7 +41,7 @@ const host = {
   },
 };
 
-const filesOf = (configFile) => {
+const parseConfig = (configFile) => {
   const parsed = ts.getParsedCommandLineOfConfigFile(
     path.join(DESKTOP, configFile),
     {},
@@ -48,12 +60,11 @@ const filesOf = (configFile) => {
     }
     process.exit(1);
   }
-  return new Set(
-    parsed.fileNames.map((file) =>
-      path.relative(DESKTOP, file).split(path.sep).join('/'),
-    ),
-  );
+  return parsed;
 };
+
+const toRelative = (file) => path.relative(DESKTOP, file).split(path.sep).join('/');
+const filesOf = (configFile) => new Set(parseConfig(configFile).fileNames.map(toRelative));
 
 const baseFiles = filesOf(BASE);
 const shardFiles = new Map(SHARDS.map((file) => [file, filesOf(file)]));
@@ -80,6 +91,30 @@ if (extra.length > 0) {
     `ℹ️  [typecheck-shards] 分片额外覆盖 ${extra.length} 个原单片未包含的文件（多查，不漏检）：${extra.slice(0, 5).join(', ')}${extra.length > 5 ? ' …' : ''}`,
   );
 }
+
+const rendererMainFiles = (await listMainSources({ desktop: DESKTOP, tsconfig: RENDERER_SHARD })).length;
+if (rendererMainFiles > RENDERER_MAIN_FILE_LIMIT) {
+  console.error(
+    `❌  [typecheck-shards] FAIL — ${RENDERER_SHARD} 经引用带进了 ${rendererMainFiles} 个 src/main 文件（上限 ${RENDERER_MAIN_FILE_LIMIT}），内存会成倍上涨。带进最多的引用：`,
+  );
+  const renderer = parseConfig(RENDERER_SHARD);
+  const entries = traceMainSources({
+    ts,
+    desktop: DESKTOP,
+    rootFiles: renderer.fileNames,
+    options: renderer.options,
+  });
+  for (const { importer, target, mainFiles } of entries.slice(0, 5)) {
+    console.error(`      ${toRelative(importer)} → ${toRelative(target)}（${mainFiles} 个）`);
+  }
+  console.error(
+    '    Fix: 源码只需要类型时，把类型放到 src/shared；测试确实要用主进程实现时，把它同时加进 tsconfig.renderer.json 的 exclude 和 tsconfig.renderer-tests-b.json 的 include。',
+  );
+  process.exit(1);
+}
+console.log(
+  `ℹ️  [typecheck-shards] ${RENDERER_SHARD} 带进 ${rendererMainFiles} 个 src/main 文件（上限 ${RENDERER_MAIN_FILE_LIMIT}）`,
+);
 
 for (const [file, files] of shardFiles) {
   console.log(`ℹ️  [typecheck-shards] ${file}: ${files.size} 个文件`);

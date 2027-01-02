@@ -151,4 +151,41 @@ describe('outboundMedia draft sync and zero-reupload', () => {
     await expect(rewriteOutboundMedia(COMPOSER_DRAFT_MUTATE_CHANNEL, pending, undefined, controller.signal)).rejects.toThrow();
     expect(removeRemote).toHaveBeenCalledWith('uploads/late.zip');
   });
+
+  it('skips re-upload and strips remoteMaterializedOnTarget for already-materialized draft attachment annotation updates', async () => {
+    const targetUrl = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const strokes = [
+      { points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'crop', points: [{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.8 }] },
+    ];
+    const rewritten = await rewriteOutboundMedia(COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-1',
+        attachment: {
+          id: 'att-annot',
+          name: 'shot.png',
+          mimeType: 'image/png',
+          size: 4096,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: targetUrl,
+          remoteMaterializedOnTarget: true,
+          annotationStrokes: strokes,
+          annotationImageSize: { width: 800, height: 600 },
+        },
+        updatedAt: 2000,
+      },
+    ]);
+
+    expect(uploadLocalFileMock).not.toHaveBeenCalled();
+    expect(uploadBufferMock).not.toHaveBeenCalled();
+    expect(resolveBlobSafeMock).not.toHaveBeenCalled();
+    const mutation = rewritten[0] as { attachment: Record<string, unknown> };
+    expect(mutation.attachment.mediaUrl).toBe(targetUrl);
+    expect(mutation.attachment.remoteMaterializedOnTarget).toBeUndefined();
+    expect(mutation.attachment.remoteRef).toBeUndefined();
+    expect(mutation.attachment.annotationStrokes).toEqual(strokes);
+    expect(mutation.attachment.annotationImageSize).toEqual({ width: 800, height: 600 });
+  });
 });

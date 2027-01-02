@@ -79,37 +79,79 @@ export function ghostReapprovalRoute(
     : 'local-package';
 }
 
-export function findInstalledGhostForMarketItem<
-  T extends {
-    manifest: { id: string };
-    dir?: string;
-    namespace?: string | null;
-  },
->(ghosts: readonly T[], item: Pick<PluginMarketItem, 'ghostId' | 'namespace'>): T | undefined {
-  const sameId = ghosts.filter((ghost) => ghost.manifest.id === item.ghostId);
+type MarketGhostIdentity = Pick<PluginMarketItem, 'ghostId' | 'namespace'> &
+  Partial<Pick<PluginMarketItem, 'sourceType' | 'scope'>>;
+
+type InstalledGhostIdentity = {
+  manifest: { id: string };
+  dir?: string;
+  namespace?: string | null;
+};
+
+function findInstalledGhostForTargetId<T extends InstalledGhostIdentity>(
+  ghosts: readonly T[],
+  targetGhostId: string,
+  item: Pick<PluginMarketItem, 'namespace'>,
+): T | undefined {
+  const sameId = ghosts.filter((ghost) => ghost.manifest.id === targetGhostId);
   if (sameId.length === 0) return undefined;
   if (hasDeliveryNamespace(item)) {
     return findInstalledGhostByIdentity(
       sameId,
-      createPluginLogicalIdentity(item.namespace, item.ghostId),
+      createPluginLogicalIdentity(item.namespace, targetGhostId),
     );
   }
-  return sameId.find((ghost) => installedGhostStoragePart(ghost) === item.ghostId);
+  return sameId.find((ghost) => installedGhostStoragePart(ghost) === targetGhostId);
 }
 
-export function marketItemMatchesInstalledGhost(
-  item: Pick<PluginMarketItem, 'ghostId' | 'namespace'>,
-  ghost: { manifest: { id: string }; dir?: string; namespace?: string | null },
+function marketItemMatchesTargetGhostId(
+  targetGhostId: string,
+  item: Pick<PluginMarketItem, 'namespace'>,
+  ghost: InstalledGhostIdentity,
 ): boolean {
-  if (item.ghostId !== ghost.manifest.id) return false;
+  if (targetGhostId !== ghost.manifest.id) return false;
   if (hasDeliveryNamespace(item) && hasDeliveryNamespace(ghost)) {
     return item.namespace === ghost.namespace;
   }
   if (hasDeliveryNamespace(item) && item.namespace !== null) return false;
-  return installedGhostStoragePart(ghost) === item.ghostId;
+  return installedGhostStoragePart(ghost) === targetGhostId;
 }
 
-export function simulatorMigrationCounterpart(item: Pick<PluginMarketItem, 'sourceType' | 'ghostId' | 'namespace' | 'scope'>): string | undefined {
+function marketItemOwnedByInstalledGhost(
+  item: MarketGhostIdentity,
+  ghost: InstalledGhostIdentity,
+  installedGhosts?: readonly InstalledGhostIdentity[],
+): boolean {
+  if (marketItemMatchesTargetGhostId(item.ghostId, item, ghost)) return true;
+  const counterpart = simulatorMigrationCounterpart(item);
+  if (counterpart === undefined || !marketItemMatchesTargetGhostId(counterpart, item, ghost)) {
+    return false;
+  }
+  return (
+    !installedGhosts ||
+    findInstalledGhostForTargetId(installedGhosts, item.ghostId, item) === undefined
+  );
+}
+
+export function findInstalledGhostForMarketItem<T extends InstalledGhostIdentity>(
+  ghosts: readonly T[],
+  item: MarketGhostIdentity,
+): T | undefined {
+  const exact = findInstalledGhostForTargetId(ghosts, item.ghostId, item);
+  if (exact) return exact;
+  const counterpart = simulatorMigrationCounterpart(item);
+  return counterpart ? findInstalledGhostForTargetId(ghosts, counterpart, item) : undefined;
+}
+
+export function marketItemMatchesInstalledGhost(
+  item: MarketGhostIdentity,
+  ghost: InstalledGhostIdentity,
+  installedGhosts?: readonly InstalledGhostIdentity[],
+): boolean {
+  return marketItemOwnedByInstalledGhost(item, ghost, installedGhosts);
+}
+
+export function simulatorMigrationCounterpart(item: MarketGhostIdentity): string | undefined {
   if (item.sourceType !== 'server') return undefined;
   if (isSimulatorMigrationTarget(item)) return LEGACY_SIMULATOR_ID;
   if (isLegacySimulatorListing(item)) return SIMULATOR_ID;
@@ -118,11 +160,17 @@ export function simulatorMigrationCounterpart(item: Pick<PluginMarketItem, 'sour
 
 export function marketItemForInstalledGhost(
   items: readonly PluginMarketItem[],
-  ghost: { manifest: { id: string }; dir?: string; namespace?: string | null },
+  ghost: InstalledGhostIdentity,
+  installedGhosts?: readonly InstalledGhostIdentity[],
 ): PluginMarketItem | null {
-  return items.find((item) =>
-    (item.installState === 'installed' || item.installState === 'update-available') &&
-    marketItemMatchesInstalledGhost(item, ghost)) ?? null;
+  const eligible = items.filter(
+    (item) => item.installState === 'installed' || item.installState === 'update-available',
+  );
+  return (
+    eligible.find((item) => marketItemMatchesTargetGhostId(item.ghostId, item, ghost)) ??
+    eligible.find((item) => marketItemOwnedByInstalledGhost(item, ghost, installedGhosts)) ??
+    null
+  );
 }
 
 export function orderPluginCatalogItems<TInstalled extends { id: string }>(
@@ -150,7 +198,10 @@ export function orderPluginCatalogItems<TInstalled extends { id: string }>(
     ) {
       continue;
     }
-    const installedItem = installedByGhostId.get(marketItem.ghostId);
+    const counterpart = simulatorMigrationCounterpart(marketItem);
+    const installedItem =
+      installedByGhostId.get(marketItem.ghostId) ??
+      (counterpart ? installedByGhostId.get(counterpart) : undefined);
     if (!installedItem || emittedInstalledIds.has(installedItem.id)) continue;
     emittedInstalledIds.add(installedItem.id);
     ordered.push({ kind: 'installed', item: installedItem });

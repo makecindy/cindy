@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isBotGroupPluginCard, type BotGroupPluginCard } from '../../shared/botGroupChat.js';
 import { randomUUID } from 'node:crypto';
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
@@ -113,9 +114,10 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
     const i = z.object({ groupId: id, rootId: id, text: z.string().trim().max(8000), clientId: operationId,
       mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
       quote: z.object({ messageId: id }).strict().optional(),
+      pluginCard: z.custom<BotGroupPluginCard>(isBotGroupPluginCard).optional(),
       attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
       skipRootAuthorInference: z.boolean().optional(),
-    }).refine(value => value.text.length > 0 || !!value.attachments?.length).parse(input);
+    }).refine(value => value.text.length > 0 || !!value.pluginCard || !!value.attachments?.length).parse(input);
     i.groupId = await resolveGroup(i.groupId);
     const key = JSON.stringify(i);
     let post = postedThreads.get(key);
@@ -145,7 +147,7 @@ export function createGroupThreadWrites(deps: GroupThreadWritePorts, admission?:
         post = { body: { operationId: i.clientId, threadRootId: i.rootId,
           ...(deps.caps().independentReplies ? { independentReplies: true } : {}),
           ...(quote ? { replyToId: quote.messageId } : {}),
-          content: [...(quote ? [buildBotGroupQuoteCard(quote)] : []), ...(i.text ? [{ type: 'text', text: i.text }] : []), ...uploaded], mentions: recipients,
+          content: [...(quote ? [buildBotGroupQuoteCard(quote)] : []), ...(i.text ? [{ type: 'text', text: i.text }] : []), ...(i.pluginCard ? [i.pluginCard] : []), ...uploaded], mentions: recipients,
           ...namedBroadcastMentions(i.mentions, recipients),
           ...(deps.caps().supportsMentionAudiences && botGroupMentionAudience(i.mentions) ? { mentionAudience: botGroupMentionAudience(i.mentions) } : {}) },
           prepared: prepared?.ok ? prepared : undefined };

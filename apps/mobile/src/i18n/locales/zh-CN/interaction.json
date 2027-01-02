@@ -520,7 +520,8 @@
       "titleFileRead": "允许读取文件？",
       "titleFileWrite": "允许修改文件？",
       "titleBrowser": "允许浏览器执行这一步？",
-      "titlePlugin": "允许使用插件「{{plugin}}」？"
+      "titlePlugin": "允许使用插件「{{plugin}}」？",
+      "titlePluginRemote": "允许在「{{device}}」上使用插件「{{plugin}}」？"
     },
     "ask": {
       "progress": "第 {{current}}/{{total}} 个问题",
@@ -624,6 +625,9 @@
       "member": "普通成员"
     },
     "tooMany": "{{kind}}最多 {{max}} 项，当前 {{count}} 项，请先删减。",
+    "payloadTooLarge": "可见范围超过 512 KiB，请减少选择后重试。",
+    "previousPage": "上一页",
+    "nextPage": "下一页",
     "search": "搜索部门、成员姓名或邮箱",
     "remove": "移除 {{name}}",
     "addEmail": "按邮箱添加 {{email}}",

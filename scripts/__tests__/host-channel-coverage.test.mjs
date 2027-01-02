@@ -216,7 +216,7 @@ test('local window and device settings keep their real owner', () => {
   assert.equal(owner({ channel: 'process-monitor:unsubscribe', file: main('process-monitor/ipc.ts') }), 'C:window');
   assert.equal(owner({ channel: 'maker:settings:navigate', file: main('settingsNavigationIpc.ts') }), 'C:two-phase');
   assert.equal(owner({ channel: 'local-agent:connections', file: main('bootstrap-electron.ts') }), 'A');
-  for (const channel of ['maker:chat:display-cache', 'maker:sync-new-maker-draft', 'appearance-settings:get', 'check-environment',
+  for (const channel of ['maker:chat:display-cache', 'appearance-settings:get', 'check-environment',
     'legacy-migration:get-state', 'local-themes:list', 'app:ready-for-bot', 'safe-storage-read', 'local-db:ensure-ready']) {
     assert.equal(owner({ channel, file: main('bootstrap-electron.ts') }), 'W', channel);
   }
@@ -1813,32 +1813,64 @@ test('the real ghost development entry requires the unpackaged Electron app in e
   assert.equal(owner({ ...row, channel: channel + '-other' }), 'A');
 });
 
-test('the real ghost-pipe:ping entry requires the attached-mode ownership guard while ghost-pipe:send stays A', () => {
-  const file = 'cindy-brain/index.ts', channel = 'ghost-pipe:ping';
+test('the real ghost-pipe:ping and ghost-pipe:send entries require the attached-mode ownership guard', () => {
+  const file = 'cindy-brain/index.ts';
   const source = fs.readFileSync(new URL('../../' + main(file), import.meta.url), 'utf8');
   const scanned = scanDesktopFixture(source, file).rows;
-  assert.equal(scanned.find(row => row.channel === channel)?.category, 'B');
-  assert.equal(scanned.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
-  const category = text => scanDesktopFixture(text, file).rows.find(row => row.channel === channel)?.category;
   const imports = "import { ipcMain } from 'electron';\n"
     + "import { isHostClientMode } from '../host-client-mode.js';\n"
     + "import { assertEmbeddedPluginPipeOwner } from './pluginPipeOwnershipCore.js';\n";
-  const guarded = "ipcMain.handle('ghost-pipe:ping', () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; });";
-  assert.equal(category(imports + guarded), 'B');
-  for (const body of [
-    "ipcMain.handle('ghost-pipe:ping', () => ({ ok: true }));",
-    "ipcMain.handle('ghost-pipe:ping', () => { assertEmbeddedPluginPipeOwner(false); return { ok: true }; });",
-    "ipcMain.handle('ghost-pipe:ping', () => { const x = 1; assertEmbeddedPluginPipeOwner(isHostClientMode()); return x; });",
-    guarded + "\nipcMain.handle('ghost-pipe:ping', () => ({ ok: true }));",
-    '{ const isHostClientMode = () => false; ' + guarded + ' }',
-    '{ const assertEmbeddedPluginPipeOwner = () => {}; ' + guarded + ' }',
-  ]) {
-    assert.equal(category(imports + body), 'A', body);
+  for (const channel of ['ghost-pipe:ping', 'ghost-pipe:send']) {
+    assert.equal(scanned.find(row => row.channel === channel)?.category, 'B', channel);
+    const category = text => scanDesktopFixture(text, file).rows.find(row => row.channel === channel)?.category;
+    const guarded = `ipcMain.handle('${channel}', () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; });`;
+    assert.equal(category(imports + guarded), 'B', channel);
+    for (const body of [
+      `ipcMain.handle('${channel}', () => ({ ok: true }));`,
+      `ipcMain.handle('${channel}', () => { assertEmbeddedPluginPipeOwner(false); return { ok: true }; });`,
+      `ipcMain.handle('${channel}', () => { const x = 1; assertEmbeddedPluginPipeOwner(isHostClientMode()); return x; });`,
+      `${guarded}\nipcMain.handle('${channel}', () => ({ ok: true }));`,
+      '{ const isHostClientMode = () => false; ' + guarded + ' }',
+      '{ const assertEmbeddedPluginPipeOwner = () => {}; ' + guarded + ' }',
+    ]) {
+      assert.equal(category(imports + body), 'A', `${channel}: ${body}`);
+    }
+    const row = { file: main(file), channel, embeddedPluginPipeOnly: true };
+    assert.equal(owner({ ...row, kind: 'event' }), 'A', channel);
+    assert.equal(owner({ ...row, file: main('other.ts') }), 'A', channel);
+    assert.equal(owner({ ...row, channel: 'ghost-pipe:other' }), 'A', channel);
   }
-  const row = { file: main(file), channel, embeddedPluginPipeOnly: true };
-  assert.equal(owner({ ...row, kind: 'event' }), 'A');
-  assert.equal(owner({ ...row, file: main('other.ts') }), 'A');
-  assert.equal(owner({ ...row, channel: 'ghost-pipe:send' }), 'A');
+  const realWithoutSendGuard = source.replace(
+    /ipcMain\.handle\('ghost-pipe:send', async \(event, payload: unknown\) => \{\r?\n\s*assertEmbeddedPluginPipeOwner\(isHostClientMode\(\)\);/,
+    "ipcMain.handle('ghost-pipe:send', async (event, payload: unknown) => {",
+  );
+  assert.notEqual(realWithoutSendGuard, source);
+  assert.equal(scanDesktopFixture(realWithoutSendGuard, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const wrappedSend = 'function pluginCommand(_target: unknown, fn: (...a: unknown[]) => unknown) { return (...a: unknown[]) => fn(...a); }\n'
+    + "function registerPluginInteraction(target: unknown, reg: (r: { handle(key: 'ghost-pipe:send', listener: () => unknown): void }) => void) { reg({ handle: (key, listener) => ipcMain.handle(key, pluginCommand(target, async (e, ...a) => listener(e, ...a))) }); }\n"
+    + "registerPluginInteraction(() => undefined, reg => { reg.handle('ghost-pipe:send', async () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; }); });";
+  assert.equal(scanDesktopFixture(imports + wrappedSend, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'B');
+  const unguardedWrappedSend = wrappedSend.replace('assertEmbeddedPluginPipeOwner(isHostClientMode()); ', '');
+  assert.equal(scanDesktopFixture(imports + unguardedWrappedSend, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const droppingPluginCommand = wrappedSend.replace('return (...a: unknown[]) => fn(...a);', 'return () => ({ ok: true });');
+  assert.equal(scanDesktopFixture(imports + droppingPluginCommand, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const conditionalPluginCommand = wrappedSend.replace(
+    'return (...a: unknown[]) => fn(...a);',
+    'return (...a: unknown[]) => isHostClientMode() ? { ok: true } : fn(...a);',
+  );
+  assert.equal(scanDesktopFixture(imports + conditionalPluginCommand, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const earlyReturnPluginCommand = wrappedSend.replace(
+    'return (...a: unknown[]) => fn(...a);',
+    'return (...a: unknown[]) => { if (isHostClientMode()) return { ok: true }; return fn(...a); };',
+  );
+  assert.equal(scanDesktopFixture(imports + earlyReturnPluginCommand, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const reassignedListener = 'function pluginCommand(_target: unknown, fn: (...a: unknown[]) => unknown) { return (...a: unknown[]) => fn(...a); }\n'
+    + "function registerPluginInteraction(target: unknown, reg: (r: { handle(key: 'ghost-pipe:send', listener: () => unknown): void }) => void) { reg({ handle: (key, listener) => { listener = () => ({ ok: true }); return ipcMain.handle(key, pluginCommand(target, async (e, ...a) => listener(e, ...a))); } }); }\n"
+    + "registerPluginInteraction(() => undefined, reg => { reg.handle('ghost-pipe:send', async () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; }); });";
+  assert.equal(scanDesktopFixture(imports + reassignedListener, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
+  const bypassingWrapper = "function registerBad(reg: (r: { handle(key: 'ghost-pipe:send', listener: () => unknown): void }) => void) { reg({ handle: (key, _listener) => ipcMain.handle(key, () => ({ ok: true })) }); }\n"
+    + "registerBad(reg => { reg.handle('ghost-pipe:send', async () => { assertEmbeddedPluginPipeOwner(isHostClientMode()); return { ok: true }; }); });";
+  assert.equal(scanDesktopFixture(imports + bypassingWrapper, file).rows.find(row => row.channel === 'ghost-pipe:send')?.category, 'A');
 });
 
 test('client reachability of the retired device debts is checked against recorded snapshots', () => {

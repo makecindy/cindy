@@ -1,3 +1,4 @@
+import { TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 
@@ -5,6 +6,7 @@ const dismissErrorMock = vi.fn<(...args: unknown[]) => Promise<unknown>>(async (
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
+  aroundClientId: vi.fn(async () => []),
   create: vi.fn(async () => ({}) as unknown),
   updateContent: vi.fn(async () => ({}) as unknown),
   dismissError: (...args: unknown[]) => dismissErrorMock(...args),
@@ -457,6 +459,82 @@ describe('desktop message error state boundaries', () => {
     });
   });
 
+  it('does not resurrect a running turn when a live status event completes while listActive is in flight', async () => {
+    let resolveListActive!: (value: unknown) => void;
+    listActiveMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveListActive = resolve; }),
+    );
+    makerChatStore.syncActiveTurnsFromMain();
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'status', data: { status: 'Idle', isRunning: false } },
+    });
+    resolveListActive([
+      { sessionId: SESSION_ID, agentKind: 'claude-code', isTurnRunning: true },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(makerChatStore.getSnapshot(SESSION_ID).isStreaming).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
+  });
+
+  it('drops stale syncActiveTurnsFromMain results after data owner generation changes', async () => {
+    let resolveListActive!: (value: unknown) => void;
+    listActiveMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveListActive = resolve; }),
+    );
+    makerChatStore.syncActiveTurnsFromMain();
+    setDataOwnerGeneration('other-owner', 99);
+    resolveListActive([
+      { sessionId: SESSION_ID, agentKind: 'claude-code', isTurnRunning: true },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(makerChatStore.getSnapshot(SESSION_ID).isStreaming).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);
+  });
+
+  it('preserves non-terminal retry diagnostics when syncActiveTurnsFromMain refreshes an already-running turn', async () => {
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: {
+          message: 'Rate limit exceeded (resets in 5m)',
+          reason: 'usage_limit',
+          sdkError: 'rate_limit',
+          errorStatus: 429,
+          isTerminal: false,
+        },
+      },
+    });
+    const before = makerChatStore.getSnapshot(SESSION_ID);
+    expect(before.isStreaming).toBe(true);
+    expect(before.agentStatus.isRunning).toBe(true);
+    expect(before.recoverableError).toBeTruthy();
+    expect(before.errorReason).toBe('usage_limit');
+    expect(before.usageLimitRecovery).not.toBeNull();
+
+    listActiveMock.mockResolvedValueOnce([
+      { sessionId: SESSION_ID, agentKind: 'claude-code', isTurnRunning: true },
+    ]);
+    makerChatStore.syncActiveTurnsFromMain();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      agentKind: 'claude-code',
+      isStreaming: true,
+      recoverableError: before.recoverableError,
+      errorReason: 'usage_limit',
+      usageLimitRecovery: before.usageLimitRecovery,
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(true);
+  });
+
   it('clears persisted error markers, actionRequired, and recovery waits on clearSession fallback', async () => {
     seedRichTerminalError('persisted-err-reset');
     await makerChatStore.clearError(SESSION_ID);
@@ -671,6 +749,59 @@ describe('desktop message error state boundaries', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
       error: 'Fresh error after clear',
       errorPersistId: null,
+    });
+  });
+
+  it.each([
+    { reason: 'provider-error', message: 'ordinary failure', retryText: 'original request' },
+    { reason: TURN_OUTCOME_UNKNOWN_REASON, message: TURN_OUTCOME_UNKNOWN_MESSAGE, retryText: null },
+  ])('lets a late $reason event keep the earlier retry text only when retrying is safe', ({ reason, message, retryText }) => {
+    onInputProjection?.(emptyProjection(SESSION_ID, { error: 'earlier failure', errorRetryText: 'original request' }));
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorRetryText).toBe('original request');
+    onEvent?.({
+      sessionId: SESSION_ID,
+      persistId: 'persisted-late-failure',
+      event: { type: 'error', source: 'codex', data: { isTerminal: true, reason, message } },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ error: message, errorReason: reason, errorRetryText: retryText });
+  });
+
+  it('preserves sanitized acp-policy-refusal message verbatim without retry or usage-limit recovery state', () => {
+    const refusalMessage = 'Policy declined guest turn: quota and rate limit words stay verbatim.';
+    onEvent?.({
+      sessionId: SESSION_ID,
+      persistId: 'persisted-policy-refusal',
+      event: {
+        type: 'error',
+        source: 'acp',
+        data: {
+          isTerminal: true,
+          reason: 'acp-policy-refusal',
+          message: refusalMessage,
+        },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: refusalMessage,
+      errorReason: 'acp-policy-refusal',
+      errorRetryText: null,
+      usageLimitRecovery: null,
+    });
+
+    onInputProjection?.(
+      emptyProjection(SESSION_ID, {
+        error: refusalMessage,
+        errorReason: 'acp-policy-refusal',
+        errorRetryText: 'should not be retryable',
+        errorCanContinue: true,
+      }),
+    );
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: refusalMessage,
+      errorReason: 'acp-policy-refusal',
+      errorRetryText: null,
+      errorCanContinue: false,
+      usageLimitRecovery: null,
     });
   });
 });

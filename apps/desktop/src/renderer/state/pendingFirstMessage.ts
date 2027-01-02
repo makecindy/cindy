@@ -61,6 +61,7 @@ export function setPending(sessionId: string, payload: Omit<PendingPayload, 'cre
   clearPendingTimer(sessionId);
   const entry: PendingPayload = { ...payload, createdAt: Date.now() };
   map.set(sessionId, entry);
+  if (!entry.onExpire) return;
   const timer = setTimeout(() => {
     if (timers.get(sessionId) === timer) timers.delete(sessionId);
     if (map.get(sessionId) !== entry) return;
@@ -96,9 +97,6 @@ export function setPendingGoal(
   payload: Omit<PendingGoalPayload, 'createdAt'>,
 ): void {
   goalMap.set(sessionId, { ...payload, createdAt: Date.now() });
-  setTimeout(() => {
-    goalMap.delete(sessionId);
-  }, PENDING_TTL_MS);
 }
 
 export function consumePendingGoal(sessionId: string): PendingGoalPayload | null {

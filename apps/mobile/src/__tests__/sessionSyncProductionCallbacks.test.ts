@@ -10,7 +10,8 @@ import { runConnectionScopedSessionMetadataRead, runSessionPendingInteractionsSn
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { createSessionMessageLifecycleController } from '@/session/sessionMessageLifecycle';
 import { createAppForegroundStateController, type AppForegroundListener } from '@/platform/appForegroundState';
-import type { PendingInteraction, RemoteSession } from '@/session/types';
+import { EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
+import type { InputProjection, PendingInteraction, RemoteSession } from '@/session/types';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { buildRemoteHistoryFreshnessKey } from '@/session/remoteHistoryViews';
 import { readReplacementCoveringSends, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
@@ -23,9 +24,11 @@ import {
   hasOlderMessagesAfterReopen,
   shouldKeepOlderMessagesAffordance,
 } from '@/session/messagePaging';
+import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { HistoryViewController, historyViewEndMs, isHistoryViewUnavailable, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 vi.mock('react-native', () => ({ AppState: { currentState: 'unknown' } }));
 
@@ -38,10 +41,8 @@ function pageCallback(name: string, bindings: Record<string, unknown>): (...args
   if (cached) return new Function(...Object.keys(bindings), `${cached}\nreturn callback;`)(...Object.values(bindings));
   let expression: ts.Expression | undefined;
   const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name
-      && node.initializer && ts.isCallExpression(node.initializer)
-      && node.initializer.expression.getText(source) === 'useCallback') {
-      expression = node.initializer.arguments[0];
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
+      expression = callbackExpression(node.initializer) ?? expression;
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'useEffect') {
       const callback = node.arguments[0];
@@ -131,7 +132,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     leavingMissingSession, isExplicitRemoteNotFoundError, isRestoringSession, confirmRestoredSession: vi.fn(),
     returnFromMissingSession: vi.fn(() => { leavingMissingSession.current = isRestoringSession(); }),
     params: { resourceKind: '' }, readRouteParam: (value: string) => value, t: (key: string) => key,
-    mobileDebugLog: vi.fn(), sessionOpenFor, historyViewEndMs,
+    mobileDebugLog: vi.fn(), sessionOpenFor, historyViewEndMs, isTransientRemoteError,
     getMobileAuthOwner: () => ({ accountId: 'u1', accountKey: 'global:u1', generation: 1 }),
     buildRemoteHistoryFreshnessKey,
     remoteHistoryAvailable,
@@ -141,6 +142,7 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     readAckEpochRef: { current: 1 }, readAckGateGenRef: { current: 1 },
     sessionSubscriptionIdentityRef: { current: JSON.stringify(['d1', 's1', 1]) },
     createRemoteSyncReopenCoordinator: () => ({ captureVersion: () => 0 }),
+    watchHistorySession: undefined as undefined | ((peer: string, id: string, ready: () => void) => () => void),
     beginTaskSync: vi.fn((_device: string, _session: string): LatestReadHandle | undefined => undefined),
     reopenLink: async () => undefined, openLink: async () => undefined,
     subscribe: async () => undefined,
@@ -413,14 +415,27 @@ describe('production session recovery callbacks', () => {
   });
 
   it.each([
+    { signal: 'ready-loading', ack: false }, { signal: 'early-failure', ack: false }, { signal: 'peer-reset', ack: false },
+    { signal: 'ready-during-open', ack: false }, { signal: 'ready-during-open', ack: true },
+    { signal: 'slow-open', ack: false }, { signal: 'slow-open', ack: true },
     { signal: 'active', ack: true }, { signal: 'active', ack: false },
     { signal: 'sent', ack: true }, { signal: 'sent', ack: false },
     { signal: 'quick', ack: true }, { signal: 'same', ack: true }, { signal: 'invalid', ack: true }, { signal: 'metadata', ack: true },
-  ])('checks the cached page before ACK only when a newer message is indicated ($signal, ack=$ack)', async ({ signal, ack }) => {
+  ])('rechecks stale history during slow recovery or with evidence of a newer message ($signal, ack=$ack)', async ({ signal, ack }) => {
     vi.useFakeTimers();
     const f = fixture(true);
     const start = Date.parse(session.updatedAt) + 5000;
-    const early = signal === 'active' || signal === 'sent';
+    const loading = signal === 'ready-loading';
+    const failure = signal === 'early-failure' || signal === 'peer-reset';
+    const duringOpen = signal === 'ready-during-open' || loading || failure;
+    const slowOpen = signal === 'slow-open' || duringOpen;
+    const unsubscribe = vi.fn();
+    if (duringOpen) f.bindings.watchHistorySession = (_peer, _id, ready) => {
+      setTimeout(() => { ready(); ready(); }, 400);
+      return unsubscribe;
+    };
+    if (slowOpen) f.bindings.openLink = () => new Promise<undefined>(done => setTimeout(() => done(undefined), 25_000));
+    const early = signal === 'active' || signal === 'sent' || slowOpen;
     const sentTimes: Record<string, string> = {
       sent: new Date(start).toISOString(), quick: new Date(start).toISOString(), same: session.updatedAt, invalid: 'unknown',
     };
@@ -438,6 +453,18 @@ describe('production session recovery callbacks', () => {
         { id: 'old', clientId: 'old', role: 'user', content: 'old', createdAt: session.updatedAt },
       ], false),
     }));
+    if (failure) read.mockRejectedValueOnce(signal === 'peer-reset'
+      ? Object.assign(new Error('session closed'), { code: 'PEER_RESET' })
+      : new Error('[INVOKE_TIMEOUT] page'));
+    if (loading) {
+      const snapshot = view.getSnapshot;
+      let busy = true;
+      vi.spyOn(view, 'getSnapshot').mockImplementation(() => ({ ...snapshot(), loading: busy }));
+      vi.spyOn(view, 'subscribe').mockImplementation(listener => {
+        const timer = setTimeout(() => { busy = false; listener(); }, 250);
+        return () => clearTimeout(timer);
+      });
+    }
     f.bindings.historyView.view = view;
     let identity: number | null = null;
     f.bindings.waitForCachedSubscription = waitForCachedSubscription;
@@ -445,17 +472,29 @@ describe('production session recovery callbacks', () => {
     const coordinator = createRemoteSyncCoordinator(pageCallback('syncSession', f.bindings));
     coordinator.setContext('d1:s1:open');
     const refresh = coordinator.request({ reason: 'passive-refresh' });
-    await vi.advanceTimersByTimeAsync(200);
-    expect(read).toHaveBeenCalledTimes(signal === 'active' ? 1 : 0);
+    if (duringOpen) {
+      await vi.advanceTimersByTimeAsync(400);
+      if (loading) {
+        expect(read).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(250);
+      }
+      expect(read).toHaveBeenCalledOnce();
+      if (failure) expect(view.getSnapshot().error).toBeTruthy();
+      else expect(historyViewEndMs(view.getSnapshot())).toBe(start);
+      expect(unsubscribe).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(duringOpen ? 24_800 : slowOpen ? 25_200 : 200);
+    if (duringOpen) expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(signal === 'active' || duringOpen ? 1 : 0);
     if (signal !== 'quick') await vi.advanceTimersByTimeAsync(500);
     expect(read).toHaveBeenCalledTimes(early ? 1 : 0);
-    expect(historyViewEndMs(view.getSnapshot())).toBe(early ? start : Date.parse(session.updatedAt));
+    expect(historyViewEndMs(view.getSnapshot())).toBe(early && !failure ? start : Date.parse(session.updatedAt));
     expect(f.maker.getSession).not.toHaveBeenCalled();
     expect(f.state.readAck).toBeNull();
     if (ack) identity = 12;
     await vi.advanceTimersByTimeAsync(2000);
     await refresh;
-    expect(read).toHaveBeenCalledTimes(early && ack ? 2 : 1);
+    expect(read).toHaveBeenCalledTimes((early && ack) || failure ? 2 : 1);
     expect(f.bindings.setContentSyncedKey).toHaveBeenCalledWith(ack ? JSON.stringify(['d1', 's1', 1, 12]) : null);
   });
 
@@ -1251,6 +1290,254 @@ describe('production session recovery callbacks', () => {
     );
   });
 
+  it('keeps a task name that changes while its metadata is being read', async () => {
+    const f = fixture();
+    const pendingMeta = deferred<typeof session>();
+    f.maker.getSession.mockReturnValueOnce(pendingMeta.promise);
+    const run = f.sync();
+    await tick();
+    f.bindings.sessionMetaWriteGuard.advanceSnapshotFences('s1', ['title']);
+    pendingMeta.resolve(session);
+    await run;
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('d1', 'test', session, { preserveFields: ['title'] });
+  });
+
+  it('applies consecutive setting changes at once, sends them in order, and keeps the later one when an earlier one fails', async () => {
+    const { recoverOptimisticControlPatch } = await import('@/session/sessionModelSwitchControl');
+    const store = await import('@/session/remoteSessionStore');
+    const row = { ...session, id: 's-order', permissionMode: 'ask', planModeEnabled: false } as unknown as RemoteSession;
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('d-order', 'Mac', [row]);
+    const shown = () => remoteSessionStore.getSessions().find((item) => item.id === 's-order');
+    const firstWrite = deferred<void>();
+    const sent: string[] = [];
+    const maker = {
+      getSession: vi.fn(async () => ({ ...row, permissionMode: 'ask' })),
+      setPermissionMode: vi.fn(async (_id: string, mode: string) => { sent.push(mode); if (sent.length === 1) await firstWrite.promise; }),
+      setPlanMode: vi.fn(async () => { sent.push('plan'); }),
+    };
+    const requestPostSettleModelSync = vi.fn();
+    const bindings = () => ({
+      ...store, canUseRemoteSessionControls: true, currentSession: shown(), deviceId: 'd-order', formatRemoteError: String, maker,
+      outboxConnectionDispatchBlocked: false, recoverOptimisticControlPatch, requestPostSettleModelSync,
+      sessionId: 's-order', setControlBusy: vi.fn(), setError: vi.fn(),
+    });
+    const change = (name: string, value: unknown) => pageCallback(name, {
+      ...bindings(), planModeCapability: true, runControlAction: pageCallback('runControlAction', bindings()),
+    })(value);
+    change('selectSessionPermissionMode', 'acceptEdits');
+    change('selectSessionPermissionMode', 'bypassPermissions');
+    change('togglePlanMode', true);
+    await tick();
+    expect(shown()).toMatchObject({ permissionMode: 'bypassPermissions', planModeEnabled: true });
+    expect(sent).toEqual(['acceptEdits']);
+    const messageMaySend = store.whenSessionControlsWritten('s-order').then(() => { sent.push('message'); });
+    firstWrite.reject(new Error('refused'));
+    await messageMaySend;
+    expect(sent).toEqual(['acceptEdits', 'bypassPermissions', 'plan', 'message']);
+    expect(shown()).toMatchObject({ permissionMode: 'bypassPermissions', planModeEnabled: true });
+    expect(requestPostSettleModelSync).toHaveBeenCalledWith('d-order', 's-order', ['permissionMode']);
+    remoteSessionStore.clear();
+  });
+
+  it.each([
+    ['resumeQueue', [], { queuePaused: false }],
+    ['moveQueueItem', ['b', 'up'], { order: 'ba' }],
+    ['steerQueueItem', [{ clientId: 'a' }], { steering: ['a'] }],
+    ['clearQueueError', [], { error: null }],
+    ['retryQueueErrorWithRecovery', [], { error: null }],
+  ] as const)('%s changes the queue before the computer answers and restores it when refused', async (name, args, changed) => {
+    const queue = await import('@/session/optimisticInputProjection');
+    const shared = await import('@cindy/maker-shared/queue');
+    const { buildQueueRowPresentation } = await import('@/session/inputProjection');
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-queue', queuePaused: true, error: 'failed', errorRetryText: 'again',
+      pendingQueue: [message('a'), message('b')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-queue', before);
+    const shown = () => {
+      const now = remoteSessionStore.getInputProjection('s-queue');
+      return {
+        queuePaused: now.queuePaused, error: now.error, steering: now.steeringQueueClientIds,
+        order: now.pendingQueue.map((item) => item.clientId).join(''),
+      };
+    };
+    const original = shown();
+    expect(original.order).toBe('ab');
+    const answer = deferred<InputProjection>();
+    const refuse = vi.fn(() => answer.promise);
+    const setError = vi.fn();
+    const bindings = {
+      ...queue, ...shared, buildQueueRowPresentation, currentRecoveryClientId: null, deviceId: 'd1', findErrorTailClientId: () => null,
+      formatRemoteError: String, inputProjection: before, invalidateHistoryRecoveryNavigation: vi.fn(), invoke: vi.fn(),
+      isHiddenPendingQueueClientId: () => false, isHistoryRecoveryPending: () => false, isInputHeldByHost: () => false,
+      maker: { input: { resume: refuse, steer: refuse, clearError: refuse, retryLastError: refuse } }, messages: [], moveQueuedInput: refuse,
+      outboxConnectionDispatchBlocked: false, prepareMobileQueuedSessionReferencesForSteer: async (item: unknown) => item,
+      queueAvailabilityReason: null, queueBusy: false, remoteSessionStore, sessionId: 's-queue',
+      sessionStopRequests: { cancel: vi.fn(), arriving: () => [], begin: vi.fn(), track: async (_target: unknown, run: () => unknown) => run() }, setError, setQueueBusy: vi.fn(), setQueueSelectedClientId: vi.fn(),
+      setRetryHiddenTailClientId: vi.fn(), showTransientNotice: vi.fn(), t: (key: string) => key,
+      trackSessionStart: (_id: string, _clientId: string, run: () => unknown) => run(),
+    };
+    const runOptimisticQueueAction = pageCallback('runOptimisticQueueAction', bindings);
+    const clearFailureWhile = pageCallback('clearFailureWhile', { ...bindings, runOptimisticQueueAction });
+    pageCallback(name, { ...bindings, runOptimisticQueueAction, clearFailureWhile })(...args);
+    await tick();
+    expect(shown()).toEqual({ ...original, ...changed });
+    expect(refuse).toHaveBeenCalledOnce();
+    answer.reject(new Error('offline'));
+    await vi.waitFor(() => expect(setError).toHaveBeenCalledWith('Error: offline'));
+    expect(shown()).toEqual(original);
+    remoteSessionStore.clear();
+  });
+
+  it('does not overwrite a newer queue projection from the computer when an optimistic queue action is refused', async () => {
+    const queue = await import('@/session/optimisticInputProjection');
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-stale', queuePaused: true, pendingQueue: [message('a')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-stale', before);
+    const answer = deferred<InputProjection>();
+    const setError = vi.fn();
+    const bindings = {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-stale', setError, setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    };
+    const run = pageCallback('runOptimisticQueueAction', bindings)({
+      ...queue.resumedQueue(before), action: () => answer.promise,
+    });
+    await tick();
+    expect(remoteSessionStore.getInputProjection('s-stale').queuePaused).toBe(false);
+    remoteSessionStore.setInputProjection('s-stale', {
+      ...before, queuePaused: false, pendingQueue: [message('a'), message('b')],
+    });
+    answer.reject(new Error('offline'));
+    await run;
+    expect(setError).toHaveBeenCalledWith('Error: offline');
+    const shown = remoteSessionStore.getInputProjection('s-stale');
+    expect(shown.queuePaused).toBe(false);
+    expect(shown.pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b']);
+    remoteSessionStore.clear();
+  });
+
+  it('still rolls back a refused optimistic queue action after a terminal running event or local client withdrawal', async () => {
+    const queue = await import('@/session/optimisticInputProjection');
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-term', queuePaused: true, pendingQueue: [message('a'), message('b')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-term', before);
+    const answer = deferred<InputProjection>();
+    const setError = vi.fn();
+    const bindings = {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-term', setError, setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    };
+    const run = pageCallback('runOptimisticQueueAction', bindings)({
+      ...queue.resumedQueue(before), action: () => answer.promise,
+    });
+    await tick();
+    expect(remoteSessionStore.getInputProjection('s-term').queuePaused).toBe(false);
+    remoteSessionStore.setSessionRunning('s-term', false);
+    remoteSessionStore.withdrawInputProjectionClientId('s-term', 'b');
+    const afterWithdraw = remoteSessionStore.getInputProjection('s-term');
+    remoteSessionStore.setInputProjectionOptimistically('s-term', {
+      ...afterWithdraw,
+      pendingQueue: [...afterWithdraw.pendingQueue, message('failed-send')],
+    });
+    const afterFailedSend = remoteSessionStore.getInputProjection('s-term');
+    remoteSessionStore.setInputProjectionOptimistically('s-term', {
+      ...afterFailedSend,
+      pendingQueue: afterFailedSend.pendingQueue.filter((item) => item.clientId !== 'failed-send'),
+    });
+    answer.reject(new Error('rejected'));
+    await run;
+    expect(setError).toHaveBeenCalledWith('Error: rejected');
+    const shown = remoteSessionStore.getInputProjection('s-term');
+    expect(shown.queuePaused).toBe(true);
+    expect(shown.pendingQueue.map((item) => item.clientId)).toEqual(['a']);
+    remoteSessionStore.clear();
+  });
+
+  it('clears locallyRemovedQueueClientIds on failed deletion even when a newer projection skips rollback', async () => {
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-rm', pendingQueue: [message('a'), message('b')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-rm', before);
+    const answer = deferred<InputProjection>();
+    let locallyRemoved = new Set<string>();
+    const setLocallyRemovedQueueClientIds = (updater: (current: Set<string>) => Set<string>) => {
+      locallyRemoved = updater(locallyRemoved);
+    };
+    const runOptimisticQueueAction = pageCallback('runOptimisticQueueAction', {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-rm', setError: vi.fn(), setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    });
+    const removeQueueItem = pageCallback('removeQueueItem', {
+      remoteSessionStore, sessionId: 's-rm', setLocallyRemovedQueueClientIds,
+      runQueueAction: vi.fn(), runOptimisticQueueAction,
+      maker: { input: { remove: () => answer.promise } },
+    });
+    removeQueueItem('a');
+    await tick();
+    expect(locallyRemoved.has('a')).toBe(true);
+    remoteSessionStore.setInputProjection('s-rm', {
+      ...before, pendingQueue: [message('a'), message('b'), message('c')],
+    });
+    answer.reject(new Error('cannot delete'));
+    await tick();
+    expect(locallyRemoved.has('a')).toBe(false);
+    expect(remoteSessionStore.getInputProjection('s-rm').pendingQueue.map((item) => item.clientId)).toEqual(['a', 'b', 'c']);
+    remoteSessionStore.clear();
+  });
+
+  it('does not reinsert a queue item withdrawn while its deletion was in flight', async () => {
+    const message = (clientId: string) => ({
+      clientId, text: clientId, persistedContent: clientId, model: 'm', workingDir: '/work', createOpts: {}, chatMessage: { role: 'user' },
+    });
+    const before = {
+      ...EMPTY_INPUT_PROJECTION, sessionId: 's-rm-wd', pendingQueue: [message('a'), message('b')],
+    } as unknown as InputProjection;
+    remoteSessionStore.clear();
+    remoteSessionStore.setInputProjection('s-rm-wd', before);
+    const answer = deferred<InputProjection>();
+    let locallyRemoved = new Set<string>();
+    const setLocallyRemovedQueueClientIds = (updater: (current: Set<string>) => Set<string>) => {
+      locallyRemoved = updater(locallyRemoved);
+    };
+    const runOptimisticQueueAction = pageCallback('runOptimisticQueueAction', {
+      deviceId: 'd1', formatRemoteError: String, outboxConnectionDispatchBlocked: false, queueBusy: false,
+      remoteSessionStore, sessionId: 's-rm-wd', setError: vi.fn(), setQueueBusy: vi.fn(), applyProjectionIfCurrent: vi.fn(),
+    });
+    const removeQueueItem = pageCallback('removeQueueItem', {
+      remoteSessionStore, sessionId: 's-rm-wd', setLocallyRemovedQueueClientIds,
+      runQueueAction: vi.fn(), runOptimisticQueueAction,
+      maker: { input: { remove: () => answer.promise } },
+    });
+    removeQueueItem('a');
+    await tick();
+    remoteSessionStore.withdrawInputProjectionClientId('s-rm-wd', 'a');
+    answer.reject(new Error('already removed'));
+    await tick();
+    expect(locallyRemoved.has('a')).toBe(false);
+    expect(remoteSessionStore.getInputProjection('s-rm-wd').pendingQueue.map((item) => item.clientId)).toEqual(['b']);
+    remoteSessionStore.clear();
+  });
+
   it('protects permission mode and plan mode writes against stale snapshots and recovers authoritative state on rejection', async () => {
     const {
       recoverOptimisticControlPatch,
@@ -1258,7 +1545,7 @@ describe('production session recovery callbacks', () => {
     } = await import('@/session/sessionModelSwitchControl');
     const {
       sessionMetaWriteGuard,
-      sessionPendingWrites,
+      sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
     } = await import('@/session/remoteSessionStore');
     const baseRow: RemoteSession = {
       id: 's-perm',
@@ -1301,7 +1588,7 @@ describe('production session recovery callbacks', () => {
       currentSession: baseRow,
       maker,
       remoteSessionStore,
-      sessionPendingWrites,
+      sessionPendingWrites, sessionMetaWriteQueue, SESSION_CONTROL_WRITES,
       sessionMetaWriteGuard,
       recoverOptimisticControlPatch,
       requestPostSettleModelSync: vi.fn((deviceId: string, sessionId: string, extraFields?: readonly string[]) => {
@@ -1468,8 +1755,10 @@ describe('destructive remote history pushes', () => {
     const push = { channel: 'local-db:sessions:patched', payload: { sessionId: 's', patch: operation === 'clear'
       ? { clearedAt: '2026-09-08T01:00:00Z' } : { status: 'archived' } } };
     const compiled = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const route = new Function('push', 'env', 'findRemoteHistoryView', 'remoteSessionStore', 'SESSION_SYNC_CHANNEL', compiled);
-    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store, SESSION_SYNC_CHANNEL);
+    const route = new Function('push', 'env', 'findRemoteHistoryView', 'remoteSessionStore', 'remoteBotChangedListeners', 'SESSION_SYNC_CHANNEL', compiled);
+    const changed = vi.fn();
+    route(push, { src: 'device-a' }, (device: string, session: string) => device === 'device-a' && session === 's' ? view : undefined, store, [changed], SESSION_SYNC_CHANNEL);
+    expect(changed).toHaveBeenCalledExactlyOnceWith('device-a', push.channel, push.payload);
     expect(raw).toEqual([]);
     expect(view.getSnapshot().items).toEqual([]);
     expect(view.getSnapshot().details.size).toBe(0);

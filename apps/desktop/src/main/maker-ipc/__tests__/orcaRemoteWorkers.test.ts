@@ -2902,4 +2902,45 @@ describe('remote Worker-owned worktrees', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('probes remote plugin engine support via caps and local model catalog without extra RPC on unsupported hosts', async () => {
+    let caps: Record<string, unknown> = { version: 1 };
+    const pluginEngines = [
+      { providerId: 'acp-plugin:_root__alpha:main', name: 'Alpha', available: true, models: [{ id: 'default', label: 'Default' }] },
+    ];
+    let rawModelsPayload: unknown = { agentDeviceId: null, pluginEngines };
+    const { workers, remoteInvoke } = setup({
+      handle: (_device, channel) => {
+        if (channel === 'maker:orca:remote-worker:caps') return ok(caps);
+        if (channel === 'maker:orca:remote-worker:models') return ok(rawModelsPayload);
+        return undefined;
+      },
+    });
+    try {
+      await expect(workers.readRemotePluginEngineSupport('mac-mini')).resolves.toEqual({
+        supportsPluginEngines: false,
+        pluginEngines: [],
+      });
+      expect(remoteInvoke.mock.calls.some(([, channel]) => channel === 'maker:orca:remote-worker:models')).toBe(false);
+
+      caps = { version: 1, pluginEngines: true, modelCatalogSnapshot: true };
+      await expect(workers.readRemotePluginEngineSupport('mac-mini')).resolves.toEqual({
+        supportsPluginEngines: true,
+        pluginEngines,
+      });
+      const modelsCall = remoteInvoke.mock.calls.find(([, channel]) => channel === 'maker:orca:remote-worker:models');
+      expect(modelsCall?.[2][0]).toEqual({ agentDeviceId: null, snapshotOnly: true, omitLocations: true });
+
+      rawModelsPayload = {
+        agentDeviceId: null,
+        pluginEngines: [null, { providerId: 123, available: true, models: [] }, { providerId: 'acp-plugin:bad:main', available: true }, ...pluginEngines],
+      };
+      await expect(workers.readRemotePluginEngineSupport('mac-mini')).resolves.toEqual({
+        supportsPluginEngines: true,
+        pluginEngines,
+      });
+    } finally {
+      workers.stop();
+    }
+  });
 });

@@ -474,4 +474,75 @@ describe('updateAllController', () => {
     expect(getUpdateAllBatchState().rows?.map((current) => current.status)).toEqual(['done', row.status]);
     expect(getUpdateAllBatchState().rows?.[1]).toMatchObject(row);
   });
+
+  it('updates a legacy baguette-simulator installation when the public market item migrates to cindy-simulator', async () => {
+    let resolveFirst: (() => void) | undefined;
+    installedGhosts = [
+      {
+        manifest: manifest({ id: 'ghost-a', version: '1.0.0' }),
+        namespace: null,
+        namespaceState: 'confirmed',
+      },
+      {
+        manifest: manifest({ id: 'baguette-simulator', name: 'Device Simulator', version: '0.3.27' }),
+        dir: '/plugins/_ns/_root/baguette-simulator',
+        namespace: null,
+        namespaceState: 'confirmed',
+        approval: { state: 'approved', revision: 'legacy-sim-revision' },
+      },
+    ];
+    const simMarketItem = marketItem({
+      pluginId: 'sim-plugin',
+      ghostId: 'cindy-simulator',
+      namespace: null,
+      name: 'Device Simulator',
+      scope: 'public',
+      sourceType: 'server',
+      releaseId: 'release-0-3-77',
+      version: '0.3.77',
+    });
+    detailMock.mockImplementation(async (pluginId: string) =>
+      pluginId === 'sim-plugin'
+        ? {
+            ...simMarketItem,
+            manifest: manifest({ id: 'cindy-simulator', name: 'Device Simulator', version: '0.3.77' }),
+          }
+        : {
+            ...marketItem(),
+            manifest: manifest(),
+          },
+    );
+    installMock.mockImplementation((pluginId: string) =>
+      pluginId === 'plugin-a'
+        ? new Promise<{ ghost: { manifest: GhostManifest } }>((resolve) => {
+            resolveFirst = () => resolve({ ghost: { manifest: manifest() } });
+          })
+        : Promise.resolve({ ghost: { manifest: manifest({ id: 'cindy-simulator', version: '0.3.77' }) } }),
+    );
+
+    startUpdateAllBatch([marketItem({ namespace: null }), simMarketItem]);
+    await vi.waitFor(() => expect(resolveFirst).toBeDefined());
+    expect(getUpdateAllBatchState().rows?.[1]).toMatchObject({
+      pluginId: 'sim-plugin',
+      fromVersion: '0.3.27',
+      toVersion: '0.3.77',
+      status: 'pending',
+    });
+
+    reconcileUpdateAllBatch();
+    expect(getUpdateAllBatchState().rows?.[1]?.status).toBe('pending');
+
+    resolveFirst?.();
+    await waitForFinishedBatch();
+
+    expect(installMock).toHaveBeenCalledWith(
+      'sim-plugin',
+      expect.objectContaining({
+        expectedReleaseId: 'release-0-3-77',
+        expectedInstalledApproval: 'approved:legacy-sim-revision',
+        allowSourceReplacement: false,
+      }),
+    );
+    expect(getUpdateAllBatchState().rows?.map((row) => row.status)).toEqual(['done', 'done']);
+  });
 });

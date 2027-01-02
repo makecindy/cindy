@@ -111,7 +111,7 @@ async function resolveHeadlessSessionRuntime(
 }> {
   const [availableAgents, providersResult] = await Promise.all([
     maker.listAvailableAgents().catch(() => null),
-    maker.listProviders().catch(() => null),
+    maker.listProviders(undefined, { background: false }).catch(() => null),
   ]);
 
   const permissionFor = (agentKind: NewSessionAgentKind) => defaultPermission

@@ -27,11 +27,13 @@ it('only exposes the market operations needed for group topics', async () => {
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')?.[1];
   expect(api.pluginMarket).toBeUndefined();
   const market = api.sidebarTabWindow.groupPluginShare;
-  expect(Object.keys(market).sort()).toEqual(['organizationPreviews', 'prepareShare', 'publicSharePreview', 'query']);
+  expect(Object.keys(market).sort()).toEqual(['groupPreviews', 'publicSharePreview', 'query']);
   await market.query({ scope: 'custom', query: 'demo', counts: true });
   expect(bridge.invoke).toHaveBeenLastCalledWith('plugin-market:query', { scope: 'public', query: 'demo', cursor: undefined, limit: 20 });
-  await market.prepareShare('plugin-id');
-  expect(bridge.invoke).toHaveBeenLastCalledWith('plugin-market:prepare-share', 'plugin-id', { includeAttribution: false });
+  await market.groupPreviews(['plugin-id'], 'public');
+  expect(bridge.invoke).toHaveBeenLastCalledWith('plugin-market:public-previews', ['plugin-id']);
+  await market.groupPreviews(['plugin-id'], 'organization');
+  expect(bridge.invoke).toHaveBeenLastCalledWith('plugin-market:organization-previews', ['plugin-id']);
 });
 
 describe('sidebarWindowPreload drop classification contract', () => {

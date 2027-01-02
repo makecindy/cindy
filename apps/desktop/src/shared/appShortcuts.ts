@@ -71,6 +71,7 @@ export const APP_SHORTCUT_IDS = [
   'right-tab-next',
   'switch-split-pane',
   'open-browser-tab',
+  'reopen-closed-tab',
   'close-tab-or-window',
   'zoom-in',
   'zoom-out',
@@ -289,9 +290,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     yieldsToUserBindings: true,
     platforms: ['darwin', 'win32', 'linux'],
     linuxX11Only: true,
-    getDefaultCombos: (platform) => platform === 'win32' || platform === 'darwin'
-      ? [modCombo('KeyC', platform, { alt: true })]
-      : [],
+    getDefaultCombos: (platform) => platform === 'win32' ? [modCombo('KeyC', platform, { alt: true })] : [],
   },
   {
     id: 'region-screenshot',
@@ -578,6 +577,16 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<Built
     descriptionKey: 'settings.shortcuts.items.open-browser-tab.description',
     rebindable: true,
     getDefaultCombos: () => [],
+  },
+  {
+    id: 'reopen-closed-tab',
+    scope: 'app',
+    group: 'workspace',
+    labelKey: 'settings.shortcuts.items.reopen-closed-tab.label',
+    descriptionKey: 'settings.shortcuts.items.reopen-closed-tab.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyT', platform, { shift: true })],
   },
   {
     id: 'close-tab-or-window',

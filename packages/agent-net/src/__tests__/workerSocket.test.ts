@@ -171,6 +171,33 @@ parentPort.on('message', message => {
   } finally { vi.useRealTimers(); }
 });
 
+it('reports a close during a relay handover only when the worker confirms it', async () => {
+  const grant = { id: 'guest-grant', expiresAt: 1000 }, onRelayClosed = vi.fn();
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+let client;
+const open = (id, extra) => parentPort.postMessage({ type: 'ws-open', id, url: client.base.replace(/^http/, 'ws') + '/ws', headers: {}, grant: client.delegation, ...extra });
+parentPort.on('message', message => {
+  if (message.type === 'init') { client = message.client; parentPort.postMessage({ type: 'ready' }); open(1); }
+  if (message.type === 'network-changed') open(2, { standby: true });
+  if (message.type === 'ws-event' && message.event === 'close') {
+    parentPort.postMessage({ type: 'ws-closed', id: message.id, reported: message.id === 1 });
+    parentPort.postMessage({ type: 'log', level: 'info', message: 'answered ' + message.id });
+  }
+});
+`));
+  const f = await openAgainstRelay({ autoPong: true, workerFile, grant, onRelayClosed, keepalive: { intervalMs: 60_000, timeoutMs: 60_000 } });
+  const connected = once(f.relay, 'connection');
+  f.socket.networkChanged();
+  const [replacement] = await connected as [WebSocket];
+  replacement.close(4403, 'access revoked');
+  await vi.waitFor(() => expect(f.infos).toContain('answered 2'));
+  expect(onRelayClosed).not.toHaveBeenCalled();
+  f.server.close(4408, 'credential expired');
+  await vi.waitFor(() => expect(f.infos).toContain('answered 1'));
+  expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(4408, 'credential expired', undefined, grant);
+});
+
 it('drops a relay connection whose pings are never answered, so the worker reconnects it (2026-11-13)', async () => {
   const { server, warnings } = await openAgainstRelay({ autoPong: false });
   await new Promise<void>((resolve) => { server.on('close', () => resolve()); });

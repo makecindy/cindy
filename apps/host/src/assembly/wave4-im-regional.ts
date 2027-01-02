@@ -6,6 +6,7 @@ import type { WecomGroupNotificationState } from '../../../desktop/src/main/weco
 import type { RegionalImChannel } from '../agent/wave4/regionalChannelsCore.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
+import { createSavedSettingsReaders } from './saved-settings.js';
 import type { HostFamilyAssembly } from './context.js';
 import type { HostImRegionalProductionLifecycle } from './im-regional-production.js';
 
@@ -43,7 +44,7 @@ const wechatChannelSettingsFields = {
     workingDir: 'required',
     companionBotId: 'optional',
     workingDirAvailable: 'required',
-  } satisfies ResultFields<Omit<ReturnType<typeof readWechatChannelSettings>, 'syncDesktopReplies'>>,
+  } satisfies ResultFields<Omit<ReturnType<typeof readWechatChannelSettings>, 'syncDesktopReplies' | 'longTaskProcessingNotice'>>,
 } as const;
 const wechatChannelSettingsWithSyncFields = {
   result: {
@@ -52,6 +53,12 @@ const wechatChannelSettingsWithSyncFields = {
     companionBotId: 'optional',
     syncDesktopReplies: 'optional',
     workingDirAvailable: 'required',
+  } satisfies ResultFields<Omit<ReturnType<typeof readWechatChannelSettings>, 'longTaskProcessingNotice'>>,
+} as const;
+const wechatChannelSettingsWithNoticeFields = {
+  result: {
+    ...wechatChannelSettingsWithSyncFields.result,
+    longTaskProcessingNotice: 'optional',
   } satisfies ResultFields<ReturnType<typeof readWechatChannelSettings>>,
 } as const;
 
@@ -76,6 +83,7 @@ const resultFields = {
   'wechatBot:reset-working-directory': wechatChannelSettingsFields,
   'wechatBot:set-companion': wechatChannelSettingsFields,
   'wechatBot:set-sync-desktop-replies': wechatChannelSettingsWithSyncFields,
+  'wechatBot:set-long-task-processing-notice': wechatChannelSettingsWithNoticeFields,
   'wechatBot:unbind': okFields,
   'wecomGroupNotification:clear': wecomNotificationStateFields,
   'wecomGroupNotification:get-state': wecomNotificationStateFields,
@@ -105,9 +113,17 @@ export const wave4ImRegionalFamily = {
   ],
   resultFields,
   bind(ctx) {
+    const { read, readWechatSettings } = createSavedSettingsReaders(ctx);
+    const getSettings = read('owner', (root, _args, _owner, check) => readWechatSettings(root, check));
     const bind = (name: Channel): HostIpcBinding => async (args, request) => {
       getHostDocumentLifetime(request);
-      const result = await ctx.captureRegionalImChannel(request, name)(args);
+      const invoke = ctx.captureRegionalImChannel(request, name);
+      if (name === 'wechatBot:set-long-task-processing-notice' && args.length === 0) return getSettings(args, request);
+      const result = await invoke(args);
+      if (name === 'wechatBot:set-sync-desktop-replies') {
+        const { longTaskProcessingNotice: _notice, ...settings } = result as ReturnType<typeof readWechatChannelSettings>;
+        return settings;
+      }
       return name === 'wechatBot:set-companion' || name === 'wechatBot:reset-working-directory'
         ? legacyWechatChannelSettings(result as ReturnType<typeof readWechatChannelSettings>)
         : result;

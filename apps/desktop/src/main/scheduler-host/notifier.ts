@@ -1,5 +1,5 @@
+import type { NotificationAvatar } from '../notificationAvatar.js';
 import { classifyScheduleFailure, isScheduleModelAccessDenied } from '@cindy/maker-shared/schedule-model';
-import type { NotifySender } from '@cindy/device-link';
 import type { Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im';
 
@@ -29,12 +29,12 @@ export interface ScheduleNotifierRuntime {
     targetSessionId?: string;
     workingDir?: string;
     botId?: string;
-  }): Promise<{ teammateBotId: string; teammateAvatar?: NotifySender['avatar'] } | undefined>;
+  }): Promise<{ teammateBotId: string; teammateAvatar?: NotificationAvatar } | undefined>;
   showSessionNotification(payload: { sessionId: string; title: string; kind: 'done' | 'error'; body?: string }): void;
   formatFailureNotificationBody?: (run: ScheduleRun) => string | undefined;
   sendMobileSessionNotify(payload: {
     sessionId: string; title: string; kind: 'done' | 'error'; generation: number; detail?: string;
-    eventId: string; attentionExempt: true; teammateBotId?: string; teammateAvatar?: NotifySender['avatar'];
+    eventId: string; attentionExempt: true; teammateBotId?: string; teammateAvatar?: NotificationAvatar;
     linkToTeammate: false;
   }): void;
 }
@@ -125,7 +125,9 @@ export class ScheduleNotifier implements Notifier {
   private notifyDesktop(schedule: Schedule, run: ScheduleRun): void {
     const body = run.status === 'failed'
       ? this.runtime.formatFailureNotificationBody?.(run)
-      : run.groupNeedsConfirmation ? imText('scheduler.groupRunPending') : undefined;
+      : run.groupNeedsConfirmation
+        ? imText('scheduler.groupRunPending')
+        : run.status === 'success' ? run.errorMsg : undefined;
     this.runtime.showSessionNotification({
       sessionId: run.sessionId ?? '',
       title: schedule.name,

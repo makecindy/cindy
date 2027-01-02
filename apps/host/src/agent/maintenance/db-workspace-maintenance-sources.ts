@@ -46,13 +46,17 @@ export function captureDbWorkspaceMaintenance(...args: Parameters<typeof capture
     scope,
     lastResult: createMaintenanceResultReader(scope, ownerId, profileDir),
     startupProgress: createWorkspaceProgressReader(scope, ownerRoot),
-    async status(botId: unknown, homes: () => CompanionHomeRegistry | null) {
+    async status(
+      botId: unknown,
+      homes: () => CompanionHomeRegistry | null,
+      canSchedule: () => boolean = () => false,
+    ) {
       const registrar = homes();
       if (!database || !registrar) throwIpcError('PRECONDITION_FAILED', 'Buddy directory unavailable');
       const owner = { ownerId, ownerRoot, scopeKey: String(request.owner.ownerGeneration) };
       const read = createWorkspaceStatusReader(scope, {
         captureOwner: () => owner, isOwnerCurrent: captured => captured === owner && homes() === registrar,
-        canSchedule: () => false,
+        canSchedule,
         async assertLocalBuddy(id) {
           const [row] = await database.client.drizzle.select({ status: botProfiles.status }).from(botProfiles)
             .where(eq(botProfiles.id, id)).limit(1);

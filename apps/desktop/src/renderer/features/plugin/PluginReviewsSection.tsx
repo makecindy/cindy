@@ -1,15 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Pencil, Star, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { PluginReview } from '@cindy/plugin-protocol';
-import type { PluginReviewTargetRequest } from '../../../shared/pluginMarket';
+import type { PluginMarketItem, PluginReviewTargetRequest } from '../../../shared/pluginMarket';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { PluginReviewEditorForm, PluginReviewModerationStatus } from './PluginReviewEditor';
 import { pluginReviewKey, usePluginReviews } from './lib/usePluginReviews';
+import { PluginReviewReply, useReviewFeedback } from './PluginReviewReply';
+import { PluginAskCindy, PluginQuestionContext, type PluginQuestionDetails } from './PluginAskCindy';
 import { useReviewScrollAnchor } from './lib/useReviewScrollAnchor';
 
 function ReviewHeader({ review, own }: { review: PluginReview; own: boolean }) {
@@ -43,23 +46,52 @@ function ReviewRating({ review, showAuthor }: { review: PluginReview; showAuthor
   </div>;
 }
 
-function ReviewBody({ review }: { review: PluginReview }) {
-  return review.text ? <p dir="auto" className="mt-2 max-w-prose whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-14 leading-[1.7143] text-[var(--text-primary)]">{review.text}</p> : null;
+function ReviewBody({ review, feedback, own, allowAsk = true }: {
+  review: PluginReview;
+  feedback: ReturnType<typeof useReviewFeedback>;
+  own: boolean;
+  allowAsk?: boolean;
+}) {
+  if (!review.text.trim()) return null;
+  const current = feedback.forReview(review);
+  const discussionTarget = feedback.target
+    ? {
+      target: feedback.target,
+      id: review.id,
+      updatedAt: review.updatedAt,
+      ...(current?.thread ? { revision: current.thread.revision } : {}),
+    }
+    : undefined;
+  return <div className="mt-2 flex items-start justify-between gap-2">
+    <p dir="auto" className="min-w-0 max-w-prose whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-14 leading-[1.7143] text-[var(--text-primary)]">{review.text}</p>
+    {allowAsk && current?.kind !== 'review'
+      ? (own
+        ? <PluginAskCindy intent="mine" {...feedback.plugin} discussionTarget={discussionTarget} reviewVersion={current?.version ?? review.version} review={review.text} source={current ?? undefined} />
+        : <PluginAskCindy intent="reader" {...feedback.plugin} discussionTarget={discussionTarget} reviewVersion={current?.version ?? review.version} review={review.text} />)
+      : null}
+  </div>;
 }
 
-export function PluginReviewsSection({ request, name, installedVersion, onChanged }: {
+export function PluginReviewsSection({ request, name, marketItem, installedVersion, pluginFallback, onChanged }: {
   request: PluginReviewTargetRequest;
   name: string;
+  marketItem?: PluginMarketItem | null;
   installedVersion?: string;
+  pluginFallback?: Partial<PluginQuestionDetails>;
   onChanged?: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const state = usePluginReviews(request, { includePublic: true, onChanged, installedVersion });
+  const origin = useContext(PluginQuestionContext);
+  const { feedback: feedbackNotices = [], feedbackReady = true, readFeedback } = usePluginReviewUpdates();
+  const requestPluginId = 'pluginId' in request ? request.pluginId : undefined;
+  const [initialUnreplied] = useState(() =>
+    Boolean(requestPluginId && feedbackNotices.some(item => item.pluginId === requestPluginId && item.kind === 'review')));
+  const state = usePluginReviews(request, { includePublic: true, initialUnreplied, onChanged, installedVersion });
   const summary = state.summary;
   const average = summary?.average;
   const hasRating = summary && average != null && summary.count > 0;
-  const { textCount, textOnly, setTextOnly } = state;
-  const onlyRatings = hasRating && (textCount === 0 || (textCount === undefined && state.page &&
+  const { textCount, textOnly, setTextOnly, unreplied, unrepliedCount, setUnreplied } = state;
+  const onlyRatings = !unreplied && hasRating && (textCount === 0 || (textCount === undefined && state.page &&
     !state.page.nextCursor && state.page.items.length === summary.count &&
     state.page.items.every(review => !review.text.trim())));
   const [editFrom, setEditFrom] = useState<'rating' | 'text' | null>(null);
@@ -72,8 +104,30 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
   const preserveReviewPosition = useReviewScrollAnchor();
   const identity = state.target && pluginReviewKey(state.target);
   useEffect(() => { setEditFrom(null); }, [identity]);
+  const reviewPluginId = state.target?.pluginId ?? requestPluginId;
+  const feedbackNoticesRef = useRef(feedbackNotices);
+  feedbackNoticesRef.current = feedbackNotices;
+  const targetRef = useRef(state.target);
+  targetRef.current = state.target;
+  const clearedEntryRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!reviewPluginId || !feedbackReady) {
+      clearedEntryRef.current = null;
+      return;
+    }
+    if (clearedEntryRef.current === reviewPluginId) return;
+    clearedEntryRef.current = reviewPluginId;
+    const current = feedbackNoticesRef.current;
+    if (current.some(item => item.pluginId === reviewPluginId && item.kind === 'review')) {
+      void readFeedback(reviewPluginId, 'review', targetRef.current);
+    }
+    if (current.some(item => item.pluginId === reviewPluginId && item.kind === 'reply')) {
+      void readFeedback(reviewPluginId, 'reply', targetRef.current);
+    }
+  }, [reviewPluginId, feedbackReady, readFeedback]);
   const { loadMore, loadingMore, pageError, busy } = state;
   const nextCursor = onlyRatings ? null : state.page?.nextCursor;
+  const items = state.page?.items ?? [];
   useEffect(() => {
     if (!nextCursor || loadingMore || pageError || busy || !list.current || !sentinel.current) return;
     let active = true;
@@ -82,7 +136,7 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
     }, { root: list.current, rootMargin: '0px 0px 80px' });
     observer.observe(sentinel.current);
     return () => { active = false; observer.disconnect(); };
-  }, [nextCursor, loadingMore, pageError, busy, loadMore]);
+  }, [nextCursor, loadingMore, pageError, busy, loadMore, textOnly, unreplied]);
   const closeEditor = () => {
     preserveReviewPosition(mine.current);
     if (mine.current?.contains(document.activeElement)) toggle.current?.focus({ preventScroll: true });
@@ -102,8 +156,37 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
     ? ownReview : null;
   const canAddText = Boolean(editableTarget && ownReview && !ownReview.text.trim());
   const pinnedReview = ownReview;
+  const feedback = useReviewFeedback(state.target, {
+    name,
+    ghostId: marketItem?.ghostId ?? pluginFallback?.ghostId,
+    description: marketItem?.description ?? pluginFallback?.description,
+    whenToUse: marketItem?.whenToUse ?? pluginFallback?.whenToUse,
+    installedVersion: installedVersion ?? state.target?.installedVersion ?? pluginFallback?.installedVersion,
+    listedVersion: marketItem?.version ?? pluginFallback?.listedVersion,
+    enabled: marketItem?.enabled ?? pluginFallback?.enabled,
+  }, [...items, ...(pinnedReview ? [pinnedReview] : [])]);
+  const [highlightedReviewId, setHighlightedReviewId] = useState<string | null>(null);
+  const targetQuestionReviewId = origin?.reviewId;
+  const clearQuestionReviewId = origin?.clearReviewId;
+  useEffect(() => {
+    if (!targetQuestionReviewId) return;
+    const matched = pinnedReview?.id === targetQuestionReviewId || items.some(item => item.id === targetQuestionReviewId);
+    if (!matched) return;
+    const element = document.querySelector<HTMLElement>(`[data-review-id="${CSS.escape(targetQuestionReviewId)}"]`);
+    element?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    setHighlightedReviewId(targetQuestionReviewId);
+    feedback.reloadReview(targetQuestionReviewId);
+    clearQuestionReviewId?.();
+  }, [targetQuestionReviewId, clearQuestionReviewId, pinnedReview?.id, items, feedback.reloadReview]);
+  useEffect(() => {
+    if (!highlightedReviewId) return;
+    const timer = window.setTimeout(() => setHighlightedReviewId(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [highlightedReviewId]);
   const showMine = editorOpen || Boolean(pinnedReview);
-  const mixed = hasRating && textCount !== undefined && textCount > 0 && textCount < summary.count;
+  const showUnreplied = unrepliedCount !== undefined && (unrepliedCount > 0 || unreplied);
+  const mixed = !unreplied && hasRating && textCount !== undefined && textCount > 0 && textCount < summary.count;
+  const showFilters = showUnreplied || mixed;
   const compact = !hasRating && noReviews;
   return <section aria-label={t('settings.ghosts.reviews.title')} className="min-w-0 pt-5 [container-type:inline-size]">
     {state.loading ? <p role="status" className="mb-3 text-13 text-[var(--text-tertiary)]">{t('settings.ghosts.reviews.loading')}</p> : null}
@@ -136,7 +219,8 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
         {signInHint}
       </div>}
       <div className={hasRating ? 'min-w-0 [@container(min-width:560px)]:col-start-2 [@container(min-width:560px)]:row-start-1' : undefined}>
-        {showMine ? <div ref={mine} className={compact ? 'pt-3' : 'pb-3'}>
+        {showMine ? <div ref={mine} data-review-id={pinnedReview?.id}
+          className={`${compact ? 'pt-3' : 'pb-3'} ${pinnedReview && highlightedReviewId === pinnedReview.id ? 'rounded-lg ring-2 ring-[var(--focus-ring)]' : ''}`}>
           <div role={pinnedReview && !editing ? 'article' : undefined}
             aria-label={pinnedReview && !editing ? t('settings.ghosts.reviews.mine') : undefined}
             className={editorOpen && !editing
@@ -167,7 +251,8 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
             {editorOpen ? <PluginReviewEditorForm key={identity} state={state}
               detail={{ start: editing ? undefined : setEditFrom, focusText: editFrom === 'text' }}
               name={name} disabled={!state.ready} onSaved={closeEditor} /> : pinnedReview ? <>
-              <ReviewBody review={pinnedReview} />
+              <ReviewBody review={pinnedReview} feedback={feedback} own allowAsk={marketItem?.scope !== 'organization' && !hasModerationNotice} />
+              <PluginReviewReply key={pinnedReview.updatedAt} review={pinnedReview} state={feedback} allowAsk={marketItem?.scope !== 'organization' && !hasModerationNotice} />
               {canAddText ? <button type="button"
                 className="mt-2 rounded text-13 text-[var(--text-secondary)] underline underline-offset-4 hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 disabled={!state.ready || busy} onClick={() => setEditFrom('text')}>
@@ -176,22 +261,30 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
             </> : null}
           </div>
         </div> : null}
-        {mixed ? <div className={showMine ? 'border-t border-[var(--border-default)] pt-3' : undefined}>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-13 text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+        {feedback.failed ? <Button variant="secondary" size="sm" onClick={feedback.refresh}>{t('settings.ghosts.reviews.retryReplies')}</Button> : null}
+        {showFilters ? <div className={`flex flex-wrap items-center gap-4 ${showMine ? 'border-t border-[var(--border-default)] pt-3' : ''}`}>
+          {showUnreplied ? <label className="inline-flex cursor-pointer items-center gap-2 text-13 text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+            <Checkbox checked={unreplied} disabled={busy} onChange={event => setUnreplied(event.currentTarget.checked)} />
+            {unrepliedCount ? t('settings.ghosts.reviews.unrepliedWithCount', { count: unrepliedCount >= 100 ? '99+' : unrepliedCount }) : t('settings.ghosts.reviews.unreplied')}
+          </label> : null}
+          {mixed ? <label className="inline-flex cursor-pointer items-center gap-2 text-13 text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
             <Checkbox checked={textOnly} disabled={busy} onChange={event => setTextOnly(event.currentTarget.checked)} />
             {t('settings.ghosts.reviews.textOnly', { count: textCount })}
-          </label>
+          </label> : null}
         </div> : null}
-        <div key={String(textOnly)} ref={list} role="region" hidden={compact} aria-label={t('settings.ghosts.reviews.all')} tabIndex={state.page?.items.length && !onlyRatings ? 0 : -1}
-          className={`plugin-detail-reviews-scroll min-w-0 outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)] ${mixed ? '' : 'border-t border-[var(--border-default)]'}`}
+        <div key={`${textOnly}:${unreplied}`} ref={list} role="region" hidden={compact} aria-label={t('settings.ghosts.reviews.all')} tabIndex={state.page?.items.length && !onlyRatings ? 0 : -1}
+          className={`plugin-detail-reviews-scroll min-w-0 outline-none focus-visible:ring-1 focus-visible:ring-[var(--focus-ring)] ${showFilters ? '' : 'border-t border-[var(--border-default)]'}`}
           aria-busy={loadingMore || undefined}
           onScroll={event => event.currentTarget.toggleAttribute('data-scrolled', event.currentTarget.scrollTop > 1)}>
-          {!onlyRatings ? state.page?.items.filter(review => review.id !== pinnedReview?.id).map(review => <article key={review.id} className="border-t border-[var(--border-default)] py-3 first:border-t-0">
+          {!onlyRatings ? items.filter(review => review.id !== pinnedReview?.id).map(review => <article key={review.id} data-review-id={review.id}
+            className={`border-t border-[var(--border-default)] py-3 first:border-t-0 ${highlightedReviewId === review.id ? 'rounded-lg ring-2 ring-[var(--focus-ring)]' : ''}`}>
             <ReviewHeader review={review} own={review.id === state.review?.id} />
-            <ReviewBody review={review} />
+            <ReviewBody review={review} feedback={feedback} own={review.id === state.review?.id} allowAsk={marketItem?.scope !== 'organization'} />
+            <PluginReviewReply key={review.updatedAt} review={review} state={feedback} allowAsk={marketItem?.scope !== 'organization'} />
           </article>) : null}
           {onlyRatings ? <p className="py-3 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.noText')}</p> : null}
-          {noReviews && !compact && !onlyRatings ? <p className="py-3 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.loadFailed')}</p> : null}
+          {unreplied && noReviews ? <p className="py-3 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.unrepliedEmpty')}</p> : null}
+          {!unreplied && noReviews && !compact && !onlyRatings ? <p className="py-3 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.loadFailed')}</p> : null}
           {loadingMore ? <p role="status" className="flex items-center gap-2 py-2 text-12 text-[var(--text-secondary)]">
             <Spinner size={12} />{t('settings.ghosts.reviews.loading')}
           </p> : null}

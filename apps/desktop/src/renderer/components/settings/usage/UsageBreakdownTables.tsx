@@ -170,6 +170,7 @@ export function UsageModelTable({
       </thead>
       <tbody>
         {rows.map((row) => {
+          const cacheAvailable = !row.cacheUsageUnavailable || (row.cacheRateBasis?.prompt ?? 0) > 0;
           const rank = usageRankOf(colorOrder, row.key);
           const color = usageHistoryModelColor(rank, colorOrder.length);
           return (
@@ -198,8 +199,8 @@ export function UsageModelTable({
               <ShareCell share={row.share} color={color} />
               <td className={TD_CLASS}>{formatCompactTokens(row.inputTokens)}</td>
               <td className={TD_CLASS}>{formatCompactTokens(row.outputTokens)}</td>
-              <td className={TD_CLASS}>{formatCompactTokens(row.cacheReadTokens)}</td>
-              <td className={TD_CLASS}>{formatCompactTokens(row.cacheCreateTokens)}</td>
+              <td className={TD_CLASS}>{cacheAvailable ? formatCompactTokens(row.cacheReadTokens) : UNKNOWN_VALUE}</td>
+              <td className={TD_CLASS}>{cacheAvailable ? formatCompactTokens(row.cacheCreateTokens) : UNKNOWN_VALUE}</td>
               <HitRateCell value={row.cacheHitRate} />
             </tr>
           );

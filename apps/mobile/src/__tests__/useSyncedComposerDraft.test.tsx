@@ -3593,6 +3593,51 @@ describe('useSyncedComposerDraft', () => {
     })]);
   });
 
+  it.each(['receipt', 'push after timeout', 'edit after receipt'] as const)(
+    'restores the next draft from storage after a sent clear (%s)', async mode => {
+      const race = mountSentDraftRace();
+      await race.beginClear();
+      if (mode !== 'edit after receipt') race.type('NEXT');
+      if (mode === 'push after timeout') {
+        await race.reject();
+        race.push(2, null);
+      } else {
+        await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 });
+      }
+      if (mode === 'edit after receipt') race.type('NEXT');
+      race.hook.rerender({ connected: false });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      act(() => root.render(null));
+      resetUseSyncedComposerDraftForTest();
+      resetSyncedComposerDraftStoreForTest();
+
+      const cleared = { sessionKey: race.sessionKey, revision: 2, draft: null, clearedAt: 2000 };
+      const saved = race.draft(3, 'NEXT');
+      let accepted = false;
+      const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return accepted ? { sessionKey: race.sessionKey, revision: 3, draft: saved } : cleared;
+        }
+        const mutation = args[0] as { baseRevision?: number; text?: string };
+        accepted = mutation.baseRevision === 2 && mutation.text === 'NEXT';
+        return accepted ? { applied: true, revision: 3, draft: saved } : { ...cleared, applied: false };
+      });
+      let text = '';
+      mountHook({
+        deviceId: race.deviceId, sessionKey: race.sessionKey, connected: true,
+        invoke: invoke as unknown as RemoteInvoke,
+        getCurrentText: () => text, getCurrentAttachments: () => [],
+        onApplyRemoteText: next => { text = next; },
+        onApplyRemoteAttachments: () => undefined,
+        onRemoteCleared: () => { text = ''; },
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(text).toBe('NEXT');
+      expect(accepted).toBe(true);
+      expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
+    },
+  );
+
   it('restores the confirmed clear baseline before flushing a reopened draft', async () => {
     const race = mountSentDraftRace();
     await race.beginClear();

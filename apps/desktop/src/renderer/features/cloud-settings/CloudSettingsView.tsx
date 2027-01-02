@@ -948,7 +948,7 @@ export function CloudSettingsView({ plugins }: { plugins?: CloudPluginPage }) {
   const [params] = useSearchParams();
   const selected = params.get('deviceId');
   if (selected && !isCloudDeviceId(selected)) {
-    return <DeviceLinkSettingsView deviceId={selected} plugins={plugins} />;
+    return <DeviceLinkSettingsView key={selected} deviceId={selected} plugins={plugins} />;
   }
   return <CisCloudSettingsGate plugins={plugins} />;
 }

@@ -241,6 +241,10 @@
       "value": "止"
     },
     {
+      "name": "stopping",
+      "value": "方止…"
+    },
+    {
       "name": "resume",
       "value": "續佇列"
     },
@@ -2508,6 +2512,14 @@
       "value": "俟送達之驗"
     },
     {
+      "name": "feedback_stop_not_delivered",
+      "value": "止令未達彼機，差事或猶在行"
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "此請已逾期，或彼端已處之"
+    },
+    {
       "name": "feedback_send_not_received",
       "value": "主機尚未收原訊"
     },
@@ -3294,6 +3306,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "止此共議"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "另啟差事，今之草稿與附件將棄。仍啟乎？"
     },
     {
       "name": "guest_leave_confirm",

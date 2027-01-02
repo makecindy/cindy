@@ -5,7 +5,7 @@ import {
   subscribeDraftContent, type ComposerDraft, type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import type { BotGroupMemberView, BotGroupMention } from '../../../shared/botGroupChat';
+import type { BotGroupMemberView, BotGroupMention, BotGroupQuoteView } from '../../../shared/botGroupChat';
 import type { BotGroupTrackedMention } from './botGroupMentions';
 import { botGroupAttachmentSignature } from './botGroupAttachments';
 
@@ -13,8 +13,10 @@ export interface BotGroupThreadReplyAttempt {
   text: string;
   draft: string;
   plugin?: ComposerDraft['botGroupPlugin'];
+  pluginSignature?: string;
   clientId: string;
   quoteMessageId?: string;
+  quote?: BotGroupQuoteView | null;
   attachmentSignature: string;
   files: readonly AttachedFile[];
   prepared?: readonly AttachedFile[];
@@ -23,6 +25,7 @@ export interface BotGroupThreadReplyAttempt {
   tracked: readonly BotGroupTrackedMention[];
   sending: boolean;
   errorKey?: string;
+  restored?: boolean;
 }
 
 interface HeldAttempt {

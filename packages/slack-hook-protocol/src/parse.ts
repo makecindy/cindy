@@ -810,6 +810,21 @@ function validateProviderBindCancel(p: Record<string, unknown>): string | null {
   return null;
 }
 
+function validateProviderBindConfirm(p: Record<string, unknown>): string | null {
+  if (!isNonEmptyString(p.requestId)) {
+    return 'provider.bind.confirm.requestId must be a non-empty string';
+  }
+  const providerError = validateProvider(p.provider, 'provider.bind.confirm.provider');
+  if (providerError) return providerError;
+  if (!isNonEmptyString(p.attemptId)) {
+    return 'provider.bind.confirm.attemptId must be a non-empty string';
+  }
+  if (!isNonEmptyString(p.principalId)) {
+    return 'provider.bind.confirm.principalId must be a non-empty string';
+  }
+  return null;
+}
+
 function validateProviderBindRevoke(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.requestId)) {
     return 'provider.bind.revoke.requestId must be a non-empty string';
@@ -1014,7 +1029,7 @@ function validateProviderBindStatus(
   }
   const codeOnlyPending =
     state === 'pending' &&
-    (p.provider === 'wecom' || p.provider === 'dingtalk') &&
+    (p.provider === 'wecom' || p.provider === 'dingtalk' || p.provider === 'taptap') &&
     p.connectUrl === null &&
     bindCode !== null;
   if (state === 'pending' && !codeOnlyPending && !isSafeHttpsUrl(p.connectUrl)) {
@@ -1710,6 +1725,7 @@ const PAYLOAD_VALIDATORS: Record<HookMessageType, (p: Record<string, unknown>) =
   'bind.state': validateBindState,
   'provider.bind.start': validateProviderBindStart,
   'provider.bind.cancel': validateProviderBindCancel,
+  'provider.bind.confirm': validateProviderBindConfirm,
   'provider.bind.revoke': validateProviderBindRevoke,
   'provider.bind.select': validateProviderBindSelect,
   'provider.bind.selection': validateProviderBindSelection,

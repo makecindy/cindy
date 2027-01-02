@@ -687,7 +687,7 @@ it('marks rejected local push refresh stale and recovers through the existing fo
   mocks.dataOwnerId = 'local-refresh-owner';
   const ref = { id: 'local-pr', sessionId: 'session-local', owner: 'a', repo: 'b', prNumber: 1,
     url: 'https://github.com/a/b/pull/1', firstSeenAt: 1, lastSeenAt: 1 };
-  let changed!: (data: { sessionId: string }) => void;
+  let changed!: (data: { sessionId: string; pluginTaskPrOnly?: boolean }) => void;
   let failed = false;
   const listPrRefs = vi.fn(async () => {
     if (failed) throw new Error('IPC unavailable');
@@ -708,6 +708,9 @@ it('marks rejected local push refresh stale and recovers through the existing fo
   }
   const { unmount } = render(<PrRefsProvider><Probe /></PrRefsProvider>);
   await screen.findByText('1:fresh');
+  const reads = listPrRefs.mock.calls.length;
+  await act(async () => changed({ sessionId: 'session-local', pluginTaskPrOnly: true }));
+  expect(listPrRefs).toHaveBeenCalledTimes(reads);
   failed = true;
   await act(async () => changed({ sessionId: 'session-local' }));
   expect(screen.getByText('1:stale')).toBeTruthy();

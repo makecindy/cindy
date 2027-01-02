@@ -11,9 +11,11 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isTransientRemoteError } from '@/features/device-link/refreshRemoteSessions';
 import { extractIpcError } from '@/utils/ipcError';
+import { isHostWithoutRemoteDesktop } from '../../../shared/remoteDesktopDiagnostics';
 
 export const CHECK_INTERRUPTED = 'remoteDesktop.shortcut.checkInterrupted';
 export const OFFLINE = 'remoteDesktop.shortcut.offline';
+const UNSUPPORTED = 'remoteDesktop.shortcut.unsupported';
 export const RETRYABLE_PROBE_REASONS = new Set([CHECK_INTERRUPTED, OFFLINE, 'remoteDesktop.encryptionRequired']);
 const PERMANENT_UNAVAILABLE_REASONS = new Set([
   'remoteDesktop.accessRevoked',
@@ -73,7 +75,7 @@ export function remoteDesktopDirectoryBlockedReason(
 ): string | null {
   if (revoked.has(deviceId)) return 'remoteDesktop.accessRevoked';
   if (!device) return options?.missingDeviceReason ?? null;
-  if (device.isSelf || isMobilePlatform(device.platform)) return 'remoteDesktop.shortcut.unsupported';
+  if (device.isSelf || isMobilePlatform(device.platform)) return UNSUPPORTED;
   if (!device.online) return OFFLINE;
   if (!device.controlEnabled) return 'remoteDesktop.shortcut.controlDisabled';
   if (!device.remoteControlEnabled) return 'remoteDesktop.remoteDisabled';
@@ -108,7 +110,17 @@ export function remoteDesktopUnavailableReason(value: unknown): string | null {
   return null;
 }
 
+function remoteErrorDetail(error: unknown): string {
+  const message = error && typeof error === 'object' && 'message' in error &&
+    typeof error.message === 'string' ? error.message : '';
+  const detail = message.startsWith('Error invoking remote method ')
+    ? message.split(': Error: ').at(-1) ?? ''
+    : message;
+  return (detail.startsWith('[IPC_ERROR]') ? detail.slice('[IPC_ERROR]'.length) : detail).trim();
+}
+
 export function remoteDesktopAvailabilityError(error: unknown): string {
+  if (isHostWithoutRemoteDesktop(remoteErrorDetail(error))) return UNSUPPORTED;
   const parsed = extractIpcError(error);
   const code = parsed
     ? parsed.code + ' ' + parsed.message
@@ -134,13 +146,7 @@ export function remoteDesktopAvailabilityError(error: unknown): string {
 
 export function liveScreenFailureScope(error: unknown): 'device' | 'screens' | 'retry' {
   if (PERMANENT_UNAVAILABLE_REASONS.has(remoteDesktopAvailabilityError(error))) return 'device';
-  const message = error && typeof error === 'object' && 'message' in error &&
-    typeof error.message === 'string' ? error.message : '';
-  const detail = message.startsWith('Error invoking remote method ')
-    ? message.split(': Error: ').at(-1) ?? ''
-    : message;
-  const payload = detail.startsWith('[IPC_ERROR]') ? detail.slice('[IPC_ERROR]'.length) : detail;
-  const code = payload.trim().split(/\s+/, 1)[0];
+  const code = remoteErrorDetail(error).split(/\s+/, 1)[0];
   switch (code) {
     case 'DESKTOP_SCREEN_UNAVAILABLE':
       return 'screens';
@@ -200,6 +206,7 @@ export interface CachedRemoteDesktopCapabilities {
   checkedAt: number;
   capabilities: RemoteDesktopCapabilities | null;
   reason: string | null;
+  linkInterrupted?: boolean;
 }
 
 function isNegativeProbe(entry: CachedRemoteDesktopCapabilities): boolean {
@@ -212,6 +219,7 @@ function isNegativeProbe(entry: CachedRemoteDesktopCapabilities): boolean {
 
 function isExpiredProbe(entry: CachedRemoteDesktopCapabilities): boolean {
   if (!isNegativeProbe(entry)) return false;
+  if (entry.reason === UNSUPPORTED && !entry.linkInterrupted) return false;
   const age = Date.now() - entry.checkedAt;
   return age < 0 || age >= NEGATIVE_PROBE_TTL_MS;
 }
@@ -365,7 +373,11 @@ function createProbeHub(
   const resetCapability = (deviceId: string, cause: ResetCause): void => {
     const cached = cause === 'link' ? getCachedCapabilities(deviceId) : null;
     if (cached && isNegativeProbe(cached)) {
-      capabilitiesByDevice.set(deviceId, { ...cached, resetEpoch: currentEpoch(deviceId) });
+      capabilitiesByDevice.set(deviceId, {
+        ...cached,
+        resetEpoch: currentEpoch(deviceId),
+        linkInterrupted: true,
+      });
     } else {
       capabilitiesByDevice.delete(deviceId);
     }
@@ -675,6 +687,7 @@ function createProbeHub(
       }
     }
     capabilitiesByDevice.delete(deviceId);
+    screensInFlight.delete(deviceId);
 
     const promise = api
       .invoke(deviceId, REMOTE_DESKTOP_CHANNEL, [{ op: 'capabilities' }])

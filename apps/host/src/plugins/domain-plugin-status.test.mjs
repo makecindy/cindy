@@ -167,7 +167,7 @@ test('Host rechecks account and session binding at delivery even for an opted-ou
   const { readArchiveStatus } = await import('./task-archive-status.ts');
   const database = new Database(':memory:');
   const client = { drizzle: drizzle(database) };
-  database.exec('CREATE TABLE im_bindings(target_session_id TEXT); CREATE TABLE ghost_cards(session_id TEXT, html TEXT); PRAGMA query_only=ON');
+  database.exec('CREATE TABLE im_bindings(target_session_id TEXT); CREATE TABLE ghost_cards(session_id TEXT, html TEXT, updated_at INTEGER NOT NULL DEFAULT 0); PRAGMA query_only=ON');
   setCurrentDbClient(client, 'owner');
   t.after(() => { clearCurrentDbClient(client); database.close(); });
   const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
@@ -183,6 +183,30 @@ test('Host rechecks account and session binding at delivery even for an opted-ou
   assert.equal(replyCheck(), false);
 });
 
+test('Host readArchiveStatus fails closed when an opt-in card exists and restore state is unavailable', async t => {
+  const { readArchiveStatus } = await import('./task-archive-status.ts');
+  const database = new Database(':memory:');
+  const client = {
+    drizzle: drizzle(database),
+    queryOne: async (sql, params) => database.prepare(sql).get(...params),
+  };
+  database.exec(`
+    CREATE TABLE im_bindings(target_session_id TEXT);
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, pinned_at INTEGER);
+    CREATE TABLE messages(id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+    CREATE TABLE ghost_cards(session_id TEXT, html TEXT, updated_at INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO sessions VALUES ('task', 'active', NULL);
+    INSERT INTO ghost_cards VALUES ('task', '<button data-ghost-task-archive="o/r#9" data-ghost-task-archive-auto></button>', 1000);
+    PRAGMA query_only=ON;
+  `);
+  setCurrentDbClient(client, 'owner');
+  t.after(() => { clearCurrentDbClient(client); database.close(); });
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const context = { localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false } };
+  const result = await readArchiveStatus(context, { owner, registerReplyCheck: () => {} }, 'task');
+  assert.deepEqual(result, { status: 'disabled' });
+});
+
 test('attached icon requests never open or populate a Host disk cache before profile handover', async () => {
   const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
   let diskCalls = 0;
@@ -196,4 +220,80 @@ test('attached icon requests never open or populate a Host disk cache before pro
       { code: 'PRECONDITION_FAILED', message: /Icon cache unavailable/ });
   }
   assert.equal(diskCalls, 0);
+});
+
+test('Host archive uses actual merge dates after a conversation, restore and old card refresh', async t => {
+  const { readArchiveStatus } = await import('./task-archive-status.ts');
+  const { assembledPullRequestReader } = await import('../assembly/git-github.ts');
+  const { getSharedGhCliTokenSource } = await import('../../../desktop/src/main/git-context/ghCliTokenSource.ts');
+  const { hostOutbound } = await import('../outbound.mjs');
+  const { taskManagementStore } = await import('../../../desktop/src/main/task-management/store.ts');
+  const { commitVolatileAppSession } = await import('../../../desktop/src/main/appSessionState.ts');
+  const { configureUserDataDir, configureAppDataDir } = await import('../../../desktop/src/main/userDataPath.ts');
+  const root = await mkdtemp(path.join(tmpdir(), 'host-task-archive-'));
+  configureUserDataDir(root);
+  configureAppDataDir(root);
+  commitVolatileAppSession('cloud', 'owner', true);
+  const database = new Database(':memory:');
+  const client = {
+    drizzle: drizzle(database),
+    queryOne: async (sql, params) => database.prepare(sql).get(...params),
+  };
+  setCurrentDbClient(client, 'owner');
+  t.after(async () => {
+    clearCurrentDbClient(client);
+    database.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await rm(root, { recursive: true, force: true });
+  });
+  const mergedAt = Date.parse('2026-12-01T00:00:00Z');
+  database.exec(`
+    CREATE TABLE im_bindings(target_session_id TEXT);
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, pinned_at INTEGER);
+    CREATE TABLE messages(id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+    CREATE TABLE ghost_cards(session_id TEXT, html TEXT, updated_at INTEGER);
+    CREATE TABLE session_pr_refs(id TEXT, session_id TEXT, provider TEXT, host TEXT, owner TEXT, repo TEXT,
+      pr_number INTEGER, url TEXT, first_seen_at INTEGER, last_seen_at INTEGER, pinned INTEGER, priority INTEGER,
+      manually_added INTEGER, association_source TEXT, association_origin TEXT, removed_at INTEGER);
+    INSERT INTO sessions VALUES ('task', 'active', NULL);
+    INSERT INTO session_pr_refs VALUES ('ref', 'task', 'github', 'github.com', 'o', 'r', 9,
+      'https://github.com/o/r/pull/9', 1, 1, 0, 0, 0, 'explicit', NULL, NULL);
+  `);
+  database.prepare("INSERT INTO messages VALUES ('m', 'task', 'user', ?, NULL, NULL)").run(mergedAt + 1000);
+  database.prepare(`INSERT INTO ghost_cards VALUES ('task',
+    '<button data-ghost-task-archive="o/r#9" data-ghost-task-archive-auto></button>', ?)`).run(mergedAt);
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const context = {
+    profileDir: root, publish() {},
+    localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false },
+    github: {
+      owner: () => owner, isBoundaryPending: () => false, profileHoldGeneration: () => 0, held: () => false,
+      deviceId: () => 'fixture', realm: () => 'global', onHold() {}, onOwnerStop() {},
+    },
+  };
+  const caller = { owner, signal: AbortSignal.timeout(5000), registerReplyCheck() {} };
+  t.mock.method(getSharedGhCliTokenSource(), 'readTokenDetailed', async () => ({ ok: true, token: 'fixture' }));
+  t.mock.method(hostOutbound, 'outboundFetch', async (_url, init, check) => {
+    check();
+    const { variables: { number } } = JSON.parse(init.body);
+    const pullRequest = {
+      state: 'MERGED', title: 'Fixture PR', headRefName: 'feature', headRefOid: 'fixture-head',
+      mergedAt: new Date(mergedAt + (number === 9 ? 0 : 4000)).toISOString(),
+    };
+    return Response.json({ data: { repository: { pullRequest } } });
+  });
+  const reader = assembledPullRequestReader(context);
+  const read = () => readArchiveStatus(context, caller, 'task');
+  const suppressed = { status: 'disabled', optedOut: true };
+  assert.deepEqual(await read(), suppressed);
+  const [status] = await reader.statuses(caller, [{ owner: 'o', repo: 'r', prNumber: 9 }], undefined);
+  assert.equal(status.status, 'merged');
+  assert.equal('metadata' in status, false);
+  database.exec('DELETE FROM messages');
+  await taskManagementStore.restored(['task'], mergedAt + 2000);
+  database.prepare('UPDATE ghost_cards SET updated_at = ?').run(mergedAt + 3000);
+  assert.deepEqual(await read(), suppressed);
+  database.exec("UPDATE session_pr_refs SET pr_number = 10, url = 'https://github.com/o/r/pull/10'");
+  database.exec("UPDATE ghost_cards SET html = replace(html, '#9', '#10')");
+  assert.deepEqual(await read(), { status: 'ready', humanRevision: 'empty' });
 });

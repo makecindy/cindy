@@ -1,5 +1,5 @@
 import { isHostClientMode, setHostClientMode } from '../../../host-client-mode.js';
-import { seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
+import { applyBotReadStateUpdate, seedBotReadPositions, markBotReadPositions, pruneBotReadState as pruneHostBotReads } from '../../../maker-ipc/botReadStateStore';
 import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistory';
 import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
 import { emitSessionCreated } from '../sessionCreatedBroadcast.js';
@@ -32,6 +32,7 @@ import {
 } from '../../../messagePersistBroadcaster.desktop';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, promises as fsPromises, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1063,6 +1064,14 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
   });
 
+  async function installModelGroup(id: string) {
+    const { readModelGroupsConfig, writeModelGroupsConfig } = await import('../../../model-groups/store.js');
+    const previous = readModelGroupsConfig();
+    writeModelGroupsConfig({ ...previous, routes: [...previous.routes, { id, name: id, strategy: 'order',
+      candidates: [{ agentKind: 'pi', providerId: 'xd', model: 'live-group-model' }] }] });
+    return () => writeModelGroupsConfig(previous);
+  }
+
   it('allows following a global default model group when the group is usable despite a stale saved fallback', async () => {
     await invoke('local-db:bots:create', { id: 'filo-group-follow', name: 'Filo' });
     const control = await import('../../../maker-ipc/appDefaultModelControl.js');
@@ -1074,6 +1083,7 @@ describe('Bot canonical Session lifecycle', () => {
     const livePick: BotModelRoute = {
       harness: 'pi', providerId: 'xd', model: 'live-group-model', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
     };
+    const restore = await installModelGroup('buddy-default-group');
     try {
       await invoke('local-db:bots:model-chain-settings-set', { modelChain: [staleDefault] });
       h.providers[0]!.connected = false;
@@ -1089,6 +1099,7 @@ describe('Bot canonical Session lifecycle', () => {
         capabilities: { modelChainOverride: [staleDefault] },
       })).rejects.toThrow('Model route unavailable');
     } finally {
+      restore();
       real.configureTaskModelGroupPreview(null);
       vi.mocked(control.validateTaskModel).mockResolvedValue(true);
       await invoke('local-db:bots:model-chain-settings-reset', undefined);
@@ -2233,14 +2244,16 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { queued.mockRestore(); }
   });
 
-  it('publishes an explicitly selected black cat after a failed cloud avatar download', async () => {
+  it.each([true, false])('publishes a rename when black cat support is %s', async supportsBlackCat => {
     const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
     const { restoreCloudAvatar } = await import('../../../companion-cloud/avatarRestore');
     const imageFetch = await import('../../../im/publicImageFetch');
     const download = vi.spyOn(imageFetch, 'fetchPublicImageBytes').mockRejectedValue(new Error('remote image request failed: HTTP 404'));
     try {
-      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
-      const restored = await restoreCloudAvatar(actor.avatar);
+      const cloudAvatar = 'https://cdn.example/old.png';
+      const cloudSource = 'a'.repeat(64);
+      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: cloudAvatar, avatarSource: cloudSource };
+      const restored = await restoreCloudAvatar(cloudAvatar);
       expect(restored).toEqual({ portable: '🤖', fallback: true });
       if (!('portable' in restored)) throw new Error('Expected a portable fallback');
       const bot = await createBotProfile({ name: actor.name, avatar: restored.portable }, { avatarFallback: restored.fallback });
@@ -2248,19 +2261,37 @@ describe('Bot canonical Session lifecycle', () => {
       await invoke('local-db:bots:update', { id: bot.id, avatar: cat, expectedAvatar: '🦊' });
       expect(await readCompanionActorProfile(bot.id)).toMatchObject({ keepCloudAvatar: true, profile: { avatar: '🤖' } });
 
-      await invoke('local-db:bots:update', { id: bot.id, avatar: cat });
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat, name: 'Renamed buddy' });
       const { api, calls } = fakeApi(() => ({}));
       const saved = await readCompanionActorProfile(bot.id);
-      await publishCompanionActorProfile({
-        actor, ...saved, api, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
-      });
-      expect(calls).toContainEqual({
+      expect(saved).toMatchObject({ keepCloudAvatar: false, profile: { avatar: cat } });
+      const publishInput = {
+        actor, ...saved, api, supportsLiveBlackCat: supportsBlackCat, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+      };
+      await publishCompanionActorProfile(publishInput);
+      await publishCompanionActorProfile(publishInput);
+      expect(calls).toEqual([{
         route: '/actors/cloud-actor/profile', method: 'POST',
-        data: { name: actor.name, avatar: cat, avatarSource: null }, actorId: undefined,
-      });
-      await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
+        data: { name: 'Renamed buddy', avatar: supportsBlackCat ? cat : cloudAvatar, avatarSource: supportsBlackCat ? null : cloudSource },
+        actorId: undefined,
+      }]);
+      expect(actor).toMatchObject({ name: 'Renamed buddy', avatar: supportsBlackCat ? cat : cloudAvatar });
+      if (supportsBlackCat) await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
       expect(download).toHaveBeenCalledTimes(1);
     } finally { download.mockRestore(); }
+  });
+
+  it('does not retry an unrelated companion profile rejection with the old avatar', async () => {
+    const { publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const actor = { id: 'cloud-actor', name: 'Previous name', avatar: 'https://cdn.example/old.png' };
+    const error = Object.assign(new Error('INVALID_INPUT'), { status: 400, details: [{ path: ['name'], code: 'too_big' }] });
+    const { api, calls } = fakeApi(() => { throw error; });
+    await expect(publishCompanionActorProfile({
+      actor, profile: { id: 'bot-1', displayName: 'New name', avatar: 'cindy://avatar/live/blackcat' }, keepCloudAvatar: false,
+      api, supportsLiveBlackCat: true, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+    })).rejects.toBe(error);
+    expect(actor.name).toBe('Previous name');
+    expect(calls).toHaveLength(1);
   });
 
   it('preserves cloud fallback provenance across ordinary edits and releases it on image selection', async () => {
@@ -2808,7 +2839,8 @@ describe('Bot canonical Session lifecycle', () => {
     expect(reopened.session.permissionMode).toBe('ask');
   });
 
-  it('keeps an unconfigured profile but rejects a model-less canonical task', async () => {
+  it.each([true, false])('recovers a blank legacy profile when a default is available (%s)', async connected => {
+    if (!connected) h.providers = [];
     await invoke('local-db:bots:create', {
       id: 'bot-pi-default',
       name: 'Pi Default Bot',
@@ -2821,11 +2853,18 @@ describe('Bot canonical Session lifecycle', () => {
       },
     });
 
-    await expect(invoke('local-db:bots:create-canonical-session', {
+    const creating = invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-pi-default',
       expectedCanonicalSessionId: null,
       expectedProfileVersion: 1,
-    })).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
+    });
+    if (!connected) {
+      await expect(creating).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
+      return;
+    }
+    const result = await creating;
+    expect(h.sqlite!.prepare('SELECT agent_kind, model, provider_id FROM sessions WHERE id = ?').get(result.canonicalSessionId))
+      .toMatchObject({ agent_kind: 'pi', model: 'auto', provider_id: 'xd' });
   });
 
   it('repairs a physically missing canonical task using the persisted pointer as its CAS', async () => {
@@ -3155,6 +3194,7 @@ describe('Bot canonical Session lifecycle', () => {
       fastMode: true,
       agentDeviceId: 'share:studio',
     };
+    const restore = await installModelGroup('smart-auto');
     const preview = vi.fn(async (): Promise<BotModelRoute | null> => resolved);
     modelSettings.setBotModelGroupPreview(preview);
     try {
@@ -3194,6 +3234,7 @@ describe('Bot canonical Session lifecycle', () => {
         status: 'active',
       });
     } finally {
+      restore();
       modelSettings.setBotModelGroupPreview(null);
     }
   });
@@ -4789,6 +4830,27 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.sqlite!.prepare('SELECT COUNT(*) FROM bot_profile_versions WHERE bot_id = ?').pluck().get('bot-1')).toBe(1);
   });
 
+  it('applies a companion source change after the input waiting for its Codex account settles', async () => {
+    const chain: BotModelRoute[] = [{ harness: 'claude', model: 'claude-x', providerId: null, effort: '', fastMode: false }];
+    const current = { agentKind: 'codex' as const, model: 'codex-x', providerId: 'openai', effort: null, fastMode: false };
+    const apply = vi.fn(async () => {});
+    let awaiting = true;
+    const applied = { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) };
+    const isAwaitingCodexAccount = vi.fn(() => awaiting);
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => h.ownerScopeKey, read: async () => ({ chain, current, hasRuntimeOverride: false }), apply, applied, isAwaitingCodexAccount,
+    });
+    reconcile.invalidate('waiting-companion');
+    await reconcile('waiting-companion');
+    expect(isAwaitingCodexAccount).toHaveBeenCalledWith('waiting-companion', current);
+    expect(apply).not.toHaveBeenCalled();
+    expect(applied.set).not.toHaveBeenCalled();
+    awaiting = false;
+    await reconcile('waiting-companion');
+    expect(apply).toHaveBeenCalledExactlyOnceWith('waiting-companion', expect.objectContaining({ agentKind: 'claude-code' }), current);
+    expect(applied.set).toHaveBeenCalledOnce();
+  });
+
   it('validates model-side grants against the next configured route while the old turn is running', async () => {
     let chain: BotModelRoute[] = [{ harness: 'claude', model: 'claude-x', providerId: null, effort: '', fastMode: false }];
     const eventsConfig = { id: 'events', name: 'Events', transport: 'sse' as const, url: 'https://example.invalid/sse', headers: {} };
@@ -5794,6 +5856,35 @@ describe('Bots list conversation projection', () => {
     expect(reads).toEqual(pages);
   });
 
+  it.each([0, 100])('previews the last write in the same millisecond behind %i empty messages', async (empty) => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'z-old', role: 'user', content: 'Question', createdAt: 2000 });
+    insertMessage(sessionId, { id: 'a-new', role: 'assistant', content: 'Answer', createdAt: 2000,
+      agentMeta: { turnCompleted: true } });
+    for (let i = 0; i < empty; i++) {
+      insertMessage(sessionId, { id: `zz-empty-${i}`, role: 'assistant', content: '', createdAt: 2000 });
+    }
+    const expected = { lastMessagePreview: 'Answer', lastMessageRole: 'assistant', lastMessageAt: 2000 };
+    for (let read = 0; read < 2; read++) {
+      const [bot] = await invoke('local-db:bots:list', { lastReadAtByBotId: { 'bot-1': 1000 } });
+      expect(bot).toMatchObject({ ...expected, unreadCount: 1 });
+      expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject(expected);
+      expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ ...expected, lastReplyAt: 2000 });
+    }
+  });
+
+  it('refreshes the preview when a user writes in the same millisecond as the previous reply', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'z-reply', role: 'assistant', content: 'Old reply', createdAt: 2000 });
+    expect(await invoke('local-db:bots:list', undefined)).toMatchObject([{ lastMessagePreview: 'Old reply' }]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    insertMessage(sessionId, { id: 'a-user', role: 'user', content: 'New input', createdAt: 2000 });
+    const expected = { lastMessagePreview: 'New input', lastMessageRole: 'user', lastMessageAt: 2000 };
+    expect(await invoke('local-db:bots:list', undefined)).toMatchObject([expected]);
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject(expected);
+    expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ ...expected, lastReplyAt: 2000 });
+  });
+
   it('finds a tied reply when a newer input arrives between preview pages', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'answer', role: 'assistant', content: 'Answer', createdAt: 1000 });
@@ -5810,6 +5901,39 @@ describe('Bots list conversation projection', () => {
     expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Answer', lastMessageAt: 1000 });
     expect(reads).toBe(2);
     expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Next', lastMessageAt: 2000 });
+  });
+
+  it('finds the only visible reply when the newest hidden row is rewound mid-scan', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 0; i < 101; i++) {
+      insertMessage(sessionId, {
+        id: `scan-preview-${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: i === 0 ? 'Scan visible reply' : `<!-- scan preview hidden ${i} -->`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let rewound = false;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) {
+        setImmediate(() => {
+          h.sqlite!.prepare('UPDATE messages SET rewind_at = 3000 WHERE id = ?').run('scan-preview-100');
+          rewound = true;
+        });
+      }
+      return render(text, options);
+    });
+    try {
+      expect(await invoke('local-db:bots:list', undefined)).toMatchObject([
+        { lastMessagePreview: 'Scan visible reply', lastMessageAt: 2000 },
+      ]);
+      expect(rewound).toBe(true);
+      expect(await invoke('local-db:bots:list', undefined)).toMatchObject([
+        { lastMessagePreview: 'Scan visible reply', lastMessageAt: 2000 },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('keeps public commentary out of local and remote preview reads while generating', async () => {
@@ -6117,7 +6241,50 @@ describe('Bots list unread projection', () => {
     expect(await unread()).toEqual([0, 1]);
     const file = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
     expect(file.positions[`thread:${first}`]).toBe(3001);
-    expect(Object.keys(file.positions)).toHaveLength(2002);
+    expect(file.positions[`thread:${second}`]).toBe(1);
+    expect(Object.keys(file.positions)).toHaveLength(2003);
+    expect(Object.keys(file.acknowledgedPositions)).toHaveLength(2002);
+  });
+
+  it('seeds pre-existing unseeded topics as read on first scan and counts only subsequent replies', async () => {
+    const { main, row, read } = await topicsFor('legacy-historical-topic', 0);
+    const historicalId = 'legacy-topic-with-replies';
+    const emptyHistoricalId = 'legacy-topic-empty';
+    for (const [index, id] of [historicalId, emptyHistoricalId].entries()) {
+      insertMessage(main, { id: `legacy-root-${index}`, role: 'user', content: { text: `Legacy root ${index}` }, createdAt: 100 + index });
+      h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, id, 'bot', 'active', 200 + index, 200 + index);
+      h.sqlite!.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(`link-${id}`, 'bot-1', id, 'thread', `dm-thread:${main}:legacy-root-${index}`, 200 + index);
+    }
+    insertMessage(historicalId, { id: 'hist-1', role: 'assistant', content: 'Old reply 1', createdAt: 1000, agentMeta: { turnCompleted: true } });
+    insertMessage(historicalId, { id: 'hist-2', role: 'assistant', content: 'Old reply 2', createdAt: 2000, agentMeta: { turnCompleted: true } });
+    markBotReadPositions({ 'bot-1': 500 });
+
+    const [listed] = await invoke('local-db:bots:list', undefined);
+    const listedById = new Map<string, { unreadCount?: number; lastMessagePreview?: string | null; lastMessageAt?: number | null }>(
+      listed.sessions.map((session: { id: string; unreadCount?: number; lastMessagePreview?: string | null; lastMessageAt?: number | null }) => [session.id, session]),
+    );
+    expect(listedById.get(historicalId)).toMatchObject({ unreadCount: 0, lastMessagePreview: 'Old reply 2', lastMessageAt: 2000 });
+    expect(listedById.get(emptyHistoricalId)).toMatchObject({ unreadCount: 0, lastMessagePreview: null, lastMessageAt: null });
+    expect(await row()).toMatchObject({ unreadCount: 0, topicUnreadCount: 0 });
+    const seededFile = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+    expect(seededFile.positions[`thread:${historicalId}`]).toBe(2000);
+    expect(seededFile.positions[`thread:${emptyHistoricalId}`]).toBe(1);
+    expect(seededFile.acknowledgedPositions[`thread:${historicalId}`]).toBeUndefined();
+
+    insertMessage(historicalId, { id: 'hist-3', role: 'assistant', content: 'New reply after upgrade', createdAt: 3000, agentMeta: { turnCompleted: true } });
+    insertMessage(emptyHistoricalId, { id: 'empty-1', role: 'assistant', content: 'First reply in old empty topic', createdAt: 3100, agentMeta: { turnCompleted: true } });
+    expect(await row()).toMatchObject({ unreadCount: 0, topicUnreadCount: 2, topicPreview: 'First reply in old empty topic', topicTimestamp: 3100 });
+    const [afterNewReply] = await invoke('local-db:bots:list', { lastReadAtByBotId: { 'bot-1': 9000 } });
+    const afterById = new Map<string, number | undefined>(
+      afterNewReply.sessions.map((session: { id: string; unreadCount?: number }) => [session.id, session.unreadCount]),
+    );
+    expect(afterById.get(historicalId)).toBe(1);
+    expect(afterById.get(emptyHistoricalId)).toBe(1);
+
+    await expect(read(historicalId, 9000)).resolves.toEqual({ effects: [], lastReadAt: 3000 });
+    expect(await row()).toMatchObject({ unreadCount: 0, topicUnreadCount: 1 });
   });
 
   it('offers a topic line only while it is newer than the latest private-chat message', async () => {
@@ -6148,6 +6315,160 @@ describe('Bots list unread projection', () => {
     expect(await unread()).toEqual([2]);
     await expect(read(topic!, 9000)).resolves.toEqual({ effects: [], lastReadAt: 3000 });
     expect(await unread()).toEqual([0]);
+  });
+
+  it('keeps a first topic seed before an accepted reply while its settlement write is failing', async () => {
+    const { main } = await topicsFor('legacy-first-seed-settlement-failure', 0);
+    const id = 'legacy-unseeded-settlement-topic';
+    insertMessage(main, { id: 'legacy-settlement-root', role: 'user', content: 'Root', createdAt: 10 });
+    h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, id, 'bot', 'active', 20, 20);
+    h.sqlite!.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(`link-${id}`, 'bot-1', id, 'thread', `dm-thread:${main}:legacy-settlement-root`, 20);
+    insertMessage(id, { id: 'older', role: 'assistant', content: 'Older reply', createdAt: 40,
+      agentMeta: { turnCompleted: true } });
+    insertMessage(id, { id: 'accepted', role: 'assistant', content: 'Accepted reply', createdAt: 50,
+      agentMeta: { agentMessageId: 'item-50', samplingAttemptPending: { runtimeId: 'finished' }, turnCompleted: true } });
+    insertMessage(id, { id: 'newer', role: 'assistant', content: 'Newer visible reply', createdAt: 60,
+      agentMeta: { turnCompleted: true } });
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    assistantSamplingSettlements.put({ sessionId: id, persistId: 'accepted', patch: { samplingAttemptPending: false } });
+    const messageApi = await import('../messages.js');
+    const patch = vi.spyOn(messageApi, 'patchMessageAgentMetaWithResult').mockRejectedValue(new Error('transient SQLite failure'));
+    try {
+      await invoke('local-db:bots:list', undefined);
+      const file = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+      expect(file.positions[`thread:${id}`]).toBe(49);
+    } finally { patch.mockRestore(); }
+
+    const [listed] = await invoke('local-db:bots:list', undefined);
+    expect(listed.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(2);
+    expect(assistantSamplingSettlements.list(id)).toEqual([]);
+  });
+
+  it('keeps the first topic seed when its ledger write fails before a later reply arrives', async () => {
+    const { main } = await topicsFor('legacy-topic-seed-write-failure', 0);
+    const id = 'legacy-topic-seed-write-failure';
+    insertMessage(main, { id: 'legacy-seed-root', role: 'user', content: 'Root', createdAt: 10 });
+    h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, id, 'bot', 'active', 20, 20);
+    h.sqlite!.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(`link-${id}`, 'bot-1', id, 'thread', `dm-thread:${main}:legacy-seed-root`, 20);
+    insertMessage(id, { id: 'first-reply', role: 'assistant', content: 'First reply', createdAt: 100, agentMeta: { turnCompleted: true } });
+
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    });
+    try {
+      const [initial] = await invoke('local-db:bots:list', undefined);
+      expect(initial.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(0);
+      expect(write).toHaveBeenCalledOnce();
+      expect(String(write.mock.calls[0]?.[0])).toMatch(/\.bot-read-state\.json\.\d+\.[\da-f-]+\.tmp$/);
+    } finally {
+      write.mockRestore();
+    }
+    const readStateFile = appSessionState.ownerScopedUserDataPath('bot-read-state.json');
+    const afterFailedSeed = existsSync(readStateFile) ? JSON.parse(readFileSync(readStateFile, 'utf8')) : { positions: {} };
+    expect(afterFailedSeed.positions[`thread:${id}`]).toBeUndefined();
+
+    insertMessage(id, { id: 'second-reply', role: 'assistant', content: 'Second reply', createdAt: 200, agentMeta: { turnCompleted: true } });
+    const [listed] = await invoke('local-db:bots:list', undefined);
+    expect(listed.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(1);
+    const state = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+    expect(state.positions[`thread:${id}`]).toBe(100);
+    expect(state.acknowledgedPositions[`thread:${id}`]).toBeUndefined();
+  });
+
+  it('keeps a newly created topic seed in the ledger after its first write fails', async () => {
+    const { main } = await topicsFor('new-topic-seed-write-failure', 0);
+    insertMessage(main, { id: 'new-topic-seed-root', role: 'user', content: 'Root', createdAt: 10 });
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    });
+    let id = '';
+    try {
+      const created = await invoke('local-db:bots:dm-thread:ensure', {
+        botId: 'bot-1', rootSessionId: main, rootClientId: 'new-topic-seed-root',
+      });
+      id = created.sessionId;
+      expect(created).toMatchObject({ ok: true, created: true });
+      expect(write).toHaveBeenCalledOnce();
+      expect(String(write.mock.calls[0]?.[0])).toMatch(/\.bot-read-state\.json\.\d+\.[\da-f-]+\.tmp$/);
+    } finally {
+      write.mockRestore();
+    }
+
+    insertMessage(id, { id: 'new-topic-reply', role: 'assistant', content: 'First reply', createdAt: 200, agentMeta: { turnCompleted: true } });
+    const [listed] = await invoke('local-db:bots:list', undefined);
+    expect(listed.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(1);
+    const state = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+    expect(state.positions[`thread:${id}`]).toBe(1);
+    expect(state.acknowledgedPositions[`thread:${id}`]).toBeUndefined();
+  });
+
+  it('refreshes settlements between companion reads before seeding a later topic', async () => {
+    const { topics: [firstTopic] } = await topicsFor('legacy-cross-companion-settlement', 1);
+    await invoke('local-db:bots:create', { id: 'bot-2', name: 'Second', avatar: '🌱', capabilities: { harness: 'pi', model: 'grok-4.5', permissions: 'trusted' } });
+    const secondMain = (await invoke('local-db:bots:create-canonical-session', { botId: 'bot-2', expectedCanonicalSessionId: null, expectedProfileVersion: 1 })).canonicalSessionId;
+    insertMessage(secondMain, { id: 'other-root', role: 'user', content: { text: 'Root' }, createdAt: 10 });
+    const secondTopic = 'legacy-unseeded-cross-companion-topic';
+    h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(secondTopic, secondTopic, 'bot', 'active', 20, 20);
+    h.sqlite!.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(`link-${secondTopic}`, 'bot-2', secondTopic, 'thread', `dm-thread:${secondMain}:other-root`, 20);
+    insertMessage(firstTopic!, { id: 'first-reply', role: 'assistant', content: 'First companion reply', createdAt: 3000, agentMeta: { turnCompleted: true } });
+    insertMessage(secondTopic, { id: 'older', role: 'assistant', content: 'Older reply', createdAt: 4000, agentMeta: { turnCompleted: true } });
+    insertMessage(secondTopic, { id: 'accepted', role: 'assistant', content: 'Accepted reply', createdAt: 5000,
+      agentMeta: { agentMessageId: 'item-50', samplingAttemptPending: { runtimeId: 'finished' }, turnCompleted: true } });
+    insertMessage(secondTopic, { id: 'newer', role: 'assistant', content: 'Newer visible reply', createdAt: 6000, agentMeta: { turnCompleted: true } });
+    h.sqlite!.prepare('UPDATE bot_profiles SET updated_at = ? WHERE id = ?').run(200, 'bot-1');
+    h.sqlite!.prepare('UPDATE bot_profiles SET updated_at = ? WHERE id = ?').run(100, 'bot-2');
+
+    const { assistantSamplingSettlements } = await import('../../../assistantSamplingSettlement.js');
+    const persist = await import('../../../messagePersistBroadcaster.desktop.js');
+    let accepted = false;
+    const pending = vi.spyOn(persist, 'getPendingAssistantSamplingItemIds').mockImplementation(sessionId =>
+      sessionId === secondTopic && !accepted ? ['item-50'] : [],
+    );
+    const listSettlements = assistantSamplingSettlements.list.bind(assistantSamplingSettlements);
+    const settlements = vi.spyOn(assistantSamplingSettlements, 'list').mockImplementation(sessionId => {
+      const snapshot = listSettlements(sessionId);
+      if (sessionId === undefined && !accepted) {
+        accepted = true;
+        assistantSamplingSettlements.put({ sessionId: secondTopic, persistId: 'accepted', patch: { samplingAttemptPending: false } });
+      }
+      return snapshot;
+    });
+    const messageApi = await import('../messages.js');
+    const patch = vi.spyOn(messageApi, 'patchMessageAgentMetaWithResult').mockRejectedValue(new Error('transient SQLite failure'));
+    try {
+      expect(persist.getPendingAssistantSamplingItemIds(secondTopic)).toEqual(['item-50']);
+      const firstScan = await invoke('local-db:bots:list', undefined);
+      const file = JSON.parse(readFileSync(appSessionState.ownerScopedUserDataPath('bot-read-state.json'), 'utf8'));
+      const initialSecond = firstScan.find((profile: { id: string }) => profile.id === 'bot-2');
+      const listedTopic = initialSecond.sessions.find((session: { id: string }) => session.id === secondTopic);
+      expect(firstScan.filter((profile: { id: string }) => profile.id === 'bot-1' || profile.id === 'bot-2')
+        .map((profile: { id: string }) => profile.id)).toEqual(['bot-1', 'bot-2']);
+      expect(accepted).toBe(true);
+      expect(settlements.mock.calls.filter(([sessionId]) => sessionId === undefined)).toHaveLength(2);
+      expect(listSettlements(secondTopic)).toHaveLength(1);
+      expect(h.sqlite!.prepare('SELECT client_id FROM messages WHERE session_id = ? ORDER BY created_at').all(secondTopic)
+        .map(row => (row as { client_id: string }).client_id))
+        .toEqual(['older', 'accepted', 'newer']);
+      expect(listedTopic?.lastMessageAt).toBe(6000);
+      expect(file.positions[`thread:${secondTopic}`]).toBe(4999);
+
+      patch.mockRestore();
+      const listed = await invoke('local-db:bots:list', undefined);
+      const second = listed.find((profile: { id: string }) => profile.id === 'bot-2');
+      expect(second.sessions.find((session: { id: string }) => session.id === secondTopic)?.unreadCount).toBe(2);
+      expect(assistantSamplingSettlements.list(secondTopic)).toEqual([]);
+    } finally {
+      pending.mockRestore();
+      settlements.mockRestore();
+      patch.mockRestore();
+      for (const entry of assistantSamplingSettlements.list(secondTopic)) assistantSamplingSettlements.acknowledge(entry);
+    }
   });
 
   it.each(['while a later turn runs', 'after the next turn ended'])('holds a topic read at a reply still being confirmed, but not after its lost ending is sealed (%s)', async stage => {
@@ -6196,7 +6517,7 @@ describe('Bots list unread projection', () => {
     }
   });
 
-  it('reads the ledger and the settlement folder for topics once per roster', async () => {
+  it('reads the ledger once per roster and refreshes settlements for each companion with topics', async () => {
     const { topics } = await topicsFor('one-roster-read', 1);
     insertMessage(topics[0]!, { id: 'reply', role: 'assistant', content: 'Reply', createdAt: 2000, agentMeta: { turnCompleted: true } });
     const store = await import('../../../maker-ipc/botReadStateStore');
@@ -6214,7 +6535,7 @@ describe('Bots list unread projection', () => {
       const other = (await invoke('local-db:bots:create-canonical-session', { botId: 'bot-2', expectedCanonicalSessionId: null, expectedProfileVersion: 1 })).canonicalSessionId;
       insertMessage(other, { id: 'other-root', role: 'user', content: { text: 'Root' }, createdAt: 10 });
       await invoke('local-db:bots:dm-thread:ensure', { botId: 'bot-2', rootSessionId: other, rootClientId: 'other-root' });
-      expect(await reads()).toEqual([1, 1]);
+      expect(await reads()).toEqual([1, 2]);
     } finally { load.mockRestore(); list.mockRestore(); }
   });
 
@@ -6227,6 +6548,43 @@ describe('Bots list unread projection', () => {
       markBotReadPositions({ 'bot-1': 2000 });
       expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(0);
     } finally { pruneHostBotReads({ botIds: [] }); }
+  });
+
+  it('keeps a restored topic cursor ahead of a host automatic seed and advances it for a real acknowledgement', async () => {
+    const { main, row, read } = await topicsFor('restored-topic-cursor', 0);
+    const id = 'restored-topic-cursor-topic';
+    insertMessage(main, { id: 'restored-topic-root', role: 'user', content: 'Root', createdAt: 10 });
+    h.sqlite!.prepare('INSERT INTO sessions (id, title, source, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, id, 'bot', 'active', 20, 20);
+    h.sqlite!.prepare('INSERT INTO bot_session_links (id, bot_id, session_id, role, route_key, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(`link-${id}`, 'bot-1', id, 'thread', `dm-thread:${main}:restored-topic-root`, 20);
+    insertMessage(id, { id: 'reply', role: 'assistant', content: 'Unread reply', createdAt: 2000, agentMeta: { turnCompleted: true } });
+
+    await invoke('local-db:bots:list', undefined);
+    const readStateFile = appSessionState.ownerScopedUserDataPath('bot-read-state.json');
+    const afterAutomaticSeed = JSON.parse(readFileSync(readStateFile, 'utf8'));
+    expect(afterAutomaticSeed.positions[`thread:${id}`]).toBe(2000);
+    expect(afterAutomaticSeed.acknowledgedPositions[`thread:${id}`]).toBeUndefined();
+
+    const [restored] = await invoke('local-db:bots:list', { lastReadAtByBotId: { [`thread:${id}`]: 1000 } });
+    expect(restored.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(1);
+
+    applyBotReadStateUpdate({ seed: { [`thread:${id}`]: 1000 } });
+    const restoredState = JSON.parse(readFileSync(readStateFile, 'utf8'));
+    expect(restoredState.positions[`thread:${id}`]).toBe(1000);
+    expect(restoredState.acknowledgedPositions[`thread:${id}`]).toBeUndefined();
+    expect(await row()).toMatchObject({ topicUnreadCount: 1 });
+    await expect(read(id, 1000)).resolves.toEqual({ effects: [], lastReadAt: 1000 });
+    expect(await row()).toMatchObject({ topicUnreadCount: 1 });
+
+    markBotReadPositions({ [`thread:${id}`]: 2500 });
+    applyBotReadStateUpdate({ seed: { [`thread:${id}`]: 1000 } });
+    const afterStaleRestore = JSON.parse(readFileSync(readStateFile, 'utf8'));
+    expect(afterStaleRestore.positions[`thread:${id}`]).toBe(2500);
+    expect(afterStaleRestore.acknowledgedPositions[`thread:${id}`]).toBe(2500);
+    expect(await row()).toMatchObject({ topicUnreadCount: 0 });
+    const [acknowledged] = await invoke('local-db:bots:list', { lastReadAtByBotId: { [`thread:${id}`]: 1000 } });
+    expect(acknowledged.sessions.find((session: { id: string }) => session.id === id)?.unreadCount).toBe(0);
   });
 
   it('remote reply watermark ignores user activity and private timeline traces', async () => {
@@ -6446,7 +6804,7 @@ describe('Bots list unread projection', () => {
       return role;
     });
     h.sqlite!.exec(`CREATE TEMP VIEW messages AS SELECT
-      id, client_id, session_id, count_message_role(role) AS role, content,
+      rowid, id, client_id, session_id, count_message_role(role) AS role, content,
       tool_use_id, agent_meta, agent_kind, created_at, rewind_at FROM main.messages`);
     h.db = drizzle(h.sqlite!, { logger: { logQuery() { roleReads = 0; } } });
     const preview = history === 'later turns' ? 'Reply 98' : 'Done';
@@ -6623,6 +6981,64 @@ describe('Bots list unread projection', () => {
       }
       expect(atCallback).toBeGreaterThan(0);
       expect(atCallback).toBeLessThan(formatted);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not recount older replies when an empty assistant message arrives mid-scan', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 0; i < 100; i++) {
+      insertMessage(sessionId, {
+        id: `unread-insert-${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: i === 19 || i === 28 ? `<!-- unread insert hidden ${i} -->` : `Unread insert reply ${i}`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let inserted = false;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) {
+        setImmediate(() => {
+          insertMessage(sessionId, { id: 'unread-insert-late', role: 'assistant', content: '', createdAt: 3000 });
+          inserted = true;
+        });
+      }
+      return render(text, options);
+    });
+    try {
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
+      expect(inserted).toBe(true);
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not skip the oldest reply when the newest hidden row is rewound mid-scan', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 0; i < 101; i++) {
+      insertMessage(sessionId, {
+        id: `unread-rewind-${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: i === 100 || i === 19 || i === 28 ? `<!-- unread rewind hidden ${i} -->` : `Unread rewind reply ${i}`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let rewound = false;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) {
+        setImmediate(() => {
+          h.sqlite!.prepare('UPDATE messages SET rewind_at = 3000 WHERE id = ?').run('unread-rewind-100');
+          rewound = true;
+        });
+      }
+      return render(text, options);
+    });
+    try {
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
+      expect(rewound).toBe(true);
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
     } finally {
       spy.mockRestore();
     }

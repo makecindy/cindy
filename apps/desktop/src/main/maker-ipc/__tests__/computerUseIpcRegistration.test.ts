@@ -385,6 +385,8 @@ describe('composer draft and remote outbox boot-eager IPC registration', () => {
         registerComposerDraftSyncIpc: () => order.push('composer-draft-sync'),
         registerSidebarSettingsIpc: () => order.push('sidebar-settings'),
         registerTaskManagementIpc: () => order.push('task-management'),
+        registerAgentPowerNotice: () => order.push('agent-power-notice'),
+        onQuit: () => {},
         registerProjectOrderIpc: () => order.push('project-order'),
         registerRemotePrecreatedWorktreeLedgerIpc: () => order.push('remote-precreated-worktree-ledger'),
       })();

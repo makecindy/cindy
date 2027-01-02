@@ -217,7 +217,11 @@ function formatTaskMoveCard(data: Record<string, unknown> | undefined): MobileSy
     rows: [],
     ...(model && text(model.from) && text(model.to)
       ? { handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: text(model.from), to: text(model.to) }) }
-      : {}),
+      : typeof data?.modelHost === 'string'
+        ? { handoffNotice: i18n.t('message.systemCard.taskMove.modelHost', { host: text(data.modelHost) || other }) }
+        : data?.needsModel === true
+          ? { handoffNotice: i18n.t('message.systemCard.taskMove.needsModel') }
+          : {}),
   };
 }
 

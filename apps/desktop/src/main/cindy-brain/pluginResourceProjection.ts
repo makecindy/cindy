@@ -27,6 +27,7 @@ interface PluginResourceProjection {
   reconnectSuggestion?: ReconnectSuggestionLookup;
   translate(key: string, locale: ReturnType<typeof resolvePreferredSystemLocale>): string;
   pages: boolean;
+  taskSettings?: boolean;
   showLocation: boolean;
 }
 
@@ -243,7 +244,7 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
                 })) ?? [],
               permissions,
               details: detailFacts,
-              tasks: deps.pages && ghost.manifest.showTaskPreferences !== false && Boolean(ghost.manifest.agent?.tasks || ghost.manifest.agent?.errand || ghost.manifest.workspace),
+              tasks: (deps.taskSettings ?? deps.pages) && ghost.manifest.showTaskPreferences !== false && Boolean(ghost.manifest.agent?.tasks || ghost.manifest.agent?.errand || ghost.manifest.workspace),
               ...(deps.pages && ghost.manifest.readme ? { readme: true } : {}),
               mobile: deps.pages && parsePluginMobileDeclaration(ghost.manifest.mobile) !== null,
               usage: mobilePluginUsage(

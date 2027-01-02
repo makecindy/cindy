@@ -1,6 +1,7 @@
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { Catalog, ProviderPreset } from '@cindy/model-providers';
 import type { LocalCliDetection } from '../../../desktop/src/shared/localCliDetect.js';
+import { isDeviceLinkInvoke } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 
@@ -23,7 +24,7 @@ export interface ProviderCatalogIpcDeps {
   providerCatalog: {
     listPresets(): ProviderPreset[];
     getModelRegistry(): Catalog['modelRegistry'];
-    scanLocalCli(): Promise<LocalCliDetection[]>;
+    scanLocalCli(includeLocalPi: boolean): Promise<LocalCliDetection[]>;
     getPendingClaudeStartupProbe(): Promise<void> | undefined;
     isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
     isOwnerBoundaryPending(): boolean;
@@ -53,7 +54,7 @@ export function providerCatalogIpcBindings(
         assertCurrent(ctx);
       }
       try {
-        return { detections: await deps.scanLocalCli() };
+        return { detections: await deps.scanLocalCli(ctx.caller === 'local' && !isDeviceLinkInvoke()) };
       } catch {
         return { detections: [] };
       }

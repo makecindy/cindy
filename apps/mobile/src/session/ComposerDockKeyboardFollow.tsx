@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import { Platform, View } from "react-native";
 import Reanimated, { useAnimatedStyle } from "react-native-reanimated";
+import { KeyboardRise, type KeyboardHeight } from "@/session/chatKeyboardFollow";
 import { useComposerDockKeyboardHeight } from "@/session/useComposerDockKeyboardHeight";
 
 const TRACKS = Platform.OS === "ios";
@@ -29,6 +30,7 @@ export function DockKeyboardLift({
   active,
   restingBottom,
   keyboardGap,
+  keyboardHeight,
   style,
   children,
   ...props
@@ -36,8 +38,15 @@ export function DockKeyboardLift({
   active: boolean;
   restingBottom: number;
   keyboardGap: number;
+  keyboardHeight?: KeyboardHeight;
   children?: ReactNode;
 }) {
+  if (!TRACKS && keyboardHeight)
+    return (
+      <KeyboardRise {...props} height={keyboardHeight} style={style}>
+        {children}
+      </KeyboardRise>
+    );
   if (!TRACKS)
     return (
       <View {...props} style={style}>

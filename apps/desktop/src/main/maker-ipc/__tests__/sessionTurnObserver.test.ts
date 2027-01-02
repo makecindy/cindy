@@ -3,12 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   verdict: vi.fn(),
   provider: vi.fn<(sessionId: string) => string | null>(),
+  reconcileProvider: vi.fn<(sessionId: string, providerId: string | null) => void>(),
   ensureLlama: vi.fn(async () => undefined),
   preparePermission: vi.fn(async () => () => {}),
 }));
 
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({ verdictForModelRoute: h.verdict }));
-vi.mock('../../maker-host/session-provider-store.js', () => ({ getSessionProvider: h.provider }));
+vi.mock('../../maker-host/session-provider-store.js', () => ({
+  getSessionProvider: h.provider,
+  reconcileSessionProvider: h.reconcileProvider,
+}));
 vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaReadyForSession: h.ensureLlama }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn() }) }));
 vi.mock('../botPermissionDispatch.js', () => ({ prepareBotPermissionDispatch: h.preparePermission }));
@@ -199,5 +203,57 @@ describe('installSessionTurnObserver provider precheck', () => {
     expect(h.verdict).not.toHaveBeenCalled();
     expect(deps.beforeLocalProviderStart).not.toHaveBeenCalled();
     expect(deps.sessionTurnLeaseTracker.markTurnStarted).not.toHaveBeenCalled();
+  });
+
+  it('synchronizes session provider store when a local Pi session reconciles its runtime route', async () => {
+    let observer: Observer | null = null;
+    const routeListeners = new Set<(route: { model: string; providerId: string | null }) => void>();
+    let liveModel = 'model-b';
+    let storedProvider: string | null = 'provider-b';
+    h.provider.mockImplementation(() => storedProvider);
+    h.reconcileProvider.mockImplementation((_sessionId, providerId) => {
+      storedProvider = providerId;
+    });
+    h.verdict.mockImplementation(async (_agent, model, providerId) =>
+      model === 'model-a' && providerId === 'provider-a'
+        ? { kind: 'pass' }
+        : { kind: 'reject', reason: 'explicit-source-unavailable' },
+    );
+    const session = {
+      id: 's1',
+      instanceId: 'i1',
+      agentKind: 'pi',
+      get model() { return liveModel; },
+      workDir: '/work',
+      remoteHostId: null,
+      agentDeviceId: null,
+      setTurnLifecycleObserver: (next: Observer | null) => { observer = next; },
+      onModelRouteReconciled: (listener: (route: { model: string; providerId: string | null }) => void) => {
+        routeListeners.add(listener);
+        return () => { routeListeners.delete(listener); };
+      },
+      claimHostTurnContinuation: vi.fn(),
+      getCurrentTurnOrigin: () => null,
+    } as unknown as Session;
+    const deps = {
+      beforeLocalProviderStart: vi.fn(async () => undefined),
+      silentStopTurnLeaseGate: { supersede: vi.fn(), schedule: vi.fn(), supersedeOwnedBy: vi.fn() },
+      healStaleExplicitProviderRoute: vi.fn(async () => false),
+      sessionTurnLeaseTracker: { markTurnStarted: vi.fn(async () => undefined), markTurnEnded: vi.fn(async () => undefined) },
+      providerTurnLeaseId: (instanceId: string, generation: number) => `${instanceId}:${generation}`,
+      log: { debug: vi.fn() },
+    };
+    const dispose = installSessionTurnObserver(deps, session);
+
+    liveModel = 'model-a';
+    for (const listener of routeListeners) listener({ model: 'model-a', providerId: 'provider-a' });
+    expect(h.reconcileProvider).toHaveBeenCalledWith('s1', 'provider-a');
+    await expect(observer!.beforeProviderStart(1)).resolves.toBeUndefined();
+    expect(h.verdict).toHaveBeenCalledWith('pi', 'model-a', 'provider-a');
+
+    dispose();
+    h.reconcileProvider.mockClear();
+    for (const listener of routeListeners) listener({ model: 'model-c', providerId: 'provider-c' });
+    expect(h.reconcileProvider).not.toHaveBeenCalled();
   });
 });

@@ -36,9 +36,12 @@ export interface ToolResultDiagnostics {
   afterSnapshotOk?: boolean;
   afterSnapshotErrorCode?: string;
   browserError?: string;
+  browserCause?: string;
+  browserReason?: string;
   failedStep?: number;
   completed?: number;
   total?: number;
+  reservedMediaUrls?: string[];
 }
 
 export const COMPUTER_TOOL_ERROR_CODES = [
@@ -107,23 +110,76 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
       'ACT_INVALID_REQUEST', 'BROWSER_UNAVAILABLE', 'BROWSER_NOT_CONNECTED',
       'BROWSER_RUNTIME_ACTION_FAILED', 'BROWSER_RUNTIME_INVALID_REQUEST', 'TIMEOUT',
       'BROWSER_RUNTIME_NOT_CONFIGURED', 'BROWSER_RUNTIME_UNAVAILABLE', 'BROWSER_SCREENSHOT_INVALID',
+      'BROWSER_SCREENSHOT_TOO_LARGE', 'BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE',
+      'BROWSER_RENDER_UNAVAILABLE', 'BROWSER_RENDER_FAILED', 'BROWSER_RENDER_TIMEOUT',
+      'INVALID_EXTENSION', 'NO_SESSION_CONTEXT', 'FILE_TOO_LARGE', 'FILE_EXISTS', 'NOT_A_FILE',
+      'REMOTE_SESSION_UNSUPPORTED', 'ATOMIC_PUBLISH_UNSUPPORTED', 'UNSUPPORTED_ENCODING', 'READ_TIMEOUT',
     ],
     browserError: [
       'STALE_REF', 'WAIT_TIMEOUT', 'EVAL_BLOCKED_BY_PAGE', 'CONTENT_NOT_READY', 'ACT_TARGET_ID_MISMATCH',
       'CHROME_OPERATION_FAILED', 'ADDRESS_UNVERIFIED', 'PAGE_CHANGED', 'TAB_NOT_VISIBLE', 'SCREENSHOT_TIMEOUT',
-      'TAB_CLOSED', 'TAB_ACCESS_FAILED',
+      'TAB_CLOSED', 'TAB_ACCESS_FAILED', 'SCREENSHOT_FRAME_UNVERIFIED', 'EVAL_FAILED',
+      'EXTENSION_TIMEOUT', 'EXTENSION_DISCONNECTED', 'BRIDGE_PORTS_BUSY', 'BROWSER_EXTENSION_FAILED',
+      'DEBUGGER_NOT_ALLOWED', 'DEBUGGER_UNAVAILABLE', 'UPLOAD_EXPIRED', 'UPLOAD_PATH_NOT_ALLOWED',
+      'UPLOAD_TARGET_UNSUPPORTED',
     ],
+    browserCause: [
+      'FRAME_NOT_READY', 'PERMISSION_DENIED', 'TAB_OR_WINDOW_GONE', 'PAGE_UNAVAILABLE',
+      'CAPTURE_RATE_LIMITED', 'BROWSER_BUSY', 'SCRIPT_CONNECTION_LOST', 'UNKNOWN',
+    ],
+    browserReason: ['DOCUMENT_UNAVAILABLE'],
   };
   enums.observationErrorCode = enums.errorCode;
   enums.afterSnapshotErrorCode = enums.errorCode;
   for (const [key, allowed] of Object.entries(enums)) {
     if (typeof source[key] === 'string' && allowed.includes(source[key])) result[key] = source[key];
   }
+  if (result.isError !== true && result.ok !== false && Array.isArray(source.reservedMediaUrls)) {
+    const reservedUrlRe = /^(?:xdt-image:\/\/(?:feishu-media-images|feishu-media-files|lizi-art-media-images|lizi-confluence-attachments|lizi-jira-attachments)|xdt-video:\/\/lizi-art-media-videos)\/[A-Za-z0-9._%+-]+$/;
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    let totalChars = 0;
+    for (const entry of source.reservedMediaUrls) {
+      if (typeof entry !== 'string' || entry.length > 160 || entry.includes('..') || entry.endsWith('.xdt-meta.json')) continue;
+      if (!reservedUrlRe.test(entry) || seen.has(entry)) continue;
+      if (urls.length >= 8 || totalChars + entry.length + 3 > 600) break;
+      seen.add(entry);
+      urls.push(entry);
+      totalChars += entry.length + 3;
+    }
+    if (urls.length > 0) result.reservedMediaUrls = urls;
+  }
   return Object.keys(result).length ? result as ToolResultDiagnostics : undefined;
 }
 
 export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true): ToolResultDiagnostics | undefined {
   const maxDiagnosticTextLength = 1024 * 1024;
+  const collectReservedMediaUrls = (source: unknown): string[] | undefined => {
+    let raw = '';
+    if (typeof source === 'string') {
+      raw = source;
+    } else if (source && typeof source === 'object') {
+      try { raw = JSON.stringify(source); } catch { return undefined; }
+    }
+    if (!raw || raw.length > maxDiagnosticTextLength || (!raw.includes('xdt-image://') && !raw.includes('xdt-video://'))) {
+      return undefined;
+    }
+    const tokenRe = /xdt-(?:image|video):\/\/[^\s"'<>\x60\\)\]}]+/g;
+    const validRe = /^(?:xdt-image:\/\/(?:feishu-media-images|feishu-media-files|lizi-art-media-images|lizi-confluence-attachments|lizi-jira-attachments)|xdt-video:\/\/lizi-art-media-videos)\/[A-Za-z0-9._%+-]+$/;
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    let totalChars = 0;
+    for (const match of raw.matchAll(tokenRe)) {
+      const candidate = match[0];
+      if (!candidate || candidate.length > 160 || candidate.includes('..') || candidate.endsWith('.xdt-meta.json')) continue;
+      if (!validRe.test(candidate) || seen.has(candidate)) continue;
+      if (urls.length >= 8 || totalChars + candidate.length + 3 > 600) break;
+      seen.add(candidate);
+      urls.push(candidate);
+      totalChars += candidate.length + 3;
+    }
+    return urls.length > 0 ? urls : undefined;
+  };
   let value = content;
   let isError = false;
   for (let layer = 0; layer < 2 && typeof value === 'string'; layer += 1) {
@@ -142,7 +198,11 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       isError = true;
     }
     if (text.length > maxDiagnosticTextLength) return isError ? { isError: true } : undefined;
-    if (!text.startsWith('{') && !text.startsWith('"')) return isError ? { isError: true } : undefined;
+    if (!text.startsWith('{') && !text.startsWith('"')) {
+      if (isError) return { isError: true };
+      const reservedMediaUrls = collectReservedMediaUrls(text);
+      return reservedMediaUrls ? sanitizeToolResultDiagnostics({ reservedMediaUrls }) : undefined;
+    }
     if (isError && text.startsWith('{')) {
       const marker = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: ";
       const at = text.indexOf(marker);
@@ -161,12 +221,29 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
         return { isError: true };
       }
     }
-    try { value = JSON.parse(text); } catch { return isError ? { isError: true } : undefined; }
+    try { value = JSON.parse(text); } catch {
+      if (isError) return { isError: true };
+      const reservedMediaUrls = collectReservedMediaUrls(text);
+      return reservedMediaUrls ? sanitizeToolResultDiagnostics({ reservedMediaUrls }) : undefined;
+    }
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return isError ? { isError: true } : undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    if (isError) return { isError: true };
+    const reservedMediaUrls = collectReservedMediaUrls(value);
+    return reservedMediaUrls ? sanitizeToolResultDiagnostics({ reservedMediaUrls }) : undefined;
+  }
   const root = value as Record<string, unknown>;
+  if (root.type === 'tool_result_redacted' && root.ok === false && root.isError === true) {
+    return sanitizeToolResultDiagnostics(root);
+  }
   const object = (v: unknown): Record<string, unknown> =>
     v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
+  const isFailureObject = (obj: Record<string, unknown>): boolean =>
+    isError
+    || obj.isError === true
+    || obj.ok === false
+    || obj.success === false
+    || (typeof obj.status === 'string' && ['error', 'failed', 'failure'].includes(obj.status.toLowerCase()));
   if (unwrapMcp && Array.isArray(root.content)) {
     const [first, ...rest] = root.content;
     const block = object(first);
@@ -206,23 +283,34 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       Array.isArray(root._xdt_model_files) ||
       Array.isArray(object(root._xdt_actions).buttons))
   ) {
-    return sanitizeToolResultDiagnostics(root.diagnostics) ?? sanitizeToolResultDiagnostics({ ok: root.ok });
+    const base = sanitizeToolResultDiagnostics(root.diagnostics) ?? sanitizeToolResultDiagnostics({ ok: root.ok });
+    const reservedMediaUrls = !isFailureObject(root) ? collectReservedMediaUrls(root) : undefined;
+    return reservedMediaUrls
+      ? sanitizeToolResultDiagnostics({ ...(base ?? {}), reservedMediaUrls: [...(base?.reservedMediaUrls ?? []), ...reservedMediaUrls] })
+      : base;
   }
   const data = root.tool !== undefined || root.errorCode !== undefined ? object(root.data) : root;
   const steps = Array.isArray(root.steps) ? root.steps : [];
   const failedStep = root.action === 'batch' && root.ok === false && typeof root.failedStep === 'number'
     && Number.isSafeInteger(root.failedStep) && root.failedStep >= 0 && root.failedStep < steps.length
     ? object(steps[root.failedStep]) : undefined;
-  const failure = failedStep ?? (root.ok === false && (root.action === 'act' || root.action === 'read') ? root : {});
+  const browserFailure = root.ok === false && root.tool === undefined && typeof root.action === 'string'
+    && (root.action === 'act' || root.action === 'read'
+      || (root.action !== 'batch' && typeof root.errorCode === 'string' && root.errorCode.startsWith('BROWSER_')));
+  const failure = failedStep ?? (browserFailure ? root : {});
+  const failureData = object(failure.data);
   const failedPage = failure.action === 'read' && Array.isArray(failure.pages)
     ? object(failure.pages.find(page => object(page).ok === false)) : {};
+  const reservedMediaUrls = !isFailureObject(root) ? collectReservedMediaUrls(root) : undefined;
   return sanitizeToolResultDiagnostics({
     ok: root.ok,
     previousFailure: root.ok === true && typeof object(root.data).deleted === 'string'
       ? object(root.data).previousFailure : undefined,
     isError: isError ? true : root.isError,
     errorCode: root.errorCode ?? root.code ?? object(root.refusal).code ?? failure.errorCode ?? failedPage.errorCode,
-    browserError: object(failure.data).error ?? failedPage.error,
+    browserError: failureData.error ?? failedPage.error,
+    browserCause: failureData.cause ?? failedPage.cause,
+    browserReason: failureData.reason ?? failedPage.reason,
     ...(failedStep ? { failedStep: root.failedStep, completed: root.completed, total: root.total } : {}),
     outcome: object(root.outcome).status,
     outcomeUnknown: data.outcome_unknown,
@@ -233,6 +321,7 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
     observationErrorCode: object(root.observation).errorCode,
     afterSnapshotOk: object(root.afterSnapshot).ok,
     afterSnapshotErrorCode: object(root.afterSnapshot).errorCode,
+    ...(reservedMediaUrls ? { reservedMediaUrls } : {}),
   });
 }
 

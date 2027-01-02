@@ -7,6 +7,7 @@ import { listHookAgentModels } from '../../desktop/src/main/hook-control/agentMo
 import { createHookBindingStore } from '../../desktop/src/main/hook-control/bindings.js';
 import { createHookDispatcher, type HookDispatcherDeps } from '../../desktop/src/main/hook-control/dispatcher.js';
 import { collectOfficialGroupHistoryImages } from '../../desktop/src/main/hook-control/groupHistoryImages.js';
+import { registerGroupImageReader } from '../../desktop/src/main/hook-control/groupImageBridge.js';
 import { readImProjectCatalog, withoutRemovedProjects } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { createProjectWorkspaceSync, type ProjectWorkspaceSync } from '../../desktop/src/main/hook-control/projectWorkspaceSync.js';
 import { lookupWorkspaces } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
@@ -21,6 +22,7 @@ import { getSharedProjectPref } from '../../desktop/src/main/hook-control/shared
 import {
   createMakerHookSessionRunner, type HookSessionRunnerPorts,
 } from '../../desktop/src/main/hook-control/session-runner.js';
+import { createHookMediaStoreWith } from '../../desktop/src/main/cindy-media/hookOutboxCore.js';
 import { createIntegrationCache } from '../../desktop/src/main/cindy-media/integrationCacheCore.js';
 import { resolveGroupHistoryImageFile } from '../../desktop/src/main/im/shared/groupHistoryImages.js';
 import { createTaskImageDelivery } from '../../desktop/src/main/cindy-media/taskImageDeliveryCore.js';
@@ -69,7 +71,7 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
 
 export function hostOfficialHookConnection(
   id: string, config: SlackHookConfigState,
-  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl' | 'getDingtalkUrl'>,
+  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getSlackUrl' | 'getXUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl' | 'getDingtalkUrl' | 'getTaptapUrl'>,
 ): HookConnectionConfig | null {
   let channel: { name: string; url: string; enabled: boolean };
   if (id.endsWith(':discord')) {
@@ -78,10 +80,16 @@ export function hostOfficialHookConnection(
     channel = { name: 'WeCom', url: urls.getWecomUrl?.() ?? '', enabled: config.wecomEnabled };
   } else if (id.endsWith(':dingtalk')) {
     channel = { name: 'DingTalk', url: urls.getDingtalkUrl?.() ?? '', enabled: config.dingtalkEnabled };
+  } else if (id.endsWith(':taptap')) {
+    channel = { name: 'TapTap', url: urls.getTaptapUrl?.() ?? '', enabled: config.taptapEnabled };
   } else if (id.endsWith(':feishu')) {
     channel = { name: 'Feishu', url: urls.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
   } else if (id.endsWith(':telegram')) {
     channel = { name: 'Telegram', url: urls.getTelegramUrl(), enabled: config.telegramEnabled };
+  } else if (id.endsWith(':slack')) {
+    channel = { name: 'Slack', url: urls.getSlackUrl?.() ?? '', enabled: config.enabled };
+  } else if (id.endsWith(':x')) {
+    channel = { name: 'X', url: urls.getXUrl?.() ?? '', enabled: config.xEnabled };
   } else {
     return null;
   }
@@ -125,6 +133,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   let started = false;
   let projectPorts: ReturnType<typeof createHostImProjectPorts> | undefined;
   let uninstallProjectPorts: (() => void) | undefined;
+  let releaseGroupImages: (() => void) | undefined;
   const syncProjectPorts = () => {
     uninstallProjectPorts?.();
     uninstallProjectPorts = projectPorts && started && !runtimeClosed && !projectSyncPaused
@@ -169,8 +178,8 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         const active = activeStore();
         if (!active) return null;
         const config = active.get();
-        return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
-          config.dingtalkEnabled ? active : null;
+        return config.enabled || config.xEnabled || config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
+          config.dingtalkEnabled || config.taptapEnabled ? active : null;
       };
       const workspaceSync = createProjectWorkspaceSync({
         getStore: activeStore,
@@ -226,6 +235,11 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         log,
       });
       projectSync = workspaceSync;
+      const ownerScope = `${ports.owner.userId}:${ports.owner.clientEpoch}`;
+      const mediaStore = createHookMediaStoreWith({
+        ...hostBlobStore, ...hostMediaJournal, ingestMedia: hostMediaIngest.ingestMedia,
+        owner: ownerScope, activeOwnerScopeKey: () => { assertCurrent(); return ownerScope; },
+      });
       projectPorts = createHostImProjectPorts({
         workspaces: () => store.get().workspaces,
         removedProjects: () => store.get().removedProjects ?? {},
@@ -248,7 +262,8 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           resolveCompanionTarget: ports.resolveCompanionTarget,
           getConnection: id => ports.isCurrent() ? hostOfficialHookConnection(id, store.get(), ports) : null,
           bindings: createHookBindingStore({ filePath: path.join(ports.ownerRoot, 'hook-bindings.json'), log }),
-          terminalLedger: createHookRequestLedger({ filePath: path.join(ports.ownerRoot, 'hook-request-ledger.json'), log }),
+          terminalLedger: createHookRequestLedger({ filePath: path.join(ports.ownerRoot, 'hook-request-ledger.json'), releaseMedia: mediaStore.release, log }),
+          mediaStore,
           onDemandWorktree: true,
           isDirectWorkspace: (alias) => (ports.isCurrent() ? getSharedProjectPref(alias).worktreeMode === 'direct' : false),
           runner: createMakerHookSessionRunner({
@@ -340,7 +355,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           },
           buildContextPrefix: payload => {
             assertCurrent();
-            return buildGroupContextPrefix(payload, false, {
+            return buildGroupContextPrefix(payload, true, {
               ownerName: connection.ownerDisplayName(payload.externalKey),
             });
           },
@@ -385,6 +400,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       projectSyncPaused = false;
       started = true;
       connection.start();
+      releaseGroupImages ??= registerGroupImageReader(connection.readGroupImage);
       syncProjectPorts();
     },
     async pause() {
@@ -402,6 +418,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       if (closing) return closing;
       runtimeClosed = true;
       projectSyncPaused = true;
+      releaseGroupImages?.();
       syncProjectPorts();
       unsubscribeProjects?.();
       projectSync?.dispose();

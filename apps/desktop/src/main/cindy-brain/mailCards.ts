@@ -16,6 +16,7 @@ import {
   type MailDraftRecordStore,
   type MailRecordPruneLimits,
 } from './mailRecordStore.js';
+import { pendingAttachmentPaths, removeStagedAttachment, stagedAttachmentIdentity } from './mailStagedAttachments.js';
 
 const MAX_MUTATE_UPSERT = 64;
 const MAX_MUTATE_REMOVE = 256;
@@ -61,6 +62,7 @@ export class MailCardService {
     records: MailDraftRecordStore;
     legacyKv: Pick<GhostKvStore, 'readStrict' | 'write'>;
     recordLimits?: Partial<MailRecordPruneLimits>;
+    tempDir?: () => string;
     log?: { warn(message: string, meta?: Record<string, unknown>): void };
   }) {}
 
@@ -171,8 +173,9 @@ export class MailCardService {
         const old = readMailCard(row.html);
         if (!old || old.accountId !== mail.accountId || old.draftId !== mail.draftId) continue;
         const oldHtml = renderMailCard({ ...old, supersededBy: p.callId });
-        await this.deps.persist({ ...row, html: oldHtml, updatedAt: Date.now() });
-        if (current()) this.deps.broadcast({ ...row, html: oldHtml, toolUseId: null, animatedHtml: null, state: 'done' });
+        const superseded = { ...row, html: oldHtml, updatedAt: Date.now() };
+        await this.deps.persist(superseded);
+        if (current()) this.deps.broadcast({ ...superseded, toolUseId: null, animatedHtml: null, state: 'done' });
       }
     }
     if (!current()) return reject('stale-owner', { callId: p.callId });
@@ -380,6 +383,7 @@ export class MailCardService {
       return { ok: true, records: cloneMailDraftRecords(records) };
     }
 
+    const priorPendingPaths = pendingAttachmentPaths(records, this.deps.tempDir);
     for (const id of removeKeys) {
       const prior = records[id];
       if (prior && prior.state !== 'draft') {
@@ -427,6 +431,21 @@ export class MailCardService {
       return reject('store-write-failed');
     }
     if (!current()) return reject('stale-owner');
+    const nextPendingPaths = pendingAttachmentPaths(nextDoc.records, this.deps.tempDir);
+    const nextKeys = new Set([...nextPendingPaths].map(stagedAttachmentIdentity));
+    const removedPaths = [...priorPendingPaths].filter(file => !nextKeys.has(stagedAttachmentIdentity(file)));
+    if (removedPaths.length) {
+      let otherPendingPaths: Set<string>;
+      try {
+        otherPendingPaths = this.deps.records.listPendingAttachmentPaths?.() ?? new Set();
+      } catch {
+        otherPendingPaths = new Set([...priorPendingPaths]);
+      }
+      const otherKeys = new Set([...otherPendingPaths].map(stagedAttachmentIdentity));
+      for (const file of removedPaths) {
+        if (!otherKeys.has(stagedAttachmentIdentity(file))) removeStagedAttachment(file, this.deps.tempDir);
+      }
+    }
     return { ok: true };
   }
 }
