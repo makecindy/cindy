@@ -46,6 +46,29 @@ async function walkHistory(
   return { received, cursors };
 }
 describe('host history view', () => {
+  it.each([false, true])('fingerprints only the current page without losing the older cursor (outlined=%s)', async outlined => {
+    const source = Array.from({ length: 63 }, (_, n) => row(n, 'user'));
+    const serialize = vi.fn(() => 'earlier');
+    source[0].content = { toJSON: serialize };
+    const { list } = reader(source);
+    const api = createHistoryViewReader({
+      list, outline: list, hydrate: async (_sid, ids) => ids.map(id => source[Number(id)]),
+      anchor: async (_sid, id) => source[Number(id)], running: () => false,
+    });
+    const shape = vi.fn();
+    const latest = await api.page('s', undefined, outlined, { workLines: true, onShape: shape });
+    expect(serialize).toHaveBeenCalledTimes(1);
+    expect(latest).toMatchObject({ hasMore: true, nextCursor: '43' });
+    expect(latest.items.map(item => item.key)).toEqual(source.slice(43).map(message => message.clientId));
+    const tailShape = vi.fn();
+    await reader(source.slice(43)).api.page('s', undefined, false, { onShape: tailShape });
+    expect(shape).toHaveBeenCalledWith(expect.objectContaining({
+      keys: tailShape.mock.calls[0][0].keys, fingerprints: tailShape.mock.calls[0][0].fingerprints,
+    }));
+    const older = await api.page('s', latest.nextCursor!, outlined);
+    expect(older.items.map(item => item.key)).toEqual(source.slice(23, 43).map(message => message.clientId));
+  });
+
   it('batch-validates page endpoints and rejects invalidated history before publishing', async () => {
     const source = [row(0, 'user'), row(1, 'assistant')];
     const base = reader(source);

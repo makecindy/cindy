@@ -16,6 +16,13 @@ export interface AsyncJsonSettings<T> {
 }
 
 const RETRYABLE_RENAME = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const SAFE_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+function errorCodeOf(error: unknown): string {
+  if (error instanceof SyntaxError) return 'INVALID_JSON';
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && SAFE_ERROR_CODE.test(code) ? code : 'UNKNOWN_ERROR';
+}
 
 function sameFile(left: BigIntStats | undefined, right: BigIntStats) {
   return left?.dev === right.dev && right.ino !== 0n && left.ino === right.ino;
@@ -142,7 +149,7 @@ export function createAsyncJsonSettings<T>(options: {
     try {
       return options.normalize(JSON.parse(text));
     } catch (error) {
-      options.log.warn(`${options.label} is unreadable; using defaults`, { file, error: String(error) });
+      options.log.warn(`${options.label} is unreadable; using defaults`, { errorCode: errorCodeOf(error) });
       return options.defaults();
     }
   };

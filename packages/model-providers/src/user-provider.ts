@@ -70,6 +70,17 @@ function withoutTrailingSlashes(value: string): string {
   return value.slice(0, end);
 }
 
+function canonicalBaseUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password) {
+      return `${url.origin}${withoutTrailingSlashes(url.pathname)}${url.search}${url.hash}`;
+    }
+  } catch {
+  }
+  return withoutTrailingSlashes(value);
+}
+
 function isOfficialXaiApiUpstream(upstream: string | undefined): boolean {
   try {
     const url = new URL(upstream ?? "");
@@ -488,6 +499,16 @@ export function buildUserProvider(
     const resolvedBaseUrl = presetBindings && presetRuntimeSource
       ? bindProviderEndpoint(presetRuntimeSource.baseUrl, presetBindings, rt.baseUrl)
       : rt.baseUrl;
+    const matchesPresetBaseUrl = !!presetRuntime &&
+      canonicalBaseUrl(resolvedBaseUrl) ===
+        canonicalBaseUrl(presetRuntime.baseUrl);
+    const followsPreset =
+      !!presetRuntime &&
+      withoutTrailingSlashes(resolvedBaseUrl) ===
+        withoutTrailingSlashes(presetRuntime.baseUrl) &&
+      (rt.wireProtocol ?? defaultWireProtocol(agent)) ===
+        (presetRuntime.wireProtocol ?? defaultWireProtocol(agent)) &&
+      (rt.requestPath ?? "") === (presetRuntime.requestPath ?? "");
     routing[agent] = toRouting(
       agent,
       resolvedBaseUrl,
@@ -495,7 +516,7 @@ export function buildUserProvider(
       rt.headers,
       rt.headersState,
       strategy,
-      presetRuntime?.modelsUrl ?? rt.modelsUrl,
+      matchesPresetBaseUrl ? presetRuntime?.modelsUrl ?? rt.modelsUrl : rt.modelsUrl,
       rt.wireProtocol,
       rt.piCatalogProviderId,
       rt.supportsImageGeneration,
@@ -503,13 +524,6 @@ export function buildUserProvider(
     if (rt.catalogPresetId) routing[agent]!.catalogPresetId = rt.catalogPresetId;
     if (rt.imageApi === "openai-images") routing[agent]!.imageApi = rt.imageApi;
     if (isProviderVideoApi(rt.videoApi)) routing[agent]!.videoApi = rt.videoApi;
-    const followsPreset =
-      presetRuntime &&
-      withoutTrailingSlashes(resolvedBaseUrl) ===
-        withoutTrailingSlashes(presetRuntime.baseUrl) &&
-      (rt.wireProtocol ?? defaultWireProtocol(agent)) ===
-        (presetRuntime.wireProtocol ?? defaultWireProtocol(agent)) &&
-      (rt.requestPath ?? "") === (presetRuntime.requestPath ?? "");
     if (followsPreset && preset && rt.models.every(model => !model.route?.baseUrl ||
         withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl))) {
       routing[agent]!.usagePresetId = preset.id;

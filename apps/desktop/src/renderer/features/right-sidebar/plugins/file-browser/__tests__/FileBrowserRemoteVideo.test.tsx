@@ -4,6 +4,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
+import { getToastSnapshot, toast } from '@/lib/toast';
 import { rewriteToRemoteMedia } from '../../../../../../shared/remoteMediaUrl';
 import { FileBrowserBody } from '../FileBrowserBody';
 
@@ -19,6 +20,8 @@ type Push = { deviceId: string; channel: string; payload: { workdir: string; rel
 const owner = getDataOwnerGeneration();
 const fetchRemote = vi.fn();
 const openPath = vi.fn(async () => ({ success: true }));
+const showItemInFolder = vi.fn(async () => ({ success: true }));
+const warnings = () => getToastSnapshot().filter(item => !item.exiting && item.variant === 'warning');
 let pushes: Set<(event: Push) => void>;
 let progress: Set<(event: { requestId: string; received: number; total: number; phase: 'download' }) => void>;
 let mtimeMs: number;
@@ -41,6 +44,7 @@ beforeEach(() => {
   code = 'BINARY_FILE';
   fetchRemote.mockReset().mockReturnValue(new Promise(() => {}));
   openPath.mockClear();
+  showItemInFolder.mockClear();
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -49,6 +53,7 @@ beforeEach(() => {
   vi.stubGlobal('electronAPI', {
     platform: 'darwin',
     openPath,
+    showItemInFolder,
     fileBrowser: {
       listDir: async () => [], startWatch: vi.fn(), stopWatch: vi.fn(), onEvent: () => () => {},
       readFile, stat: async ({ relPath }: { relPath: string }) => stat(relPath), fetchRemote,
@@ -75,6 +80,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  toast.dismissAll();
+  vi.runAllTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -87,12 +94,16 @@ async function openVideo({ relPath = 'trailer.mp4', deviceId = DEVICE as string 
     sessionId: '', tabId: 'video', remoteHostId, deviceLinkDeviceId: deviceId, workdir,
     patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
   };
-  const tab = (active: boolean) => <FileBrowserBody ctx={ctx} state={{ selectedFilePath: relPath }} active={active} />;
+  const tab = (active: boolean, selectedFilePath = relPath) => <FileBrowserBody ctx={ctx} state={{ selectedFilePath }} active={active} />;
   const view = render(tab(true));
   await settle();
   return {
-    url: (revision = mtimeMs) => rewriteToRemoteMedia(
-      `xdt-file://local/?path=${encodeURIComponent(`${workdir}/${relPath}`)}&v=${revision}-${SIZE}&baseDir=${encodeURIComponent(workdir)}`, DEVICE),
+    select: async (path: string) => {
+      view.rerender(tab(true, path));
+      await settle();
+    },
+    url: (revision = mtimeMs, path = relPath) => rewriteToRemoteMedia(
+      `xdt-file://local/?path=${encodeURIComponent(`${workdir}/${path}`)}&v=${revision}-${SIZE}&baseDir=${encodeURIComponent(workdir)}`, DEVICE),
     show: async (active: boolean) => {
       view.rerender(tab(active));
       await settle();
@@ -217,14 +228,58 @@ it('does not treat the time spent fetching a copy for the system app as a failed
   expect(player()?.getAttribute('src')).toContain(encodeURIComponent('/cache/trailer.mp4'));
 });
 
-it('opens a stale copy for the system app when the other computer cannot be reached', async () => {
-  fetchRemote.mockResolvedValue({ ok: true, cachePath: '/cache/old.mp4', stale: true });
+it.each([
+  ['openInSystem', true],
+  ['revealFolder', true],
+  ['openInSystem', false],
+  ['revealFolder', false],
+] as const)('uses the requested copy and warns only for a stale result (%s, stale=%s)', async (action, stale) => {
+  const cachePath = '/cache/trailer.mp4';
+  fetchRemote.mockResolvedValue({ ok: true, cachePath, stale });
   await openVideo();
-  fireEvent.loadedData(player()!);
+  const video = player()!;
+  fireEvent.loadedData(video);
+  fireEvent.click(button(`ccAgent.workdirBrowse.unrenderable.${action}`));
+  await settle();
+  expect(fetchRemote).toHaveBeenCalledTimes(1);
+  if (action === 'openInSystem') {
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(cachePath);
+    expect(showItemInFolder).not.toHaveBeenCalled();
+  } else {
+    expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: cachePath });
+    expect(openPath).not.toHaveBeenCalled();
+  }
+  expect(warnings().map(item => item.message)).toEqual(stale ? [i18n.t('chat.remoteFile.staleCopy')] : []);
+  expect(player()).toBe(video);
+});
+
+it.each(['FILE_PEER_CANCELLED', 'transfer failed'])('does not use or warn about a copy after %s', async message => {
+  fetchRemote.mockResolvedValue({ ok: false, message });
+  await openVideo();
+  const video = player()!;
+  fireEvent.loadedData(video);
   fireEvent.click(button('ccAgent.workdirBrowse.unrenderable.openInSystem'));
   await settle();
-  expect(openPath).toHaveBeenCalledExactlyOnceWith('/cache/old.mp4');
-  expect(player()).not.toBeNull();
+  expect(openPath).not.toHaveBeenCalled();
+  expect(showItemInFolder).not.toHaveBeenCalled();
+  expect(warnings()).toEqual([]);
+  expect(player()).toBe(video);
+});
+
+it('ignores a stale copy that arrives after switching videos', async () => {
+  const copy = Promise.withResolvers<unknown>();
+  fetchRemote.mockReturnValue(copy.promise);
+  const file = await openVideo();
+  fireEvent.loadedData(player()!);
+  fireEvent.click(button('ccAgent.workdirBrowse.unrenderable.revealFolder'));
+  expect(fetchRemote).toHaveBeenCalledTimes(1);
+  await file.select('next.mp4');
+  expect(player()?.getAttribute('src')).toBe(file.url(mtimeMs, 'next.mp4'));
+  copy.resolve({ ok: true, cachePath: '/cache/old.mp4', stale: true });
+  await settle();
+  expect(showItemInFolder).not.toHaveBeenCalled();
+  expect(openPath).not.toHaveBeenCalled();
+  expect(warnings()).toEqual([]);
 });
 
 it.each([

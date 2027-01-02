@@ -30,6 +30,7 @@ import { createLogger } from '../logger';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { loadDesktopVideoIceConfig } from './iceConfig';
 import { remoteCredentialHost } from './credentialHost';
+import { answerCredentialRequest } from './remoteUnlockCore';
 import {
   desktopPermissionReady,
   isDesktopAttemptId,
@@ -369,6 +370,8 @@ interface VideoSlot {
   videoAttempt: string | undefined;
   pending: PendingHostRequest | null;
   videoPaused: boolean;
+  viewerHidden: boolean;
+  gpuDisplaySwapping: boolean;
   gpuDisplay: string | null;
   gpuOfferId: string | undefined;
   usingDisplayMedia: boolean;
@@ -413,6 +416,8 @@ function createVideoSlot(isPrimary = false): VideoSlot {
     videoAttempt: undefined,
     pending: null,
     videoPaused: false,
+    viewerHidden: false,
+    gpuDisplaySwapping: false,
     gpuDisplay: null,
     gpuOfferId: undefined,
     usingDisplayMedia: false,
@@ -917,6 +922,8 @@ async function resumeVideo(display: RemoteDesktopDisplay, leaseArg?: string): Pr
     slot.gpuDisplay = display.id;
     if (slot.nativeDisplay) slot.nativeDisplay = display.id;
     slot.videoPaused = false;
+    slot.gpuDisplaySwapping = true;
+    slot.gpuCapture.setPaused(false);
     try {
       await slot.gpuCapture.start(target, center, maxEdge, () => {
         if (generation !== slot.offerGeneration || target.isDestroyed()) return;
@@ -939,6 +946,11 @@ async function resumeVideo(display: RemoteDesktopDisplay, leaseArg?: string): Pr
       return kept === true && slot.videoLease === lease;
     } catch {
       return false;
+    } finally {
+      slot.gpuDisplaySwapping = false;
+      if (slot.videoLease === lease) {
+        slot.gpuCapture.setPaused(slot.viewerHidden);
+      }
     }
   }
   let swapSourceId: string | undefined;
@@ -1010,6 +1022,8 @@ async function setViewerHidden(lease: string, hidden: boolean): Promise<void> {
     2000,
   );
   if (applied !== true || lease !== slot.videoLease) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+  slot.viewerHidden = hidden;
+  slot.gpuCapture.setPaused(hidden && !slot.gpuDisplaySwapping);
 }
 function setVideoBackground(lease: string, background: boolean): void {
   const slot = slotsByLease.get(lease);
@@ -1067,6 +1081,8 @@ function stopSlot(slot: VideoSlot): void {
   const hadHostPeer = slot.hostPeerActive;
   slot.hostPeerActive = false;
   slot.videoPaused = false;
+  slot.viewerHidden = false;
+  slot.gpuDisplaySwapping = false;
   slot.offerGeneration++;
   slot.portalReady = null;
   slot.portalGrant = false;
@@ -1963,27 +1979,10 @@ export async function requestRemoteDesktop(
   const isObjectRequest = value !== null && typeof value === 'object' && !Array.isArray(value);
   const requestOp = isObjectRequest ? (value as { op?: unknown }).op : undefined;
   if (requestOp === 'credential') {
-    if (
-      (process.platform === 'darwin' || process.platform === 'linux') &&
-      'version' in (value as object) &&
-      (value as { version?: unknown }).version === 1 &&
-      'kind' in (value as object)
-    ) {
-      const kind = (value as { kind?: unknown }).kind;
-      if (kind === 'status') return { version: 1, state: await readDesktopLockState() };
-      if (kind === 'prepare') {
-        const credentials = remoteCredentialHost.currentIdentity?.();
-        if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
-        const descriptor = await remoteCredentialHost.configure(
-          credentials.realm,
-          credentials.membership,
-          credentials.authDevice,
-        );
-        return { version: 1, ready: true, descriptor };
-      }
-    }
     return process.platform === 'darwin' || process.platform === 'linux'
-      ? remoteCredentialHost.request(peer, value, (body) => remoteDesktop.request(peer, body, source))
+      ? answerCredentialRequest(remoteCredentialHost, readDesktopLockState, peer, value, (body) =>
+          remoteDesktop.request(peer, body, source),
+        )
       : remoteDesktop.request(peer, value, source);
   }
   return standbyRemoteDesktopRouter.route(peer, value, source);
@@ -3001,6 +3000,7 @@ export function registerRemoteDesktopIpc(
       slot.gpuCapture.stop();
       return false;
     }
+    slot.gpuCapture.setPaused(slot.viewerHidden && !slot.gpuDisplaySwapping);
     return true;
   });
   ipcMain.handle(DESKTOP_LOCAL.NATIVE_AUDIO, async (event, lease: unknown) => {

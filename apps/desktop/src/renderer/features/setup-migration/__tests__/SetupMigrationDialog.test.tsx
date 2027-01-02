@@ -15,6 +15,7 @@ import type {
   SetupMigrationProgress,
 } from '../../../../shared/setupMigration';
 import { buildReviewGroups, SetupMigrationDialog } from '../SetupMigrationDialog';
+import { toast } from '@/lib/toast';
 import { SetupMigrationHost } from '../SetupMigrationHost';
 import { SetupMigrationSection } from '@/components/settings/SetupMigrationSection';
 import {
@@ -266,6 +267,23 @@ describe('SetupMigrationDialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.continue' }));
     await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledWith({ planId: 'plan-1', keys: [], approvedPluginKeys: [] }));
     await screen.findByText('setupMigration.checklist.skill-manual.title');
+  });
+
+  it('puts an item back on the list when marking it done cannot be saved', async () => {
+    const { setupMigration } = installApi();
+    const checklist = [{ id: 'skill-manual:notes', kind: 'skill-manual' as const, label: 'notes', ref: 'notes' }];
+    setupMigration.preview.mockResolvedValueOnce({ ...plan, plugins: [], settings: [], providers: [], access: [], checklist });
+    setupMigration.apply.mockResolvedValueOnce({ results: [], checklist, handledKeys: [] });
+    setupMigration.dismiss.mockRejectedValueOnce(new Error('setup migration settings file is unreadable'));
+    const errorToast = vi.spyOn(toast, 'error').mockImplementation(() => undefined as never);
+    render(<SetupMigrationDialog />);
+    await openAndChooseSource();
+    fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.continue' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.checklist.markDone' }));
+    expect(screen.queryByRole('button', { name: 'setupMigration.checklist.markDone' })).toBeNull();
+    await screen.findByRole('button', { name: 'setupMigration.checklist.markDone' });
+    expect(errorToast).toHaveBeenCalledExactlyOnceWith('settings.agentResource.saveFailed');
+    errorToast.mockRestore();
   });
 
   it('explains why another computer cannot be read and lets the user try again', async () => {

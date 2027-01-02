@@ -74,6 +74,7 @@ import { recognizeLinuxUserInstallation, linuxUserDesktopName } from './linuxIns
 import { bufferCindyVersionOpenEvents, prepareCindyVersionStartup, dispatchCindyVersionStartup } from './cindy-make/versionStartup.js';
 import { mainBundleBuildId, startMainCompileCache } from './mainCompileCache.js';
 import { markStartupMilestone } from './startupTimeline.js';
+import { installPathWatchHost } from './path-watch-host/index.js';
 import { stripInheritedCliProxyBridgeEnv } from '@cindy/anthropic-compat-proxy';
 import { stripSensitiveAnthropicEnv } from '@cindy/maker-core';
 import { stripAnthropicEnvPreservingImportDirectory } from './provider-import/local/sourceEnvironment.js';
@@ -850,6 +851,7 @@ async function startDesktop(): Promise<void> {
       const { startFreshProfileInLocalMode } = await import('./appSessionState.js');
       startFreshProfileInLocalMode();
     }
+    installPathWatchHost();
     const mod = await import('./bootstrap-electron.js');
     markStartupMilestone('main-code-loaded');
     mainCompileCache.flush();

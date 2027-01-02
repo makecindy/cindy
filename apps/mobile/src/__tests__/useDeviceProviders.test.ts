@@ -203,6 +203,30 @@ describe('useDeviceProviders deviceId-aware cache', () => {
     expect(mod.getCachedDeviceProviders('dev-1')).toEqual({ providers: [{ id: 'dev-1-fresh-xd' }] });
   });
 
+  it('foreground fetchDeviceProvidersFresh does not join a pending background fresh read and rejects stale late writes', async () => {
+    let resolveBackground!: (v: Providers) => void;
+    const bgFetcher = vi.fn(() => new Promise<Providers>((r) => { resolveBackground = r; }));
+    const bgP = mod.fetchDeviceProvidersFresh('dev-1', bgFetcher);
+    expect(bgFetcher).toHaveBeenCalledTimes(1);
+
+    let resolveForeground!: (v: Providers) => void;
+    const fgFetcher = vi.fn(() => new Promise<Providers>((r) => { resolveForeground = r; }));
+    const fgP1 = mod.fetchDeviceProvidersFresh('dev-1', fgFetcher, { background: false });
+    const fgP2 = mod.fetchDeviceProvidersFresh('dev-1', fgFetcher, { background: false });
+
+    expect(fgFetcher).toHaveBeenCalledTimes(1);
+    resolveForeground(result('dev-1-foreground'));
+    await expect(Promise.all([fgP1, fgP2])).resolves.toEqual([
+      { providers: [{ id: 'dev-1-foreground-xd' }] },
+      { providers: [{ id: 'dev-1-foreground-xd' }] },
+    ]);
+    expect(mod.getCachedDeviceProviders('dev-1')).toEqual({ providers: [{ id: 'dev-1-foreground-xd' }] });
+
+    resolveBackground(result('dev-1-background-late'));
+    await bgP;
+    expect(mod.getCachedDeviceProviders('dev-1')).toEqual({ providers: [{ id: 'dev-1-foreground-xd' }] });
+  });
+
   it('clearAll 纳入 fresh-only 在途设备:登出后 fresh 响应不回写跨账号残留(greptile/copilot P1)', async () => {
     const freshResolvers: Array<(v: Providers) => void> = [];
     const freshFetcher = vi.fn(() => new Promise<Providers>((r) => freshResolvers.push(r)));

@@ -1824,10 +1824,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     taskActivityPublisher.dispose();
     startupNotice?.dispose();
   });
-  remoteCredentialHost.currentIdentity = () => {
-    const membership = authManager.getCurrentUserId();
-    return membership ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId() } : null;
-  };
+  remoteCredentialHost.currentIdentity = () => authManager.getSignedInAccountDevice();
   const accountToken = async (): Promise<string | null> => {
     const token = authManager.getAccessToken();
     if (token) return token;

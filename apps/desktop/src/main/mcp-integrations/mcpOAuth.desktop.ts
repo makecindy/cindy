@@ -1,4 +1,4 @@
-import { hasAuthorizationHeader } from '../../shared/customMcp.js';
+import { hasAuthorizationHeader, MCP_TOOL_SCHEMA_INVALID, McpToolSchemaError } from '../../shared/customMcp.js';
 import { createHash } from 'node:crypto';
 import { safeStorage, shell } from 'electron';
 import type { CustomMcpConfig, CustomMcpOAuthState } from '../../shared/customMcp.js';
@@ -126,7 +126,11 @@ export async function authorizeMcp(request: Pick<CustomMcpConfig, 'id' | 'url' |
     await connection.authorize();
     if (!oauth.read()) throw new Error('MCP_OAUTH_REQUIRED');
     await connection.tools();
-  } catch {
+  } catch (error) {
+    if (error instanceof McpToolSchemaError) {
+      log.warn(`tools/list ${MCP_TOOL_SCHEMA_INVALID}`);
+      throw error;
+    }
     log.warn('MCP_OAUTH_FAILED');
     throw new Error('MCP_OAUTH_FAILED');
   } finally {

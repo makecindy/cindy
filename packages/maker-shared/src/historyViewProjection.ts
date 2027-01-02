@@ -3,7 +3,7 @@ import { isContinuationMessage } from './syntheticTrigger.js';
 import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
 import { isAgentPlanToolName, isDeliveryProseText, isSteerUserRow } from './messageRender.js';
 import { isAgentTaskToolName } from './agentTask.js';
-import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
+import { hasVisibleToolResultPayload } from './payloadSummary.js';
 import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse, readExplicitToolResultIsError } from './messageNormalize.js';
 import { GENERATE_IMAGE_TOOL_NAME, commandStepImages, generatedImageStepImages, latestWorkFoldImages, type ProcessMediaRef } from './toolProcessMedia.js';
 import { dispatchNeedsAttention, isTaskDispatchCall } from './taskDispatchOutcome.js';
@@ -88,24 +88,7 @@ export function isHistoryDetailTool(name: string, input?: unknown): boolean {
 }
 
 export function hasVisibleHistoryResult(content: unknown): boolean {
-  const text = messageContentToPreview(content);
-  if (
-    !text ||
-    (!text.includes('xdt_') &&
-      !text.includes('xdt-file:') &&
-      !text.includes('cindy-media:') &&
-      !text.includes('target_session_id') &&
-      !text.includes('\\u'))
-  ) {
-    return false;
-  }
-  if (extractPayloadToolResultMedia(text).length > 0 || extractPayloadToolResultFiles(text).length > 0 || extractPayloadToolCardIds(text).length > 0 || /^(?:cindy-media|xdt-file):\/\/\S+$/.test(text.trim())) return true;
-  try {
-    const value = JSON.parse(text) as Record<string, unknown> | null;
-    return !!value && !Array.isArray(value) && (typeof value.xdt_card_id === 'string'
-      || typeof value.xdt_anchor_card_id === 'string'
-      || (value.ok === true && typeof value.target_session_id === 'string' && typeof value.wake_kind === 'string'));
-  } catch { return false; }
+  return hasVisibleToolResultPayload(messageContentToPreview(content));
 }
 
 export function completesHistoryTurn(row: HistoryMessageSource): boolean {
@@ -121,9 +104,6 @@ export function completesHistoryTurn(row: HistoryMessageSource): boolean {
 
 type RowFacts = { fileDelivery: boolean; visibleResult: boolean };
 const NO_FACTS: RowFacts = { fileDelivery: false, visibleResult: false };
-
-const ROW_FACTS_LIMIT = 4096;
-const rowFacts = new Map<string, RowFacts>();
 
 function computeRowFacts(row: HistoryMessageSource): RowFacts {
   if (row.role === 'tool_use') {
@@ -148,30 +128,6 @@ function contentDigest(content: unknown): string {
   return `${text.length}:${forward >>> 0}:${backward >>> 0}`;
 }
 
-function factsFor(row: HistoryMessageSource): RowFacts {
-  if (row.role === 'tool_use') {
-    const tool = parseMessageToolUse(row);
-    if (parseToolName(tool.toolName).kind !== 'mcp') return NO_FACTS;
-  } else if (row.role === 'tool_result') {
-    if (row.content == null || row.content === '' || row.content === '<tool_use_error>') {
-      return NO_FACTS;
-    }
-  } else {
-    return NO_FACTS;
-  }
-  const key = `${row.id}\u0000${row.role}\u0000${row.historyContentStamp ?? ''}\u0000${contentDigest(row.content)}`;
-  const hit = rowFacts.get(key);
-  if (hit) {
-    rowFacts.delete(key);
-    rowFacts.set(key, hit);
-    return hit;
-  }
-  const facts = computeRowFacts(row);
-  rowFacts.set(key, facts);
-  if (rowFacts.size > ROW_FACTS_LIMIT) rowFacts.delete(rowFacts.keys().next().value!);
-  return facts;
-}
-
 const GENERATED_IMAGE_FACTS: RowFacts = { fileDelivery: false, visibleResult: true };
 
 function generatedImageStepIds(rows: readonly HistoryMessageSource[]): Set<string> {
@@ -187,10 +143,10 @@ function generatedImageStepIds(rows: readonly HistoryMessageSource[]): Set<strin
 
 function withGeneratedImageFacts(rows: readonly HistoryMessageSource[]): (row: HistoryMessageSource) => RowFacts {
   const generated = generatedImageStepIds(rows);
-  if (generated.size === 0) return factsFor;
+  if (generated.size === 0) return computeRowFacts;
   return (row) => row.role === 'tool_result' && !!row.toolUseId && generated.has(row.toolUseId)
     && generatedImageStepImages(GENERATE_IMAGE_TOOL_NAME, messageContentToPreview(row.content)).length > 0
-    ? GENERATED_IMAGE_FACTS : factsFor(row);
+    ? GENERATED_IMAGE_FACTS : computeRowFacts(row);
 }
 
 export function projectHistoryView<T extends HistoryMessageSource>(
@@ -213,6 +169,9 @@ export function projectHistoryView<T extends HistoryMessageSource>(
       return value;
     };
     const scopes = historySubagentScopes(rows);
+    if (!scopes.size && !detachedSubagentRows?.size && !rows.some(row => row.historyArtifacts?.length)) {
+      return projectHistorySourceView(rows, streaming, false, readFacts, onProcessFold);
+    }
     const visibleTools = new Set(rows.filter((row) => row.role === 'tool_result' && readFacts(row).visibleResult).map((row) => row.toolUseId));
     for (const row of rows) if (readFacts(row).fileDelivery) visibleTools.add(parseMessageToolUse(row).toolUseId);
     const children = new Map<string, T[]>();

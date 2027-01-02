@@ -7,6 +7,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { getFirstRunGuideState, openFirstRunGuide, useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { createLogger } from '@/lib/logger';
+import { toast } from '@/lib/toast';
 import type { SetupMigrationReloadResume } from '../../../shared/setupMigration';
 import { openChecklistRoute } from './checklistTargets';
 import { readPortableRendererPrefs } from './rendererPrefs';
@@ -110,7 +111,8 @@ function SetupMigrationOfferBanner() {
   const dismissOffer = () => {
     clearSetupMigrationOfferBanner();
     if (persistent) {
-      void window.electronAPI?.setupMigration?.dismiss({ kind: 'pending-offer' }).catch(() => {});
+      void window.electronAPI?.setupMigration?.dismiss({ kind: 'pending-offer' })
+        .catch(() => toast.error(t('settings.agentResource.saveFailed')));
     }
   };
   const startMigration = () => {
