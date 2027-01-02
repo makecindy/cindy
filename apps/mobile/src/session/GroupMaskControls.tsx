@@ -94,9 +94,17 @@ export function GroupMaskCatchupSheet({ visible, mask, history, hasOriginalOnScr
   onClose(): void; onClosed?(): void; onLocate(mention: ChatMaskMention): void;
 }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles);
-  return <CompanionSheet visible={visible} title={t(key('catchup.title'))} testID="botGroup.mask.catchup" onClose={onClose} onClosed={onClosed}>
+  const [originalId, setOriginalId] = useState<string>();
+  const originalOpen = visible && history && originalId !== undefined;
+  const backToMentions = () => setOriginalId(undefined);
+  useEffect(() => {
+    if (!visible || !history) setOriginalId(undefined);
+  }, [visible, history]);
+  return <CompanionSheet visible={visible} title={t(key('catchup.title'))} testID="botGroup.mask.catchup"
+    onClose={onClose} onClosed={onClosed} onBack={originalOpen ? backToMentions : undefined}>
     <View style={styles.content}>
-      {history ? visible && <MentionHistory mask={mask} hasOriginalOnScreen={hasOriginalOnScreen} onLocate={onLocate} /> : <>
+      {history ? visible && <MentionHistory mask={mask} hasOriginalOnScreen={hasOriginalOnScreen} onLocate={onLocate}
+        originalId={originalId} onOriginal={setOriginalId} /> : <>
         {!mask.mentions.length && <Text style={styles.secondary}>{t(key('catchup.empty'))}</Text>}
         <MentionRows entries={mask.mentions} onLocate={onLocate} />
       </>}
@@ -104,12 +112,12 @@ export function GroupMaskCatchupSheet({ visible, mask, history, hasOriginalOnScr
     </View>
   </CompanionSheet>;
 }
-function MentionHistory({ mask: { loadHistory, loadOriginal }, hasOriginalOnScreen, onLocate }: {
+function MentionHistory({ mask: { loadHistory, loadOriginal }, hasOriginalOnScreen, onLocate, originalId, onOriginal }: {
   mask: GroupPersonalMask; hasOriginalOnScreen(mention: ChatMaskMention): boolean; onLocate(mention: ChatMaskMention): void;
+  originalId?: string; onOriginal(id: string): void;
 }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles);
   const [request, setRequest] = useState<{ before?: string }>({});
-  const [originalId, setOriginalId] = useState<string>();
   const [entries, setEntries] = useState<ChatMaskMention[]>([]);
   const [next, setNext] = useState<string>();
   const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
@@ -124,11 +132,11 @@ function MentionHistory({ mask: { loadHistory, loadOriginal }, hasOriginalOnScre
     }).catch(() => { if (active) setStatus('error'); });
     return () => { active = false; };
   }, [loadHistory, request]);
-  if (originalId) return <OriginalMention messageId={originalId} load={loadOriginal} onBack={() => setOriginalId(undefined)} />;
+  if (originalId) return <OriginalMention messageId={originalId} load={loadOriginal} />;
   return <>
     <MentionRows entries={entries} onLocate={entry => {
       if (hasOriginalOnScreen(entry)) onLocate(entry);
-      else setOriginalId(entry.messageId);
+      else onOriginal(entry.messageId);
     }} />
     {status === 'loading' && <ActivityIndicator />}
     {status === 'error' && <MainWindowActionButton action={{ label: t(key('retry')), onPress: () => setRequest({ ...request }) }} />}
@@ -137,7 +145,7 @@ function MentionHistory({ mask: { loadHistory, loadOriginal }, hasOriginalOnScre
   </>;
 }
 
-function OriginalMention({ messageId, load, onBack }: { messageId: string; load: GroupPersonalMask['loadOriginal']; onBack(): void }) {
+function OriginalMention({ messageId, load }: { messageId: string; load: GroupPersonalMask['loadOriginal'] }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles);
   const [original, setOriginal] = useState<ChatMaskOriginal | null>();
   useEffect(() => {
@@ -147,7 +155,6 @@ function OriginalMention({ messageId, load, onBack }: { messageId: string; load:
     return () => { active = false; };
   }, [messageId, load]);
   return <>
-    <MainWindowActionButton density="compact" action={{ label: t('shared.back'), onPress: onBack }} />
     {original === undefined ? <ActivityIndicator /> : !original || original.deleted
       ? <Text accessibilityLiveRegion="polite" style={styles.secondary}>{t(original?.deleted ? 'groupChat.quote.deleted' : 'groupChat.quote.unavailable')}</Text>
       : <View testID="botGroup.mention.original" style={styles.original}>
