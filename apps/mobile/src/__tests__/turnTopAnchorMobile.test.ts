@@ -1145,6 +1145,25 @@ function productionHarness(options: {
       expect(h.anchoredTurnTopTargetIndexRef.current).toBe(0);
     });
 
+    it('keeps one stop at a long question while the step below it is measured and positions catch up', () => {
+      const sizes = new Map<string, number>([['u1', 330]]);
+      let positions = [0, 330, 546];
+      const h = productionHarness({
+        topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes, positionAtIndex: (index) => positions[index],
+      });
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', '阅读位置'.repeat(55)), makeWorkGroupItem('w1'),
+        makeMessageItem('a1', 'assistant', '一段会折行的正文。\n'.repeat(60)),
+      ];
+      h.callbacks.handleContentSize(400, 3200);
+      sizes.set('w1', 64).set('a1', 1600);
+      h.callbacks.handleContentSize(400, 2150);
+      positions = [0, 330, 394];
+      h.callbacks.handleContentSize(400, 1994);
+      expect(h.mockListRef.current.scrollToIndex.mock.calls.map(([target]: any[]) => target.index)).toEqual([0]);
+      expect(h.anchoredTurnTopTargetIndexRef.current).toBe(0);
+    });
+
     it('tells the keyboard about a stop at the question before the list scrolls there', () => {
       const sizes = new Map([['u1', 48], ['a1', 200]]);
       const stops: number[] = [];

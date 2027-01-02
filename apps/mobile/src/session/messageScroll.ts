@@ -750,6 +750,7 @@ export interface MobileTurnQuestionLead {
 }
 
 const UNMEASURED_ROW_HEIGHT = 100;
+const ENTRY_FOLDED_ROW_HEIGHT = 48;
 
 export interface MobileTurnQuestionLeadOptions {
   measuredLeadHeightPx?: number | null;
@@ -975,15 +976,13 @@ export function findMobileTurnQuestionLead(
       && rPos > qPos
     ) {
       const knownSizes = options.knownSizes;
-      const rowSizes = knownSizes instanceof Map
-        ? items.slice(questionIndex, replyIndex).map((item, offset) => knownSizes.get(
-          typeof item.key === 'string' && item.key.length > 0 ? item.key : String(questionIndex + offset),
-        ))
-        : [];
-      const isMeasured = (size: number | undefined) => size !== undefined && Number.isFinite(size) && size > 0;
-      measuredLeadHeightPx = rowSizes.every(isMeasured)
-        ? rPos - qPos
-        : rowSizes.reduce<number>((sum, size) => sum + (isMeasured(size) ? size! : UNMEASURED_ROW_HEIGHT + spacing.lg), 0);
+      measuredLeadHeightPx = knownSizes instanceof Map
+        ? items.slice(questionIndex, replyIndex).reduce((sum, item, offset) => {
+          const size = knownSizes.get(typeof item.key === 'string' && item.key.length > 0 ? item.key : String(questionIndex + offset));
+          if (size !== undefined && Number.isFinite(size) && size > 0) return sum + size;
+          return sum + (item.type === 'message' ? UNMEASURED_ROW_HEIGHT : ENTRY_FOLDED_ROW_HEIGHT) + spacing.lg;
+        }, 0)
+        : rPos - qPos;
     }
   }
 
@@ -1123,7 +1122,6 @@ export function isMobileReplyForSendRequest(
 
 const ENTRY_ROW_ESTIMATE_MAX = 200;
 const ENTRY_SCREEN_HEIGHT = 800;
-const ENTRY_FOLDED_ROW_HEIGHT = 48;
 const ENTRY_FOLDED_REPORT_HEIGHT = 120;
 const ENTRY_LINE_HEIGHT = 26;
 const ENTRY_LINE_WIDTH = 42;

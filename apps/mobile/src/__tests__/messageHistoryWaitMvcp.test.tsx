@@ -851,11 +851,12 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
   });
 
   it.each([
-    ['a search result the page has not located yet', { opensAtMessage: true }],
-    ['a located message', { focusedItemKey: 'target', focusedRequestKey: 'search' }],
-    ['a saved reading position', {}],
-    ['the first unread companion reply', { companion: {}, companionEntry: { readAt: 0 } }],
-  ])('keeps the old row height and the old way to the end when opening at %s', async (name, props) => {
+    ['a search result the page has not located yet', { opensAtMessage: true }, true],
+    ['a located message', { focusedItemKey: 'target', focusedRequestKey: 'search' }, false],
+    ['a saved reading position', {}, false],
+    ['the first unread companion reply', { companion: {}, companionEntry: { visit: 'v', readAt: 0 } }, false],
+    ['a companion chat whose read position has not arrived', { companion: {}, companionEntry: { visit: 'v' } }, true],
+  ])('keeps the old row height and the old way to the end when opening at %s', async (name, props, startsAtEnd) => {
     const onRender = vi.spyOn(listHarness, 'onRender');
     const items = makeLongReplies();
     const saved = name === 'a saved reading position';
@@ -866,7 +867,8 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     });
     try {
       expect(new Set(onRender.mock.calls.map(([rendered]) => (rendered as any).estimatedItemSize))).toEqual(new Set([100]));
-      expect([listHarness.scrollToEndCount, listHarness.scrollToIndexCount]).toEqual('opensAtMessage' in props ? [1, 0] : [0, 1]);
+      expect([listHarness.scrollToEndCount, listHarness.scrollToIndexCount]).toEqual(startsAtEnd ? [1, 0] : [0, 1]);
+      if (!startsAtEnd) expect(listHarness.executedScrollOffsets[0]).toBeLessThan(1_000);
     } finally {
       view.unmount();
       onRender.mockRestore();

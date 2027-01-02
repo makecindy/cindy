@@ -4503,7 +4503,8 @@ export function MessageRenderer(incomingProps: {
   const hasListRows = listData.length > 0;
   const opensAwayFromEnd = useMemo(() => Boolean(
     opensAtMessage || focusedItemKeyRef.current || bookmarkHydrating || shouldRestoreSavedPosition
-    || (companion && findFirstUnreadCompanionReplyIndex(listDataRef.current, companionEntryRef.current?.readAt) >= 0),
+    || (companion && companionEntry && (companionEntry.readAt === undefined
+      || findFirstUnreadCompanionReplyIndex(listDataRef.current, companionEntry.readAt) >= 0)),
   ), [historyViewportKey, hasListRows]);
   opensAwayFromEndRef.current = opensAwayFromEnd;
   const entryRowHeight = useMemo(

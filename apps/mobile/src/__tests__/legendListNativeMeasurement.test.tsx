@@ -498,7 +498,7 @@ const messageOf = (row: string) => heightOf(row) > 300 ? longReply(row)
   : ({ key: row, type: 'message', message: { kind: 'assistant', body: '好' } }) as unknown as MobileMessageRenderItem;
 const blankHeight = () => {
   const state = list.current!.getState();
-  const bottom = Math.min(native.offset + native.viewport, state.contentLength);
+  const bottom = state.contentLength <= native.viewport ? state.contentLength : native.offset + native.viewport;
   let covered = native.offset;
   let blank = 0;
   state.data.forEach((row: string, index: number) => {
@@ -508,6 +508,14 @@ const blankHeight = () => {
     covered = Math.min(bottom, start + heightOf(row));
   });
   return Math.round(blank + Math.max(0, bottom - covered));
+};
+
+const screenTop = (index: number) => list.current!.getState().positionAtIndex(index)! - native.offset;
+const pastEnd = () => native.offset - Math.max(0, list.current!.getState().contentLength - native.viewport);
+
+const frame = async () => {
+  await advance(16);
+  if (pastEnd() > 0) await act(async () => { native.moveContent(-pastEnd()); });
 };
 
 async function openHistory(rows: string[], drawDistance: number, estimatedItemSize: number, seek: () => Promise<void> | undefined) {
@@ -537,9 +545,10 @@ describe.each([400, 800])('with %i points rendered ahead', drawDistance => {
   it('opens at a short row above long replies with the screen already full', async () => {
     const opened = await openHistory(shortRowsBetweenLongReplies, drawDistance, estimateMobileEntryRowHeight([]),
       () => list.current!.scrollToIndex({ index: 25, viewPosition: 0, viewOffset: 112, animated: false }));
-    await advance(1_600);
+    for (let index = 0; index < 50; index++) await frame();
     expect(opened.landed).toEqual([{ blank: 0, commits: expect.any(Number) }]);
     expect(blankHeight()).toBe(0);
+    expect(screenTop(25)).toBe(112);
     expect(failures).toEqual([]);
   });
 
@@ -547,11 +556,15 @@ describe.each([400, 800])('with %i points rendered ahead', drawDistance => {
     const opened = await openHistory(shortRowsBetweenLongReplies, drawDistance,
       estimateMobileEntryRowHeight(shortRowsBetweenLongReplies.map(messageOf)),
       () => seekMobileMessageListEnd(list.current, false, { bottomPadding: 0, footerSize: 0 }));
-    await advance(800);
+    for (let index = 0; index < 50; index++) await frame();
+    expect(pastEnd()).toBe(0);
     await opened.jump(25);
-    await advance(100);
-    expect(opened.landed).toHaveLength(2);
-    expect(blankHeight()).toBe(0);
+    const frames: number[] = [];
+    for (let index = 0; index < 30; index++) { await frame(); if (opened.landed.length === 2) frames.push(blankHeight()); }
+    expect(frames.length).toBeGreaterThan(0);
+    expect(Math.max(...frames)).toBe(0);
+    expect(screenTop(25)).toBeGreaterThanOrEqual(0);
+    expect(screenTop(25) + 60).toBeLessThanOrEqual(native.viewport);
     expect(failures).toEqual([]);
   });
 
@@ -559,14 +572,16 @@ describe.each([400, 800])('with %i points rendered ahead', drawDistance => {
     ['one long reply under many short rows', [...rowsOf(900, 10, 'older'), ...rowsOf(60, 30, 'short'), '500:last']],
     ['a reply taller than the screen under many short rows', [...rowsOf(60, 30, 'short'), '900:last']],
     ['less than one screen', rowsOf(60, 3, 'only')],
-  ])('opens %s at the end without a blank frame', async (_name, rows) => {
+  ])('opens %s at the end with the screen full from the moment it lands', async (_name, rows) => {
     const opened = await openHistory(rows, drawDistance, estimateMobileEntryRowHeight(rows.map(messageOf)),
       () => seekMobileMessageListEnd(list.current, false, { bottomPadding: 0, footerSize: 0 }));
-    const frames = [blankHeight()];
-    for (let frame = 0; frame < 30; frame++) { await advance(16); frames.push(blankHeight()); }
+    const frames: number[] = [];
+    for (let index = 0; index < 30; index++) { await frame(); if (opened.landed.length === 1) frames.push(blankHeight()); }
+    expect(frames.length).toBeGreaterThan(0);
     expect(Math.max(...frames)).toBe(0);
     expect(opened.landed).toEqual([{ blank: 0, commits: expect.any(Number) }]);
     expect(isMounted(rows.at(-1)!)).toBe(true);
+    expect(pastEnd()).toBe(0);
     expect(failures).toEqual([]);
   });
 });
