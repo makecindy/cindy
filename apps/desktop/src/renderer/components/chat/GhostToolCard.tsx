@@ -451,11 +451,12 @@ function GhostCardCanvas({
   } | null>(null);
   const promptSourceElRef = useRef<HTMLElement | null>(null);
   const [sessionLinks, setSessionLinks] = useState<Array<{ element: HTMLElement; href: string }>>([]);
-  const openCardLink = (url: string): void => {
+  const openCardLink = useCallback((url: string): void => {
+    iframeRef.current?.blur();
     void window.electronAPI.openExternal(url).then((res) => {
       if (!res.success) toast.error(t('chat.ghostCall.linkOpenFailed'));
     });
-  };
+  }, [t]);
   const [imgMenu, setImgMenu] = useState<{ x: number; y: number; src: string } | null>(null);
   const imageClipboard = useImageClipboard(imgMenu?.src ?? '');
   const [audioMenu, setAudioMenu] = useState<{ x: number; y: number; url: string } | null>(null);
@@ -486,13 +487,14 @@ function GhostCardCanvas({
       el.style.setProperty('display', 'inline-flex', 'important');
     });
     if (!prSlotKey) return;
-    setTaskAutoArchive(fillGhostCardPrStatus(doc, (key) => prStatusesRef.current.get(qualifiedCardPrKey(key)!) ?? prStatusesRef.current.get(key), t, taskArchiveEligible));
+    setTaskAutoArchive(fillGhostCardPrStatus(doc, (key) => prStatusesRef.current.get(qualifiedCardPrKey(key)!) ?? prStatusesRef.current.get(key), t, taskArchiveEligible,
+      allowExternalLinks ? openCardLink : undefined));
     fillGhostCardTaskAutoArchiveHint(doc, taskArchiveEligible ? autoArchiveStateRef.current : 'inactive', {
       pending: t('chat.ghostCall.taskAutoArchivePending'),
       cancel: t('chat.ghostCall.taskAutoArchiveCancel'),
       cancelled: t('chat.ghostCall.taskAutoArchiveCancelled'),
     }, () => { if (sessionId) cancelGhostCardTaskAutoArchive(sessionId); });
-  }, [prSlotKey, sessionId, t, taskArchiveEligible]);
+  }, [prSlotKey, sessionId, t, taskArchiveEligible, allowExternalLinks, openCardLink]);
   useEffect(() => {
     if (!prSlotKey) setTaskAutoArchive(false);
   }, [prSlotKey]);
@@ -911,19 +913,15 @@ function GhostCardCanvas({
       el.setAttribute('role', 'link');
       if (el.dataset.xdtLinkBridged === '1') return;
       el.dataset.xdtLinkBridged = '1';
-      const activateLink = (): void => {
-        iframeRef.current?.blur();
-        openCardLink(url);
-      };
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        activateLink();
+        openCardLink(url);
       });
       el.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           e.stopPropagation();
-          activateLink();
+          openCardLink(url);
         }
       });
     });
