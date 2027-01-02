@@ -952,7 +952,11 @@ test('owner remote assembly rejects multi-part usage-part on first chunk when pa
     fs.rmSync(profileDir, { recursive: true, force: true });
   });
 
-  const runCase = async (partyUsage?: () => null) => {
+  const runCase = async (
+    partyUsage?: () => { acceptReport: (controller: string, report: unknown, admit: () => void) => Promise<boolean> } | null,
+    afterFirstRefusal?: () => void,
+    afterAccepted?: () => void,
+  ) => {
     const store = createHostProviderGroupStore(clock.timers);
     const lease = { profile: profileDir, assertCurrent() {} };
     const confirmations = createHostConfirmations({ current: () => true });
@@ -1018,7 +1022,7 @@ test('owner remote assembly rejects multi-part usage-part on first chunk when pa
       withAvailabilityPolicyMutation: async (_providerId, work) => work(),
       executionGate: OPEN_EXECUTION_GATE,
       executionPrerequisites: { acquireAccount: () => null, sessionSwitch: () => null },
-      ...(partyUsage ? { partyUsage } : {}),
+      ...(partyUsage ? { partyUsage: partyUsage as never } : {}),
     });
     try {
       assert.ok(owner.providerGroup(), 'bundle must open before remote usage check');
@@ -1037,6 +1041,29 @@ test('owner remote assembly rejects multi-part usage-part on first chunk when pa
         ),
         /UNSUPPORTED_CAPABILITY/,
       );
+      if (afterFirstRefusal) {
+        afterFirstRefusal();
+        const accepted = await runDeviceLinkInvokeContext(
+          { channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: 'peer-dev' },
+          () => store.remote.handler.handle('peer-dev', {
+            action: 'usage',
+            seq: 2,
+            sinceDay: null,
+            rows: part.rows,
+          }),
+        );
+        assert.deepEqual(accepted, {});
+      }
+      if (afterAccepted) {
+        afterAccepted();
+        await assert.rejects(
+          runDeviceLinkInvokeContext(
+            { channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: 'peer-dev' },
+            () => store.remote.handler.handle('peer-dev', { ...part, seq: 3 }),
+          ),
+          /UNSUPPORTED_CAPABILITY/,
+        );
+      }
     } finally {
       await owner.close();
     }
@@ -1044,4 +1071,22 @@ test('owner remote assembly rejects multi-part usage-part on first chunk when pa
 
   await runCase(undefined);
   await runCase(() => null);
+  let writer: { acceptReport: (controller: string, report: unknown, admit: () => void) => Promise<boolean> } | null = null;
+  let acceptedCount = 0;
+  await runCase(
+    () => writer,
+    () => {
+      writer = {
+        async acceptReport(_controller, _report, admit) {
+          admit();
+          acceptedCount += 1;
+          return true;
+        },
+      };
+    },
+    () => {
+      writer = null;
+    },
+  );
+  assert.equal(acceptedCount, 1);
 });
