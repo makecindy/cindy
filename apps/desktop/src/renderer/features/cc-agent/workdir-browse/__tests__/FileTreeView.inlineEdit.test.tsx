@@ -162,3 +162,16 @@ describe('FileTreeView 行内编辑不受虚拟化回收影响', () => {
     expect(rendered()).toBeLessThan(60);
   });
 });
+
+describe('FileTreeView 重命名输入法 Escape', () => {
+  it('keeps draft on composing Escape, then cancels once after composition ends', () => {
+    const onCancel = vi.fn();
+    const { container } = render(<FileTreeView tree={makeTree()} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} renamingPath="d/f150.ts" onRenameSubmit={vi.fn()} onRenameCancel={onCancel} />);
+    const input = container.querySelector<HTMLInputElement>('input')!;
+    fireEvent.change(input, { target: { value: '新名称.ts' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect.soft(container.querySelector('input')).toBe(input); expect.soft(input.value).toBe('新名称.ts'); expect.soft(onCancel).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+});

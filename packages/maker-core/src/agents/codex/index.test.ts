@@ -33217,7 +33217,11 @@ describe('CodexAgent turn lifecycle', () => {
     }
   });
 
-  it('preserves structured Codex error info when failed turn only reports it on turn/completed', async () => {
+  it.each([
+    { message: 'context window exceeded', codexErrorInfo: 'contextWindowExceeded' },
+    { message: 'HTTP 400 Bad Request', codexErrorInfo: 'badRequest',
+      additionalDetails: '{"error":{"code":"context_length_exceeded","message":"PRIVATE_DETAIL"}}' },
+  ] as const)('preserves structured Codex error info when failed turn only reports it on turn/completed ($codexErrorInfo)', async error => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
     const handle = await agent.startSession({
@@ -33236,23 +33240,23 @@ describe('CodexAgent turn lifecycle', () => {
       turn: {
         id: 'turn-1',
         status: 'failed',
-        error: {
-          message: 'context window exceeded',
-          codexErrorInfo: 'contextWindowExceeded',
-        },
+        error,
       },
     });
 
-    expect(await nextEvent(iterator)).toMatchObject({
+    const failure = await nextEvent(iterator);
+    expect(failure).toMatchObject({
       type: 'error',
       data: {
-        message: 'context window exceeded',
-        codexErrorInfo: 'contextWindowExceeded',
+        message: error.message,
+        codexErrorInfo: error.codexErrorInfo,
         reason: 'context-overflow',
         isTerminal: true,
       },
     });
-    expect(await nextEvent(iterator)).toMatchObject({ type: 'done' });
+    const done = await nextEvent(iterator);
+    expect(done).toMatchObject({ type: 'done' });
+    expect(JSON.stringify([failure, done])).not.toContain('PRIVATE_DETAIL');
     await handle.close();
   });
   it('does NOT emit a fallback error for an interrupted turn without error message', async () => {

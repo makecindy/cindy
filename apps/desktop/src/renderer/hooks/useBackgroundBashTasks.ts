@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentTaskUpdate } from '@/lib/makerChatStore';
 import { isRemoteSession, isRemoteSessionSticky } from '@/lib/makerTransport';
+import { allBackgroundCommandsStopKey, trackStop, useStopPending } from '@/lib/pendingStops';
 
 export interface RunningBashTask {
   taskId: string;
@@ -44,8 +45,6 @@ export function useBackgroundBashTasks(
   stopping: boolean;
   stopAll: () => Promise<void>;
 } {
-  const [stopping, setStopping] = useState(false);
-
   const remoteMirror = Boolean(sessionId) && isRemoteSession(sessionId as string);
 
   useEffect(() => {
@@ -90,13 +89,15 @@ export function useBackgroundBashTasks(
     if (!sessionId || !api?.stopAgentTask) return;
     const targets = tasksRef.current;
     if (targets.length === 0) return;
-    setStopping(true);
-    try {
-      await Promise.allSettled(targets.map((t) => api.stopAgentTask(sessionId, t.taskId)));
-    } finally {
-      setStopping(false);
-    }
+    await trackStop(allBackgroundCommandsStopKey(sessionId), async () => {
+      const results = await Promise.allSettled(targets.map((t) => api.stopAgentTask(sessionId, t.taskId)));
+      return results.every((result) => result.status === 'fulfilled');
+    });
   }, [sessionId]);
+  const stopping = useStopPending(
+    sessionId && !remoteMirror ? allBackgroundCommandsStopKey(sessionId) : null,
+    tasks.length > 0,
+  );
 
   return { tasks, stopping, stopAll };
 }

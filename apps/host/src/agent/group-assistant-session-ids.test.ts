@@ -199,6 +199,7 @@ test('host group-entry emits assistantSessionIds and projects assistant-session 
 
   let clock = 1_000;
   const entry = createHostGroupEntry({
+    translate: key => key,
     endpoint: () => endpoint,
     now: () => clock,
     token: () => 'test-account-token',

@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "A Cindy message",
     "turnChanges": {
       "title": "Changed files ({{count}})",
+      "single": "Changed {{name}}",
       "partial": "Only the changes captured exactly are shown"
     },
     "sourceLocalApp": "Sent by local app “{{name}}”",
@@ -537,6 +538,8 @@
     "taskMove": {
       "moved": "Moved from {{from}} to {{to}}",
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
+      "modelHost": "The model still runs on {{host}}. Keep that computer on and online.",
+      "needsModel": "No model for this session is available here. Choose a model to continue.",
       "anotherComputer": "another computer"
     }
   },
