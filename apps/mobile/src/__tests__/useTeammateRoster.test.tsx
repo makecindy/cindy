@@ -13,8 +13,8 @@ const h = vi.hoisted(() => ({
     loading: false,
     refreshing: false,
     error: null,
-    isOnline: vi.fn(() => true),
-    isHostPending: vi.fn(() => false),
+    isOnline: vi.fn((_host?: import('@/device-link/remoteResources').RemoteResourceHostTarget) => true),
+    isHostPending: vi.fn((_host?: import('@/device-link/remoteResources').RemoteResourceHostTarget) => false),
     connectionState: vi.fn(() => null as boolean | null),
     refresh: vi.fn(),
   },
@@ -666,6 +666,7 @@ it('retries a provisional directory even when another host has a non-retryable m
 
   await render();
   expect(result.isHostPending(mainMac)).toBe(true);
+  const otherPcInvokesAfterFirst = h.link.invoke.mock.calls.filter(([device]) => device === 'other-pc').length;
 
   h.link.readDeviceList.mockResolvedValue({
     devices: [
@@ -676,6 +677,90 @@ it('retries a provisional directory even when another host has a non-retryable m
   await act(async () => vi.advanceTimersByTimeAsync(1_000));
   expect(result.targets.map(target => target.deviceId)).toEqual(['main-mac']);
   expect(result.isHostPending(mainMac)).toBe(false);
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'other-pc')).toHaveLength(otherPcInvokesAfterFirst);
+});
+
+it('keeps a newly discovered host pending via list layer even after provisional directory recovery has expired', async () => {
+  vi.useFakeTimers();
+  const mainMac = { deviceId: 'main-mac', deviceName: 'Main Mac' };
+  const absentMac = { deviceId: 'absent-mac', deviceName: 'Absent Mac' };
+  const listPendingHosts = new Set<string>();
+  const listOnlineHosts = new Set<string>();
+  h.list.isOnline.mockImplementation((host) => Boolean(host && listOnlineHosts.has(host.deviceId)));
+  h.list.isHostPending.mockImplementation((host) => Boolean(host && listPendingHosts.has(host.deviceId)));
+  h.link.readDeviceList.mockResolvedValue({ devices: [], partial: true });
+
+  await render();
+  expect(result.isHostPending(mainMac)).toBe(true);
+  expect(result.isHostPending(absentMac)).toBe(true);
+
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS));
+  expect(result.isHostPending(mainMac)).toBe(false);
+  expect(result.isHostPending(absentMac)).toBe(false);
+
+  listPendingHosts.add('main-mac');
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [{ device: { deviceId: 'main-mac', name: 'Main Mac' }, canOpen: true, state: 'online' }],
+    partial: true,
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(8_000));
+  expect(result.targets.map(target => target.deviceId)).toEqual(['main-mac']);
+  expect(result.isHostPending(mainMac)).toBe(true);
+  expect(result.isHostPending(absentMac)).toBe(false);
+
+  listPendingHosts.delete('main-mac');
+  listOnlineHosts.add('main-mac');
+  await render();
+  expect(result.isOnline(mainMac)).toBe(true);
+  expect(result.isHostPending(mainMac)).toBe(false);
+  expect(result.isHostPending(absentMac)).toBe(false);
+});
+
+it('does not re-probe a host with a non-retryable manifest error while another host auto-retries', async () => {
+  vi.useFakeTimers();
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [
+      { device: { deviceId: 'host-a', name: 'Host A' }, canOpen: true, state: 'online' },
+      { device: { deviceId: 'host-b', name: 'Host B' }, canOpen: true, state: 'online' },
+    ],
+  });
+  h.link.invoke.mockImplementation(async (device) => {
+    if (device === 'host-a') throw new Error('[DEVICE_UNRESPONSIVE] fast fail');
+    throw new Error('manifest read failed');
+  });
+
+  await render();
+  const hostAInvokesAfterFirst = h.link.invoke.mock.calls.filter(([device]) => device === 'host-a').length;
+  const hostBOpenLinksAfterFirst = h.link.openLink.mock.calls.filter(([device]) => device === 'host-b').length;
+  const hostBInvokesAfterFirst = h.link.invoke.mock.calls.filter(([device]) => device === 'host-b').length;
+  expect(hostBOpenLinksAfterFirst).toBe(1);
+  expect(hostBInvokesAfterFirst).toBe(1);
+
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'host-a').length).toBeGreaterThan(hostAInvokesAfterFirst);
+  expect(h.link.openLink.mock.calls.filter(([device]) => device === 'host-b')).toHaveLength(hostBOpenLinksAfterFirst);
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'host-b')).toHaveLength(hostBInvokesAfterFirst);
+
+  h.link.invoke.mockImplementation(async (device) => {
+    if (device === 'host-a') {
+      return {
+        protocolVersion: 1,
+        collections: [{ id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope' }],
+      };
+    }
+    throw new Error('manifest read failed');
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(4_000));
+  expect(result.targets.map(target => target.deviceId)).toEqual(['host-a']);
+  expect(h.link.openLink.mock.calls.filter(([device]) => device === 'host-b')).toHaveLength(hostBOpenLinksAfterFirst);
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'host-b')).toHaveLength(hostBInvokesAfterFirst);
+
+  await render(false);
+  await render(true);
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'host-b').length).toBe(hostBInvokesAfterFirst + 1);
 });
 
 it('probes newly appeared hosts when retrying a provisional directory alongside a retryable manifest failure', async () => {

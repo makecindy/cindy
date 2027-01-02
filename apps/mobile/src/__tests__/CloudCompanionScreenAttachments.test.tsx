@@ -699,3 +699,39 @@ it('shows offline switch controls immediately when opened explicitly from an exi
   expect(byTestId('cloudCompanion.composerHint')).not.toBeNull();
   expect(h.openTeammate).not.toHaveBeenCalled();
 });
+
+it('restores actionable offline chrome without retrying in a loop if automatic handback fails, then retries after a reconnect', async () => {
+  const row = { key: 'k', host: { deviceId: 'mac', deviceName: 'Mac' },
+    item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'mia' }, display: { title: 'Mia' }, links: [], revision: '1' } };
+  h.room.status = 'ready';
+  h.room.messages = [savedHistory];
+  h.roster = { items: [], online: false, pending: true };
+  await render();
+  expect(byTestId('cloudCompanion.banner')).toBeNull();
+
+  h.openTeammate.mockRejectedValueOnce(new Error('select teammate failed'));
+  h.roster = { items: [row], online: true, pending: false };
+  await render();
+  expect(h.openTeammate).toHaveBeenCalledTimes(1);
+  expect(byTestId('cloudCompanion.banner')).not.toBeNull();
+  expect(byTestId('cloudCompanion.delete')).not.toBeNull();
+  expect(byTestId('cloudCompanion.switch')).not.toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).not.toBeNull();
+
+  await render();
+  expect(h.openTeammate).toHaveBeenCalledTimes(1);
+
+  h.roster = { items: [], online: false, pending: false };
+  await render();
+  expect(byTestId('cloudCompanion.banner')).not.toBeNull();
+  expect(byTestId('cloudCompanion.delete')).not.toBeNull();
+  expect(byTestId('cloudCompanion.switch')).not.toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).not.toBeNull();
+
+  h.openTeammate.mockResolvedValueOnce(undefined);
+  h.roster = { items: [row], online: true, pending: false };
+  await render();
+  expect(h.openTeammate).toHaveBeenCalledTimes(2);
+  expect(byTestId('cloudCompanion.banner')).toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).toBeNull();
+});

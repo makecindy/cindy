@@ -260,7 +260,6 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     enteredFromCompanionChat.current = explicitSwitch
       || (state ? staleCompanionChatCount(state.routes.slice(0, state.index + 1), botId, deviceId) > 0 : false);
   }
-  const handedBack = useRef(false);
   const currentHomeHost = useMemo(
     () => currentHome ? { deviceId: currentHome, deviceName: homeName } : null,
     [currentHome, homeName],
@@ -268,19 +267,62 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const arrivalRow = !enteredFromCompanionChat.current && switching.phase === 'idle' && currentHome
     ? cloudSwitchArrival(roster.items, currentHome, botId, row => roster.isOnline(row.host))
     : null;
+  const arrivalRowKey = arrivalRow
+    ? JSON.stringify([arrivalRow.key, arrivalRow.host.deviceId])
+    : null;
+  const [handback, setHandback] = useState<
+    | { status: 'idle' }
+    | { status: 'pending' | 'done' | 'failed'; rowKey: string }
+  >({ status: 'idle' });
+  const handbackRowKey = handback.status === 'idle' ? null : handback.rowKey;
+  const handbackAttempt = useRef<object | null>(null);
   useEffect(() => {
-    if (enteredFromCompanionChat.current || handedBack.current || switching.phase !== 'idle' || !arrivalRow) return;
-    handedBack.current = true;
-    void openTeammate.current(arrivalRow, { replace: true });
-  }, [arrivalRow, switching.phase]);
+    if (enteredFromCompanionChat.current || switching.phase !== 'idle') return;
+    if (!arrivalRow || arrivalRowKey === null) {
+      if (handback.status === 'done' || handback.status === 'failed') {
+        setHandback({ status: 'idle' });
+      }
+      return;
+    }
+    if (handback.status !== 'idle' && handbackRowKey === arrivalRowKey) return;
+    if (handback.status === 'pending' || handbackAttempt.current !== null) return;
+    const attempt = {};
+    handbackAttempt.current = attempt;
+    setHandback({ status: 'pending', rowKey: arrivalRowKey });
+    let request: unknown;
+    try {
+      request = openTeammate.current(arrivalRow, { replace: true });
+    } catch {
+      if (mounted.current && handbackAttempt.current === attempt) {
+        handbackAttempt.current = null;
+        setHandback({ status: 'failed', rowKey: arrivalRowKey });
+      }
+      return;
+    }
+    void Promise.resolve(request).then(
+      () => {
+        if (mounted.current && handbackAttempt.current === attempt) {
+          handbackAttempt.current = null;
+          setHandback({ status: 'done', rowKey: arrivalRowKey });
+        }
+      },
+      () => {
+        if (mounted.current && handbackAttempt.current === attempt) {
+          handbackAttempt.current = null;
+          setHandback({ status: 'failed', rowKey: arrivalRowKey });
+        }
+      },
+    );
+  }, [arrivalRow, arrivalRowKey, handback.status, handbackRowKey, switching.phase]);
+  const handbackFailed = handback.status === 'failed' && handbackRowKey === arrivalRowKey;
   const hostPending = Boolean(
     !enteredFromCompanionChat.current
     && switching.phase === 'idle'
     && !picker
     && !deleteOpen
     && (
-      handedBack.current
-      || arrivalRow !== null
+      handback.status === 'pending'
+      || (arrivalRow !== null && !handbackFailed)
       || (currentHomeHost && roster.isHostPending?.(currentHomeHost) === true)
     ),
   );
