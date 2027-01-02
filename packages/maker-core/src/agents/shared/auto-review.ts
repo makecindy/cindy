@@ -8,6 +8,7 @@ import {
   alternateDollarQuoteReadings,
   decodeShellQuotes,
   dollarQuoteEnd,
+  markShellComments,
   normalizeDollarQuotes,
   type ShellQuoteOptions,
   undecodedShellText,
@@ -5839,6 +5840,7 @@ export function shellCommandReadsCredentials(
   if (typeof command !== 'string' || command.trim().length === 0) return false;
   const opts = withExpansionBudget(options as InternalCredentialCommandOptions, command);
   if (command.length > 256 * 1024) return true;
+  if (fetchesCloudMetadata(markShellComments(command))) return true;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts, depth)) return true;
   for (const heredocMode of heredocModesFor(command, opts.heredocMode)) {
     const readings = shellQuoteReadings(command, opts.budget, undefined, heredocMode);

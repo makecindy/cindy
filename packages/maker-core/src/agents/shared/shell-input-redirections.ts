@@ -6,6 +6,58 @@ export type ParsedShellInputRedirections = {
   hasUnresolvedTarget: boolean;
 };
 
+export function markShellComments(command: string): string {
+  if (!command.includes('#')) return command;
+  const openings: { doubleQuoted: boolean; insideWord: boolean }[] = [];
+  let out = '';
+  let doubleQuoted = false;
+  let wordStart = true;
+  let index = 0;
+  while (index < command.length) {
+    const char = command[index];
+    const previous = command[index - 1] ?? '';
+    let end = index + 1;
+    let nextWordStart = false;
+    if (char === '\\') {
+      end = index + 2;
+      nextWordStart = wordStart && command[index + 1] === '\n';
+    } else if (char === '"') {
+      doubleQuoted = !doubleQuoted;
+    } else if (char === '$' && command[index + 1] === '(') {
+      openings.push({ doubleQuoted, insideWord: true });
+      doubleQuoted = false;
+      end = index + 2;
+      nextWordStart = true;
+    } else if (!doubleQuoted) {
+      if (char === "'") {
+        const close = command.indexOf("'", end);
+        end = close < 0 ? command.length : close + 1;
+      } else if (char === '$') {
+        end = Math.max(end, dollarQuoteEnd(command, index));
+      } else if (char === '(') {
+        openings.push({ doubleQuoted, insideWord: /[<>=]/.test(previous) });
+        nextWordStart = true;
+      } else if (char === ')') {
+        const opening = openings.pop();
+        doubleQuoted = opening?.doubleQuoted === true;
+        nextWordStart = opening?.insideWord !== true;
+      } else if (char === '#' && wordStart) {
+        const newline = command.indexOf('\n', index);
+        end = newline < 0 ? command.length : newline;
+        if (previous === ')') out += ' ';
+      } else if (char === '#' && /[\s;&|(){}<>'"]/.test(previous)) {
+        out += '\\';
+      } else {
+        nextWordStart = /[ \t\n;&|]/.test(char);
+      }
+    }
+    out += command.slice(index, end);
+    index = end;
+    wordStart = nextWordStart;
+  }
+  return out;
+}
+
 export function dollarQuoteEnd(command: string, start: number): number {
   if (command[start] !== '$') return start;
   if (command[start + 1] === '$') return start + 2;
@@ -92,6 +144,8 @@ export function alternateDollarQuoteReadings(command: string, opts?: ShellQuoteO
   ]);
   readings.delete(primary);
   readings.delete(command);
+  const marked = markShellComments(command);
+  if (marked !== command) readings.add(marked);
   return [...readings];
 }
 
@@ -265,6 +319,7 @@ export function shellInputRedirectionParserSource(): string {
   const embedded = {
     readShellRedirectionTarget,
     parseShellInputRedirections,
+    markShellComments,
     dollarQuoteEnd,
     rewriteDollarQuotes,
     normalizeDollarQuotes,

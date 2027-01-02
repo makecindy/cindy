@@ -1678,6 +1678,10 @@ describe('cindy-bridge extension source', () => {
           `echo $'\\'; cat <${secretLink} #'`,
           `echo $$'\\''; cat <${secretLink} #'`,
           `echo $$'\\'; cat <${secretLink} #'`,
+          `echo a\\ #; cat <${secretLink}`,
+          `echo a\\;#; cat <${secretLink}`,
+          `echo $(echo a)#; cat <${secretLink}`,
+          `(echo a)# it's\ncat <${secretLink}`,
         ]) {
           expect(context.bashInputReadEvidence?.({ command }), command)
             .toEqual({ targets: [secretLink], unresolved: false });
@@ -1861,6 +1865,9 @@ describe('cindy-bridge extension source', () => {
           `command eval 'cd nested'; cat <${cwdSwitchName}`,
           `X=1 2>/dev/null source change-dir.sh; cat <${cwdSwitchName}`,
           `false || source change-dir.sh; cat <${cwdSwitchName}`,
+          `source change-dir.sh a\\ #; cat <${cwdSwitchName}`,
+          `source change-dir.sh ' #'; cat <${cwdSwitchName}`,
+          `source change-dir.sh " #"; cat <${cwdSwitchName}`,
         ]) {
           expect(context.bashInputReadEvidence?.({ command }), command).toEqual({
             targets: [rootCwdSwitchOrdinaryLink],
@@ -3749,6 +3756,12 @@ describe('cindy-bridge extension source', () => {
       'env -u PI_CODING_AGENT_DIR pi install npm:context-mode',
       'env PI_CODING_AGENT_DIR=/tmp/elsewhere /opt/cindy/pi update npm:context-mode',
       'command -p pi remove npm:context-mode',
+      'echo a\\ #; pi install npm:context-mode',
+      'echo a\\;#; pi install npm:context-mode',
+      'echo {}#; pi install npm:context-mode',
+      'echo $(echo a)#; pi install npm:context-mode',
+      "(echo a)# it's\npi install npm:context-mode",
+      "echo a # b\\\n# it's\npi install npm:context-mode",
       'exec -- /opt/cindy/pi install npm:context-mode',
       'exec -a managed-pi /opt/cindy/pi update npm:context-mode',
       'sudo -u root env -u PI_CODING_AGENT_DIR pi update npm:context-mode',
