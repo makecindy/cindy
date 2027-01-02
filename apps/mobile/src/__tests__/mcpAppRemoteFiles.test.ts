@@ -92,3 +92,59 @@ it('returns the view budget after a later block fails and charges the retry once
   expect(urls[3]).toBeUndefined();
   expect(read.mock.calls.slice(0, 3)).toEqual([[tokens[0], 0], [tokens[0], MCP_APP_FILE_BLOCK_BYTES], [tokens[0], 0]]);
 });
+
+it('ramps to bounded concurrency after validating the first two blocks, preserves out-of-order bytes, and caps multi-resource concurrency at 3', async () => {
+  const viewId = 'view-window';
+  const size = MCP_APP_FILE_BLOCK_BYTES * 6;
+  const tokens = [
+    '10000000-0000-4000-8000-000000000001',
+    '10000000-0000-4000-8000-000000000002',
+  ];
+  const raw = new Uint8Array(size);
+  for (let i = 0; i < size; i++) raw[i] = (i * 17 + 3) & 0xff;
+  const blockData = (offset: number) => Buffer.from(raw.subarray(offset, offset + MCP_APP_FILE_BLOCK_BYTES)).toString('base64');
+
+  let active = 0;
+  let peak = 0;
+  const seen: string[] = [];
+  const pending = new Map<string, () => void>();
+
+  const read = vi.fn(async (fileToken: string, offset: number) => {
+    const key = `${fileToken}:${offset}`;
+    seen.push(key);
+    active += 1;
+    if (active > peak) peak = active;
+    if (offset >= MCP_APP_FILE_BLOCK_BYTES * 2) {
+      await new Promise<void>((resolve) => {
+        pending.set(key, resolve);
+      });
+    }
+    active -= 1;
+    return { offset, size, mimeType: 'application/octet-stream', data: blockData(offset) };
+  });
+
+  const files = new McpAppRemoteFiles(viewId, read);
+  const p1 = files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokens[0]}`));
+  const p2 = files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokens[1]}`));
+
+  await vi.waitFor(() => expect(pending.size).toBe(3));
+  expect(peak).toBe(3);
+
+  let released = 0;
+  while (released < 8) {
+    await vi.waitFor(() => expect(pending.size).toBeGreaterThan(0));
+    const key = [...pending.keys()].reverse()[0];
+    const done = pending.get(key)!;
+    pending.delete(key);
+    done();
+    released += 1;
+  }
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+  const expectedUrl = `data:application/octet-stream;base64,${Buffer.from(raw).toString('base64')}`;
+  expect(fileOf(r1)['cindy/file']?.url).toBe(expectedUrl);
+  expect(fileOf(r2)['cindy/file']?.url).toBe(expectedUrl);
+  expect(peak).toBeLessThanOrEqual(3);
+  expect(active).toBe(0);
+  expect(seen.length).toBe(12);
+});

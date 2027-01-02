@@ -7,6 +7,7 @@ import {
 
 export const MCP_APP_REMOTE_FILE_MAX_BYTES = 16 * 1024 * 1024;
 export const MCP_APP_REMOTE_VIEW_MAX_BYTES = 40 * 1024 * 1024;
+export const MCP_APP_REMOTE_FILE_CONCURRENCY = 3;
 
 export type ReadMcpAppFileBlock = (token: string, offset: number) => Promise<unknown>;
 
@@ -15,6 +16,8 @@ const base64 = /^[A-Za-z0-9+/]*={0,2}$/;
 export class McpAppRemoteFiles {
   private readonly urls = new Map<string, Promise<string | undefined>>();
   private reserved = 0;
+  private activeReads = 0;
+  private readonly readQueue: Array<() => void> = [];
 
   constructor(private readonly viewId: string, private readonly read: ReadMcpAppFileBlock) {}
 
@@ -42,33 +45,89 @@ export class McpAppRemoteFiles {
     return pending;
   }
 
+  private releaseSlot(): void {
+    const next = this.readQueue.shift();
+    if (next) next();
+    else this.activeReads -= 1;
+  }
+
+  private async readBlock(token: string, offset: number, isCancelled?: () => boolean): Promise<unknown> {
+    if (this.activeReads >= MCP_APP_REMOTE_FILE_CONCURRENCY || this.readQueue.length > 0) {
+      await new Promise<void>((resolve) => this.readQueue.push(resolve));
+    } else {
+      this.activeReads += 1;
+    }
+    if (isCancelled?.()) {
+      this.releaseSlot();
+      throw new Error('MCP_APP_CANCELLED');
+    }
+    try {
+      return await this.read(token, offset);
+    } finally {
+      this.releaseSlot();
+    }
+  }
+
+  private validateHeader(block: unknown, offset: number, expectedSize?: number) {
+    const b = block as Record<string, unknown> | null;
+    if (!b || b.offset !== offset || typeof b.data !== 'string' || typeof b.mimeType !== 'string' ||
+        typeof b.size !== 'number' || !Number.isSafeInteger(b.size) || b.size < 0 || !base64.test(b.data))
+      throw new Error('MCP_APP_INVALID_FILE_BLOCK');
+    if (expectedSize !== undefined && b.size !== expectedSize) throw new Error('MCP_APP_INVALID_FILE_BLOCK');
+    return b as { offset: number; data: string; mimeType: string; size: number };
+  }
+
+  private assertBlockLength(data: string, offset: number, size: number): void {
+    const expected = Math.min(MCP_APP_FILE_BLOCK_BYTES, size - offset);
+    if (data.length !== Math.ceil(expected / 3) * 4) throw new Error('MCP_APP_INVALID_FILE_BLOCK');
+  }
+
   private async fetch(token: string): Promise<string | undefined> {
-    const chunks: string[] = [];
-    let size = 0;
-    let type = '';
     let held = 0;
     try {
-      for (let offset = 0; offset === 0 || offset < size; offset += MCP_APP_FILE_BLOCK_BYTES) {
-        const block = (await this.read(token, offset)) as Record<string, unknown> | null;
-        if (!block || block.offset !== offset || typeof block.data !== 'string' || typeof block.mimeType !== 'string' ||
-            typeof block.size !== 'number' || !Number.isSafeInteger(block.size) || block.size < 0 || !base64.test(block.data))
-          throw new Error('MCP_APP_INVALID_FILE_BLOCK');
-        if (offset === 0) {
-          size = block.size;
-          type = mcpAppFileMimeType(block.mimeType).replace(/;\s+/g, ';');
-          if (size > MCP_APP_REMOTE_FILE_MAX_BYTES || this.reserved + size > MCP_APP_REMOTE_VIEW_MAX_BYTES) return undefined;
-          this.reserved += size;
-          held = size;
-        } else if (block.size !== size) throw new Error('MCP_APP_INVALID_FILE_BLOCK');
-        const expected = Math.min(MCP_APP_FILE_BLOCK_BYTES, size - offset);
-        if (block.data.length !== Math.ceil(expected / 3) * 4) throw new Error('MCP_APP_INVALID_FILE_BLOCK');
-        chunks.push(block.data);
-        if (size === 0) break;
+      const first = this.validateHeader(await this.readBlock(token, 0), 0);
+      const size = first.size;
+      const type = mcpAppFileMimeType(first.mimeType).replace(/;\s+/g, ';');
+      if (size > MCP_APP_REMOTE_FILE_MAX_BYTES || this.reserved + size > MCP_APP_REMOTE_VIEW_MAX_BYTES) return undefined;
+      this.reserved += size;
+      held = size;
+      this.assertBlockLength(first.data, 0, size);
+      if (size <= MCP_APP_FILE_BLOCK_BYTES) return `data:${type};base64,${first.data}`;
+
+      const second = this.validateHeader(await this.readBlock(token, MCP_APP_FILE_BLOCK_BYTES), MCP_APP_FILE_BLOCK_BYTES, size);
+      this.assertBlockLength(second.data, MCP_APP_FILE_BLOCK_BYTES, size);
+      if (size <= MCP_APP_FILE_BLOCK_BYTES * 2) return `data:${type};base64,${first.data}${second.data}`;
+
+      const offsets: number[] = [];
+      for (let offset = MCP_APP_FILE_BLOCK_BYTES * 2; offset < size; offset += MCP_APP_FILE_BLOCK_BYTES) {
+        offsets.push(offset);
       }
+      const chunks = new Array<string>(offsets.length + 2);
+      chunks[0] = first.data;
+      chunks[1] = second.data;
+      let nextIdx = 0;
+      let failed = false;
+      const workers = Array.from({ length: Math.min(MCP_APP_REMOTE_FILE_CONCURRENCY, offsets.length) }, async () => {
+        while (!failed && nextIdx < offsets.length) {
+          const idx = nextIdx++;
+          const offset = offsets[idx];
+          try {
+            const block = this.validateHeader(await this.readBlock(token, offset, () => failed), offset, size);
+            this.assertBlockLength(block.data, offset, size);
+            chunks[idx + 2] = block.data;
+          } catch (error) {
+            failed = true;
+            throw error;
+          }
+        }
+      });
+      const settled = await Promise.allSettled(workers);
+      const rejected = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+      if (rejected) throw rejected.reason;
+      return `data:${type};base64,${chunks.join('')}`;
     } catch (error) {
       this.reserved -= held;
       throw error;
     }
-    return `data:${type};base64,${chunks.join('')}`;
   }
 }
