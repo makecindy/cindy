@@ -21,6 +21,7 @@ type GpuCaptureRun = {
   target: WebContents;
   stopped: boolean;
   paused: boolean;
+  deliveredFirstFrame: boolean;
   resume?: () => void;
   pendingFrame?: WindowsGpuCaptureFrame;
 };
@@ -97,7 +98,13 @@ export class WindowsGpuCapture {
       session.close();
       throw new Error('DESKTOP_VIDEO_STOPPED');
     }
-    const run: GpuCaptureRun = { session, target, stopped: false, paused: this.paused };
+    const run: GpuCaptureRun = {
+      session,
+      target,
+      stopped: false,
+      paused: this.paused,
+      deliveredFirstFrame: false,
+    };
     this.run = run;
     void this.pump(run).catch((error: unknown) => {
       if (run.stopped) return;
@@ -134,7 +141,7 @@ export class WindowsGpuCapture {
 
   private async pump(run: GpuCaptureRun): Promise<void> {
     while (!run.stopped) {
-      if (run.paused) {
+      if (run.paused && run.deliveredFirstFrame) {
         await new Promise<void>((resolve) => {
           run.resume = resolve;
         });
@@ -146,15 +153,14 @@ export class WindowsGpuCapture {
         frame = run.pendingFrame;
         run.pendingFrame = undefined;
       } else {
-        frame = await run.session.next(FRAME_WAIT_MS);
+        frame = (await run.session.next(FRAME_WAIT_MS)) ?? null;
       }
       if (!frame) continue;
       if (run.stopped) {
         run.session.release(frame.slot);
         continue;
       }
-      if (run.paused) {
-        if (run.pendingFrame) run.session.release(run.pendingFrame.slot);
+      if (run.paused && run.deliveredFirstFrame) {
         run.pendingFrame = frame;
         continue;
       }
@@ -166,6 +172,7 @@ export class WindowsGpuCapture {
       };
       try {
         await this.dependencies.deliver(run.target, frame, release);
+        run.deliveredFirstFrame = true;
       } catch (error) {
         release();
         throw error;

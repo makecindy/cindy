@@ -167,10 +167,11 @@ it('pauses polling and frame delivery while viewer is hidden and resumes cleanly
   expect(native.close).toHaveBeenCalledOnce();
 });
 
-it('delivers an in-flight static-desktop frame on resume and preserves paused state across start restarts', async () => {
+it('delivers an in-flight static-desktop frame on resume and delivers one first frame before pausing on restart', async () => {
   let resolveInFlight!: (value: ReturnType<typeof frame> | null) => void;
   const firstSession = {
     next: vi.fn()
+      .mockResolvedValueOnce(frame(1))
       .mockImplementationOnce(() => new Promise((resolve) => { resolveInFlight = resolve; }))
       .mockImplementation(() => new Promise<null>(() => {})),
     release: vi.fn(),
@@ -179,6 +180,7 @@ it('delivers an in-flight static-desktop frame on resume and preserves paused st
   const secondSession = {
     next: vi.fn()
       .mockResolvedValueOnce(frame(9))
+      .mockResolvedValueOnce(frame(10))
       .mockImplementation(() => new Promise<null>(() => {})),
     release: vi.fn(),
     close: vi.fn(),
@@ -195,33 +197,30 @@ it('delivers an in-flight static-desktop frame on resume and preserves paused st
   });
 
   await capture.start(target(), { x: 0, y: 0 }, 1920, vi.fn());
-  await Promise.resolve();
-  expect(firstSession.next).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(firstSession.next).toHaveBeenCalledTimes(2));
+  expect(delivered).toEqual([1]);
 
   capture.setPaused(true);
   resolveInFlight(frame(42));
   await Promise.resolve();
   await Promise.resolve();
-  expect(delivered).toEqual([]);
-  expect(firstSession.release).not.toHaveBeenCalled();
+  expect(delivered).toEqual([1]);
+  expect(firstSession.release).toHaveBeenCalledTimes(1);
 
   capture.setPaused(false);
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(delivered).toEqual([42]);
+  await vi.waitFor(() => expect(delivered).toEqual([1, 42]));
   expect(firstSession.release).toHaveBeenCalledWith(42);
 
   capture.setPaused(true);
   await capture.start(target(), { x: 0, y: 0 }, 1920, vi.fn());
+  await vi.waitFor(() => expect(delivered).toEqual([1, 42, 9]));
   await Promise.resolve();
-  expect(secondSession.next).not.toHaveBeenCalled();
+  expect(secondSession.next).toHaveBeenCalledTimes(1);
   expect(firstSession.close).toHaveBeenCalledOnce();
 
   capture.setPaused(false);
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(secondSession.next).toHaveBeenCalled();
-  expect(delivered).toContain(9);
+  await vi.waitFor(() => expect(delivered).toEqual([1, 42, 9, 10]));
+  expect(secondSession.next).toHaveBeenCalledTimes(3);
 
   capture.stop();
   expect(secondSession.close).toHaveBeenCalledOnce();
