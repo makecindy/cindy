@@ -166,6 +166,23 @@ export class VersionedDaemonStore {
     await writeAtomicJson(this.paths.upgradeStateFile, record, 0o600);
   }
 
+  async restoreActivePointer(
+    version: string,
+    canActivate?: () => boolean,
+  ): Promise<boolean> {
+    if (!isSafeVersionString(version)) return false;
+    const targetDir = versionDirectoryFor(this.paths, version);
+    const hasEntry = await fs
+      .stat(path.join(targetDir, 'daemon.mjs'))
+      .then((s) => s.isFile())
+      .catch(() => false);
+    if (!hasEntry) return false;
+    if (canActivate && !canActivate()) return false;
+    await swapSymlinkAtomic(this.paths.currentLink, targetDir);
+    await writeAtomicJson(this.paths.currentPointerFile, { version }, 0o600);
+    return true;
+  }
+
   async readActiveVersion(): Promise<string | null> {
     try {
       const raw = await fs.readFile(this.paths.currentPointerFile, 'utf8');

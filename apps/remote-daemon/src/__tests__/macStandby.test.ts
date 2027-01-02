@@ -505,3 +505,45 @@ it('re-stages and activates missing installedVersion when macOS launchd job is a
   expect(result).toMatchObject({ installedVersion: '0.1.0', registered: true });
   expect(await store.readActiveVersion()).toBe('0.1.0');
 });
+
+it('restores newer recorded activeVersion instead of downgrading when active pointer is missing', async () => {
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  const newerDir = path.join(options.daemonRoot, 'versions', '0.2.0');
+  await fs.mkdir(newerDir, { recursive: true });
+  await fs.writeFile(path.join(newerDir, 'daemon.mjs'), '// newer daemon\n');
+  const record = await store.readUpgradeRecord();
+  await store.writeUpgradeRecord({ ...record, activeVersion: '0.2.0' });
+  await fs.rm(store.paths.currentLink, { force: true });
+  await fs.rm(store.paths.currentPointerFile, { force: true });
+  expect(await store.readActiveVersion()).toBeNull();
+
+  runCommand.mockResolvedValueOnce({
+    ...ok,
+    stdout: [`\tpath = ${unitPath}`, `\tprogram = ${options.nodeExecutable}`, '\tstate = running', '\tpid = 234'].join('\n'),
+  });
+
+  const result = await installPlatformService(options);
+  expect(result).toMatchObject({ installedVersion: '0.2.0', registered: true });
+  expect(await store.readActiveVersion()).toBe('0.2.0');
+});
+
+it('skips activating staged version when standby authorization is revoked during staging', async () => {
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  await fs.rm(store.paths.currentLink, { force: true });
+  await fs.rm(store.paths.currentPointerFile, { force: true });
+  expect(await store.readActiveVersion()).toBeNull();
+
+  let checks = 0;
+  const auth = () => ++checks <= 4;
+  runCommand.mockResolvedValueOnce({
+    ...ok,
+    stdout: [`\tpath = ${unitPath}`, `\tprogram = ${options.nodeExecutable}`, '\tstate = running', '\tpid = 234'].join('\n'),
+  });
+
+  const result = await installPlatformService({
+    ...options,
+    macStandby: { ...options.macStandby!, authorized: auth },
+  });
+  expect(result).toMatchObject({ installedVersion: null, registered: true, deferred: true });
+  expect(await store.readActiveVersion()).toBeNull();
+});

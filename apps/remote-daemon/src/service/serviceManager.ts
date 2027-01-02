@@ -6,9 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { bootstrapAfterMacBootout, installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
-import { buildRemoteDaemonPaths } from '../paths.js';
+import { buildRemoteDaemonPaths, isSafeVersionString } from '../paths.js';
 import { createWindowsTaskMigrationLog, type WindowsTaskMigrationCode, type WindowsTaskMigrationFailure, type WindowsTaskMigrationStage } from '../platform/windowsDiagnostics.js';
 import {
+  compareSemver,
   computeDirectorySha256,
   VersionedDaemonStore,
 } from '../upgrade/versionedStore.js';
@@ -335,17 +336,36 @@ export async function installPlatformService(
     if (plan === 'observe' || plan === 'wait' || plan === 'scheduled') {
       if (plan !== 'observe') {
         if (!installedVersion && options.release && authorized()) {
-          const sha256 =
-            options.release.sha256 ?? (await computeDirectorySha256(options.release.sourceDir));
-          if (authorized()) {
-            await store.stageVersion({
-              version: options.release.version,
-              sourceDir: options.release.sourceDir,
-              expectedSha256: sha256,
-              runningVersion: '0.0.0',
-            });
-            await store.activateStagedVersion('0.0.0');
-            installedVersion = options.release.version;
+          const record = await store.readUpgradeRecord();
+          const recordedActive = record.activeVersion;
+          if (
+            recordedActive &&
+            isSafeVersionString(recordedActive) &&
+            compareSemver(recordedActive, options.release.version) > 0 &&
+            await store.restoreActivePointer(recordedActive, authorized)
+          ) {
+            installedVersion = recordedActive;
+          } else if (authorized()) {
+            const sha256 =
+              options.release.sha256 ?? (await computeDirectorySha256(options.release.sourceDir));
+            if (authorized()) {
+              await store.stageVersion({
+                version: options.release.version,
+                sourceDir: options.release.sourceDir,
+                expectedSha256: sha256,
+                runningVersion: '0.0.0',
+              });
+              if (authorized()) {
+                try {
+                  await store.activateStagedVersion('0.0.0', authorized);
+                  installedVersion = options.release.version;
+                } catch (error) {
+                  if (!(error instanceof Error && error.message === 'ACTIVATION_ABORTED_BUSY' && !authorized())) {
+                    throw error;
+                  }
+                }
+              }
+            }
           }
         }
         if (installedVersion && recovery.shouldCheckFiles(installedVersion)) {
