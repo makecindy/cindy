@@ -213,13 +213,17 @@ export function startActivityPushSync(options: {
   let unsupported = false;
   let rejectedToken: string | undefined;
   let expiry: { activityId: string | null; timer: ReturnType<typeof setTimeout> } | undefined;
+  let lastExpiryActivityId: string | null | undefined;
   const recovery = options.recovery ?? {};
   const watchExpiry = (activityId: string | null, expired: boolean) => {
     if (expiry && (!expired || expiry.activityId !== activityId)) {
       clearTimeout(expiry.timer);
       expiry = undefined;
     }
-    if (!expired) recovery.expiryDeadline = undefined;
+    if (!expired || (lastExpiryActivityId !== undefined && lastExpiryActivityId !== activityId)) {
+      recovery.expiryDeadline = undefined;
+    }
+    lastExpiryActivityId = activityId;
     if (!expired || expiry) return;
     const deadline = recovery.expiryDeadline ??= Date.now() + EXPIRED_GRACE_MS;
     const timer = setTimeout(() => {
@@ -273,12 +277,6 @@ export function startActivityPushSync(options: {
       const hasLiveActivity = isAndroid ? registration.active === true : !!registration.updateToken;
       if (accepted && !isAndroid && effectiveEnabled && !registration.dismissed && !hasLiveActivity) options.onRegistered(false);
       if (unsupported) {
-        const unsupportedIdentity = JSON.stringify([captured, owner.generation, options.accountScope,
-          registration.activityId, isAndroid ? "" : registration.updateToken]);
-        if (recovery.identity !== unsupportedIdentity) {
-          watchExpiry(registration.activityId, false);
-          recovery.identity = unsupportedIdentity;
-        }
         watchExpiry(registration.activityId, effectiveEnabled && registration.isStale === true && hasLiveActivity);
         return;
       }
@@ -446,7 +444,7 @@ export function startActivityPushSync(options: {
             isRetryableStatus) {
           backgroundDemand ||= trigger === "event";
           retryAfter(until - Date.now());
-        } else if (deferExpiryUntilRegistered && !isRetryableStatus && status !== 401) {
+        } else if (deferExpiryUntilRegistered && !isRetryableStatus) {
           watchExpiry(registration.activityId, true);
         }
         throw error;
@@ -465,7 +463,10 @@ export function startActivityPushSync(options: {
       last = key;
       accepted = sendPut;
       recovery.acceptedIdentity = sendPut ? identity : null;
-      if (deferExpiryUntilRegistered && sendPut) watchExpiry(registration.activityId, true);
+      if (deferExpiryUntilRegistered && sendPut) {
+        watchExpiry(registration.activityId, false);
+        watchExpiry(registration.activityId, true);
+      }
       if (sendPut) registeredOnceForGeneration = captured;
       const registeredWithBackground = sendPut && (isAndroid ? Boolean(normalizedFcmToken || directStream) : !!registration.updateToken);
       mobileDebugLog("info", "lifecycle", "activity-registration", {
