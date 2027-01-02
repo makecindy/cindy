@@ -189,7 +189,7 @@ import { clearSessionAttention, markSessionNeedsAttention } from '../appBadgeSer
 import { createPluginBackgroundTaskHandlers, revealAllPluginHiddenTasks } from './pluginHiddenTasks.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
 import { isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry.js';
-import { notifyAgentIslandBotGroupChanged } from '../localDb/agentIslandSessionPatch.js';
+import { notifyAgentIslandBotGroupChanged, notifyAgentIslandSessionPatch } from '../localDb/agentIslandSessionPatch.js';
 import { ghostDeclaresHiddenTasks } from '../../shared/ghost.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, stopOwnedSessionInput, withdrawOwnedSessionInputs } from './sessionExecutionOwnership.js';
 import { CloudClearRuntimeCoordinator } from '../companion-cloud/clearSessionRuntimeCore.js';
@@ -7832,17 +7832,29 @@ export function releaseQueuedSchedulerPrompt(sessionId: string, clientId: string
 function sessionMetaForIsland(session: {
   id: string;
   agentKind?: unknown;
+  providerId?: unknown;
   workDir?: unknown;
   workspaceKind?: unknown;
 }): {
   sessionId: string;
   agentKind?: string;
+  providerId?: string | null;
   workingDir?: string | null;
   workspaceKind?: string | null;
 } {
+  const agentKind = typeof session.agentKind === 'string' ? session.agentKind : undefined;
+  const override = agentKind ? getSessionRuntimeControlSnapshot(session.id).effectiveOverride : null;
+  const providerId = override && override.agentKind === agentKind
+    ? (override.providerId ?? null)
+    : typeof session.providerId === 'string' || session.providerId === null
+      ? session.providerId
+      : hasSessionProvider(session.id)
+        ? getSessionProvider(session.id)
+        : undefined;
   return {
     sessionId: session.id,
-    agentKind: typeof session.agentKind === 'string' ? session.agentKind : undefined,
+    agentKind,
+    ...(providerId !== undefined ? { providerId } : {}),
     workingDir: typeof session.workDir === 'string' ? session.workDir : null,
     workspaceKind: typeof session.workspaceKind === 'string' ? session.workspaceKind : null,
   };
@@ -8056,7 +8068,7 @@ function shouldNotifyAgentIslandForSession(sessionId: string): boolean {
 }
 
 function notifyAgentIslandUserPrompt(
-  session: { id: string; agentKind?: unknown; workDir?: unknown; workspaceKind?: unknown },
+  session: { id: string; agentKind?: unknown; providerId?: unknown; workDir?: unknown; workspaceKind?: unknown },
   content: unknown,
   options: { source: string; clientId?: string; replacesCurrentTurn?: boolean; origin?: SendOrigin } = {
     source: 'unknown',
@@ -9544,6 +9556,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const { broadcastSessionRuntimeProjection, projectScheduledPreferences } =
     createSessionRuntimeProjection({
       broadcastSessionPatched,
+      notifyLiveRoute: notifyAgentIslandSessionPatch,
       projectModelGroupBinding: projectTaskModelGroupBinding,
     });
   subscribeModelGroupSessionBindings((sessionId) => {
@@ -11708,6 +11721,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function persistProviderGroupRoute(sessionId: string, route: ProviderGroupRoute): Promise<void> {
     await persistProviderGroupRouteRow(sessionId, route);
+    notifyAgentIslandSessionPatch(sessionId, { providerId: route.providerId });
     broadcastSessionPatched(sessionId, { agentDeviceId: route.agentDeviceId, providerId: route.providerId });
   }
 
@@ -26088,6 +26102,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isDataOwnerBroadcastScopeCurrent: (...args) => isDataOwnerBroadcastScopeCurrent(...args),
       commitContextRebuild: (...args) => commitContextRebuild(...args),
       broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
+      notifyLiveRoute: (...args) => notifyAgentIslandSessionPatch(...args),
       createDbMessage: (...args) => createDbMessage(...args),
       createId: (...args) => createId(...args),
       log: { info: (...args) => log.info(...args), warn: (...args) => log.warn(...args) },
@@ -28023,7 +28038,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       applyPiPendingSelection(sessionId, target, resolved, isCurrent),
     broadcastToAllWindows, inputCoordinator, resolveLenientSessionRoute, getSessionDbAgentKind,
     getDesktopProviderService, resolveConfiguredContextWindow, agentInputCoordinatorHolder,
-    broadcastSessionPatched, log,
+    broadcastSessionPatched, notifyLiveRoute: notifyAgentIslandSessionPatch, log,
   });
   pendingCredentialSwitchHolder = pendingCredentialSwitchService;
   setPendingCredentialSwitchReader(createPendingCredentialSwitchRouteReader(pendingCredentialSwitchService));
@@ -30255,6 +30270,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     agentInputCoordinatorHolder,
     getSessionDbAgentKind,
     broadcastSessionPatched,
+    notifyLiveRoute: notifyAgentIslandSessionPatch,
     persistSessionFields,
     markRemoteSettingPersistedInsideHandler,
     getDesktopProviderService,
@@ -30748,6 +30764,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           isDataOwnerBroadcastScopeCurrent: (...args) => isDataOwnerBroadcastScopeCurrent(...args),
           commitContextRebuild: (...args) => commitContextRebuild(...args),
           broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
+          notifyLiveRoute: (...args) => notifyAgentIslandSessionPatch(...args),
           createDbMessage: (...args) => createDbMessage(...args),
           createId: (...args) => createId(...args),
           log: { info: (...args) => log.info(...args), warn: (...args) => log.warn(...args) },

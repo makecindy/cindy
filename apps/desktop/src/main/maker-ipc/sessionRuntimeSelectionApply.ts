@@ -176,6 +176,11 @@ export interface SessionRuntimeSelectionPorts {
   agentInputCoordinatorHolder: Pick<AgentInputCoordinator, 'refreshQueuedRoute'> | null;
   getSessionDbAgentKind: typeof import('../messagePersistBroadcaster.desktop.js').getSessionDbAgentKind;
   broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
+  notifyLiveRoute?: (
+    sessionId: string,
+    route: { providerId?: string | null },
+    isCurrent?: () => boolean,
+  ) => void;
   persistSessionFields: typeof import('../localDb/ipc/sessions.js').persistSessionFields;
   markRemoteSettingPersistedInsideHandler: typeof import('../device-link/dispatch.desktop.js').markRemoteSettingPersistedInsideHandler;
   getDesktopProviderService: () => Pick<ReturnType<typeof import('../maker-host/createDesktopProviderService.js').getDesktopProviderService>, 'listProviders'>;
@@ -276,6 +281,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       agentInputCoordinatorHolder,
       getSessionDbAgentKind,
       broadcastSessionPatched: publishPatch,
+      notifyLiveRoute,
       persistSessionFields: persistFields,
       markRemoteSettingPersistedInsideHandler,
       getDesktopProviderService,
@@ -1991,6 +1997,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           assertTransferOwner();
           if (transferred) {
             try {
+              notifyLiveRoute?.(
+                sessionId,
+                { providerId: targetRouteProviderId },
+                () => isDataOwnerBroadcastScopeCurrent(transferOwner),
+              );
               broadcastSessionPatched(sessionId, {
                 sdkSessionId: transferred.newSdkSessionId,
                 model, providerId: targetRouteProviderId,

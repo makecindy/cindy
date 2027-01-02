@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { ANTIGRAVITY_MARK_PATH } from '@cindy/maker-shared/branding';
 import { describe, expect, it } from 'vitest';
 
 describe('Agent Island native contracts', () => {
@@ -43,6 +44,20 @@ describe('Agent Island native contracts', () => {
     expect(wakeObserver).toContain('NSWorkspace.didWakeNotification');
     expect(wakeObserver).toContain('scheduleScreenMetricsPublish(forceRefresh: true)');
     expect(source).toContain('payload["forceRefresh"] = true');
+  });
+
+  it('maps ACP sessions to Antigravity or generic plugin icons without falling back to Claude', () => {
+    const source = fs.readFileSync(
+      new URL('../../../../native/agent-island/macos-agent-island-helper.swift', import.meta.url),
+      'utf8',
+    );
+
+    expect(source).toContain('var vendorIcon: String? = nil');
+    expect(source).toContain(ANTIGRAVITY_MARK_PATH);
+    expect(source).toContain('agentIslandPluginMarkSVG');
+    expect(source).toContain('case antigravity');
+    expect(source).toContain('case acp');
+    expect(source).toContain('if kind == "acp"');
   });
 
 });

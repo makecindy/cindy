@@ -618,4 +618,53 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     });
     expect(parseAgentIslandSidebarVisibility({ ...localVisibility, taskCreatedOnlyHiddenSessionIds: [123] })).toBeNull();
   });
+
+  it('forwards effective ACP providerId and ignores stale runtimeEffective after switching to ACP', () => {
+    const runningMap = new Map<string, RemoteSessionActivity>([
+      ['r-agy', { sessionId: 'r-agy', phase: 'running', compactDetail: 'Running AGY', attention: false }],
+      ['r-acp-other', { sessionId: 'r-acp-other', phase: 'running', compactDetail: 'Running ACP', attention: false }],
+      ['r-cc-override', { sessionId: 'r-cc-override', phase: 'running', compactDetail: 'Running Codex', attention: false }],
+    ]);
+    const sessions = [
+      remoteSession('r-agy', 'dev-1', {
+        agentKind: 'acp' as Session['agentKind'],
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        runtimeEffective: { agentKind: 'claude-code', model: 'claude-sonnet', providerId: 'anthropic', effort: null, fastMode: false },
+      }),
+      remoteSession('r-acp-other', 'dev-1', {
+        agentKind: 'acp' as Session['agentKind'],
+        providerId: 'acp-plugin:other:harness',
+      }),
+      remoteSession('r-cc-override', 'dev-1', {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        runtimeEffective: { agentKind: 'codex', model: 'gpt-5', providerId: 'openai', effort: null, fastMode: false },
+      }),
+    ];
+
+    const inputs = buildAgentIslandRemoteSessionInputs(sessions, MACHINE_ALL, (id) => runningMap.get(id));
+    expect(inputs.find((item) => item.sessionId === 'r-agy')).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    expect(inputs.find((item) => item.sessionId === 'r-acp-other')).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:other:harness',
+    });
+    expect(inputs.find((item) => item.sessionId === 'r-cc-override')).toMatchObject({
+      agentKind: 'codex',
+      providerId: 'openai',
+    });
+
+    const parsed = parseAgentIslandRemoteSessions(inputs);
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(state, parsed!, 1_000);
+    const rendered = buildAgentIslandDisplayState(state, 1_000).sessions;
+    expect(rendered.find((s) => s.sessionId === 'r-agy')).toMatchObject({
+      agentKind: 'acp',
+      vendorIcon: 'antigravity',
+    });
+    expect(rendered.find((s) => s.sessionId === 'r-acp-other')?.vendorIcon).toBeUndefined();
+    expect(rendered.find((s) => s.sessionId === 'r-cc-override')?.agentKind).toBe('codex');
+  });
 });

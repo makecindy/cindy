@@ -16,6 +16,7 @@ import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effo
 import {
   captureSessionRuntimeControlOwnerEpoch,
   clearSessionRuntimeControlState,
+  getSessionRuntimeControlSnapshot,
   projectSessionRuntimeControl,
   sessionRuntimeControlOwnerEpochMatches,
   type SessionRuntimeProfile,
@@ -23,6 +24,11 @@ import {
 
 export interface SessionRuntimeProjectionPorts {
   broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
+  notifyLiveRoute?: (
+    sessionId: string,
+    route: { agentKind?: string; providerId?: string | null },
+    isCurrent?: () => boolean,
+  ) => void;
   projectModelGroupBinding?: (
     sessionId: string,
     target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null; sdkSessionId?: string | null },
@@ -30,13 +36,15 @@ export interface SessionRuntimeProjectionPorts {
 }
 
 export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPorts) {
-  const { broadcastSessionPatched, projectModelGroupBinding } = ports;
+  const { broadcastSessionPatched, notifyLiveRoute, projectModelGroupBinding } = ports;
 
   const broadcastSessionRuntimeProjection = async (
     sessionId: string,
     baselineOverride?: SessionRuntimeProfile,
     opts?: { publishRowRoute?: boolean },
   ): Promise<void> => {
+    const owner = captureSessionRuntimeControlOwnerEpoch();
+    const isOwnerCurrent = () => sessionRuntimeControlOwnerEpochMatches(owner);
     const [saved] = await getDbClient().drizzle
       .select({ value: sessions.scheduledModelBaseline, pendingModelChoice: sessions.pendingModelChoice, sdkSessionId: sessions.sdkSessionId }).from(sessions)
       .where(eq(sessions.id, sessionId)).limit(1);
@@ -89,6 +97,11 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
           agentDeviceId: row.agentDeviceId ?? null,
         });
         if (opts?.publishRowRoute) {
+          notifyLiveRoute?.(
+            sessionId,
+            { agentKind: 'acp', providerId: row.providerId?.trim() || null },
+            isOwnerCurrent,
+          );
           broadcastSessionPatched(sessionId, {
             agentKind: 'acp',
             agentDeviceId: row.agentDeviceId ?? null,
@@ -121,6 +134,19 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
     }
     const projected = projectSessionRuntimeControl(sessionId, baseline, agentDeviceId) as Record<string, unknown>;
     const effective = (projected.runtimeEffective as SessionRuntimeProfile | undefined) ?? baseline;
+    const activeOverride = !baselineOverride
+      ? getSessionRuntimeControlSnapshot(sessionId).effectiveOverride
+      : null;
+    const hasActiveOverride = Boolean(
+      activeOverride && (activeOverride.agentDeviceId ?? null) === (agentDeviceId ?? null),
+    );
+    if (!baselineOverride && (opts?.publishRowRoute || hasActiveOverride)) {
+      notifyLiveRoute?.(
+        sessionId,
+        { agentKind: effective.agentKind, providerId: effective.providerId ?? null },
+        isOwnerCurrent,
+      );
+    }
     const binding = projectModelGroupBinding?.(sessionId, {
       pendingModelChoice: saved?.pendingModelChoice,
       sdkSessionId: saved?.sdkSessionId,

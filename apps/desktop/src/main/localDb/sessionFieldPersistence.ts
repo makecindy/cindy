@@ -16,6 +16,11 @@ export interface SessionFieldPersistencePorts {
   captureOwnerScope: () => OwnerScope;
   isOwnerScopeCurrent: (scope: OwnerScope) => boolean;
   broadcastSessionPatched: (sessionId: string, patch: Record<string, unknown>, ownerScope?: OwnerScope) => void;
+  notifyLiveRoute?: (
+    sessionId: string,
+    route: { providerId?: string | null },
+    isCurrent?: () => boolean,
+  ) => void;
   applyContextWindowBudget: () => import('./ipc/sessions.js').RegisterSessionIpcOpts['applyContextWindowBudget'];
 }
 
@@ -147,11 +152,20 @@ export async function persistSessionFieldsWith(
     }
   }
   assertDelivery();
-  if (isOwnerScopeCurrent(ownerScope)) broadcastSessionPatched(sessionId, {
-    ...clean,
-    ...(commit?.permissionMode !== undefined ? { permissionMode: commit.permissionMode } : {}),
-    ...runtimeProjection,
-  }, ownerScope);
+  if (isOwnerScopeCurrent(ownerScope)) {
+    if (Object.prototype.hasOwnProperty.call(clean, 'providerId')) {
+      ports.notifyLiveRoute?.(
+        sessionId,
+        { providerId: (clean.providerId as string | null | undefined) ?? null },
+        () => isOwnerScopeCurrent(ownerScope),
+      );
+    }
+    broadcastSessionPatched(sessionId, {
+      ...clean,
+      ...(commit?.permissionMode !== undefined ? { permissionMode: commit.permissionMode } : {}),
+      ...runtimeProjection,
+    }, ownerScope);
+  }
   if (budgetWritten && budgetScopeCurrent && isOwnerScopeCurrent(ownerScope)
     && registeredSessionIpcOpts.applyContextWindowBudget) {
     try {

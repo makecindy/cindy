@@ -443,6 +443,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     : undefined;
   const { broadcastSessionRuntimeProjection: publishProjection, projectScheduledPreferences } = createSessionRuntimeProjection(explicitPorts<Parameters<typeof createSessionRuntimeProjection>[0]>({
     broadcastSessionPatched,
+    notifyLiveRoute: undefined,
     projectModelGroupBinding,
   }));
   const broadcastSessionRuntimeProjection: typeof publishProjection = (id, baseline, opts) => {
@@ -516,6 +517,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   let applyPiPendingSelection: ReturnType<typeof createApplyPiPendingSelection> | null = null;
   const pendingCredentialSwitchService = createPendingCredentialSwitchService(explicitPorts<Parameters<typeof createPendingCredentialSwitchService>[0]>({
     settlementPermit: settlement.permit,
+    notifyLiveRoute: undefined,
     maker: pendingSwitchMaker,
     isSessionInTurn: sessionId => isSessionInTurn(sessionId),
     applyPiPendingSelection: (sessionId, target, resolved, isCurrent) => {
@@ -768,6 +770,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   }));
   const persistSessionFields: SessionRuntimeSelectionPorts['persistSessionFields'] = (sessionId, patch, options) => persistSessionFieldsWith(explicitPorts<Parameters<typeof persistSessionFieldsWith>[0]>({
     captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
+    notifyLiveRoute: undefined,
     applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
   }), sessionId, patch, options);
   function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null, runtimeSelection = true) {
@@ -845,6 +848,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     needsSubscriptionAccountHandoff: async (sessionId, row) => await activeHostSubscriptionAccounts()?.needsNewSession(sessionId, row) ?? false,
     maker: maker(),
     updateRouteEffort: undefined,
+    notifyLiveRoute: undefined,
     agentSwitchPending: pendingSwitches,
     broadcastSessionRuntimeProjection,
     assertReviewSettingsUnlocked,

@@ -745,7 +745,13 @@ export async function applyAgentSwitchToSessionRow(
   modelChoiceCommit?: SessionModelChoiceCommit,
   admission?: AgentSwitchWriteAdmission,
 ): Promise<void> {
-  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, modelChoiceCommit, admission);
+  await applyAgentSwitchToSessionRowWithPorts(
+    sessionId,
+    patch,
+    { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched, notifyLiveRoute: notifyAgentIslandSessionPatch },
+    modelChoiceCommit,
+    admission,
+  );
 }
 
 export async function applyAgentSwitchResumeFallbackAtomically(
@@ -785,6 +791,7 @@ export async function persistSessionFields(
 ): Promise<void> {
   return persistSessionFieldsWith({
     captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
+    notifyLiveRoute: notifyAgentIslandSessionPatch,
     applyContextWindowBudget: () => registeredSessionIpcOpts.applyContextWindowBudget,
   }, sessionId, patch, options);
 }
@@ -1831,6 +1838,7 @@ export async function updateSessionInDb(
       workingDir: updated.workingDir,
       projectDir: updated.projectDir,
       workspaceKind: updated.workspaceKind,
+      ...(p.providerId !== undefined ? { providerId: updated.providerId } : {}),
     });
     scheduleWorktreeRecycleForStatusChange(sid, p.status, { ownerScope, mediaDb: db });
     notifyGhostSessionStatusChange(sid, p.status, updated.workingDir);

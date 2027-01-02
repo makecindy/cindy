@@ -30,6 +30,8 @@ export interface AgentIslandCompanionSnapshot {
   glyphIsInitial: boolean;
 }
 
+export type AgentIslandSessionVendorIcon = 'antigravity';
+
 export interface AgentIslandSessionSnapshot {
   groupChat?: { avatars: AgentIslandCompanionSnapshot[]; mentionLabel?: string };
   completionToken?: string;
@@ -45,6 +47,7 @@ export interface AgentIslandSessionSnapshot {
   messagePreview: AgentIslandActivityLine | null;
   phase: AgentIslandSessionPhase;
   agentKind: 'claude-code' | 'codex' | string;
+  vendorIcon?: AgentIslandSessionVendorIcon;
   interactionKind?: AgentIslandInteractionKind;
   permissionAction: AgentIslandPermissionActionSnapshot | null;
   attention: boolean;
@@ -945,6 +948,7 @@ export interface AgentIslandRemoteSessionInput {
   projectDir?: string | null;
   workspaceKind: string | null;
   agentKind: string | null;
+  providerId?: string | null;
   phase: AgentIslandSessionPhase;
   detail: string;
   workingPhase?: string;
@@ -996,6 +1000,7 @@ export function parseAgentIslandRemoteSessions(raw: unknown): AgentIslandRemoteS
       : undefined;
     const workingPhase = readBoundedString(record.workingPhase, 64);
     const completionToken = readBoundedString(record.completionToken, 128);
+    const providerId = readBoundedString(record.providerId, AGENT_ISLAND_REMOTE_ID_MAX_LENGTH);
     const companion = readRemoteCompanion(record.companion);
     out.push({
       sessionId,
@@ -1008,6 +1013,7 @@ export function parseAgentIslandRemoteSessions(raw: unknown): AgentIslandRemoteS
         ? { projectDir: readBoundedString(record.projectDir, AGENT_ISLAND_REMOTE_TEXT_MAX_LENGTH * 4) } : {}),
       workspaceKind: readBoundedString(record.workspaceKind, 64),
       agentKind: readBoundedString(record.agentKind, 64),
+      ...(providerId ? { providerId } : {}),
       phase: phase as AgentIslandSessionPhase,
       ...(record.completionNotification === 'pending' || record.completionNotification === 'teammate' || record.completionNotification === 'silent'
         ? { completionNotification: record.completionNotification } : {}),

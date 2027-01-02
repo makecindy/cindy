@@ -44,6 +44,10 @@ export interface PendingCredentialSwitchAssemblyPorts {
   resolveConfiguredContextWindow: typeof import('../maker-host/model-context-settings.js').resolveConfiguredContextWindow;
   agentInputCoordinatorHolder: Pick<AgentInputCoordinator, 'refreshQueuedRoute'> | null;
   broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
+  notifyLiveRoute?: (
+    sessionId: string,
+    route: { agentKind?: string; providerId?: string | null },
+  ) => void;
   log: Logger;
 }
 
@@ -294,6 +298,10 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
             fastMode: finalFastMode,
           });
         }
+        ports.notifyLiveRoute?.(sessionId, {
+          ...(staged ? { agentKind: staged.agentKind } : {}),
+          providerId: route.providerId,
+        });
         broadcastSessionPatched(sessionId, patch);
         if (staged?.onCommitted) await staged.onCommitted();
       } catch (error) {

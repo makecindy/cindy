@@ -9,6 +9,7 @@ import {
   type WorkingPhase,
 } from '@cindy/maker-shared';
 import {
+  acpHarnessKeyFromProviderId,
   isTerminalAgentErrorEvent,
   parseOverloadError,
   parseOverloadRetryProgress,
@@ -20,6 +21,7 @@ import {
   type InteractionRequest,
 } from '@cindy/maker-core';
 import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
+import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { DEFAULT_TOOL_ROW_WORDING, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import {
@@ -29,7 +31,7 @@ import {
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
-import { dbToMakerEngineKind } from '../../shared/agentKindConversion';
+import { dbToMakerEngineKind, isDbEngineKind } from '../../shared/agentKindConversion';
 import { sliceByCodePoints } from '../../shared/codePointSlice.js';
 import { LIVE_TASK_PRIORITY, liveTaskPriorityRank } from '../../shared/liveTaskPriority';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
@@ -61,6 +63,7 @@ import {
   type AgentIslandStrings,
   type AgentIslandSessionPhase,
   type AgentIslandSessionSnapshot,
+  type AgentIslandSessionVendorIcon,
 } from '../../shared/agentIsland.js';
 
 export type AgentIslandInteractionRequest =
@@ -119,9 +122,14 @@ interface AgentIslandDisplayDecision {
   autoReveal: boolean;
 }
 
+export type AgentIslandPluginEngineBrandLookup = (
+  harnessKey: string,
+) => { ghostId?: string | null; name: string; harnessBrand?: unknown } | undefined;
+
 interface AgentIslandSessionMeta {
   sessionId: string;
   agentKind?: string;
+  providerId?: string | null;
   workingDir?: string | null;
   projectDir?: string | null;
   title?: string | null;
@@ -179,6 +187,7 @@ interface AgentIslandSessionState {
   toolDetailUntil: number | null;
   phase: AgentIslandSessionPhase;
   agentKind: string;
+  providerId?: string | null;
   interactionKind?: AgentIslandInteractionKind;
   pendingInteractionIds: Set<string>;
   pendingInteractionKinds: Map<string, AgentIslandInteractionKind>;
@@ -273,6 +282,7 @@ export interface AgentIslandState {
   retryStrings: AgentIslandRetryStrings;
   toolWording: ToolRowWording;
   describeSessionScope: (suggestions: readonly unknown[]) => string | null;
+  lookupPluginEngine: AgentIslandPluginEngineBrandLookup;
   remoteUnreadTerminals: Map<string, AgentIslandRemoteUnreadTerminal>;
   turnInboxPolicies: Map<string, { policy: 'silent' | 'notify'; at: number }>;
   displaySuppressedSessionIds: Set<string>;
@@ -345,6 +355,7 @@ export function createAgentIslandState(): AgentIslandState {
     retryStrings: DEFAULT_RETRY_STRINGS,
     toolWording: DEFAULT_TOOL_ROW_WORDING,
     describeSessionScope: () => null,
+    lookupPluginEngine: () => undefined,
     remoteUnreadTerminals: new Map(),
     turnInboxPolicies: new Map(),
     displaySuppressedSessionIds: new Set(),
@@ -402,6 +413,13 @@ export function setAgentIslandSessionScopeDescriber(
   describe: AgentIslandState['describeSessionScope'],
 ): void {
   state.describeSessionScope = describe;
+}
+
+export function setAgentIslandPluginEngineBrandLookup(
+  state: AgentIslandState,
+  lookup: AgentIslandPluginEngineBrandLookup,
+): void {
+  state.lookupPluginEngine = lookup;
 }
 
 export function setAgentIslandAppFocused(state: AgentIslandState, focused: boolean, now = Date.now()): boolean {
@@ -571,11 +589,13 @@ export function patchAgentIslandMetadata(
   const previousCompanion = session.companion;
   const previousProjectName = session.projectName;
   const previousAgentKind = session.agentKind;
+  const previousProviderId = session.providerId;
   applyMeta(session, meta);
   return previousTitle !== session.title
     || previousCompanion !== session.companion
     || previousProjectName !== session.projectName
-    || previousAgentKind !== session.agentKind;
+    || previousAgentKind !== session.agentKind
+    || (previousProviderId ?? null) !== (session.providerId ?? null);
 }
 
 export function applyAgentIslandUserPrompt(
@@ -1481,6 +1501,13 @@ export function syncAgentIslandDeviceSessions(
   return result;
 }
 
+function normalizeRemoteAgentKind(kind: string | null | undefined): string {
+  const trimmed = kind?.trim();
+  if (!trimmed) return 'agent';
+  if (isDbEngineKind(trimmed)) return dbToMakerEngineKind(trimmed);
+  return trimmed;
+}
+
 function applyDeviceSessionMeta(
   session: AgentIslandSessionState,
   input: AgentIslandRemoteSessionInput,
@@ -1490,19 +1517,22 @@ function applyDeviceSessionMeta(
     ? companion.groupName ?? null
     : projectNameForSession(input);
   const projectName = [project, input.deviceName].filter(Boolean).join(' · ') || null;
-  const agentKind = dbToMakerEngineKind(input.agentKind);
+  const agentKind = normalizeRemoteAgentKind(input.agentKind);
+  const providerId = input.providerId ?? null;
   const sidebarHidden = input.sidebarHidden === true;
   const changed = session.title !== input.title
     || session.sourceCompletionToken !== input.completionToken
     || session.companion !== companion
     || session.projectName !== projectName
     || session.agentKind !== agentKind
+    || (session.providerId ?? null) !== providerId
     || (session.sidebarHidden === true) !== sidebarHidden;
   session.title = input.title;
   session.sourceCompletionToken = input.completionToken;
   session.companion = companion;
   session.projectName = projectName;
   session.agentKind = agentKind;
+  session.providerId = providerId;
   session.sidebarHidden = sidebarHidden || undefined;
   return changed;
 }
@@ -1853,7 +1883,7 @@ export function buildAgentIslandDisplayState(
     currentSessionId: current?.sessionId ?? null,
     expandedDisplayId: displayPolicy === 'manualExpanded' ? state.hoverDisplayId : null,
     pillSnapshot,
-    sessions: displaySessions.map((session) => toSnapshot(session)),
+    sessions: displaySessions.map((session) => toSnapshot(session, state.lookupPluginEngine)),
     totalCount: displaySessions.length,
     measuredContentHeight: state.measuredContentHeight,
     ...(reminder?.revealUntil ? { compactReminder: { phase: reminder.phase, until: reminder.revealUntil } } : {}),
@@ -1883,7 +1913,8 @@ export function buildAgentIslandTaskOverview(
   companionChats: readonly AgentIslandCompanionChatProjection[] = [],
   restoredUnread: readonly AgentIslandSessionSnapshot[] = [],
 ): AgentIslandSessionSnapshot[] {
-  return visibleOverviewSessions(state, now, companionChats, {}, restoredUnread).map(toSnapshot);
+  return visibleOverviewSessions(state, now, companionChats, {}, restoredUnread)
+    .map((session) => toSnapshot(session, state.lookupPluginEngine));
 }
 
 function toRestoredUnreadSession(row: AgentIslandSessionSnapshot): AgentIslandSessionState {
@@ -1901,7 +1932,7 @@ export function buildLocalAgentIslandTaskOverview(
 ): AgentIslandSessionSnapshot[] {
   return visibleOverviewSessions(state, now, companionChats, { applySidebarVisibility: false })
     .filter((session) => session.sourceDeviceId === null && !session.groupChat)
-    .map(toSnapshot);
+    .map((session) => toSnapshot(session, state.lookupPluginEngine));
 }
 
 export function buildRestoredUnreadTaskOverview(state: AgentIslandState, now: number): AgentIslandSessionSnapshot[] {
@@ -2003,7 +2034,7 @@ export function buildAllSessionActivitySnapshots(
   const snapshots = Array.from(state.sessions.values())
     .filter((session) => session.sourceDeviceId === null && !session.groupChat)
     .map((session) => {
-      const snapshot = toSnapshot(session);
+      const snapshot = toSnapshot(session, state.lookupPluginEngine);
       if (now !== undefined && isExpiredErrorSession(session, now)) {
         return { ...snapshot, attention: false };
       }
@@ -2052,7 +2083,7 @@ export function buildDeviceSessionActivitySnapshots(
 ): AgentIslandSessionSnapshot[] {
   return Array.from(state.sessions.values())
     .filter((session) => session.sourceDeviceId !== null && !session.groupChat)
-    .map((session) => toSnapshot(session));
+    .map((session) => toSnapshot(session, state.lookupPluginEngine));
 }
 
 export function getNextAgentIslandTimerAt(state: AgentIslandState, now: number): number | null {
@@ -3041,6 +3072,7 @@ function createSession(meta: AgentIslandSessionMeta, now: number): AgentIslandSe
     workingPhase: 'thinking',
     workingTools: new Map(),
     agentKind: meta.agentKind ?? 'agent',
+    providerId: meta.providerId,
     pendingInteractionIds: new Set(),
     pendingInteractionKinds: new Map(),
     pendingInteractionDetails: new Map(),
@@ -3135,7 +3167,13 @@ function restorePendingInteractionKind(session: AgentIslandSessionState): void {
 }
 
 function applyMeta(session: AgentIslandSessionState, meta: AgentIslandSessionMeta): void {
+  const previousAgentKind = session.agentKind;
   if (meta.agentKind) session.agentKind = meta.agentKind;
+  if (meta.providerId !== undefined) {
+    session.providerId = meta.providerId;
+  } else if (meta.agentKind && previousAgentKind !== 'agent' && meta.agentKind !== previousAgentKind) {
+    session.providerId = undefined;
+  }
   const title = meta.title?.trim();
   if (title) session.title = title;
   if (meta.companion !== undefined) session.companion = meta.companion;
@@ -3146,11 +3184,40 @@ function applyMeta(session: AgentIslandSessionState, meta: AgentIslandSessionMet
   }
 }
 
-function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapshot {
+function resolveAgentIslandSessionVendorIcon(
+  agentKind: string,
+  providerId: string | null | undefined,
+  lookupPluginEngine: AgentIslandPluginEngineBrandLookup,
+): AgentIslandSessionVendorIcon | undefined {
+  if (agentKind !== 'acp' || !providerId) return undefined;
+  const normalizedProviderId = providerId.trim();
+  if (!normalizedProviderId) return undefined;
+  const baseProviderId = normalizedProviderId.replace(/:account:[^:]+$/i, '');
+  const harnessKey = acpHarnessKeyFromProviderId(baseProviderId);
+  const engine = harnessKey ? lookupPluginEngine(harnessKey) : undefined;
+  return isAntigravityEngine({
+    ghostId: engine?.ghostId,
+    providerId: normalizedProviderId,
+    name: engine?.name ?? '',
+    harnessBrand: engine?.harnessBrand,
+  })
+    ? 'antigravity'
+    : undefined;
+}
+
+function toSnapshot(
+  session: AgentIslandSessionState,
+  lookupPluginEngine: AgentIslandPluginEngineBrandLookup,
+): AgentIslandSessionSnapshot {
   const reconnectStatus = session.phase === 'running' ? session.reconnectStatus : null;
   const completionToken = agentIslandCompletionToken(session);
   const sessionScope = session.permissionRequestId
     ? session.pendingPermissionSessionScopes.get(session.permissionRequestId) : undefined;
+  const vendorIcon = resolveAgentIslandSessionVendorIcon(
+    session.agentKind,
+    session.providerId,
+    lookupPluginEngine,
+  );
   return {
     ...(session.phase === 'completed' && session.completionNotification ? { completionNotification: session.completionNotification } : {}),
     ...(session.groupChat ? { groupChat: { avatars: session.groupChat.avatars, mentionLabel: session.groupChat.mentionLabel } } : {}),
@@ -3165,6 +3232,7 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     phase: session.phase,
     workingPhase: session.running && session.phase === 'running' ? session.workingPhase : undefined,
     agentKind: session.agentKind,
+    ...(vendorIcon ? { vendorIcon } : {}),
     interactionKind: session.interactionKind,
     permissionAction: session.permissionRequestId && isPermissionApprovalSession(session)
       ? {

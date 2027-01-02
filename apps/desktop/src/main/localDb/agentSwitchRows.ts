@@ -29,6 +29,11 @@ export interface AgentSwitchRowPorts<OwnerScope> {
   captureOwnerScope(): OwnerScope;
   isOwnerScopeCurrent(scope: OwnerScope): boolean;
   broadcastSessionPatched(sessionId: string, patch: Record<string, unknown>, ownerScope: OwnerScope): void;
+  notifyLiveRoute?(
+    sessionId: string,
+    route: { agentKind?: string; providerId?: string | null },
+    isCurrent?: () => boolean,
+  ): void;
 }
 
 export interface AgentSwitchFallbackPorts<OwnerScope> extends AgentSwitchRowPorts<OwnerScope> {
@@ -137,7 +142,7 @@ function agentSwitchPatchedFields(
 export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   sessionId: string,
   patch: AgentSwitchRowPatch,
-  { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }: AgentSwitchRowPorts<OwnerScope>,
+  { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched, notifyLiveRoute }: AgentSwitchRowPorts<OwnerScope>,
   modelChoiceCommit?: SessionModelChoiceCommit,
   admission?: AgentSwitchWriteAdmission,
 ): Promise<void> {
@@ -160,6 +165,11 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   }
   assertDelivery();
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return;
+  notifyLiveRoute?.(
+    sessionId,
+    { agentKind: committed.agentKind, providerId: committed.providerId ?? null },
+    () => isOwnerScopeCurrent(ownerScope),
+  );
   broadcastSessionPatched(
     sessionId,
     agentSwitchPatchedFields(patch, nextSdkSessionId, contextTokens, persistableEffort, committed),
@@ -176,7 +186,7 @@ export async function applyAgentSwitchWithBoundaryAtomicallyWithPorts<OwnerScope
   sessionId: string,
   patch: AgentSwitchRowPatch,
   content: unknown,
-  { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched, rebroadcastAgentSwitchBoundary, log }: AgentSwitchFallbackPorts<OwnerScope>,
+  { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched, notifyLiveRoute, rebroadcastAgentSwitchBoundary, log }: AgentSwitchFallbackPorts<OwnerScope>,
   admission?: AgentSwitchWriteAdmission,
 ): Promise<string> {
   const ownerScope = captureOwnerScope();
@@ -202,6 +212,11 @@ export async function applyAgentSwitchWithBoundaryAtomicallyWithPorts<OwnerScope
   (admission?.assertDeliveryCurrent ?? admission?.assertCurrent)?.();
   const [committed] = await readCommitted();
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return boundaryClientId;
+  notifyLiveRoute?.(
+    sessionId,
+    { agentKind: committed.agentKind, providerId: committed.providerId ?? null },
+    () => isOwnerScopeCurrent(ownerScope),
+  );
   broadcastSessionPatched(sessionId, agentSwitchPatchedFields(patch, nextSdkSessionId, contextTokens, persistableEffort, committed), ownerScope);
   await rebroadcastAgentSwitchBoundary(sessionId, boundaryClientId, ownerScope).catch((err) => {
     log.warn('agent-switch boundary broadcast failed after atomic commit', {
