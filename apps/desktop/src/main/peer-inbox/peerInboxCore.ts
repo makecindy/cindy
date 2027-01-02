@@ -25,6 +25,7 @@ export type {
 const CLAIM_RENEW_MS = 60_000;
 const SCHEDULE_TICK_MS = 60_000;
 const MAX_LOAD_RETRY_MS = 8 * SCHEDULE_TICK_MS;
+const MAX_CLAIM_RETRY_ATTEMPTS = 4;
 const CHANGE_DEBOUNCE_MS = 250;
 const LIST_LIMIT = 100;
 const OUTBOUND_LIMIT = 500;
@@ -148,6 +149,13 @@ const isUnavailable = (error: unknown): boolean =>
 const isClaimGone = (error: unknown): boolean => error instanceof PeerInboxError
   && ['CLAIM_LOST', 'INBOX_MESSAGE_NOT_FOUND', 'INBOX_MESSAGE_SETTLED'].includes(error.code);
 
+const isTransientHandleError = (error: unknown): boolean =>
+  !isUnavailable(error)
+  && !isClaimGone(error)
+  && !(error instanceof PeerInboxError
+    && ['NOT_HANDLING_DEVICE', 'ALREADY_CLAIMED', 'INBOX_MESSAGE_RECALLED', 'FORBIDDEN', 'INVALID_ARGS'].includes(error.code)
+    && (error.status === undefined || error.status < 500));
+
 export function createPeerInbox(ports: PeerInboxPorts) {
   let disposed = false;
   let settings: PeerInboxServerSettings | null = null;
@@ -168,6 +176,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   let cancelTick: (() => void) | null = null;
   let loadRetryAt: number | null = null;
   let loadRetryDelay = SCHEDULE_TICK_MS;
+  let claimRetryAt: number | null = null;
+  let claimRetryDelay = SCHEDULE_TICK_MS;
+  let claimRetryAttempts = 0;
 
   const post = (path: string, body: Record<string, unknown> = {}, assertCurrent?: () => void) =>
     ports.request(path, { method: 'POST', body: { operationId: ports.createId(), ...body }, assertCurrent });
@@ -394,10 +405,14 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       return;
     }
     const nextCapped = new Set<string>();
+    let transientClaimFailure = false;
     for (const message of candidates) {
       if (disposed) return;
       if (!canProcessHere()) {
         capped = new Set();
+        claimRetryAt = null;
+        claimRetryDelay = SCHEDULE_TICK_MS;
+        claimRetryAttempts = 0;
         return;
       }
       if (!handlesMessageHere(message)) continue;
@@ -420,12 +435,31 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       if (decision.counted && nextCapped.has(message.fromId)) {
         continue;
       }
-      await startHandling(message, decision.counted, decision.continuation).catch(error => ports.warn('handle', error));
+      await startHandling(message, decision.counted, decision.continuation).catch(error => {
+        ports.warn('handle', error);
+        if (isTransientHandleError(error)) transientClaimFailure = true;
+      });
     }
     if (disposed) return;
     if (!canProcessHere()) {
       capped = new Set();
+      claimRetryAt = null;
+      claimRetryDelay = SCHEDULE_TICK_MS;
+      claimRetryAttempts = 0;
       return;
+    }
+    if (transientClaimFailure) {
+      if (claimRetryAttempts < MAX_CLAIM_RETRY_ATTEMPTS) {
+        claimRetryAt = ports.now() + claimRetryDelay;
+        claimRetryDelay = Math.min(claimRetryDelay * 2, MAX_LOAD_RETRY_MS);
+        claimRetryAttempts += 1;
+      } else {
+        claimRetryAt = null;
+      }
+    } else {
+      claimRetryAt = null;
+      claimRetryDelay = SCHEDULE_TICK_MS;
+      claimRetryAttempts = 0;
     }
     capped = nextCapped;
   }
@@ -491,7 +525,11 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   }
 
   function noteChanged(): void {
-    if (disposed || cancelDebounce) return;
+    if (disposed) return;
+    claimRetryAt = null;
+    claimRetryDelay = SCHEDULE_TICK_MS;
+    claimRetryAttempts = 0;
+    if (cancelDebounce) return;
     cancelDebounce = ports.setTimer(() => {
       cancelDebounce?.();
       cancelDebounce = null;
@@ -512,6 +550,11 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         return;
       }
       if (!canProcessHere()) return;
+      if (claimRetryAt !== null && ports.now() >= claimRetryAt) {
+        claimRetryAt = null;
+        void sync();
+        return;
+      }
       if (Object.entries(local?.claims ?? {}).some(([id, claim]) => claim.settlement && handlesClaimHere(id))) void sync(loadRetryAt === null);
       else if (loadRetryAt === null && scheduleWaiting()
         && isPeerInboxScheduleDue(local?.lastScheduleAt ?? null, ports.now(), preferences.scheduleMinutes)) void sync(false);
@@ -584,8 +627,13 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         const current = settings ?? await ports.request('/inbox/settings', { method: 'GET' }) as PeerInboxServerSettings;
         if (!current.thisDevice) throw new PeerInboxError('DEVICE_REQUIRED');
         await post('/inbox/settings', { expectedRevision: current.revision, enabled: true, deviceId: current.thisDevice });
-        await ports.updatePreference(PEER_INBOX_PREFERENCE_KEY, value =>
-          applyPeerInboxPreferencePatch(normalizePeerInboxPreferences(value), { deviceName: ports.deviceName() }));
+        try {
+          await ports.updatePreference(PEER_INBOX_PREFERENCE_KEY, value =>
+            applyPeerInboxPreferencePatch(normalizePeerInboxPreferences(value), { deviceName: ports.deviceName() }));
+        } catch (error) {
+          await sync().catch(() => undefined);
+          throw error;
+        }
         break;
       }
       case 'disable': {

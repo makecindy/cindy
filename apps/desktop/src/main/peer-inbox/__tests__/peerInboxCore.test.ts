@@ -773,4 +773,94 @@ describe('Cindy message inbox', () => {
     expect(peerInboxResultCode(new PeerInboxError('RATE_LIMITED', 429))).toBe('RATE_LIMITED');
     expect(peerInboxResultCode(new Error('socket'))).toBe('OFFLINE');
   });
+
+  it('schedules bounded retries after transient claim failure without waiting for an unrelated event', async () => {
+    let failClaims = 1;
+    const h = harness({
+      preferences: now,
+      beforeRequest: async (path) => {
+        if (path.endsWith('/claim') && failClaims > 0) {
+          failClaims -= 1;
+          throw new Error('temporary network failure');
+        }
+      },
+    });
+    h.add(LIN, 'please check');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(1));
+    expect(h.deliveries).toHaveLength(0);
+
+    h.advance(60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.deliveries).toHaveLength(1));
+    expect(h.deliveries[0]?.text).toBe('please check');
+    h.inbox.dispose();
+  });
+
+  it('bounds transient claim retries after repeated failures', async () => {
+    const h = harness({
+      preferences: now,
+      beforeRequest: async (path) => {
+        if (path.endsWith('/claim')) throw new Error('still failing');
+      },
+    });
+    h.add(LIN, 'bounded');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(1));
+
+    let expected = 1;
+    for (const delay of [60_000, 120_000, 240_000, 480_000]) {
+      expected += 1;
+      h.advance(delay);
+      h.tick(60_000);
+      await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(expected));
+    }
+    h.advance(480_000);
+    h.tick(60_000);
+    await Promise.resolve();
+    expect(h.posted('/claim')).toHaveLength(5);
+    h.inbox.dispose();
+  });
+
+  it('refreshes authoritative settings snapshot when enableHere fails while saving deviceName preference', async () => {
+    const h = harness({ enabled: false, deviceId: null });
+    await h.inbox.sync();
+    expect(h.inbox.snapshot().handlesHere).toBe(false);
+
+    let failPref = true;
+    const failing = createPeerInbox({
+      request: async (path, init) => {
+        if (path === '/inbox/settings' && init.method === 'GET') {
+          return { enabled: !failPref, deviceId: failPref ? null : 'studio', thisDevice: 'studio', revision: failPref ? 1 : 2, seenAt: null, unseen: 0 };
+        }
+        if (path === '/inbox/settings' && init.method === 'POST') {
+          failPref = false;
+          return {};
+        }
+        if (path.startsWith('/inbox/messages')) return { messages: [], people: {} };
+        if (path === '/inbox/contacts') return [];
+        throw new PeerInboxError('NOT_FOUND', 404);
+      },
+      readPreference: async () => null,
+      updatePreference: async () => { throw new Error('pref write failed'); },
+      deliver: async () => ({ ok: true, sessionId: 's1' }),
+      isSessionUsable: async () => true,
+      hasPendingInput: async () => false,
+      readLocal: async () => normalizePeerInboxLocalState(null),
+      writeLocal: async () => undefined,
+      deviceName: () => 'Studio',
+      now: () => 1_700_000_000_000,
+      createId: () => 'op-1',
+      setTimer: () => () => undefined,
+      notifyChanged: () => undefined,
+      warn: () => undefined,
+    });
+
+    await failing.sync();
+    expect(failing.snapshot().handlesHere).toBe(false);
+    await expect(failing.act({ kind: 'enableHere' })).rejects.toThrow('pref write failed');
+    expect(failing.snapshot().handlesHere).toBe(true);
+    expect(failing.snapshot().settings?.enabled).toBe(true);
+    failing.dispose();
+  });
 });
