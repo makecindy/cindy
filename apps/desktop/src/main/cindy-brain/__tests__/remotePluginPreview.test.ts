@@ -188,6 +188,8 @@ describe('remote plugin preview relay', () => {
     expect(entry.headers['content-security-policy']).toBe(REMOTE_PLUGIN_PREVIEW_CSP);
     expect(REMOTE_PLUGIN_PREVIEW_CSP).toContain("connect-src 'self'");
     expect(REMOTE_PLUGIN_PREVIEW_CSP).toContain("frame-src 'self'");
+    expect(REMOTE_PLUGIN_PREVIEW_CSP).toMatch(/script-src [^;]*'wasm-unsafe-eval'/);
+    expect(REMOTE_PLUGIN_PREVIEW_CSP).not.toContain("'unsafe-eval'");
     const script = await get(`${origin}/_m/app.js`, { cookie });
     expect(script.body).toBe('console.log(1)');
     const fetches = calls.filter((call) => call.actionId === 'preview:fetch' && call.input.url === `${REMOTE}/_m/app.js`);

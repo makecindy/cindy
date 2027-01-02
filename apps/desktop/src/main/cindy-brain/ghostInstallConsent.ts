@@ -1,5 +1,5 @@
 import { byokBindingMayDeferNetwork } from '../../shared/ghostInstallConsent.js';
-import { composerPetApproval, getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { composerPetApproval, getGhostSelfUpdateRepository, getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
 import {
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
@@ -49,6 +49,7 @@ export type GhostInstallConsentPrompt = ((
   uiCapabilityApproval?: boolean;
   composerPetApproval?: boolean;
   messageActionApproval?: boolean;
+  selfUpdateApproval?: boolean;
   requestOutcome?: (
     request: Omit<GhostInstallConsentRequest, 'requestId'>,
     recheckSignal?: AbortSignal,
@@ -82,7 +83,7 @@ export type GhostInstallConsentPolicy = ByokDownloadUpdate & (
 type ByokDownloadUpdate = { retainByokDownloadConfirmation?: true };
 
 export type GhostInstallConsentDecision = ByokDownloadUpdate & (
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; composerPetUnsupported?: true; messageActionUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true; grantForgeAlwaysAllow?: true }
+  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; composerPetUnsupported?: true; messageActionUnsupported?: true; selfUpdateUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true; grantForgeAlwaysAllow?: true }
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' }
 );
@@ -329,6 +330,7 @@ export async function obtainGhostInstallConsent(
       ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
       ...(policy.prompt.composerPetApproval === false ? { composerPetUnsupported: true as const } : {}),
       ...(policy.prompt.messageActionApproval === false ? { messageActionUnsupported: true as const } : {}),
+      selfUpdateUnsupported: true,
       ...(freshGrant ? { freshGrant: true as const } : {}),
       key: ghostInstallConsentKey(
         facts,
@@ -414,6 +416,7 @@ export async function obtainGhostInstallConsent(
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
     ...(policy.prompt.composerPetApproval === false ? { composerPetUnsupported: true as const } : {}),
     ...(policy.prompt.messageActionApproval === false ? { messageActionUnsupported: true as const } : {}),
+    ...(policy.prompt.selfUpdateApproval === false ? { selfUpdateUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
     ...(freshGrant ? { freshGrant: true as const } : {}),
     ...(grantForgeAlwaysAllow ? { grantForgeAlwaysAllow: true as const } : {}),
@@ -502,6 +505,14 @@ function confirmedMessageActions(decision: GhostInstallConsentDecision, installe
   return shown?.find(item => item.key.startsWith('ui:host:messageAccess:'))?.detailArgs?.access;
 }
 
+function confirmedSelfUpdate(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest) {
+  const repository = getGhostSelfUpdateRepository(next);
+  if (!repository || decision.mode !== 'confirmed' || decision.selfUpdateUnsupported) return;
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return shown?.some(item => item.key === `self-update:${repository}`) ? repository : undefined;
+}
+
 export function verifyGhostPackageApproval(
   decision: GhostInstallConsentDecision,
   receiver: InstalledGhost | null | undefined,
@@ -530,6 +541,7 @@ export function verifyGhostPackageApproval(
     approvedComposerPet: confirmedComposerPet(decision, receiver, manifest),
     approvedMessageActions: confirmedMessageActions(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
+    approvedSelfUpdate: confirmedSelfUpdate(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
     companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),
     checksCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'checks'),

@@ -906,4 +906,45 @@ describe('remoteMediaDiskCache', () => {
       expect(__testing.parseIndex(badKindIndex)).toEqual({});
     });
   });
+
+  it('rechecks protection before deleting subsequent entries during prune', async () => {
+    let clock = 1;
+    let available = 5000;
+    let releaseB: (() => void) | undefined;
+    const files = new Map<string, number>();
+    let cache!: ReturnType<typeof createRemoteMediaDiskCache>;
+    const { io } = memoryIO({
+      download: vi.fn(async (_url: string, name: string) => {
+        files.set(name, 1000);
+        return 1000;
+      }),
+      fileExists: (name) => files.has(name),
+      deleteFile: vi.fn(async (name: string) => {
+        if (name.startsWith(cacheKeyOf(URL_A))) {
+          releaseB = cache.protect(URL_B);
+          await Promise.resolve();
+        }
+        const size = files.get(name) ?? 0;
+        files.delete(name);
+        available += size;
+      }),
+    });
+    cache = createRemoteMediaDiskCache(io, {
+      availableBytes: () => available,
+      reserveBytes: 0,
+      now: () => clock++,
+    });
+
+    await cache.store(URL_A, 'https://oss.example/a', 'image/png', 1000);
+    await cache.store(URL_B, 'https://oss.example/b', 'image/png', 1000);
+    available = 0;
+
+    try {
+      expect(await cache.prune(2000)).toBe(false);
+      expect(await cache.lookup(URL_A)).toBeNull();
+      expect(await cache.lookup(URL_B)).not.toBeNull();
+    } finally {
+      releaseB?.();
+    }
+  });
 });

@@ -547,13 +547,13 @@ describe('instructions injection transform', () => {
         { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
       ],
     });
-    expect(lite && 'instructions' in lite).toBe(false);
+    expect(lite && typeof lite === 'object' ? 'instructions' in lite : lite).toBe(false);
 
     const conversation = transform(
       { ...body, previous_response_id: undefined, conversation: { id: 'conv-1' } },
       ctx({ 'thread-id': 'thread-lite-link', 'x-openai-internal-codex-responses-lite': 'true' }),
     );
-    expect(conversation && 'instructions' in conversation).toBe(false);
+    expect(conversation && typeof conversation === 'object' ? 'instructions' in conversation : conversation).toBe(false);
   });
 
   it('appends top-level instructions for a non-Lite continuation and keeps the input untouched', () => {

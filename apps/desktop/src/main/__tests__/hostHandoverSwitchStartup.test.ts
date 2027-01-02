@@ -25,19 +25,20 @@ type Start = {
   platform?: NodeJS.Platform;
 };
 
-async function launch(name: string, { saved, switching, adopted, ...start }: Start, receiptSuffix = '') {
-  const appData = path.join(root, name);
+const freshAppData = () => mkdtempSync(path.join(root, 'app-data-'));
+
+async function launch(appData: string, { saved, switching, adopted, ...start }: Start, receiptSuffix = '') {
   const profile = path.join(appData, 'Cindy');
   mkdirSync(profile, { recursive: true });
   const file = path.join(appData, '.cindy-handover-switch-global.json');
   if (saved !== undefined) writeFileSync(file, JSON.stringify({ enabled: saved }));
   if (switching) writeFileSync(path.join(profile, 'handover-reboot.sqlite'), '');
   if (adopted) writeFileSync(path.join(profile, 'writer-admission.sqlite'), 'owned by the Host');
-  const receipt = path.join(root, `${name}${receiptSuffix}.json`);
+  const receipt = `${appData}${receiptSuffix}.json`;
   await promisify(execFile)(process.execPath, [
     '--require', localRequire.resolve('tsx/cjs'),
     path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receipt, 'handover-switch',
-  ], { env: { ...process.env, HANDOVER_SWITCH: JSON.stringify(start), CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '',
+  ], { timeout: 50_000, env: { ...process.env, HANDOVER_SWITCH: JSON.stringify(start), CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '',
     XDT_USER_DATA_DIR: '', XDT_DEVICE_ID_OVERRIDE: '', XDT_ISOLATED_NAME: '', XDT_ISOLATED: '' } });
   const kept = readdirSync(appData).includes('.cindy-handover-switch-global.json') ? JSON.parse(readFileSync(file, 'utf8')) : null;
   return { ...JSON.parse(readFileSync(receipt, 'utf8')), kept };
@@ -74,16 +75,14 @@ const cases: Array<[string, Start, { steps: string[]; argv?: string[]; kept?: ob
     { steps: ['checked', 'entered'], kept: { enabled: true } }],
 ];
 
-it('decides on every start whether this computer may touch its Host', async () => {
-  const seen = await Promise.all(cases.map(([name, start]) => launch(name.replaceAll(' ', '-'), start)));
-  expect(Object.fromEntries(cases.map(([name], index) => [name, seen[index]])))
-    .toEqual(Object.fromEntries(cases.map(([name, , expected]) => [name, { argv: [], kept: null, ...expected }])));
+it.concurrent.each(cases)('decides on start whether this computer may touch its Host: %s', async (_name, start, expected) => {
+  expect(await launch(freshAppData(), start)).toEqual({ argv: [], kept: null, ...expected });
 }, 60_000);
 
 it('keeps a previously enabled switch intact when opened outside Applications, then starts once reopened from Applications', async () => {
-  const name = 'saved-switch-moved-to-applications';
-  const outside = await launch(name, { packaged: 'off', saved: true, inApplications: false }, '-outside');
+  const appData = freshAppData();
+  const outside = await launch(appData, { packaged: 'off', saved: true, inApplications: false }, '-outside');
   expect(outside).toEqual({ steps: ['postponed:not-in-applications'], argv: [], kept: { enabled: true } });
-  const inside = await launch(name, { packaged: 'off', inApplications: true }, '-inside');
+  const inside = await launch(appData, { packaged: 'off', inApplications: true }, '-inside');
   expect(inside).toEqual({ steps: ['checked', 'entered'], argv: [], kept: { enabled: true } });
-}, 30_000);
+}, 60_000);

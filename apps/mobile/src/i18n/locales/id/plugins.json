@@ -274,6 +274,8 @@
       "codeDetail": "Berjalan di sandbox terpisah tanpa akses ke berkas dan jaringanmu.",
       "resident": "Berjalan terus (mulai saat diaktifkan, proses latar tetap hidup meski tidak dipanggil)",
       "residentDetail": "Saat menganggur pun memakai sedikit memori; prosesnya langsung berhenti setelah dinonaktifkan atau dicopot.",
+      "selfUpdate": "Dapat memperbarui dirinya dari rilis GitHub",
+      "selfUpdateDetail": "Mengunduh versi stabil yang lebih baru hanya dari {{repository}} dan memeriksa setiap file sebelum memasang. Pembaruan yang meminta izin tambahan tetap menunggu konfirmasimu.",
       "subscribeTopics": "Mengamati aktivitas tugasmu (giliran dan peristiwa tugas, tanpa isi pesan)",
       "subscribeActivity": "Mengamati kapan AI berpikir dan kapan menunggumu",
       "subscribeActivityDetail": "Hanya tahu waktunya: kapan berpikir dimulai dan selesai, serta kapan AI menunggu persetujuan atau jawabanmu. Tidak melihat isi pikiran, tindakan yang menunggu persetujuan, perintah dan berkas yang terlibat, isi rencana, pertanyaan dan jawabanmu, dan tidak bisa menyetujui apa pun atas namamu.",

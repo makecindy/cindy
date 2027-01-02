@@ -276,6 +276,8 @@
       "codeDetail": "S'exécute dans un bac à sable isolé, sans accès à vos fichiers ni au réseau.",
       "resident": "Toujours actif (démarre à l'activation et conserve un processus en arrière-plan même au repos)",
       "residentDetail": "Utilise un peu de mémoire au repos ; le processus s'arrête immédiatement lorsqu'il est désactivé ou désinstallé.",
+      "selfUpdate": "Peut se mettre à jour depuis ses versions GitHub",
+      "selfUpdateDetail": "Télécharge les nouvelles versions stables uniquement depuis {{repository}} et vérifie chaque fichier avant l'installation. Une mise à jour qui demande plus d'autorisations attend toujours votre confirmation.",
       "subscribeTopics": "Observe l'activité de vos tâches (événements de tour et de tâche, sans le contenu des messages)",
       "subscribeActivity": "Observe quand l'IA réfléchit et quand elle attend votre intervention",
       "subscribeActivityDetail": "Ne voit que la chronologie : quand la réflexion commence et se termine, et quand l'IA attend votre approbation ou votre réponse. Il ne voit jamais le texte du raisonnement, l'action en attente d'approbation, la commande ou le fichier concerné, le plan, la question ni votre réponse, et il ne peut rien approuver à votre place.",
