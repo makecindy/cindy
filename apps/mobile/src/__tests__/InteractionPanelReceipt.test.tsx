@@ -1524,6 +1524,25 @@ it.each([
   expect(host.querySelector('[data-testid="interaction.permission.decisionSummary"]')!.textContent).toContain(shown);
 });
 
+it.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id'])('titles a remote-device plugin permission in %s', async (locale) => {
+  const previousLanguage = i18n.language;
+  try {
+    await i18n.changeLanguage(locale);
+    const key = 'interaction.presentation.permission.titlePluginRemote';
+    remoteSessionStore.setPendingInteractions('s1', [{ request: {
+      kind: 'permission', requestId: 'permission-plugin-remote', toolName: 'ghost_call',
+      input: { ghost_id: 'weather-chip', tool: 'forecast', device: 'Studio-Mac' },
+    } }]);
+    await act(async () => root.render(<Harness />));
+    const expected = i18n.t(key, { plugin: 'weather-chip', device: 'Studio-Mac' });
+    expect(expected).not.toBe(key);
+    expect(host.textContent).toContain(expected);
+    if (!locale.startsWith('zh')) expect(host.textContent).not.toContain('允许在「');
+  } finally {
+    await i18n.changeLanguage(previousLanguage);
+  }
+});
+
 it.each([false, true])('serializes the permission input once per request while the card re-renders (companion: %s)', async (companion) => {
   const input = { file_path: 'a.ts', content: 'x'.repeat(200_000) + 'first-tail' };
   const replaced = { file_path: 'a.ts', content: 'y'.repeat(200_000) + 'second-tail' };
