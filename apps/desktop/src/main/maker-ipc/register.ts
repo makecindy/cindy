@@ -18977,7 +18977,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const { teammateWorkspaceDir } = await import('./botProjectMemory.js');
           const oldDir = teammateWorkspaceDir(ownerRoot, botId);
           if (!keepLocalProject) {
-            await getProjectAutomationLoader().deleteProjectSchedules(oldDir);
+            await getProjectAutomationLoader().deleteProjectSchedules(oldDir, undefined, { includeUserSchedules: true });
           }
         })
         .catch((error: unknown) => log.warn('buddy project automations cleanup failed', { error: error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN' }));
