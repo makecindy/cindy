@@ -1131,6 +1131,7 @@ import { registerModelVisibilityOwnerClaimIpc } from './maker-host/model-visibil
 import { registerRemotePrecreatedWorktreeLedgerIpc } from './remotePrecreatedWorktreeLedger';
 import { registerTerminalHandlers } from './maker-ipc/terminal-handlers';
 import { registerLocalThemesIpc } from './local-themes/register';
+import { disposePathWatchHost } from './path-watch-host/index.js';
 import { registerCindyFileIpc } from './cindy-files/register';
 import {
   registerRemoteSshIpc,
@@ -4130,6 +4131,7 @@ const chatEmbeddingControl = createChatEmbeddingControl({
 });
 
 onQuit('chat-embedding-settings-watcher', () => chatEmbeddingSettingsWatcher.dispose());
+onQuit('path-watch-host', disposePathWatchHost);
 onQuit('workdir-probe-host', () => workdirProbeHostClient.dispose(), 'sync');
 
 async function shutdownChatEmbeddingConsumer(): Promise<void> {

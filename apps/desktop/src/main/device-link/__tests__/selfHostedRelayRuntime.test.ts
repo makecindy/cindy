@@ -93,13 +93,12 @@ vi.mock('node:fs', () => ({ default: {
     h.files.set(to, h.files.get(from)!);
     h.files.delete(from);
   },
-  watch: (directory: string, listener: (event: string, name: string | null) => void) => {
-    const entry = { directory, listener: AsyncLocalStorage.bind(listener) };
-    h.watchers.add(entry);
-    const watcher = { on: () => watcher, close: () => { h.watchers.delete(entry); } };
-    return watcher;
-  },
-} }));
+}, watch: (directory: string, _options: object, listener: (event: string, name: string | null) => void) => {
+  const entry = { directory, listener: AsyncLocalStorage.bind(listener) };
+  h.watchers.add(entry);
+  const watcher = { on: () => watcher, close: () => { h.watchers.delete(entry); } };
+  return watcher;
+}, }));
 vi.mock('../ownership.js', () => ({
   createSqliteExclusiveFileLock: () => {
     let mine = false;

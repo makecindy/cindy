@@ -72,7 +72,10 @@ export const STRICT_RULES = [
   'noAdHocExecutionPolicyGates',
   'noDirectFrontmatterParser',
   'noStartupBareExit',
+  'noMainProcessFsWatch',
 ];
+
+const FS_WATCH_DETAIL = 'use watchPath from pathWatch.ts: a directory fs.watch freezes the macOS main process while fseventsd restarts';
 
 export const RATCHET_RULES = [
   'noBareConsoleLog',
@@ -638,6 +641,16 @@ export function scanFileSource(relPath, code) {
   const isLoggerFile = rel.endsWith('/logger.ts') || rel === 'apps/desktop/src/main/logger.ts';
   const inLocalDb = rel.startsWith('apps/desktop/src/main/localDb/') || rel.startsWith('apps/desktop/drizzle/');
   const isTsxOrJsx = rel.endsWith('.tsx') || rel.endsWith('.jsx');
+  const guardsFsWatch = inDesktopMain && rel !== 'apps/desktop/src/main/pathWatch.ts' &&
+    rel !== 'apps/desktop/src/main/path-watch-host/PathWatchServer.ts';
+  const fsNamespaces = new Set();
+  const accessedName = (node) => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    return ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : null;
+  };
+  const isFsObject = (node) => ts.isIdentifier(node)
+    ? fsNamespaces.has(node.text)
+    : ['promises', 'default'].includes(accessedName(node)) && isFsObject(node.expression);
   const topLevelFns = isTsxOrJsx ? collectTopLevelFunctions(ts, sf) : null;
 
   let fileReadsIno = false;
@@ -663,6 +676,17 @@ export function scanFileSource(relPath, code) {
   }
 
   function visit(node) {
+    if (
+      guardsFsWatch && accessedName(node) === 'watch' && isFsObject(node.expression)
+    ) {
+      add('noMainProcessFsWatch', lineOf(sf, node), FS_WATCH_DETAIL);
+    }
+    if (
+      guardsFsWatch && ts.isNewExpression(node) && node.expression.getText(sf) === 'WorkdirWatchManager' &&
+      (node.arguments?.length ?? 0) < 2
+    ) {
+      add('noMainProcessFsWatch', lineOf(sf, node), 'pass watchPath to WorkdirWatchManager in the desktop main process');
+    }
     if (
       !rel.startsWith(FRONTMATTER_PACKAGE_PREFIX) &&
       ts.isStringLiteralLike(node) &&
@@ -698,6 +722,19 @@ export function scanFileSource(relPath, code) {
         clause.namedBindings.elements.every((el) => el.isTypeOnly)
       );
       checkImportSpecifier(node.moduleSpecifier.text, Boolean(isTypeOnly), node);
+      if (guardsFsWatch && !isTypeOnly && /^(?:node:)?fs(?:\/promises)?$/.test(node.moduleSpecifier.text)) {
+        if (clause?.name) fsNamespaces.add(clause.name.text);
+        if (clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings)) fsNamespaces.add(clause.namedBindings.name.text);
+        if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            const importedName = el.propertyName?.text ?? el.name.text;
+            if (importedName === 'promises' || importedName === 'default') fsNamespaces.add(el.name.text);
+            if (importedName === 'watch' && !el.isTypeOnly) {
+              add('noMainProcessFsWatch', lineOf(sf, el), FS_WATCH_DETAIL);
+            }
+          }
+        }
+      }
       if (!isTypeOnly && clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
         for (const el of clause.namedBindings.elements) {
           if (el.isTypeOnly) continue;
