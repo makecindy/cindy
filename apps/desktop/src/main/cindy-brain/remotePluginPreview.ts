@@ -23,7 +23,8 @@ export const REMOTE_PLUGIN_PREVIEW_CSP = [
   "media-src 'self' data: blob:",
   "font-src 'self' data:",
   "style-src 'self' 'unsafe-inline' data:",
-  "script-src 'self' 'unsafe-inline' blob:",
+  // 预览的网页游戏会用 WebAssembly 引擎；只放行编译 Wasm，不放行 eval，联网限制不变
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:",
   "worker-src 'self' blob:",
   "connect-src 'self' data: blob:",
   "frame-src 'self'",
