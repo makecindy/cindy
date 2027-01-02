@@ -79,7 +79,9 @@ it('keeps the newest row above the measured phone composer, including expanded i
       shareSelectionActive = false,
       nativeComposerFrameAvailable = true,
       composerSlot = 'editable',
+      platform = 'ios',
     } = options;
+    const Platform = { OS: platform };
     const sessionOperationLayout = { composerSlot }, spacing = { md: 12 };
     return (${inset!.getText(source)});
   `).bind(null, resolveSessionContentBottomInset);
@@ -95,12 +97,18 @@ it('keeps the newest row above the measured phone composer, including expanded i
   expect(contentInset(0)).toBe(132);
   expect(contentInset(96, { nativeComposerFrameAvailable: false })).toBeUndefined();
   expect(contentInset(96, { shareSelectionActive: true })).toBeUndefined();
-  expect(contentInset(96, { companionInlineInteraction: true, inlineFeedbackInteraction: true })).toBe(96);
+  const inlineFeedback = { companionInlineInteraction: true, inlineFeedbackInteraction: true };
+  expect(contentInset(96, { ...inlineFeedback, platform: 'ios' })).toBe(96);
   expect(contentInset(96, {
-    companionInlineInteraction: true,
-    inlineFeedbackInteraction: true,
+    ...inlineFeedback,
+    platform: 'ios',
     nativeComposerFrameAvailable: false,
   })).toBeUndefined();
+  expect(contentInset(96, {
+    ...inlineFeedback,
+    platform: 'android',
+    nativeComposerFrameAvailable: false,
+  })).toBe(108);
 
   for (const nativeComposerFrameAvailable of [true, false]) {
     for (const composerSlot of ['editable', 'read-only', 'missing-session'] as const) {

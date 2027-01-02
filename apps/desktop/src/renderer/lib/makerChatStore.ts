@@ -4167,6 +4167,15 @@ function setTimeoutRecoveryState(sessionId: string, next: 'ready' | 'stopped' | 
   globalListeners.forEach(listener => listener());
 }
 
+function markTimeoutRecovery(sessionId: string, deviceId: string, skipSaving = false): void {
+  for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+    if (skipSaving && record.outboxPersistence) continue;
+    if (!record.accepted && !record.needsDeliveryProof && record.deviceId === deviceId && !record.clearBoundaryProbeCompleted) {
+      record.timeoutRecovery ??= 'ready';
+    }
+  }
+}
+
 function withTimeoutRecoveryPause(sessionId: string, state: SessionChatState): SessionChatState {
   if (state.queuePaused) return state;
   const records = remoteOptimisticSendRecords(sessionId);
@@ -4199,11 +4208,7 @@ function noteRemoteInputProjectionFailure(
   if (request?.interrupted && request.epoch === _inputProjectionEpoch.get(sessionId)
     && !isRemoteOutboxTransportDown(deviceId) && remotePresenceOnlineByDevice.get(deviceId) !== false
     && /\b(?:DEVICE_LINK_TIMEOUT|(?:DEVICE_LINK_)?INVOKE_TIMEOUT|REQUEST_TIMEOUT)\b/.test(formatRemoteError(error))) {
-    for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
-      if (!record.accepted && !record.needsDeliveryProof && record.deviceId === deviceId && !record.clearBoundaryProbeCompleted) {
-        record.timeoutRecovery ??= 'ready';
-      }
-    }
+    markTimeoutRecovery(sessionId, deviceId);
     return;
   }
   remoteInputProjectionProbeStateBySession.set(sessionId, {
@@ -7117,7 +7122,7 @@ function normalizeAgentTaskUpdate(
         : {}),
     ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
       ? { observedThinking: raw.observedThinking } : {}),
-    ...(typeof raw.reasoningEffort === 'string' && raw.reasoningEffort
+    ...(typeof raw.reasoningEffort === 'string' && (raw.reasoningEffort || provider === 'acp')
       ? { reasoningEffort: raw.reasoningEffort }
       : {}),
     ...(Array.isArray(raw.receiverThreadIds)
@@ -14051,8 +14056,14 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
       || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
   const deadline = record.autoRecheckUntil;
   if (!automatic) record.autoRecheckUntil = undefined;
+  const releaseStopped = () => {
+    if (automatic || record.timeoutRecovery !== 'stopped') return;
+    record.timeoutRecovery = 'released';
+    record.stopOnArrival = undefined;
+  };
   if (delivery.state === 'failed' && !record.needsDeliveryProof) {
     record.autoRecheckUntil = undefined;
+    releaseStopped();
     showRemoteQueueDelivery(sessionId, record);
     await pumpRemoteOptimisticSends(sessionId);
     return;
@@ -14082,6 +14093,7 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
   record.retryProofCurrent = automatic && deadline !== undefined
     ? () => Date.now() <= deadline && confirmation.isCurrent()
     : confirmation.isCurrent;
+  releaseStopped();
   showRemoteQueueDelivery(sessionId, record);
   await pumpRemoteOptimisticSends(sessionId);
 }
@@ -19049,6 +19061,8 @@ function requestSessionStop(sessionId: string, opts?: StopSessionOpts, arrivedCl
   const stopRequestId = crypto.randomUUID().slice(0, 8);
   const stopOpts = { ...opts, ...clearBoundaryOpts, stopRequestId };
   if (remoteDeviceId) {
+    const query = remoteInputProjectionRequests.get(sessionId);
+    if (query?.interrupted && !query.settled) markTimeoutRecovery(sessionId, query.deviceId, true);
     setTimeoutRecoveryState(sessionId, 'stopped');
     const records = remoteOptimisticSendRecords(sessionId);
     if (records) {

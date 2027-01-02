@@ -379,13 +379,8 @@ async function listMatchingFilesAsync(
 
 async function getTrackedFiles(baseRepo: string): Promise<Set<string>> {
   try {
-    const { stdout } = await gitExec(['ls-files'], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
-    const set = new Set<string>();
-    for (const line of stdout.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (trimmed) set.add(trimmed);
-    }
-    return set;
+    const { stdout } = await gitExec(['ls-files', '-z'], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
+    return new Set(stdout.split('\0').filter(Boolean));
   } catch {
     return new Set<string>();
   }

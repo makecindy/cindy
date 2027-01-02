@@ -3105,6 +3105,7 @@ export class Scheduler extends EventEmitter {
       });
     }
     if (this.consecutiveDeferrals.delete(id)) this.emitRuntimeState();
+    this.consecutivePermissionBlocks.delete(id);
     this.emitScheduleChanged(id, existing, updated);
     return updated;
   }

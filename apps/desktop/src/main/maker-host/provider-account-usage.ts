@@ -1082,7 +1082,7 @@ async function readResolvedAccountUsage(
       const hydrated: CacheRecord = {
         snapshot: persisted.data,
         fetchedAt: persisted.savedAt,
-        resetsAtMs: extractSnapshotResetTimes(persisted.data, now),
+        resetsAtMs: extractSnapshotResetTimes(persisted.data, persisted.savedAt),
         refreshedActivitySeq: shareRead ? activitySequence : currentActivitySeq(),
         lastAttemptAt: persisted.savedAt,
         retryAt: 0,

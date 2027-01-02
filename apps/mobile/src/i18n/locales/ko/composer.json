@@ -138,7 +138,9 @@
     "clearSearch": "검색 지우기",
     "loadingDevices": "컴퓨터를 불러오는 중…",
     "openFailedTitle": "공유 내용을 받지 못했어요",
-    "openFailedMessage": "원래 앱에서 다시 공유해 주세요."
+    "openFailedMessage": "원래 앱에서 다시 공유해 주세요.",
+    "openFailedTooLargeMessage": "파일이 너무 커서 Cindy에서 열 수 없어요. 더 작은 파일로 다시 시도해 주세요.",
+    "openFailedNoSpaceMessage": "휴대폰 저장 공간이 부족해서 이 파일을 열 수 없어요. 공간을 확보한 뒤 다시 시도해 주세요."
   },
   "holdToTalk": {
     "releaseToSend": "손을 떼면 전송",

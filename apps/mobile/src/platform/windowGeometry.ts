@@ -115,7 +115,7 @@ export function floatingTopRow(g: WindowGeometry, rowHeight: number): {
 }
 
 function trailingStatusRegions(g: WindowGeometry): ReservedRegion[] {
-  return g.regions.filter(r => r.kind === 'occlusion' && r.y === 0 && r.x + r.width >= g.width);
+  return g.regions.filter(r => r.kind === 'occlusion' && r.y === 0 && r.x > 0 && r.x + r.width >= g.width);
 }
 
 export function sharedStatusRowTrailingReserve(g: WindowGeometry, nativeHeaderHeight: number): number {

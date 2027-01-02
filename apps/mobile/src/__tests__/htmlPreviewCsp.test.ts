@@ -8,7 +8,12 @@ describe('HTML_PREVIEW_CSP(策略内容)', () => {
   it('blocks workers explicitly even when snapshot scripts permit self', () => {
     expect(HTML_PREVIEW_CSP).toContain("worker-src 'none'");
     expect(HTML_SNAPSHOT_CSP).toContain("worker-src 'none'");
-    expect(HTML_SNAPSHOT_CSP).toContain("script-src 'self' 'unsafe-inline' data:");
+    expect(HTML_SNAPSHOT_CSP).toContain("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' data:");
+  });
+  it('allows WebAssembly only for served snapshots, without eval or network', () => {
+    expect(HTML_PREVIEW_CSP).not.toContain('wasm-unsafe-eval');
+    expect(HTML_SNAPSHOT_CSP).not.toContain("'unsafe-eval'");
+    expect(HTML_SNAPSHOT_CSP).toContain("connect-src 'self';");
   });
   it('默认全拒,网络出口关闭', () => {
     expect(HTML_PREVIEW_CSP).toContain("default-src 'none'");

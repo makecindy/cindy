@@ -781,6 +781,7 @@ export function createOverrideSettingsFile<T>(options: {
     writePatch: (patch, writeOptions, beforePublish) => {
       invalidateIfPathChanged();
       refusePatchBuiltOnDefaults(patch);
+      refreshLockedState();
       writePatch(patch, writeOptions, beforePublish);
     },
     refuseEditBuiltOnDefaults: (edit) => {

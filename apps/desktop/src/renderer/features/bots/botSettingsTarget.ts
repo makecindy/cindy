@@ -46,7 +46,10 @@ export interface BotSettingsTarget {
     chooseAvatar(botId: string, avatarImageBase64?: string): Promise<BotProfile | null>;
     retryInvitation(botId: string): Promise<void>;
   };
-  lifecycle: { run(request: BotLifecycleActionRequest): Promise<BotLifecycleActionResult> };
+  lifecycle: {
+    supportsKeepLocalProject?: boolean;
+    run(request: BotLifecycleActionRequest): Promise<BotLifecycleActionResult>;
+  };
   useModelDefaults(): BotModelDefaults;
   useHiddenVendors(): MakerVendor[];
   useRoster(): ReadonlyArray<{ id: string; name: string; status?: string }>;

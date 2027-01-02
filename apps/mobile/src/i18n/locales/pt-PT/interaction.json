@@ -524,7 +524,8 @@
       "titleFileRead": "Permitir a leitura de ficheiros?",
       "titleFileWrite": "Permitir a alteração de ficheiros?",
       "titleBrowser": "Permitir este passo no navegador?",
-      "titlePlugin": "Permitir o plugin {{plugin}}?"
+      "titlePlugin": "Permitir o plugin {{plugin}}?",
+      "titlePluginRemote": "Permitir o plugin {{plugin}} em {{device}}?"
     },
     "ask": {
       "progress": "Pergunta {{current}} de {{total}}",
