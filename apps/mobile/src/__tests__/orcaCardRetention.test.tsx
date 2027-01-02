@@ -9,9 +9,9 @@ import { useFoldableExpandedState, __test_internals } from '@/session/expandedBl
 
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(),
   'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const card = source.statements.find(node => ts.isFunctionDeclaration(node)
-  && node.name?.text === 'OrcaCollabCard')!;
-const compiled = ts.transpileModule(card.getText(source), {
+const card = source.statements.filter(node => ts.isFunctionDeclaration(node)
+  && (node.name?.text === 'OrcaCollabCard' || node.name?.text === 'orcaCardBlockId'));
+const compiled = ts.transpileModule(card.map(node => node.getText(source)).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
 }).outputText;
 let generation = 1;

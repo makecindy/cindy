@@ -56,7 +56,7 @@ const icon = (name: string) => () => React.createElement('i', { 'data-icon': nam
 export function collaborationRenderer() {
   const state = { accountGeneration: 1 };
   const constants = ['AGENT_TASK_PROVIDER_LABEL', 'PI_SUBAGENT_MAX_TASKS_PER_CALL'].map(rendererConstant);
-  const functions = ['RenderItemView', 'AgentTaskCard', 'AgentTaskStatusIcon', 'buildAgentTaskMeta', 'piRequestedTaskCount', 'SubagentCard', 'CollabCardShell', 'FoldablePanel', 'Rail', 'OrcaCollabCard', 'agentTaskStatusLabel']
+  const functions = ['RenderItemView', 'AgentTaskCard', 'AgentTaskStatusIcon', 'buildAgentTaskMeta', 'piRequestedTaskCount', 'SubagentCard', 'CollabCardShell', 'FoldablePanel', 'Rail', 'OrcaCollabCard', 'orcaCardBlockId', 'agentTaskStatusLabel']
     .map(name => rendererFunction(name).getText(rendererSource));
   const declarations = [...constants, ...functions].join(String.fromCharCode(10));
   const bindings = { useId: React.useId, useMemo: React.useMemo, useState: React.useState, useEffect: React.useEffect, useCallback: React.useCallback, useContext: React.useContext, TurnTopAnchorReleaseContext: React.createContext(null), useTranslation, i18n, View, Text, useTheme: () => ({ colors: lightColors }),

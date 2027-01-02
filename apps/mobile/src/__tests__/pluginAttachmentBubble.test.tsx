@@ -1012,7 +1012,7 @@ it.each([false, true])('restores the nearest saved reading row present after reo
 
 it.each([
   'newer', 'unchanged', 'focused', 'before leaving', 'switch task', 'switch device', 'cached entry', 'user took over',
-  'native scroll', 'layout scroll', 'initial seek', 'raw refocus',
+  'native drag', 'same-size layout scroll', 'layout scroll', 'initial seek', 'raw refocus',
 ] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
   const { createRoot } = await import('react-dom/client');
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -1035,7 +1035,8 @@ it.each([
   bookmark.write({ anchor: { key: items[0].key, viewportOffset: 12 }, atEnd: false, readingTail: { clientId: old.clientId } });
   try {
     const latest = buildMobileMessageRenderItems([old, next]);
-    const nativeScroll = outcome === 'native scroll' || outcome === 'layout scroll' || outcome === 'initial seek';
+    const nativeScroll = outcome === 'native drag' || outcome === 'same-size layout scroll'
+      || outcome === 'layout scroll' || outcome === 'initial seek';
     const cachedEntry = outcome === 'cached entry' || outcome === 'user took over' || nativeScroll;
     const rawRefocus = outcome === 'raw refocus';
     let detailGeneration = 1;
@@ -1059,13 +1060,14 @@ it.each([
       nativeEvent: { contentSize: { height: 1600 }, layoutMeasurement: { height: 400 }, contentOffset: { y: 100 } },
     }));
     if (nativeScroll) {
-      const scroll = (y: number, height = 1600) => viewportHarness.list.onScroll({
+      const scrollEvent = (y: number, height = 1600) => ({
         nativeEvent: { contentSize: { height }, layoutMeasurement: { height: 400 }, contentOffset: { y } },
       });
-      await act(async () => scroll(250));
+      await act(async () => viewportHarness.list.onScroll(scrollEvent(250)));
       if (outcome !== 'initial seek') await act(async () => vi.advanceTimersByTime(1100));
       if (outcome === 'layout scroll') await act(async () => viewportHarness.list.onContentSizeChange(400, 1500));
-      await act(async () => scroll(150, outcome === 'layout scroll' ? 1500 : 1600));
+      if (outcome === 'native drag') await act(async () => viewportHarness.list.onScrollBeginDrag(scrollEvent(250)));
+      await act(async () => viewportHarness.list.onScroll(scrollEvent(150, outcome === 'layout scroll' ? 1500 : 1600)));
     }
     viewportHarness.scrollToEnd.mockClear();
     if (cachedEntry) {
@@ -1080,7 +1082,7 @@ it.each([
     }
     await render(true, outcome === 'unchanged' ? items : latest, outcome === 'focused' ? items[0].key : undefined);
     const advanced = rawRefocus || outcome === 'newer' || outcome === 'cached entry'
-      || outcome === 'layout scroll' || outcome === 'initial seek';
+      || outcome === 'same-size layout scroll' || outcome === 'layout scroll' || outcome === 'initial seek';
     expect(viewportHarness.scrollToEnd).toHaveBeenCalledTimes(advanced ? 1 : 0);
     expect(bookmark.read()?.atEnd).toBe(advanced);
     if (outcome === 'before leaving') expect(bookmark.read()?.readingTail?.clientId).toBe(next.clientId);
