@@ -182,7 +182,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   const immediateClaimAttempts = new Map<string, { attempts: number; requestedAt: string | null }>();
   let scheduledClaimRetry = createClaimRetryState();
   let claimRetryScheduleIds = new Set<string>();
+  let claimRetryGeneration = 0;
   const clearAllClaimRetries = () => {
+    claimRetryGeneration += 1;
     immediateClaimRetryAt = null;
     immediateClaimRetryDelay = SCHEDULE_TICK_MS;
     immediateClaimAttempts.clear();
@@ -470,19 +472,22 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       if (decision.counted && nextCapped.has(message.fromId)) {
         continue;
       }
+      const retryGen = claimRetryGeneration;
       const handledOk = await startHandling(message, decision.counted, decision.continuation)
         .then(() => true)
         .catch(error => {
           ports.warn('handle', error);
+          if (retryGen !== claimRetryGeneration) return false;
           if (isTransientHandleError(error)) {
             const usedScheduleWindow = scheduleDue && isScheduledCandidate;
             if (usedScheduleWindow) {
               scheduledTransientFailure = true;
               nextRetryScheduleIds.add(message.id);
             } else {
+              const latestTracked = immediateClaimAttempts.get(message.id);
               const priorAttempts =
-                trackedImmediate && trackedImmediate.requestedAt === requestedAt
-                  ? trackedImmediate.attempts
+                latestTracked && latestTracked.requestedAt === requestedAt
+                  ? latestTracked.attempts
                   : 0;
               const nextAttempts = priorAttempts + 1;
               immediateClaimAttempts.set(message.id, { attempts: nextAttempts, requestedAt });
@@ -598,6 +603,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
 
   function noteChanged(): void {
     if (disposed) return;
+    claimRetryGeneration += 1;
     immediateClaimRetryAt = null;
     immediateClaimRetryDelay = SCHEDULE_TICK_MS;
     immediateClaimAttempts.clear();
@@ -723,6 +729,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         break;
       case 'handle':
         await post(`/inbox/messages/${action.messageId}/request`, action.here ? { here: true } : {});
+        claimRetryGeneration += 1;
         immediateClaimAttempts.delete(action.messageId);
         immediateClaimRetryAt = null;
         immediateClaimRetryDelay = SCHEDULE_TICK_MS;
