@@ -32,8 +32,8 @@ export interface HostProviderInfoSources {
 export const HOST_PROVIDER_INFO_NOTES = {
   sources: '线路判断与桌面共用 providerInfoReadCore，这里只接 Host 已有的只读记录：供应商列表、订阅池视图、保存的用量、分组设置和组织额度。',
   notReady: '供应商配置还没就绪时不提供端口，插件得到 HOST_NOT_READY，不会把未就绪误报成找不到供应商。',
-  connected: '是否已连接以 Host 自己的供应商列表为准。列表显示未连接、但账号其实还没读过时，看保存的登录记录；没有记录、或上次检查失败，就回答未知，不说成未连接。',
-  accounts: '订阅账号只看已经读过的状态，不启动 Claude 或 Codex，不请求用量，也不等待。刷新由账号界面和任务负责。还没读过、也没有登录记录的账号，重新登录后还没确认的账号，以及上次检查失败的账号仍算候选，不把额度归到另一个账号上。',
+  connected: '是否已连接以 Host 自己的供应商列表为准，但有账号状态未知时除外：账号还没读过时，列表会退回去看本机的默认登录，可能把没确认过的账号说成已连接，也可能说成未连接。这时看保存的登录记录，仍不能确定就回答未知。',
+  accounts: '订阅账号只看已经读过的状态，不启动 Claude 或 Codex，不请求用量，也不等待。刷新由账号界面和任务负责。还没读过、也没有登录记录的账号，正在登录、重新登录后还没确认的账号，以及上次检查失败的账号仍算候选，不把额度归到另一个账号上。',
   account: '只回答默认登录的额度，其他账号的额度还没有接上。选中的是其他账号时额度不可用。',
   login: '保存的用量带有账号标识。只有与当前登录一致才使用，换过登录后不会报出上一个账号的额度。没有标识的记录无法核对，也不用。Codex 的标识来自供应商列表已在读的同一份登录状态，这里只取标识。',
   engines: '插件引擎只看已有状态。过期时不触发检查。',
@@ -83,24 +83,21 @@ async function readAccounts(providerId: string) {
   const { accounts } = await readDefaultSubscriptionPoolView(providerId, { localView: true, cachedOnly: true });
   return Promise.all(accounts.map(async account => {
     const info = known.get(account.id);
-    if (info?.unavailable || info === null && unconfirmed.has(account.id)) return { ...account, signedIn: null };
+    if (info?.unavailable || info?.signingIn && !info.authenticated || info === null && unconfirmed.has(account.id)) return { ...account, signedIn: null };
     return { ...account, signedIn: info === null ? await savedSignIn(ref.kind, account)
       : account.status === 'ready' || account.status === 'limited' };
   }));
 }
 
 async function readConnection({ id, connected }: ProviderView): Promise<boolean | null> {
-  if (connected) return true;
-  const kind = resolveSubscriptionPoolProvider(id)?.kind;
-  if (kind && !readPool(kind)) {
-    return id === 'anthropic' && !peekClaudeCliLoginStatus() && !isNativeProviderAuthRevoked('anthropic', { repair: false }) ? null : false;
-  }
   const live = activeHostSubscriptionAccounts();
-  const state = live?.connected(id);
-  if (!live || state || state === false && !live.unreadable(id)) return state ?? false;
-  const accounts = await readAccounts(id) ?? [];
-  if (accounts.some(account => account.signedIn)) return true;
-  return accounts.length > 0 && accounts.every(account => account.signedIn === false) ? false : null;
+  if (!live?.serves(id)) {
+    const unchecked = id === 'anthropic' && !readPool(id) && !peekClaudeCliLoginStatus() && !isNativeProviderAuthRevoked(id, { repair: false });
+    return connected || (unchecked ? null : false);
+  }
+  if (live.connected(id)) return true;
+  const signedIn = (await readAccounts(id) ?? []).filter(account => !account.apiKey).map(account => account.signedIn);
+  return signedIn.includes(true) || (signedIn.includes(null) ? null : connected);
 }
 
 function ownsDefaultLogin(kind: SubscriptionProvider, providerId: string): boolean {
