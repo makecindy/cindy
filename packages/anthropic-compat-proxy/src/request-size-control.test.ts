@@ -62,6 +62,17 @@ describe('request size control', () => {
     expect(classifyRequestSizeError(nested('Image count 7 exceeds limit 4 per request.', '400')))
       .toEqual({ kind: 'image-count', limitCount: 4 });
     expect(classifyRequestSizeError('Image count 7 exceeds limit 4 per minute.')).toEqual({ kind: 'other' });
+    expect(classifyRequestSizeError(nested('请求中的图片数量超过上限（最多 50 张，当前 51 张）', '400')))
+      .toEqual({ kind: 'image-count', limitCount: 50 });
+    expect(classifyRequestSizeError('请求中的图片数量超过上限(最多 50 张, 当前 51 张)'))
+      .toEqual({ kind: 'image-count', limitCount: 50 });
+    expect(classifyRequestSizeError('请求中的图片数量超过上限（当前 51 张，最多 50 张）'))
+      .toEqual({ kind: 'image-count', limitCount: 50 });
+    expect(classifyRequestSizeError('请求中的图片数量超过上限（每分钟最多 50 张）')).toEqual({ kind: 'other' });
+    expect(classifyRequestSizeError('请求中的图片数量超过上限（最多 50 张/分钟，当前 51 张）')).toEqual({ kind: 'other' });
+    expect(classifyRequestSizeError('请求中的图片数量超过上限（最多 50 张每分钟，当前 51 张）')).toEqual({ kind: 'other' });
+    expect(classifyRequestSizeError('请求中的图片数量超过上限（最多 50 张，每分钟）')).toEqual({ kind: 'other' });
+    expect(classifyRequestSizeError('请求中的图片数量超过上限（最多 0 张，当前 51 张）')).toEqual({ kind: 'other' });
     expect(classifyRequestSizeError(nested('The request exceeds the maximum allowed size.', '413')))
       .toEqual({ kind: 'request-too-large' });
     expect(classifyRequestSizeError('{"error":"Request size is too large. Max size is 100 MB"}'))
