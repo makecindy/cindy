@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   profiles: [] as Array<{ id: string; name: string; invitation: { stage: string } }>,
 }));
 vi.mock('@/state/newMakerDraft', () => ({
+  getNewBotDefaultPermissionPreference: () => 'auto',
   getDraftForPreferenceSync: () => ({
     vendor: 'codex',
     lastByVendor: { codex: { providerId: 'openai', model: mocks.defaultModel } },

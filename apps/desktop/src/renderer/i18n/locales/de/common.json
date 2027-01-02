@@ -2480,6 +2480,9 @@
     }
   },
   "settings": {
+    "newBotDefaults": {
+      "title": "Standardberechtigung für neue Freunde"
+    },
     "newChatDefaults": {
       "followLast": "Letzte Auswahl verwenden",
       "title": "Standardberechtigung für neue Aufgaben"

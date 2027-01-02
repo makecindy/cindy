@@ -154,6 +154,7 @@ export interface NewMakerDraft {
   modelChosenByVendor: Partial<Record<MakerVendor, boolean>>;
   defaultTupleCustomized: boolean;
   newChatDefaultPermissionMode?: 'auto' | 'bypassPermissions' | null;
+  newBotDefaultPermissionMode?: 'auto' | 'bypassPermissions' | null;
   permissionMode: PermissionMode | null;
   defaultTupleSelectionCustomized: boolean;
   pluginModel: { pluginId: string; modelId: string } | null;
@@ -240,6 +241,12 @@ export function getDraftPermissionPreference(
   draft: Pick<NewMakerDraft, 'permissionMode' | 'newChatDefaultPermissionMode'>,
 ): PermissionMode {
   return draft.newChatDefaultPermissionMode ?? draft.permissionMode ?? 'auto';
+}
+
+export function getNewBotDefaultPermissionPreference(
+  draft: Pick<NewMakerDraft, 'newBotDefaultPermissionMode'> = currentDraft,
+): 'auto' | 'bypassPermissions' {
+  return draft.newBotDefaultPermissionMode === 'bypassPermissions' ? 'bypassPermissions' : 'auto';
 }
 
 const MAX_PROJECT_WORKTREE_PREFS = 200;
@@ -351,6 +358,7 @@ function makeDefault(): NewMakerDraft {
     modelChosenByVendor: {},
     defaultTupleCustomized: false,
     newChatDefaultPermissionMode: null,
+    newBotDefaultPermissionMode: null,
     permissionMode: null,
     defaultTupleSelectionCustomized: false,
     pluginModel: null,
@@ -456,6 +464,9 @@ function sanitize(raw: unknown): NewMakerDraft {
   const newChatDefaultPermissionMode =
     r.newChatDefaultPermissionMode === 'auto' || r.newChatDefaultPermissionMode === 'bypassPermissions'
       ? r.newChatDefaultPermissionMode : null;
+  const newBotDefaultPermissionMode =
+    r.newBotDefaultPermissionMode === 'auto' || r.newBotDefaultPermissionMode === 'bypassPermissions'
+      ? r.newBotDefaultPermissionMode : null;
   const sanitizeVendorPrefs = (p: Partial<VendorPrefs> | undefined, v: MakerVendor): VendorPrefs => {
     const fallback = { ...defaultVendorPrefs(v), permissionMode: newChatDefaultPermissionMode ?? 'auto' };
     const permissionModeCustomized = p?.permissionModeCustomized === true ||
@@ -600,6 +611,7 @@ function sanitize(raw: unknown): NewMakerDraft {
     modelChosenByVendor,
     defaultTupleCustomized,
     newChatDefaultPermissionMode,
+    newBotDefaultPermissionMode,
     permissionMode,
     defaultTupleSelectionCustomized,
     pluginModel: sanitizePluginModel(r.pluginModel),
@@ -738,6 +750,7 @@ type StoredDefaultTuplePreference = Pick<
   | 'sourcePinned'
   | 'modelChosenByVendor'
   | 'newChatDefaultPermissionMode'
+  | 'newBotDefaultPermissionMode'
   | 'permissionMode'
   | 'defaultTupleCustomized'
   | 'defaultTupleSelectionCustomized'
@@ -762,6 +775,7 @@ function defaultTuplePreferenceOf(draft: NewMakerDraft): StoredDefaultTuplePrefe
     sourcePinned: draft.sourcePinned,
     modelChosenByVendor: draft.modelChosenByVendor,
     newChatDefaultPermissionMode: draft.newChatDefaultPermissionMode ?? null,
+    newBotDefaultPermissionMode: draft.newBotDefaultPermissionMode ?? null,
     permissionMode: draft.permissionMode ?? null,
     defaultTupleCustomized: draft.defaultTupleCustomized,
     defaultTupleSelectionCustomized: draft.defaultTupleSelectionCustomized,
@@ -1480,6 +1494,17 @@ export function setNewChatDefaultPermissionMode(mode: PermissionMode | null): vo
   recordHostDefaultsImportAction(() => setNewChatDefaultPermissionMode(mode));
 }
 
+export function setNewBotDefaultPermissionMode(mode: 'auto' | 'bypassPermissions' | null): void {
+  if (mode !== null && mode !== 'auto' && mode !== 'bypassPermissions') return;
+  rebaseStoredDefaultTuplePreference();
+  currentDraft = {
+    ...currentDraft,
+    newBotDefaultPermissionMode: mode === 'bypassPermissions' ? 'bypassPermissions' : null,
+  };
+  scheduleWrite({ preserveStoredDefaultTuplePreference: false });
+  emit();
+}
+
 export function setDraftPermissionMode(mode: PermissionMode): void {
   if (!isSharedPermissionMode(mode)) return;
   rebaseStoredDefaultTuplePreference();
@@ -1517,6 +1542,7 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   rebaseStoredDefaultTuplePreference();
   const normalizedPatch: Partial<NewMakerDraft> = { ...patch };
   delete normalizedPatch.newChatDefaultPermissionMode;
+  delete normalizedPatch.newBotDefaultPermissionMode;
   delete normalizedPatch.worktreeEnabled;
   delete normalizedPatch.worktreeMode;
   delete normalizedPatch.worktreeOnDemandByProject;

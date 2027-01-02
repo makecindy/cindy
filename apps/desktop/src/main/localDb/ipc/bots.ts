@@ -86,6 +86,7 @@ import { readBotResponsibilityScope } from '../../maker-ipc/botTaskCreation.js';
 import { resolveTeammateModelSelections, validateTaskModel } from '../../maker-ipc/appDefaultModelControl.js';
 import { registerRuntimeSettingsSection } from '../../app-settings/runtime.js';
 import { createTeammateDefaultModelSettingsSection } from '../../maker-ipc/teammateDefaultModelSettings.js';
+import { getNewBotDefaultPermissionMode } from '../../maker-host/newMakerDefaultsCache.js';
 import {
   activeOwnerScopeKey,
   isAppSessionBoundaryPending,
@@ -733,7 +734,7 @@ async function defaultNewBotCapabilities(): Promise<Record<string, unknown>> {
     mcpMode: 'inherit',
     mcpServers: [],
     memory: true,
-    permissions: 'auto',
+    permissions: getNewBotDefaultPermissionMode() === 'bypassPermissions' ? 'trusted' : 'auto',
   };
 }
 
