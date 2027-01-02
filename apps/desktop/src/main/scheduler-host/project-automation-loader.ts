@@ -360,10 +360,14 @@ export class ProjectAutomationLoader {
   async deleteProjectSchedules(workingDir: string, cleanup?: {
     assertCurrent(): void;
     finish(): Promise<void>;
+  }, options?: {
+    includeUserSchedules?: boolean;
   }): Promise<number> {
     return this.serializeProjectMutation(workingDir, async () => {
       cleanup?.assertCurrent();
-      const existing = await this.projectSchedulesIn(workingDir, { includeUserSchedules: cleanup !== undefined });
+      const existing = await this.projectSchedulesIn(workingDir, {
+        includeUserSchedules: options?.includeUserSchedules ?? cleanup !== undefined,
+      });
       for (const schedule of existing) {
         cleanup?.assertCurrent();
         await this.deps.scheduler.delete(schedule.id);

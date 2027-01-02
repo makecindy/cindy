@@ -39,6 +39,8 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
   deleteBotProfileAndDetachSessionsInDb: vi.fn(),
 }));
 
+vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+
 vi.mock('../botRemoteResourceInvalidation.js', () => ({
   broadcastBotRemoteResourceChanged: h.broadcastRemoteResourceChanged,
 }));
@@ -48,7 +50,9 @@ vi.mock('../botProfileFolder.js', async (importOriginal) => ({
   removeBotProfileFolder: vi.fn(),
 }));
 
-import { createBotLifecycleService } from '../botLifecycleService.js';
+import { ipcMain } from 'electron';
+import { createBotLifecycleService, registerBotLifecycleHandlers, runRegisteredBotLifecycleAction } from '../botLifecycleService.js';
+import { MAKER_INVOKE } from '../channels.js';
 import { removeBotProfileFolder } from '../botProfileFolder.js';
 import { hydrateBotProfileRuntime } from '../botProfileRuntime.js';
 import { requestWorkspaceMove, workspaceMoveStatus } from '../../workspace-migration/service.js';
@@ -1103,6 +1107,75 @@ describe('Bot lifecycle coordinator', () => {
     } finally {
       sqlite.close();
       await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("marks explicitDiscardLocalProject only for raw IPC boolean false and never for omitted, undefined, non-boolean, true, pre-filled legacy callers, or rollback", async () => {
+    const cases: Array<{
+      label: string;
+      via: "ipc" | "legacy-prefill";
+      raw: Record<string, unknown>;
+      expectExplicitDiscard: boolean;
+      expectCalled: boolean;
+      rollback?: boolean;
+    }> = [
+      { label: "ipc explicit false", via: "ipc", raw: { keepLocalProject: false }, expectExplicitDiscard: true, expectCalled: true },
+      { label: "ipc explicit true", via: "ipc", raw: { keepLocalProject: true }, expectExplicitDiscard: false, expectCalled: true },
+      { label: "ipc omitted", via: "ipc", raw: {}, expectExplicitDiscard: false, expectCalled: true },
+      { label: "ipc undefined", via: "ipc", raw: { keepLocalProject: undefined }, expectExplicitDiscard: false, expectCalled: true },
+      { label: "ipc non-boolean string", via: "ipc", raw: { keepLocalProject: "false" }, expectExplicitDiscard: false, expectCalled: true },
+      { label: "ipc non-boolean zero", via: "ipc", raw: { keepLocalProject: 0 }, expectExplicitDiscard: false, expectCalled: true },
+      { label: "ipc non-boolean null", via: "ipc", raw: { keepLocalProject: null }, expectExplicitDiscard: false, expectCalled: true },
+      { label: "legacy pre-filled false", via: "legacy-prefill", raw: { keepLocalProject: false }, expectExplicitDiscard: false, expectCalled: true },
+      { label: "ipc rollback", via: "ipc", raw: { keepLocalProject: false }, expectExplicitDiscard: false, expectCalled: false, rollback: true },
+    ];
+
+    for (const c of cases) {
+      sqlite.close();
+      sqlite = createDatabase();
+      h.db = drizzle(sqlite);
+      const onDeleted = vi.fn();
+      const deleteStub = vi.fn(deleteProfileAndDetachSessions.getMockImplementation()!);
+      if (c.rollback) deleteStub.mockRejectedValueOnce(new Error("rolled back"));
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "cindy-explicit-discard-"));
+      const owner = path.join(root, "owner");
+      await fs.mkdir(path.join(owner, "bots", "bot-1", "workspace"), { recursive: true });
+      vi.spyOn(appSessionState, "ownerScopedUserDataPath").mockReturnValue(owner);
+      vi.mocked(removeBotProfileFolder).mockImplementation(() => fs.rm(path.join(owner, "bots", "bot-1"), { recursive: true, force: true }));
+      vi.mocked(ipcMain.handle).mockClear();
+      registerBotLifecycleHandlers({
+        maker: { closeSession } as unknown as Maker,
+        withTaskInputSuspended: async (_ids, work) => work(),
+        deleteProfileAndDetachSessions: deleteStub,
+        now: () => 10,
+        onDeleted,
+      });
+      const call = vi.mocked(ipcMain.handle).mock.calls.find(([ch]) => ch === MAKER_INVOKE.BOT_LIFECYCLE_ACTION);
+      expect(call, c.label).toBeDefined();
+      const handler = call![1] as (_event: unknown, raw: unknown) => Promise<unknown>;
+      try {
+        const exec = c.via === "ipc"
+          ? handler({}, { botId: "bot-1", action: "delete", confirmName: "Helper", ...c.raw })
+          : runRegisteredBotLifecycleAction(
+              { botId: "bot-1", action: "delete", confirmName: "Helper", ...c.raw } as import("../../../shared/botLifecycle.js").BotLifecycleActionRequest,
+              async () => {},
+            );
+        if (c.rollback) {
+          await expect(exec).rejects.toThrow("rolled back");
+        } else {
+          await exec;
+        }
+        if (!c.expectCalled) {
+          expect(onDeleted, c.label).not.toHaveBeenCalled();
+        } else {
+          expect(onDeleted, c.label).toHaveBeenCalledTimes(1);
+          const ctx = onDeleted.mock.calls[0][2];
+          expect(ctx.explicitDiscardLocalProject, c.label).toBe(c.expectExplicitDiscard);
+        }
+      } finally {
+        vi.mocked(removeBotProfileFolder).mockReset();
+        await fs.rm(root, { recursive: true, force: true });
+      }
     }
   });
 });

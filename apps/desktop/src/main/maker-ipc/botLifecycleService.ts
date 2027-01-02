@@ -143,6 +143,6 @@ export function registerBotLifecycleHandlers(deps: BotLifecycleServiceDeps): voi
           ? body.worktreeDisposition
           : undefined,
       keepTaskHistory: typeof body.keepTaskHistory === 'boolean' ? body.keepTaskHistory : undefined,
-    });
+    }, undefined, body.keepLocalProject === false ? { explicitDiscardLocalProject: true } : undefined);
   });
 }

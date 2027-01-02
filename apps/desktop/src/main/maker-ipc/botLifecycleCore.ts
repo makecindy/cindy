@@ -21,6 +21,7 @@ import { readSkippedImportAutomationRestoreWarnings } from '../bot-import/import
 
 export interface BotDeletedContext {
   keepLocalProject: boolean;
+  explicitDiscardLocalProject?: boolean;
   retainedProjectDir: string | null;
   skipCloudRetire?: boolean;
   expectedActorId?: string;
@@ -29,6 +30,7 @@ export interface BotDeletedContext {
 export interface BotLifecycleRunOptions {
   skipCloudRetire?: boolean;
   expectedActorId?: string;
+  explicitDiscardLocalProject?: boolean;
 }
 
 export interface BotLifecycleCorePorts {
@@ -425,6 +427,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
           }
           await deps.onDeleted?.(request.botId, assertOwnerUnchanged, {
             keepLocalProject: deletion.keepLocalProject,
+            explicitDiscardLocalProject: !deletion.keepLocalProject && options?.explicitDiscardLocalProject === true,
             retainedProjectDir,
             skipCloudRetire: options?.skipCloudRetire,
             ...(options?.expectedActorId ? { expectedActorId: options.expectedActorId } : {}),
