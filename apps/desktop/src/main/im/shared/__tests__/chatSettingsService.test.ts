@@ -36,9 +36,9 @@ let db: ReturnType<typeof drizzle>;
 vi.mock('../../../localDb/client/current', () => ({ getDbClient: () => ({ drizzle: db }) }));
 
 const { encodeFeishuLaneUserId, encodeWecomGroupLane } = await import('@cindy/im');
-const { botProfiles, botSessionLinks, messages, sessions } = await import('../../../localDb/schema');
+const { botProfiles, botProfileVersions, botSessionLinks, messages, sessions } = await import('../../../localDb/schema');
 const { IM_CHAT_COMPANION_MEMBER_GATE_INTRODUCED_AT, parseImChatSettingsPatch } = await import('../../../../shared/imChatSettings');
-const { imChatRouteOverride, withImChatOverrides } = await import('../chatOverrides');
+const { imChatRouteOverride, readCompanionImChatModel, withImChatOverrides } = await import('../chatOverrides');
 const { listImChatSettingsForUi, saveImChatSettings, resumeImChatMembers, ImChatSettingsError } =
   await import('../chatSettingsService');
 const { projectToken } = await import('../projectToken');
@@ -85,7 +85,7 @@ beforeEach(async () => {
   projectDir = path.join(h.root, 'project-a');
   h.projects = [{ workingDir: projectDir, displayName: 'project-a', latestActivityMs: 1 }];
   const raw = new Database(':memory:');
-  raw.exec([botProfiles, sessions, botSessionLinks, messages].map(createTableSql).join(';'));
+  raw.exec([botProfiles, botProfileVersions, sessions, botSessionLinks, messages].map(createTableSql).join(';'));
   db = drizzle(raw);
   __testing.resetCache();
   storeTesting.resetCache();
@@ -98,6 +98,55 @@ afterEach(async () => {
 });
 
 describe('im chat settings service', () => {
+  it('reads the live companion default after upgrading a Telegram profile and keeps effort independent', async () => {
+    const { createBotModelChainStore } = await import('../../../maker-host/bot-model-chain-settingsCore');
+    const store = createBotModelChainStore({
+      legacyUserDataDir: () => h.root, readProviders: async () => [], availableAgents: () => new Set(),
+      modelVisibilityOverride: () => undefined, log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const old = { harness: 'codex', model: 'snapshot', modelGroup: 'previous', providerId: 'old', effort: 'high' };
+    const profile = { modelChain: [old], modelChainOverride: null, modelOverride: null };
+    const options = { rootPath: h.root };
+    const current = { harness: 'pi', model: 'current', providerId: 'new', effort: 'medium', modelGroup: 'live-group' };
+    await store.writeBotModelChainSettings([current], options);
+    await db.insert(botProfiles).values({ id: 'b', displayName: 'Example', createdAt: 1, updatedAt: 1 });
+    await db.insert(botProfileVersions).values({ id: 'v', botId: 'b', version: 1, createdAt: 1, capabilitiesJson: JSON.stringify(profile) });
+    const unregister = registerBotImChatSourceResolver(() => ({
+      botId: () => 'tg-demo', connected: () => true, companionBotId: () => 'b',
+      known: async () => [{ chatId: '-10099', name: 'Example', avatarUrl: null, kind: 'group' as const }],
+    }));
+    const connectionId = '0000000000c1';
+    const list = () => listImChatSettingsForUi('telegram', {
+      connectionId, readCompanionRoute: async config => (await store.readEffectiveBotModelChain(config, options))[0] ?? null,
+    });
+    const lane = () => readCompanionImChatModel('b', 'channel', 'im:telegram:tg-demo:g:-10099');
+    try {
+      const first = await list();
+      expect(first.chats.map(c => c.route)).toEqual([null, null]);
+      expect(first.companionDefaults?.route).toMatchObject({ agentKind: 'pi', model: 'current', providerId: 'new', modelGroup: 'live-group' });
+      const patch = parseImChatSettingsPatch({ route: null, inheritedEffort: 'low' });
+      await saveImChatSettings('telegram', '-10099', patch, null, undefined, connectionId);
+      await saveImChatSettings('telegram', '-10099', { permissionMode: 'ask' }, null, undefined, connectionId);
+      storeTesting.resetCache();
+      expect(lane()).toEqual({ route: null, inheritedEffort: 'low' });
+      await store.writeBotModelChainSettings([{ ...current, model: 'next', modelGroup: 'next-group' }], options);
+      const next = await list();
+      expect(next.companionDefaults?.route?.model).toBe('next');
+      expect(next.chats[1]).toMatchObject({ route: null, inheritedEffort: 'low' });
+      await saveImChatSettings('telegram', '-10099', { route: null }, null, undefined, connectionId);
+      expect(lane().inheritedEffort).toBeUndefined();
+      const stale = { agentKind: 'codex', providerId: 'old', model: 'old', agentDeviceId: null, effort: 'high', modelGroup: 'removed' } as const;
+      await saveImChatSettings('telegram', '-10099', { route: stale }, null, undefined, connectionId);
+      expect((await list()).chats[1]?.route).toBeNull();
+      expect(lane().route?.modelGroup).toBe('removed');
+      await saveImChatSettings('telegram', '-10099', { route: { ...stale, modelGroup: null } }, null, undefined, connectionId);
+      expect((await list()).chats[1]?.route?.model).toBe('old');
+      expect(() => parseImChatSettingsPatch({ inheritedEffort: 'invalid' })).toThrow('IM_CHAT_SETTINGS_INVALID');
+    } finally {
+      unregister();
+    }
+  });
+
   it('stores quoted video opt-in for one Feishu group without changing member access', async () => {
     fakeIm(async () => ({ items: [] }));
     expect(() => parseImChatSettingsPatch({ receiveTopicVideos: 'true' })).toThrow('IM_CHAT_SETTINGS_INVALID');

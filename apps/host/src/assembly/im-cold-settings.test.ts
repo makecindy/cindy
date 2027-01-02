@@ -1324,6 +1324,20 @@ test('Host im-chat-settings v3 supports memberPermission, groupActivation, conne
   assert.equal('memberPermission' in v2Chat, false);
   assert.equal('groupActivation' in v2Chat, false);
 
+  const saveEffort = await f.primaryDoc.call('maker:im-chat-settings:set:v4', [
+    'imessage', 'any;+;group-alpha', { route: null, inheritedEffort: 'low' }, 'Family Chat', 'a1b2c3d4e5f6',
+  ]);
+  assert.equal(saveEffort.status, 200, JSON.stringify(saveEffort.body));
+  assert.equal((saveEffort.body.result as ChatEffort).inheritedEffort, 'low');
+  type ChatEffort = { inheritedEffort?: string; route: unknown };
+  const readEffort = async () => {
+    const result = await f.primaryDoc.call('maker:im-chat-settings:list:v4', ['imessage', { connectionId: 'a1b2c3d4e5f6' }]);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    const row = (result.body.result as { chats: ChatEffort[] }).chats[1]!;
+    assert.equal(row.inheritedEffort, 'low');
+    assert.equal(row.route, null);
+  };
+  await readEffort();
   const setImsgV3 = await f.primaryDoc.call('maker:im-chat-settings:set:v3', [
     'imessage',
     'any;+;group-alpha',
@@ -1347,6 +1361,7 @@ test('Host im-chat-settings v3 supports memberPermission, groupActivation, conne
     memberLimit: 10,
   });
 
+  await readEffort();
   const listImsgV3 = await f.primaryDoc.call('maker:im-chat-settings:list:v3', [
     'imessage',
     { refresh: false, connectionId: 'a1b2c3d4e5f6' },

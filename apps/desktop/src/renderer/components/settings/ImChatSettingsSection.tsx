@@ -92,6 +92,7 @@ function hasOverrides(chat: ImChatSettingsView): boolean {
   return Boolean(
     chat.project ||
     chat.route ||
+    chat.inheritedEffort ||
     chat.permissionMode ||
     chat.members ||
     chat.receiveTopicVideos ||
@@ -140,7 +141,7 @@ function resolveChatDefaults(
   const baseRoute = isCompanion
     ? (list.companionDefaults?.route ?? (defaults ? channelRoute(defaults) : FALLBACK_ROUTE))
     : (defaults ? channelRoute(defaults) : FALLBACK_ROUTE);
-  const inheritedRoute = followedProject
+  const inheritedRoute = !isCompanion && followedProject
     ? (followedProject.route ?? { ...baseRoute, model: '' })
     : baseRoute;
   const fallbackPermission: ImDefaultPermissionMode = isCompanion
@@ -504,7 +505,7 @@ function statusOf(
   const memberAll = chat.members && !chat.membersPaused && chat.memberPermission === 'all';
   const parts = [
     chat.project ? (chat.project.available ? chat.project.name : t(`${K}.project.missing`, { name: chat.project.name })) : null,
-    chat.route || chat.permissionMode || chat.receiveTopicVideos ? t(`${K}.statusCustom`) : null,
+    chat.route || chat.inheritedEffort || chat.permissionMode || chat.receiveTopicVideos ? t(`${K}.statusCustom`) : null,
     chat.groupActivation === 'always' ? t(`${K}.groupActivation.alwaysChip`) : null,
     chat.members
       ? t(chat.membersPaused ? `${K}.members.pausedChip` : memberAll ? `${K}.members.allChip` : `${K}.members.chip`)
@@ -549,7 +550,9 @@ function ChatRow({
   const { t, i18n } = useTranslation();
   const setting = channel === 'feishu' ? imBotSettings.feishuGroups : channel === 'imessage' ? imBotSettings.imBot : imBotSettings[channel];
   const resolved = resolveChatDefaults(channel, chat, list, defaults, isCompanion);
-  const route = chat.route ?? resolved.inheritedRoute;
+  const route = chat.route ?? (chat.inheritedEffort
+    ? { ...resolved.inheritedRoute, effort: chat.inheritedEffort }
+    : resolved.inheritedRoute);
   const permissionLabel = (mode: string) => {
     const key = `newChat.permissionSelector.modes.${route.agentKind}.${mode}.label`;
     return i18n?.exists?.(key) ? t(key) : mode;
@@ -865,7 +868,7 @@ function ChatEditor({
           } : undefined}
           fallbackOption={{
             active: !customizedRoute,
-            label: followedProject
+            label: !isCompanion && followedProject
               ? t(`${K}.model.followProject`, { project: followedProject.name })
               : t(isCompanion ? `${K}.model.followCompanion` : `${K}.model.followDefault`),
             badge: t('newChat.modelSelector.follow.badgeDefault'),
@@ -901,7 +904,10 @@ function ChatEditor({
           effort={route.effort}
           onModelChange={(modelId) => saveRoute({ ...route, model: modelId, modelGroup: null })}
           onEffortChange={(effort) => {
-            if (!isImDefaultEffort(effort) || (customizedRoute && effort === route.effort)) return;
+            if (!isImDefaultEffort(effort) || effort === route.effort) return;
+            if (isCompanion && !customizedRoute) {
+              return onSave({ route: null, ...(effort !== resolved.inheritedRoute.effort ? { inheritedEffort: effort } : {}) });
+            }
             return saveRoute({ ...route, effort });
           }}
           onProviderChange={(providerId, modelId, reconciledEffort) =>

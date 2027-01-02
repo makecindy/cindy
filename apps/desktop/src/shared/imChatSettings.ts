@@ -76,6 +76,7 @@ export interface ImChatSettingsView {
     config: { route: ImChatRoute | null; permissionMode: ImDefaultPermissionMode | null } | null;
   } | null;
   route: ImChatRoute | null;
+  inheritedEffort?: ImDefaultEffort;
   permissionMode: ImDefaultPermissionMode | null;
   members: boolean;
   memberPermission?: ImChatMemberPermission;
@@ -105,6 +106,7 @@ export interface ImChatSettingsList {
 export interface ImChatSettingsPatch {
   projectToken?: string | null;
   route?: ImChatRoute | null;
+  inheritedEffort?: ImDefaultEffort;
   permissionMode?: ImDefaultPermissionMode | null;
   members?: boolean;
   memberPermission?: ImChatMemberPermission;
@@ -209,6 +211,10 @@ export function parseImChatSettingsPatch(value: unknown): ImChatSettingsPatch {
       if (!route) throw new Error('IM_CHAT_SETTINGS_INVALID');
       patch.route = route;
     }
+  }
+  if ('inheritedEffort' in raw) {
+    if (patch.route !== null || !isImDefaultEffort(raw.inheritedEffort)) throw new Error('IM_CHAT_SETTINGS_INVALID');
+    patch.inheritedEffort = raw.inheritedEffort;
   }
   if ('permissionMode' in raw) {
     if (raw.permissionMode === null) patch.permissionMode = null;

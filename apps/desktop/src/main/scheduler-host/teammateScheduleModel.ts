@@ -15,7 +15,8 @@ export async function resolveTeammateScheduleModel(schedule: Pick<Schedule, 'sou
   const fields = routeModelFields(route);
   if (!fields || !fields.model?.trim())
     throw new Error('schedule route unavailable: buddy primary model route is incomplete');
-  return { agentKind: fields.agentKind, model: fields.model, modelAgentKind: fields.agentKind,
+  return { ...(route.modelGroup ? { modelGroup: route.modelGroup } : {}),
+    agentKind: fields.agentKind, model: fields.model, modelAgentKind: fields.agentKind,
     modelAgentDeviceId: fields.agentDeviceId ?? '',
     agentDeviceId: fields.agentDeviceId, providerId: fields.providerId,
     effort: fields.effort, fastMode: fields.fastMode ?? false };

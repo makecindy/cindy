@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { normalizeBotModelChain, selectBotFallbackRoute, nextBotModelRoute, botModelRouteRuntimeKey, type BotModelRoute } from '../../../shared/botModelChain';
 import type { ModelGroupRoute, ModelGroupsConfig } from '../../../shared/modelGroups';
-import { botModelGroupsSignature, expandBotModelGroups } from '../botRoutes';
+import { botModelGroupsSignature, expandBotModelGroups, resolveBotLaneSelection } from '../botRoutes';
 
 const plain = (model: string, extra: Partial<BotModelRoute> = {}): BotModelRoute =>
   ({ harness: 'codex', model, providerId: 'xd', effort: '', fastMode: false, ...extra });
@@ -20,27 +20,40 @@ const night: ModelGroupRoute = { id: 'n', name: 'Night', strategy: 'order', cand
 const config: ModelGroupsConfig = { routes: [group] };
 const NOW = new Date(2026, 10, 20, 10).getTime();
 
+it('falls back from a deleted chat route to the live buddy without treating a fixed choice as a retry list', async () => {
+  const live = plain('current', { effort: 'high', modelGroup: 'g' });
+  const read = async () => ({ chain: [live], followsCindyDefault: true });
+  const removed = plain('retired', { modelGroup: 'removed' });
+  const result = await resolveBotLaneSelection(removed, undefined, () => config, read);
+  expect(result).toMatchObject({ chain: [live], followsCindyDefault: true, fixed: false });
+  expect((await resolveBotLaneSelection(null, 'low', () => config, read)).chain).toEqual([{ ...live, effort: 'low' }]);
+  expect(live.effort).toBe('high');
+  const fixed = plain('chosen');
+  const saved = await resolveBotLaneSelection(fixed, undefined, () => config, async () => { throw new Error('no profile lookup'); });
+  expect(saved).toEqual({ chain: [fixed], followsCindyDefault: false, inheritedEffort: undefined, fixed: true });
+});
+
 const view = (chain: BotModelRoute[]) => chain.map((route) => [route.model, route.agentDeviceId ?? null, route.modelGroup ?? null, route.effort]);
 
 describe('model groups in a companion model chain', () => {
   const saved = [plain('z', { modelGroup: 'g' }), plain('d'), plain('e'), plain('f'), plain('g2'), plain('h')];
   const expanded = expandBotModelGroups(saved, config, NOW);
 
-  it('expands a group into its enabled sources, then the saved model; keeps location and effort; never cut at five', () => {
+  it('expands only live members, preserves location and effort and does not cut at five', () => {
     expect(view(expanded)).toEqual([
-      ['a', null, 'g', 'high'], ['b', 'mac-2', 'g', 'high'], ['c', null, 'g', 'high'], ['z', null, 'g', ''],
+      ['a', null, 'g', 'high'], ['b', 'mac-2', 'g', 'high'], ['c', null, 'g', 'high'],
       ['d', null, null, ''], ['e', null, null, ''], ['f', null, null, ''], ['g2', null, null, ''], ['h', null, null, ''],
     ]);
   });
 
   it.each([
     { from: 'b', visited: [], next: 'c' },
-    { from: 'c', visited: [], next: 'z' },
+    { from: 'c', visited: [], next: 'a' },
     { from: 'z', visited: [], next: 'a' },
-    { from: 'c', visited: ['a', 'b', 'z'], next: 'd' },
+    { from: 'c', visited: ['a', 'b'], next: 'd' },
     { from: 'h', visited: [], next: null },
   ])('after $from (tried $visited) the next source is $next', ({ from, visited, next }) => {
-    const current = expanded.find((route) => route.model === from)!;
+    const current = expanded.find((route) => route.model === from) ?? plain(from);
     const keys = visited.map((model) => botModelRouteRuntimeKey(expanded.find((route) => route.model === model)!));
     expect(nextBotModelRoute(expanded, current, keys)?.model ?? null).toBe(next);
   });
@@ -72,7 +85,7 @@ describe('model groups in a companion model chain', () => {
   it('tries the group a time-of-day exception switched to first, then the original group', () => {
     const withHours: ModelGroupsConfig = { routes: [{ ...group, exceptions: [{ when: { type: 'hours', from: 9, to: 12 }, use: { type: 'route', routeId: 'n' } }] }, night] };
     expect(view(expandBotModelGroups([plain('z', { modelGroup: 'g' })], withHours, NOW)).map(([model]) => model))
-      .toEqual(['n1', 'a', 'b', 'c', 'z']);
+      .toEqual(['n1', 'a', 'b', 'c']);
   });
 
   it('still tries the rest of a group a time-of-day exception can switch to after the window ends', () => {
@@ -87,10 +100,21 @@ describe('model groups in a companion model chain', () => {
   });
 
   it.each([
-    { name: 'a deleted group', groups: { routes: [] }, first: plain('saved') },
-    { name: 'a group with every source turned off', groups: { routes: [{ ...group, candidates: group.candidates.map((item) => ({ ...item, off: true })) }] }, first: plain('saved', { modelGroup: 'g' }) },
-  ])('runs the saved model for $name', ({ groups, first }) => {
-    expect(expandBotModelGroups([plain('saved', { modelGroup: 'g' }), plain('d')], groups, NOW)).toEqual([first, plain('d')]);
+    { name: 'a deleted group', groups: { routes: [] } },
+    { name: 'a group with every source turned off', groups: { routes: [{ ...group, candidates: group.candidates.map(item => ({ ...item, off: true })) }] } },
+  ])('skips the snapshot of $name without losing a separate choice', ({ groups }) => {
+    expect(expandBotModelGroups([plain('saved', { modelGroup: 'g' }), plain('d')], groups, NOW)).toEqual([plain('d')]);
+  });
+
+  it.each([true, false])('does not retry a previously picked source after removal or disabling (removed=%s)', removed => {
+    const saved = plain('same-model', { providerId: 'old', modelGroup: 'g', agentDeviceId: 'other-device' });
+    const current = plain('same-model', { providerId: 'active', modelGroup: 'g' });
+    const active = { agentKind: 'codex', providerId: current.providerId!, model: current.model } as const;
+    const inactive = { ...active, providerId: 'old', agentDeviceId: 'other-device', off: true };
+    const routes = [{ ...group, candidates: removed ? [active] : [active, inactive] }];
+    const chain = expandBotModelGroups([saved], { routes }, NOW);
+    expect(chain).toEqual([{ ...current, effort: 'high' }]);
+    expect(selectBotFallbackRoute(chain, current, [], null, () => undefined)).toEqual({ route: null, routeLocked: true });
   });
 
   it('leaves a chain without groups exactly as saved', () => {

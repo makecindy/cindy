@@ -71,6 +71,7 @@ describe('smart routing recovery when the recorded pick is not the running model
   });
 
   it.each([
+    ['the companion currently uses a fixed model', () => {}, {}, { source: 'bot' }],
     ['the task left smart routing', () => { unbindModelGroupSession(task); }, {}, {}],
     ['another choice is waiting for the next message', () => {}, { pending: true }, {}],
     ['automatic switching is off', () => {}, { autoSwitch: false }, {}],

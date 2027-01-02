@@ -203,28 +203,56 @@ describe('permanent Bot model selection', () => {
     expect(accepted).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { name: 'applies the group pick and commits it once applied', pick: true },
-    { name: 'keeps the saved route when the group has nothing usable', pick: false },
-  ])('model group primary: $name', async ({ pick }) => {
+  it('does not apply or cache an unavailable group snapshot, then picks a recovered source', async () => {
+    const h = harness();
+    h.state.chain = [{ ...h.state.chain[0]!, modelGroup: 'night' }];
+    const applied = { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) };
+    const pickModelGroup = vi.fn(async () => ({ route: { ...h.state.current, model: 'live' }, commit: vi.fn() }) as
+      { route: SessionRuntimeProfile; commit(): void } | null);
+    pickModelGroup.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner', read: h.read, apply: h.apply, pickModelGroup, applied });
+    await expect(reconcile.preview('canonical')).rejects.toThrow('智能路由');
+    await expect(reconcile('canonical')).rejects.toThrow('智能路由');
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(applied.set).not.toHaveBeenCalled();
+    await reconcile('canonical');
+    expect(h.apply).toHaveBeenCalledExactlyOnceWith('canonical', expect.objectContaining({ model: 'live' }), h.state.current);
+  });
+
+  it('restores the live source effort when a group stops overriding it, and follows later changes', async () => {
+    const h = harness();
+    const state = { ...h.state, chain: [{ ...h.state.chain[0]!, modelGroup: 'src:openai' }], modelGroupsSignature: 'same',
+      inheritedEffort: 'low' as string | undefined };
+    const pick = vi.fn<NonNullable<Parameters<typeof createBotModelRouteReconciler>[0]['pickModelGroup']>>(
+      async (_id, route, opts) => ({ route: { ...route, effort: opts.context?.effort ?? null }, commit: vi.fn() }));
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner', read: async () => state, apply: h.apply, pickModelGroup: pick });
+    await reconcile('group');
+    state.inheritedEffort = undefined;
+    await reconcile('group');
+    state.chain[0]!.effort = 'high';
+    await reconcile('group');
+    expect(pick.mock.calls.map(call => call[2].context?.effort)).toEqual(['low', 'medium', 'high']);
+  });
+
+  it('applies the group pick and commits it once applied', async () => {
     const h = harness();
     h.state.chain = [{ harness: 'codex', model: 'luna', providerId: 'xd', effort: '', fastMode: false, modelGroup: 'night' }];
     const commit = vi.fn();
     const picked = { agentKind: 'claude-code' as const, model: 'sonnet', providerId: 'sub', effort: 'high', fastMode: false };
-    const pickModelGroup = vi.fn(async () => (pick ? { route: picked, commit } : null));
+    const pickModelGroup = vi.fn(async () => ({ route: picked, commit }));
     const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner', read: h.read, apply: h.apply, pickModelGroup });
-    expect(await reconcile.preview('canonical')).toEqual(expect.objectContaining({ model: pick ? 'sonnet' : 'luna' }));
+    expect(await reconcile.preview('canonical')).toEqual(expect.objectContaining({ model: 'sonnet' }));
     expect(pickModelGroup).toHaveBeenLastCalledWith('night', expect.anything(), { dryRun: true });
     expect(commit).not.toHaveBeenCalled();
     await reconcile('canonical');
     expect(pickModelGroup).toHaveBeenLastCalledWith('night', expect.anything(), { dryRun: false });
     expect(h.apply).toHaveBeenCalledExactlyOnceWith('canonical',
-      expect.objectContaining(pick ? { agentKind: 'claude-code', model: 'sonnet', providerId: 'sub' } : { agentKind: 'codex', model: 'luna' }),
+      expect.objectContaining({ agentKind: 'claude-code', model: 'sonnet', providerId: 'sub' }),
       h.state.current);
-    expect(commit).toHaveBeenCalledTimes(pick ? 1 : 0);
+    expect(commit).toHaveBeenCalledOnce();
     await reconcile('canonical');
     expect(h.apply).toHaveBeenCalledOnce();
-    expect(commit).toHaveBeenCalledTimes(pick ? 1 : 0);
+    expect(commit).toHaveBeenCalledOnce();
   });
   it('re-picks when the rules of a model group it uses change', async () => {
     const h = harness();

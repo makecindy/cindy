@@ -1,7 +1,9 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 
+import { isDeletedCustomRoute } from '../../model-groups/botRoutes.js';
+import { readModelGroupsConfigForSelected } from '../../model-groups/store.js';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
-import { primaryBotModelRoute } from '../../../shared/botModelChain.js';
+import { readExplicitBotModelChain, type BotModelRoute } from '../../../shared/botModelChain.js';
 import {
   IM_CHAT_DM_KEY,
   IM_CHAT_MEMBER_BREAKER_LIMIT,
@@ -130,8 +132,10 @@ function settingsKeyForChat(
   return imCompanionSettingsKey(botId, companionIdForChat(channel, source, chatId, connectionId));
 }
 
+type ReadCompanionRoute = (config: Record<string, unknown>) => Promise<BotModelRoute | null>;
+
 function routeOfBotConfig(
-  config: Record<string, unknown>,
+  primary: BotModelRoute | null,
   canonical: {
     agentKind: string;
     model: string | null;
@@ -140,7 +144,6 @@ function routeOfBotConfig(
     effort: string | null;
   } | null,
 ): ImChatRoute | null {
-  const primary = primaryBotModelRoute(config.modelChain, config);
   if (primary) {
     const agentKind = primary.harness === 'claude' ? 'claude-code' : primary.harness;
     const effort = isImDefaultEffort(primary.effort) ? primary.effort : '';
@@ -167,7 +170,7 @@ function routeOfBotConfig(
   return null;
 }
 
-async function resolveCompanionDefaults(companionId: string | null): Promise<ImChatCompanionDefaults | null> {
+async function resolveCompanionDefaults(companionId: string | null, readRoute?: ReadCompanionRoute): Promise<ImChatCompanionDefaults | null> {
   if (!companionId) return null;
   try {
     const db = getDbClient().drizzle;
@@ -212,6 +215,9 @@ async function resolveCompanionDefaults(companionId: string | null): Promise<ImC
       }
     } catch {
     }
+    const primary = readRoute
+      ? await readRoute(config).catch(() => null)
+      : readExplicitBotModelChain(config)?.[0] ?? null;
     const canonicalMode = canonical?.permissionMode;
     const permissionMode: ImDefaultPermissionMode =
       canonicalMode === 'ask' || canonicalMode === 'auto' || canonicalMode === 'bypassPermissions'
@@ -220,7 +226,7 @@ async function resolveCompanionDefaults(companionId: string | null): Promise<ImC
     return {
       botId: profile.id,
       name: profile.name,
-      route: routeOfBotConfig(config, canonical ?? null),
+      route: routeOfBotConfig(primary, canonical ?? null),
       permissionMode,
     };
   } catch {
@@ -284,7 +290,9 @@ function viewOf(
     name: dm ? null : chat.name ?? (channel === 'wecom' ? null : stored?.name ?? null),
     avatarUrl: chat.avatarUrl,
     project,
-    route: stored?.route ?? null,
+    route: stored?.route?.modelGroup && isDeletedCustomRoute(stored.route.modelGroup, readModelGroupsConfigForSelected())
+      ? null : stored?.route ?? null,
+    ...(stored?.inheritedEffort ? { inheritedEffort: stored.inheritedEffort } : {}),
     permissionMode: stored?.permissionMode ?? null,
     members,
     ...(!dm ? { memberPermission: members && stored?.memberPermission === 'all' ? 'all' : 'default' } : {}),
@@ -313,14 +321,14 @@ function channelProjectOf(
 
 export async function listImChatSettingsForUi(
   channel: ImChatSettingsChannel,
-  options: { refresh?: boolean; summary?: boolean; connectionId?: string | null; assertWriter?: () => void } = {},
+  options: { refresh?: boolean; summary?: boolean; connectionId?: string | null; assertWriter?: () => void; readCompanionRoute?: ReadCompanionRoute } = {},
 ): Promise<ImChatSettingsList> {
   const connectionId = options.connectionId ?? null;
   const projects = await projectOptions();
   const publicProjects = projects.map(({ token, name, permissionMode }) => ({ token, name, permissionMode }));
   const source = resolveImChatSource(channel, connectionId);
   const companionId = companionIdForSource(channel, source, connectionId);
-  const companionDefaults = await resolveCompanionDefaults(companionId);
+  const companionDefaults = await resolveCompanionDefaults(companionId, options.readCompanionRoute);
   const botId = source?.botId() ?? null;
   if (!source || !botId) {
     return {
@@ -495,6 +503,12 @@ export async function saveImChatSettings(
     }
   }
   if (patch.route !== undefined) update.route = patch.route;
+  if (patch.inheritedEffort !== undefined) {
+    if (patch.route !== null || !companionIdForChat(channel, source, chatId, connectionId)) {
+      throw new Error('IM_CHAT_SETTINGS_INVALID');
+    }
+    update.inheritedEffort = patch.inheritedEffort;
+  }
   if (patch.permissionMode !== undefined) update.permissionMode = patch.permissionMode;
   if (dm && (patch.members !== undefined || patch.memberLimit !== undefined || patch.memberPermission !== undefined || patch.groupActivation !== undefined)) {
     throw new Error('IM_CHAT_SETTINGS_INVALID');

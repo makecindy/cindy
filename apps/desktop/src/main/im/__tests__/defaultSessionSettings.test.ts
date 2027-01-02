@@ -127,6 +127,42 @@ const customCodexModel = {
 };
 
 describe('resolveImSessionDefaults', () => {
+  it.each([false, true])('uses the channel then the live automatic model for a deleted custom route (preview=%s)', async dryRun => {
+    mocks.listProviders.mockResolvedValue([providers[1]]);
+    const base = { ...IM_DEFAULT_SETTINGS, agentKind: 'codex', permissionMode: 'ask', agents: {
+      ...IM_DEFAULT_SETTINGS.agents, codex: { model: 'gpt-5.5', providerId: 'openai', effort: 'high' },
+    } };
+    mocks.readImDefaultSettings.mockReturnValue(base);
+    const bridge = { prepare: vi.fn().mockResolvedValue(null), resolve: vi.fn().mockResolvedValue({ outcome: 'missing' }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(), attach: vi.fn(), dispatched: vi.fn() };
+    registerModelGroupStartBridge(bridge);
+    try {
+      const options = { newTask: true, dryRun } as const;
+      const route = { agentKind: 'codex', model: 'retired', providerId: 'old', agentDeviceId: 'old-device', effort: 'low', modelGroup: 'removed' } as const;
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', route, options))
+        .resolves.toMatchObject({ model: 'gpt-5.5', providerId: 'openai', effort: 'high', permissionMode: 'ask' });
+      mocks.readImDefaultSettings.mockReturnValue({ ...base, modelGroup: 'removed', agents: { ...base.agents, codex: route } });
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram', null, options))
+        .resolves.toMatchObject({ model: 'gpt-5.5', providerId: 'openai', permissionMode: 'ask' });
+      expect(bridge.discard).not.toHaveBeenCalled();
+    } finally { registerModelGroupStartBridge(null); }
+  });
+
+  it('never sends on a disabled preview when the group is offline, and releases its start token', async () => {
+    mocks.readImDefaultSettings.mockReturnValue({ ...IM_DEFAULT_SETTINGS, modelGroup: 'team' });
+    const bridge = {
+      prepare: vi.fn().mockResolvedValueOnce({ token: 'temp', unavailable: { outcome: 'unavailable', trace: [{ state: 'skipped', why: 'off' }] } })
+        .mockRejectedValueOnce(new Error('catalog unavailable')),
+      resolve: vi.fn(), retrySharedAcp: vi.fn(), discard: vi.fn(), attach: vi.fn(), dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram')).rejects.toThrow('temporarily unavailable: team');
+      expect(bridge.discard).toHaveBeenCalledExactlyOnceWith('temp');
+      await expect(resolveImSessionDefaults(config, undefined, 'telegram')).rejects.toThrow('catalog unavailable');
+    } finally { registerModelGroupStartBridge(null); }
+  });
+
   it.each([
     { automatic: false, providerId: 'openai' },
     { automatic: true, providerId: null },

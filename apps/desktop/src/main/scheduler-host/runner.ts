@@ -118,7 +118,7 @@ import {
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { PluginEngineUnsupportedError } from '../maker-host/engineKind.js';
 import { dbToMakerEngineKind, isPluginEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
-import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
+import { modelGroupCandidateKey, sanitizeLocalCustomModelGroupSelection } from '../../shared/modelGroups.js';
 import {
   isConnectionUnreachableError,
   isRemoteDeviceOffline,
@@ -342,7 +342,7 @@ export interface SchedulerQueueDeps {
 export interface MakerScheduleRunnerDeps {
   replyRequest?: (schedule: Schedule, isActiveStandaloneRun?: () => boolean) => Promise<ChannelReplyRequest | undefined>;
   projectForNewTask?: ScheduleProjectLookup;
-  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'> & Partial<Pick<ModelGroupSessionStart, 'retryNext' | 'isBound' | 'settleOnlyWhileBound'>>;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'> & Partial<Pick<ModelGroupSessionStart, 'retryNext' | 'isBound' | 'settleOnlyWhileBound' | 'discard'>>;
   resolveBoundModelGroup?: (
     request: BoundScheduleModelGroupRequest,
   ) => Promise<BoundScheduleModelGroupResolution>;
@@ -789,10 +789,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (previous && routeKeys.every(key => schedule[key] === previous[key]) && !axesChanged) return;
     const groupId = schedule.modelGroup?.trim();
     if (groupId && this.deps.modelGroupStart) {
-      if (!await this.startsNewTask(schedule) && await this.deps.modelGroupStart.exists(groupId).catch(() => false)) return;
+      if (!await this.startsNewTask(schedule)) return;
       const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
         .catch(() => false);
       if (usable) return;
+      throw new Error('schedule route unavailable: ' + groupId);
     }
     if (agentKind === 'acp') {
       const target = schedule.targetSessionId
@@ -1302,22 +1303,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : undefined;
     const prepared = await this.deps.modelGroupStart.prepare(groupId, {
       scheduled: true,
+      throwOnResolveError: true,
       keptModelName: schedule.model?.trim() || schedule.modelAgentKind || schedule.agentKind,
       localOnly: !!schedule.primaryHostKey?.trim(),
       ...(routeContext ? { context: routeContext } : {}),
-    }).catch((error: unknown) => {
-      this.deps.logger.warn?.('[runner] model group pick failed; using the saved model', {
-        scheduleId: schedule.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
     });
     throwIfFireAborted(ctx.signal, 'runner entry');
-    if (prepared) {
+    if (prepared?.route) {
       holder.modelGroupStart = prepared.token;
       holder.modelGroupRoute = prepared.route;
+      return this.applyResolvedModelGroupRoute(schedule, prepared.route);
     }
-    return prepared?.route ? this.applyResolvedModelGroupRoute(schedule, prepared.route) : schedule;
+    if (prepared) this.deps.modelGroupStart.discard?.(prepared.token);
+    if (!prepared && sanitizeLocalCustomModelGroupSelection({ type: 'route', id: groupId })) {
+      return { ...effectiveScheduledTargetModel(schedule, false), agentDeviceId: undefined };
+    }
+    throw new Error(`schedule route unavailable: ${prepared?.unavailable?.groupName || groupId}`);
   }
 
   private async tryRetryModelGroupStart(
@@ -1728,7 +1729,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
       && !!this.deps.modelGroupStart;
     const startsNewTask = groupApplies && await this.startsNewTask(schedule);
     if (groupApplies && startsNewTask) {
-      schedule = await this.prepareModelGroupForNewTask(schedule, ctx, holder);
+      try {
+        schedule = await this.prepareModelGroupForNewTask(schedule, ctx, holder);
+      } catch (error) {
+        if (!ctx.signal.aborted) await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error);
+        throw error;
+      }
     }
     const closeQuietOutput = hidesScheduledTranscript(schedule)
       ? beginQuietScheduledOutput(schedule.id, ctx.runId)
@@ -1819,10 +1825,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         || (target.status === 'archived' && this.runtime.isManagedScheduledTarget(target)))) {
         return { outcome: await this.retireHeartbeat(schedule, ctx, target.status), target, confirmedSessionId };
       }
-      const scheduleForRefusal = schedule.modelGroup?.trim() && this.deps.modelGroupStart
-        && await this.deps.modelGroupStart.exists(schedule.modelGroup.trim()).catch(() => false)
-        ? effectiveScheduledTargetModel(schedule, true)
-        : schedule;
+      const scheduleForRefusal = effectiveScheduledTargetModel(schedule, true);
       const refusal = target && (isPluginEngineKind(target.agentKind) || scheduleForRefusal.modelAgentKind === 'acp')
         ? boundPluginEngineRefusal(scheduleForRefusal, target) : null;
       if (refusal) {
@@ -2094,11 +2097,21 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'delivery preparation');
     }
 
-    if (!ctx.resumeSessionId && !schedule.model?.trim()) {
-      const inherited = await this.deps.resolveInheritedModel?.(schedule);
-      ctx.assertFireContext?.();
-      throwIfFireAborted(ctx.signal, 'inherited model resolution');
-      if (inherited) schedule = { ...schedule, ...inherited };
+    if (!ctx.resumeSessionId && !schedule.model?.trim() && !schedule.modelGroup?.trim() && schedule.executionMode !== 'script') {
+      try {
+        const inherited = await this.deps.resolveInheritedModel?.(schedule);
+        ctx.assertFireContext?.();
+        throwIfFireAborted(ctx.signal, 'inherited model resolution');
+        if (inherited) {
+          schedule = { ...schedule, ...inherited };
+          if (inherited.modelGroup && await this.startsNewTask(schedule)) {
+            schedule = await this.prepareModelGroupForNewTask(schedule, ctx, holder);
+          }
+        }
+      } catch (error) {
+        if (!ctx.signal.aborted) await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+        throw error;
+      }
     }
 
     const boundGroupId = !ctx.resumeSessionId && (schedule.executionMode ?? 'agent') !== 'script'
@@ -2122,31 +2135,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
           try {
             boundResolution = await this.deps.resolveBoundModelGroup({ ...boundRequest, target: liveTarget });
           } catch (error) {
-            if (!(schedule.modelAgentKind && schedule.model?.trim())) {
-              const resolvePreSnapshotSessionId = (): Promise<string | undefined> =>
-                this.resolveConfirmedBoundSessionId(schedule, schedule.targetSessionId!, confirmedBoundSessionId);
-              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, resolvePreSnapshotSessionId);
-              throw error;
-            }
-            this.deps.logger.warn?.('[runner] bound model group resolve failed; keeping saved model', {
-              scheduleId: schedule.id,
-              groupId: boundGroupId,
-              error: error instanceof Error ? error.message : String(error),
-            });
+            const resolveTarget = () => this.resolveConfirmedBoundSessionId(schedule, schedule.targetSessionId!, confirmedBoundSessionId);
+            await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, resolveTarget);
+            throw error;
           }
           ctx.assertFireContext?.();
           throwIfFireAborted(ctx.signal, 'credential switch setup');
-          if (boundResolution?.kind === 'follow-target') {
-            schedule = effectiveScheduledTargetModel(schedule, true);
+          const retired = boundResolution.kind === 'missing'
+            && sanitizeLocalCustomModelGroupSelection({ type: 'route', id: boundGroupId });
+          if (boundResolution.kind === 'follow-target' || retired) {
+            schedule = effectiveScheduledTargetModel(schedule, !retired);
             holder.boundModelGroupId = undefined;
             holder.boundModelGroupDecisionId = undefined;
             holder.boundModelGroupAccountId = undefined;
           } else if (boundResolution?.kind === 'route') {
             schedule = this.adoptBoundModelGroupRoute(schedule, holder, boundRequest, boundResolution);
-          } else if (
-            (boundResolution?.kind === 'unavailable' || boundResolution?.kind === 'missing')
-            && !(schedule.modelAgentKind && schedule.model?.trim())
-          ) {
+          } else {
             const err = new Error(
               boundResolution.kind === 'unavailable'
                 ? `schedule route unavailable: ${boundResolution.message}`
@@ -2157,8 +2161,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
             await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, resolvePreSnapshotSessionId);
             throw err;
           }
-        } else if (await this.deps.modelGroupStart?.exists(boundGroupId).catch(() => false)) {
+        } else if (this.deps.modelGroupStart) {
+          const exists = await this.deps.modelGroupStart.exists(boundGroupId);
           schedule = effectiveScheduledTargetModel(schedule, true);
+          if (!exists) schedule = { ...schedule, modelGroup: undefined };
         }
       }
     }

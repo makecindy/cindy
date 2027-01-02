@@ -31,6 +31,7 @@ interface BotRouteState {
   isReadOnlyCopy?: () => boolean;
   hasTaskChoice?: boolean;
   acceptsTaskEffort?: boolean;
+  inheritedEffort?: string;
   scheduledModelBaseline?: string | null;
   followsCindyDefault?: boolean;
   next?: RuntimeRoute;
@@ -53,8 +54,11 @@ export function botRouteAcceptsTaskEffort(
 function configuredKey(state: BotRouteState, chain = state.chain): string {
   return JSON.stringify(state.modelGroupsSignature === undefined
     ? [chain, state.followsCindyDefault === true]
-    : [chain.map((route) => (route.modelGroup ? { modelGroup: route.modelGroup } : route)),
-      state.followsCindyDefault === true, state.modelGroupsSignature]);
+    : [chain.map((route) => (route.modelGroup ? {
+        modelGroup: route.modelGroup,
+        ...(isExpandedModelGroupId(route.modelGroup) && route.effort ? { effort: route.effort } : {}),
+      } : route)),
+      state.followsCindyDefault === true, state.modelGroupsSignature, ...(state.inheritedEffort ? [state.inheritedEffort] : [])]);
 }
 
 const pendingEffortPrefix = 'task-effort:';
@@ -178,14 +182,14 @@ export function createBotModelRouteReconciler(deps: {
       ? { ...candidate, effort: taskEffort } : candidate;
     const groupId = chain[0]?.modelGroup;
     if (!route || !groupId || !deps.pickModelGroup) return keepTaskEffort(route);
-    const sessionEffort = isExpandedModelGroupId(groupId) ? state.current.effort : null;
+    const sessionEffort = state.inheritedEffort ?? (isExpandedModelGroupId(groupId) ? route.effort : null);
     const pick = await deps.pickModelGroup(groupId, route, {
       dryRun: !picked,
       ...(state.localOnly ? { localOnly: true } : {}),
       ...(taskEffort ? { context: { effort: taskEffort, taskEffort: true } }
         : sessionEffort ? { context: { effort: sessionEffort } } : {}),
     });
-    if (!pick) return keepTaskEffort(route);
+    if (!pick) throwIpcError('PRECONDITION_FAILED', '伙伴的智能路由暂时没有可用来源，请检查路由中的模型和连接');
     picked?.(pick);
     return pick.route;
   };
