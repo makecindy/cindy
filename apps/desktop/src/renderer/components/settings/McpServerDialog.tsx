@@ -174,6 +174,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
           id: configId, url: trimmedUrl, transport,
         });
         if (result === MCP_TOOL_SCHEMA_INVALID) toast.error(t('settings.builtinTools.loadFailed'));
+        else if (result === 'tools_unavailable') toast.error(t('settings.mcp.oauthToolsFailed'));
         else if (!result) toast.error(t('settings.mcp.oauthFailed'));
       }
       onSaved(configId);

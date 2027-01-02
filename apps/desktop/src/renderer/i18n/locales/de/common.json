@@ -12709,6 +12709,7 @@
       "oauthRelogin": "Erneut anmelden",
       "oauthDisconnect": "Trennen",
       "oauthDisconnected": "OAuth-Autorisierung entfernt",
+      "oauthToolsFailed": "Angemeldet, aber die MCP-Werkzeugliste konnte nicht geladen werden.",
       "oauthActionFailed": "OAuth-Autorisierung fehlgeschlagen. Versuche es erneut."
     },
     "remotePermission": {

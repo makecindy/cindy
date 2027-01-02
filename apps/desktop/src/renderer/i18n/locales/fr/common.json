@@ -12819,6 +12819,7 @@
       "oauthRelogin": "Se reconnecter",
       "oauthDisconnect": "Déconnecter",
       "oauthDisconnected": "Autorisation OAuth supprimée",
+      "oauthToolsFailed": "Connexion établie, mais la liste des outils MCP n’a pas pu être chargée.",
       "oauthActionFailed": "L’autorisation OAuth a échoué. Réessayez."
     },
     "remotePermission": {

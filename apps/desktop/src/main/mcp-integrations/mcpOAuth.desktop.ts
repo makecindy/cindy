@@ -124,8 +124,9 @@ export async function authorizeMcp(request: Pick<CustomMcpConfig, 'id' | 'url' |
   const connection = new AppConnection({ ...config, oauth });
   try {
     await connection.authorize();
-    if (!oauth.read()) throw new Error('MCP_OAUTH_REQUIRED');
-    await connection.tools();
+    const result = await connection.checkAuthorizedTools();
+    if (result) log.warn('MCP_TOOL_LIST_FAILED');
+    return result;
   } catch (error) {
     if (error instanceof McpToolSchemaError) {
       log.warn(`tools/list ${MCP_TOOL_SCHEMA_INVALID}`);

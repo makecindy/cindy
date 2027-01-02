@@ -12645,6 +12645,7 @@
       "oauthRelogin": "復登入",
       "oauthDisconnect": "斷之",
       "oauthDisconnected": "已斷 OAuth 授權",
+      "oauthToolsFailed": "已登入，然未能載入 MCP 工具之列。",
       "oauthActionFailed": "OAuth 授權未成，請再試。"
     },
     "remotePermission": {

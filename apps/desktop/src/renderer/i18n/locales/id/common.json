@@ -12692,6 +12692,7 @@
       "oauthRelogin": "Masuk lagi",
       "oauthDisconnect": "Putuskan",
       "oauthDisconnected": "Otorisasi OAuth dihapus",
+      "oauthToolsFailed": "Berhasil masuk, tetapi daftar alat MCP tidak dapat dimuat.",
       "oauthActionFailed": "Otorisasi OAuth gagal. Coba lagi."
     },
     "remotePermission": {

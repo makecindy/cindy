@@ -91,6 +91,7 @@ export type IpcErrorCode =
   | 'INVALID_PARAMS'
   | 'RESULT_UNKNOWN'
   | 'PLUGIN_NOT_INSTALLED'
+  | 'MCP_TOOL_LIST_FAILED'
   | 'NOT_FOUND'
   | 'DB_SCAN_TIMEOUT'
   | 'INTERNAL'
@@ -386,6 +387,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'INVALID_PARAMS',
   'RESULT_UNKNOWN',
   'PLUGIN_NOT_INSTALLED',
+  'MCP_TOOL_LIST_FAILED',
   'NOT_FOUND',
   'DB_SCAN_TIMEOUT',
   'INTERNAL',

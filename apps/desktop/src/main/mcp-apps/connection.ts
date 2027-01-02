@@ -10,6 +10,8 @@ import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validat
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
+  ErrorCode,
+  McpError,
   ListToolsResultSchema,
   ToolListChangedNotificationSchema,
   ResourceListChangedNotificationSchema,
@@ -308,6 +310,29 @@ export class AppConnection {
     await this.getClient(signal);
   }
 
+  private toolCheck?: { denied: boolean };
+
+  async checkAuthorizedTools(signal?: AbortSignal): Promise<void | 'tools_unavailable'> {
+    const { oauth } = this.config;
+    if (!oauth?.read()) throw new Error('MCP_OAUTH_REQUIRED');
+    this.toolCheck = { denied: false };
+    try {
+      await this.tools(signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      oauth.assertCurrent?.();
+      if (this.closed || this.toolCheck.denied || (error instanceof Error && error.name === 'AbortError')) throw error;
+      if (error instanceof McpError && ![
+        ErrorCode.RequestTimeout, ErrorCode.MethodNotFound, ErrorCode.InvalidParams,
+        ErrorCode.ParseError, ErrorCode.InternalError,
+      ].includes(error.code)) throw error;
+      if (!oauth.read() || error instanceof McpToolSchemaError) throw error;
+      return 'tools_unavailable';
+    } finally {
+      this.toolCheck = undefined;
+    }
+  }
+
   async getClient(signal?: AbortSignal): Promise<Client> {
     this.config.plugin?.assertCurrent();
     signal?.throwIfAborted();
@@ -327,6 +352,10 @@ export class AppConnection {
         try {
           const oauth = !this.config.plugin && !hasAuthorizationHeader(this.config.headers) && this.config.oauth;
           const response = oauth && url ? await oauth.fetch(url, oauth, input, init) : await fetch(input, init);
+          if (this.toolCheck && (response.status === 401 || response.status === 403 ||
+              (!response.ok && response.headers.has('www-authenticate')))) {
+            this.toolCheck.denied = true;
+          }
           if (oauth && response.status === 401 && !response.redirected) {
             this.challenge = extractWWWAuthenticateParams(response);
           }
@@ -347,6 +376,7 @@ export class AppConnection {
           }
           return response;
         } catch (error) {
+          if (this.toolCheck && error instanceof Error && error.message.startsWith('MCP_OAUTH_')) this.toolCheck.denied = true;
           if (initializePending) {
             initializeHttpStatus = undefined;
             initializeHasAuthChallenge = false;

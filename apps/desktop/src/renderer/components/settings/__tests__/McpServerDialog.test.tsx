@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { McpServerDialog } from '../McpServerDialog';
 
 const api = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), read: vi.fn(), error: vi.fn() }));
-vi.mock('@/lib/customMcpServers', () => ({
+vi.mock('@/lib/customMcpServers', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/customMcpServers')>(),
   createCustomMcpServer: api.create,
   updateCustomMcpServer: api.update,
   readCustomMcpToken: api.read,
@@ -33,6 +34,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   document.querySelector('[data-ds6-trigger]')?.remove();
 });
 
@@ -56,6 +58,24 @@ it('associates field errors and focuses the first invalid field without sending 
   fireEvent.click(save());
   expect(document.activeElement).toBe(field('url'));
   expect(api.error).not.toHaveBeenCalled();
+});
+
+it.each([
+  [new Error("Error invoking remote method 'desktop:mcp:authorize': Error: [MCP_TOOL_LIST_FAILED] loading tools"), 'settings.mcp.oauthToolsFailed'],
+  [new Error('[PRECONDITION_FAILED] MCP_TOOL_SCHEMA_INVALID'), 'settings.builtinTools.loadFailed'],
+  [new Error('other error'), 'settings.mcp.oauthFailed'],
+])('keeps the saved configuration and reports only the failed sign-in stage (%s)', async (error, key) => {
+  const authorizeCustomMcp = vi.fn().mockRejectedValue(error);
+  vi.stubGlobal('electronAPI', { maker: { authorizeCustomMcp } });
+  const onSaved = vi.fn();
+  render(<McpServerDialog onSaved={onSaved} onClose={vi.fn()} />);
+  change('name', 'Example');
+  change('url', initial.url);
+  fireEvent.click(screen.getByRole('button', { name: 'settings.mcp.oauthSave' }));
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.create).toHaveBeenCalledOnce();
+  expect(authorizeCustomMcp).toHaveBeenCalledOnce();
+  expect(api.error).toHaveBeenCalledExactlyOnceWith(key);
 });
 
 it('preserves create ID, transport, trimmed headers and raw token arguments', async () => {

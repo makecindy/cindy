@@ -12645,6 +12645,7 @@
       "oauthRelogin": "再ログイン",
       "oauthDisconnect": "切断",
       "oauthDisconnected": "OAuth の認可を解除しました",
+      "oauthToolsFailed": "ログインしましたが、MCP ツールの一覧を読み込めませんでした。",
       "oauthActionFailed": "OAuth 認可に失敗しました。再試行してください。"
     },
     "remotePermission": {

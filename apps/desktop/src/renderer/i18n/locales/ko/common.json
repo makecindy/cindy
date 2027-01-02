@@ -12645,6 +12645,7 @@
       "oauthRelogin": "다시 로그인",
       "oauthDisconnect": "연결 해제",
       "oauthDisconnected": "OAuth 승인이 해제되었습니다",
+      "oauthToolsFailed": "로그인했지만 MCP 도구 목록을 불러오지 못했습니다.",
       "oauthActionFailed": "OAuth 승인에 실패했습니다. 다시 시도하세요."
     },
     "remotePermission": {

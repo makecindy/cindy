@@ -12708,6 +12708,7 @@
       "oauthRelogin": "Sign in again",
       "oauthDisconnect": "Disconnect",
       "oauthDisconnected": "OAuth authorization removed",
+      "oauthToolsFailed": "Signed in, but the MCP tool list could not be loaded.",
       "oauthActionFailed": "OAuth authorization failed. Try again."
     },
     "remotePermission": {

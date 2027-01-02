@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentKind, EngineKind, McpProvider } from '@cindy/maker-core';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
-import { McpToolSchemaError } from '../../../desktop/src/shared/customMcp.js';
+import { MCP_TOOL_SCHEMA_INVALID, McpToolSchemaError } from '../../../desktop/src/shared/customMcp.js';
 import {
   BOT_MODEL_CHAIN_INPUT_MAX,
   readExplicitBotModelChain,
@@ -53,7 +53,7 @@ export interface HostCustomMcpIpcPort {
   updateCustomMcpServer(id: string, config: CustomMcpConfig): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
-  authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
+  authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void | 'tools_unavailable'>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
   readInitializeIssue?(id: string): CustomMcpInitializeIssue | undefined;
@@ -479,21 +479,21 @@ export function makerMcpIpcBindings(
       const customMcp = requireCustomMcp();
       if (!customMcp.authorizeMcp) return false;
       const input = raw as Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>;
+      let result;
       try {
-        const schemaError = await customMcp.authorizeMcp(input, ctx.signal).catch((error: unknown) => {
+        result = await customMcp.authorizeMcp(input, ctx.signal).catch((error: unknown) => {
           if (!ctx.signal?.aborted && error instanceof McpToolSchemaError) return error;
           throw error;
         });
-        if (!deps.isOwnerCurrent(ctx.owner)) return false;
+        if (ctx.signal?.aborted || !deps.isOwnerCurrent(ctx.owner)) return false;
         await afterChange(ctx.owner);
-        if (schemaError) throw schemaError;
-        return true;
-      } catch (error) {
-        if (error instanceof McpToolSchemaError && !ctx.signal?.aborted && deps.isOwnerCurrent(ctx.owner)) {
-          throwIpcError('PRECONDITION_FAILED', error.message);
-        }
+      } catch {
         return false;
       }
+      if (ctx.signal?.aborted || !deps.isOwnerCurrent(ctx.owner)) return false;
+      if (result instanceof McpToolSchemaError) throwIpcError('PRECONDITION_FAILED', MCP_TOOL_SCHEMA_INVALID);
+      if (result === 'tools_unavailable') throwIpcError('MCP_TOOL_LIST_FAILED', 'Could not load the MCP tool list');
+      return true;
     },
 
     'desktop:mcp:disconnect': async ([mcpId], ctx) => {

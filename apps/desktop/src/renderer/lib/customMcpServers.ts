@@ -21,13 +21,14 @@ export async function listCustomMcpServers(): Promise<CustomMcpServerEntry[]> {
 
 export async function authorizeCustomMcpServer(
   config: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>,
-): Promise<boolean | typeof MCP_TOOL_SCHEMA_INVALID> {
+): Promise<boolean | typeof MCP_TOOL_SCHEMA_INVALID | 'tools_unavailable'> {
   const authorize = window.electronAPI.maker.authorizeCustomMcp;
   if (typeof authorize !== 'function') return false;
   try {
     return await authorize(config);
   } catch (error) {
     const ipcError = extractIpcError(error);
+    if (ipcError?.code === 'MCP_TOOL_LIST_FAILED') return 'tools_unavailable';
     if (ipcError?.code === 'PRECONDITION_FAILED' && ipcError.message === MCP_TOOL_SCHEMA_INVALID) {
       return MCP_TOOL_SCHEMA_INVALID;
     }
