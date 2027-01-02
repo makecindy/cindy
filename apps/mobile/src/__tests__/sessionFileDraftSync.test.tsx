@@ -1025,7 +1025,9 @@ describe('session file send draft sync', () => {
     { receipt: 'clear', readded: true },
     { receipt: 'replacement draft', readded: false },
     { receipt: 'replacement draft', readded: true },
-  ])('settles a delayed clear rejection without replaying the upload ($receipt, desktop re-added=$readded)', async ({ receipt, readded }) => {
+    { receipt: 'earlier success', readded: false },
+    { receipt: 'earlier success', readded: true },
+  ])('settles a delayed add without replaying the upload ($receipt, desktop re-added=$readded)', async ({ receipt, readded }) => {
     const host = createHostDraftBackend();
     await uploadWhileAway(host, uploadedFile('plan'));
     const gate = Promise.withResolvers<void>();
@@ -1034,6 +1036,15 @@ describe('session file send draft sync', () => {
         const mutation = args?.[0] as ComposerDraftMutation;
         if (mutation?.op !== 'addAttachment' || mutation.attachment.id !== 'plan') {
           return host.invoke<T>(device, channel, args);
+        }
+        if (receipt === 'earlier success') {
+          const accepted = structuredClone(await host.invoke<T>(device, channel, args));
+          await host.invoke(device, channel, [
+            { op: 'removeAttachment', sessionKey: mutation.sessionKey, attachmentId: mutation.attachment.id },
+          ]);
+          if (readded) host.seedDesktopDraft('a', '', [{ ...mutation.attachment, addedAt: Date.now() }]);
+          await gate.promise;
+          return accepted;
         }
         const cleared = await host.invoke<{ revision: number; clearedAt: number }>(device, channel, [
           { op: 'clear', sessionKey: mutation.sessionKey },
@@ -1066,10 +1077,76 @@ describe('session file send draft sync', () => {
     act(() => session.current().leave());
     session.unmount();
     const back = await mountSyncedSession('a', host);
-    expect(host.calls.filter(call => call.op === 'addAttachment')).toHaveLength(1);
+    expect(host.calls.filter(call => call.op === 'addAttachment')).toHaveLength(receipt === 'earlier success' ? 2 : 1);
     expect(settled).toEqual(expected);
     expect(back.current().attachments.map(item => item.id)).toEqual(expected);
     expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(expected);
+  });
+
+  it.each([
+    { receipt: 'present', next: null, removals: 1 },
+    { receipt: 'absent', next: null, removals: 0 },
+    { receipt: 'absent', next: 'present', removals: 1 },
+    { receipt: 'present', next: 'absent', removals: 0 },
+    { receipt: 'unknown', next: null, removals: 0 },
+    { receipt: 'present', next: 'reconnect', removals: 1 },
+  ])('honors removal while rejoining a rejected add ($receipt, next=$next)', async ({ receipt, next, removals }) => {
+    const host = createHostDraftBackend();
+    await uploadWhileAway(host, uploadedFile('plan'));
+    const gate = Promise.withResolvers<void>();
+    const get = Promise.withResolvers<void>();
+    const file: ComposerDraftAttachment = {
+      id: 'plan', name: 'plan.pdf', ext: '.pdf', category: 'pdf', size: 2048,
+      mimeType: 'application/pdf', addedAt: Date.now(),
+    };
+    const first = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        if ((args?.[0] as ComposerDraftMutation)?.op !== 'addAttachment') return host.invoke<T>(device, channel, args);
+        const draft = host.seedDesktopDraft('a', 'replacement', receipt === 'absent' ? [] : [file]);
+        await gate.promise;
+        return { applied: false, revision: draft.revision, draft: receipt === 'unknown' ? null : draft } as T;
+      },
+    });
+    first.unmount();
+    const back = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) await get.promise;
+        return host.invoke<T>(device, channel, args);
+      },
+    });
+    act(() => back.current().removeRemoteFileAttachment('plan'));
+    expect(readSyncedComposerDraftSync(back.deviceId, 'a')?.pendingRemovedAttachmentIds).toEqual(['plan']);
+    if (next === 'reconnect') {
+      await back.disconnect();
+      await back.reconnect();
+      expect(host.calls.filter(call => call.op === 'removeAttachment')).toHaveLength(0);
+    } else if (next) {
+      const draft = host.seedDesktopDraft('a', 'replacement', next === 'present' ? [file] : []);
+      act(() => {
+        for (const listener of draftPushListeners) {
+          listener(back.deviceId, {
+            sessionKey: 'a', op: 'setText', draft, revision: draft.revision, updatedAt: Date.now(),
+          });
+        }
+      });
+      expect(back.current().attachments).toEqual([]);
+    }
+    gate.resolve();
+    await settleAsync();
+    expect(host.calls.filter(call => call.op === 'removeAttachment')).toHaveLength(removals);
+    const pending = readSyncedComposerDraftSync(back.deviceId, 'a')?.pendingRemovedAttachmentIds;
+    if (receipt === 'unknown') expect(pending).toEqual(['plan']);
+    else expect(pending).toBeUndefined();
+    get.resolve();
+    await settleAsync();
+    expect(back.current().attachments).toEqual([]);
+    if (receipt === 'unknown') {
+      await back.disconnect();
+      await back.reconnect();
+      expect(host.calls.filter(call => call.op === 'removeAttachment')).toHaveLength(1);
+    }
+    expect(host.drafts.get('a')?.attachments).toEqual([]);
+    expect(host.drafts.get('a')?.text).toBe('replacement');
   });
 
   it('does not replay an upload already confirmed by the replacement draft in a rejected add', async () => {
