@@ -674,4 +674,46 @@ describe('atomic SKILL.md writes', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('preserves dangling symlink and creates its missing target when saving SKILL.md', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-dangling-'));
+    try {
+      const sharedDir = path.join(dir, 'shared');
+      await fs.mkdir(sharedDir, { recursive: true });
+      const missingTarget = path.join(sharedDir, 'future-SKILL.md');
+      const skillDir = path.join(botSkillsDir(dir, 'bot_a'), 'dangling');
+      await fs.mkdir(skillDir, { recursive: true });
+      const linkPath = path.join(skillDir, 'SKILL.md');
+      await fs.symlink(missingTarget, linkPath);
+
+      await saveBotSkillSource(dir, 'bot_a', 'dangling', '---\nname: dangling\ndescription: created\n---\nhello\n');
+
+      expect((await fs.lstat(linkPath)).isSymbolicLink()).toBe(true);
+      expect(await fs.readFile(missingTarget, 'utf8')).toContain('hello');
+      expect(await fs.readdir(skillDir)).toEqual(['SKILL.md']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates ENOENT and preserves dangling symlink when target parent directory is missing', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-dangling-noparent-'));
+    try {
+      const missingParent = path.join(dir, 'missing-parent');
+      const missingTarget = path.join(missingParent, 'future-SKILL.md');
+      const skillDir = path.join(botSkillsDir(dir, 'bot_a'), 'dangling-noparent');
+      await fs.mkdir(skillDir, { recursive: true });
+      const linkPath = path.join(skillDir, 'SKILL.md');
+      await fs.symlink(missingTarget, linkPath);
+
+      await expect(
+        saveBotSkillSource(dir, 'bot_a', 'dangling-noparent', '---\nname: dangling\ndescription: fail\n---\nhello\n'),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+
+      expect((await fs.lstat(linkPath)).isSymbolicLink()).toBe(true);
+      await expect(fs.access(missingParent)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -214,19 +214,31 @@ export function parseBotSkillFile(source: string): {
 async function writeSkillFileAtomic(filePath: string, content: string): Promise<void> {
   let target = filePath;
   let existingMode: number | undefined;
+  let writeInPlace = false;
   try {
     const linkStat = await fs.lstat(filePath);
     if (linkStat.isSymbolicLink()) {
-      target = await fs.realpath(filePath);
+      try {
+        target = await fs.realpath(filePath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+        writeInPlace = true;
+      }
     }
-    const targetStat = await fs.stat(target);
-    if (targetStat.nlink > 1) {
-      await fs.writeFile(target, content, 'utf8');
-      return;
+    if (!writeInPlace) {
+      const targetStat = await fs.stat(target);
+      if (targetStat.nlink > 1) {
+        writeInPlace = true;
+      } else {
+        existingMode = targetStat.mode & 0o777;
+      }
     }
-    existingMode = targetStat.mode & 0o777;
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  if (writeInPlace) {
+    await fs.writeFile(target, content, 'utf8');
+    return;
   }
   const temporary = path.join(path.dirname(target), `.skill-${randomUUID()}.tmp`);
   try {
