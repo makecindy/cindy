@@ -13,6 +13,12 @@ export { codexThreadStartupRejection } from './codex/app-server/client.js';
 export { CodexAgent } from './codex/index.js';
 export { findUnenforcedCapabilityRoutes } from './capability-route-support.js';
 export { isCodexExplicitOnlyOverlayRoute } from './codex/capability-routing.js';
+export {
+  CLAUDE_SESSION_TOO_LARGE_CODE,
+  ClaudeSessionTooLargeError,
+  DEFAULT_MAX_CLAUDE_FORK_JSONL_BYTES,
+  isClaudeSessionTooLargeError,
+} from './claude-code/profile-session-store.js';
 export { isCodexHistoryRecoveryRequired } from './codex/history-recovery.js';
 export {
   CODEX_HISTORY_OVERSIZED_REASON,
