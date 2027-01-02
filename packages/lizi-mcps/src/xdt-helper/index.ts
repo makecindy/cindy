@@ -63,6 +63,11 @@ export {
   type SendToSessionCreateBreakerTrippedEvent,
 } from './sendToSessionCreateBreaker.js';
 export {
+  registerSetTaskTeammateTool,
+  type SetTaskTeammateCallback,
+  type SetTaskTeammateDeps,
+} from './set_task_teammate.js';
+export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
   registerPinSessionsTools,

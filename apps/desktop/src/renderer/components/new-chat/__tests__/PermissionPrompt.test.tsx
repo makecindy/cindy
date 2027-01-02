@@ -64,6 +64,16 @@ function permission(suggestions?: unknown[]): PendingPermission {
 }
 
 describe('PermissionPrompt 的会话级授权按钮', () => {
+  it('在任务挂靠确认中显示伙伴可检索历史的提示', () => {
+    render(<PermissionPrompt permission={{
+      requestId: 'req-task',
+      toolName: 'mcp__cindy_helper__set_task_teammate',
+      input: { teammate_id: 'bot-1', session_ids: ['task-1'] },
+      description: '请核对本次操作。\n挂靠后，该伙伴可检索这些任务的历史记录。',
+    }} onRespond={vi.fn()} />);
+    expect(screen.getByText(/挂靠后，该伙伴可检索这些任务的历史记录/)).toBeTruthy();
+  });
+
   it('作者回复保留原评价和将提交的内容，不重复展示工具参数', () => {
     const onRespond = vi.fn();
     const input = { plugin_id: 'private-id', review_id: 'review-id', review: '两个主题？', text: '可以分别订阅。' };
