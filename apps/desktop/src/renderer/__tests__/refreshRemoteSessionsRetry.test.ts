@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
+import { SESSION_READ_BATCH_LIMIT } from '../../shared/sessionRead';
 
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -13,6 +15,7 @@ import {
   refreshRemoteDeviceSessions,
   isTransientRemoteError,
 } from '@/features/device-link/refreshRemoteSessions';
+import { getTaskRead, taskReadFailure } from '@/features/device-link/remoteTaskReads';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import {
@@ -42,6 +45,192 @@ afterEach(() => {
   remoteProjectsStore.clear();
   clearRemoteSessionActivity();
   vi.unstubAllGlobals();
+});
+
+describe('remote task read evidence', () => {
+  it.each([
+    ['[DEVICE_LINK_ACCESS_REVOKED] revoked', 'revoked'],
+    ['[DEVICE_LINK_TIMEOUT] mention DEVICE_LINK_ACCESS_REVOKED', 'gave-up'],
+  ] as const)('classifies the schedule read by its leading code: %s', async (message, expected) => {
+    const device = did();
+    invoke.mockRejectedValue(new Error(message));
+    await expect(refreshRemoteDeviceSessions(device, 'Remote', {
+      scope: 'schedule', maxAttempts: 1,
+    })).resolves.toBe(expected);
+  });
+
+  it('honors device revocation before a coalesced rerun in the same grant', async () => {
+    const id = did();
+    const first = Promise.withResolvers<Session[]>();
+    invoke.mockReturnValueOnce(first.promise).mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] late'));
+    const a = refreshRemoteDeviceSessions(id, 'A', { maxAttempts: 1 });
+    const b = refreshRemoteDeviceSessions(id, 'A', { maxAttempts: 1 });
+    first.reject(new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked'));
+    expect(await Promise.all([a, b])).toEqual(['revoked', 'revoked']);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(getTaskRead(id, 'active')).toBeUndefined();
+  });
+
+  it('ignores a late refusal across removal and a fresh grant for the same device', async () => {
+    const id = did();
+    const first = Promise.withResolvers<Session[]>();
+    invoke.mockReturnValueOnce(first.promise).mockResolvedValueOnce([session('fresh')]);
+    const old = refreshRemoteDeviceSessions(id);
+    remoteProjectsStore.removeDevice(id);
+    const granted = refreshRemoteDeviceSessions(id);
+    first.reject(new Error('[DEVICE_LINK_ACCESS_REVOKED] old grant'));
+    expect(await Promise.all([old, granted])).toEqual(['superseded', 'ok']);
+    expect(remoteProjectsStore.getDeviceSessions(id).map((row) => row.id)).toEqual(['fresh']);
+  });
+
+  it.each([
+    'DEVICE_LINK_ACCESS_REVOKED_ELSEWHERE',
+    'CINDY_UPSTREAM_DISCONNECTED',
+    'REMOTE_DAEMON_STOPPED',
+    'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+    'DEVICE_LINK_REMOTE_DISABLED',
+  ])('uses the timeout code, not a mention of %s, through the retry path', async (mention) => {
+    const id = did();
+    const sleep = vi.fn(noSleep);
+    invoke.mockRejectedValueOnce(new Error(`[DEVICE_LINK_TIMEOUT] mention ${mention}`)).mockResolvedValueOnce([]);
+    expect(await refreshRemoteDeviceSessions(id, undefined, { maxAttempts: 2, sleep })).toBe('ok');
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(getTaskRead(id, 'active')).toMatchObject({ failure: null, recoveredAt: null });
+  });
+
+  it('keeps a structured timeout authoritative over contradictory text on the final attempt', async () => {
+    const id = did();
+    invoke.mockRejectedValueOnce(Object.assign(new Error('[DEVICE_LINK_ACCESS_REVOKED] stale text'), {
+      code: 'DEVICE_LINK_TIMEOUT',
+    }));
+    expect(await refreshRemoteDeviceSessions(id, undefined, { maxAttempts: 1 })).toBe('gave-up');
+    expect(getTaskRead(id, 'active')?.failure).toBe('timeout');
+  });
+
+  it('keeps the list read when a legacy single-row probe is denied', async () => {
+    const id = did();
+    historyInvoke.mockResolvedValueOnce({ ok: true, sessions: [
+      { id: 'routine', source: 'bot', status: 'active', companion: { id: 'bot', role: 'routine' } },
+    ] });
+    invoke.mockResolvedValueOnce([session('ordinary')]).mockRejectedValueOnce(new Error('[PERMISSION_DENIED] row'));
+    expect(await refreshRemoteDeviceSessions(id)).toBe('ok');
+    expect(remoteProjectsStore.getDeviceSessions(id).map(row => row.id)).toEqual(['ordinary']);
+  });
+
+  it('does not infer access loss from an unrecognized marker suffix', async () => {
+    const id = did();
+    invoke.mockRejectedValueOnce(new Error('DEVICE_LINK_ACCESS_REVOKED_ELSEWHERE'));
+    expect(await refreshRemoteDeviceSessions(id, undefined, { maxAttempts: 1 })).toBe('gave-up');
+    expect(getTaskRead(id, 'active')?.failure).toBe('unknown');
+  });
+
+  it.each(['DEVICE_LINK_ACCESS_REVOKED', 'PERMISSION_DENIED'])('checks batch authority before announcing recovery on %s', async (code) => {
+    const id = did();
+    invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] initial'));
+    await refreshRemoteDeviceSessions(id, undefined, { maxAttempts: 1 });
+    const failed = getTaskRead(id, 'active');
+    const started = Promise.withResolvers<void>();
+    const batch = Promise.withResolvers<unknown>();
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke: async (_id: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return [];
+      if (channel === 'local-db:history:query') return {
+        ok: true, sessions: [{ id: 'routine', source: 'bot', status: 'active', companion: { id: 'bot', role: 'routine' } }],
+      };
+      started.resolve();
+      return batch.promise;
+    } } } });
+    const refresh = refreshRemoteDeviceSessions(id);
+    await started.promise;
+    expect.soft(getTaskRead(id, 'active')).toBe(failed);
+    batch.reject(new Error(`[${code}] denied`));
+    if (code === 'DEVICE_LINK_ACCESS_REVOKED') {
+      expect(await refresh).toBe('revoked');
+      expect(getTaskRead(id, 'active')).toBe(failed);
+    } else {
+      expect(await refresh).toBe('ok');
+      expect(getTaskRead(id, 'active')?.recoveredAt).toEqual(expect.any(Number));
+    }
+  });
+
+  it('propagates a device denial from a missing companion probe', async () => {
+    const id = did();
+    remoteProjectsStore.setDeviceSessions(id, 'Peer', [session('bot', { source: 'bot' })]);
+    invoke.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('[DEVICE_LINK_ACCESS_REVOKED] denied'));
+    expect(await refreshRemoteDeviceSessions(id)).toBe('revoked');
+    expect(getTaskRead(id, 'active')).toBeUndefined();
+  });
+
+  it('keeps authorized rows and the last successful read across timeouts and reconnects', async () => {
+    const id = did();
+    invoke.mockResolvedValueOnce([session('cached')]);
+    await refreshRemoteDeviceSessions(id);
+    const at = getTaskRead(id, 'active')?.lastSuccessAt;
+    expect(at).toEqual(expect.any(Number));
+    invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] private detail'));
+    expect(await refreshRemoteDeviceSessions(id, undefined, { maxAttempts: 1 })).toBe('gave-up');
+    expect(getTaskRead(id, 'active')).toEqual({
+      deviceId: id, status: 'active', lastSuccessAt: at, failure: 'timeout', recoveredAt: null,
+    });
+    expect(remoteProjectsStore.getDeviceSessions(id).map((s) => s.id)).toEqual(['cached']);
+    remoteProjectsStore.markDeviceDisconnected(id);
+    remoteProjectsStore.markBootstrapLoading(id);
+    expect(getTaskRead(id, 'active')?.recoveredAt).toBeNull();
+    invoke.mockResolvedValueOnce([]);
+    await refreshRemoteDeviceSessions(id);
+    expect(getTaskRead(id, 'active')).toMatchObject({ failure: null, recoveredAt: expect.any(Number) });
+  });
+
+  it('isolates first failures, invalid replies, archived lists and schedule reads', async () => {
+    const a = did();
+    const b = did();
+    invoke.mockRejectedValueOnce(new Error('unrecognized REMOTE_DAEMON_STOPPED'));
+    await refreshRemoteDeviceSessions(a, undefined, { maxAttempts: 1 });
+    invoke.mockResolvedValueOnce({ sessions: [] });
+    await refreshRemoteDeviceSessions(b);
+    invoke.mockResolvedValueOnce([]);
+    await refreshRemoteDeviceSessions(a, undefined, { status: 'archived' });
+    invoke.mockResolvedValue({ runs: [] });
+    await refreshRemoteDeviceSessions(a, undefined, { scope: 'schedule', maxAttempts: 1 });
+    expect(getTaskRead(a, 'active')).toMatchObject({ failure: 'unknown', lastSuccessAt: null });
+    expect(getTaskRead(a, 'archived')).toMatchObject({ failure: null, recoveredAt: null });
+    expect(getTaskRead(b, 'active')).toMatchObject({ failure: 'invalid', lastSuccessAt: null });
+    const archivedAt = getTaskRead(a, 'archived')?.lastSuccessAt;
+    expect(archivedAt).toEqual(expect.any(Number));
+    remoteProjectsStore.markSessionStatusFailed(a, 'archived');
+    expect(getTaskRead(a, 'archived')).toMatchObject({ failure: 'unknown', lastSuccessAt: archivedAt });
+    remoteProjectsStore.clear((id) => id === a);
+    expect(getTaskRead(a, 'active')).toBeUndefined();
+    expect(getTaskRead(a, 'archived')).toBeUndefined();
+    expect(getTaskRead(b, 'active')?.failure).toBe('invalid');
+  });
+
+  it.each(['success', 'failure'])('ignores a stale %s after a newer snapshot', async (outcome) => {
+    const id = did();
+    const pending = Promise.withResolvers<Session[]>();
+    invoke.mockReturnValueOnce(pending.promise);
+    const old = refreshRemoteDeviceSessions(id, 'Peer', { maxAttempts: 1 });
+    remoteProjectsStore.nextSnapshotEpoch(id);
+    remoteProjectsStore.setDeviceSessions(id, 'Peer', [session('new')]);
+    if (outcome === 'success') pending.resolve([session('old')]);
+    else pending.reject(new Error('[DEVICE_LINK_TIMEOUT] late'));
+    expect(await old).toBe('superseded');
+    expect(getTaskRead(id, 'active')).toBeUndefined();
+    expect(remoteProjectsStore.getDeviceSessions(id).map((s) => s.id)).toEqual(['new']);
+  });
+
+  it.each([
+    ['[DEVICE_LINK_TIMEOUT] CINDY_UPSTREAM_DISCONNECTED', 'timeout'],
+    ["Error invoking remote method 'device-link:invoke': Error: REMOTE_DAEMON_STOPPED", 'disconnected'],
+    ['CINDY_DAEMON_UPGRADING', 'upgrading'],
+    ['[INTERNAL] CINDY_UPSTREAM_DISCONNECTED', 'disconnected'],
+    ['[DEVICE_LINK_NOT_CONNECTED] link closed', 'disconnected'],
+    ['[DEVICE_LINK_BUSY] CINDY_APP_UPGRADING', 'unknown'],
+    ['timeout while checking CINDY_APP_UPGRADING', 'unknown'],
+    ['REMOTE_DAEMON_STOPPED_ELSEWHERE', 'unknown'],
+  ])('only maps a recognized remote error prefix (%s)', (message, expected) => {
+    expect(taskReadFailure(new Error(message))).toBe(expected);
+  });
 });
 
 it('keeps cached content and leaves recovery probing to main while a device is unresponsive', async () => {
@@ -180,6 +369,7 @@ describe('refresh lifecycle cancellation', () => {
 describe('isTransientRemoteError', () => {
   it('瞬态标记 → true', () => {
     expect(isTransientRemoteError('Error: DbClient not ready')).toBe(true);
+    expect(isTransientRemoteError('[PRECONDITION_FAILED] DbClient not ready')).toBe(true);
     expect(isTransientRemoteError('[NOT_CONNECTED] not connected to relay')).toBe(true);
     expect(isTransientRemoteError('DEVICE_OFFLINE target device offline')).toBe(true);
     expect(isTransientRemoteError('[DEVICE_LINK_TIMEOUT] no result within 30000ms')).toBe(true);
@@ -1588,6 +1778,122 @@ it('does not publish unchanged schedule snapshots or swallow revocation', async 
   off();
   invoke.mockResolvedValueOnce([session('s')]).mockRejectedValueOnce(new Error('DEVICE_LINK_ACCESS_REVOKED'));
   expect(await refreshRemoteDeviceSessions(device, undefined, { scope: 'both' })).toBe('revoked');
+});
+
+describe('remote batch request lifetime', () => {
+  const unsupported = '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] old host';
+
+  async function pendingBatch(ids: string[], source: 'history' | 'missing' = 'history') {
+    const device = did();
+    const started = deferred<void>();
+    const batch = deferred<Session[]>();
+    const rows = ids.map(id => session(id, { source: 'bot' }));
+    if (source === 'missing') remoteProjectsStore.setDeviceSessions(device, 'Peer', rows);
+    const history = source === 'history' ? rows.map(row => ({
+      ...row, companion: { id: 'bot', role: 'routine' },
+    })) : [];
+    const ipc = vi.fn(async (_peer: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:sessions:list') return [];
+      if (channel === 'local-db:history:query') return { ok: true, sessions: history };
+      if (channel === 'local-db:sessions:get-many') {
+        started.resolve();
+        return batch.promise;
+      }
+      return session(String(args[0]), { source: 'bot' });
+    });
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke: ipc } } });
+    const refresh = refreshRemoteDeviceSessions(device);
+    await started.promise;
+    expect(ipc).toHaveBeenLastCalledWith(device, 'local-db:sessions:get-many', [ids.slice(0, SESSION_READ_BATCH_LIMIT)]);
+    ipc.mockClear();
+    return { device, ipc, batch, refresh };
+  }
+
+  describe.each(['history', 'missing'] as const)('%s reads', (source) => {
+    it.each(['switch account', 'remove device', 'renew grant'])('stops before fallback on %s', async (change) => {
+      setDataOwnerGeneration('owner-a');
+      onTestFinished(() => setDataOwnerGeneration(null));
+      const { device, ipc, batch, refresh } = await pendingBatch(['old-row'], source);
+      if (change === 'switch account') {
+        setDataOwnerGeneration('owner-b');
+        remoteProjectsStore.clear();
+      } else {
+        remoteProjectsStore.removeDevice(device);
+      }
+      if (change === 'renew grant') remoteProjectsStore.setDeviceSessions(device, 'Peer', [session('fresh')]);
+      batch.reject(new Error(unsupported));
+      expect(await refresh).toBe('superseded');
+      expect(getTaskRead(device, 'active')).toBeUndefined();
+      expect(remoteProjectsStore.getDeviceSessions(device).map(row => row.id))
+        .toEqual(change === 'renew grant' ? ['fresh'] : []);
+      expect(ipc.mock.calls).toEqual([]);
+      if (change !== 'remove device') {
+        ipc.mockImplementation(async (_peer, channel) => channel === 'local-db:sessions:list'
+          ? [session('new-row')] : { ok: true, sessions: [] });
+        expect(await refreshRemoteDeviceSessions(device)).toBe('ok');
+        expect(remoteProjectsStore.getDeviceSessions(device).map(row => row.id)).toEqual(['new-row']);
+      }
+    });
+  });
+
+  it('does not issue another individual GET if the first dispatch invalidates access', async () => {
+    const { device, ipc, batch, refresh } = await pendingBatch(['first', 'second']);
+    ipc.mockImplementationOnce(async () => {
+      remoteProjectsStore.removeDevice(device);
+      return session('first', { source: 'bot' });
+    });
+    batch.reject(new Error('[PRECONDITION_FAILED] REMOTE_SESSION_BATCH_TOO_LARGE'));
+    expect(await refresh).toBe('superseded');
+    expect(remoteProjectsStore.hasDevice(device)).toBe(false);
+    expect(ipc.mock.calls).toEqual([
+      [device, 'local-db:sessions:get', ['first', DEVICE_LINK_RECONCILIATION_PROBE_MARKER]],
+    ]);
+  });
+
+  it.each(['switch account', 'renew grant'])('does not dispatch the next chunk after %s', async (change) => {
+    setDataOwnerGeneration('owner-a');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const ids = Array.from({ length: SESSION_READ_BATCH_LIMIT + 1 }, (_, index) => `old-${index}`);
+    const { device, ipc, batch, refresh } = await pendingBatch(ids);
+    if (change === 'switch account') {
+      setDataOwnerGeneration('owner-b');
+    } else {
+      remoteProjectsStore.removeDevice(device);
+      remoteProjectsStore.setDeviceSessions(device, 'Peer', [session('fresh')]);
+    }
+    batch.resolve([session('old-0', { source: 'bot' })]);
+    expect(await refresh).toBe('superseded');
+    expect(remoteProjectsStore.getDeviceSessions(device).map(row => row.id))
+      .toEqual(change === 'renew grant' ? ['fresh'] : []);
+    expect(getTaskRead(device, 'active')).toBeUndefined();
+    expect(ipc.mock.calls).toEqual([]);
+  });
+
+  it('keeps individual reads and their probe marker within a valid grant', async () => {
+    const { device, ipc, batch, refresh } = await pendingBatch(['first', 'second']);
+    batch.reject(new Error(unsupported));
+    expect(await refresh).toBe('ok');
+    expect(ipc.mock.calls).toEqual(['first', 'second'].map(id =>
+      [device, 'local-db:sessions:get', [id, DEVICE_LINK_RECONCILIATION_PROBE_MARKER]]));
+    expect(remoteProjectsStore.getDeviceSessions(device).map(row => row.id).sort()).toEqual(['first', 'second']);
+  });
+
+  it('propagates a late individual revocation across a newer snapshot of the same grant', async () => {
+    const { device, ipc, batch, refresh } = await pendingBatch(['pending']);
+    const started = deferred<void>();
+    const single = deferred<Session>();
+    ipc.mockImplementationOnce(async () => {
+      started.resolve();
+      return single.promise;
+    });
+    batch.reject(new Error(unsupported));
+    await started.promise;
+    const newer = refreshRemoteDeviceSessions(device);
+    single.reject(new Error('[DEVICE_LINK_ACCESS_REVOKED] denied'));
+    expect(await Promise.all([refresh, newer])).toEqual(['revoked', 'revoked']);
+    expect(ipc).toHaveBeenCalledOnce();
+    expect(getTaskRead(device, 'active')).toBeUndefined();
+  });
 });
 
 describe('batch reconciliation', () => {

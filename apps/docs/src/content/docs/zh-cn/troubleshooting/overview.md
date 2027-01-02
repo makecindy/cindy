@@ -24,6 +24,9 @@ sources:
   - "packages/lizi-mcps/src/xdt-helper/groups.ts"
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
   - "apps/desktop/src/renderer/lib/catalogRecovery.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/RemoteTaskReadDetails.tsx"
+  - "apps/desktop/src/renderer/features/device-link/remoteTaskReads.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/main/maker-ipc/companionRequestTooLargeRecovery.ts"
   - "packages/maker-shared/src/contextOverflowError.ts"
@@ -60,6 +63,7 @@ verifiedRevision: 02b3a2549530582f4da611e1c3deebbef7179afc
 - **Pi 伙伴读图后提示请求超过本机大小限制。** 在运行伙伴的电脑上打开原对话，点击 **压缩并恢复当前伙伴对话**。Cindy 会压缩上下文，必要时用文字进度重建上下文，保留伙伴身份和待发队列。如果仍提示超限，请精简当前消息或移除大附件后再试。
 - **引擎无法读取对话中的文件或媒体**。先在运行任务的电脑上发送一条纯文字消息，例如「继续整理已完成的部分」。如果仍然报错，请新建任务，检查文件能否正常打开后再添加。
 - **模型返回 400**：先在原任务中记下模型和来源。在模型连接设置核对服务地址、接口协议和模型 ID，然后在新任务里用一条纯文字消息重试。供应商返回的说明可以区分模型不支持某项输入和请求参数错误。
+- **设备在线，但桌面端读不到远程任务**。在侧栏的任务读取失败提示中点击 **查看原因**，按设备查看读取结果、上次成功时间（如有）和排查建议。如果只提示超时，原因仍然未知。请检查两台电脑的网络，稍后再看。Cindy 成功读回任务列表后会提示已恢复。
 - **手机找不到电脑**：核对账号和版本，检查电脑是否在线以及是否开启同账号设备控制。[手机连接步骤](/docs/zh-cn/devices/mobile/)
 - **SSH 密钥代理不可用**：打开远端机器的 **管理密钥**，检查所选密钥对应的代理。[SSH 连接步骤](/docs/zh-cn/devices/ssh/)
 - **`LAZY_CREATE_FAILED`**：任务会话启动失败。查看代码后面更具体的报错；如果提示账号额度受限，先检查该账号的可用额度，或选择其他可用连接后重试。手机提示「Pi 恢复任务超时。消息未发送，仍在队列」时，点 **重试发送** 可重试队首的原消息，无需重新输入。

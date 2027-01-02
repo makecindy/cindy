@@ -10,6 +10,8 @@ import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
 import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
 import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { RemoteTaskReadDetails, RemoteTaskRecovery } from './sidebar/RemoteTaskReadDetails';
+import { useTaskReadNotices } from '@/features/device-link/remoteTaskReads';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
 import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
@@ -360,6 +362,7 @@ import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import {
   requestRemoteSessionStatus,
   useRemoteArchivedFailedDeviceIds,
+  useRemoteBootstrapFailedDeviceIds,
   useRemoteArchivedLoadedDeviceIds,
   useRemoteArchivedLoadingDeviceIds,
   useRemoteDevices,
@@ -380,10 +383,10 @@ import {
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { canQueueOfflineSessionArchive } from './lib/offlineSessionArchive';
 import {
-  selectRemoteSessionBootstrapFailures,
+  selectTaskReadRows,
+  type TaskReadRow,
   selectRemoteSessionBootstrapLoadingDevices,
   useEffectiveSelectedMachineId,
-  useRemoteSessionBootstrapFailures,
   useRemoteSessionBootstrapLoading,
   useRemoteSessionBootstrapLoadingDevices,
   useSelectedMachinePlaceholder,
@@ -391,6 +394,7 @@ import {
 } from '@/features/device-link/useMachineSwitcher';
 import { buildSidebarDeviceIndex } from './lib/sidebarDeviceGrouping';
 import {
+  useDeviceLinkDeviceList,
   useDeviceLinkDeviceListSettled,
   useDeviceLinkDeviceListRequestState,
 } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -507,6 +511,8 @@ function RemoteSidebarLoadNotice({
   deviceLabel,
   partial,
   identityUntrusted,
+  failures,
+  untrusted,
   onOpenSettings,
 }: {
   kind: 'tasks' | 'devices';
@@ -514,6 +520,8 @@ function RemoteSidebarLoadNotice({
   deviceLabel?: string;
   partial: boolean;
   identityUntrusted?: boolean;
+  failures?: readonly TaskReadRow[];
+  untrusted?: ReadonlySet<string>;
   onOpenSettings?: () => void;
 }) {
   const { t } = useTranslation();
@@ -560,10 +568,11 @@ function RemoteSidebarLoadNotice({
           <Loader2 size={partial ? 14 : 20} />
         </span>
       )}
-      <div className={cn('min-w-0', partial && 'flex-1')}>
+      <div className={cn('min-w-0 max-w-full [overflow-wrap:anywhere]', partial && 'flex-1')}>
         <p className={cn(partial ? 'text-11 leading-[1.45]' : 'text-xs leading-relaxed')}>
           {t(messageKey, { device: deviceLabel })}
         </p>
+        {failures?.length ? <RemoteTaskReadDetails failures={failures} untrusted={untrusted} /> : null}
         {isIdentityUntrusted && onOpenSettings ? (
           <div className={cn('mt-2', !partial && 'flex justify-center')}>
             <Button type="button" variant="secondary" size="sm" compact onClick={onOpenSettings}>
@@ -1503,7 +1512,8 @@ function ExpandedView({
   const activeRemoteSessionBootstrapLoading = useRemoteSessionBootstrapLoading(selectedMachineId);
   const activeRemoteSessionBootstrapLoadingDevices =
     useRemoteSessionBootstrapLoadingDevices(selectedMachineId);
-  const activeRemoteSessionBootstrapFailures = useRemoteSessionBootstrapFailures(selectedMachineId);
+  const taskReadNotices = useTaskReadNotices();
+  const activeFailedDeviceIds = useRemoteBootstrapFailedDeviceIds();
   const archivedLoadingDeviceIds = useRemoteArchivedLoadingDeviceIds();
   const archivedFailedDeviceIds = useRemoteArchivedFailedDeviceIds();
   const archivedLoadedDeviceIds = useRemoteArchivedLoadedDeviceIds();
@@ -1516,28 +1526,12 @@ function ExpandedView({
       }),
     [archivedLoadingDeviceIds, selectedMachineId, switcherDevices],
   );
-  const archivedRemoteSessionFailures = useMemo(
-    () =>
-      selectRemoteSessionBootstrapFailures({
-        selectedMachineId,
-        devices: switcherDevices,
-        bootstrapFailedDeviceIds: archivedFailedDeviceIds,
-      }),
-    [archivedFailedDeviceIds, selectedMachineId, switcherDevices],
-  );
   const activeArchivedPrerequisiteLoadingDevices = useMemo(
     () =>
       activeRemoteSessionBootstrapLoadingDevices.filter(
         (device) => !archivedLoadedDeviceIds.has(device.deviceId),
       ),
     [activeRemoteSessionBootstrapLoadingDevices, archivedLoadedDeviceIds],
-  );
-  const activeArchivedPrerequisiteFailures = useMemo(
-    () =>
-      activeRemoteSessionBootstrapFailures.filter(
-        (device) => !archivedLoadedDeviceIds.has(device.deviceId),
-      ),
-    [activeRemoteSessionBootstrapFailures, archivedLoadedDeviceIds],
   );
   const remoteSessionBootstrapLoadingDevices = useMemo(() => {
     if (filter.status === 'active') return activeRemoteSessionBootstrapLoadingDevices;
@@ -1563,37 +1557,30 @@ function ExpandedView({
     archivedRemoteSessionLoadingDevices,
     filter.status,
   ]);
-  const remoteSessionBootstrapFailures = useMemo(() => {
-    if (filter.status === 'active') return activeRemoteSessionBootstrapFailures;
-    if (filter.status === 'archived') {
-      return [
-        ...new Map(
-          [...activeArchivedPrerequisiteFailures, ...archivedRemoteSessionFailures].map(
-            (device) => [device.deviceId, device],
-          ),
-        ).values(),
-      ];
-    }
-    return [
-      ...new Map(
-        [...activeRemoteSessionBootstrapFailures, ...archivedRemoteSessionFailures].map(
-          (device) => [device.deviceId, device],
-        ),
-      ).values(),
-    ];
-  }, [
-    activeArchivedPrerequisiteFailures,
-    activeRemoteSessionBootstrapFailures,
-    archivedRemoteSessionFailures,
-    filter.status,
-  ]);
+  const deviceListRequestState = useDeviceLinkDeviceListRequestState();
+  const directory = useDeviceLinkDeviceList();
+  const { failures: remoteSessionBootstrapFailures, recoveries } = useMemo(
+    () => selectTaskReadRows({
+      selectedMachineId,
+      devices: switcherDevices,
+      directory: deviceListRequestState.status === 'ready' ? directory : null,
+      status: filter.status,
+      notices: taskReadNotices,
+      activeFailedDeviceIds,
+      archivedFailedDeviceIds,
+      archivedLoadedDeviceIds,
+    }),
+    [
+      selectedMachineId, switcherDevices, deviceListRequestState.status, directory, filter.status,
+      taskReadNotices, activeFailedDeviceIds, archivedFailedDeviceIds, archivedLoadedDeviceIds,
+    ],
+  );
   const remoteSessionBootstrapLoading =
     filter.status === 'active'
       ? activeRemoteSessionBootstrapLoading
       : filter.status === 'archived'
         ? remoteSessionBootstrapLoadingDevices.length > 0
         : activeRemoteSessionBootstrapLoading || archivedRemoteSessionLoadingDevices.length > 0;
-  const deviceListRequestState = useDeviceLinkDeviceListRequestState();
   const remoteDeviceDirectoryRelevant =
     selectedMachineId === MACHINE_ALL ||
     selectedMachineId.some((deviceId) => deviceId !== MACHINE_LOCAL);
@@ -1619,9 +1606,8 @@ function ExpandedView({
   const failedRemoteDeviceLabel = useMemo(
     () =>
       new Intl.ListFormat(i18n.language, { style: 'short', type: 'conjunction' }).format(
-        (untrustedBootstrapFailures.length > 0 ? untrustedBootstrapFailures : remoteSessionBootstrapFailures).map(
-          (device) => device.name,
-        ),
+        [...new Set((untrustedBootstrapFailures.length > 0 ? untrustedBootstrapFailures : remoteSessionBootstrapFailures)
+          .map((device) => device.name))],
       ),
     [i18n.language, remoteSessionBootstrapFailures, untrustedBootstrapFailures],
   );
@@ -3934,6 +3920,7 @@ function ExpandedView({
           ref={sidebarScrollRef}
           data-sidebar-scroll-area
           data-sidebar-locating={locating ? '' : undefined}
+          data-remote-task-notices
           className={cn('flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1', locating && '[--motion-base:0ms]')}
           onContextMenu={handleSidebarBlankContextMenu}
           style={
@@ -3982,6 +3969,9 @@ function ExpandedView({
               clearNotification(id, targetDeviceId);
               navigate('/cc-agent/' + encodeURIComponent(id));
             }} />
+            {recoveries.map((row) => (
+              <RemoteTaskRecovery key={row.deviceId + row.status + row.recoveredAt} row={row} />
+            ))}
             {remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent ? (
               <>
                 <MainListScopeHeader
@@ -3996,6 +3986,8 @@ function ExpandedView({
                   status="error"
                   deviceLabel={failedRemoteDeviceLabel}
                   partial={false}
+                  failures={remoteSessionBootstrapFailures}
+                  untrusted={untrustedTransportDevices}
                   identityUntrusted={untrustedBootstrapFailures.length > 0}
                   onOpenSettings={() => navigate('/settings?tab=remote-control')}
                 />
@@ -4056,6 +4048,8 @@ function ExpandedView({
                     status="error"
                     deviceLabel={failedRemoteDeviceLabel}
                     partial
+                    failures={remoteSessionBootstrapFailures}
+                    untrusted={untrustedTransportDevices}
                     identityUntrusted={untrustedBootstrapFailures.length > 0}
                     onOpenSettings={() => navigate('/settings?tab=remote-control')}
                   />

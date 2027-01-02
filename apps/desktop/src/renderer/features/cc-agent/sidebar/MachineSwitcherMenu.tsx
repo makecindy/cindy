@@ -265,8 +265,10 @@ export function MachineSwitcherMenu(): ReactNode {
           type="button"
           aria-label={ariaLabel}
           aria-busy={remoteSessionBootstrapLoading}
+          data-task-scope-trigger
           className={cn(
-            'flex min-w-0 items-center gap-1 focus:outline-none',
+            'flex min-w-0 items-center gap-1 rounded-sm focus:outline-none',
+            'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
             SCOPE_TITLE_CLASS,
             'data-[state=open]:text-[var(--sidebar-nav-text)]',
           )}

@@ -7,6 +7,8 @@ import {
   useRemoteDevices,
   type RemoteDeviceSummary,
 } from './remoteProjectsStore';
+import type { ListStatusFilter } from '@/lib/sessionService';
+import type { TaskRead } from './remoteTaskReads';
 import { revokedDevicesStore } from './revokedDevicesStore';
 import {
   readDeviceLinkDeviceList,
@@ -88,6 +90,50 @@ export function selectRemoteSessionBootstrapFailures({
   bootstrapFailedDeviceIds,
 }: RemoteSessionBootstrapFailuresInput): SwitcherDevice[] {
   return selectRemoteSessionBootstrapDevices(selectedMachineId, devices, bootstrapFailedDeviceIds);
+}
+
+export interface TaskReadRow extends TaskRead {
+  name: string;
+  online: boolean | undefined;
+}
+
+export function selectTaskReadRows(input: {
+  selectedMachineId: MachineSelection;
+  devices: readonly SwitcherDevice[];
+  directory: readonly { deviceId: string; online: boolean }[] | null;
+  status: ListStatusFilter;
+  notices: readonly TaskRead[];
+  activeFailedDeviceIds: ReadonlySet<string>;
+  archivedFailedDeviceIds: ReadonlySet<string>;
+  archivedLoadedDeviceIds: ReadonlySet<string>;
+}): { failures: TaskReadRow[]; recoveries: TaskReadRow[] } {
+  const failures: TaskReadRow[] = [];
+  const recoveries: TaskReadRow[] = [];
+  for (const status of ['active', 'archived'] as const) {
+    if (status === 'archived' && input.status === 'active') continue;
+    const failed = status === 'active' ? input.activeFailedDeviceIds : input.archivedFailedDeviceIds;
+    const notices = new Map(input.notices.filter((row) => row.status === status).map((row) => [row.deviceId, row]));
+    const devices = selectRemoteSessionBootstrapDevices(
+      input.selectedMachineId, input.devices, new Set([...failed, ...notices.keys()]),
+    );
+    for (const { deviceId, name } of devices) {
+      if (status === 'active' && input.status === 'archived' && input.archivedLoadedDeviceIds.has(deviceId)) continue;
+      const online = input.directory?.find((device) => device.deviceId === deviceId)?.online;
+      const read = notices.get(deviceId);
+      if (read?.failure || failed.has(deviceId)) {
+        failures.push({
+          deviceId, name, status, online, failure: read?.failure ?? 'unknown',
+          lastSuccessAt: read?.lastSuccessAt ?? null, recoveredAt: null,
+        });
+      } else if (read?.recoveredAt != null) {
+        recoveries.push({ ...read, name, online });
+      }
+    }
+  }
+  return {
+    failures,
+    recoveries: recoveries.filter((row) => !failures.some((failure) => failure.deviceId === row.deviceId)),
+  };
 }
 
 export function shouldWaitForRemoteSessionBootstrap({

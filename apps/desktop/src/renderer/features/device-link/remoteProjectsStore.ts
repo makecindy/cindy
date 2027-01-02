@@ -25,6 +25,7 @@ import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSidebarGrouping';
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
+import { clearTaskReads, getTaskRead, recordTaskRead } from './remoteTaskReads';
 import { clearCachedMessages } from './mirrorCacheClient';
 import { clearStickySessionOrigin, getStickySessionDeviceId } from './stickySessionOrigin';
 import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
@@ -898,6 +899,7 @@ function markAllUnreachable(target: UnreachableStatus, matchesDevice?: (deviceId
 }
 
 function removeDeviceInternal(deviceId: string, markExplicitlyRemoved: boolean): void {
+  clearTaskReads(deviceId);
   const explicitRemovalChanged = markExplicitlyRemoved
     ? !explicitlyRemovedDevices.has(deviceId)
     : explicitlyRemovedDevices.has(deviceId);
@@ -1475,6 +1477,7 @@ const actions = {
   },
 
   clear(matchesDevice?: (deviceId: string) => boolean): void {
+    if (!matchesDevice) clearTaskReads();
     const initialDiscoveryChanged = !initialDiscoverySettled;
     initialDiscoveryGeneration += 1;
     initialDiscoverySettled = true;
@@ -1750,6 +1753,7 @@ const actions = {
   },
 
   markSessionStatusFailed(deviceId: string, status: RemoteSessionStatus): void {
+    if (!getTaskRead(deviceId, status)?.failure) recordTaskRead(deviceId, status, 'unknown');
     const loadingCleared = setSessionStatusLoading(deviceId, status, false);
     const failureChanged = setSessionStatusFailed(deviceId, status, true);
     if (!loadingCleared && !failureChanged) return;

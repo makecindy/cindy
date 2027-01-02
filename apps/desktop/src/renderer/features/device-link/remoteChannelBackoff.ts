@@ -5,6 +5,7 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { deviceLinkReadCode } from '@/lib/deviceLinkReadError';
 import { extractIpcError } from '@/utils/ipcError';
 import { remoteProjectsStore } from './remoteProjectsStore';
 
@@ -17,23 +18,6 @@ const PERMANENT_REMOTE_REJECTION_CODES: ReadonlySet<string> = new Set([
   'DEVICE_LINK_REMOTE_DISABLED',
   'DEVICE_LINK_VERSION_MISMATCH',
 ]);
-
-const STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS = [
-  'CINDY_UPSTREAM_DISCONNECTED',
-  'REMOTE_DAEMON_STOPPED',
-] as const;
-
-const PEER_UPGRADING_MARKERS = [
-  'CINDY_APP_UPGRADING',
-  'CINDY_DAEMON_UPGRADING',
-] as const;
-
-const NON_UPSTREAM_DISCONNECT_MARKERS = [
-  'REMOTE_DISABLED',
-  'CHANNEL_NOT_ALLOWED',
-  'DEVICE_LINK_ACCESS_REVOKED',
-  'DEVICE_LINK_CONTROL_DISABLED',
-] as const;
 
 export interface PeerUpstreamAttemptFence {
   owner: DataOwnerGeneration;
@@ -51,25 +35,9 @@ const peerUpstreamGenerations = new Map<string, number>();
 let peerUpstreamGenerationSeq = 0;
 let peerUpstreamFloor = 0;
 
-function errorCodeAndMessage(error: unknown): string {
-  if (typeof error === 'string') return error;
-  const code =
-    error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
-      ? (error as { code: string }).code
-      : '';
-  const message =
-    error instanceof Error
-      ? error.message
-      : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
-        ? (error as { message: string }).message
-        : String(error ?? '');
-  return code ? `${code} ${message}` : message;
-}
-
 export function isPeerUpstreamDisconnectedError(error: unknown): boolean {
-  const text = errorCodeAndMessage(error);
-  if (NON_UPSTREAM_DISCONNECT_MARKERS.some((marker) => text.includes(marker))) return false;
-  return STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS.some((marker) => text.includes(marker));
+  const code = deviceLinkReadCode(error);
+  return code === 'CINDY_UPSTREAM_DISCONNECTED' || code === 'REMOTE_DAEMON_STOPPED';
 }
 
 export function isPeerSteadilyUnavailableError(deviceId: string, error: unknown): boolean {
@@ -80,9 +48,8 @@ export function isPeerSteadilyUnavailableError(deviceId: string, error: unknown)
 }
 
 export function isPeerUpgradingError(error: unknown): boolean {
-  const text = errorCodeAndMessage(error);
-  if (NON_UPSTREAM_DISCONNECT_MARKERS.some((marker) => text.includes(marker))) return false;
-  return PEER_UPGRADING_MARKERS.some((marker) => text.includes(marker));
+  const code = deviceLinkReadCode(error);
+  return code === 'CINDY_APP_UPGRADING' || code === 'CINDY_DAEMON_UPGRADING';
 }
 
 function currentPeerUpstreamGeneration(deviceId: string): number {
@@ -180,7 +147,7 @@ export function markRemoteChannelUnsupported(deviceId: string, channel: string, 
 }
 
 export function isPermanentRemoteRejection(error: unknown): boolean {
-  return PERMANENT_REMOTE_REJECTION_CODES.has(extractIpcError(error)?.code ?? '');
+  return PERMANENT_REMOTE_REJECTION_CODES.has(deviceLinkReadCode(error) ?? '');
 }
 
 export function remoteSessionSyncResumeGeneration(deviceId: string): number {

@@ -18,6 +18,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import {
   resolveSelectableIdsForNormalize,
   selectRemoteSessionBootstrapFailures,
+  selectTaskReadRows,
   selectRemoteSessionBootstrapLoadingDevices,
   shouldShowMachineSwitcher,
   getSelectedMachinePlaceholder,
@@ -703,6 +704,36 @@ describe('selectRemoteSessionBootstrapFailures', () => {
     { deviceId: 'dev-c', name: 'Mac C', status: 'rejected' as const, online: false },
   ];
   const failures = new Set(['dev-a', 'dev-b', 'dev-c']);
+
+  it('separates directory presence from cached connectivity and scopes read notices to visible lists', () => {
+    const input = {
+      selectedMachineId: MACHINE_ALL,
+      devices,
+      directory: [{ deviceId: 'dev-a', online: true }, { deviceId: 'dev-b', online: false }],
+      status: 'all',
+      notices: [
+        { deviceId: 'dev-a', status: 'active', failure: 'timeout', lastSuccessAt: 4, recoveredAt: null },
+        { deviceId: 'dev-b', status: 'active', failure: null, lastSuccessAt: 5, recoveredAt: 5 },
+        { deviceId: 'dev-b', status: 'archived', failure: 'unknown', lastSuccessAt: null, recoveredAt: null },
+      ],
+      activeFailedDeviceIds: new Set(['dev-c']),
+      archivedFailedDeviceIds: new Set<string>(),
+      archivedLoadedDeviceIds: new Set(['dev-a']),
+    } as const;
+    expect(selectTaskReadRows(input).failures).toMatchObject([
+      { name: 'Mac A', online: true, failure: 'timeout', lastSuccessAt: 4 },
+      { name: 'Mac B', online: false, status: 'archived', lastSuccessAt: null },
+    ]);
+    expect(selectTaskReadRows(input).recoveries).toEqual([]);
+    const selected = selectTaskReadRows({ ...input, selectedMachineId: ['dev-b'], status: 'active' });
+    expect(selected.failures).toEqual([]);
+    expect(selected.recoveries).toMatchObject([{ deviceId: 'dev-b', recoveredAt: 5 }]);
+    expect(selectTaskReadRows({ ...input, directory: null }).failures[0].online).toBeUndefined();
+    expect(selectTaskReadRows({ ...input, status: 'archived' }).failures).toHaveLength(1);
+    expect(selectTaskReadRows({ ...input, selectedMachineId: [MACHINE_LOCAL] })).toEqual({
+      failures: [], recoveries: [],
+    });
+  });
 
   it('所有机器返回全部可见失败设备，但不把已拒绝设备混成读取失败', () => {
     expect(
