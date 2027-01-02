@@ -191,6 +191,60 @@ it('prefers evicting an idle store over a busy store when exceeding maxOpenStore
   }
 });
 
+it('does not close another caller-retained idle store when a deferred busy store finishes after a cache hit', async () => {
+  const openedByDir = new Map<string, Database.Database>();
+  let onOwnerCheck: (() => void) | null = null;
+  const manager = new MakerMemoryManager({
+    basePath: rootA,
+    agents: {},
+    logger: noopLogger,
+    initialEnabled: true,
+    maxOpenStores: 1,
+    ownerScopeKey: () => {
+      onOwnerCheck?.();
+      return 'owner-a';
+    },
+    sqliteFactory: (file) => {
+      const db = new DatabaseCtor(file);
+      openedByDir.set(path.dirname(file), db);
+      return db;
+    },
+    resolveStorageDir: (scope) => path.join(scope, '.cindy', 'memory'),
+  });
+  const inFlightOps: Array<Promise<unknown[]>> = [];
+  try {
+    const dirA = path.join(rootB, 'rehit-a');
+    const dirB = path.join(rootB, 'rehit-b');
+    const storeA = await manager.getStore(dirA);
+    await storeA.write({ type: 'project', name: 'note', title: 'Note', description: 'Desc', body: 'oolong tea' });
+
+    let spawning = false;
+    onOwnerCheck = () => {
+      if (spawning || !openedByDir.has(path.join(dirB, '.cindy', 'memory'))) return;
+      spawning = true;
+      try {
+        inFlightOps.push(storeA.search('oolong'));
+      } finally {
+        spawning = false;
+      }
+    };
+    const storeB = await manager.getStore(dirB);
+    onOwnerCheck = null;
+    const dbA = openedByDir.get(path.join(dirA, '.cindy', 'memory'))!;
+    const dbB = openedByDir.get(path.join(dirB, '.cindy', 'memory'))!;
+    await manager.getStore(dirA);
+    await Promise.all(inFlightOps);
+
+    expect(dbB.open).toBe(true);
+    expect(dbA.open).toBe(true);
+    await storeB.write({ type: 'project', name: 'bnote', title: 'B', description: 'B', body: 'sencha tea' });
+    await expect(storeB.search('sencha')).resolves.toHaveLength(1);
+  } finally {
+    await Promise.allSettled(inFlightOps);
+    manager.dispose();
+  }
+});
+
 describe('MakerMemoryManager · owner scope guard (#2341)', () => {
   it.each(['write', 'update', 'delete', 'consolidate', 'resetAll'] as const)(
     'finds an unchanged file restored after %s without reopening the store', async (operation) => {

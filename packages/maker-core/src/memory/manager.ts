@@ -131,6 +131,7 @@ interface PooledEntry {
   db: Database.Database;
   independent: boolean;
   generation: number;
+  evictWhenIdle?: boolean;
 }
 
 const MEMORY_SUBDIR = 'maker-memory';
@@ -537,6 +538,7 @@ export class MakerMemoryManager {
     const cached = this.stores.get(storeKey);
     if (cached) {
       if (cached.independent || cached.generation === this.poolGeneration) {
+        cached.evictWhenIdle = false;
         this.stores.delete(storeKey);
         this.stores.set(storeKey, cached);
         return cached.store;
@@ -709,6 +711,7 @@ export class MakerMemoryManager {
     const existing = this.stores.get(storeKey);
     if (existing) {
       if (existing.independent || existing.generation === this.poolGeneration) {
+        existing.evictWhenIdle = false;
         try {
           db.close();
         } catch {
@@ -736,7 +739,7 @@ export class MakerMemoryManager {
     return store;
   }
 
-  private evictExcessStores(keepKey?: string): void {
+  private evictExcessStores(keepKey: string): void {
     const rawLimit = this.deps.maxOpenStores;
     const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
       ? Math.floor(rawLimit)
@@ -766,8 +769,17 @@ export class MakerMemoryManager {
     if (this.stores.size > limit) {
       for (const [candidate, entry] of this.stores) {
         if (candidate === keepKey || !entry.store.isBusy()) continue;
+        entry.evictWhenIdle = true;
         entry.store.notifyWhenIdle(() => {
-          this.evictExcessStores();
+          if (!entry.evictWhenIdle) return;
+          if (this.stores.get(candidate) !== entry) return;
+          if (this.stores.size <= limit || entry.store.isBusy()) return;
+          entry.evictWhenIdle = false;
+          this.stores.delete(candidate);
+          try {
+            entry.db.close();
+          } catch {
+          }
         });
       }
     }
