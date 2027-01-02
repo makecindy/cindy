@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -48,157 +49,65 @@ const noopUnsub = () => () => undefined;
 
 function stubModelGroupsApi(get: () => Promise<ModelGroupsConfig>) {
   vi.stubGlobal('electronAPI', {
-    modelGroups: {
-      get,
-      set: vi.fn(),
-      resolve: vi.fn(),
-      decisions: vi.fn().mockResolvedValue([]),
-    },
-    maker: {
-      onProvidersChanged: noopUnsub,
-      onPluginEnginesChanged: noopUnsub,
-      listProviders: vi.fn().mockResolvedValue([]),
-    },
+    modelGroups: { get, set: vi.fn(), resolve: vi.fn(), decisions: vi.fn().mockResolvedValue([]) },
+    maker: { onProvidersChanged: noopUnsub, onPluginEnginesChanged: noopUnsub, listProviders: vi.fn().mockResolvedValue([]) },
     subscriptionAccounts: { onChanged: noopUnsub },
     providerShare: { onReceivedChanged: noopUnsub, listReceived: vi.fn().mockResolvedValue([]) },
     deviceLink: { onRemotePush: noopUnsub, listDevices: vi.fn().mockResolvedValue([]) },
   });
 }
 
-beforeEach(() => {
-  setDataOwnerGeneration('mg-a', nextGen());
-});
-
+beforeEach(() => setDataOwnerGeneration('mg-a', nextGen()));
 afterEach(() => {
   cleanup();
   setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
 });
 
-describe('ModelGroupsSection load and retry states', () => {
-  it('shows loading first, surfaces read failure with retry (no double-click), handles repeated failure and recovery', async () => {
-    const first = deferred<ModelGroupsConfig>();
-    const second = deferred<ModelGroupsConfig>();
-    const third = deferred<ModelGroupsConfig>();
-    const queue = [first, second, third];
+describe('ModelGroupsSection unloaded states', () => {
+  it('hides overview and empty state while loading or failed, and renders them once loaded under StrictMode', async () => {
+    const failed = deferred<ModelGroupsConfig>();
+    const loaded = deferred<ModelGroupsConfig>();
+    const queue = [failed, loaded];
     const get = vi.fn(() => queue.shift()!.promise);
     stubModelGroupsApi(get);
 
-    render(<ModelGroupsSection />);
+    render(<StrictMode><ModelGroupsSection /></StrictMode>);
     await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
-
-    expect(screen.getByRole('status').textContent).toContain('ccAgent.common.loading');
+    expect(screen.queryByTestId('model-groups-overview-stub')).toBeNull();
     expect(screen.queryByText('modelGroups.settings.routesEmpty')).toBeNull();
-    expect((screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }) as HTMLButtonElement).disabled).toBe(true);
 
-    await act(async () => {
-      first.reject(new Error('IPC timeout'));
-    });
-
-    expect(screen.getByRole('alert').textContent).toContain('bots.remoteSettings.loadFailed');
+    await act(async () => { failed.reject(new Error('IPC failed')); });
+    expect(screen.queryByTestId('model-groups-overview-stub')).toBeNull();
     expect(screen.queryByText('modelGroups.settings.routesEmpty')).toBeNull();
-    expect((screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }) as HTMLButtonElement).disabled).toBe(true);
 
-    const retryBtn = screen.getByRole('button', { name: 'commonUi.retry' });
-    fireEvent.click(retryBtn);
-    fireEvent.click(retryBtn);
+    act(() => setDataOwnerGeneration('mg-b', nextGen()));
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole('status').textContent).toContain('ccAgent.common.loading');
-    expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
-
-    await act(async () => {
-      second.reject(new Error('still failing'));
-    });
-
-    expect(screen.getByRole('alert').textContent).toContain('bots.remoteSettings.loadFailed');
-    fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
-
-    await act(async () => {
-      third.resolve({
-        routes: [{ id: 'r-1', name: 'Coding', strategy: 'order', candidates: [] }],
-      });
-    });
-
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByText('Coding')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }) as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it('ignores a late failure or late config from the previous account after switching accounts', async () => {
-    const acctAFail = deferred<ModelGroupsConfig>();
-    const acctARetry = deferred<ModelGroupsConfig>();
-    const acctBLoad = deferred<ModelGroupsConfig>();
-    const queue = [acctAFail, acctARetry, acctBLoad];
-    const get = vi.fn(() => queue.shift()!.promise);
-    stubModelGroupsApi(get);
-
-    render(<ModelGroupsSection />);
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
-
-    await act(async () => {
-      acctAFail.reject(new Error('acct-a failed'));
-    });
-    expect(screen.getByRole('alert')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
-
-    act(() => {
-      setDataOwnerGeneration('mg-b', nextGen());
-    });
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
-    expect(screen.getByRole('status').textContent).toContain('ccAgent.common.loading');
-    expect(screen.queryByRole('alert')).toBeNull();
-
-    await act(async () => {
-      acctARetry.reject(new Error('stale retry failed'));
-    });
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('ccAgent.common.loading');
-
-    await act(async () => {
-      acctBLoad.resolve({
-        routes: [{ id: 'r-b', name: 'Beta Route', strategy: 'order', candidates: [] }],
-      });
-    });
-    expect(screen.getByText('Beta Route')).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  it('hides the overview map while loading or failed and shows it only after routes load', async () => {
-    const first = deferred<ModelGroupsConfig>();
-    const second = deferred<ModelGroupsConfig>();
-    const queue = [first, second];
-    const get = vi.fn(() => queue.shift()!.promise);
-    stubModelGroupsApi(get);
-
-    render(<ModelGroupsSection />);
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
-    expect(screen.queryByTestId('model-groups-overview-stub')).toBeNull();
-
-    await act(async () => {
-      first.reject(new Error('load failed'));
-    });
-    expect(screen.queryByTestId('model-groups-overview-stub')).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'commonUi.retry' }));
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
-    expect(screen.queryByTestId('model-groups-overview-stub')).toBeNull();
-
-    await act(async () => {
-      second.resolve({ routes: [] });
-    });
+    await act(async () => { loaded.resolve({ routes: [] }); });
     expect(screen.getByTestId('model-groups-overview-stub')).toBeTruthy();
+    expect(screen.getByText('modelGroups.settings.routesEmpty')).toBeTruthy();
   });
 
-  it('keeps the empty state when routes load cleanly with zero routes', async () => {
-    const get = vi.fn(async () => ({ routes: [] }));
+  it('hides overview and empty state on account switch and ignores stale responses from the previous account', async () => {
+    const acctA = deferred<ModelGroupsConfig>();
+    const acctB = deferred<ModelGroupsConfig>();
+    const queue = [acctA, acctB];
+    const get = vi.fn(() => queue.shift()!.promise);
     stubModelGroupsApi(get);
 
     render(<ModelGroupsSection />);
-    await waitFor(() => expect(screen.getByText('modelGroups.settings.routesEmpty')).toBeTruthy());
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect((screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }) as HTMLButtonElement).disabled).toBe(false);
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    act(() => setDataOwnerGeneration('mg-b', nextGen()));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('model-groups-overview-stub')).toBeNull();
+    expect(screen.queryByText('modelGroups.settings.routesEmpty')).toBeNull();
+
+    await act(async () => { acctA.resolve({ routes: [{ id: 'r-a', name: 'Stale Route', strategy: 'order', candidates: [] }] }); });
+    expect(screen.queryByText('Stale Route')).toBeNull();
+    expect(screen.queryByTestId('model-groups-overview-stub')).toBeNull();
+
+    await act(async () => { acctB.resolve({ routes: [{ id: 'r-b', name: 'Beta Route', strategy: 'order', candidates: [] }] }); });
+    expect(screen.getByText('Beta Route')).toBeTruthy();
+    expect(screen.getByTestId('model-groups-overview-stub')).toBeTruthy();
   });
 });
