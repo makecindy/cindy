@@ -55,6 +55,7 @@ import {
 } from '@cindy/device-link';
 import type { Maker } from '@cindy/maker-core';
 import { createRemoteAgentHost, type RemoteAgentHost, type RemoteAgentHostDeps } from '../../desktop/src/main/remote-agent/host/runHost.js';
+import { readRemoteAgentLimitsState } from '../../desktop/src/main/remote-agent/host/limitsStore.js';
 import {
   createRemotePluginCallService,
   type RemotePluginCallService,
@@ -3041,6 +3042,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
     const builtin = deps.remoteAgentBuiltinHosting;
     remoteAgentHost = createRemoteAgentHost({
+      readLimits: () => readRemoteAgentLimitsState().value,
       ...(builtin ? {
         ...builtin,
         runtimeSelectionDeviceId: () => (current() && deps.canRegister() ? client.getSelfDeviceId() ?? null : null),

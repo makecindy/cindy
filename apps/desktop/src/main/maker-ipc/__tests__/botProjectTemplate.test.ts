@@ -277,6 +277,20 @@ describe('applyTeammateTemplate', () => {
       expect(text.indexOf('Always copy Bob')).toBeGreaterThan(text.indexOf(OWN_RULES_HEADING));
     });
 
+    it('replaces the earlier section introduction instead of keeping it as an own rule', async () => {
+      const v9 = await fs.readFile(new URL('./fixtures/hand-off-v9.md', import.meta.url), 'utf8');
+      for (const tracked of [true, false]) {
+        await setUp(`${v9}- Always copy Bob on summaries.\n`, false);
+        if (tracked) await fs.writeFile(path.join(dir, TEAMMATE_TEMPLATE_RECORD), JSON.stringify({ version: 9, files: { [skill]: sha(v9) } }));
+        await applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION,
+          { [skill]: teammateTemplateFiles('Mimi')[skill]! }, async (_relative, hash) => hash === sha(v9) ? v9 : null);
+        const own = await carried();
+        expect(own.match(/go in this section\. They take precedence/g)).toHaveLength(1);
+        expect(own).toContain('Rules the user asked for');
+        expect(own.match(/Always copy Bob on summaries\./g)).toHaveLength(1);
+      }
+    });
+
     it('carries the own rules through later standards without repeating them', async () => {
       await setUp(oldStandard.replace('- Answer whoever asked.\n', '- Answer whoever asked.\n- Never create a task.\n'), true);
       await upgrade(2, newStandard());

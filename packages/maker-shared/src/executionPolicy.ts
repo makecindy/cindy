@@ -1015,7 +1015,7 @@ export function evaluateTaskActionPolicy(
         verdict: 'deny',
         reason:
           subject.surface === 'shared-task'
-            ? 'This is a shared task, and task actions cannot use the task permission in the current shared-task context. Ask the owner to perform this specific action in their own authorized personal task.'
+            ? 'This is a shared task, and task actions cannot use the task permission in the current shared-task context. Ask the task owner to perform this specific action in their own authorized personal task.'
             : `External surface "${subject.surface}" is not allowed to perform task actions.`,
       };
     }

@@ -122,9 +122,9 @@ export function createSessionShareToolCallbacks(ports: {
     const hints: Record<string, string> = {
       HANDOFF_UNAVAILABLE: 'Obtain a new file through the existing authorized handoff flow.',
       HANDOFF_TOO_LARGE: 'The package exceeds the existing 64 MiB handoff limit. Export without media or use the native export UI.',
-      SHARE_CONFLICT: 'The package conflicts with an existing task. Replace it only when the owner intends to overwrite.',
+      SHARE_CONFLICT: 'The package conflicts with an existing task. Replace it only when the task owner intends to overwrite.',
       PERMISSION_DENIED: 'The caller or account changed. Check the current task state before retrying.',
-      EXPORT_DIRECTORY_UNAVAILABLE: 'The export folder set in Settings → Storage could not be written. Ask the owner to check or change it there.',
+      EXPORT_DIRECTORY_UNAVAILABLE: 'The export folder set in Settings → Storage could not be written. Ask the user to check or change it there.',
     };
     return { ok: false as const, errorCode, message: hints[errorCode] ?? `Native task transfer failed (${errorCode}). Check the source and current task state before retrying.` };
   };
