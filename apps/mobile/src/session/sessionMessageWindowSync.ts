@@ -23,6 +23,7 @@ export function isSessionReadingTailFresh(input: {
 interface SessionMessageWindowSync {
   isReopen: boolean;
   eager?: boolean;
+  forceLatest?: boolean;
   storedSession: RemoteSession | null;
   readMetadata(): Promise<RemoteSession>;
   readLatest(): Promise<MessagePageRetryResult>;
@@ -55,7 +56,7 @@ export async function syncSessionMessageWindow(input: SessionMessageWindowSync):
     readMessages: input.readLatest,
     eager: input.eager ?? !input.isReopen,
     isCurrent: input.isCurrent,
-    shouldReadMessages: (metadata) => shouldRefreshLatestMessageWindowOnReopen({
+    shouldReadMessages: (metadata) => input.forceLatest === true || shouldRefreshLatestMessageWindowOnReopen({
       freshSession: metadata,
       storedSession: input.storedSession,
       messageWindowSynced: input.isWindowSynced(metadata),
