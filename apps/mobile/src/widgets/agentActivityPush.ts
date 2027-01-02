@@ -273,6 +273,12 @@ export function startActivityPushSync(options: {
       const hasLiveActivity = isAndroid ? registration.active === true : !!registration.updateToken;
       if (accepted && !isAndroid && effectiveEnabled && !registration.dismissed && !hasLiveActivity) options.onRegistered(false);
       if (unsupported) {
+        const unsupportedIdentity = JSON.stringify([captured, owner.generation, options.accountScope,
+          registration.activityId, isAndroid ? "" : registration.updateToken]);
+        if (recovery.identity !== unsupportedIdentity) {
+          watchExpiry(registration.activityId, false);
+          recovery.identity = unsupportedIdentity;
+        }
         watchExpiry(registration.activityId, effectiveEnabled && registration.isStale === true && hasLiveActivity);
         return;
       }
@@ -382,7 +388,6 @@ export function startActivityPushSync(options: {
       const token = await options.getAccessToken();
       assertCurrent();
       if (!token || token === rejectedToken) {
-        if (deferExpiryUntilRegistered) watchExpiry(registration.activityId, true);
         if (!accepted) options.onRegistered(false);
         return;
       }
@@ -435,13 +440,13 @@ export function startActivityPushSync(options: {
         if (refreshStale) recovery.pendingRefreshActivity = registration.activityId;
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : undefined;
         const needsUpdateToken = !isAndroid && sendPut && hasLiveActivity;
-        const willRetry = (accepted || deferredRegistration || paused || needsUpdateToken) && key !== last &&
-          (trigger === "event" || AppState.currentState === "active") &&
-          (status === undefined || status === 408 || status === 429 || status >= 500);
-        if (willRetry) {
+        const isRetryableStatus = status === undefined || status === 408 || status === 429 || status >= 500;
+        if ((accepted || deferredRegistration || paused || needsUpdateToken) && key !== last &&
+            (trigger === "event" || AppState.currentState === "active") &&
+            isRetryableStatus) {
           backgroundDemand ||= trigger === "event";
           retryAfter(until - Date.now());
-        } else if (deferExpiryUntilRegistered) {
+        } else if (deferExpiryUntilRegistered && !isRetryableStatus && status !== 401) {
           watchExpiry(registration.activityId, true);
         }
         throw error;
