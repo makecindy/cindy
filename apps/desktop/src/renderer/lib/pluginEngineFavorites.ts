@@ -179,7 +179,7 @@ export function resolvePluginEngineFavorite(
         (id) => isHostModelXaiSubscription(id, provider?.id === id ? provider : undefined),
       )) continue;
       if (!provider || !hostProviderModelIds(provider).has(candidate.modelId)) continue;
-      if (hostProviderId.startsWith('byok-') && engine.boundByokModels === undefined) {
+      if (engine.boundByokModels === undefined) {
         const resolvedHostModel = resolveHostRoutedPluginProviderModel(engine, provider, candidate.modelId);
         if (!resolvedHostModel || resolvedHostModel.model?.upstreamAccess?.state === 'requires_application') continue;
       }
