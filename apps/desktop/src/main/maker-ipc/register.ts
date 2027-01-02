@@ -4,6 +4,7 @@ import {
   evaluateMessageSourcePolicy,
   resolveHostExecutionSubject,
 } from '@cindy/maker-shared/execution-policy';
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { promoteProjectQuery } from '../hook-control/promoteProjectQuery.js';
 import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
@@ -2239,6 +2240,7 @@ import {
   publishUiTurnDispatching,
   publishUiTurnUndispatched,
 } from './uiContinuationSignal.js';
+import { questionAnswerOwner } from './telegramQuestionReply.js';
 import { createAsyncQuestionInputDispatcher, submitIpcQuestionAnswer } from './asyncQuestionInput.js';
 import {
   channelReplyRequestFor,
@@ -9006,7 +9008,7 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
   session.setAsyncQuestionAnswerDispatcher((...answer) => {
     if (!asyncQuestionInputDispatcher) throw new Error('Question input dispatcher is unavailable');
     return asyncQuestionInputDispatcher(session, ...answer);
-  });
+  }, origin => questionAnswerOwner(origin)?.generation);
 
   const usageAccount = bindSessionUsageAccount(() => {
     turnModelPromiseBySession.delete(session.id);
@@ -18551,7 +18553,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           getQueueControlSnapshot: id => inputCoordinator.getQueueControlSnapshot(id),
           remove: (id, clientId) => inputCoordinator.remove(id, clientId),
         },
-        activeInput: () => inputCoordinator.getAcceptedInputProvenance(sessionId),
+        activeInput: () => isAnsweredAsyncQuestionClientId(inputClientId)
+          ? inputCoordinator.getStoppableInput(sessionId, inputClientId)
+          : inputCoordinator.getAcceptedInputProvenance(sessionId),
         withSessionLock: withSessionRestartLock,
         flush: awaitAgentInputQueueSnapshotPersistence,
         stopTurn: stillOwned => stopSessionTurnExplicitly(sessionId, { keepQueue: true, stillOwned, trigger: 'group-chat' }),
@@ -27072,6 +27076,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
+    stopQuestionInput: botGroupChatDeps.abortLane,
     sendToSessionHint: confirmedSendToSessionHint,
     isOrcaPeerCollabEnabled: () => isOrcaPeerCollabSettingEffectivelyEnabled(),
     sessionReadHint: confirmedSessionReadHint,

@@ -480,7 +480,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   async sendText(
     userId: string,
     text: string,
-    opts?: { threadTs?: string; fallbackOpenerId?: string },
+    opts?: Parameters<ChannelIM['sendText']>[2],
   ): Promise<{ messageId: string }> {
     return this.sendWithDeferredOpenerConsume(
       userId,
@@ -493,7 +493,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   async sendMarkdownText(
     userId: string,
     markdown: string,
-    opts?: { threadTs?: string; fallbackOpenerId?: string },
+    opts?: Parameters<ChannelIM['sendMarkdownText']>[2],
   ): Promise<{ messageId: string }> {
     return this.sendWithDeferredOpenerConsume(
       userId,
@@ -658,6 +658,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     spec: InteractiveCardSpec,
     opts?: {
       threadTs?: string;
+      replyToMessageId?: string;
       questionRespondentId?: string;
       fallbackOpenerId?: string;
       deliverToOwnerDm?: boolean;

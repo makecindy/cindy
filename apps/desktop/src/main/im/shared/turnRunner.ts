@@ -131,9 +131,12 @@ import { clearPendingTurnChangeSets } from '../../turn-change-set/store';
 import {
   beginInteractionRoute,
   type InteractionRouteLease,
+  type QuestionControls,
 } from '../../maker-ipc/interactionRouter';
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
 import { beginFeishuReplyFileScope, beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
+import { GuestQuestionOwner } from '../../maker-ipc/telegramQuestionReply.js';
+import { completedGroupReplyNote } from './replyContext';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
 import {
   buildPlanReconcileNote,
@@ -333,6 +336,8 @@ interface TurnState extends MediaCollection {
   overloadRetryItem: QueuedSend | null;
   activityTicker: ReturnType<typeof setInterval> | null;
   pendingInteractionNotices: Map<string, string>;
+  pendingGroupPermissions?: Set<SharedPermission>;
+  groupTrigger?: string;
   outputCardMessageId: string | null;
   outputCardPrefix: string;
   onTurnComplete: (() => void) | null;
@@ -360,6 +365,13 @@ interface TurnState extends MediaCollection {
 }
 
 interface QueuedSend {
+  independentMember?: string;
+  memberContinuation?: string;
+  groupPermissionMode?: PermissionMode;
+  groupParent?: SessionState;
+  resumeMember?: () => void;
+  groupQuote?: { messageId?: string };
+  memberAttachments?: (sessionId: string) => Promise<Pick<QueuedSend, 'attachments' | 'userMessage' | 'autoReviewReferences'>>;
   queuedFor?: { session: MakerSession; account: ReturnType<typeof captureImAccountGeneration> };
   claim?: { clientId: string; phase: 'claimed' | 'dispatched' | 'settled'; startedAt?: number; dispatch?: (startedAt?: number) => void };
   checkNew?: () => void;
@@ -421,7 +433,14 @@ function readLocalSignInEngineForSession(state: SessionState, session = state.ma
 
 type BuiltinMakerSession = MakerSession;
 
+type GroupAnswers = GuestQuestionOwner & {
+  parentId: string; botId: string; userId: string; account: number | null;
+};
+
 interface SessionState {
+  memberDispatch?: QueuedSend;
+  memberQuestions?: Map<QuestionControls, MakerSession>;
+  memberAnswers?: GroupAnswers;
   preserveSessionConfig: boolean;
   waitingForAuthRetry?: boolean;
   disposalIntent?: 'runtime' | 'observation';
@@ -513,6 +532,7 @@ export interface ImRunAgentTurnArgs {
   text: string;
   attachments: IMAttachment[];
   replyContext?: IMMessageEvent['replyContext'];
+  feishuParentMessageId?: string;
   scopeKey?: string;
   agentText?: string;
   contextAttachments?: IMAttachment[];
@@ -741,6 +761,7 @@ export function createTurnRunner(
   ) {
     const prepared: { abandon?: (dispatched?: boolean) => Promise<void> } = {};
     let accepted = false;
+    if (item.groupParent) await waitForMemberAdmission(item, session);
     try {
       const dispatch = async () => {
         checkExecutionActive(item.rowId);
@@ -777,11 +798,43 @@ export function createTurnRunner(
     }
   }
 
+  async function waitForMemberAdmission(item: QueuedSend, session: MakerSession, signal?: AbortSignal) {
+    const parent = item.groupParent;
+    if (!parent) return;
+    while (!signal?.aborted) {
+      if (parent.memberDispatch !== item || parent.disposalIntent || item.turn.stopRequested || !item.turn.resolveTerminal
+        || sessionStates.get(parent.makerSession.id) !== parent || sessionStates.get(item.rowId)?.makerSession !== session) {
+        throw new Error('SESSION_CLOSED');
+      }
+      if (!runtime.isExecutionPaused(parent.makerSession.id)) return;
+      await new Promise<void>(resolve => {
+        item.resumeMember = () => { item.resumeMember = undefined; resolve(); };
+        armDispatchRetry(parent, parent.userId);
+      });
+    }
+  }
+
+  function turnTextTarget(turn: TurnState) {
+    return { threadTs: turn.scopeKey, ...(turn.groupTrigger ? { replyToMessageId: turn.groupTrigger } : {}) };
+  }
+
+  function bindTurnNotices(session: MakerSession, rowId: string, userId: string, turn: TurnState): void {
+    const target = turnTextTarget(turn);
+    const deliver = async (text: string) => {
+      if (sessionStates.get(rowId)?.makerSession !== session) return false;
+      return im.sendText(userId, text, target);
+    };
+    bindRuntimeRecoveryNotice(session, deliver, log);
+    bindInputHandoffChannelNotice(session, deliver);
+  }
+
   function sendTextClaimingOpener(
     userId: string,
     text: string,
-    threadTs: string | undefined,
+    target: TurnState | string | undefined,
   ): Promise<{ messageId: string }> {
+    if (typeof target === 'object' && target.groupTrigger) return im.sendText(userId, text, turnTextTarget(target));
+    const threadTs = typeof target === 'object' ? target.scopeKey : target;
     const fallbackOpenerId = richIm?.takeNotedFallbackOpenerId?.(userId, 'markdown');
     return im.sendText(userId, text, {
       threadTs,
@@ -796,6 +849,21 @@ export function createTurnRunner(
   const log = createLogger(`im:${channel}:turn`);
 
   const sessionStates = new Map<string , SessionState>();
+  const retiringAnswers = new Set<GroupAnswers>();
+
+  function retireAnswers(owner: GroupAnswers) {
+    const pending = owner.retire();
+    if (!pending) {
+      retiringAnswers.delete(owner);
+      return;
+    }
+    retiringAnswers.add(owner);
+    return pending.then(() => { retiringAnswers.delete(owner); });
+  }
+
+  function stopRetiredAnswers(matches: (owner: GroupAnswers) => boolean) {
+    return [...retiringAnswers].filter(matches).map(retireAnswers).filter(p => p !== undefined);
+  }
   const wiringInFlight = new Map<string, Promise<SessionState>>();
   const preWireTurns = new Set<{ sessionId: string; userId: string; scopeKey?: string; attached: boolean; cancelled: boolean }>();
   const runtimePreparations = new Map<string, Promise<void>>();
@@ -1818,30 +1886,47 @@ export function createTurnRunner(
     }
 
     if (args.protectedContent !== true) await adoptStagedInboundFiles(row.id, attachments);
-    const autoReviewReferences = imAutoReviewReferences({
-      attachments,
+    const referencesFor = (files: IMAttachment[]) => imAutoReviewReferences({
+      attachments: files,
       contextAttachments: args.contextAttachments,
       replyContext: args.replyContext,
     });
+    const autoReviewReferences = referencesFor(attachments);
+    const messageFor = (files: IMAttachment[]) => buildImUserMessage(
+      args.agentText ?? text,
+      [...files, ...(args.contextAttachments ?? [])],
+      sharedSession,
+      args.channelNoteSource
+        ? buildImChannelNote(adapter.messageSourceIm?.() ?? channel, args.channelNoteSource)
+        : null,
+    );
     const effectiveRequesterIsOwner = resolveTurnRequesterIsOwner(
       args.requesterIsOwner,
       args.channelToolScope,
     );
+    const scope = args.channelToolScope;
+    const groupRespondent = channel === 'feishu' && !target.botOwned && !target.attached
+      && args.queueMode === 'internal' && !scopeKey && !args.notificationSessionId
+      && scope?.channel === 'feishu' && scope.chatKind === 'group' && !scope.companion && !scope.threadId
+      && scope.botId === botContextId && scope.laneUserId === userId && userId === `g/${scope.chatId}`
+      && scope.triggerMessageId === userMessageId && userMessageId
+      && scope.respondent && scope.respondent === args.questionRespondentId ? scope.respondent : undefined;
+    const groupMember = guestCapped && !scope?.requesterIsOwner ? groupRespondent : undefined;
+    const groupQuoteId = args.replyContext?.messageId || args.feishuParentMessageId
+      || (scope?.channel === 'feishu' ? scope.parentMessageId : undefined);
+    if (groupRespondent && (effectiveRequesterIsOwner || groupMember)) turn.groupTrigger = userMessageId;
+    if (groupMember) turn.pendingGroupPermissions = new Set();
     const item: QueuedSend = {
+      ...(groupQuoteId || args.replyContext ? { groupQuote: { messageId: groupQuoteId } } : {}),
+      ...(groupMember && !groupQuoteId && !args.replyContext && !args.prePersistedUserMessage && !args.protectedContent
+        && !args.outputCardMessageId && !row.remoteHostId ? { independentMember: groupMember, groupPermissionMode: row.permissionMode } : {}),
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
       ...directReplySourceFor(target, botContextId, userId, effectiveRequesterIsOwner),
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
-      userMessage: buildImUserMessage(
-        args.agentText ?? text,
-        [...attachments, ...(args.contextAttachments ?? [])],
-        sharedSession,
-        args.channelNoteSource
-          ? buildImChannelNote(adapter.messageSourceIm?.() ?? channel, args.channelNoteSource)
-          : null,
-      ),
+      userMessage: messageFor(attachments),
       rowId: row.id,
       text,
       attachments,
@@ -1889,6 +1974,7 @@ export function createTurnRunner(
     if (resumeQueued && args.queueMode === 'external') maybeDispatchNextQueued(state, userId);
     if (
       state.queue.length > 0 ||
+      waitsForMemberDispatch(state, item) ||
       state.sendQueue.length > 0 ||
       state.scheduledTranspond !== null ||
       state.pendingTranspondFinals > 0 ||
@@ -1909,6 +1995,13 @@ export function createTurnRunner(
       if (runtime.claimQueuedInput) {
         item.queuedFor = { session: state.makerSession, account: captureImAccountGeneration() };
       }
+      if (item.independentMember && attachments.length) {
+        item.memberAttachments = async sessionId => {
+          const files = attachments.map(file => ({ ...file }));
+          await adoptStagedInboundFiles(sessionId, files);
+          return { attachments: files, userMessage: messageFor(files), autoReviewReferences: referencesFor(files) };
+        };
+      }
       state.sendQueue.push(item);
       preWire.finish();
       log.info(`queued message for session=${row.id.slice(-8)} position=${state.sendQueue.length}`);
@@ -1916,7 +2009,7 @@ export function createTurnRunner(
         armDispatchRetry(state, userId);
       }
       await notifyQueuedPosition(userId, item, state.sendQueue.length);
-      if (resumeQueued) maybeDispatchNextQueued(state, userId);
+      if (resumeQueued || state.queue[0]?.pendingGroupPermissions?.size) maybeDispatchNextQueued(state, userId);
       return { kind: 'busy', reason: 'queued_internally' };
     }
 
@@ -2288,6 +2381,31 @@ export function createTurnRunner(
   ): Promise<
     { kind: 'accepted'; acceptedAt: number } | { kind: 'busy' | 'rejected'; reason: string }
   > {
+    const { turn, groupParent } = item;
+    if (groupParent && (groupParent.memberDispatch !== item || groupParent.disposalIntent
+      || turn.stopRequested || !turn.resolveTerminal)) {
+      if (turn.resolveTerminal) {
+        turn.terminalKind = 'aborted';
+        await completeTurnCallbackAfterAck(turn);
+      }
+      return { kind: 'rejected', reason: 'aborted' };
+    }
+    const attempt = dispatchQueuedAttempt(state, userId, item, onEnqueued);
+    if (!groupParent) return attempt;
+    try {
+      return await attempt;
+    } catch (err) {
+      if (!state.queue.includes(turn)) settleTurnTerminal(turn);
+      throw err;
+    }
+  }
+
+  async function dispatchQueuedAttempt(
+    state: SessionState,
+    userId: string,
+    item: QueuedSend,
+    onEnqueued?: () => void,
+  ): ReturnType<typeof dispatchQueuedSend> {
     userId = item.turn.userId;
     const rowId = item.rowId;
     item.turn.presenter.activity.startedAt = Date.now();
@@ -2426,7 +2544,7 @@ export function createTurnRunner(
             const consumed = (await item.onEarlyReject?.('companion_unavailable', text)) ?? false;
             if (!consumed) {
               try {
-                await sendTextClaimingOpener(userId, text, item.turn.scopeKey);
+                await sendTextClaimingOpener(userId, text, item.turn);
               } catch (err) {
                 log.warn(`companion unavailable notice failed: ${err instanceof Error ? err.message : String(err)}`);
               }
@@ -2661,6 +2779,7 @@ export function createTurnRunner(
       failureSource = 'session.send';
       const { sendResult, outcome } = await sendWithDirectTurn(item, state.makerSession, outgoingMessage as UserMessage, {
         planMode: false,
+        waitForDispatch: item.groupParent ? signal => waitForMemberAdmission(item, state.makerSession, signal) : undefined,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
         executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
@@ -2681,15 +2800,7 @@ export function createTurnRunner(
         },
         beforeProviderStart: async () => {
           const noticeSession = state.makerSession;
-          const noticeScope = item.turn.scopeKey;
-          bindRuntimeRecoveryNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          }, log);
-          bindInputHandoffChannelNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          });
+          bindTurnNotices(noticeSession, rowId, userId, item.turn);
           if (effectiveTurnPolicy) {
             item.turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
           }
@@ -2716,13 +2827,22 @@ export function createTurnRunner(
           }
           const questionPresentation = item.turn.questionRespondentId ? {
             questionTimeoutMs: IM_QUESTION_TIMEOUT_MS,
-            presentQuestion: async (question: Extract<InteractionRequest, { kind: 'ask_user_question' }>, controls: import('../../maker-ipc/interactionRouter').QuestionControls) => {
+            presentQuestion: async (question: Extract<InteractionRequest, { kind: 'ask_user_question' }>, controls: QuestionControls) => {
               const respondent = item.turn.questionRespondentId;
               if (!respondent) throw new Error('IM_QUESTION_RESPONDENT_MISSING');
-              if (question.delivery !== 'async') await finalizeActiveStream(rowId);
+              const parent = item.groupParent;
+              const current = () => sessionStates.get(rowId)?.makerSession === noticeSession
+                && (!parent || (!parent.disposalIntent && sessionStates.get(parent.makerSession.id) === parent));
+              if (question.delivery !== 'async') {
+                await finalizeActiveStream(rowId);
+              } else if (parent && current()) {
+                const questions = parent.memberQuestions ??= new Map();
+                questions.set(controls, noticeSession);
+                const release = () => questions.delete(controls);
+                void controls.settled.then(release, release);
+              }
               await presentImQuestion({ output, lane: userId, respondent,
-                scope: noticeScope, request: question, controls,
-                current: () => sessionStates.get(rowId)?.makerSession === noticeSession,
+                scope: item.turn.scopeKey, replyToMessageId: item.turn.groupTrigger, request: question, controls, current,
                 warn: () => log.warn('IM question update failed'),
               });
             },
@@ -3368,7 +3488,15 @@ export function createTurnRunner(
       return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy, (item.channelToolScope?.chatKind ?? 'group') !== 'direct') as { kind: 'user'; surface: 'im' };
     }
     if (!turnRequesterIsOwner) {
-      return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined) as { kind: 'user'; surface: 'im' };
+      const parent = item.groupParent;
+      const owner = parent && item.channelToolScope?.channel === 'feishu'
+        ? parent.memberAnswers ??= Object.assign(new GuestQuestionOwner(
+          () => advanceMemberAnswers(parent), () => runtime.isExecutionPaused(parent.makerSession.id),
+        ), {
+          parentId: parent.makerSession.id, botId: item.channelToolScope.botId, userId: parent.userId,
+          account: captureImAccountGeneration(),
+        }) : undefined;
+      return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined, owner, item.independentMember) as { kind: 'user'; surface: 'im' };
     }
     const origin = { kind: 'user', surface: 'im' } as const;
     return (item.channelToolScope?.chatKind ?? 'group') === 'direct' ? ownerDirectImOrigin(origin) : origin;
@@ -3468,15 +3596,165 @@ export function createTurnRunner(
     state.unsubscribers.push(current.onEvent(handleEventFor(current.id, userId)));
   }
 
+  function advanceMemberAnswers(state: SessionState): void {
+    if (state.memberAnswers?.advance(state.memberDispatch?.rowId)) armDispatchRetry(state, state.userId);
+  }
+
+  function waitsForMemberDispatch(state: SessionState, item: QueuedSend): boolean {
+    const busy = state.memberDispatch;
+    const member = item.turn.questionRespondentId;
+    if (busy && (item.groupQuote || member === busy.independentMember)) return true;
+    return !!(item.groupQuote || member) && !!state.memberAnswers?.has(item.groupQuote ? undefined : member);
+  }
+
+  function sameGroupRoute(a?: ChannelToolScope, b?: ChannelToolScope): boolean {
+    return a?.channel === 'feishu' && b?.channel === 'feishu' && a.botId === b.botId
+      && a.im === b.im && a.laneUserId === b.laneUserId && a.triggerMessageId !== b.triggerMessageId;
+  }
+
+  function supplyQuotedGroupReply(turn: TurnState, text: string, progressMessageId?: string): void {
+    const source = turn.overloadRetryItem;
+    const parent = source?.groupParent;
+    if (!parent || parent.disposalIntent || parent.memberDispatch !== source || !turn.groupTrigger
+      || turn.streamingOutputInvalidated || turn.terminalKind !== 'done' || !text.trim()) return;
+    const messageIds = [turn.groupTrigger, progressMessageId, turn.streamingHandle?.messageId];
+    for (const item of parent.sendQueue) {
+      const quoted = item.groupQuote?.messageId;
+      if (item.claim || !item.turn.groupTrigger || !quoted || !messageIds.includes(quoted)
+        || !sameGroupRoute(source.channelToolScope, item.channelToolScope)) continue;
+      item.userMessage = prependNoteToWireUserMessage(
+        item.userMessage as Parameters<typeof prependNoteToWireUserMessage>[0],
+        completedGroupReplyNote(text),
+      ) as UserMessage;
+    }
+  }
+
+  function tryDispatchGroupMember(state: SessionState, active?: TurnState): void {
+    const allowed = () => !active || (!active.stopRequested && !active.done && !active.overloadRetryItem?.groupParent
+      && !!active.pendingGroupPermissions?.size && [...active.pendingGroupPermissions].some(permission => !permission.decision));
+    if (!allowed() || state.memberDispatch || !repo.forFeishuGroupMember || state.attached || state.botLane) return;
+    const next = !active ? state.sendQueue[0] : state.sendQueue.find((item, index, queue) => item.independentMember
+      && item.independentMember !== active.questionRespondentId && !item.claim && !item.turn.overloadRetryItem && !item.groupParent
+      && !queue.slice(0, index).some(earlier => earlier.turn.questionRespondentId === item.independentMember));
+    const scope = next?.channelToolScope;
+    if (!next?.independentMember || scope?.channel !== 'feishu' || (!active && !next.memberContinuation)) return;
+    const parent = state.makerSession;
+    const paused = () => runtime.isExecutionPaused(parent.id);
+    if (paused() || state.memberAnswers?.has()) return armDispatchRetry(state, state.userId);
+    const origin = active?.overloadRetryItem?.channelToolScope;
+    if (active && !sameGroupRoute(origin, scope)) return;
+    const account = next.queuedFor ? next.queuedFor.account : captureImAccountGeneration();
+    const current = () => account !== null && isImAccountGenerationCurrent(account)
+      && sessionStates.get(parent.id) === state && state.makerSession === parent && !state.disposalIntent
+      && state.queue[0] === active && allowed() && !paused() && state.sendQueue.includes(next)
+      && !next.claim && (!next.queuedFor || next.queuedFor.session === parent)
+      && !companionBotIdFor(scope.botId, scope.laneUserId);
+    if (!current()) return;
+    state.memberDispatch = next;
+    const release = () => {
+      if (state.memberDispatch !== next) return;
+      state.memberDispatch = undefined;
+      next.resumeMember?.();
+      const follow = next.groupParent && state.sendQueue.find(item => item.turn.questionRespondentId === memberId);
+      if (follow?.independentMember === memberId && !follow.claim && sameGroupRoute(follow.channelToolScope, scope)) {
+        follow.memberContinuation = next.rowId;
+      }
+      if (sessionStates.get(parent.id) === state && !state.disposalIntent) maybeDispatchNextQueued(state, state.userId);
+    };
+    const memberId = next.independentMember;
+    let stage = 'connection';
+    const prepare = async () => {
+      origin?.assertCurrent?.();
+      scope.assertCurrent?.();
+      const { botId, laneUserId } = scope;
+      stage = 'lookup';
+      const memberRepo = repo.forFeishuGroupMember?.(parent.id, memberId);
+      if (!memberRepo) return;
+      let row = await memberRepo.findActiveSession(botId, laneUserId);
+      if (!current() || (next.memberContinuation && row?.id !== next.memberContinuation)) return;
+      if (!row) {
+        stage = 'defaults';
+        const defaults = await memberRepo.prepareNewSession(botId, laneUserId);
+        if (!current() || defaults.workingDir !== state.workingDir || defaults.permissionMode !== next.groupPermissionMode) return;
+        stage = 'connection';
+        scope.assertCurrent?.();
+        stage = 'create';
+        row = await memberRepo.createSession(botId, laneUserId, undefined, defaults);
+      }
+      if (!current() || row.id === parent.id || row.remoteHostId || row.workingDir !== state.workingDir
+        || row.permissionMode !== next.groupPermissionMode || (row.sdkSessionId && row.sdkSessionId === parent.sdkSessionId)) return;
+      stage = 'auth';
+      const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(row), undefined, authCheckDeps());
+      if (!auth.ok || !current()) return;
+      stage = 'share';
+      await noteSharedChannelSession(row.id);
+      if (!current()) return;
+      stage = 'connection';
+      scope.assertCurrent?.();
+      stage = 'wire';
+      const member = await ensureSessionWired({ row, attached: false, created: false }, laneUserId);
+      if (!current()) return;
+      stage = 'attachments';
+      const files = await next.memberAttachments?.(row.id);
+      if (!current() || member === state || member.makerSession === parent || member.attached || member.botLane
+        || (parent.sdkSessionId && member.makerSession.sdkSessionId === parent.sdkSessionId)
+        || member.makerSession.id !== row.id || sessionStates.get(row.id) !== member
+        || member.disposalIntent || member.userId !== laneUserId || member.queue.length || member.sendQueue.length
+        || member.makerSession.isTurnRunning() || member.scheduledTranspond || member.pendingTranspondFinals) return;
+      stage = 'connection';
+      origin?.assertCurrent?.();
+      scope.assertCurrent?.();
+      stage = 'transfer';
+      state.sendQueue.splice(state.sendQueue.indexOf(next), 1);
+      if (files) Object.assign(next, files);
+      next.memberAttachments = undefined;
+      next.memberContinuation = undefined;
+      next.rowId = row.id;
+      next.groupParent = state;
+      next.turn.authenticatedRoute = routeOfRow(effectiveRuntimeAuthRow(row));
+      next.turn.followAuthRoute = null;
+      if (next.queuedFor) next.queuedFor = { session: member.makerSession, account };
+      member.sendQueue.push(next);
+      void next.turn.terminalPromise.then(release);
+      maybeDispatchNextQueued(member, laneUserId);
+      if (!active) maybeDispatchNextQueued(state, state.userId);
+    };
+    void prepare().catch(err => {
+      log.warn('Feishu member queue preparation failed', { stage, reason: normalizeSendError(err).reason });
+    }).finally(() => {
+      if (next.groupParent) return;
+      if (!paused() && (!next.memberContinuation || !active || (state.queue[0] === active && allowed()))) {
+        next.independentMember = undefined;
+        next.memberContinuation = undefined;
+      }
+      release();
+    });
+  }
+
   function maybeDispatchNextQueued(state: SessionState, userId: string): void {
+    advanceMemberAnswers(state);
     if (state.waitingForAuthRetry || state.sendQueue.length === 0) return;
-    if (state.queue.length > 0) return;
+    if (state.queue.length > 0) {
+      tryDispatchGroupMember(state, state.queue[0]);
+      return;
+    }
+    if (waitsForMemberDispatch(state, state.sendQueue[0])) {
+      if (!state.memberDispatch) armDispatchRetry(state, userId);
+      return;
+    }
     if (state.scheduledTranspond || state.pendingTranspondFinals > 0) return;
     if (state.makerSession.isTurnRunning() || runtime.isExecutionPaused(state.makerSession.id)) {
       armDispatchRetry(state, userId);
       return;
     }
     const next = state.sendQueue[0];
+    if (next.groupParent && runtime.isExecutionPaused(next.groupParent.makerSession.id)) return armDispatchRetry(state, userId);
+    if (next.memberContinuation) {
+      if (state.memberDispatch) return;
+      if (state.memberAnswers?.has()) return armDispatchRetry(state, userId);
+      tryDispatchGroupMember(state);
+      if (state.memberDispatch) return;
+    }
     if (runtime.claimQueuedInput) {
       const current = runtime.claimQueuedInput();
       if (!current) { armDispatchRetry(state, userId); return; }
@@ -3537,6 +3815,7 @@ export function createTurnRunner(
     if (state.dispatchRetryTimer) return;
     state.dispatchRetryTimer = setTimeout(() => {
       state.dispatchRetryTimer = null;
+      state.memberDispatch?.resumeMember?.();
       maybeDispatchNextQueued(state, userId);
     }, DISPATCH_RETRY_MS);
   }
@@ -3653,6 +3932,13 @@ export function createTurnRunner(
     }
   }
 
+  function attachTurnMedia(turn: TurnState, handle: StreamingTextHandle): void {
+    if (output.kind !== 'rich-card') return;
+    for (const absPath of turn.mediaAbsPaths) {
+      if (!isDeliveredArtifact(turn, absPath)) handle.addExtraImageAbsPath?.(absPath);
+    }
+  }
+
   async function finalizeTurnStream(
     turn: TurnState,
     finalView: string,
@@ -3662,11 +3948,7 @@ export function createTurnRunner(
     const handle = turn.streamingHandle;
     if (!handle) return;
     try {
-      if (output.kind === 'rich-card') {
-        for (const absPath of turn.mediaAbsPaths) {
-          if (!isDeliveredArtifact(turn, absPath)) handle.addExtraImageAbsPath?.(absPath);
-        }
-      }
+      attachTurnMedia(turn, handle);
       if (options && (options.process || options.plan)) await handle.finalize(finalView, options);
       else await handle.finalize(finalView);
     } catch (err) {
@@ -3801,6 +4083,19 @@ export function createTurnRunner(
     return state;
   }
 
+  async function sendPermissionNotice(
+    req: InteractionRequest, userId: string, scopeKey: string | undefined, turn?: TurnState,
+  ): Promise<void> {
+    const notice = adapter.ui.cards.permission.dmRoutedNotice;
+    if (req.kind !== 'permission' || !userId.startsWith('g/') || !notice || turn?.done || turn?.stopRequested) return;
+    try {
+      await im.sendText(userId, typeof notice === 'function' ? notice(req.toolName) : notice,
+        turn?.groupTrigger ? turnTextTarget(turn) : { threadTs: scopeKey });
+    } catch {
+      log.warn('permission source notice failed');
+    }
+  }
+
   async function publishMigratedInteraction(
     entry: {
       sharedPermission?: SharedPermission;
@@ -3861,30 +4156,15 @@ export function createTurnRunner(
       return;
     }
 
-    const migratedSourceMessageId =
-      sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
+    const migratedTurn = sessionStates.get(localSessionId)?.queue[0];
+    const migratedSourceMessageId = migratedTurn?.userMessageId ?? undefined;
     await publishMigratedCard(req.requestId, req.kind, resolve,
       () => richIm.sendInteractiveCard(userId, spec, { threadTs: scopeKey,
         ...(req.kind === 'permission' ? groupApprovalOwnerDmOptions(migratedSourceMessageId) : {}) }),
       { owner: pendingOwner, ...(req.kind === 'permission'
         ? { permissionRequest: req, permissionCard: spec } : askMultiExtras(req)) },
       message => log.error(message), async () => {
-        if (
-          req.kind === 'permission' &&
-          userId.startsWith('g/') &&
-          adapter.ui.cards.permission.dmRoutedNotice
-        ) {
-          try {
-            const notice = adapter.ui.cards.permission.dmRoutedNotice;
-            const text = typeof notice === 'function' ? notice(req.toolName) : notice;
-            await im.sendText(userId, text, {
-              threadTs: scopeKey,
-            });
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
-          }
-        }
+        await sendPermissionNotice(req, userId, scopeKey, migratedTurn);
       });
   }
 
@@ -4898,6 +5178,7 @@ export function createTurnRunner(
 
   function releaseTurnInteractionRoute(turn: TurnState, reason: string): void {
     clearPendingInteractionNotices(turn);
+    turn.pendingGroupPermissions?.clear();
     const releaseGroupHistoryAccess = turn.groupHistoryAccessRelease;
     turn.groupHistoryAccessRelease = null;
     releaseGroupHistoryAccess?.();
@@ -5045,6 +5326,7 @@ export function createTurnRunner(
     releaseAttachedImTurnHeadless(turn);
     await waitForAckCleanupBounded(cancelAckReaction(turn));
     invokeTurnCompleteCallback(turn);
+    if (turn.overloadRetryItem?.groupParent) settleTurnTerminal(turn);
   }
 
   async function waitForAckCleanupBounded(cleanup: Promise<void>): Promise<void> {
@@ -5221,7 +5503,9 @@ export function createTurnRunner(
         const consumed =
           (await failure.onEarlyReject?.(failure.reason, message)) ?? false;
         if (!consumed) {
-          if (
+          if (failure.turn.groupTrigger && !failure.turn.streamingHandle) {
+            await sendTextClaimingOpener(userId, message, failure.turn);
+          } else if (
             output.kind === 'chunked-text' &&
             failure.turn.chunkedReplyBegun
           ) {
@@ -5665,7 +5949,7 @@ export function createTurnRunner(
 
   function ensureStreamingHandle(turn: TurnState): Promise<StreamingTextHandle | null> {
     if (turn.streamingHandle) return Promise.resolve(turn.streamingHandle);
-    if (turn.streamingStartFailed) return Promise.resolve(null);
+    if (turn.streamingStartFailed || turn.streamingOutputInvalidated) return Promise.resolve(null);
     if (turn.streamingHandlePromise) return turn.streamingHandlePromise;
     turn.streamingHandlePromise = (async () => {
       try {
@@ -5676,13 +5960,17 @@ export function createTurnRunner(
               ? patchedCardHandle(turn.outputCardMessageId)
               : await output.im.startStreamingText(turn.userId, undefined, {
                   threadTs: turn.scopeKey,
-                  ...(turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
+                  ...(turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : turn.groupTrigger ? { turn: turn.groupTrigger } : {}),
                 });
+        if (turn.streamingOutputInvalidated) {
+          handle.close();
+          return null;
+        }
         turn.streamingHandle = handle;
         return handle;
       } catch (err) {
         turn.streamingStartFailed = true;
-        turn.streamingOutputInvalidated =
+        turn.streamingOutputInvalidated ||=
           typeof err === 'object' && err !== null &&
           'code' in err && err.code === 'IM_OUTPUT_INVALIDATED';
         log.warn(
@@ -6088,6 +6376,7 @@ export function createTurnRunner(
       );
       const { sendResult, outcome } = await sendWithDirectTurn(item, state.makerSession, retryOutgoing as UserMessage, {
         planMode: false,
+        waitForDispatch: item.groupParent ? signal => waitForMemberAdmission(item, state.makerSession, signal) : undefined,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
         executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
@@ -6113,15 +6402,7 @@ export function createTurnRunner(
         },
         beforeProviderStart: async () => {
           const noticeSession = state.makerSession;
-          const noticeScope = turn.scopeKey;
-          bindRuntimeRecoveryNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          }, log);
-          bindInputHandoffChannelNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          });
+          bindTurnNotices(noticeSession, rowId, userId, turn);
           if (effectiveTurnPolicy) {
             turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
           }
@@ -6417,13 +6698,16 @@ export function createTurnRunner(
       planMarkdownFallback
         ? [renderPlanMarkdown(planMarkdownFallback), rawFinalView].filter(Boolean).join('\n\n')
         : rawFinalView;
+    const progressMessageId = turn.streamingHandle?.messageId;
+    let delivered = false;
     if (turn.streamingOutputInvalidated) {
     } else if (output.kind === 'rich-card' && output.commitFinal && turn.userMessageId) {
       turn.streamingHandle?.close();
       try {
         await output.commitFinal({ userId, text: finalView, terminal: turn.terminalKind,
-          inputMessageId: turn.userMessageId, progressMessageId: turn.streamingHandle?.messageId,
+          inputMessageId: turn.userMessageId, progressMessageId,
           mediaAbsPaths: turn.mediaAbsPaths, allowedFileRoots: turn.allowedFileRoots, threadTs: turn.scopeKey });
+        delivered = true;
       } catch (error) {
         log.warn(`[${channel}/turn] durable final output failed: ${error instanceof Error ? error.message : 'unknown'}`);
       }
@@ -6439,11 +6723,19 @@ export function createTurnRunner(
           !aborted && output.kind === 'rich-card' && (finalView.trim() || turn.presenter.activity.plan.length > 0)
             ? buildActivityRecord(turn.presenter.activity, Date.now())
             : null;
-        await finalizeTurnStream(
-          turn,
-          finalView.trim() ? finalView : '',
-          process ? { process } : undefined,
-        );
+        const text = finalView.trim() ? finalView : '';
+        const options = process ? { process } : undefined;
+        const handle = turn.streamingHandle;
+        if (turn.overloadRetryItem?.groupParent && handle.finalizeDelivered) {
+          try {
+            attachTurnMedia(turn, handle);
+            delivered = await handle.finalizeDelivered(text, options);
+          } catch (err) {
+            log.warn('Feishu member reply delivery failed', normalizeSendError(err).error);
+          }
+        } else {
+          await finalizeTurnStream(turn, text, options);
+        }
       }
     } else if (!finalView.trim() && turn.mediaAbsPaths.length === 0 && !abortedPlan) {
       try {
@@ -6476,7 +6768,8 @@ export function createTurnRunner(
           });
         } else {
           if (fallbackText.trim()) {
-            await output.im.sendText(userId, fallbackText, { threadTs: turn.scopeKey });
+            await output.im.sendText(userId, fallbackText, turnTextTarget(turn));
+            delivered = true;
           }
           await sendTurnMediaFiles(turn);
         }
@@ -6489,6 +6782,7 @@ export function createTurnRunner(
         );
       }
     }
+    if (delivered && !aborted) supplyQuotedGroupReply(turn, finalView, progressMessageId);
     settleTurnTerminal(turn);
     log.info(
       `turn done for session=...${(state.makerSession.id ?? '').slice(-8)}, queueDepth=${state.queue.length}`,
@@ -6592,7 +6886,7 @@ export function createTurnRunner(
               ? ((await output.im.consumePendingOpenerCard?.(userId, errorText)) ?? false)
               : false;
           if (!consumed) {
-            await sendTextClaimingOpener(userId, errorText, turn.scopeKey);
+            await sendTextClaimingOpener(userId, errorText, turn);
           }
           await sendTurnMediaFiles(turn);
         }
@@ -6748,6 +7042,12 @@ export function createTurnRunner(
         output.im.routesOwnerDmCard?.(userId) === true &&
         !(userId.startsWith('g/') && adapter.ui.cards.permission.dmRoutedNotice);
       if (req.kind === 'permission' && sharedPermission) {
+        if (sessionState && activeTurn?.pendingGroupPermissions && !activeTurn.done && !sharedPermission.decision) {
+          const pending = activeTurn.pendingGroupPermissions;
+          pending.add(sharedPermission);
+          void sharedPermission.result.then(() => pending.delete(sharedPermission));
+          maybeDispatchNextQueued(sessionState, userId);
+        }
         const permissionSpec = spec;
         const permissionUi = adapter.ui.cards.permission;
         if (cardLeavesChat && sessionState && activeTurn && !activeTurn.done && !sharedPermission.decision) {
@@ -6774,11 +7074,7 @@ export function createTurnRunner(
               threadTs: scopeKey,
               ...groupApprovalOwnerDmOptions(ownerDmSourceMessageId),
             });
-            if (!sharedPermission.decision && userId.startsWith('g/') && permissionUi.dmRoutedNotice) {
-              const notice = permissionUi.dmRoutedNotice;
-              void im.sendText(userId, typeof notice === 'function' ? notice(req.toolName) : notice, { threadTs: scopeKey })
-                .catch(() => log.warn('shared permission source notice failed'));
-            }
+            if (!sharedPermission.decision) void sendPermissionNotice(req, userId, scopeKey, activeTurn);
             return sent;
           },
           resolved: (decision) => cards.buildResolvedPermissionCard(
@@ -6810,7 +7106,7 @@ export function createTurnRunner(
             threadTs: scopeKey,
             ...(req.kind === 'permission'
               ? groupApprovalOwnerDmOptions(ownerDmSourceMessageId)
-              : {}),
+              : activeTurn?.groupTrigger ? { replyToMessageId: activeTurn.groupTrigger } : {}),
           });
           messageId = result.messageId;
         } catch (err) {
@@ -6820,22 +7116,7 @@ export function createTurnRunner(
         }
 
         try {
-          if (
-            req.kind === 'permission' &&
-            userId.startsWith('g/') &&
-            adapter.ui.cards.permission.dmRoutedNotice
-          ) {
-            try {
-              const notice = adapter.ui.cards.permission.dmRoutedNotice;
-              const text = typeof notice === 'function' ? notice(req.toolName) : notice;
-              await im.sendText(userId, text, {
-                threadTs: scopeKey,
-              });
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
-            }
-          }
+          await sendPermissionNotice(req, userId, scopeKey, activeTurn);
           const decision = await registerPending(
             req.requestId,
             req.kind as InteractionDecision['kind'],
@@ -6974,11 +7255,16 @@ export function createTurnRunner(
   function clearPendingSends(state: SessionState, retiring = false): void {
     if (state.dispatchRetryTimer) {
       clearTimeout(state.dispatchRetryTimer);
+      state.memberDispatch?.resumeMember?.();
       state.dispatchRetryTimer = null;
     }
     if (state.sendQueue.length === 0) return;
     const dropped = state.sendQueue.splice(0, state.sendQueue.length);
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
+    dropPendingSends(dropped, retiring);
+  }
+
+  function dropPendingSends(dropped: QueuedSend[], retiring = false): void {
     for (const item of dropped) {
       if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
       if (item.queueMode === 'external' || item.claim?.phase === 'claimed') {
@@ -6988,6 +7274,11 @@ export function createTurnRunner(
       endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);
+      if (item.groupParent) {
+        if (item.claim) settleClaim(item, 'SESSION_CLOSED');
+        item.turn.terminalKind = 'aborted';
+        settleTurnTerminal(item.turn);
+      }
     }
   }
 
@@ -7033,7 +7324,7 @@ export function createTurnRunner(
 
   function detachSessionStateNow(sessionId: string, state: SessionState): void {
     sessionStates.delete(sessionId);
-    cleanupSessionState(state);
+    void cleanupSessionState(state)?.catch(() => undefined);
     settleDetachDrain(state, 'rewire');
     log.info(`detached ${channel} hook from session=${sessionId.slice(-8)}`);
   }
@@ -7047,11 +7338,12 @@ export function createTurnRunner(
 
   function disposeAllSessions(): Promise<void> {
     for (const turn of preWireTurns) turn.cancelled = true;
-    const aborts: Promise<void>[] = [];
+    const aborts = stopRetiredAnswers(() => true);
     for (const [, state] of sessionStates) {
       const hasImTurnInFlight = state.queue.length > 0;
       state.disposalIntent = 'observation';
-      cleanupSessionState(state);
+      const memberClose = cleanupSessionState(state);
+      if (memberClose) aborts.push(memberClose);
       settleDetachDrain(state, 'cancelled');
       if (hasImTurnInFlight) {
         aborts.push(
@@ -7174,6 +7466,15 @@ export function createTurnRunner(
     scopeKey?: string;
   }): Promise<{ stopped: boolean; droppedQueued: number }> {
     const { botContextId, userId, scopeKey } = args;
+    const retired = args.notificationSessionId || scopeKey ? [] : stopRetiredAnswers(owner =>
+      owner.botId === botContextId && owner.userId === userId &&
+      owner.account !== null && isImAccountGenerationCurrent(owner.account));
+    const [result] = await Promise.all([stopCurrentTurn(args), ...retired] as const);
+    return { ...result, stopped: result.stopped || retired.length > 0 };
+  }
+
+  async function stopCurrentTurn(args: Parameters<ImTurnRunner['stopActiveTurn']>[0]) {
+    const { botContextId, userId, scopeKey } = args;
     const target = args.notificationSessionId
       ? await resolveNotificationTarget(args.notificationSessionId, scopeKey)
       : await resolveExistingRouteTarget(botContextId, userId, scopeKey);
@@ -7186,7 +7487,6 @@ export function createTurnRunner(
     }
     const state = target ? sessionStates.get(target.row.id) : undefined;
     if (!state) return { stopped: stoppedBeforeWiring, droppedQueued: 0 };
-    const current = getMaker().getSession(state.makerSession.id);
     if (args.notificationSessionId) {
       const matches = (turn: TurnState) => turn.userId === userId && turn.scopeKey === scopeKey;
       const removed = state.sendQueue.filter((item) => matches(item.turn));
@@ -7203,11 +7503,59 @@ export function createTurnRunner(
       if (waitingOverloadRetry) await settleAbortedOverloadRetryTurn(state, active);
       return { stopped: true, droppedQueued: removed.length };
     }
-    const running =
-      state.queue.length > 0 || state.sendQueue.length > 0 || current?.isTurnRunning();
-    if (!running) return { stopped: stoppedBeforeWiring, droppedQueued: 0 };
-    const droppedQueued = state.sendQueue.length;
-    clearPendingSends(state);
+    const dropped = state.sendQueue.length;
+    const running = state.queue.length > 0 || dropped > 0
+      || getMaker().getSession(state.makerSession.id)?.isTurnRunning();
+    if (running) clearPendingSends(state);
+    const member = cancelMemberWork(state, 'stop');
+    await Promise.all([running ? stopRunningTurn(state) : undefined, member?.pending]);
+    return {
+      stopped: stoppedBeforeWiring || !!running || !!member,
+      droppedQueued: dropped + (member?.droppedQueued ?? 0),
+    };
+  }
+
+  function cancelMemberWork(state: SessionState, action: 'stop' | 'dispose') {
+    const dispatch = cancelMemberDispatch(state, action);
+    const answers = action === 'stop' ? state.memberAnswers?.stopLive()
+      : state.memberAnswers && retireAnswers(state.memberAnswers);
+    if (!dispatch && !answers) return;
+    return {
+      pending: Promise.all([dispatch?.pending, answers]).then(() => undefined),
+      droppedQueued: dispatch?.droppedQueued ?? 0,
+    };
+  }
+
+  function cancelMemberDispatch(state: SessionState, action: 'stop' | 'dispose') {
+    const dispatch = state.memberDispatch;
+    if (!dispatch?.groupParent) return;
+    dispatch.resumeMember?.();
+    const { turn, rowId } = dispatch;
+    if (action === 'dispose') {
+      turn.streamingOutputInvalidated = true;
+      turn.streamingHandle?.close();
+      if (state.disposalIntent === 'observation') return;
+    }
+    const member = sessionStates.get(rowId);
+    if (!member || member === state) return;
+    if (member.queue[0] === turn) {
+      const pending = action === 'stop' ? stopRunningTurn(member) : disposeOneSession(rowId, member.makerSession);
+      return { pending, droppedQueued: 0 };
+    }
+    const index = member.sendQueue.indexOf(dispatch);
+    if (index < 0) {
+      if (turn.done || !turn.resolveTerminal || turn.overloadRetryItem !== dispatch) return;
+      turn.stopRequested = true;
+      turn.terminalKind = 'aborted';
+      turn.permissionWait?.abort();
+      const pending = action === 'dispose' ? disposeOneSession(rowId, member.makerSession) : undefined;
+      return { pending, droppedQueued: 0 };
+    }
+    dropPendingSends(member.sendQueue.splice(index, 1));
+    return { droppedQueued: 1 };
+  }
+
+  async function stopRunningTurn(state: SessionState): Promise<void> {
     const activeTurn = state.queue[0];
     let waitingOverloadRetry = false;
     if (activeTurn) {
@@ -7221,28 +7569,28 @@ export function createTurnRunner(
     if (activeTurn && waitingOverloadRetry) {
       await settleAbortedOverloadRetryTurn(state, activeTurn);
     }
-    log.info(
-      `!stop aborted turn for session=...${state.makerSession.id.slice(-8)} droppedQueued=${droppedQueued}`,
-    );
-    return { stopped: true, droppedQueued };
+    log.info(`!stop aborted turn for session=...${state.makerSession.id.slice(-8)}`);
   }
 
-  async function disposeOneSession(sessionId: string): Promise<void> {
+  async function disposeOneSession(sessionId: string, transferredSession?: MakerSession): Promise<void> {
     for (const turn of preWireTurns) {
       if (turn.sessionId === sessionId) turn.cancelled = true;
     }
+    const retired = stopRetiredAnswers(owner => owner.parentId === sessionId);
     const state = sessionStates.get(sessionId);
-    if (!state) return;
+    if (!state) { await Promise.all(retired); return; }
     state.disposalIntent = 'runtime';
     sessionStates.delete(sessionId);
-    cleanupSessionState(state);
+    const memberClose = cleanupSessionState(state);
     settleDetachDrain(state, 'cancelled');
-    try {
-      await getMaker().getSession(sessionId)?.close();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.warn(`disposeOneSession close failed (non-fatal): ${msg}`);
-    }
+    const close = async () => {
+      try {
+        await (transferredSession ?? getMaker().getSession(sessionId))?.close();
+      } catch (err) {
+        log.warn('disposeOneSession close failed (non-fatal)', normalizeSendError(err).error);
+      }
+    };
+    await Promise.all([close(), memberClose, ...retired]);
   }
 
   function forgetIfClosedAndIdle(state: SessionState, reason: string): boolean {
@@ -7262,12 +7610,12 @@ export function createTurnRunner(
     const state = sessionStates.get(sessionId);
     if (!state) return;
     sessionStates.delete(sessionId);
-    cleanupSessionState(state);
+    void cleanupSessionState(state)?.catch(() => undefined);
     settleDetachDrain(state, 'cancelled');
     log.info(`forgot cached ${channel} session=${sessionId.slice(-8)} after ${reason}`);
   }
 
-  function cleanupSessionState(state: SessionState): void {
+  function cleanupSessionState(state: SessionState): Promise<void> | undefined {
     for (const [item, owner] of claimedInputs) if (owner === state) void rejectRetiredInput(item);
     clearPendingSends(state, true);
     clearQueuedTurnTimers(state);
@@ -7291,6 +7639,14 @@ export function createTurnRunner(
       turn.terminalErrorCode ??= 'session_cleanup';
       settleTurnTerminal(turn);
     }
+    const closes: Array<Promise<void> | undefined> = [cancelMemberWork(state, 'dispose')?.pending];
+    for (const session of new Set(state.memberQuestions?.values())) {
+      if (sessionStates.get(session.id)?.makerSession === session) {
+        closes.push(disposeOneSession(session.id, session));
+      }
+    }
+    state.memberQuestions?.clear();
+    if (closes.some(Boolean)) return Promise.all(closes).then(() => undefined);
   }
 
   return {

@@ -1,3 +1,4 @@
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
@@ -17,6 +18,7 @@ import { compactDispatchReceipt, compactDispatchException, isSessionRunningError
 import type { UserReplayTarget } from './agentHandoff.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
+import { queuedInputBelongsTo } from './sessionExecutionOwnership.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isStructuredUserContentObject } from '../../shared/messageContentShape.js';
@@ -28,7 +30,7 @@ import {
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
 import { FORWARDED_REQUEST_RECEIPT, type ForwardedRequestSource, verifiedOwnerRequestText } from '../../shared/forwardedRequest.js';
-import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
+import { QUESTION_DISPATCH, questionDispatchGuard, TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 import {
@@ -398,6 +400,7 @@ export interface AgentInputSendOpts {
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   [ACCEPTED_ATTACHMENT_REPLAY]?: true;
+  readonly waitForQuestionDispatch?: import('@cindy/maker-core').SessionSendOptions['waitForDispatch'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
   onUndispatchedRetry?: () => void;
@@ -560,6 +563,7 @@ export interface AgentInputCoordinatorDeps {
   reconcileTurnIdle?: (sessionId: string) => boolean;
   onStoppedTurnRelease?: (sessionId: string) => void;
   hasPendingInteraction: (sessionId: string) => boolean;
+  stopQuestionInput?: (sessionId: string, clientId: string) => Promise<void>;
   getAgentKind: (sessionId: string) => AgentInputCreateOpts['agentKind'] | null;
   getSdkSessionId: (sessionId: string) => Promise<string | undefined>;
   getRecoveryContextSnapshot?: (
@@ -2149,9 +2153,36 @@ export class AgentInputCoordinator {
       || this.isInFlightPeerSteer(sessionId, clientId)) return true;
     const recovery = state.recovery;
     return recovery?.kind === 'active-turn' && matches(recovery.item)
-      && (state.autoResumePending !== null || isProviderGroupSwitchHoldLive(state)
-        || (state.usageLimitWait?.recovery === recovery && state.usageLimitWait.resumeAt !== null)
-        || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null));
+      && this.isRecoveryPending(state, sessionId, clientId);
+  }
+
+  ownQuestionInput(sessionId: string, clientId: string) {
+    const stop = this.deps.stopQuestionInput;
+    if (!stop || !clientId) throw new Error('Question input ownership unavailable');
+    return { live: () => this.isInputLive(sessionId, clientId), stop: () => stop(sessionId, clientId) };
+  }
+
+  getStoppableInput(sessionId: string, clientId: string) {
+    const state = this.states.get(sessionId);
+    if (!state || !this.isInputLive(sessionId, clientId)) return null;
+    const owns = (id: string) => id === clientId;
+    const active = this.getAcceptedInputProvenance(sessionId);
+    if (active && queuedInputBelongsTo(active, owns)) return active;
+    const recovery = state.recovery;
+    if (recovery?.kind === 'active-turn' && queuedInputBelongsTo(recovery.item, owns)
+      && this.isRecoveryPending(state, sessionId, clientId) && !this.isDispatchBoundaryBusy(sessionId, state)) {
+      return { clientId };
+    }
+    throw Object.assign(new Error('SESSION_RUNNING'), { code: 'SESSION_RUNNING' });
+  }
+
+  private isRecoveryPending(state: SessionInputState, sessionId: string, clientId: string): boolean {
+    const recovery = state.recovery;
+    if (!recovery) return false;
+    return state.autoResumePending !== null || isProviderGroupSwitchHoldLive(state)
+      || (state.usageLimitWait?.recovery === recovery && state.usageLimitWait.resumeAt !== null)
+      || (state.networkRecoveryWait?.recovery === recovery && state.networkRecoveryWait.expiresAt !== null)
+      || (isAnsweredAsyncQuestionClientId(clientId) && this.leaseTerminalFailureRecovery(sessionId) === recovery);
   }
 
   accountSelectionReplay(sessionId: string, sendingClientId?: string): UserReplayTarget | undefined {
@@ -8877,6 +8908,7 @@ export class AgentInputCoordinator {
     Reflect.deleteProperty(projected, MCP_APP_MESSAGE_GUARD);
     Reflect.deleteProperty(projected, TASK_ACTION_INPUT_GUARD);
     Reflect.deleteProperty(projected, LOCAL_TASK_ACTION_INPUT_AUTH);
+    Reflect.deleteProperty(projected, QUESTION_DISPATCH);
     Reflect.deleteProperty(projected, TELEGRAM_QUESTION_ORIGIN);
     Reflect.deleteProperty(projected, HOST_WAKE_ROUTE);
     delete projected[HOST_ONLY_AGENT_PREFIX];
@@ -10298,6 +10330,7 @@ export class AgentInputCoordinator {
         ...(this.manualUiInputs.has(head) && !head.autoResume ? { userInitiatedRecovery: true } : {}),
         ...(this.manualUiInputs.get(head) === 'device-link' ? { deviceLinkRecovery: true as const } : {}),
         ...(safetyRebuildMeta ? { cleanSafetyRebuild: safetyRebuildMeta } : {}),
+        waitForQuestionDispatch: questionDispatchGuard(head),
         [TELEGRAM_QUESTION_ORIGIN]: telegramQuestionAnswerOrigin(head),
         [HOST_WAKE_ROUTE]: items.length === 1 ? hostWakeRouteOf(head) : undefined,
         [ASYNC_QUESTION_ANSWER]: head.clientId.startsWith('question-reply:') ? true : undefined,

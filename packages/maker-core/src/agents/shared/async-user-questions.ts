@@ -54,6 +54,7 @@ function attachmentSubmissionIdentity(attachments?: readonly AskUserQuestionImag
 
 export class AsyncUserQuestions {
   private readonly pending = new Map<string, PendingQuestion>();
+  submissionGeneration?: (origin: SendOrigin | null) => number | undefined;
   private sendTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: {
@@ -106,7 +107,10 @@ export class AsyncUserQuestions {
     if (!entry.submission) {
       entry.submissionKey = submissionKey;
       const answers = { ...decision.answers };
+      const origin = channelReply?.origin ?? entry.origin;
+      const generation = this.submissionGeneration?.(origin);
       entry.submission = this.sendTail.then(async () => {
+        if (generation !== this.submissionGeneration?.(origin)) throw new Error('Question session changed');
         if (entry.abort.signal.aborted) throw new Error('Question was dismissed');
         if (entry.deliveryMessage?.submissionKey !== submissionKey) {
           const autoReviewText = formatAsyncQuestionReplyDisplay([entry.question], answers);

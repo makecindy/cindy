@@ -1,5 +1,5 @@
 import { truncateChannelHistory, channelHistoryTime, CHANNEL_HISTORY_ATTACHMENT_TEXT_MAX_CHARS } from '@cindy/slack-hook-protocol';
-import { quotedMessageNote, type IMMessageEvent } from '@cindy/im';
+import { GROUP_HISTORY_NOTE, quotedMessageNote, type IMMessageEvent } from '@cindy/im';
 import { createFenceNeutralizer } from './groupWindowCore';
 
 const neutralize = createFenceNeutralizer(['reply_context']);
@@ -18,6 +18,11 @@ const neutralizeHistoryMediaTags = createFenceNeutralizer([
   'group_chat_attachments',
   'reply_context',
 ]);
+
+export function completedGroupReplyNote(text: string): string {
+  const body = neutralizeHistoryMediaTags(truncateChannelHistory(text));
+  return `<group_chat_context>\n[bot] 对被引消息的后续群回复：${body}\n</group_chat_context>\n${GROUP_HISTORY_NOTE}`;
+}
 
 export function buildHistoryMediaNote(args: {
   directReply?: boolean;

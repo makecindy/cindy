@@ -1,3 +1,4 @@
+import { GuestQuestionOwner, guestImQuestionOrigin } from '../../../desktop/src/main/maker-ipc/telegramQuestionReply.ts';
 import { createMaintenanceDrain } from '../maintenance-drain.ts';
 import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
 import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker-ipc/sessionSendHandler.ts';
@@ -334,6 +335,7 @@ test('an input written while the task is paused keeps the user pause', async t =
   coordinator.setExecutionPaused(id, true);
   const session = h.maker.getSession(id);
   await h.queue.enqueue(id, { clientId: 'queued', text: 'stays queued' });
+  assert.equal(h.queue.isExecutionPaused(id), true);
   assert.equal(coordinator.isExecutionPaused(id), true, 'the write guard must not lift the user pause');
   assert.ok(h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
     JSON.stringify(h.queue.projection(id)));
@@ -359,6 +361,7 @@ test('an input written while the task is paused keeps the user pause', async t =
   delivered.catch(() => {});
   await h.queue.resume(id);
   await delivered;
+  assert.equal(h.queue.isExecutionPaused(id), false);
   assert.deepEqual(session.sent, ['long job', 'stays queued']);
 });
 
@@ -588,6 +591,53 @@ test('task action facts follow accepted input and the live permission generation
     permission = { mode: 'plan', generation: 2 };
     assert.equal(active.permission.isCurrent(), false);
     assert.equal(h.queue.taskActionInput('s').permission.permissionMode, 'plan');
+  } finally { await h.queue.dispose(); }
+});
+
+test('a transferred Feishu answer waits for its group and stop cancels only that input', async () => {
+  const h = createHarness();
+  try {
+    const session = await h.maker.createSession({ id: 'member', agentKind: 'claude-code',
+      workingDir: '/tmp', model: 'stored-model', providerId: 'xd' });
+    let dispatch, generation;
+    session.setOwnedAsyncQuestionAnswerDispatcher = (send, current) => { dispatch = send; generation = current; };
+    h.queue.wireHostSession(session);
+    let paused = false;
+    const owner = new GuestQuestionOwner(() => {}, () => paused);
+    const send = session.send.bind(session);
+    session.send = async (text, opts) => {
+      paused = true;
+      await opts.waitForDispatch?.(new AbortController().signal);
+      return send(text, opts);
+    };
+    const origin = guestImQuestionOrigin(undefined, owner, 'member-b');
+    assert.equal(generation(origin), 0);
+    assert.equal(generation({ kind: 'user' }), undefined);
+    const answer = id => dispatch('answer', new AbortController().signal, id, 'visible answer', origin);
+    const cancelled = answer('old');
+    assert.equal(owner.has('member-b'), true);
+    await owner.stopLive();
+    await assert.rejects(cancelled, /Question session changed/);
+    assert.equal(generation(origin), 1);
+    const pending = answer('fresh');
+    assert.deepEqual(session.sent, []);
+    owner.advance();
+    await pending;
+    await waitFor(() => paused);
+    assert.deepEqual(session.sent, []);
+    assert.equal(owner.has('member-b'), true);
+    paused = false;
+    owner.advance();
+    owner.advance();
+    await waitFor(() => session.sent.length === 1);
+    assert.deepEqual(session.sent, ['answer']);
+    assert.equal(owner.has('member-b'), true);
+    await h.queue.enqueue('member', { clientId: 'next', text: 'unrelated' });
+    await owner.stopLive();
+    assert.equal(session.aborted, 1);
+    await owner.stopLive();
+    assert.equal(session.aborted, 1);
+    assert.equal(owner.has(), false);
   } finally { await h.queue.dispose(); }
 });
 

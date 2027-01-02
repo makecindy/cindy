@@ -282,6 +282,7 @@ export interface SessionSendOptions extends SendOptions {
   afterTurnReserved?: () => void | Promise<void>;
   beforeProviderStart?: () => void | Promise<void>;
   onAccepted?: (signal?: AbortSignal) => void | Promise<void>;
+  waitForDispatch?: (signal: AbortSignal) => Promise<void>;
   onTurnReserved?: (turnGeneration: number) => void;
   onDispatching?: () => void;
   onProviderDispatch?: () => void;
@@ -612,11 +613,13 @@ export class Session {
         || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
       deliver: async (text, signal, requestId, displayText, origin, autoReviewText, attachments, channelReply) => {
-        if (this.asyncQuestionAnswerDispatcher) {
-          const answerOrigin = channelReply?.origin ?? origin;
+        const answerOrigin = channelReply?.origin ?? origin;
+        const dispatch = this.ownedQuestionDispatcher && this.asyncUserQuestions.submissionGeneration?.(answerOrigin) !== undefined
+          ? this.ownedQuestionDispatcher : this.asyncQuestionAnswerDispatcher;
+        if (dispatch) {
           return attachments?.length
-            ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, answerOrigin, attachments)
-            : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, answerOrigin);
+            ? dispatch(text, signal, requestId, displayText, answerOrigin, attachments)
+            : dispatch(text, signal, requestId, displayText, answerOrigin);
         }
         const imageBlocks = (attachments ?? []).map((img) => ({
           type: 'image' as const,
@@ -858,16 +861,21 @@ export class Session {
     attachments?: import('./types/events.js').AskUserQuestionImageAttachment[],
   ) => Promise<void>;
 
-  setAsyncQuestionAnswerDispatcher(
-    dispatch: (
-      text: string,
-      signal: AbortSignal,
-      requestId: string,
-      displayText: string,
-      origin: SendOrigin | null,
-      attachments?: import('./types/events.js').AskUserQuestionImageAttachment[],
-    ) => Promise<void>,
+  private ownedQuestionDispatcher?: Session['asyncQuestionAnswerDispatcher'];
+
+  setOwnedAsyncQuestionAnswerDispatcher(
+    dispatch: NonNullable<Session['asyncQuestionAnswerDispatcher']>,
+    generation: NonNullable<AsyncUserQuestions['submissionGeneration']>,
   ): void {
+    this.ownedQuestionDispatcher = dispatch;
+    this.asyncUserQuestions.submissionGeneration = generation;
+  }
+
+  setAsyncQuestionAnswerDispatcher(
+    dispatch: NonNullable<Session['asyncQuestionAnswerDispatcher']>,
+    submissionGeneration?: AsyncUserQuestions['submissionGeneration'],
+  ): void {
+    if (submissionGeneration) this.asyncUserQuestions.submissionGeneration = submissionGeneration;
     this.asyncQuestionAnswerDispatcher = dispatch;
   }
 
@@ -910,6 +918,7 @@ export class Session {
     const {
       afterTurnReserved,
       beforeProviderStart,
+      waitForDispatch,
       onAccepted,
       onDispatching,
       onProviderDispatch,
@@ -1095,6 +1104,11 @@ export class Session {
         if (intent !== undefined) handleOpts[AUTO_REVIEW_USER_INTENT] = intent;
         const cancelledAfterAuthorization = finishCancelledBeforeDispatch();
         if (cancelledAfterAuthorization !== null) return cancelledAfterAuthorization;
+      }
+      if (waitForDispatch) {
+        await waitForDispatch(reservation.abortController.signal);
+        const cancelled = finishCancelledBeforeDispatch();
+        if (cancelled !== null) return cancelled;
       }
       reservation.phase = 'dispatching';
       previousTurnOrigin = this.currentTurnOrigin;

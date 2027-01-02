@@ -113,6 +113,7 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 import * as outbound from '../outbound.js';
 import { start } from '../streamingText.js';
 import { createFeishuScope, getScope, runInScope } from '../moduleScope.js';
+import { FeishuIM } from '../index.js';
 import type { IMHost } from '../../types.js';
 
 const creds = { appId: 'cli_test', appSecret: 'secret', service: 'feishu' as const };
@@ -492,6 +493,47 @@ describe('feishu outbound lane routing', () => {
         data: expect.objectContaining({ msg_type: 'interactive', content: expect.stringContaining('answer') }),
       }),
     );
+  });
+
+  it('quotes the transferred question first without consuming the waiting group trigger', async () => {
+    const lane = 'g/oc_group';
+    const im = new FeishuIM({ paths: { feishuMediaDir: '' } } as IMHost, { ipc: false });
+    runInScope(im.scope, () => {
+      rebindFresh();
+      for (const id of ['om_a', 'om_b', 'om_c']) outbound.pushReplyAnchor(lane, id);
+    });
+    await im.sendInteractiveCard(lane, { body: 'question', buttons: [] }, { replyToMessageId: 'om_b' });
+    await im.sendText(lane, 'other answer', { replyToMessageId: 'om_c' });
+    await im.sendMarkdownText(lane, 'answer', { replyToMessageId: 'om_a' });
+    expect(larkMocks.reply.mock.calls.map(call => (call[0] as { path: { message_id: string } }).path.message_id))
+      .toEqual(['om_b', 'om_c', 'om_a']);
+  });
+
+  it.each([true, false])('keeps a question after a member stream off the next trigger (result-only %s)', async resultOnly => {
+    const lane = 'g/oc_group';
+    outbound.pushReplyAnchor(lane, 'om_first');
+    outbound.pushReplyAnchor(lane, 'om_next');
+    const stream = await start(lane, 'working', { turn: 'om_first' }, { resultOnly });
+    await stream.finalize('answer');
+    await outbound.sendInteractive(lane, { body: 'question', buttons: [] });
+    expect(larkMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      params: { receive_id_type: 'chat_id' },
+      data: expect.objectContaining({ receive_id: 'oc_group', content: expect.stringContaining('question') }),
+    }));
+    expect(outbound.claimGroupReplyAnchor(lane, 'om_next')).toEqual({ messageId: 'om_next', replyInThread: false });
+  });
+
+  it.each([true, false])('pins out-of-order group streams without taking queued references (result-only %s)', async resultOnly => {
+    const lane = 'g/oc_group';
+    for (const id of ['om_first', 'om_follow', 'om_other']) outbound.pushReplyAnchor(lane, id);
+    for (const id of ['om_other', 'om_first']) {
+      const stream = await start(lane, 'working', { turn: id }, { resultOnly });
+      await stream.finalize('answer');
+    }
+    const follow = await start(lane, 'working', undefined, { resultOnly });
+    await follow.finalize('follow');
+    expect(larkMocks.reply.mock.calls.map(call => (call[0] as { path: { message_id: string } }).path.message_id))
+      .toEqual(['om_other', 'om_first', 'om_follow']);
   });
 
   it('keeps each result-only answer on its own question when rounds overlap', async () => {

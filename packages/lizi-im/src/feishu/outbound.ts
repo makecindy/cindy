@@ -638,6 +638,22 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
   return { kind: 'chat_id', id: lane.chatId };
 }
 
+export function claimGroupReplyAnchor(userId: string, trigger: string): ReplyPin | null {
+  const lane = decodeLaneUserId(userId);
+  if (!lane || lane.threadId) return null;
+  const state = S().laneAnchors.get(userId);
+  if (!state || !isFeishuMessageId(trigger)) return { chatId: lane.chatId };
+  const index = state.queue.indexOf(trigger);
+  if (index >= 0) {
+    state.queue.splice(index, 1);
+    state.held ??= trigger;
+  } else if (state.held !== trigger || state.quotedHeld) {
+    return { chatId: lane.chatId };
+  }
+  if (state.held === trigger) state.quotedHeld = true;
+  return { messageId: trigger, replyInThread: false };
+}
+
 export function advanceRoundAnchor(userId: string): ReplyPin | null {
   const lane = decodeLaneUserId(userId);
   if (!lane) return null;
@@ -1098,11 +1114,13 @@ async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean
 
 async function withSendTarget<T>(
   userId: string,
-  opts: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin } | undefined,
+  opts: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin; replyToMessageId?: string } | undefined,
   send: (target: SendTarget) => Promise<T>,
 ): Promise<T> {
   return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () => {
-    const target = await requireSendTarget(userId, opts);
+    const pin = opts?.replyToMessageId && !opts.threadTs && !opts.replyTo
+      ? claimGroupReplyAnchor(userId, opts.replyToMessageId) : null;
+    const target = await requireSendTarget(userId, pin ? { ...opts, replyTo: pin } : opts);
     ensureClient();
     return send(target);
   });
@@ -1524,7 +1542,7 @@ async function sendCompleteCommand(
 export async function sendInteractive(
   userId: string,
   spec: InteractiveCardSpec,
-  opts?: { deliverToOwnerDm?: boolean; ownerDmNote?: string; threadTs?: string },
+  opts?: { deliverToOwnerDm?: boolean; ownerDmNote?: string; threadTs?: string; replyToMessageId?: string },
 ): Promise<{ messageId: string }> {
   const owner = ownerGuard.firstAllowed();
   const assertCurrent = () => {

@@ -1404,6 +1404,24 @@ it('releases a throwing reservation observer so the next Session send can start'
   } finally { await session.close(); }
 });
 
+it('honors cancellation while a prepared turn waits for dispatch', async () => {
+  const stub = createHandle();
+  const send = vi.spyOn(stub.handle, 'send');
+  const session = createSession(stub);
+  const controller = new AbortController();
+  const accepted = vi.fn();
+  try {
+    const result = await session.send('member', {
+      signal: controller.signal,
+      onAccepted: accepted,
+      waitForDispatch: async () => { controller.abort(); },
+    });
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(result).toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+    expect(send).not.toHaveBeenCalled();
+  } finally { await session.close(); }
+});
+
 it('gates Session.send on beforeTurn with abort signal across all callers', async () => {
   const stub = createHandle();
   const handleSend = vi.spyOn(stub.handle, 'send');

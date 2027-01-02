@@ -3,6 +3,7 @@ import {
   patchCardRaw,
   uploadImage,
   sendFile,
+  claimGroupReplyAnchor,
   sendText,
   claimPatchableOpener,
   advanceRoundAnchor,
@@ -711,6 +712,16 @@ export async function start(
     if (getAccountEpoch() !== accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
     if (!anchor) throw new Error('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
     target = { threadTs: `feishu-topic:${anchor}:${lane.threadId}:${lane.chatId}`, assertCurrent };
+  }
+  if (!target?.threadTs && opts?.turn?.startsWith('om_')) {
+    const replyTo = claimGroupReplyAnchor(openId, opts.turn);
+    if (replyTo) {
+      const pinned = { ...target, replyTo };
+      const deps = personalDeps(openId, pinned, false, delivery?.resultOnly, replyTo);
+      if (delivery?.resultOnly) return new FeishuStreamingTextHandle(deps, null, '');
+      const { messageId } = await sendCardRaw(openId, buildMarkdownCardV2(initial), pinned);
+      return new FeishuStreamingTextHandle(deps, messageId, initial);
+    }
   }
   const claimed = target?.threadTs ? null : claimPatchableOpener(openId);
   const resultOnly = delivery?.resultOnly === true;

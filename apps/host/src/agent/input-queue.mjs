@@ -79,6 +79,9 @@ import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger'
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { createAsyncQuestionInputDispatcher } from '../../../desktop/src/main/maker-ipc/asyncQuestionInput.ts';
+import { questionAnswerOwner } from '../../../desktop/src/main/maker-ipc/telegramQuestionReply.ts';
 import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
 import { createTurnNotificationRegistry, setTurnSilenceProbe } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
@@ -948,6 +951,7 @@ export function createInputQueue(deps) {
         }
       : undefined;
     const coordinatorDeps = hostCoordinatorDeps({
+      stopQuestionInput: (id, clientId) => api.stopGroupInput(id, clientId),
       deps, executor: {
         ...executor,
         send(id, message, opts, sendOpts) {
@@ -1425,6 +1429,22 @@ export function createInputQueue(deps) {
       autoResumeHistory: id => executor.autoResumeHistory(id),
       readSession: id => deps.readSession(id),
     });
+    const dispatchMemberAnswer = createAsyncQuestionInputDispatcher({
+      maker: {
+        getSession(id) {
+          assertQueuedDispatchAllowed(id);
+          assertTaskNotBeingRemoved(id);
+          assertTaskAcceptsInput(id);
+          return deps.getMaker()?.getSession(id);
+        },
+        getSessionMeta: id => deps.readSession(id),
+      },
+      inputCoordinator: coordinator,
+      buildSessionControlInputItem: async ({ message, persistedContent, clientId, files, meta }) =>
+        composeInput({ content: message, persistedContent, chatMessage: { content: persistedContent }, clientId, files }, meta),
+      noteAsyncQuestionReplyClientId: () => {},
+      noteUserAnswer: () => {},
+    });
     const api = {
       historyExecutor: () => historyExecutor,
       isRewindActive: rewindStop.isActive,
@@ -1517,7 +1537,14 @@ export function createInputQueue(deps) {
           check();
           await discard();
         }),
-      wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
+      wireHostSession(session) {
+        assertCurrent();
+        executor.wireHostSession(session);
+        session.setOwnedAsyncQuestionAnswerDispatcher?.(
+          (...answer) => dispatchMemberAnswer(session, ...answer),
+          origin => questionAnswerOwner(origin)?.generation,
+        );
+      },
       beginHostTurn: id => command(id, () => executor.beginHostTurn(id)),
       cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
       noteSilentStopUserSend: id => executor.noteSilentStopUserSend(id),
@@ -2123,7 +2150,9 @@ export function createInputQueue(deps) {
             getQueueControlSnapshot: task => coordinator.getQueueControlSnapshot(task),
             remove: (task, key) => coordinator.remove(task, key),
           },
-          activeInput: () => coordinator.getAcceptedInputProvenance(id),
+          activeInput: () => isAnsweredAsyncQuestionClientId(clientId)
+            ? coordinator.getStoppableInput(id, clientId)
+            : coordinator.getAcceptedInputProvenance(id),
           withSessionLock: withSessionRouteLock,
           flush: flushed,
           stopTurn: async stillOwned => {
@@ -2133,7 +2162,7 @@ export function createInputQueue(deps) {
             await flushed(id);
           },
         });
-        forgetGroupInput(id, clientId);
+        if (!isAnsweredAsyncQuestionClientId(clientId)) forgetGroupInput(id, clientId);
       },
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
         const assertAuthorized = typeof userInputOptions?.assertAuthorized === 'function'

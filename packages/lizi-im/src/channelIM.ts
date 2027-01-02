@@ -66,6 +66,7 @@ export interface RichChannelIM extends TextChannelIM {
       deliverToOwnerDm?: boolean;
       ownerDmNote?: string;
       ownerDmSourceMessageId?: string;
+      replyToMessageId?: string;
       questionRespondentId?: string;
     },
   ): Promise<{ messageId: string }>;

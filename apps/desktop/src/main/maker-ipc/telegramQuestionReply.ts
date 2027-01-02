@@ -1,12 +1,139 @@
 import { isTerminalAgentErrorEvent, type SendOrigin, type Session, type SessionSendOptions, type SessionSendResult, type TurnPermissionPolicy } from '@cindy/maker-core';
 import { isProductTurnDoneEvent } from '@cindy/maker-shared/turn-continuation';
 import { beginTemporaryImPermission } from '../im/shared/temporaryTurnPermission.js';
+import { sanitizeSendOutcomeError } from '../maker-host/send-outcome.js';
 import { createLogger } from '../logger.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
 const log = createLogger('telegram-question');
 
+type AnswerInput = { live(): boolean; stop(): Promise<void> };
+type MemberAnswer = AnswerInput & { sessionId?: string; memberId?: string; admit?: () => void; claimed?: AnswerInput };
+
+export class GuestQuestionOwner {
+  retired = false;
+  private readonly inputs = new Map<MemberAnswer, Promise<void> | undefined>();
+
+  generation = 0;
+
+  constructor(private schedule?: () => void, private isPaused?: () => boolean) {}
+
+  prepare(sessionId: string, origin: SendOrigin, signal: AbortSignal) {
+    const controller = new AbortController();
+    let preparing = true;
+    const cancel = () => { controller.abort(); entry.admit?.(); };
+    const entry: MemberAnswer = {
+      sessionId, memberId: routes.get(origin)?.memberId,
+      live: () => ((preparing || !!entry.admit) && !controller.signal.aborted) || !!entry.claimed?.live(),
+      stop: async () => { cancel(); if (entry.claimed?.live()) await entry.claimed.stop(); },
+    };
+    const admit = () => new Promise<void>(resolve => {
+      entry.admit = resolve;
+      if (this.schedule) this.schedule();
+      else this.advance();
+    });
+    const waitForDispatch = async (reservation: AbortSignal) => {
+      const wake = () => entry.admit?.();
+      try {
+        while (!reservation.aborted) {
+          if (this.retired || controller.signal.aborted || !this.inputs.has(entry)) throw new Error('Question session changed');
+          if (!this.isPaused?.()) return;
+          reservation.addEventListener('abort', wake, { once: true });
+          await admit();
+        }
+      } finally {
+        reservation.removeEventListener('abort', wake);
+        entry.admit = undefined;
+      }
+    };
+    this.track(entry);
+    if (this.retired || signal.aborted) cancel();
+    else signal.addEventListener('abort', cancel, { once: true });
+    return {
+      ready: controller.signal.aborted ? Promise.resolve() : admit(),
+      paused: () => !controller.signal.aborted && this.isPaused?.(),
+      admit, signal: controller.signal,
+      claim: (accepted: AnswerInput) => { entry.claimed = accepted; },
+      bindDispatch: (item: QueuedAnswer) => { item[QUESTION_DISPATCH] = waitForDispatch; },
+      release: () => {
+        signal.removeEventListener('abort', cancel);
+        preparing = false;
+        if (!entry.live()) this.inputs.delete(entry);
+      },
+    };
+  }
+
+  track(input: MemberAnswer) {
+    this.inputs.set(input, undefined);
+  }
+
+  has(memberId?: string) {
+    for (const [input, stopping] of this.inputs) {
+      if (!stopping && !input.live()) this.inputs.delete(input);
+      else if (!memberId || input.memberId === memberId) return true;
+    }
+    return false;
+  }
+
+  advance(sessionId?: string) {
+    if (this.retired) return false;
+    if (this.isPaused?.()) return this.has();
+    let current = sessionId;
+    for (const [input, stopping] of this.inputs) {
+      if (!stopping && !input.live()) this.inputs.delete(input);
+      else if (input.claimed || !input.admit || stopping) current ??= input.sessionId;
+    }
+    let blocked = false;
+    for (const input of this.inputs.keys()) {
+      if (!input.admit) continue;
+      if (current && current !== input.sessionId) { blocked = true; continue; }
+      current = input.sessionId;
+      input.admit();
+      input.admit = undefined;
+    }
+    return blocked && !sessionId;
+  }
+
+  stopLive() {
+    this.generation++;
+    const pending: Promise<void>[] = [];
+    for (const [input, stopping] of this.inputs) {
+      if (stopping) pending.push(stopping);
+      else if (!input.live()) this.inputs.delete(input);
+      else {
+        const task = this.stopInput(input);
+        this.inputs.set(input, task);
+        pending.push(task);
+      }
+    }
+    if (!pending.length) return;
+    return Promise.allSettled(pending).then(results => {
+      if (results.some(result => result.status === 'rejected')) throw new Error('IM_ANSWER_STOP_FAILED');
+    });
+  }
+
+  private async stopInput(input: AnswerInput) {
+    try {
+      await input.stop();
+      this.inputs.delete(input);
+    } catch (error) {
+      this.inputs.set(input, undefined);
+      log.warn('Failed to stop IM answer', sanitizeSendOutcomeError(error));
+      throw new Error('IM_ANSWER_STOP_FAILED');
+    }
+  }
+
+  retire() {
+    this.retired = true;
+    this.schedule = undefined;
+    this.isPaused = undefined;
+    return this.stopLive();
+  }
+}
+
 interface QuestionRoute {
+  guestAnswerOwner?: GuestQuestionOwner;
+  memberId?: string;
   kind: 'telegram' | 'channel' | 'guest-im';
   activate(session: object, clientId?: string): void | (() => void);
   source?: SendOrigin;
@@ -18,6 +145,7 @@ interface QuestionRoute {
 }
 const routes = new WeakMap<SendOrigin, QuestionRoute>();
 export const TELEGRAM_QUESTION_ORIGIN = Symbol('telegram-question-origin');
+export const QUESTION_DISPATCH = Symbol('question-dispatch');
 
 export function telegramQuestionOrigin(
   activate: (session: object) => void,
@@ -38,12 +166,19 @@ export function telegramQuestionOrigin(
   return origin;
 }
 
+export function questionAnswerOwner(origin?: SendOrigin | null) {
+  return origin ? routes.get(origin)?.guestAnswerOwner : undefined;
+}
+
 export function guestImQuestionOrigin(
   permissions?: QuestionRoute['permissions'],
+  guestAnswerOwner?: GuestQuestionOwner,
+  memberId?: string,
 ): SendOrigin {
   const origin: SendOrigin = { kind: 'user', surface: 'im' };
   const route: QuestionRoute = {
     kind: 'guest-im',
+    guestAnswerOwner, memberId,
     activate: () => {},
     answerOrigin: { kind: 'user' },
     permissions,
@@ -91,6 +226,7 @@ export function activateTelegramQuestionReply(origin: SendOrigin | undefined, se
 }
 
 type QueuedAnswer = AgentInputQueuedMessage & {
+  [QUESTION_DISPATCH]?: SessionSendOptions['waitForDispatch'];
   [TELEGRAM_QUESTION_ORIGIN]?: Pick<AgentInputQueuedMessage, 'clientId' | 'text' | 'persistedContent'> & { origin: SendOrigin };
 };
 
@@ -99,6 +235,10 @@ export function stampTelegramQuestionAnswer(item: QueuedAnswer, origin: SendOrig
   if (isGuestChannelQuestionOrigin(origin)) {
     item.channelGuestInput = true;
   }
+}
+
+export function questionDispatchGuard(item: QueuedAnswer) {
+  return item[QUESTION_DISPATCH];
 }
 
 export function telegramQuestionAnswerOrigin(item: QueuedAnswer): SendOrigin | undefined {
@@ -111,6 +251,7 @@ export function telegramQuestionAnswerOrigin(item: QueuedAnswer): SendOrigin | u
 
 export function inheritTelegramQuestionRetry(previous: QueuedAnswer, retry: QueuedAnswer): void {
   if (previous.channelGuestInput) retry.channelGuestInput = true;
+  if (previous[QUESTION_DISPATCH]) retry[QUESTION_DISPATCH] = previous[QUESTION_DISPATCH];
   const origin = telegramQuestionAnswerOrigin(previous);
   if (origin) stampTelegramQuestionAnswer(retry, origin);
 }
@@ -120,6 +261,7 @@ export async function withTelegramQuestionPolicy(
   session: object,
   send: (options: Partial<SessionSendOptions>) => Promise<SessionSendResult>,
 ): Promise<SessionSendResult> {
+  if (questionAnswerOwner(origin)?.retired) throw new Error('Question runtime changed');
   const permissions = origin && routes.get(origin)?.permissions;
   if (!permissions) return send({});
   if (permissions.session !== session) throw new Error('Question runtime changed');

@@ -140,6 +140,7 @@ export interface HostCoordinatorExecutor {
 }
 
 export interface HostCoordinatorContext {
+  stopQuestionInput?: Deps['stopQuestionInput'];
   pluginTaskLifecycle?: () => HostPluginTaskLifecycleHooks | null;
   deps: HostCoordinatorQueueDeps & { maintenance?: Pick<import('../maintenance-drain.js').MaintenanceDrain, 'closed' | 'assertAccepting'> };
   executor: HostCoordinatorExecutor;
@@ -284,6 +285,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ctx.noteAborting(id, promise);
       return promise;
     },
+    stopQuestionInput: ctx.stopQuestionInput,
     isTurnRunning: id => executor.isRunning(id),
     isLiveTurnRunning: id => executor.isSettling(id) ? undefined : deps.getMaker()?.getSession(id)?.isTurnRunning?.(),
     isLiveSessionPresent: id => !!deps.getMaker()?.getSession(id),

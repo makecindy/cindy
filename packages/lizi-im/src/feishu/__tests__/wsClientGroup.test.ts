@@ -424,6 +424,7 @@ describe('feishu group inbound gate', () => {
 
     expect(events).toHaveLength(1);
     expect(events[0]!.replyContext).toBeUndefined();
+    expect(events[0]!.feishuTopicParentId).toBe('om_deleted_parent');
     expect(events[0]!.groupContextLane).toBeUndefined();
     expect(mocks.openThread).not.toHaveBeenCalled();
   });
