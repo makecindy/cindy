@@ -103,6 +103,16 @@ test('an engine waits for the PATH before it reads its environment, and showing 
   assert.deepEqual(await waiting, { authenticated: true });
   assert.deepEqual(events, ['path', 'engine']);
   assert.equal(withServicePath(adapter, undefined), adapter);
+
+  const peekEvents: string[] = [];
+  const peekable = {
+    async getState() { peekEvents.push('strict'); return { authenticated: true }; },
+    async peekState() { peekEvents.push('peek'); return { authenticated: true }; },
+  } as unknown as AuthAdapter;
+  const wrappedPeekable = withServicePath(peekable, Promise.resolve());
+  await wrappedPeekable.peekState!();
+  await wrappedPeekable.getState();
+  assert.deepEqual(peekEvents, ['peek', 'strict']);
 });
 
 for (const [shell, rcFile] of [['/bin/tcsh', '.tcshrc'], ['/bin/csh', '.cshrc']] as const) {

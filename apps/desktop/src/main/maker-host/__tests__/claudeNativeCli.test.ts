@@ -272,6 +272,14 @@ describe('登录态读取', () => {
     expect(argsOf(h.spawn.mock.calls[1])).toEqual(['auth', 'status', '--json']);
   });
 
+  it('readClaudeCliLoginStatus({ maxAgeMs: 0, force: true }) 绕过失败退避重新探测登录态', async () => {
+    h.spawn.mockImplementation(() => fakeChild({ error: new Error('ENOENT') }));
+    await expect(refreshClaudeCliLoginStatus()).resolves.toEqual({ loggedIn: false });
+    h.spawn.mockImplementation(() => fakeChild({ stdout: SUBSCRIPTION }));
+    await expect(readClaudeCliLoginStatus({ maxAgeMs: 0, force: true })).resolves.toMatchObject({ loggedIn: true });
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+  });
+
   it('内置 CLI 尚未就绪不算失败:不进退避,就绪后下一次读取立即拉起', async () => {
     h.binary = null;
     await expect(refreshClaudeCliLoginStatus()).resolves.toEqual({ loggedIn: false });

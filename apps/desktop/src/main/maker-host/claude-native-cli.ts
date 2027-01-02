@@ -309,12 +309,18 @@ function statusFallback(): ClaudeCliLoginStatus {
   return peekClaudeCliLoginStatus() ?? { loggedIn: false };
 }
 
-function refreshClaudeCliLoginStatus(options?: { force?: boolean; configDir?: string; requireFresh?: boolean }): Promise<ClaudeCliLoginStatus> {
+function refreshClaudeCliLoginStatus(options?: {
+  force?: boolean;
+  configDir?: string;
+  requireFresh?: boolean;
+  canProbe?: () => boolean;
+}): Promise<ClaudeCliLoginStatus> {
   if (options?.requireFresh) options = { ...options, force: true };
   if (options?.configDir) return readProfileStatus(options.configDir, options.force);
   if (statusInflight) return options?.force
     ? statusInflight.catch(() => {}).then(() => refreshClaudeCliLoginStatus(options))
     : statusInflight;
+  if (options?.canProbe && !options.canProbe()) return Promise.resolve(statusFallback());
   if (!cliBinaryPath()) return options?.requireFresh
     ? Promise.reject(new Error('claude cli unavailable'))
     : Promise.resolve(statusFallback());
@@ -328,9 +334,11 @@ function refreshClaudeCliLoginStatus(options?: { force?: boolean; configDir?: st
   const flight = (async () => {
     try {
       const oauthTokenFile = claudeLongLivedTokenFile();
+      const env = await cliEnv({ network: false });
+      if (options?.canProbe && !options.canProbe()) return statusFallback();
       const status = await ports.readStatus({
         binary: cliBinaryPath()!,
-        env: await cliEnv({ network: false }),
+        env,
         timeoutMs: STATUS_TIMEOUT_MS,
         ...(oauthTokenFile ? { oauthTokenFile } : {}),
       });
@@ -361,16 +369,24 @@ function refreshClaudeCliLoginStatus(options?: { force?: boolean; configDir?: st
 async function readClaudeCliLoginStatus(options?: {
   maxAgeMs?: number;
   staleWhileRevalidate?: boolean;
+  force?: boolean;
   configDir?: string;
+  canProbe?: () => boolean;
 }): Promise<ClaudeCliLoginStatus> {
-  if (options?.configDir) return readProfileStatus(options.configDir);
+  if (options?.configDir) return readProfileStatus(options.configDir, options.force);
   const cached = peekClaudeCliLoginStatus();
-  if (cached && isClaudeCliLoginStatusFresh(options?.maxAgeMs ?? Number.POSITIVE_INFINITY)) return cached;
-  if (options?.staleWhileRevalidate === true) {
-    void refreshClaudeCliLoginStatus();
+  if (options?.force !== true && cached && isClaudeCliLoginStatusFresh(options?.maxAgeMs ?? Number.POSITIVE_INFINITY)) {
+    return cached;
+  }
+  if (options?.staleWhileRevalidate === true && options?.force !== true) {
+    void refreshClaudeCliLoginStatus(options.canProbe ? { canProbe: options.canProbe } : undefined);
     return statusFallback();
   }
-  return refreshClaudeCliLoginStatus();
+  return refreshClaudeCliLoginStatus(
+    options?.force || options?.canProbe
+      ? { ...(options.force ? { force: true } : {}), ...(options.canProbe ? { canProbe: options.canProbe } : {}) }
+      : undefined,
+  );
 }
 
 const PLAN_USAGE_TIMEOUT_MS = 20_000;

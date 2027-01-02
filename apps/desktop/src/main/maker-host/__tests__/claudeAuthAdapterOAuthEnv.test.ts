@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
   canUseGateway: true,
   accounts: new Map<string, 'claude' | 'xai'>(),
   retainPresentation: vi.fn(),
-  readLoginCalls: [] as Array<{ maxAgeMs?: number } | undefined>,
+  readLoginCalls: [] as Array<{ maxAgeMs?: number; staleWhileRevalidate?: boolean } | undefined>,
   legacyMigrations: 0,
 }));
 
@@ -52,7 +52,7 @@ vi.mock('../claude-native-auth.js', () => ({
 }));
 
 vi.mock('../claude-native-connection.js', () => ({
-  readClaudeNativeLogin: async (opts?: { maxAgeMs?: number }) => {
+  readClaudeNativeLogin: async (opts?: { maxAgeMs?: number; staleWhileRevalidate?: boolean; force?: boolean }) => {
     h.readLoginCalls.push(opts);
     return h.nativeLogin ? { loggedIn: true, email: 'user@example.com' } : null;
   },
@@ -111,6 +111,10 @@ vi.mock('../anthropic-compat-proxy-host.js', () => ({
 }));
 
 import * as mod from '../auth-adapters.js';
+import {
+  publishClaudeCliLoginStatus,
+  resetClaudeCliLoginStatusForTest,
+} from '../claude-native-cli-status.js';
 
 const CREDENTIAL_KEYS = [
   'ANTHROPIC_API_KEY',
@@ -138,6 +142,7 @@ describe('DesktopClaudeAuthAdapter — Claude 订阅只经 CLI 自己的登录',
     h.retainPresentation.mockReset();
     h.readLoginCalls = [];
     h.legacyMigrations = 0;
+    resetClaudeCliLoginStatusForTest();
   });
 
   it('keeps the owner-scoped BYOK key readable when Cindy gateway access is disabled', async () => {
@@ -344,5 +349,29 @@ describe('DesktopClaudeAuthAdapter — Claude 订阅只经 CLI 自己的登录',
     await adapter.logout();
     expect(h.disconnects).toBe(1);
     expect(h.removedGatewayKey).toBe(0);
+  });
+
+  it('bypasses stale-while-revalidate and negative cache on getState while keeping SWR on peekState', async () => {
+    const adapter = await makeAdapter();
+    publishClaudeCliLoginStatus({ loggedIn: false });
+    h.nativeLogin = true;
+
+    await expect(adapter.peekState({ credentialMode: 'oauth-bearer' })).resolves.toEqual({
+      authenticated: true,
+      identity: 'Claude.ai · OAuth',
+      authSource: 'oauth',
+    });
+    expect(h.readLoginCalls[0]).toEqual({ maxAgeMs: 60_000, staleWhileRevalidate: true });
+
+    await expect(adapter.getState({ credentialMode: 'oauth-bearer' })).resolves.toEqual({
+      authenticated: true,
+      identity: 'Claude.ai · OAuth',
+      authSource: 'oauth',
+    });
+    expect(h.readLoginCalls[1]).toEqual({ maxAgeMs: 0, force: true });
+
+    publishClaudeCliLoginStatus({ loggedIn: true, email: 'user@example.com' });
+    await adapter.getState({ credentialMode: 'oauth-bearer' });
+    expect(h.readLoginCalls[2]).toEqual({ maxAgeMs: 60_000 });
   });
 });

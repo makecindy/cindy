@@ -226,6 +226,13 @@ function bindAuthOwner<T extends AuthAdapter>(adapter: T): T {
       const state = await adapter.getState(options);
       return current() ? state : { authenticated: false, errorReason: 'owner_changed' };
     },
+    ...(adapter.peekState ? {
+      async peekState(options?: AuthAdapterOptions) {
+        if (!current()) return { authenticated: false, errorReason: 'owner_changed' };
+        const state = await adapter.peekState!(options);
+        return current() ? state : { authenticated: false, errorReason: 'owner_changed' };
+      },
+    } : {}),
     async getAuthEnv(options?: AuthAdapterOptions) {
       check(); const env = await adapter.getAuthEnv(options); check(); return env;
     },
@@ -244,21 +251,34 @@ export function createClaudeSubscriptionAuth(gateway: HostGateway | null | undef
   isProfileHeld: () => boolean = notHeld) {
   const owner = activeOwnerScopeKey();
   const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+  const canProbe = () => current() && !isProfileHeld();
+  const resolveState = async (mode: 'strict' | 'peek', opts?: AuthAdapterOptions): Promise<AuthState> => {
+    if (opts?.nativeSubscriptionAccount) return opts.nativeSubscriptionAccount.readState();
+    if (opts?.providerId && !['xd', 'cindy', 'anthropic'].includes(opts.providerId)) {
+      try { await resolveRoute(opts.providerId, 'claude-code'); return { authenticated: true, authSource: 'api-key', identity: opts.providerId }; }
+      catch { return { authenticated: false, errorReason: 'not_connected' }; }
+    }
+    if (cli && isNativeProviderAuthBound('anthropic')) {
+      const cached = peekClaudeCliLoginStatus();
+      if (!isProfileHeld()) {
+        await cli.readClaudeCliLoginStatus(
+          mode === 'peek' && cached !== null
+            ? { maxAgeMs: 30_000, staleWhileRevalidate: true }
+            : mode === 'strict' && cached?.loggedIn === false
+              ? { maxAgeMs: 0, force: true, canProbe }
+              : { maxAgeMs: 30_000 },
+        );
+        if (!current()) return { authenticated: false, errorReason: 'owner_changed' };
+        if (isProfileHeld() && !peekClaudeCliLoginStatus()) return { ...LOGIN_STATE_UNKNOWN_WHILE_HELD };
+      } else if (!cached) return { ...LOGIN_STATE_UNKNOWN_WHILE_HELD };
+    }
+    return hasClaudeNativeLogin()
+      ? { authenticated: true, authSource: 'oauth', identity: 'Claude subscription' }
+      : { authenticated: false, errorReason: 'not_connected' };
+  };
   return bindAuthOwner({
-    async getState(opts?: AuthAdapterOptions) {
-      if (opts?.nativeSubscriptionAccount) return opts.nativeSubscriptionAccount.readState();
-      if (opts?.providerId && !['xd', 'cindy', 'anthropic'].includes(opts.providerId)) {
-        try { await resolveRoute(opts.providerId, 'claude-code'); return { authenticated: true, authSource: 'api-key', identity: opts.providerId }; }
-        catch { return { authenticated: false, errorReason: 'not_connected' }; }
-      }
-      if (cli && isNativeProviderAuthBound('anthropic')) {
-        if (!isProfileHeld()) await cli.readClaudeCliLoginStatus({ maxAgeMs: 30_000 });
-        else if (!peekClaudeCliLoginStatus()) return { ...LOGIN_STATE_UNKNOWN_WHILE_HELD };
-      }
-      return hasClaudeNativeLogin()
-        ? { authenticated: true, authSource: 'oauth', identity: 'Claude subscription' }
-        : { authenticated: false, errorReason: 'not_connected' };
-    },
+    getState: (opts?: AuthAdapterOptions) => resolveState('strict', opts),
+    peekState: (opts?: AuthAdapterOptions) => resolveState('peek', opts),
     async triggerLogin(_options?: AuthLoginOptions) {
       if (!cli) throw new Error('Claude CLI is unavailable');
       const signal = cli.beginClaudeCliLogin();
@@ -298,43 +318,59 @@ function createClaudeProxyAuth(gateway: HostGateway | null | undefined, native: 
     (proxy.isReady() ? { ANTHROPIC_API_KEY: secret, ANTHROPIC_BASE_URL: proxy.endpoint() } : null);
   const gatewayEnv = () => viaProxy(proxy.gatewayInboundSecret()) ?? { ANTHROPIC_API_KEY: gatewayKey()! };
   const providerEnv = () => viaProxy(proxy.inboundSecret()) ?? { ANTHROPIC_API_KEY: CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY };
-  const nativeLoginState = async (): Promise<AuthState> => {
+  const owner = activeOwnerScopeKey();
+  const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+  const canProbe = () => current() && !isProfileHeld();
+  const nativeLoginState = async (mode: 'strict' | 'peek' = 'strict'): Promise<AuthState> => {
     const bound = Boolean(cli) && isNativeProviderAuthBound('anthropic');
+    const cached = peekClaudeCliLoginStatus();
+    if (bound && isProfileHeld() && !cached) return { ...LOGIN_STATE_UNKNOWN_WHILE_HELD };
+    const login = !bound ? null : isProfileHeld()
+      ? cached
+      : await cli!.readClaudeCliLoginStatus(
+        mode === 'peek' && cached !== null
+          ? { maxAgeMs: 60_000, staleWhileRevalidate: true }
+          : mode === 'strict' && cached?.loggedIn === false
+            ? { maxAgeMs: 0, force: true, canProbe }
+            : { maxAgeMs: 60_000 },
+      );
+    if (!current()) return { authenticated: false, errorReason: 'owner_changed' };
     if (bound && isProfileHeld() && !peekClaudeCliLoginStatus()) return { ...LOGIN_STATE_UNKNOWN_WHILE_HELD };
-    const login = !bound ? null : isProfileHeld() ? peekClaudeCliLoginStatus() : await cli!.readClaudeCliLoginStatus({ maxAgeMs: 60_000 });
     return login?.loggedIn
       ? { authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth' }
       : { authenticated: false, errorReason: 'no_oauth' };
   };
   const networkEnv = async () => (cli ? cli.claudeCliNetworkEnv() : {});
   const servesModel = (model: string | undefined) => model === undefined || isAnthropicWireModel(model);
+  const resolveState = async (mode: 'strict' | 'peek', opts?: AuthAdapterOptions): Promise<AuthState> => {
+    if (opts?.nativeSubscriptionAccount && opts.providerId === 'openai' && !proxy.isReady())
+      return { authenticated: false, errorReason: 'proxy_not_ready' };
+    if (opts?.nativeSubscriptionAccount) return opts.nativeSubscriptionAccount.readState();
+    const kind = opts?.providerId ? subscriptionAccountKind(opts.providerId) : null;
+    if (opts?.providerId && kind) {
+      if (!proxy.isReady()) return { authenticated: false, errorReason: 'proxy_not_ready' };
+      if (kind === 'claude') return { authenticated: false, errorReason: CLAUDE_ACCOUNT_RETIRED_REASON, authSource: 'oauth' };
+      return { authenticated: grok?.hasGrokOAuthLogin(opts.providerId) ?? false,
+        identity: grok?.grokAccountIdentity(opts.providerId), authSource: 'oauth' };
+    }
+    if (opts?.credentialMode === 'gateway-key') {
+      return gatewayKey() ? { authenticated: true, identity: 'API Key · Cindy AI', authSource: 'api-key' }
+        : { authenticated: false, errorReason: 'no_key' };
+    }
+    if (opts?.credentialMode === 'provider-oauth') {
+      return proxy.isReady() ? { authenticated: true, identity: 'Provider · Proxy', authSource: 'api-key' }
+        : { authenticated: false, errorReason: 'proxy_not_ready' };
+    }
+    if (opts?.credentialMode === 'oauth-bearer') return nativeLoginState(mode);
+    if (gatewayKey()) return { authenticated: true };
+    const login = await nativeLoginState(mode);
+    if (login.errorReason === HOST_PROFILE_IN_USE_BY_DESKTOP) return login;
+    if (!login.authenticated) return { authenticated: false, errorReason: 'no_key' };
+    return servesModel(opts?.model) ? login : { authenticated: true };
+  };
   return bindAuthOwner({
-    async getState(opts?: AuthAdapterOptions): Promise<AuthState> {
-      if (opts?.nativeSubscriptionAccount && opts.providerId === 'openai' && !proxy.isReady())
-        return { authenticated: false, errorReason: 'proxy_not_ready' };
-      if (opts?.nativeSubscriptionAccount) return opts.nativeSubscriptionAccount.readState();
-      const kind = opts?.providerId ? subscriptionAccountKind(opts.providerId) : null;
-      if (opts?.providerId && kind) {
-        if (!proxy.isReady()) return { authenticated: false, errorReason: 'proxy_not_ready' };
-        if (kind === 'claude') return { authenticated: false, errorReason: CLAUDE_ACCOUNT_RETIRED_REASON, authSource: 'oauth' };
-        return { authenticated: grok?.hasGrokOAuthLogin(opts.providerId) ?? false,
-          identity: grok?.grokAccountIdentity(opts.providerId), authSource: 'oauth' };
-      }
-      if (opts?.credentialMode === 'gateway-key') {
-        return gatewayKey() ? { authenticated: true, identity: 'API Key · Cindy AI', authSource: 'api-key' }
-          : { authenticated: false, errorReason: 'no_key' };
-      }
-      if (opts?.credentialMode === 'provider-oauth') {
-        return proxy.isReady() ? { authenticated: true, identity: 'Provider · Proxy', authSource: 'api-key' }
-          : { authenticated: false, errorReason: 'proxy_not_ready' };
-      }
-      if (opts?.credentialMode === 'oauth-bearer') return nativeLoginState();
-      if (gatewayKey()) return { authenticated: true };
-      const login = await nativeLoginState();
-      if (login.errorReason === HOST_PROFILE_IN_USE_BY_DESKTOP) return login;
-      if (!login.authenticated) return { authenticated: false, errorReason: 'no_key' };
-      return servesModel(opts?.model) ? login : { authenticated: true };
-    },
+    getState: (opts?: AuthAdapterOptions) => resolveState('strict', opts),
+    peekState: (opts?: AuthAdapterOptions) => resolveState('peek', opts),
     triggerLogin: (options?: AuthLoginOptions) => native.triggerLogin(options),
     cancelLogin: () => native.cancelLogin(),
     logout: () => native.logout(),
@@ -373,17 +409,22 @@ export function createClaudeGatewayAuth(gateway: HostGateway | null | undefined,
   grok?: GrokLoginView, isProfileHeld: () => boolean = notHeld) {
   const native = createClaudeSubscriptionAuth(null, resolveRoute, cli, isProfileHeld);
   if (proxy) return createClaudeProxyAuth(gateway, native, proxy, cli, grok, isProfileHeld);
+  const resolveState = async (mode: 'strict' | 'peek', opts?: AuthAdapterOptions): Promise<AuthState> => {
+    const readNative = (nativeOpts?: AuthAdapterOptions) => (
+      mode === 'peek' && native.peekState ? native.peekState(nativeOpts) : native.getState(nativeOpts)
+    );
+    if (opts?.nativeSubscriptionAccount || opts?.providerId === 'anthropic' || opts?.credentialMode === 'oauth-bearer') return readNative(opts);
+    if (!opts?.providerId && !opts?.credentialMode && !gateway?.credential) return readNative(opts);
+    if (opts?.providerId && opts.providerId !== 'xd' && opts.providerId !== 'cindy') {
+      try { await resolveRoute(opts.providerId, 'claude-code'); return { authenticated: true, authSource: 'api-key', identity: opts.providerId }; }
+      catch { return { authenticated: false, errorReason: 'not_connected' }; }
+    }
+    return gateway?.credential ? { authenticated: true, authSource: 'api-key', identity: 'Cindy gateway' }
+      : { authenticated: false, errorReason: 'no_key' };
+  };
   return bindAuthOwner({
-    async getState(opts?: AuthAdapterOptions) {
-      if (opts?.nativeSubscriptionAccount || opts?.providerId === 'anthropic' || opts?.credentialMode === 'oauth-bearer') return native.getState(opts);
-      if (!opts?.providerId && !opts?.credentialMode && !gateway?.credential) return native.getState(opts);
-      if (opts?.providerId && opts.providerId !== 'xd' && opts.providerId !== 'cindy') {
-        try { await resolveRoute(opts.providerId, 'claude-code'); return { authenticated: true, authSource: 'api-key', identity: opts.providerId }; }
-        catch { return { authenticated: false, errorReason: 'not_connected' }; }
-      }
-      return gateway?.credential ? { authenticated: true, authSource: 'api-key', identity: 'Cindy gateway' }
-        : { authenticated: false, errorReason: 'no_key' };
-    },
+    getState: (opts?: AuthAdapterOptions) => resolveState('strict', opts),
+    peekState: (opts?: AuthAdapterOptions) => resolveState('peek', opts),
     triggerLogin: (options?: AuthLoginOptions) => native.triggerLogin(options),
     cancelLogin: () => native.cancelLogin(),
     logout: () => native.logout(),
