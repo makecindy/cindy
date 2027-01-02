@@ -951,6 +951,46 @@ describe('RightSidebarShell empty state', () => {
     }
   });
 
+  it.each(['success', 'rollback'] as const)('preserves another group live activeTabId when closing a fallback after restart: %s', async outcome => {
+    const sessionId = 'split-close-live-marker-' + outcome;
+    setTabGroup('left-files', 'left');
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'one', kind: 'web-browser', state: null },
+        { id: 'two', kind: 'web-browser', state: null },
+        { id: 'left-files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'two',
+    });
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+    expect(shown).toEqual({ left: 'left-files', right: 'two' });
+
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'left-files' }));
+    expect(shown).toEqual({ left: null, right: 'two' });
+    expect(getBucket(sessionId).activeTabId).toBe('two');
+
+    await act(async () => { finish(); });
+    if (outcome === 'success') {
+      expect(shown).toEqual({ left: null, right: 'two' });
+      expect(getBucket(sessionId).activeTabId).toBe('two');
+    } else {
+      expect(shown).toEqual({ left: 'left-files', right: 'two' });
+      expect(getBucket(sessionId).activeTabId).toBe('two');
+    }
+  });
+
   it('skips tabs in other groups and windows when choosing a neighbor beside a pin', async () => {
     const sessionId = 'pin-close-group';
     tabsIpc.list.mockResolvedValueOnce({
