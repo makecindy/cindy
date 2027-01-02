@@ -796,12 +796,17 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       desktopTurn: { baseUrl: 'https://turn.example.test', grantId: 'A'.repeat(43), expiresAt: now + 60_000 },
     };
     let releaseTurnPersist!: () => void;
-    let blockedTurnWrite = false;
+    let turnWriteAttempt = 0;
     const turnPersistGate = new Promise<void>((resolve) => { releaseTurnPersist = resolve; });
     credStore.store.write = async (cfg) => {
-      if (!blockedTurnWrite) {
-        blockedTurnWrite = true;
+      turnWriteAttempt += 1;
+      if (turnWriteAttempt === 1) {
         await turnPersistGate;
+        await baseWrite(cfg);
+        return;
+      }
+      if (turnWriteAttempt === 2) {
+        throw new Error('corrective strip write failed');
       }
       await baseWrite(cfg);
     };
@@ -811,14 +816,15 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] });
     releaseTurnPersist();
     await turnRenewal;
-    credStore.store.write = baseWrite;
     expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string }; desktopTurn?: unknown } }).activeConfig)
       .toMatchObject({ certificate: renewedWithTurn.certificate, desktopTurn: undefined });
-    expect((credStore.stored as { desktopTurn?: unknown })?.desktopTurn).toBeUndefined();
+    expect((credStore.stored as { desktopTurn?: { grantId?: string } })?.desktopTurn?.grantId).toBe('A'.repeat(43));
 
     const callsAfterConnectError = socket.replaceClient.mock.calls.length;
     await edgeManager.applyConfig({ ...renewedWithTurn, desktopTurn: undefined } as never);
+    credStore.store.write = baseWrite;
     expect(socket.replaceClient).toHaveBeenCalledTimes(callsAfterConnectError);
+    expect((credStore.stored as { desktopTurn?: unknown })?.desktopTurn).toBeUndefined();
 
     edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
     const renewedWithRevokedGrant = {

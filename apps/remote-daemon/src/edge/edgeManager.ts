@@ -546,8 +546,15 @@ export class RemoteDaemonEdgeManager {
         if (turnRevoked && next.desktopTurn) {
           void this.revokeTurn(next).catch(() => {});
           if (this.credentialStore) {
-            await this.persist(sanitizeAgentNetForPersistence(committed)).catch(() => {});
+            try {
+              await this.persist(sanitizeAgentNetForPersistence(committed));
+              if (this.activeConfig === committed) this.retryPersistence = false;
+            } catch {
+              if (this.activeConfig === committed) this.retryPersistence = true;
+            }
           }
+        } else if (this.credentialStore) {
+          this.retryPersistence = false;
         }
         if (this.disposed || this.activeEdge !== activeEdge || this.activeConfig !== committed) {
           return;
@@ -559,8 +566,19 @@ export class RemoteDaemonEdgeManager {
         }
       } else {
         this.activeConfig = next;
-        if (this.credentialStore && !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn)) {
-          await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
+        if (
+          this.credentialStore &&
+          (this.retryPersistence || !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn))
+        ) {
+          try {
+            await this.persist(sanitizeAgentNetForPersistence(next));
+            if (this.activeConfig === next) this.retryPersistence = false;
+          } catch {
+            if (this.activeConfig === next) this.retryPersistence = true;
+          }
+          if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
+            return;
+          }
         }
       }
       if (legacyTokenUpdated && next.fallbackAccessToken && this.legacyIssue === 'auth-failed') {
