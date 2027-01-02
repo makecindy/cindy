@@ -56,7 +56,7 @@ function configuredKey(state: BotRouteState, chain = state.chain): string {
     ? [chain, state.followsCindyDefault === true]
     : [chain.map((route) => (route.modelGroup ? {
         modelGroup: route.modelGroup,
-        ...(isExpandedModelGroupId(route.modelGroup) && route.effort ? { effort: route.effort } : {}),
+        ...(isExpandedModelGroupId(route.modelGroup) ? { effort: route.effort } : {}),
       } : route)),
       state.followsCindyDefault === true, state.modelGroupsSignature, ...(state.inheritedEffort ? [state.inheritedEffort] : [])]);
 }
@@ -64,8 +64,18 @@ function configuredKey(state: BotRouteState, chain = state.chain): string {
 const pendingEffortPrefix = 'task-effort:';
 const appliedEffortPrefix = 'task-effort-applied:';
 
-function pendingEffortKey(state: BotRouteState, effort: string): string {
-  return pendingEffortPrefix + JSON.stringify(effort) + ':' + configuredKey(state);
+function pendingEffortKeyFor(key: string, effort: string): string {
+  return pendingEffortPrefix + JSON.stringify(effort) + ':' + key;
+}
+
+function matchesLegacySourceKey(state: BotRouteState, previous: string, pendingEffort?: string): boolean {
+  if (state.inheritedEffort || state.modelGroupsSignature === undefined
+    || !isExpandedModelGroupId(state.chain[0]?.modelGroup ?? '')) return false;
+  const key = JSON.stringify([
+    state.chain.map(route => route.modelGroup ? { modelGroup: route.modelGroup } : route),
+    state.followsCindyDefault === true, state.modelGroupsSignature,
+  ]);
+  return previous === (pendingEffort ? pendingEffortKeyFor(key, pendingEffort) : key);
 }
 
 function appliedEffortKeyFor(key: string, effort: string): string {
@@ -173,7 +183,7 @@ export function createBotModelRouteReconciler(deps: {
     chain: readonly BotModelRoute[],
     state: BotRouteState,
     picked?: (pick: BotModelGroupPick) => void,
-    taskEffort?: string,
+    { taskEffort, keepSessionEffort }: { taskEffort?: string; keepSessionEffort?: boolean } = {},
   ): Promise<RuntimeRoute | null> => {
     const keepTaskEffort = (candidate: RuntimeRoute | null): RuntimeRoute | null => candidate && taskEffort
       && candidate.agentKind === state.current.agentKind && candidate.model === state.current.model
@@ -182,7 +192,9 @@ export function createBotModelRouteReconciler(deps: {
       ? { ...candidate, effort: taskEffort } : candidate;
     const groupId = chain[0]?.modelGroup;
     if (!route || !groupId || !deps.pickModelGroup) return keepTaskEffort(route);
-    const sessionEffort = state.inheritedEffort ?? (isExpandedModelGroupId(groupId) ? route.effort : null);
+    const sourceEffort = keepSessionEffort && route.agentKind === state.current.agentKind && route.model === state.current.model
+      ? state.current.effort : route.effort;
+    const sessionEffort = state.inheritedEffort ?? (isExpandedModelGroupId(groupId) ? sourceEffort : null);
     const pick = await deps.pickModelGroup(groupId, route, {
       dryRun: !picked,
       ...(state.localOnly ? { localOnly: true } : {}),
@@ -203,10 +215,11 @@ export function createBotModelRouteReconciler(deps: {
     let taskEffort: string | undefined;
     let keptEffort: string | undefined;
     const chainMatches = JSON.stringify(chain) === JSON.stringify(state.chain);
+    let keepSessionEffort = previous === undefined && chainMatches;
     if (previous?.startsWith(pendingEffortPrefix)) {
       const effort = state.current.effort;
-      if (state.acceptsTaskEffort && effort && previous === pendingEffortKey(state, effort)
-        && chainMatches) taskEffort = effort;
+      if (state.acceptsTaskEffort && effort && chainMatches && (previous === pendingEffortKeyFor(configuredKey(state), effort)
+        || matchesLegacySourceKey(state, previous, effort))) taskEffort = effort;
       previous = undefined;
     } else if (previous?.startsWith(appliedEffortPrefix)) {
       const saved = parseAppliedEffortKey(previous);
@@ -217,7 +230,9 @@ export function createBotModelRouteReconciler(deps: {
       }
       previous = saved?.key;
     }
-    const route = await withModelGroupPick(configuredRoute(state, previous, chain), chain, state, picked, taskEffort);
+    const candidate = configuredRoute(state, previous, chain);
+    if (candidate && previous && chainMatches && matchesLegacySourceKey(state, previous)) keepSessionEffort = true;
+    const route = await withModelGroupPick(candidate, chain, state, picked, { taskEffort, keepSessionEffort });
     if (!route || state.next || (previous !== undefined && previous !== configuredKey(state))
       || !chainMatches || sameRoute(route, state.current)) return { route, keptEffort };
     const current = state.current;
@@ -387,7 +402,7 @@ export function createBotModelRouteReconciler(deps: {
       if (deps.ownerEpoch() !== epoch || revisions.get(sessionId) !== revision || state.isReadOnlyCopy?.()) return;
       const key = previous !== undefined && !previous.startsWith(pendingEffortPrefix)
         ? appliedEffortKeyFor(parseAppliedEffortKey(previous)?.key ?? previous, effort)
-        : pendingEffortKey(state, effort);
+        : pendingEffortKeyFor(configuredKey(state), effort);
       configured.set(sessionId, key);
       await deps.applied?.set(sessionId, key);
     },
