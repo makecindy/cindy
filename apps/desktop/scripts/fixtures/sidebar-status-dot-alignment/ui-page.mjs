@@ -39,7 +39,7 @@ export default {
       export const useDeviceLinkDeviceIconInputs = (target) => (target ? iconInputs[target] ?? null : null);`,
     },
     'src/renderer/features/remote-desktop/useRemoteDesktopAvailability': {
-      partial: 'export const useRemoteDesktopAvailability = () => ({ available: true, checking: false, retryable: false, retry: () => {}, markUnavailable: () => {} });',
+      partial: 'export const useRemoteDesktopAvailability = () => ({ available: true, checking: false, retryable: false, retry: () => {}, prepare: () => {}, markUnavailable: () => {} });',
     },
   },
   cases: {

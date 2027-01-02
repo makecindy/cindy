@@ -125,6 +125,9 @@ beforeEach(() => {
         return channel;
       }
       addTransceiver() {}
+      async getStats() {
+        return new Map();
+      }
       async createOffer() {
         return this.localDescription;
       }
@@ -158,9 +161,9 @@ async function idleViewer() {
     callbacks.clear();
     for (const callback of current) callback(performance.now(), { rtpTimestamp });
   }
-  async function decode(rtpTimestamp?: number, elapsed = 17) {
+  async function decode(rtpTimestamp?: number, elapsed = 17, width = 2560, height = 1440) {
     await vi.advanceTimersByTimeAsync(elapsed);
-    const next = { ...frame(), metadata: () => ({ rtpTimestamp }) };
+    const next = { ...frame(width, height), metadata: () => ({ rtpTimestamp }) };
     pushFrame(next);
     await vi.advanceTimersByTimeAsync(0);
     expect(next.close).toHaveBeenCalledOnce();
@@ -171,6 +174,80 @@ async function idleViewer() {
   await decode(1);
   return { video, canvas: document.getElementById('video-fast')!, callbacks, present, decode };
 }
+
+it('bridges repeated UHD presentation drops and returns on a matching video frame after the hold', async () => {
+  const { video, canvas, callbacks, present, decode } = await idleViewer();
+  let total = 0;
+  let dropped = 0;
+  const quality = vi.fn(() => ({ totalVideoFrames: total, droppedVideoFrames: dropped }));
+  Object.assign(video, { getVideoPlaybackQuality: quality });
+  const play = async (count: number) => {
+    for (let i = 0; i < count; i++) await decode(++total, 20, 3840, 2160);
+  };
+  await play(1);
+  dropped = 1;
+  await play(100);
+  expect(drawImage).not.toHaveBeenCalled();
+  dropped = 3;
+  await play(100);
+  expect(canvas.style.display).toBe('block');
+  expect(quality).toHaveBeenCalledTimes(3);
+  await play(299);
+  expect(callbacks.size).toBe(0);
+  await play(1);
+  expect(callbacks.size).toBe(1);
+  present(total - 1);
+  expect(canvas.style.display).toBe('block');
+  await play(1);
+  present(total);
+  expect(canvas.style.display).toBe('none');
+  dropped += 300;
+  await play(101);
+  expect(canvas.style.display).toBe('none');
+});
+
+it('does not switch on low frame rates, small displays or interrupted quality samples', async () => {
+  const { video, canvas, decode } = await idleViewer();
+  const quality = vi.fn()
+    .mockReturnValueOnce({ totalVideoFrames: 0, droppedVideoFrames: 0 })
+    .mockReturnValueOnce({ totalVideoFrames: 60, droppedVideoFrames: 5 })
+    .mockReturnValueOnce({ totalVideoFrames: 240, droppedVideoFrames: 15 });
+  Object.assign(video, { getVideoPlaybackQuality: quality });
+  for (let i = 0; i <= 100; i++) await decode(i, 20);
+  expect(quality).not.toHaveBeenCalled();
+  for (let i = 0; i <= 20; i++) await decode(i, 100, 3840, 2160);
+  expect(canvas.style.display).toBe('none');
+  await decode(30, 20);
+  await decode(31, 20, 3840, 2160);
+  expect(quality).toHaveBeenCalledTimes(3);
+  expect(drawImage).not.toHaveBeenCalled();
+});
+
+it('discards playback counters collected before the viewer was hidden', async () => {
+  const { video, canvas, decode } = await idleViewer();
+  const quality = vi.fn()
+    .mockReturnValueOnce({ totalVideoFrames: 0, droppedVideoFrames: 0 })
+    .mockReturnValueOnce({ totalVideoFrames: 120, droppedVideoFrames: 100 });
+  Object.assign(video, { getVideoPlaybackQuality: quality });
+  for (let i = 0; i < 100; i++) await decode(i, 20, 3840, 2160);
+  viewer.receive({ type: 'statsVisibility', hidden: true });
+  viewer.receive({ type: 'statsVisibility', hidden: false });
+  await decode(100, 20, 3840, 2160);
+  expect(quality).toHaveBeenCalledTimes(2);
+  expect(canvas.style.display).toBe('none');
+});
+
+it('retains the idle bridge if playback quality is unavailable for the track', async () => {
+  const { video, canvas, decode } = await idleViewer();
+  const quality = vi.fn(() => { throw new Error('unavailable'); });
+  Object.assign(video, { getVideoPlaybackQuality: quality });
+  await decode(2, 20, 3840, 2160);
+  await decode(3, 20, 3840, 2160);
+  expect(quality).toHaveBeenCalledOnce();
+  expect(canvas.style.display).toBe('none');
+  await decode(4, 300, 3840, 2160);
+  expect(canvas.style.display).toBe('block');
+});
 
 it('only paints after an idle gap and waits for the same frame before returning to video', async () => {
   const { video, canvas, callbacks, present, decode } = await idleViewer();

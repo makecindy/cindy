@@ -2,7 +2,7 @@ import { isByokProviderId, runtimeCustomProviderId } from '@cindy/model-provider
 import { app } from 'electron';
 
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
-import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { createLogger } from '../logger.js';
 import { getBaseOfficialCatalog } from '../maker-host/active-catalog.js';
@@ -15,7 +15,8 @@ import { ownedProviderShareSource } from './agentNetSharing.js';
 import { providerShareActivity, type ProviderShareActivity } from './providerShareActivityCore.js';
 import { providerShareOwnerKey } from './providerShareApi.js';
 import {
-  getProviderShareHostCompleteSnapshot, getProviderShareHostLoadedSnapshot, onProviderShareHostChanged, refreshProviderShareHost,
+  getProviderShareHostCompleteSnapshot, getProviderShareHostLoadedSnapshot, getProviderShareHostUnpreparedShares,
+  onProviderShareHostChanged, refreshProviderShareHost,
 } from './providerShareHost.js';
 import { createProviderShareOpenLinks } from './providerShareOpenLinksCore.js';
 import { getProviderShareUsageStore, installProviderShareUsageStore } from './providerShareUsageStore.js';
@@ -26,13 +27,17 @@ const log = createLogger('provider-share:activity');
 const links = createProviderShareOpenLinks({
   filePath: () => ownerScopedUserDataPath('provider-share-open-links.json'),
   scopeKey: activeOwnerScopeKey,
+  ownerKey: () => providerShareOwnerKey(),
   log,
 });
 
 export const openProviderShare = links.open;
 export const providerShareOpenedSinceCheck = links.openedSinceCheck;
 
-const confirmedShares = () => getProviderShareHostCompleteSnapshot(links.unconfirmedSince());
+function confirmedShares() {
+  const since = links.unconfirmedSince();
+  return getProviderShareHostCompleteSnapshot(since) ?? getProviderShareHostUnpreparedShares(since);
+}
 
 export function recordOpenProviderShareLinks(): void {
   const shares = confirmedShares();
@@ -40,6 +45,7 @@ export function recordOpenProviderShareLinks(): void {
 }
 
 async function hasLocalRecord(): Promise<boolean> {
+  if (getActiveAppSession().mode === 'local') return false;
   try {
     if (links.mayBeOpen()) return true;
     const store = getProviderShareUsageStore() ?? installProviderShareUsageStore(app.getPath('userData'));
@@ -89,13 +95,15 @@ async function readRemovedProviders(): Promise<(providerId: string) => boolean> 
 
 export async function readProviderShareActivity(limitMs = SNAPSHOT_WAIT_MS): Promise<ProviderShareActivity> {
   if (getAuthState().isAuthenticated) await refreshSnapshot(limitMs);
+  recordOpenProviderShareLinks();
   links.checked();
   if (links.unconfirmedSince()) return 'sharing';
-  const shares = getProviderShareHostLoadedSnapshot() ?? [];
+  const confirmed = confirmedShares();
+  const shares = confirmed ?? getProviderShareHostLoadedSnapshot() ?? [];
   const removed = shares.length ? await readRemovedProviders() : () => false;
   return providerShareActivity({
     shares,
-    complete: getProviderShareHostCompleteSnapshot() !== null,
+    complete: confirmed !== null,
     withdrawn: share => removed(share.providerId)
       || isProviderShareSourceBlocked(share.providerId, () => ownedProviderShareSource(share.shareId)),
     recorded: await hasLocalRecord(),

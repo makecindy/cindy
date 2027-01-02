@@ -1576,6 +1576,43 @@ describe('applyRuntimeSetModelChange', () => {
     expect(getSessionProvider(sessionId)).toBe('xai');
   });
 
+  it('defers a forced Pi rebuild while the session is compacting', async () => {
+    const sessionId = rememberSession('runtime-set-model-pi-compacting');
+    setSessionProvider(sessionId, 'xd');
+    const setModel = vi.fn(async () => {});
+    const closeSession = vi.fn(async () => {});
+    const registerPendingCredentialSwitch = vi.fn();
+    const live = {
+      id: sessionId, agentKind: 'pi' as const, remoteHostId: null, model: 'gpt-6.3-astra',
+      isTurnRunning: () => false, isCompacting: () => true,
+      setModel,
+      previewModelSwitch: vi.fn(async () => ({ action: 'hot' as const,
+        targetContextWindow: 272_000, windowVerified: true })),
+    };
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => live,
+      listActiveSessions: () => [live],
+      closeSession,
+    };
+
+    await expect(applyRuntimeSetModelChange({
+      maker,
+      sessionId,
+      model: 'gpt-6.3-astra',
+      providerId: 'xd',
+      forceSessionRebuild: true,
+      registerPendingCredentialSwitch,
+    })).resolves.toEqual({ status: 'deferred' });
+
+    expect(closeSession).not.toHaveBeenCalled();
+    expect(setModel).not.toHaveBeenCalled();
+    expect(registerPendingCredentialSwitch).toHaveBeenCalledWith(sessionId, {
+      model: 'gpt-6.3-astra',
+      providerId: 'xd',
+      forceSessionRebuild: true,
+    });
+  });
+
   it('defers a busy Pi proxy-identity switch until the turn boundary', async () => {
     const sessionId = rememberSession('runtime-set-model-pi-busy-xai-to-openai');
     setSessionProvider(sessionId, 'xai');

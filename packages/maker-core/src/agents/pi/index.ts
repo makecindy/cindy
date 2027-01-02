@@ -1760,6 +1760,7 @@ export class PiAgent extends BaseAgent {
   private readonly inFlightStartups = new Set<Promise<AgentSessionHandle>>();
   private readonly subagentRunners = new Map<string, PiSubagentRunnerProcess>();
   private readonly subagentRunnerExitErrors = new Map<string, string>();
+  private readonly subagentRunnerFailureWrites = new Set<Promise<void>>();
   private readonly inheritedNativeContextWindows = new Map<string, number>();
   private disposeStarted = false;
 
@@ -1785,12 +1786,13 @@ export class PiAgent extends BaseAgent {
       if (this.subagentRunners.get(request.runId) === runner) {
         this.subagentRunners.delete(request.runId);
       }
-      void recordPiSubagentRunnerFailure(request.runDir, message).catch((error) => {
+      const write = recordPiSubagentRunnerFailure(request.runDir, message).catch((error) => {
         this.deps.logger.warn('pi Subagent runner failure status could not be persisted', {
           runId: request.runId,
           message: error instanceof Error ? error.message : String(error),
         });
-      });
+      }).finally(() => { this.subagentRunnerFailureWrites.delete(write); });
+      this.subagentRunnerFailureWrites.add(write);
     };
     runner.once('error', (error) => {
       recordFailure(`Durable runner failed: ${error.message}`);
@@ -1913,6 +1915,7 @@ export class PiAgent extends BaseAgent {
     const runnerResults = await Promise.allSettled(
       runnerSnapshot.map(([runId, runner]) => this.requestSubagentRunnerExit(runner, runId)),
     );
+    await Promise.all(this.subagentRunnerFailureWrites);
     const startupSnapshot = Array.from(this.inFlightStartups);
     await Promise.allSettled(startupSnapshot);
 
@@ -9135,6 +9138,10 @@ export class PiAgent extends BaseAgent {
 
       isTurnRunning(): boolean {
         return ctx.isStreaming || (!closed && !piProcessExited && proc.isClosed);
+      },
+
+      isCompacting(): boolean {
+        return ctx.activeCompaction !== null;
       },
 
       async setPlanMode(enabled: boolean): Promise<void> {

@@ -730,6 +730,7 @@ export interface RemoteAgentSelectorOptions {
 
 export interface FollowOption {
   active: boolean;
+  allowEffortChange?: boolean;
   label: string;
   detail?: string;
   badge?: string;
@@ -3681,7 +3682,7 @@ function ModelSelectorContentView({
               : {})}
             sizeFromCatalog={purpose !== 'chat' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
-            selected={followSession?.active || pluginModels?.active
+            selected={(followSession?.active && !followSession.allowEffortChange) || pluginModels?.active
               || (!!modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute)
               || (effectiveModelGroupsActive && !activeSourceRoute && !modelGroups?.managedMeta?.isSourceRoute)
               || effectivePluginEngines?.active ? NO_MODEL_SELECTION : panelSelection}
@@ -6603,6 +6604,7 @@ export function ModelSelector({
         fallbackOption
           ? {
               active: fallbackOption.active,
+              allowEffortChange: fallbackOption.allowEffortChange,
               label: fallbackOption.label,
               ...(followDetail ? { detail: followDetail } : {}),
               onFollow: fallbackOption.onSelect,

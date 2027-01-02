@@ -1064,6 +1064,14 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
   });
 
+  async function installModelGroup(id: string) {
+    const { readModelGroupsConfig, writeModelGroupsConfig } = await import('../../../model-groups/store.js');
+    const previous = readModelGroupsConfig();
+    writeModelGroupsConfig({ ...previous, routes: [...previous.routes, { id, name: id, strategy: 'order',
+      candidates: [{ agentKind: 'pi', providerId: 'xd', model: 'live-group-model' }] }] });
+    return () => writeModelGroupsConfig(previous);
+  }
+
   it('allows following a global default model group when the group is usable despite a stale saved fallback', async () => {
     await invoke('local-db:bots:create', { id: 'filo-group-follow', name: 'Filo' });
     const control = await import('../../../maker-ipc/appDefaultModelControl.js');
@@ -1075,6 +1083,7 @@ describe('Bot canonical Session lifecycle', () => {
     const livePick: BotModelRoute = {
       harness: 'pi', providerId: 'xd', model: 'live-group-model', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
     };
+    const restore = await installModelGroup('buddy-default-group');
     try {
       await invoke('local-db:bots:model-chain-settings-set', { modelChain: [staleDefault] });
       h.providers[0]!.connected = false;
@@ -1090,6 +1099,7 @@ describe('Bot canonical Session lifecycle', () => {
         capabilities: { modelChainOverride: [staleDefault] },
       })).rejects.toThrow('Model route unavailable');
     } finally {
+      restore();
       real.configureTaskModelGroupPreview(null);
       vi.mocked(control.validateTaskModel).mockResolvedValue(true);
       await invoke('local-db:bots:model-chain-settings-reset', undefined);
@@ -2829,7 +2839,8 @@ describe('Bot canonical Session lifecycle', () => {
     expect(reopened.session.permissionMode).toBe('ask');
   });
 
-  it('keeps an unconfigured profile but rejects a model-less canonical task', async () => {
+  it.each([true, false])('recovers a blank legacy profile when a default is available (%s)', async connected => {
+    if (!connected) h.providers = [];
     await invoke('local-db:bots:create', {
       id: 'bot-pi-default',
       name: 'Pi Default Bot',
@@ -2842,11 +2853,18 @@ describe('Bot canonical Session lifecycle', () => {
       },
     });
 
-    await expect(invoke('local-db:bots:create-canonical-session', {
+    const creating = invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-pi-default',
       expectedCanonicalSessionId: null,
       expectedProfileVersion: 1,
-    })).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
+    });
+    if (!connected) {
+      await expect(creating).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
+      return;
+    }
+    const result = await creating;
+    expect(h.sqlite!.prepare('SELECT agent_kind, model, provider_id FROM sessions WHERE id = ?').get(result.canonicalSessionId))
+      .toMatchObject({ agent_kind: 'pi', model: 'auto', provider_id: 'xd' });
   });
 
   it('repairs a physically missing canonical task using the persisted pointer as its CAS', async () => {
@@ -3176,6 +3194,7 @@ describe('Bot canonical Session lifecycle', () => {
       fastMode: true,
       agentDeviceId: 'share:studio',
     };
+    const restore = await installModelGroup('smart-auto');
     const preview = vi.fn(async (): Promise<BotModelRoute | null> => resolved);
     modelSettings.setBotModelGroupPreview(preview);
     try {
@@ -3215,6 +3234,7 @@ describe('Bot canonical Session lifecycle', () => {
         status: 'active',
       });
     } finally {
+      restore();
       modelSettings.setBotModelGroupPreview(null);
     }
   });
