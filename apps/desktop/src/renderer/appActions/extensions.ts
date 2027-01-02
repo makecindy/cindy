@@ -474,6 +474,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     await api().ghosts.setEnabled(instance, enabled);
     const next = findPlugin(id);
     requireApplied(next.enabled === enabled);
+    sameAccount();
     return readPlugin(next);
   },
   'plugins.update-display': async ({ id, sidebarVisible, fileOpener }) => {
@@ -487,12 +488,14 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     if (sidebarVisible !== undefined) requireApplied(await writeMainViewSidebarVisible(currentMainViewVisibilityOwner(), instance, sidebarVisible));
     sameAccount();
     if (fileOpener !== undefined) requireApplied((await api().ghosts.setFileOpener(instance, fileOpener)).enabled === fileOpener);
+    sameAccount();
     return readPlugin(findPlugin(id));
   },
   'plugins.reset-placement': async ({ id }) => {
     const sameAccount = pinAccount();
     sameAccount();
     await resetPluginPlacementAndReturn(findPlugin(id));
+    sameAccount();
     return readPlugin(findPlugin(id));
   },
   'plugins.request-approval': async ({ id, capability }) => {
@@ -521,9 +524,18 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const sameAccount = pinAccount();
     sameAccount();
     const result = await api().pluginMarket.pickLocalSource();
+    sameAccount();
     return result.canceled ? { cancelledByUser: true } : marketView(result.summary);
   },
-  'plugin-markets.refresh': async ({ name }) => { await findMarket(name); return marketView(await api().pluginMarket.refreshSource(name)); },
+  'plugin-markets.refresh': async ({ name }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
+    await findMarket(name);
+    sameAccount();
+    const source = await api().pluginMarket.refreshSource(name);
+    sameAccount();
+    return marketView(source);
+  },
   'plugin-markets.remove': async ({ name }) => {
     const sameAccount = pinAccount();
     sameAccount();
@@ -547,6 +559,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     sameAccount();
     const next = (await setLocalSkillEnabled(skill, enabled)).find(item => item.id === id);
     requireApplied(next !== undefined && (next.cindyEnabled !== false) === enabled);
+    sameAccount();
     return next && skillView(next);
   },
   'skills.install': async ({ name, version, catalogScope, projectDir: project, overwrite }) => {
@@ -557,10 +570,12 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     if (!result.success) {
       if (result.errorCode === 'CONFLICT_USER_OWNED')
         missing(result.errorCode, '这个位置已有用户自己的同名技能；得到用户同意后再用 overwrite: true 覆盖。');
+      sameAccount();
       return missing(result.errorCode ?? 'INSTALL_FAILED', result.message ?? '技能没有安装成功。');
     }
     sameAccount();
     const installed = (await refreshSkills()).find(skill => skill.absolutePath === result.absolutePath);
+    sameAccount();
     return installed ? skillView(installed) : { name: result.name, version: result.version, path: result.absolutePath };
   },
   'skills.update': async ({ id }) => {
@@ -590,6 +605,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const outcome = await uninstallLocalSkill(skill);
     if (outcome === 'cancelled') missing('CANCELLED_BY_USER', '用户取消了卸载。');
     if (outcome === 'failed') missing('UNINSTALL_FAILED', '技能没有卸载成功。');
+    sameAccount();
     return { deleted: true, ...(outcome === 'cleanup-pending' ? { cleanupPending: true } : {}) };
   },
 
@@ -612,6 +628,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     await disconnectCustomMcpServer(id);
     sameAccount();
     requireApplied((await findMcp(id)).oauthState !== 'connected');
+    sameAccount();
     return readMcp();
   },
   'mcp.delete': async ({ id }) => {
@@ -620,6 +637,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     await findMcp(id);
     sameAccount();
     await deleteCustomMcpServer(id);
+    sameAccount();
     return readMcp();
   },
   'mcp.choose-duplicate': async ({ id, choice }) => {
@@ -629,6 +647,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
       missing('DUPLICATE_NOT_FOUND', '没有找到这组重复的外部工具，请重新读取。');
     sameAccount();
     await api().maker.chooseMcpDuplicate({ id, choice });
+    sameAccount();
     return readMcp();
   },
 
@@ -653,6 +672,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const tools = await readBuiltinTools(dir);
     const next = tools.find(item => item.id === id);
     if (enabled !== null) requireApplied(next?.enabled === enabled);
+    sameAccount();
     return { ...next, ...(result.codexMcpRefreshed === false ? { codexAppliesAfterRestart: true } : {}) };
   },
   'computer-control.read': async () => readComputer(),
@@ -672,6 +692,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     else if (target !== undefined) await browser.setKind(target);
     sameAccount();
     if (useMyLogin !== undefined) requireApplied((await browser.setUseRealProfile(useMyLogin)).enabled === useMyLogin);
+    sameAccount();
     return readBrowser();
   },
   'browser-control.recover': async () => {
@@ -701,6 +722,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     rejectEmbeddedCredentials(source);
     sameAccount();
     await listPi();
+    sameAccount();
     return mutatePi({ action: 'install', source });
   },
   'pi-extensions.update': async input => mutateInstalledPi('update', input),
@@ -715,6 +737,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     if (state.lockedByEnv) unavailable('这个引擎被环境变量禁用了，不能在 Cindy 里安装。');
     sameAccount();
     requireApplied(!(await managedCli()(kind, 'install')).disabled);
+    sameAccount();
     return readEngine(kind);
   },
   'engines.update': async ({ kind }) => {
@@ -757,12 +780,14 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
       ...(permissionMode ? { permissionMode } : {}), ...(groupPermissionMode ? { groupPermissionMode } : {}) };
     sameAccount();
     await api().maker.imDefaultSettingsSet(patch, channel);
+    sameAccount();
     return readImDefaults(channel);
   },
   'im-defaults.reset': async ({ channel }) => {
     const sameAccount = pinAccount();
     sameAccount();
     await api().maker.imDefaultSettingsReset(channel);
+    sameAccount();
     return readImDefaults(channel);
   },
   'im-models.change-all': async ({ route }) => {
@@ -784,6 +809,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     sameAccount();
     const known = new Set((await api().maker.imExistingTasksList()).tasks.map(task => task.sessionId));
     if (!sessionIds.every(id => known.has(id))) missing('TASK_NOT_FOUND', '有任务不存在，请重新读取。');
+    sameAccount();
     return api().maker.imExistingTasksFollowDefault(sessionIds);
   },
 
@@ -810,6 +836,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     sameAccount();
     const next = await api().maker.imChatSettingsResumeMembers(channel, chatId, chat.name, connectionId);
     requireApplied(!next.membersPaused);
+    sameAccount();
     return chatView(next);
   },
 
@@ -833,6 +860,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     await requirePersonalBot('telegram');
     sameAccount();
     requireApplied((await api().telegramBot.setOnline({ online: false })).status.kind === 'offline');
+    sameAccount();
     return readPersonalBot('telegram');
   },
   'personal-bots.disconnect': async ({ channel }) => {
@@ -886,6 +914,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
       if (state.longTaskProcessingNotice === undefined) unavailable();
       requireApplied(state.longTaskProcessingNotice === longTaskNotice);
     }
+    sameAccount();
     return readPersonalBot(channel);
   },
   'telegram-bot.read': async ({ bindingId }) => readTelegram(bindingId),
@@ -953,6 +982,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     await requireWecomNotice();
     sameAccount();
     requireApplied((await api().wecomGroupNotification.setEnabled(enabled)).enabled === enabled);
+    sameAccount();
     return readWecomNotice();
   },
   'wecom-notice.test': async ({ message }) => {
@@ -969,6 +999,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     await requireWecomNotice();
     sameAccount();
     await api().wecomGroupNotification.clear();
+    sameAccount();
     return readWecomNotice();
   },
 
@@ -1001,6 +1032,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
       hook = (await api().hookControl.setLifecycleAnnouncement(onlineNotice)).hook;
       requireApplied(hook.lifecycleAnnouncement === onlineNotice);
     }
+    sameAccount();
     return readOfficial(hook);
   },
   'official-bots.set-companion': async ({ provider, companionId }) => {
@@ -1012,6 +1044,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     sameAccount();
     const { hook } = await set(provider, companionId, expected);
     requireApplied(companionOf(hook) === companionId);
+    sameAccount();
     return readOfficial(hook);
   },
   'official-bots.update-project': async ({ project, route, permissionMode, worktreeMode }) => {
@@ -1088,6 +1121,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const save = api().hookControl.setFeishuGroupSettings ?? unavailable();
     sameAccount();
     await save(appId, { requireMention: requireMention ?? settings.requireMention, alwaysUseThread: alwaysUseThread ?? settings.alwaysUseThread, overrides });
+    sameAccount();
     return readFeishuGroups(appId);
   },
 
@@ -1099,6 +1133,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     sameAccount();
     if (enabled === null) await api().resetAnalyticsEnabled();
     else requireApplied((await api().setAnalyticsEnabled(enabled)).analyticsEnabled === enabled);
+    sameAccount();
     return readPrivacy();
   },
   'privacy.set-crash-diagnostics': async ({ enabled }) => {
@@ -1110,6 +1145,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     sameAccount();
     if (enabled === null) await api().resetLogUploadCrashAuto();
     else requireApplied((await api().setLogUploadCrashAuto(enabled)).crashAutoUploadEnabled === enabled);
+    sameAccount();
     return readPrivacy();
   },
   'privacy.send-snapshot': async () => {

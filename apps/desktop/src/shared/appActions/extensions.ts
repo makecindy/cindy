@@ -95,7 +95,7 @@ export const extensionsActions = {
   'computer-control.read': action('读取操作电脑的驱动版本、系统权限是否齐全，以及有没有新版驱动', 'read', none, { timeoutMs: 60_000 }),
   'browser-control.read': action('读取 AI 使用哪个浏览器、是否使用用户的登录态、连接是否正常', 'read', none),
   'browser-control.update': action('切换 AI 使用的浏览器，或是否使用用户浏览器的登录态', args =>
-    confirmIf(args.target === 'user-browser', args.useMyLogin === true), some({
+    confirmIf(args.target === 'user-browser' || args.target === null, args.useMyLogin === true), some({
     target: z.enum(['external', 'rsb-webview', 'user-browser']).nullable().optional()
       .describe('external 独立浏览器，rsb-webview 侧边栏浏览器，user-browser 我的浏览器；null 恢复默认。'),
     useMyLogin: z.boolean().optional().describe('只在独立浏览器下可用。'),

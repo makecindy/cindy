@@ -151,6 +151,7 @@ async function deleteDevice(deviceId: string) {
   requireApplied(await deleteLinkedDevice(deviceId));
   sameAccount();
   forgetSeenDevice(dataOwnerId, deviceId);
+  sameAccount();
   return listDevices();
 }
 
@@ -194,6 +195,7 @@ async function endDeviceDesktop({ deviceId, peerDeviceId, lockScreen }: {
     ...(peerDeviceId ? { peerDeviceId } : {}), ...(lockScreen ? { lockScreen: true } : {}) }, parseRemoteDesktopForceStopReply);
   sameAccount();
   const remaining = await askRemoteDesktop(deviceId, { op: 'sessions' }, parseRemoteDesktopSessionsReply).catch(() => null);
+  sameAccount();
   return { stopped: reply.stopped, ...(lockScreen ? { locked: reply.locked ?? 'unknown' } : {}),
     remainingSessions: remaining?.sessions.length ?? 'unknown' };
 }
@@ -250,6 +252,7 @@ async function connectSshHost(hostId: string) {
   await readSshHost(hostId);
   sameAccount();
   await api().remoteSsh.connect(hostId);
+  sameAccount();
   return readSshHost(hostId);
 }
 
@@ -291,6 +294,7 @@ async function updateShare(shareId: string, policy: DeviceSharePolicy) {
     throw new AppActionError('NOT_FOUND', '没有找到我创建的这项共享。');
   sameAccount();
   await writeShare(() => api().deviceShare.update(shareId, policy));
+  sameAccount();
   return listShares();
 }
 
@@ -386,6 +390,7 @@ async function joinRelay(command: SelfHostedRelayCommand) {
   sameAccount();
   const { join, relay, mode } = await relayState(command);
   if (join.status === 'failed') throw new AppActionError(join.error, '没有加入这个中转。');
+  sameAccount();
   return { join, relay, mode, ...(join.status === 'waiting' || join.status === 'connecting'
     ? { pending: true, note: '还在等待中转那边放行；稍后用 relay.read 查看结果。' } : {}) };
 }
@@ -394,6 +399,7 @@ async function createRelayInvite(fresh: boolean) {
   const sameAccount = pinAccount();
   sameAccount();
   const { state } = await runRelay({ type: 'create-join-link', fresh });
+  sameAccount();
   return state.joinLink ?? (() => { throw new AppActionError('NOT_APPLIED', '没有生成邀请链接。'); })();
 }
 
@@ -418,6 +424,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     const sameAccount = pinAccount();
     sameAccount();
     const { pending } = await link().confirmMemberSettings(confirmationId);
+    sameAccount();
     return pending ? pendingOf(confirmationId) : readRemoteControl();
   },
   'remote-control.disconnect': async ({ deviceId }) => {
@@ -428,6 +435,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
       throw new AppActionError('NOT_FOUND', '这台设备现在没有在控制本机。');
     sameAccount();
     await (deviceId ? link().disconnectController(deviceId) : link().disconnectAll());
+    sameAccount();
     return readRemoteControl();
   },
   'remote-control.rejoin': async () => {
@@ -478,6 +486,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     const sameAccount = pinAccount();
     sameAccount();
     await api().remoteDesktop.stop();
+    sameAccount();
     return readRemoteDesktop();
   },
 
@@ -608,6 +617,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     await readSshHost(hostId);
     sameAccount();
     await api().remoteSsh.disconnect(hostId);
+    sameAccount();
     return readSshHost(hostId);
   },
   'ssh-host.set-auto-connect': async ({ hostId, enabled }) => {
@@ -653,6 +663,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     const sameAccount = pinAccount();
     sameAccount();
     await writeShare(() => api().deviceShare.join(invitation));
+    sameAccount();
     return listShares();
   },
   'device-share.revoke': ({ shareId }) => revokeShare(shareId),
@@ -720,6 +731,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     const { state } = await runRelay({ type: 'state' });
     if (!state.pendingRequests.some(request => request.requestId === requestId))
       throw new AppActionError('NOT_FOUND', '没有找到这个加入请求，可能已经处理过。');
+    sameAccount();
     return relayState({ type: 'decide', requestId, approve });
   },
   'relay.join': ({ link: invitation }) => joinRelay({ type: 'join', link: invitation }),
@@ -736,6 +748,7 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     const sameAccount = pinAccount();
     sameAccount();
     await requireDeployment(relayId);
+    sameAccount();
     return relayState({ type: 'use-deployment', relayId });
   },
   'relay.deploy': command => startRelayJob({ type: 'deploy', ...command }),

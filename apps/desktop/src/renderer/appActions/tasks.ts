@@ -136,6 +136,7 @@ async function setMuted({ taskId, muted }: Args<'task.set-muted'>) {
   sameAccount();
   const next = await sessionService.get(task.id);
   requireApplied((next.notificationsMuted === true) === muted);
+  sameAccount();
   return readState(next);
 }
 
@@ -156,6 +157,7 @@ async function setUnread({ taskId, unread }: Args<'task.set-unread'>) {
     const result = await markSessionsReadAndSync([task.id], deviceId);
     if (result.status === 'stale') accountChanged();
     if (result.failure) throw new AppActionError('NOT_APPLIED', '部分提醒没能标为已读。');
+    sameAccount();
     return readState(task);
   }
   if (isGuest(task) || task.source === 'plugin-page' || task.status === 'archived' || isEmptyDraftSession(task))
@@ -169,6 +171,7 @@ async function setUnread({ taskId, unread }: Args<'task.set-unread'>) {
   sameAccount();
   await new Promise(resolve => setTimeout(resolve, SETTLE_MS));
   requireApplied(getSessionAttentionKind(task.id) !== undefined);
+  sameAccount();
   return readState(task);
 }
 
@@ -281,6 +284,7 @@ async function changeMove(taskId: string, action: 'retry' | 'cancel') {
     throw new AppActionError('NOT_AVAILABLE', '现在没有可以取消的移动。');
   sameAccount();
   await requestTaskMove(task, { action, sessionId: task.id }).catch(moveFailure);
+  sameAccount();
   return readMove(task);
 }
 
@@ -544,6 +548,7 @@ async function startShare({ taskId }: Args<'shared-task.start'>) {
   sameAccount();
   const { detail } = await state();
   if (detail?.status !== 'active') throw new AppActionError('NOT_CONFIRMED', '还没能确认共享已经开启，请稍后再查。');
+  sameAccount();
   return { alreadyShared: false, ...shareDetail(detail) };
 }
 
@@ -573,6 +578,7 @@ async function joinShare({ invitation }: Args<'shared-task.join'>) {
   const joined = await joinSharedTask(invitation, sharedTaskAccountName(getAccountActions()?.user?.name), current).catch(shareFailure('join'));
   if (!joined) accountChanged();
   if (!joined.visible) throw new AppActionError('INVITATION_UNAVAILABLE', i18n.t('sharedTask.invitationUnavailable'));
+  sameAccount();
   return shareDetail(joined.detail);
 }
 
@@ -678,6 +684,7 @@ export const tasksHandlers: AppActionHandlers<typeof tasksActions> = {
     const detail = await readShare(sharedTaskId);
     if (detail.memberLabels.some(item => item.memberId === memberId))
       throw new AppActionError('NOT_CONFIRMED', '还没能确认访客已被移除，请稍后再查。');
+    sameAccount();
     return { removed: member.displayName, ...shareDetail(detail) };
   },
   'shared-task.close': closeShares,

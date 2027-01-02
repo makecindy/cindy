@@ -120,6 +120,7 @@ async function setEngineRemoteUse(key: string, enabled: boolean) {
   if (enabled) await requireRemoteControl();
   sameAccount();
   requireApplied((await set(key, enabled)).enabled === enabled);
+  sameAccount();
   return engineControls(await findEngine(key));
 }
 
@@ -405,6 +406,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     sameAccount();
     const next = (await maker().listProviders()).providers.find(item => item.id === providerId);
     if (next?.connected) throw new AppActionError('STILL_CONNECTED', '已发出断开，但读取结果仍显示已连接；请稍后用 providers.read 确认。');
+    sameAccount();
     return next ? providerControls(next) : { providerId, connected: false };
   },
   'provider.model-engine': async ({ providerId, modelId, engine }) => {
@@ -474,6 +476,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     if (!(await findProvider('xd')).provider.connected) throw new AppActionError('NOT_CONNECTED', 'Cindy AI 本来就没有连接。');
     sameAccount();
     requireApplied(await clearSavedApiKey());
+    sameAccount();
     return api().modelAccess.getStatus();
   },
   'org-providers.read': async () => api().modelAccess.getByokStatus(),
@@ -498,6 +501,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     sameAccount();
     const next = await set({ key, ...(name !== undefined ? { name } : {}), ...(hidden !== undefined ? { hidden } : {}),
       ...(suspended !== undefined ? { suspended } : {}), ...(models ? { models } : {}), ...(modelEffort ? { modelEffort } : {}) });
+    sameAccount();
     return engineControls(next ?? missing('插件引擎'));
   },
   'plugin-engine.remote-access': async ({ key, enabled }) => setEngineRemoteUse(key, enabled),
@@ -654,6 +658,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
         && item.accountId === wanted.accountId && (!('model' in item) || ((wanted.model === undefined || item.model === wanted.model)
           && (wanted.agent === undefined || item.agentKind === wanted.agent))));
       if (found.length > 1) throw new AppActionError('AMBIGUOUS_SOURCE', '这个来源对应多个模型，请同时给出 model 和 agent。');
+      sameAccount();
       return found[0] ?? missing('来源');
     };
     const allowCredits = enabled ? true as const : undefined;
@@ -716,6 +721,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     if (!(await owned()).some(share => share.links?.some(item => item.linkId === linkId))) missing('未使用的链接');
     sameAccount();
     await providerShareManagementCommand({ action: 'revoke-link', linkId });
+    sameAccount();
     return readShares();
   },
   'share.approve-request': async ({ requestId, name, pairingCode }) => {
@@ -726,6 +732,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     if (request.pairingCode !== pairingCode) throw new AppActionError('PAIRING_CODE_MISMATCH', '配对码与这条申请不符，请重新读取。');
     sameAccount();
     await decideProviderShareRequest('approve', requestId);
+    sameAccount();
     return readShares();
   },
   'share.reject-request': async ({ requestId }) => {
@@ -734,6 +741,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     await findRequest(requestId);
     sameAccount();
     await decideProviderShareRequest('reject', requestId);
+    sameAccount();
     return readShares();
   },
   'share.decide-reshare': async ({ reshareId, name, allowed }) => {
@@ -744,6 +752,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     requireName(reshare.name, name);
     sameAccount();
     await providerShareManagementCommand({ action: 'reshare-decide', id: reshareId, decision: allowed ? 'approve' : 'reject' });
+    sameAccount();
     return readShares();
   },
   'share.remove-member': async ({ memberId, name }) => {
@@ -752,6 +761,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     requireMemberName((await findMember(memberId)).member, name);
     sameAccount();
     await providerShareManagementCommand({ action: 'set-member', memberId, status: 'remove' });
+    sameAccount();
     return readShares();
   },
   'share.member-note': async ({ memberId, note }) => {
@@ -847,6 +857,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     sameAccount();
     const next = await api().providerShare.command({ action: 'set-custody', providerId, enabled });
     requireApplied((next.item?.status === 'active') === enabled);
+    sameAccount();
     return custodyView(next);
   },
   'share.export-roster': async ({ providerId }) => {
@@ -902,6 +913,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     await api().providerShare.command({ action: 'leave', memberId });
     sameAccount();
     refreshProviderShareReceived();
+    sameAccount();
     return describeReceived();
   },
   'received-share.leave': async ({ memberId, name }) => {
@@ -910,6 +922,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     requireName((await findReceived(share => share.memberId === memberId)).owner.displayName, name);
     sameAccount();
     await api().providerShare.command({ action: 'leave', memberId });
+    sameAccount();
     return describeReceived();
   },
   'received-share.trust': async ({ shareId, name, enabled }) => {

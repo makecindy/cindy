@@ -234,6 +234,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     requireApplied(matches(patch, selection)
       && (!patch.customAsr || (selection.customAsr?.model === patch.customAsr.model && selection.customAsr.protocol === patch.customAsr.protocol))
       && (!refinerFallbackProvider || (selection.refinerProviderChain as readonly string[]).includes(refinerFallbackProvider)));
+    sameAccount();
     return publicVoiceService(result);
   },
   'voice-service.reset': async () => {
@@ -295,6 +296,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     sameAccount();
     if (await setUserPrompt(text, expected, () => isDataOwnerGenerationCurrent(owner)) === 'conflict')
       throw new AppActionError('CONFLICT', '自定义指令刚被改过，请重新读取后再修改。');
+    sameAccount();
     return { text: readUserPrompt() };
   },
   'memory-care.read': () => api().maker.memoryTidyStatus(),
@@ -302,6 +304,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     const sameAccount = pinAccount();
     sameAccount();
     const detail = await (api().maker.memoryTidyRunDetail?.(runId) ?? unavailable());
+    sameAccount();
     return detail ?? unavailable('没有这次整理的改动记录。');
   },
   'memory-care.set-cadence': async ({ cadence }) => {
@@ -396,6 +399,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     const sameAccount = pinAccount();
     sameAccount();
     await api().localDb.orcaWorkflows.resetCollaborationSettings();
+    sameAccount();
     return readCollaboration();
   },
   'teammate-display.read': async () => readTeammateDisplay(),

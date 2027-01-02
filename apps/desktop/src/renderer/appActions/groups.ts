@@ -194,6 +194,7 @@ async function save(group: BotGroupDetail, change: GroupChange) {
       slowmodeSeconds: next.slowmodeSeconds ?? 0, topicPostSlowmodeSeconds: next.topicPostSlowmodeSeconds ?? 0,
       chatMode: next.chatMode ?? 'standard', topicPostPermission: next.topicPostPermission ?? 'all',
     };
+    sameAccount();
     return Object.entries(change).every(([field, value]) => value === undefined || seen[field] === value);
   }));
 }
@@ -292,6 +293,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const { groupId } = accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
     sameAccount();
     refreshBotGroups();
+    sameAccount();
     return readGroup(groupId).catch(() => ({ id: groupId, name }));
   },
   'group.update-profile': async ({ groupId, ...change }) => {
@@ -307,6 +309,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     if (change.topic !== undefined || change.description !== undefined) unavailable('旧群只能修改名称。');
     sameAccount();
     await updateLocal({ groupId, name: change.name });
+    sameAccount();
     return readGroup(groupId);
   },
   'group.update-rules': async ({ groupId, topicMode, cindyAnswers, replyMode, ...rest }) => {
@@ -320,6 +323,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
       }
       sameAccount();
       await updateLocal({ groupId, ...(replyMode ? { replyMode } : {}), ...(speakingMode ? { speakingMode } : {}) });
+      sameAccount();
       return readGroup(groupId);
     }
     sameAccount();
@@ -390,6 +394,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     await manage(group, { type: 'nickname', actorId: selfOf(group).actorId, nickname: nickname || null });
     sameAccount();
     const next = await settled(groupId, group => (selfOf(group).nickname || null) === (nickname || null));
+    sameAccount();
     return { groupId, name: selfOf(next).name, nickname: selfOf(next).nickname ?? null };
   },
   'group.set-notifications': async ({ groupId, mode }) => {
@@ -456,6 +461,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     await manage(group, { type: 'cancelAssistantDeviceWait', executionId });
     sameAccount();
     const next = await settled(groupId, group => !group.assistantDeviceWaits?.some(wait => wait.executionId === executionId));
+    sameAccount();
     return { groupId, waitingForComputer: view(next).waitingForComputer };
   },
 
@@ -576,6 +582,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     }
     sameAccount();
     const next = syncs ? await settled(groupId, group => (memberOf(group, actorId).guestAccess ?? 'chat') === access) : group;
+    sameAccount();
     return companionView(memberOf(next, actorId), saved);
   },
   'group.resume-companion': async ({ groupId, actorId }) => {
@@ -585,6 +592,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     sameAccount();
     const resumed = await client.resumeGuests();
     requireApplied(!resumed.runtime.guestPaused);
+    sameAccount();
     return companionView(member, resumed);
   },
 
@@ -656,6 +664,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     const page = accepted(await server().manage({
       groupId: group.id, action: { type: 'listJoinRequests', status: 'pending', limit: 50, ...(before ? { before } : {}) },
     })).joinRequests;
+    sameAccount();
     return { groupId, requests: (page?.requests ?? []).map(({ avatarUrl: _avatarUrl, ...request }) => request), nextBefore: page?.nextBefore ?? null };
   },
   'group.decide-join-request': async ({ groupId, requestId, decision, reason }) => {
@@ -692,6 +701,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
       const bots = [...await ensureBotProfilesLoaded(), ...cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots())];
       requireApplied(pinBotGroup(ownerId, groupId, bots.map(bot => bot.pinnedAt)));
     }
+    sameAccount();
     return { groupId, name: group.name, pinned: Boolean(readPinnedBotGroups(ownerId)[groupId]) };
   },
   'group.set-archived': async ({ groupId, archived }) => {
@@ -713,6 +723,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
       sameAccount();
       requireApplied(writeLocallyHiddenBotGroupIds(ownerId, hidden ? [...ids, groupId] : ids.filter(id => id !== groupId)));
     }
+    sameAccount();
     return { groupId, hiddenHere: readLocallyHiddenBotGroupIds(ownerId).includes(groupId) };
   },
   'group.hide-everywhere': async ({ groupId }) => {
@@ -879,6 +890,7 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
     sameAccount();
     refreshBotGroups();
+    sameAccount();
     return readGroup(groupId);
   },
   'group.delete-local': async ({ groupId }) => {
