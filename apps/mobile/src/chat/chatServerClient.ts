@@ -2146,8 +2146,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         if (prev === null || prev?.deleted) roots[id] = prev;
       }
       const missingRoots = orderedLiveRootIds
-        .slice(0, THREAD_HYDRATE_MAX_THREADS)
-        .filter(id => !byId.has(id) && roots[id] !== null);
+        .filter(id => !byId.has(id) && roots[id] !== null)
+        .slice(0, THREAD_HYDRATE_MAX_THREADS);
       if (missingRoots.length && !signal?.aborted) {
         for (const [id, result] of await lookup(room, missingRoots.map(chatId))) {
           if ('message' in result) { put(result.message); roots[id] = result.message; }
@@ -2162,16 +2162,15 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         }
       }
       const needReplies = orderedLiveRootIds
-        .filter(id => roots[id] !== null && byId.get(id)?.deleted !== true)
-        .slice(0, THREAD_HYDRATE_MAX_THREADS)
         .filter(id => {
-          if (retryRoots.has(id)) return false;
+          if (roots[id] === null || byId.get(id)?.deleted === true || retryRoots.has(id)) return false;
           const root = byId.get(id);
           const expected = root
             ? Math.min(root.replyCount ?? (isTopicMode && isStandaloneTopicRoot(root) ? 0 : 1), THREAD_BACKFILL_PAGE_SIZE)
             : 1;
           return (replyCounts.get(id) ?? 0) < expected;
-        });
+        })
+        .slice(0, THREAD_HYDRATE_MAX_THREADS);
       if (needReplies.length && !signal?.aborted && snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE) {
         let cursor = 0;
         const workers = Math.min(THREAD_HYDRATE_CONCURRENCY, needReplies.length);
@@ -2191,13 +2190,23 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           }
         }));
       }
+      const finalReplyCounts = new Map<string, number>();
+      for (const m of byId.values()) {
+        if (m.threadRootId && !m.deleted && m.origin !== 'system') {
+          finalReplyCounts.set(m.threadRootId, (finalReplyCounts.get(m.threadRootId) ?? 0) + 1);
+        }
+      }
       const mentionIds = new Set(mentions.map(message => message.id));
       const keepMention = (id: string) => mentionIds.has(id) || mentionRoots.has(id);
+      const isRepliedThreadMessage = (m: ChatMessage) =>
+        Boolean(m.threadRootId) || (m.replyCount ?? 0) > 0 || (finalReplyCounts.get(m.id) ?? 0) > 0;
       const messages = [...byId.values()]
         .filter(keepBackfillMessage)
         .sort((a, b) => {
           const priority = Number(keepMention(b.id)) - Number(keepMention(a.id));
           if (priority) return priority;
+          const threadPriority = Number(isRepliedThreadMessage(b)) - Number(isRepliedThreadMessage(a));
+          if (threadPriority) return threadPriority;
           const diff = BigInt(chatCursor(b.seq)) - BigInt(chatCursor(a.seq));
           return diff > 0n ? 1 : diff < 0n ? -1 : 0;
         })

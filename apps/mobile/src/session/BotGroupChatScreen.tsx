@@ -1603,8 +1603,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         if (mode !== 'topic') continue;
       } else if (threadRootId) {
         if (topicMode && !candidate.threadRootId) continue;
-      } else {
-        if (candidate.threadRootId) continue;
+        if (!topicMode && !candidate.threadRootId) {
+          const mode = timelineEntryModes?.get(candidate.id) ?? 'standard';
+          if (mode !== 'standard') continue;
+        }
+      } else if (!candidate.threadRootId) {
         const mode = timelineEntryModes?.get(candidate.id) ?? (topicMode ? 'topic' : 'standard');
         if (mode !== expectedEntryMode) continue;
       }

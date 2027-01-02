@@ -14062,4 +14062,26 @@ describe('group entry and send motion stability', () => {
     expect(byId('botGroup.topicRootLocked')).not.toBeNull();
     expect(byId('botGroup.topicRootLocked.unlock')).toBeNull();
   });
+
+  it('keeps self thread replies eligible for standard-mode main-timeline message slowmode cooldown', async () => {
+    const now = Date.now();
+    const standardGroup = group({
+      serverBacked: true,
+      chatMode: 'standard',
+      supportsSlowmode: true,
+      slowmodeSeconds: 300,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('root-1', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', content: '主消息', replyCount: 1, createdAt: now - 600_000 }),
+        message('reply-self', 2, { serverSequence: '2', threadRootId: 'root-1', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', content: '刚刚发的子回复', createdAt: now - 5_000 }),
+      ],
+    });
+
+    await render(standardGroup, 'ready', undefined, '');
+    const text = byId('botGroup.composer.slowmode')?.textContent ?? '';
+    expect(text).toMatch(/4:5|29\d/);
+  });
 });
