@@ -62,14 +62,16 @@ function scanFenceState(text: string, initialFence: FenceState | null): FenceSta
   return fence;
 }
 
+function paragraphFenceLeafText(node: PMNode): string {
+  if (node.type.name === 'hardBreak') return '\n';
+  if (node.type.name === 'pastedTextChip') return String(node.attrs.text ?? '');
+  if (node.type.name === 'composerQuote') return '\n\n';
+  if (node.type.name === 'mentionChip') return '@';
+  return ' ';
+}
+
 function paragraphFenceText(paragraph: PMNode, to = paragraph.content.size): string {
-  return paragraph.textBetween(0, to, '\n', (node) => {
-    if (node.type.name === 'hardBreak') return '\n';
-    if (node.type.name === 'pastedTextChip') return String(node.attrs.text ?? '');
-    if (node.type.name === 'composerQuote') return '\n\n';
-    if (node.type.name === 'mentionChip') return '@';
-    return ' ';
-  });
+  return paragraph.textBetween(0, to, '\n', paragraphFenceLeafText);
 }
 
 function paragraphOffsetIsInsideFence(paragraph: PMNode, offset: number): boolean {
@@ -78,9 +80,22 @@ function paragraphOffsetIsInsideFence(paragraph: PMNode, offset: number): boolea
 
 function documentFenceStateBefore(doc: PMNode, position: number): FenceState | null {
   let fence: FenceState | null = null;
+  let isFirst = true;
   doc.forEach((node, nodeOffset) => {
-    if (nodeOffset >= position || node.type.name !== 'paragraph') return;
-    fence = scanFenceState(paragraphFenceText(node), fence);
+    if (nodeOffset >= position) return;
+    if (node.type.name === 'paragraph') {
+      const text = paragraphFenceText(node);
+      fence = scanFenceState(isFirst ? text.trimStart() : text, fence);
+    } else if (fence) {
+      const text = node.textBetween(0, node.content.size, '\n', paragraphFenceLeafText);
+      for (const line of text.split(/\r\n?|\n/)) {
+        if (isFenceClosing(line, fence)) {
+          fence = null;
+          break;
+        }
+      }
+    }
+    isFirst = false;
   });
   return fence;
 }
@@ -671,7 +686,8 @@ export function isSelectionInListOrCodeBlock(
   if (hasListItemAncestor($from) || hasListItemAncestor($to)) return true;
   if ($from.parent.type.spec.code || $to.parent.type.spec.code) return true;
   if ($from.depth === 1 && $from.parent.type.name === 'paragraph') {
-    const prefix = paragraphFenceText($from.parent, $from.parentOffset);
+    const rawPrefix = paragraphFenceText($from.parent, $from.parentOffset);
+    const prefix = $from.before(1) === 0 ? rawPrefix.trimStart() : rawPrefix;
     return scanFenceState(prefix, documentFenceStateBefore(state.doc, $from.before(1))) !== null;
   }
   if (serializedPrefix !== undefined) {

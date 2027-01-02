@@ -841,4 +841,67 @@ describe('ChatInput table paste integration', () => {
     await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
     expect(serializeEditorContent(h.editor!).text).toBe(`~~~\n~~~ @README.md\n${SAMPLE_TABLE_TSV}`);
   });
+
+  it('keeps raw TSV when a top-level fence opens before a list closer and reopens after it', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '~~~' }] },
+          {
+            type: 'bulletList',
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      { type: 'text', text: 'item' },
+                      { type: 'hardBreak' },
+                      { type: 'text', text: '~~~' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '~~~' }, { type: 'hardBreak' }],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
+
+  it('keeps raw TSV when the initial draft fence has four leading spaces', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '    ~~~' }, { type: 'hardBreak' }],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
 });
