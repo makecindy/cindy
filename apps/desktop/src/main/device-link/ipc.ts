@@ -1871,6 +1871,23 @@ export async function handleMirrorCacheGetMessages(
   };
 }
 
+function resolveMirrorCacheExpectedOwner(
+  expectedOwnerToken: unknown,
+): { ok: true; ownerRoot: string | undefined } | { ok: false } {
+  if (expectedOwnerToken === undefined) {
+    return { ok: true, ownerRoot: undefined };
+  }
+  if (
+    typeof expectedOwnerToken === 'string'
+    && expectedOwnerToken.length > 0
+    && expectedOwnerToken.length <= MIRROR_CACHE_MAX_OWNER_TOKEN_LENGTH
+    && expectedOwnerToken === cacheOwnerToken()
+  ) {
+    return { ok: true, ownerRoot: ownerScopedUserDataPath('device-link-mirror-cache') };
+  }
+  return { ok: false };
+}
+
 export async function handleMirrorCachePutMessages(
   cache: MirrorCache,
   deviceId: unknown,
@@ -1899,14 +1916,9 @@ export async function handleMirrorCachePutMessages(
     && expectedInvalidation >= 0
       ? expectedInvalidation
       : undefined;
-  const ownerRootAtHandler = ownerScopedUserDataPath('device-link-mirror-cache');
-  const expectedOwner =
-    typeof expectedOwnerToken === 'string'
-    && expectedOwnerToken.length > 0
-    && expectedOwnerToken.length <= MIRROR_CACHE_MAX_OWNER_TOKEN_LENGTH
-    && expectedOwnerToken === cacheOwnerToken()
-      ? ownerRootAtHandler
-      : undefined;
+  const ownerResolution = resolveMirrorCacheExpectedOwner(expectedOwnerToken);
+  if (!ownerResolution.ok) return { ok: true };
+  const expectedOwner = ownerResolution.ownerRoot;
   const expectedAccount =
     typeof expectedAccountCounter === 'number'
     && Number.isInteger(expectedAccountCounter)
@@ -2218,14 +2230,9 @@ export async function handleMirrorCachePutSessionList(
   if (payloadBudgetReached) {
     log.warn('mirror cache session-list: payload budget reached, ignoring the rest');
   }
-  const ownerRootAtHandler = ownerScopedUserDataPath('device-link-mirror-cache');
-  const expectedOwner =
-    typeof expectedOwnerToken === 'string'
-    && expectedOwnerToken.length > 0
-    && expectedOwnerToken.length <= MIRROR_CACHE_MAX_OWNER_TOKEN_LENGTH
-    && expectedOwnerToken === cacheOwnerToken()
-      ? ownerRootAtHandler
-      : undefined;
+  const ownerResolution = resolveMirrorCacheExpectedOwner(expectedOwnerToken);
+  if (!ownerResolution.ok) return { ok: true };
+  const expectedOwner = ownerResolution.ownerRoot;
   const expectedAccount =
     typeof expectedAccountCounter === 'number'
     && Number.isInteger(expectedAccountCounter)

@@ -20,6 +20,8 @@ import {
   MAX_MESSAGE_FILES,
   __testing,
 } from '../mirrorCacheStore';
+import { bumpClearedCounter, CLEARED_ACCOUNT } from '../mirrorCacheBarrier';
+import { withCrossProcessLock } from '../crossProcessLock';
 
 let root: string;
 
@@ -2020,5 +2022,769 @@ describe('跨账号 owner 切换(#1783)', () => {
     );
     expect(fs.existsSync(path.join(root, 'messages', fileName))).toBe(true);
     expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['m2']);
+  });
+
+  it('切号 A→B 后携带旧 owner root 的空写被拒绝，不删 B 缓存也不推高清理计数', async () => {
+    const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-cache-empty-b-'));
+    try {
+      let current = root;
+      const c = rawCache(() => current);
+      const fileName = messageFileName('dev-1', 'sess-1');
+      const aliceMsg = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+      const aliceList = await c.readSessionListWithInvalidation();
+
+      current = rootB;
+      const bobMsg = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+      const bobList = await c.readSessionListWithInvalidation();
+      await c.writeMessages(
+        'dev-1',
+        'sess-1',
+        [row('b1', '2026-03-01T00:00:00.000Z')],
+        bobMsg.invalidation,
+        bobMsg.ownerRoot,
+        bobMsg.accountCounter,
+      );
+      await c.writeSessionList(
+        [{ deviceId: 'dev-1', deviceName: 'Bob Mac', sessions: [{ id: 's-b', status: 'active' }] }],
+        bobList.ownerRoot,
+        bobList.accountCounter,
+      );
+      const bobMsgBefore = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+      const bobListBefore = await c.readSessionListWithInvalidation();
+
+      const staleRes = await c.writeMessages(
+        'dev-1',
+        'sess-1',
+        [],
+        aliceMsg.invalidation,
+        aliceMsg.ownerRoot,
+        aliceMsg.accountCounter,
+      );
+      await c.writeSessionList([], aliceList.ownerRoot, aliceList.accountCounter);
+
+      expect(staleRes.invalidation).toBe(bobMsgBefore.invalidation);
+      expect(fs.existsSync(path.join(rootB, 'messages', fileName))).toBe(true);
+      expect(fs.existsSync(path.join(rootB, 'session-list.json'))).toBe(true);
+      expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['b1']);
+      expect((await c.readSessionList()).map((d) => d.deviceId)).toEqual(['dev-1']);
+      const bobMsgAfter = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+      const bobListAfter = await c.readSessionListWithInvalidation();
+      expect(bobMsgAfter.invalidation).toBe(bobMsgBefore.invalidation);
+      expect(bobListAfter.accountCounter).toBe(bobListBefore.accountCounter);
+      const pendingDir = path.join(`${rootB}.control`, 'pending');
+      expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+    } finally {
+      fs.rmSync(rootB, { recursive: true, force: true });
+      fs.rmSync(`${rootB}.control`, { recursive: true, force: true });
+    }
+  });
+
+  it('同账号登出重登后旧账号代际空写被拒，当前合法令牌空写仍正常删除并递增 invalidation', async () => {
+    const c = rawCache(() => root);
+    const fileName = messageFileName('dev-1', 'sess-1');
+    const beforeLogoutMsg = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+    const beforeLogoutList = await c.readSessionListWithInvalidation();
+
+    await c.clearAll();
+    const afterLoginMsg = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+    const afterLoginList = await c.readSessionListWithInvalidation();
+    expect(afterLoginMsg.accountCounter).toBeGreaterThan(beforeLogoutMsg.accountCounter);
+    expect(afterLoginList.accountCounter).toBeGreaterThan(beforeLogoutList.accountCounter);
+
+    await c.writeMessages(
+      'dev-1',
+      'sess-1',
+      [row('m-new', '2026-04-01T00:00:00.000Z')],
+      afterLoginMsg.invalidation,
+      afterLoginMsg.ownerRoot,
+      afterLoginMsg.accountCounter,
+    );
+    await c.writeSessionList(
+      [{ deviceId: 'dev-1', deviceName: 'Mac', sessions: [{ id: 's-new', status: 'active' }] }],
+      afterLoginList.ownerRoot,
+      afterLoginList.accountCounter,
+    );
+
+    const staleRes = await c.writeMessages(
+      'dev-1',
+      'sess-1',
+      [],
+      beforeLogoutMsg.invalidation,
+      beforeLogoutMsg.ownerRoot,
+      beforeLogoutMsg.accountCounter,
+    );
+    await c.writeSessionList([], beforeLogoutList.ownerRoot, beforeLogoutList.accountCounter);
+
+    expect(staleRes.invalidation).toBe(afterLoginMsg.invalidation);
+    expect(fs.existsSync(path.join(root, 'messages', fileName))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(true);
+    expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['m-new']);
+    expect((await c.readSessionList()).map((d) => d.deviceId)).toEqual(['dev-1']);
+    const pendingDir = path.join(`${root}.control`, 'pending');
+    expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+
+    const validClear = await c.writeMessages(
+      'dev-1',
+      'sess-1',
+      [],
+      afterLoginMsg.invalidation,
+      afterLoginMsg.ownerRoot,
+      afterLoginMsg.accountCounter,
+    );
+    expect(validClear.invalidation).toBeGreaterThan(afterLoginMsg.invalidation);
+    expect(fs.existsSync(path.join(root, 'messages', fileName))).toBe(false);
+
+    await c.writeSessionList([], afterLoginList.ownerRoot, afterLoginList.accountCounter);
+    expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(false);
+  });
+
+  it('跨进程锁不可用(held=false)时，空写照常清理、失效号只加 1、不留 pending，锁恢复后能写新内容', async () => {
+    const c = rawCache(() => root);
+    const file = path.join(root, 'messages', messageFileName('dev-1', 'sess-1'));
+    const listFile = path.join(root, 'session-list.json');
+    const listDevices = [{ deviceId: 'dev-1', deviceName: 'Mac', sessions: [{ id: 's-lock', status: 'active' }] }];
+    const msgToken = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+    const listToken = await c.readSessionListWithInvalidation();
+    await c.writeMessages('dev-1', 'sess-1', [row('m-lock', '2026-05-01T00:00:00.000Z')], msgToken.invalidation, msgToken.ownerRoot, msgToken.accountCounter);
+    await c.writeSessionList(listDevices, listToken.ownerRoot, listToken.accountCounter);
+
+    const lock = path.join(`${root}.control`, 'lock');
+    const originalOpen = fsp.open;
+    const failLock = () => vi.spyOn(fsp, 'open').mockImplementation((async (target: unknown, ...rest: unknown[]) => {
+      if (target === lock) throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' });
+      return (originalOpen as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as unknown as typeof fsp.open);
+    let spy = failLock();
+    try {
+      const msgRes = await c.writeMessages('dev-1', 'sess-1', [], msgToken.invalidation, msgToken.ownerRoot, msgToken.accountCounter);
+      expect(msgRes.invalidation).toBe(msgToken.invalidation + 1);
+      expect(fs.existsSync(file)).toBe(false);
+      await c.writeSessionList([], listToken.ownerRoot, listToken.accountCounter);
+      expect(fs.existsSync(listFile)).toBe(false);
+
+      spy.mockRestore();
+      await c.writeSessionList(listDevices, listToken.ownerRoot, listToken.accountCounter);
+      expect(fs.existsSync(listFile)).toBe(true);
+      spy = failLock();
+      await c.writeSessionList([]);
+      expect(fs.existsSync(listFile)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const pendingDir = path.join(`${root}.control`, 'pending');
+    expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+    await c.writeMessages('dev-1', 'sess-1', [row('m-new', '2026-05-02T00:00:00.000Z')], msgToken.invalidation + 1, msgToken.ownerRoot, msgToken.accountCounter);
+    await c.writeSessionList(listDevices, listToken.ownerRoot, listToken.accountCounter);
+    expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['m-new']);
+    expect((await c.readSessionList()).map((d) => d.deviceId)).toEqual(['dev-1']);
+  });
+
+  it.each<readonly [string, boolean]>([
+    ['无令牌空写', false],
+    ['带当前账号合法令牌空写', true],
+  ])(
+    'B 设备%s取锁前并发 clearDevice(A) 仍删除 B 文件并恰递增一次 invalidation',
+    async (_label, withValidToken) => {
+      const c = rawCache(() => root);
+      const fileA = messageFileName('dev-a', 'sess-a');
+      const fileB = messageFileName('dev-b', 'sess-b');
+      const tokenA = await c.readMessagesWithInvalidation('dev-a', 'sess-a');
+      const tokenB = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+      await c.writeMessages(
+        'dev-a',
+        'sess-a',
+        [row('a1', '2026-06-01T00:00:00.000Z')],
+        tokenA.invalidation,
+        tokenA.ownerRoot,
+        tokenA.accountCounter,
+      );
+      await c.writeMessages(
+        'dev-b',
+        'sess-b',
+        [row('b1', '2026-06-01T00:00:00.000Z')],
+        tokenB.invalidation,
+        tokenB.ownerRoot,
+        tokenB.accountCounter,
+      );
+      expect(fs.existsSync(path.join(root, 'messages', fileA))).toBe(true);
+      expect(fs.existsSync(path.join(root, 'messages', fileB))).toBe(true);
+      const beforeB = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+
+      const lock = path.join(`${root}.control`, 'lock');
+      const originalOpen = fsp.open;
+      let intercepted = false;
+      let markLockEntered!: () => void;
+      const lockEntered = new Promise<void>((resolve) => {
+        markLockEntered = resolve;
+      });
+      let releaseLock!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const spy = vi.spyOn(fsp, 'open').mockImplementation((async (
+        target: unknown,
+        ...rest: unknown[]
+      ) => {
+        if (target === lock && !intercepted) {
+          intercepted = true;
+          markLockEntered();
+          await gate;
+        }
+        return (originalOpen as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+      }) as unknown as typeof fsp.open);
+      try {
+        const clearB = withValidToken
+          ? c.writeMessages(
+              'dev-b',
+              'sess-b',
+              [],
+              beforeB.invalidation,
+              beforeB.ownerRoot,
+              beforeB.accountCounter,
+            )
+          : c.writeMessages('dev-b', 'sess-b', []);
+        await lockEntered;
+        const clearA = c.clearDevice('dev-a');
+        releaseLock();
+        const [resB] = await Promise.all([clearB, clearA]);
+        expect(resB.invalidation).toBe(beforeB.invalidation + 1);
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(fs.existsSync(path.join(root, 'messages', fileA))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'messages', fileB))).toBe(false);
+      const afterB = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+      expect(afterB.invalidation).toBe(beforeB.invalidation + 1);
+      expect(afterB.messages).toEqual([]);
+      const pendingDir = path.join(`${root}.control`, 'pending');
+      expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+    },
+  );
+
+  it('B 设备空写取锁前并发 clearDevice(B) 时过期空写不额外递增也不留 pending，最终文件已删且无报错', async () => {
+    const c = rawCache(() => root);
+    const fileB = messageFileName('dev-b', 'sess-b');
+    const tokenB = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+    await c.writeMessages(
+      'dev-b',
+      'sess-b',
+      [row('b1', '2026-06-02T00:00:00.000Z')],
+      tokenB.invalidation,
+      tokenB.ownerRoot,
+      tokenB.accountCounter,
+    );
+    const beforeB = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+
+    const lock = path.join(`${root}.control`, 'lock');
+    const originalOpen = fsp.open;
+    let intercepted = false;
+    let markLockEntered!: () => void;
+    const lockEntered = new Promise<void>((resolve) => {
+      markLockEntered = resolve;
+    });
+    let releaseLock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const spy = vi.spyOn(fsp, 'open').mockImplementation((async (
+      target: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (target === lock && !intercepted) {
+        intercepted = true;
+        markLockEntered();
+        await gate;
+      }
+      return (originalOpen as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as unknown as typeof fsp.open);
+    try {
+      const emptyWriteB = c.writeMessages('dev-b', 'sess-b', []);
+      await lockEntered;
+      const clearDeviceB = c.clearDevice('dev-b');
+      releaseLock();
+      const [emptyRes] = await Promise.all([emptyWriteB, clearDeviceB]);
+      expect(emptyRes.invalidation).toBe(beforeB.invalidation);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(fs.existsSync(path.join(root, 'messages', fileB))).toBe(false);
+    const afterB = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+    expect(afterB.invalidation).toBe(beforeB.invalidation);
+    const pendingDir = path.join(`${root}.control`, 'pending');
+    expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+  });
+
+  it('B 设备空写取锁前并发 clearAll 时被判过期不额外递增，且不删随后新登录写入的缓存', async () => {
+    const c = rawCache(() => root);
+    const fileB = messageFileName('dev-b', 'sess-b');
+    const tokenB = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+    await c.writeMessages(
+      'dev-b',
+      'sess-b',
+      [row('b-old', '2026-06-03T00:00:00.000Z')],
+      tokenB.invalidation,
+      tokenB.ownerRoot,
+      tokenB.accountCounter,
+    );
+    const beforeB = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+
+    const lock = path.join(`${root}.control`, 'lock');
+    const originalOpen = fsp.open;
+    let intercepted = false;
+    let markLockEntered!: () => void;
+    const lockEntered = new Promise<void>((resolve) => {
+      markLockEntered = resolve;
+    });
+    let releaseLock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const spy = vi.spyOn(fsp, 'open').mockImplementation((async (
+      target: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (target === lock && !intercepted) {
+        intercepted = true;
+        markLockEntered();
+        await gate;
+      }
+      return (originalOpen as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as unknown as typeof fsp.open);
+    try {
+      const emptyWriteB = c.writeMessages(
+        'dev-b',
+        'sess-b',
+        [],
+        beforeB.invalidation,
+        beforeB.ownerRoot,
+        beforeB.accountCounter,
+      );
+      await lockEntered;
+      const clearingAll = c.clearAll();
+      releaseLock();
+      const [emptyRes] = await Promise.all([emptyWriteB, clearingAll]);
+      expect(emptyRes.invalidation).toBe(beforeB.invalidation);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const afterLogin = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+    expect(afterLogin.invalidation).toBe(beforeB.invalidation);
+    expect(afterLogin.accountCounter).toBeGreaterThan(beforeB.accountCounter);
+    await c.writeMessages(
+      'dev-b',
+      'sess-b',
+      [row('b-new', '2026-06-04T00:00:00.000Z')],
+      afterLogin.invalidation,
+      afterLogin.ownerRoot,
+      afterLogin.accountCounter,
+    );
+    const staleLateClear = await c.writeMessages(
+      'dev-b',
+      'sess-b',
+      [],
+      beforeB.invalidation,
+      beforeB.ownerRoot,
+      beforeB.accountCounter,
+    );
+    expect(staleLateClear.invalidation).toBe(afterLogin.invalidation);
+    expect(fs.existsSync(path.join(root, 'messages', fileB))).toBe(true);
+    expect((await c.readMessages('dev-b', 'sess-b')).map((m) => m.id)).toEqual(['b-new']);
+    const pendingDir = path.join(`${root}.control`, 'pending');
+    expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+  });
+
+  it('B 设备非空写取锁前并发 clearDevice(A) 仍按原 isStale 拒写，不回写已清内容', async () => {
+    const c = rawCache(() => root);
+    const fileA = messageFileName('dev-a', 'sess-a');
+    const fileB = messageFileName('dev-b', 'sess-b');
+    const tokenA = await c.readMessagesWithInvalidation('dev-a', 'sess-a');
+    await c.writeMessages(
+      'dev-a',
+      'sess-a',
+      [row('a1', '2026-06-05T00:00:00.000Z')],
+      tokenA.invalidation,
+      tokenA.ownerRoot,
+      tokenA.accountCounter,
+    );
+    const beforeB = await c.readMessagesWithInvalidation('dev-b', 'sess-b');
+    expect(fs.existsSync(path.join(root, 'messages', fileB))).toBe(false);
+
+    const lock = path.join(`${root}.control`, 'lock');
+    const originalOpen = fsp.open;
+    let intercepted = false;
+    let markLockEntered!: () => void;
+    const lockEntered = new Promise<void>((resolve) => {
+      markLockEntered = resolve;
+    });
+    let releaseLock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const spy = vi.spyOn(fsp, 'open').mockImplementation((async (
+      target: unknown,
+      ...rest: unknown[]
+    ) => {
+      if (target === lock && !intercepted) {
+        intercepted = true;
+        markLockEntered();
+        await gate;
+      }
+      return (originalOpen as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as unknown as typeof fsp.open);
+    try {
+      const nonEmptyWriteB = c.writeMessages(
+        'dev-b',
+        'sess-b',
+        [row('b-stale', '2026-06-05T00:00:01.000Z')],
+        beforeB.invalidation,
+        beforeB.ownerRoot,
+        beforeB.accountCounter,
+      );
+      await lockEntered;
+      const clearA = c.clearDevice('dev-a');
+      releaseLock();
+      await Promise.all([nonEmptyWriteB, clearA]);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(fs.existsSync(path.join(root, 'messages', fileA))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'messages', fileB))).toBe(false);
+    expect(await c.readMessages('dev-b', 'sess-b')).toEqual([]);
+  });
+
+  it.each<readonly [string, boolean]>([
+    ['无令牌列表空写', false],
+    ['带当前账号合法令牌列表空写', true],
+  ])(
+    '双实例共根：%s取锁前另一实例完成 clearDevice(A)，放行后仍删除 session-list.json',
+    async (_label, withValidToken) => {
+      const c1 = rawCache(() => root);
+      const c2 = rawCache(() => root);
+      const tokenInit = await c1.readSessionListWithInvalidation();
+      await c1.writeSessionList(
+        [
+          { deviceId: 'dev-a', deviceName: 'A', sessions: [{ id: 's-a', status: 'active' }] },
+          { deviceId: 'dev-b', deviceName: 'B', sessions: [{ id: 's-b', status: 'active' }] },
+        ],
+        tokenInit.ownerRoot,
+        tokenInit.accountCounter,
+      );
+      expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(true);
+      const beforeList = await c1.readSessionListWithInvalidation();
+
+      const lock = path.join(`${root}.control`, 'lock');
+      const originalOpen = fsp.open;
+      let intercepted = false;
+      let markLockEntered!: () => void;
+      const lockEntered = new Promise<void>((resolve) => {
+        markLockEntered = resolve;
+      });
+      let releaseLock!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const spy = vi.spyOn(fsp, 'open').mockImplementation((async (
+        target: unknown,
+        ...rest: unknown[]
+      ) => {
+        if (target === lock && !intercepted) {
+          intercepted = true;
+          markLockEntered();
+          await gate;
+        }
+        return (originalOpen as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+      }) as unknown as typeof fsp.open);
+      try {
+        const clearListC1 = withValidToken
+          ? c1.writeSessionList([], beforeList.ownerRoot, beforeList.accountCounter)
+          : c1.writeSessionList([]);
+        await lockEntered;
+        await c2.clearDevice('dev-a');
+        releaseLock();
+        await clearListC1;
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(false);
+      expect(await c1.readSessionList()).toEqual([]);
+      const pendingDir = path.join(`${root}.control`, 'pending');
+      expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+    },
+  );
+
+  it.each<readonly [string, boolean]>([
+    ['无令牌列表空写', false],
+    ['带旧账号令牌列表空写', true],
+  ])(
+    '双实例共根：跨实例 clearAll 后写入新列表，取锁前发起的旧%s：带令牌保留新列表，无令牌与主线一致照删',
+    async (_label, withToken) => {
+      const c1 = rawCache(() => root);
+      const c2 = rawCache(() => root);
+      const tokenInit = await c1.readSessionListWithInvalidation();
+      await c1.writeSessionList(
+        [{ deviceId: 'dev-old', deviceName: 'Old', sessions: [{ id: 's-old', status: 'active' }] }],
+        tokenInit.ownerRoot,
+        tokenInit.accountCounter,
+      );
+      const beforeList = await c1.readSessionListWithInvalidation();
+
+      const lock = path.join(`${root}.control`, 'lock');
+      const originalOpen = fsp.open;
+      let intercepted = false;
+      let markLockEntered!: () => void;
+      const lockEntered = new Promise<void>((resolve) => {
+        markLockEntered = resolve;
+      });
+      let releaseLock!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const spy = vi.spyOn(fsp, 'open').mockImplementation((async (
+        target: unknown,
+        ...rest: unknown[]
+      ) => {
+        if (target === lock && !intercepted) {
+          intercepted = true;
+          markLockEntered();
+          await gate;
+        }
+        return (originalOpen as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+      }) as unknown as typeof fsp.open);
+      try {
+        const staleListClear = withToken
+          ? c1.writeSessionList([], beforeList.ownerRoot, beforeList.accountCounter)
+          : c1.writeSessionList([]);
+        await lockEntered;
+        await c2.clearAll();
+        const afterLogin = await c2.readSessionListWithInvalidation();
+        await c2.writeSessionList(
+          [{ deviceId: 'dev-new', deviceName: 'New', sessions: [{ id: 's-new', status: 'active' }] }],
+          afterLogin.ownerRoot,
+          afterLogin.accountCounter,
+        );
+        releaseLock();
+        await staleListClear;
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(fs.existsSync(path.join(root, 'session-list.json'))).toBe(withToken);
+      expect((await c2.readSessionList()).map((d) => d.deviceId)).toEqual(withToken ? ['dev-new'] : []);
+      const pendingDir = path.join(`${root}.control`, 'pending');
+      expect(fs.existsSync(pendingDir) ? await fsp.readdir(pendingDir) : []).toEqual([]);
+    },
+  );
+});
+
+describe('空写清理：拿不到锁、计数读不出、计数被无关清理推进', () => {
+  const lockFile = () => path.join(`${root}.control`, 'lock');
+  const messageFile = () => path.join(root, 'messages', messageFileName('dev-1', 'sess-1'));
+  const listFile = () => path.join(root, 'session-list.json');
+  const deviceKey = () => `${__testing.safeSegment('dev-1')}-${__testing.shortHash('dev-1')}`;
+  const listOf = (id: string) => [{ deviceId: 'dev-1', deviceName: 'Mac', sessions: [{ id, status: 'active' }] }];
+  const fileError = (code: string) => Object.assign(new Error(code), { code });
+
+  function spyLock(onAttempt: () => Promise<void> | void, fail: () => boolean) {
+    const originalOpen = fsp.open;
+    return vi.spyOn(fsp, 'open').mockImplementation((async (target: unknown, ...rest: unknown[]) => {
+      if (target === lockFile()) {
+        await onAttempt();
+        if (fail()) throw fileError('EMFILE');
+      }
+      return (originalOpen as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as unknown as typeof fsp.open);
+  }
+  const failLock = () => spyLock(() => {}, () => true);
+  function failCounterReads(only?: string) {
+    const prefix = path.join(`${root}.control`, 'cleared') + path.sep;
+    const originalRead = fsp.readFile;
+    return vi.spyOn(fsp, 'readFile').mockImplementation((async (target: unknown, ...rest: unknown[]) => {
+      const file = String(target);
+      if (file.startsWith(prefix) && (only === undefined || path.basename(file) === only)) throw fileError('EMFILE');
+      return (originalRead as (...args: unknown[]) => Promise<unknown>)(target, ...rest);
+    }) as unknown as typeof fsp.readFile);
+  }
+
+  async function seed(tag = 'old') {
+    const c = rawCache(() => root);
+    const token = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+    await c.writeMessages('dev-1', 'sess-1', [row(tag, '2026-05-01T00:00:00.000Z')], token.invalidation, token.ownerRoot, token.accountCounter);
+    const list = await c.readSessionListWithInvalidation();
+    await c.writeSessionList(listOf(tag), list.ownerRoot, list.accountCounter);
+    const current = await c.readMessagesWithInvalidation('dev-1', 'sess-1');
+    expect([fs.existsSync(messageFile()), fs.existsSync(listFile())]).toEqual([true, true]);
+    return { c, token: current, list };
+  }
+
+  async function whileWaitingForLock(held: boolean, meanwhile: () => Promise<void>, run: () => Promise<unknown>) {
+    if (!held) {
+      let pending = true;
+      const spy = spyLock(async () => {
+        if (!pending) return;
+        pending = false;
+        await meanwhile();
+      }, () => true);
+      try {
+        await run();
+      } finally {
+        spy.mockRestore();
+      }
+      return;
+    }
+    let release = () => {};
+    let acquired = () => {};
+    const ready = new Promise<void>((resolve) => { acquired = resolve; });
+    const holder = withCrossProcessLock(lockFile(), { label: 'mirror-cache' }, () => {
+      acquired();
+      return new Promise<void>((resolve) => { release = resolve; });
+    });
+    await ready;
+    let attempted = () => {};
+    const waiting = new Promise<void>((resolve) => { attempted = resolve; });
+    const spy = spyLock(() => attempted(), () => false);
+    try {
+      const running = run();
+      await waiting;
+      await meanwhile();
+      release();
+      await Promise.all([running, holder]);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
+  }
+
+  it('无锁时无令牌的空消息照常删除', async () => {
+    const { c } = await seed();
+    const spy = failLock();
+    try {
+      await c.writeMessages('dev-1', 'sess-1', []);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.existsSync(messageFile())).toBe(false);
+  });
+
+  it.each([['有锁', true], ['无锁', false]] as const)('%s且计数读不出时，空消息抛错进重试，不静默成功', async (_label, held) => {
+    const { c } = await seed();
+    const lockSpy = held ? undefined : failLock();
+    const readSpy = failCounterReads();
+    try {
+      await expect(c.writeMessages('dev-1', 'sess-1', [])).rejects.toBeInstanceOf(MirrorCachePurgeError);
+    } finally {
+      readSpy.mockRestore();
+      lockSpy?.mockRestore();
+    }
+  });
+
+  it.each([
+    ['有锁', true, false], ['有锁', true, true], ['无锁', false, false], ['无锁', false, true],
+  ] as const)('%s且计数读不出时，空列表照常删除(带令牌=%s/%s)', async (_label, held, tokened) => {
+    const { c, list } = await seed();
+    const lockSpy = held ? undefined : failLock();
+    const readSpy = failCounterReads();
+    try {
+      await (tokened ? c.writeSessionList([], list.ownerRoot, list.accountCounter) : c.writeSessionList([]));
+    } finally {
+      readSpy.mockRestore();
+      lockSpy?.mockRestore();
+    }
+    expect(fs.existsSync(listFile())).toBe(false);
+  });
+
+  it.each([['有锁', true], ['无锁', false]] as const)('%s且只有设备计数读不出时，空消息照常删除', async (_label, held) => {
+    const { c } = await seed();
+    const lockSpy = held ? undefined : failLock();
+    const readSpy = failCounterReads(deviceKey());
+    try {
+      await c.writeMessages('dev-1', 'sess-1', []);
+    } finally {
+      readSpy.mockRestore();
+      lockSpy?.mockRestore();
+    }
+    expect(fs.existsSync(messageFile())).toBe(false);
+  });
+
+  it.each([['有锁', true], ['无锁', false]] as const)('%s等锁期间无关清理推进账号计数，无令牌空消息仍删除', async (_label, held) => {
+    const { c } = await seed();
+    await whileWaitingForLock(held, () => bumpClearedCounter(root, CLEARED_ACCOUNT), () => c.writeMessages('dev-1', 'sess-1', []));
+    expect(fs.existsSync(messageFile())).toBe(false);
+  });
+
+  it.each([['有锁', true], ['无锁', false]] as const)('%s等锁期间无关清理推进账号计数，无令牌空列表仍删除', async (_label, held) => {
+    const { c } = await seed();
+    await whileWaitingForLock(held, () => bumpClearedCounter(root, CLEARED_ACCOUNT), () => c.writeSessionList([]));
+    expect(fs.existsSync(listFile())).toBe(false);
+  });
+
+  it.each([['有锁', true], ['无锁', false]] as const)('%s等锁期间账号计数变化，带令牌空列表仍跳过', async (_label, held) => {
+    const { c, list } = await seed();
+    await whileWaitingForLock(held, () => bumpClearedCounter(root, CLEARED_ACCOUNT), () => c.writeSessionList([], list.ownerRoot, list.accountCounter));
+    expect(fs.existsSync(listFile())).toBe(true);
+  });
+
+  it('无锁清空后紧接着写新消息，旧的删掉、新的保留', async () => {
+    const { c, token } = await seed();
+    let fail = true;
+    const spy = spyLock(() => {}, () => fail);
+    try {
+      const clearing = c.writeMessages('dev-1', 'sess-1', []).then(() => { fail = false; });
+      const writing = c.writeMessages('dev-1', 'sess-1', [row('new', '2026-05-02T00:00:00.000Z')], token.invalidation + 1, token.ownerRoot, token.accountCounter);
+      await Promise.all([clearing, writing]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['new']);
+  });
+
+  it('无锁清空后紧接着写新列表，新列表保留', async () => {
+    const { c, list } = await seed();
+    let fail = true;
+    const spy = spyLock(() => {}, () => fail);
+    try {
+      const clearing = c.writeSessionList([]).then(() => { fail = false; });
+      const writing = c.writeSessionList(listOf('new'), list.ownerRoot, list.accountCounter);
+      await Promise.all([clearing, writing]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await c.readSessionList()).flatMap((d) => d.sessions.map((s) => (s as { id: string }).id))).toEqual(['new']);
+  });
+
+  async function afterRelogin() {
+    const before = await seed();
+    await before.c.clearAll();
+    await seed('after-login');
+    return before;
+  }
+
+  it.each([['有锁', true], ['无锁', false]] as const)('%s时旧账号令牌的空消息和空列表迟到，不删新登录的内容', async (_label, held) => {
+    const { c, token, list } = await afterRelogin();
+    const spy = held ? undefined : failLock();
+    try {
+      await c.writeMessages('dev-1', 'sess-1', [], undefined, token.ownerRoot, token.accountCounter);
+      await c.writeSessionList([], list.ownerRoot, list.accountCounter);
+    } finally {
+      spy?.mockRestore();
+    }
+    expect([fs.existsSync(messageFile()), fs.existsSync(listFile())]).toEqual([true, true]);
+  });
+
+  it('旧账号令牌且计数读不出时与主线一致：空消息抛错进重试，空列表删除', async () => {
+    const { c, token, list } = await afterRelogin();
+    const spy = failCounterReads();
+    try {
+      await expect(c.writeMessages('dev-1', 'sess-1', [], token.invalidation, token.ownerRoot, token.accountCounter)).rejects.toBeInstanceOf(MirrorCachePurgeError);
+      await c.writeSessionList([], list.ownerRoot, list.accountCounter);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.existsSync(listFile())).toBe(false);
   });
 });
