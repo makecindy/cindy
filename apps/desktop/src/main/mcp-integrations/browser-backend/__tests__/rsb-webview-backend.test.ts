@@ -3095,16 +3095,31 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       }
 
       let canvasSettled = false;
-      let fireCanvasBlob!: () => void;
+      let finishCanvasAsync!: () => void;
       const FakeCanvas = class {
         toBlob(cb: (blob: unknown) => void) {
-          fireCanvasBlob = () => cb(new Blob(['png']));
+          void cb(new Blob(['png']));
         }
       };
       const prevCanvas = (globalThis as Record<string, unknown>).HTMLCanvasElement;
       const prevLocation = (globalThis as Record<string, unknown>).location;
+      const prevIdle = (globalThis as Record<string, unknown>).requestIdleCallback;
+      const prevCancelIdle = (globalThis as Record<string, unknown>).cancelIdleCallback;
+      let nextIdleId = 1;
+      const pendingIdles = new Map<number, () => void>();
       (globalThis as Record<string, unknown>).HTMLCanvasElement = FakeCanvas;
       (globalThis as Record<string, unknown>).location = { hash: '#start' };
+      (globalThis as Record<string, unknown>).requestIdleCallback = (cb: () => void) => {
+        const id = nextIdleId++;
+        pendingIdles.set(id, cb);
+        return id;
+      };
+      (globalThis as Record<string, unknown>).cancelIdleCallback = (id: number) => {
+        pendingIdles.delete(id);
+      };
+      (globalThis as Record<string, unknown>).__cindyCanvasGate = () => new Promise<void>((resolve) => {
+        finishCanvasAsync = resolve;
+      });
       try {
         const canvasDone = waitEvalDone();
         const canvasCall = backend.call({
@@ -3112,7 +3127,7 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
           targetId: 't1',
           request: {
             kind: 'evaluate',
-            fn: '() => { new HTMLCanvasElement().toBlob(() => {}); return "canvas"; }',
+            fn: '() => { new HTMLCanvasElement().toBlob(async () => { await globalThis.__cindyCanvasGate(); }); return "canvas"; }',
           },
         } as never).then((res) => {
           canvasSettled = true;
@@ -3122,13 +3137,40 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         await vi.advanceTimersByTimeAsync(400);
         expect(canvasSettled).toBe(false);
         emitDownload('https://example.test/canvas.png');
-        fireCanvasBlob();
+        finishCanvasAsync();
         await vi.advanceTimersByTimeAsync(1_600);
         await expect(canvasCall).resolves.toMatchObject({
           ok: true,
           data: {
             kind: 'evaluate',
             result: 'canvas',
+            downloads: [{ fileName: 'report.csv', state: 'completed' }],
+          },
+        });
+
+        let idleSettled = false;
+        const idleDone = waitEvalDone();
+        const idleCall = backend.call({
+          action: 'act',
+          targetId: 't1',
+          request: {
+            kind: 'evaluate',
+            fn: '() => { requestIdleCallback(() => {}); return "idle"; }',
+          },
+        } as never).then((res) => {
+          idleSettled = true;
+          return res;
+        });
+        await idleDone;
+        await vi.advanceTimersByTimeAsync(400);
+        expect(idleSettled).toBe(false);
+        emitDownload('https://example.test/idle.csv');
+        await vi.advanceTimersByTimeAsync(1_600);
+        await expect(idleCall).resolves.toMatchObject({
+          ok: true,
+          data: {
+            kind: 'evaluate',
+            result: 'idle',
             downloads: [{ fileName: 'report.csv', state: 'completed' }],
           },
         });
@@ -3160,10 +3202,15 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
           },
         });
       } finally {
+        delete (globalThis as Record<string, unknown>).__cindyCanvasGate;
         if (prevCanvas === undefined) delete (globalThis as Record<string, unknown>).HTMLCanvasElement;
         else (globalThis as Record<string, unknown>).HTMLCanvasElement = prevCanvas;
         if (prevLocation === undefined) delete (globalThis as Record<string, unknown>).location;
         else (globalThis as Record<string, unknown>).location = prevLocation;
+        if (prevIdle === undefined) delete (globalThis as Record<string, unknown>).requestIdleCallback;
+        else (globalThis as Record<string, unknown>).requestIdleCallback = prevIdle;
+        if (prevCancelIdle === undefined) delete (globalThis as Record<string, unknown>).cancelIdleCallback;
+        else (globalThis as Record<string, unknown>).cancelIdleCallback = prevCancelIdle;
       }
 
       await backend.dispose();

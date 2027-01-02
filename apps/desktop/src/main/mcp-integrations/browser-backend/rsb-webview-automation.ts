@@ -40,19 +40,36 @@ export function resolveCursorCoordinateScale(
 
 const EVALUATE_DOWNLOAD_ENVELOPE_KEY = '__cindyEvaluateDownloadEnvelope_v1';
 
-function buildEvaluateDownloadProbeRunner(): string {
+function buildEvaluateDownloadProbeRunner(cleanupKey: string): string {
+  const keyLiteral = JSON.stringify(cleanupKey);
   return `function(runCandidate) {
     var mayStartDownload = false;
     var mark = function() { mayStartDownload = true; };
     var restores = [];
     var cleaned = false;
+    var cleanupHost = typeof globalThis !== "undefined" ? globalThis : (typeof window !== "undefined" ? window : null);
     var cleanup = function() {
       if (cleaned) return;
       cleaned = true;
+      if (cleanupHost) {
+        try {
+          if (cleanupHost[${keyLiteral}] === cleanup) delete cleanupHost[${keyLiteral}];
+        } catch (_) {}
+      }
       for (var i = restores.length - 1; i >= 0; i -= 1) {
         try { restores[i](); } catch (_) {}
       }
     };
+    if (cleanupHost) {
+      try {
+        Object.defineProperty(cleanupHost, ${keyLiteral}, {
+          value: cleanup,
+          configurable: true,
+          writable: true,
+          enumerable: false,
+        });
+      } catch (_) {}
+    }
     var patch = function(obj, key, wrap) {
       if (!obj) return;
       try {
@@ -91,6 +108,7 @@ function buildEvaluateDownloadProbeRunner(): string {
     var pendingTimeouts = new Set();
     var pendingIntervals = new Set();
     var pendingRafs = new Set();
+    var pendingIdleCallbacks = new Set();
     var pendingRequests = 0;
     var trackAsyncPromise = function(orig) {
       return function() {
@@ -213,6 +231,32 @@ function buildEvaluateDownloadProbeRunner(): string {
           return orig.apply(this, arguments);
         };
       });
+      patch(host, "requestIdleCallback", function(orig) {
+        return function() {
+          var args = Array.prototype.slice.call(arguments);
+          var cb = args[0];
+          if (typeof cb !== "function") {
+            mark();
+            return orig.apply(this, args);
+          }
+          var done = false;
+          var id;
+          args[0] = function() {
+            done = true;
+            pendingIdleCallbacks.delete(id);
+            return cb.apply(this, arguments);
+          };
+          id = orig.apply(this, args);
+          if (!done) pendingIdleCallbacks.add(id);
+          return id;
+        };
+      });
+      patch(host, "cancelIdleCallback", function(orig) {
+        return function(id) {
+          pendingIdleCallbacks.delete(id);
+          return orig.apply(this, arguments);
+        };
+      });
       patch(host, "fetch", trackAsyncPromise);
     }
     if (typeof Response !== "undefined" && Response.prototype) {
@@ -245,8 +289,21 @@ function buildEvaluateDownloadProbeRunner(): string {
             pendingRequests -= 1;
           };
           args[0] = function() {
-            finish();
-            return cb.apply(this, arguments);
+            try {
+              var cbResult = cb.apply(this, arguments);
+              if (cbResult && typeof cbResult.then === "function") {
+                var settleAfter = function() {
+                  Promise.resolve().then(finish);
+                };
+                cbResult.then(settleAfter, settleAfter);
+              } else {
+                finish();
+              }
+              return cbResult;
+            } catch (err) {
+              finish();
+              throw err;
+            }
           };
           try {
             return orig.apply(this, args);
@@ -338,6 +395,7 @@ function buildEvaluateDownloadProbeRunner(): string {
             pendingTimeouts.size > 0
             || pendingIntervals.size > 0
             || pendingRafs.size > 0
+            || pendingIdleCallbacks.size > 0
             || pendingRequests > 0
             || (initialHash !== null && typeof location !== "undefined" && location.hash !== initialHash)
           ) {
@@ -354,24 +412,38 @@ function buildEvaluateDownloadProbeRunner(): string {
   }`;
 }
 
-function buildProbedEvaluateExpression(fnSource: string): string {
+function buildProbeCleanupExpression(cleanupKey: string): string {
+  const keyLiteral = JSON.stringify(cleanupKey);
+  return `(() => {
+    var host = typeof globalThis !== "undefined" ? globalThis : (typeof window !== "undefined" ? window : null);
+    if (!host) return false;
+    var fn = host[${keyLiteral}];
+    if (typeof fn === "function") {
+      try { fn(); } catch (_) {}
+      return true;
+    }
+    return false;
+  })()`;
+}
+
+function buildProbedEvaluateExpression(fnSource: string, cleanupKey: string): string {
   return `(() => {
     var candidate = (0, eval)("(" + ${JSON.stringify(fnSource)} + ")");
     if (typeof candidate !== "function") {
       throw new Error("evaluate source did not produce a function");
     }
-    return (${buildEvaluateDownloadProbeRunner()})(function() { return candidate(); });
+    return (${buildEvaluateDownloadProbeRunner(cleanupKey)})(function() { return candidate(); });
   })()`;
 }
 
-function buildProbedCallFunctionOnDeclaration(): string {
+function buildProbedCallFunctionOnDeclaration(cleanupKey: string): string {
   return `function(fnSource) {
     var candidate = (0, eval)("(" + fnSource + ")");
     if (typeof candidate !== "function") {
       throw new Error("evaluate source did not produce a function");
     }
     var target = this;
-    return (${buildEvaluateDownloadProbeRunner()})(function() { return candidate(target); });
+    return (${buildEvaluateDownloadProbeRunner(cleanupKey)})(function() { return candidate(target); });
   }`;
 }
 
@@ -2632,75 +2704,90 @@ export class RsbWebviewAutomation {
     const fnSource = request.fn;
     const timeoutMs = positiveInt(request.timeoutMs, DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS);
     const trackDownloadActivity = typeof options?.onDownloadActivity === 'function';
+    const probeCleanupKey = trackDownloadActivity
+      ? `__cindyEvalProbeCleanup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+      : '';
     return this.withDebugger(wc, async (send) => {
-      let response: {
-        result?: { value?: unknown };
-        exceptionDetails?: { text?: string; exception?: { description?: string } };
-      };
-      if (request.ref) {
-        const snapshotRef = this.refsByTab.get(tabId)?.get(request.ref);
-        if (!snapshotRef) {
-          throw new Error(`unknown or stale snapshot ref: ${request.ref}; take a new snapshot`);
-        }
-        const target = await resolveRef(send, snapshotRef);
-        try {
-          response = (await send('Runtime.callFunctionOn', {
-            objectId: target.objectId,
-            functionDeclaration: trackDownloadActivity
-              ? buildProbedCallFunctionOnDeclaration()
-              : `function(fnSource) {
+      let probeCleaned = false;
+      try {
+        let response: {
+          result?: { value?: unknown };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        };
+        if (request.ref) {
+          const snapshotRef = this.refsByTab.get(tabId)?.get(request.ref);
+          if (!snapshotRef) {
+            throw new Error(`unknown or stale snapshot ref: ${request.ref}; take a new snapshot`);
+          }
+          const target = await resolveRef(send, snapshotRef);
+          try {
+            response = (await send('Runtime.callFunctionOn', {
+              objectId: target.objectId,
+              functionDeclaration: trackDownloadActivity
+                ? buildProbedCallFunctionOnDeclaration(probeCleanupKey)
+                : `function(fnSource) {
               var candidate = eval("(" + fnSource + ")");
               if (typeof candidate !== "function") {
                 throw new Error("evaluate source did not produce a function");
               }
               return Promise.resolve(candidate(this));
             }`,
-            arguments: [{ value: fnSource }],
-            awaitPromise: true,
-            returnByValue: true,
-            timeout: timeoutMs,
-          })) as typeof response;
-        } finally {
-          await releaseObject(send, target.objectId);
-        }
-      } else {
-        response = (await send('Runtime.evaluate', {
-          expression: trackDownloadActivity
-            ? buildProbedEvaluateExpression(fnSource)
-            : `(() => {
+              arguments: [{ value: fnSource }],
+              awaitPromise: true,
+              returnByValue: true,
+              timeout: timeoutMs,
+            })) as typeof response;
+          } finally {
+            await releaseObject(send, target.objectId);
+          }
+        } else {
+          response = (await send('Runtime.evaluate', {
+            expression: trackDownloadActivity
+              ? buildProbedEvaluateExpression(fnSource, probeCleanupKey)
+              : `(() => {
             var candidate = eval("(" + ${JSON.stringify(fnSource)} + ")");
             if (typeof candidate !== "function") {
               throw new Error("evaluate source did not produce a function");
             }
             return Promise.resolve(candidate());
           })()`,
-          awaitPromise: true,
-          returnByValue: true,
-          timeout: timeoutMs,
-        })) as typeof response;
-      }
-      if (response.exceptionDetails) {
-        throw new Error(
-          response.exceptionDetails.exception?.description ??
-            response.exceptionDetails.text ??
-            'evaluate failed',
-        );
-      }
-      const rawValue = response.result?.value;
-      if (trackDownloadActivity) {
-        if (
-          rawValue
-          && typeof rawValue === 'object'
-          && Object.prototype.hasOwnProperty.call(rawValue, EVALUATE_DOWNLOAD_ENVELOPE_KEY)
-          && typeof (rawValue as { mayStartDownload?: unknown }).mayStartDownload === 'boolean'
-        ) {
-          const envelope = rawValue as { value?: unknown; mayStartDownload: boolean };
-          options.onDownloadActivity?.(envelope.mayStartDownload);
-          return envelope.value;
+            awaitPromise: true,
+            returnByValue: true,
+            timeout: timeoutMs,
+          })) as typeof response;
         }
-        options.onDownloadActivity?.(true);
+        if (response.exceptionDetails) {
+          throw new Error(
+            response.exceptionDetails.exception?.description ??
+              response.exceptionDetails.text ??
+              'evaluate failed',
+          );
+        }
+        const rawValue = response.result?.value;
+        if (trackDownloadActivity) {
+          if (
+            rawValue
+            && typeof rawValue === 'object'
+            && Object.prototype.hasOwnProperty.call(rawValue, EVALUATE_DOWNLOAD_ENVELOPE_KEY)
+            && typeof (rawValue as { mayStartDownload?: unknown }).mayStartDownload === 'boolean'
+          ) {
+            probeCleaned = true;
+            const envelope = rawValue as { value?: unknown; mayStartDownload: boolean };
+            options.onDownloadActivity?.(envelope.mayStartDownload);
+            return envelope.value;
+          }
+          options.onDownloadActivity?.(true);
+        }
+        return rawValue;
+      } finally {
+        if (trackDownloadActivity && !probeCleaned) {
+          await send('Runtime.evaluate', {
+            expression: buildProbeCleanupExpression(probeCleanupKey),
+            returnByValue: true,
+            timeout: 1_000,
+          }).catch(() => undefined);
+        }
       }
-      return rawValue;
     });
   }
 
