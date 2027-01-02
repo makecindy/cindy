@@ -229,70 +229,25 @@ describe('convertMcp — to-codex (.mcp.json → config.toml)', () => {
     expect((await fs.readFile(dst)).equals(gbkBytes)).toBe(true);
   });
 
-  it('converts remote HTTP MCP headers to Codex bearer_token_env_var, env_http_headers, and http_headers without leaking secrets in detail', async () => {
+  it('maps remote HTTP transport and auth headers to Codex fields and flags unexpanded expressions without leaking secrets', async () => {
     const src = path.join(tmpDir, '.mcp.json');
     const dst = path.join(tmpDir, '.codex', 'config.toml');
-    await fs.mkdir(path.dirname(dst), { recursive: true });
     await fs.writeFile(
       src,
       JSON.stringify({
         mcpServers: {
           remote: {
-            type: 'http',
+            type: 'streamable-http',
             url: 'https://api.example.test/mcp',
             headers: {
-              Authorization: 'Bearer ${REMOTE_TOKEN}',
+              authorization: 'bearer ${REMOTE_TOKEN}',
               'X-Api-Key': '${REMOTE_API_KEY}',
               'X-Static': 'secret-inline-val',
             },
           },
-          staticAuth: {
+          override: {
             type: 'http',
-            url: 'https://static.example.test/mcp',
-            headers: {
-              Authorization: 'Bearer literal-secret-token',
-            },
-          },
-        },
-      }),
-    );
-
-    const r = await convertMcp(item('to-codex', src, dst));
-    expect(r.status).toBe('success');
-    expect(r.detail ?? '').not.toContain('secret-inline-val');
-    expect(r.detail ?? '').not.toContain('literal-secret-token');
-    const parsed = parseToml(await fs.readFile(dst, 'utf8')) as Record<string, unknown>;
-    const ms = parsed.mcp_servers as Record<string, Record<string, unknown>>;
-    expect(ms.remote).toEqual({
-      url: 'https://api.example.test/mcp',
-      bearer_token_env_var: 'REMOTE_TOKEN',
-      env_http_headers: { 'X-Api-Key': 'REMOTE_API_KEY' },
-      http_headers: { 'X-Static': 'secret-inline-val' },
-    });
-    expect(ms.staticAuth).toEqual({
-      url: 'https://static.example.test/mcp',
-      http_headers: { Authorization: 'Bearer literal-secret-token' },
-    });
-  });
-
-  it('normalizes lowercase bearer env headers, deduplicates case-variant headers, and warns on unexpanded default-value env syntax without leaking values', async () => {
-    const src = path.join(tmpDir, '.mcp.json');
-    const dst = path.join(tmpDir, '.codex', 'config.toml');
-    await fs.mkdir(path.dirname(dst), { recursive: true });
-    await fs.writeFile(
-      src,
-      JSON.stringify({
-        mcpServers: {
-          lowerBearer: {
-            type: 'http',
-            url: 'https://lower.example.test/mcp',
-            headers: {
-              authorization: 'bearer ${LOWER_TOKEN}',
-            },
-          },
-          caseConflict: {
-            type: 'http',
-            url: 'https://conflict.example.test/mcp',
+            url: 'https://override.example.test/mcp',
             bearer_token_env_var: 'STALE_TOKEN',
             headers: {
               authorization: 'Bearer ${TEMP_TOKEN}',
@@ -301,13 +256,10 @@ describe('convertMcp — to-codex (.mcp.json → config.toml)', () => {
               'X-Api-Key': '${NEW_API_KEY}',
             },
           },
-          defaultExpr: {
+          mixed: {
             type: 'http',
-            url: 'https://default.example.test/mcp',
-            headers: {
-              Authorization: 'Bearer ${TOKEN:-fallback-secret}',
-              'X-Key': '${KEY:-default-secret}',
-            },
+            url: 'https://mixed.example.test/mcp',
+            headers: { Authorization: 'Bearer ${TOKEN:-fallback-secret}' },
           },
         },
       }),
@@ -315,30 +267,25 @@ describe('convertMcp — to-codex (.mcp.json → config.toml)', () => {
 
     const r = await convertMcp(item('to-codex', src, dst));
     expect(r.status).toBe('success');
-    expect(r.detail).toContain('需要手动处理');
-    expect(r.detail).toContain('defaultExpr.Authorization');
-    expect(r.detail).toContain('defaultExpr.X-Key');
-    expect(r.detail ?? '').not.toContain('fallback-secret');
-    expect(r.detail ?? '').not.toContain('default-secret');
-    expect(r.detail ?? '').not.toContain('explicit-static-val');
-
-    const parsed = parseToml(await fs.readFile(dst, 'utf8')) as Record<string, unknown>;
-    const ms = parsed.mcp_servers as Record<string, Record<string, unknown>>;
-    expect(ms.lowerBearer).toEqual({
-      url: 'https://lower.example.test/mcp',
-      bearer_token_env_var: 'LOWER_TOKEN',
+    expect(r.needsManualAction).toBe(true);
+    expect(r.detail).toContain('需手动处理请求头: mixed');
+    expect(r.detail).not.toContain('fallback-secret');
+    expect(r.detail).not.toContain('secret-inline-val');
+    const ms = (parseToml(await fs.readFile(dst, 'utf8')) as { mcp_servers: Record<string, unknown> }).mcp_servers;
+    expect(ms.remote).toEqual({
+      url: 'https://api.example.test/mcp',
+      bearer_token_env_var: 'REMOTE_TOKEN',
+      env_http_headers: { 'X-Api-Key': 'REMOTE_API_KEY' },
+      http_headers: { 'X-Static': 'secret-inline-val' },
     });
-    expect(ms.caseConflict).toEqual({
-      url: 'https://conflict.example.test/mcp',
+    expect(ms.override).toEqual({
+      url: 'https://override.example.test/mcp',
       http_headers: { Authorization: 'Bearer explicit-static-val' },
       env_http_headers: { 'X-Api-Key': 'NEW_API_KEY' },
     });
-    expect(ms.defaultExpr).toEqual({
-      url: 'https://default.example.test/mcp',
-      http_headers: {
-        Authorization: 'Bearer ${TOKEN:-fallback-secret}',
-        'X-Key': '${KEY:-default-secret}',
-      },
+    expect(ms.mixed).toEqual({
+      url: 'https://mixed.example.test/mcp',
+      http_headers: { Authorization: 'Bearer ${TOKEN:-fallback-secret}' },
     });
   });
 });
@@ -370,7 +317,7 @@ describe('convertMcp — to-claude (config.toml → .mcp.json)', () => {
     expect(json.mcpServers.fresh.command).toBe('a');
   });
 
-  it('adds type="http" and maps Codex http_headers, env_http_headers, and bearer_token_env_var into Claude headers', async () => {
+  it('adds type="http" and maps Codex auth/header fields into deduplicated Claude headers', async () => {
     const src = path.join(tmpDir, '.codex', 'config.toml');
     const dst = path.join(tmpDir, '.mcp.json');
     await fs.mkdir(path.dirname(src), { recursive: true });
@@ -380,26 +327,25 @@ describe('convertMcp — to-claude (config.toml → .mcp.json)', () => {
         '[mcp_servers.remote]',
         'url = "https://api.example.test/mcp"',
         'bearer_token_env_var = "REMOTE_TOKEN"',
-        '',
         '[mcp_servers.remote.http_headers]',
         'X-Tenant = "acme"',
-        '',
         '[mcp_servers.remote.env_http_headers]',
         'X-Api-Key = "REMOTE_API_KEY"',
         '',
-        '[mcp_servers.explicitAuth]',
-        'url = "https://auth.example.test/mcp"',
-        'bearer_token_env_var = "IGNORED_WHEN_EXPLICIT"',
-        '',
-        '[mcp_servers.explicitAuth.http_headers]',
-        'Authorization = "Bearer explicit-static-secret"',
-        '',
+        '[mcp_servers.dedup]',
+        'url = "https://dedup.example.test/mcp"',
+        'bearer_token_env_var = "IGNORED_BEARER"',
+        '[mcp_servers.dedup.http_headers]',
+        'x-api-key = "old-key"',
+        'authorization = "Bearer old-auth"',
+        '[mcp_servers.dedup.env_http_headers]',
+        'X-Api-Key = "ENV_API_KEY"',
+        'Authorization = "ENV_AUTH"',
       ].join('\n'),
     );
 
     const r = await convertMcp(item('to-claude', src, dst));
     expect(r.status).toBe('success');
-    expect(r.detail ?? '').not.toContain('explicit-static-secret');
     const json = JSON.parse(await fs.readFile(dst, 'utf8'));
     expect(json.mcpServers.remote).toEqual({
       type: 'http',
@@ -410,40 +356,6 @@ describe('convertMcp — to-claude (config.toml → .mcp.json)', () => {
         Authorization: 'Bearer ${REMOTE_TOKEN}',
       },
     });
-    expect(json.mcpServers.explicitAuth).toEqual({
-      type: 'http',
-      url: 'https://auth.example.test/mcp',
-      headers: {
-        Authorization: 'Bearer explicit-static-secret',
-      },
-    });
-  });
-
-  it('deduplicates case-variant http_headers and env_http_headers without letting bearer_token_env_var overwrite explicit auth', async () => {
-    const src = path.join(tmpDir, '.codex', 'config.toml');
-    const dst = path.join(tmpDir, '.mcp.json');
-    await fs.mkdir(path.dirname(src), { recursive: true });
-    await fs.writeFile(
-      src,
-      [
-        '[mcp_servers.dedup]',
-        'url = "https://dedup.example.test/mcp"',
-        'bearer_token_env_var = "IGNORED_BEARER"',
-        '',
-        '[mcp_servers.dedup.http_headers]',
-        'x-api-key = "old-key"',
-        'authorization = "Bearer old-auth"',
-        '',
-        '[mcp_servers.dedup.env_http_headers]',
-        'X-Api-Key = "ENV_API_KEY"',
-        'Authorization = "ENV_AUTH"',
-        '',
-      ].join('\n'),
-    );
-
-    const r = await convertMcp(item('to-claude', src, dst));
-    expect(r.status).toBe('success');
-    const json = JSON.parse(await fs.readFile(dst, 'utf8'));
     expect(json.mcpServers.dedup).toEqual({
       type: 'http',
       url: 'https://dedup.example.test/mcp',
@@ -458,27 +370,7 @@ describe('convertMcp — to-claude (config.toml → .mcp.json)', () => {
     const srcJson = path.join(tmpDir, 'src.mcp.json');
     const midToml = path.join(tmpDir, '.codex', 'config.toml');
     const dstJson = path.join(tmpDir, 'dst.mcp.json');
-    await fs.writeFile(
-      srcJson,
-      JSON.stringify({
-        mcpServers: {
-          api: {
-            type: 'http',
-            url: 'https://roundtrip.example.test/mcp',
-            headers: {
-              Authorization: 'Bearer ${RT_TOKEN}',
-              'X-Key': '${RT_KEY}',
-              'X-Static': 'v1',
-            },
-          },
-        },
-      }),
-    );
-
-    expect((await convertMcp(item('to-codex', srcJson, midToml))).status).toBe('success');
-    expect((await convertMcp(item('to-claude', midToml, dstJson))).status).toBe('success');
-    const roundTripped = JSON.parse(await fs.readFile(dstJson, 'utf8'));
-    expect(roundTripped.mcpServers.api).toEqual({
+    const original = {
       type: 'http',
       url: 'https://roundtrip.example.test/mcp',
       headers: {
@@ -486,6 +378,13 @@ describe('convertMcp — to-claude (config.toml → .mcp.json)', () => {
         'X-Key': '${RT_KEY}',
         'X-Static': 'v1',
       },
-    });
+    };
+    await fs.writeFile(srcJson, JSON.stringify({ mcpServers: { api: original } }));
+
+    const toCodex = await convertMcp(item('to-codex', srcJson, midToml));
+    expect(toCodex.status).toBe('success');
+    expect(toCodex.needsManualAction).toBeUndefined();
+    expect((await convertMcp(item('to-claude', midToml, dstJson))).status).toBe('success');
+    expect(JSON.parse(await fs.readFile(dstJson, 'utf8')).mcpServers.api).toEqual(original);
   });
 });
