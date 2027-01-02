@@ -684,13 +684,23 @@ function noteRemoteSpawnDiscovery(failure: { phase: 'list' | 'validate'; code: s
   if (failure) log.warn('remote spawn card discovery failed', failure);
   else log.info('remote spawn card discovery restored');
 }
-interface RemoteRestoreEntry {
-  deviceId: string;
-  sessionId: string;
-  callId: string;
-  owner: ReturnType<typeof getDataOwnerGeneration>;
-  requireRetained: boolean;
-}
+type RemoteRestoreEntry =
+  | {
+      kind: 'read';
+      deviceId: string;
+      sessionId: string;
+      callId: string;
+      owner: ReturnType<typeof getDataOwnerGeneration>;
+      requireRetained: boolean;
+    }
+  | {
+      kind: 'discover';
+      deviceId: string;
+      sessionId: string;
+      rootCallId: string;
+      owner: ReturnType<typeof getDataOwnerGeneration>;
+      requireRetained: true;
+    };
 const remotePriorityQueues = new Map<string, Map<string, RemoteRestoreEntry>>();
 const remoteRestoreQueues = new Map<string, Map<string, RemoteRestoreEntry>>();
 const remoteRestoreInFlight = new Map<string, Set<symbol>>();
@@ -700,6 +710,28 @@ let remoteSubscribed = false;
 const remoteViews = new Map<string, number>();
 const remoteDirty = new Set<string>();
 const remoteSessionKey = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
+const remoteReadQueueKey = (callId: string) => `read\n${callId}`;
+const remoteDiscoveryQueueKey = (sessionId: string, rootCallId: string) => `discover\n${sessionId}\n${rootCallId}`;
+
+function preserveDroppedQueuedRemoteRead(
+  entry: Extract<RemoteRestoreEntry, { kind: 'read' }>,
+): boolean {
+  let clearedLoading = false;
+  if (byCallId.get(entry.callId)?.status === 'loading' && !remoteReads.has(`${entry.deviceId}\n${entry.callId}`)) {
+    byCallId.delete(entry.callId);
+    remoteAttempted.delete(entry.callId);
+    clearedLoading = true;
+  }
+  if (
+    entry.callId.includes(GHOST_CARD_SPAWN_SEP)
+    && byCallId.get(entry.callId)?.status !== 'ready'
+    && !remoteUnread.has(entry.callId)
+    && !unsupportedRemoteHosts.has(entry.deviceId)
+  ) {
+    rememberEvictedRemoteSpawn(entry.callId, entry.deviceId, entry.sessionId);
+  }
+  return clearedLoading;
+}
 
 function nextQueuedRemoteRead(deviceId: string): RemoteRestoreEntry | undefined {
   for (const queues of [remotePriorityQueues, remoteRestoreQueues]) {
@@ -710,8 +742,8 @@ function nextQueuedRemoteRead(deviceId: string): RemoteRestoreEntry | undefined 
       queues.delete(deviceId);
       continue;
     }
-    const [callId, entry] = next;
-    queue.delete(callId);
+    const [queueKey, entry] = next;
+    queue.delete(queueKey);
     if (queue.size === 0) queues.delete(deviceId);
     return entry;
   }
@@ -720,19 +752,22 @@ function nextQueuedRemoteRead(deviceId: string): RemoteRestoreEntry | undefined 
 
 function drainRemoteRestoreQueue(deviceId: string): void {
   let active = remoteRestoreInFlight.get(deviceId);
-  let markedMissing = false;
+  let snapshotChanged = false;
   while ((active?.size ?? 0) < MAX_REMOTE_RESTORE_CONCURRENCY) {
     const entry = nextQueuedRemoteRead(deviceId);
     if (!entry) break;
     if (!isDataOwnerGenerationCurrent(entry.owner)) continue;
     if (unsupportedRemoteHosts.has(entry.deviceId)) {
-      if (byCallId.get(entry.callId)?.status === 'loading') {
+      if (entry.kind === 'read' && byCallId.get(entry.callId)?.status === 'loading') {
         byCallId.set(entry.callId, { status: 'missing' });
-        markedMissing = true;
+        snapshotChanged = true;
       }
       continue;
     }
     if (entry.requireRetained && !remoteViews.has(remoteSessionKey(entry.deviceId, entry.sessionId))) {
+      if (entry.kind === 'read' && preserveDroppedQueuedRemoteRead(entry)) {
+        snapshotChanged = true;
+      }
       continue;
     }
     if (!active) {
@@ -742,7 +777,10 @@ function drainRemoteRestoreQueue(deviceId: string): void {
     const token = Symbol();
     const bucket = active;
     bucket.add(token);
-    void readRemoteCard(entry.deviceId, entry.sessionId, entry.callId).finally(() => {
+    const task = entry.kind === 'read'
+      ? readRemoteCard(entry.deviceId, entry.sessionId, entry.callId)
+      : discoverRemoteSpawnCards(entry.deviceId, entry.sessionId, entry.rootCallId);
+    void task.finally(() => {
       bucket.delete(token);
       if (bucket.size === 0 && remoteRestoreInFlight.get(deviceId) === bucket) {
         remoteRestoreInFlight.delete(deviceId);
@@ -752,7 +790,7 @@ function drainRemoteRestoreQueue(deviceId: string): void {
       }
     });
   }
-  if (markedMissing) bump();
+  if (snapshotChanged) bump();
 }
 
 function enqueueRemoteRead(
@@ -770,37 +808,70 @@ function enqueueRemoteRead(
     remoteDirty.add(readKey);
     return;
   }
+  const queueKey = remoteReadQueueKey(callId);
   const priorityQueue = remotePriorityQueues.get(deviceId);
   if (priority) {
     const normalQueue = remoteRestoreQueues.get(deviceId);
-    if (normalQueue?.delete(callId) && normalQueue.size === 0) remoteRestoreQueues.delete(deviceId);
+    if (normalQueue?.delete(queueKey) && normalQueue.size === 0) remoteRestoreQueues.delete(deviceId);
     let target = priorityQueue;
     if (!target) {
       target = new Map();
       remotePriorityQueues.set(deviceId, target);
     }
-    if (!target.has(callId)) {
-      target.set(callId, { deviceId, sessionId, callId, owner: getDataOwnerGeneration(), requireRetained });
+    if (!target.has(queueKey)) {
+      target.set(queueKey, { kind: 'read', deviceId, sessionId, callId, owner: getDataOwnerGeneration(), requireRetained });
     }
-  } else if (!priorityQueue?.has(callId)) {
+  } else if (!priorityQueue?.has(queueKey)) {
     let target = remoteRestoreQueues.get(deviceId);
     if (!target) {
       target = new Map();
       remoteRestoreQueues.set(deviceId, target);
     }
-    if (!target.has(callId)) {
-      target.set(callId, { deviceId, sessionId, callId, owner: getDataOwnerGeneration(), requireRetained });
+    if (!target.has(queueKey)) {
+      target.set(queueKey, { kind: 'read', deviceId, sessionId, callId, owner: getDataOwnerGeneration(), requireRetained });
     }
+  }
+  drainRemoteRestoreQueue(deviceId);
+}
+
+function enqueueRemoteSpawnDiscovery(deviceId: string, sessionId: string, rootCallId: string): void {
+  if (rootCallId.includes(GHOST_CARD_SPAWN_SEP) || unsupportedRemoteHosts.has(deviceId)) return;
+  if (!needsRemoteSpawnDiscovery(deviceId, sessionId)) return;
+  if (!window.electronAPI?.deviceLink?.invoke) return;
+  const sessionKey = remoteSessionKey(deviceId, sessionId);
+  if (!remoteViews.has(sessionKey)) return;
+  if (remoteSpawnsDiscovered.get(sessionKey)?.has(rootCallId)) return;
+  const discoveryKey = `${sessionKey}\n${rootCallId}`;
+  if (remoteSpawnDiscoveries.has(discoveryKey)) return;
+  const queueKey = remoteDiscoveryQueueKey(sessionId, rootCallId);
+  let target = remoteRestoreQueues.get(deviceId);
+  if (!target) {
+    target = new Map();
+    remoteRestoreQueues.set(deviceId, target);
+  }
+  if (!target.has(queueKey)) {
+    target.set(queueKey, {
+      kind: 'discover',
+      deviceId,
+      sessionId,
+      rootCallId,
+      owner: getDataOwnerGeneration(),
+      requireRetained: true,
+    });
   }
   drainRemoteRestoreQueue(deviceId);
 }
 
 function clearRemoteRestoreQueues(): void {
   for (const queue of remotePriorityQueues.values()) {
-    for (const [callId, entry] of queue) {
-      if (byCallId.get(callId)?.status === 'loading' && !remoteReads.has(`${entry.deviceId}\n${callId}`)) {
-        byCallId.delete(callId);
-        remoteAttempted.delete(callId);
+    for (const entry of queue.values()) {
+      if (
+        entry.kind === 'read'
+        && byCallId.get(entry.callId)?.status === 'loading'
+        && !remoteReads.has(`${entry.deviceId}\n${entry.callId}`)
+      ) {
+        byCallId.delete(entry.callId);
+        remoteAttempted.delete(entry.callId);
       }
     }
   }
@@ -814,12 +885,10 @@ function dropRemoteRestoreQueueForSession(deviceId: string, sessionId: string): 
   for (const queues of [remotePriorityQueues, remoteRestoreQueues]) {
     const queue = queues.get(deviceId);
     if (!queue) continue;
-    for (const [callId, entry] of queue) {
+    for (const [queueKey, entry] of queue) {
       if (entry.sessionId !== sessionId) continue;
-      queue.delete(callId);
-      if (byCallId.get(callId)?.status === 'loading' && !remoteReads.has(`${deviceId}\n${callId}`)) {
-        byCallId.delete(callId);
-        remoteAttempted.delete(callId);
+      queue.delete(queueKey);
+      if (entry.kind === 'read' && preserveDroppedQueuedRemoteRead(entry)) {
         clearedLoading = true;
       }
     }
@@ -973,7 +1042,7 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
       });
       bump();
       if (!callId.includes(GHOST_CARD_SPAWN_SEP)) {
-        void discoverRemoteSpawnCards(deviceId, sessionId, callId);
+        enqueueRemoteSpawnDiscovery(deviceId, sessionId, callId);
       }
       return;
     }

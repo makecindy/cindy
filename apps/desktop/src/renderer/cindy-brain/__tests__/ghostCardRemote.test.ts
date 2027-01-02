@@ -1394,4 +1394,186 @@ describe('remote plugin cards', () => {
     await flush();
     expect(logToMain).toHaveBeenCalledTimes(4);
   });
+
+  it('retains a first-push queued spawn card across session close and restores it on reopen without another push', async () => {
+    const { api, push } = stubApi();
+    const release = retainRemoteCardSession('host', 'first-push-task');
+    ensureRemoteCard('host', 'first-push-task', 'first-push-root');
+    await flush();
+    expect(getGhostCardEntry('first-push-root')?.status).toBe('ready');
+
+    const deferred: Array<{ callId: string; finish: () => void }> = [];
+    api.ghosts.getRemoteCard.mockImplementation((_device: string, _session: string, callId: string) => new Promise((resolve) => {
+      deferred.push({
+        callId,
+        finish: () => resolve({
+          card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+        }),
+      });
+    }));
+
+    for (let i = 0; i < MAX_REMOTE_RESTORE_CONCURRENCY; i += 1) {
+      ensureRemoteCard('host', 'other-busy-task', `busy-card-${i}`);
+    }
+    expect(deferred).toHaveLength(MAX_REMOTE_RESTORE_CONCURRENCY);
+
+    push({
+      deviceId: 'host',
+      channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: {
+        collectionId: 'plugin-results',
+        resourceRefs: [{
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['first-push-task', 'first-push-root::sp-new']),
+        }],
+      },
+    });
+    expect(deferred.some((item) => item.callId === 'first-push-root::sp-new')).toBe(false);
+
+    release();
+    for (const item of deferred.splice(0)) item.finish();
+    await flush();
+    expect(getGhostCardEntry('first-push-root::sp-new')).toBeUndefined();
+    expect(listSpawnCards('first-push-root')).toEqual([]);
+
+    api.ghosts.getRemoteCard.mockImplementation(async (_device: string, _session: string, callId: string) => ({
+      card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+    }));
+    const reopen = retainRemoteCardSession('host', 'first-push-task');
+    await vi.waitFor(() => {
+      expect(listSpawnCards('first-push-root').map((item) => item.callId)).toEqual(['first-push-root::sp-new']);
+    });
+    expect(api.deviceLink.invoke).not.toHaveBeenCalled();
+    reopen();
+  });
+
+  it('bounds combined getRemoteCard and overflow discovery list concurrency through a shared InvokeScheduler', async () => {
+    const { api, push } = stubApi();
+    const rootCount = 40;
+    const rootIds = Array.from({ length: rootCount }, (_, i) => `multi-root-${String(i).padStart(2, '0')}`);
+
+    const releaseSeed = retainRemoteCardSession('host', 'multi-root-task');
+    ensureRemoteCard('host', 'multi-root-task', rootIds[0]);
+    await flush();
+    push({
+      deviceId: 'host',
+      channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: {
+        collectionId: 'plugin-results',
+        resourceRefs: [{
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['multi-root-task', `${rootIds[0]}::sp-seed`]),
+        }],
+      },
+    });
+    await flush();
+    releaseSeed();
+
+    const totalBulkSpawns = MAX_EVICTED_REMOTE_SPAWN_REFS + MAX_REMOTE_CACHE_CARDS + 10;
+    for (let i = 0; i < totalBulkSpawns; i += 1) {
+      ensureRemoteCard('host', `bulk-multi-${i}`, `bulk-multi-root-${i}::sp1`);
+    }
+    await flush();
+
+    const scheduler = new InvokeScheduler();
+    let active = 0;
+    let maxActive = 0;
+    let backpressureFailures = 0;
+    const listRequests: string[] = [];
+
+    api.ghosts.getRemoteCard.mockImplementation(async (device: string, _session: string, callId: string) => {
+      try {
+        return await scheduler.run(
+          device,
+          'foreground',
+          5_000,
+          async () => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            await Promise.resolve();
+            active -= 1;
+            return {
+              card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+            };
+          },
+          { channel: REMOTE_RESOURCE_GET_CHANNEL, request: callId, source: 'renderer' },
+        );
+      } catch {
+        backpressureFailures += 1;
+        return { card: null, failed: true } as never;
+      }
+    });
+
+    api.deviceLink.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { effects: [] };
+      const req = args[0] as { collectionId?: string; query?: string };
+      const [sessionId, rootCallId] = JSON.parse(req.query ?? '[]') as [string, string];
+      listRequests.push(rootCallId);
+      try {
+        return await scheduler.run(
+          device,
+          'foreground',
+          5_000,
+          async () => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            for (let tick = 0; tick < 8; tick += 1) await Promise.resolve();
+            active -= 1;
+            return {
+              collectionId: 'plugin-results',
+              revision: `rev-list-${rootCallId}`,
+              items: [0, 1].map((n) => ({
+                ref: {
+                  collectionId: 'plugin-results',
+                  kind: 'card',
+                  id: JSON.stringify([sessionId, `${rootCallId}::sp${n}`]),
+                },
+              })),
+            };
+          },
+          { channel: REMOTE_RESOURCE_LIST_CHANNEL, request: rootCallId, source: 'renderer' },
+        );
+      } catch (error) {
+        backpressureFailures += 1;
+        throw error;
+      }
+    });
+
+    const reopen = retainRemoteCardSession('host', 'multi-root-task');
+    for (const rootId of rootIds) {
+      ensureRemoteCard('host', 'multi-root-task', rootId);
+    }
+    await vi.waitFor(() => {
+      for (const rootId of rootIds) {
+        expect(getGhostCardEntry(rootId)?.status).toBe('ready');
+        expect(listSpawnCards(rootId)).toHaveLength(2);
+      }
+    });
+    expect(listRequests).toHaveLength(rootCount);
+    expect(backpressureFailures).toBe(0);
+    expect(maxActive).toBeLessThanOrEqual(MAX_REMOTE_RESTORE_CONCURRENCY);
+    reopen();
+
+    const deferredLists: Array<() => void> = [];
+    api.ghosts.getRemoteCard.mockImplementation(async (_device: string, _session: string, callId: string) => ({
+      card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+    }));
+    api.deviceLink.invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return Promise.resolve({ effects: [] });
+      return new Promise((resolve) => {
+        deferredLists.push(() => resolve({ collectionId: 'plugin-results', revision: 'rev-empty', items: [] }));
+      });
+    });
+
+    const briefReopen = retainRemoteCardSession('host', 'multi-root-task');
+    await vi.waitFor(() => {
+      expect(deferredLists).toHaveLength(MAX_REMOTE_RESTORE_CONCURRENCY);
+    });
+    briefReopen();
+    for (const done of deferredLists.splice(0)) done();
+    await flush();
+    expect(deferredLists).toHaveLength(0);
+  });
 });
