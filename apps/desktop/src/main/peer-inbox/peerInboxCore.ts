@@ -429,6 +429,10 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     }
     const nextCapped = new Set<string>();
     const nextRetryScheduleIds = new Set<string>();
+    let nextImmediateRetryAt: number | null = null;
+    const scheduleImmediateRetryAt = (at: number) => {
+      nextImmediateRetryAt = nextImmediateRetryAt === null ? at : Math.min(nextImmediateRetryAt, at);
+    };
     let scheduledTransientFailure = false;
     let scheduledRetryDeferred = false;
     for (const message of candidates) {
@@ -442,13 +446,12 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       const isScheduledCandidate = isScheduledMessageCandidate(message);
       const requestedAt = message.requestedAt ?? null;
       const trackedImmediate = immediateClaimAttempts.get(message.id);
-      if (
-        !isScheduledCandidate &&
-        trackedImmediate &&
-        trackedImmediate.requestedAt === requestedAt &&
-        (trackedImmediate.attempts > MAX_CLAIM_RETRY_ATTEMPTS || ports.now() < trackedImmediate.retryAt)
-      ) {
-        continue;
+      if (!isScheduledCandidate && trackedImmediate && trackedImmediate.requestedAt === requestedAt) {
+        if (trackedImmediate.attempts > MAX_CLAIM_RETRY_ATTEMPTS) continue;
+        if (ports.now() < trackedImmediate.retryAt) {
+          scheduleImmediateRetryAt(trackedImmediate.retryAt);
+          continue;
+        }
       }
       const inScheduledRetry = isScheduledCandidate && !freshScheduleDue && claimRetryScheduleIds.has(message.id);
       if (
@@ -498,11 +501,15 @@ export function createPeerInbox(ports: PeerInboxPorts) {
                   : 0;
               const nextAttempts = priorAttempts + 1;
               const delay = Math.min(SCHEDULE_TICK_MS * (2 ** (nextAttempts - 1)), MAX_LOAD_RETRY_MS);
+              const retryAt = ports.now() + delay;
               immediateClaimAttempts.set(message.id, {
                 attempts: nextAttempts,
                 requestedAt,
-                retryAt: ports.now() + delay,
+                retryAt,
               });
+              if (nextAttempts <= MAX_CLAIM_RETRY_ATTEMPTS) {
+                scheduleImmediateRetryAt(retryAt);
+              }
             }
           }
           return false;
@@ -516,13 +523,6 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       capped = new Set();
       clearAllClaimRetries();
       return;
-    }
-    let nextImmediateRetryAt: number | null = null;
-    for (const tracked of immediateClaimAttempts.values()) {
-      if (tracked.attempts <= MAX_CLAIM_RETRY_ATTEMPTS) {
-        nextImmediateRetryAt =
-          nextImmediateRetryAt === null ? tracked.retryAt : Math.min(nextImmediateRetryAt, tracked.retryAt);
-      }
     }
     immediateClaimRetryAt = nextImmediateRetryAt;
     if (scheduledTransientFailure) {
