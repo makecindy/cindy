@@ -1009,3 +1009,143 @@ it('awaits in-flight replay spool reads and directory deletion before ReplaySour
   expect(registry.has(store)).toBe(false);
   expect(await listReplayDirs()).toEqual([]);
 });
+
+it('does not retry or learn a route budget when a Chinese image-count 400 has zero inline images', async () => {
+  const errorBody = JSON.stringify({ error: { message: '请求中的图片数量超过上限（最多 50 张，当前 51 张）' } });
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk);
+    received.push(Buffer.concat(chunks));
+    res.writeHead(received.length === 1 ? 400 : 200, { 'content-type': 'application/json' });
+    res.end(received.length === 1 ? errorBody : '{"ok":true}');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${port}`, transformRequest: [],
+    requestSizeController: {
+      format: () => 'chat',
+      route: (_ctx, body) => ({ modelId: (body as { model: string }).model }),
+      control: async (body, _format, policy) => {
+        if (!policy.reason?.startsWith('retry:')) return null;
+        const parsed = JSON.parse(body.toString()) as Record<string, unknown>;
+        const next = Buffer.from(JSON.stringify({ ...parsed, metadata: 'rewritten' }));
+        return { body: next, changed: true, originalBytes: body.length, bytes: next.length, removedImages: 0, imageCount: 0, reason: 'retry-noop' };
+      },
+    },
+  });
+  cleanup.push(() => proxy.dispose());
+  const remoteOnly = Buffer.from(JSON.stringify({
+    model: 'zero-inline-model',
+    messages: Array.from({ length: 51 }, (_, i) => ({
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: `https://example.invalid/synthetic-${i}.png` } }],
+    })),
+  }));
+  const first = await fetch(`${proxy.url}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: remoteOnly });
+  expect(first.status).toBe(400);
+  expect(await first.text()).toBe(errorBody);
+  expect(received).toHaveLength(1);
+
+  const inlinePng = Buffer.alloc(64, 1).toString('base64');
+  const followUp = Buffer.from(JSON.stringify({
+    model: 'zero-inline-model',
+    messages: Array.from({ length: 51 }, () => ({
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${inlinePng}` } }],
+    })),
+  }));
+  const second = await fetch(`${proxy.url}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: followUp });
+  expect(second.status).toBe(200);
+  await second.text();
+  expect(received).toHaveLength(2);
+  expect((received[1].toString().match(/"type":"image_url"/g) ?? []).length).toBe(51);
+});
+
+it('does not retry or learn a route budget when recovery changes bytes without reducing inline image count', async () => {
+  const errorBody = JSON.stringify({ error: { message: '请求中的图片数量超过上限（最多 50 张，当前 51 张）' } });
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk);
+    received.push(Buffer.concat(chunks));
+    res.writeHead(received.length === 1 ? 400 : 200, { 'content-type': 'application/json' });
+    res.end(received.length === 1 ? errorBody : '{"ok":true}');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${port}`, transformRequest: [],
+    requestSizeController: {
+      format: () => 'anthropic',
+      route: (_ctx, body) => ({ modelId: (body as { model: string }).model }),
+      control: async (body, _format, policy) => {
+        if (!policy.reason?.startsWith('retry:')) return null;
+        const parsed = JSON.parse(body.toString()) as Record<string, unknown>;
+        const next = Buffer.from(JSON.stringify({ ...parsed, metadata: 'rewritten' }));
+        return { body: next, changed: true, originalBytes: body.length, bytes: next.length, removedImages: 0, imageCount: 51, reason: 'retry-noop' };
+      },
+    },
+  });
+  cleanup.push(() => proxy.dispose());
+  const inlinePng = Buffer.alloc(64, 2).toString('base64');
+  const raw = Buffer.from(JSON.stringify({
+    model: 'noop-count-model',
+    messages: Array.from({ length: 51 }, () => ({
+      role: 'user',
+      content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: inlinePng } }],
+    })),
+  }));
+  const first = await fetch(`${proxy.url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
+  expect(first.status).toBe(400);
+  expect(await first.text()).toBe(errorBody);
+  expect(received).toHaveLength(1);
+
+  const second = await fetch(`${proxy.url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
+  expect(second.status).toBe(200);
+  await second.text();
+  expect(received).toHaveLength(2);
+  expect((received[1].toString().match(/"type":"image"/g) ?? []).length).toBe(51);
+});
+
+it('retries once and learns a route budget when a Chinese image-count 400 reduces inline images', async () => {
+  const errorBody = JSON.stringify({ error: { message: '请求中的图片数量超过上限（最多 50 张，当前 51 张）' } });
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk);
+    received.push(Buffer.concat(chunks));
+    const count = (received.at(-1)!.toString().match(/"type":"image"/g) ?? []).length;
+    res.writeHead(count > 50 ? 400 : 200, { 'content-type': 'application/json' });
+    res.end(count > 50 ? errorBody : '{"ok":true}');
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${port}`, transformRequest: [],
+    requestSizeController: {
+      format: () => 'anthropic',
+      route: (_ctx, body) => ({ modelId: (body as { model: string }).model }),
+      control: (body, format, policy) => controlRequestSize(body, format, policy, async () => '/tmp/media.png'),
+    },
+  });
+  cleanup.push(() => proxy.dispose());
+  const inlinePng = Buffer.alloc(64, 3).toString('base64');
+  const raw = Buffer.from(JSON.stringify({
+    model: 'chinese-count-ok-model',
+    messages: Array.from({ length: 51 }, () => ({
+      role: 'user',
+      content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: inlinePng } }],
+    })),
+  }));
+  const first = await fetch(`${proxy.url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
+  expect(first.status).toBe(200);
+  await first.text();
+  expect(received).toHaveLength(2);
+  expect((received[0].toString().match(/"type":"image"/g) ?? []).length).toBe(51);
+  expect((received[1].toString().match(/"type":"image"/g) ?? []).length).toBe(22);
+
+  const second = await fetch(`${proxy.url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
+  expect(second.status).toBe(200);
+  await second.text();
+  expect(received).toHaveLength(3);
+  expect((received[2].toString().match(/"type":"image"/g) ?? []).length).toBe(22);
+});

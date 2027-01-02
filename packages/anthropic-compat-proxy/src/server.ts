@@ -3613,8 +3613,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       const imageRoute = sizeIdentity?.route ?? requestSizeController.route?.(requestCtx, parsed) ?? {};
       const key = sizeIdentity?.key ?? requestSizeRouteKey(requestCtx, parsed, format, imageRoute);
       const budgetBody = decodedZstd ? source : body;
+      const isImageCount = error.kind === 'image-count' || error.limitCount !== undefined;
+      const countFormat = decision?.transformRequestBody ? undefined : format;
+      const actualImages = isImageCount ? countInlineRequestImages(budgetBody, countFormat) : 0;
       const proposed = requestSizeBudgetAfterRejection(learnedRequestSizeRoutes.get(key), error,
-        { bytes: budgetBody.length, images: error.kind === 'image-count' || error.limitCount !== undefined ? countInlineRequestImages(budgetBody) : 0 },
+        { bytes: budgetBody.length, images: actualImages },
         requestSizeModelFamily(imageRoute.modelId));
       let recovered: Buffer | null;
       const encodedHeader = headers['content-encoding'];
@@ -3644,6 +3647,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         }
         signal.throwIfAborted();
         if (!recovered || recovered.equals(body) || recovered.length > maxBodyBytes) return null;
+        if (isImageCount && (actualImages === 0 || countInlineRequestImages(recovered, countFormat) >= actualImages)) return null;
         pendingBudget = { key, rule: proposed };
         completed = true;
         return recovered;
