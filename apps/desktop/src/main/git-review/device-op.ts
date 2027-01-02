@@ -34,7 +34,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isProfileWorkspaceDir, matchInsidePaths, resolveKnownProfileDirs, resolveRealTarget } from '../device-link/deviceProfileBoundary.js';
 import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
-import { createGuestReview, resolveGuestReviewScopeDir } from './guestReviewCore.js';
+import { createGuestReview, guestReviewReply, resolveGuestReviewScopeDir, throwGuestReviewError } from './guestReviewCore.js';
 import { assertNoSelectedRepoPath } from './multiRepoPath.js';
 
 const guestReview = createGuestReview({
@@ -111,7 +111,12 @@ async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> 
 }
 
 const log = createLogger('git-review/device-op');
-const handleRemoteOp = (args: GitReviewRemoteOpArgs) => handleGitReviewRemoteOp(args, dispatchRemoteOp);
+const handleRemoteOp = (args: GitReviewRemoteOpArgs) => {
+  const reply = handleGitReviewRemoteOp(args, dispatchRemoteOp);
+  return getDeviceLinkInvokeContext()?.sharedTask
+    ? reply.then(guestReviewReply, error => throwGuestReviewError(error))
+    : reply;
+};
 
 export function registerGitReviewDeviceOp(): void {
   ipcMain.handle(GIT_REVIEW_REMOTE_OP_CHANNEL, async (_event, args: GitReviewRemoteOpArgs) => {
