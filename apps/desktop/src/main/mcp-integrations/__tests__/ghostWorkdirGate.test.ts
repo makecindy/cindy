@@ -30,6 +30,11 @@ import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
 import { beginUnattendedTurn } from '../unattendedTurn';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
+import {
+  setActiveRemotePluginCallService,
+  setRemotePluginCallerGuard,
+  type RemotePluginCallService,
+} from '../../device-link/remotePluginCallService';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
 import type { PluginMarketPage } from '../../../shared/pluginMarket';
 import type { GhostManager } from '../../cindy-brain/GhostManager.js';
@@ -4790,6 +4795,38 @@ describe('market install live authority', () => {
     expect(await deps.searchMarket!('edit images')).toMatchObject({ items: [{
       installed: true, enabled: false, availability: 'GHOST_DISABLED_IN_WORKDIR',
     }] });
+  });
+
+  it('skips remote plugin catalog search when searchMarket explicitly specifies device local', async () => {
+    const { deps } = marketHarness();
+    const searchRemotePlugins = vi.fn(async () => ({
+      entries: [{
+        deviceId: 'peer-1',
+        deviceName: 'Studio Mac',
+        ghostId: 'notes',
+        namespace: null,
+        name: 'Notes',
+        approvalToken: 'tok-1',
+      }],
+      partial: false,
+    }));
+    setActiveRemotePluginCallService({ searchRemotePlugins } as unknown as RemotePluginCallService);
+    setRemotePluginCallerGuard(() => ({ allowed: true, assertCurrent: () => {} }));
+    try {
+      const localOnly = await deps.searchMarket!('notes', 'local');
+      expect(searchRemotePlugins).not.toHaveBeenCalled();
+      expect(localOnly).not.toHaveProperty('remote_plugins');
+
+      const allDevices = await deps.searchMarket!('notes');
+      expect(searchRemotePlugins).toHaveBeenCalledTimes(1);
+      expect(searchRemotePlugins).toHaveBeenCalledWith('notes');
+      expect(allDevices).toMatchObject({
+        remote_plugins: [expect.objectContaining({ device: 'peer-1', ghost_id: 'notes' })],
+      });
+    } finally {
+      setActiveRemotePluginCallService(null);
+      setRemotePluginCallerGuard(null);
+    }
   });
 
   it.each(['claude-code', 'codex', 'pi'] as const)('uses the live %s task and does not connect on install', async (kind) => {
