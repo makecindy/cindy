@@ -115,7 +115,14 @@ export default {
     }
     if (ui.data.pluginHidden) {
       await page.getByRole('button', { name: 'Plugin 1', exact: true }).waitFor({ state: 'detached' });
-      const width = await toolbar.locator(':scope > .overflow-x-auto').evaluate((element) => element.getBoundingClientRect().width);
+      const width = await toolbar.locator(':scope > .overflow-x-auto').evaluate(async element => {
+        let widest = element.getBoundingClientRect().width;
+        for (let frame = 0; frame < 4; frame++) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          widest = Math.max(widest, element.getBoundingClientRect().width);
+        }
+        return widest;
+      });
       assert.ok(width <= 1, `hidden plugin actions reserved ${width}px`);
     } else if (ui.data.pluginToolbar) {
       for (let index = 1; index <= ui.data.pluginToolbar; index++) {

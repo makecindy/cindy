@@ -1202,6 +1202,56 @@ it.each(['statusbar', 'statusbar.trailing'] as const)('shares a visible %s statu
   expect(host.consumers('planner')).toBeUndefined();
 });
 
+it('keeps a hidden toolbar action subscribed while its composer is visible and releases it offscreen', async () => {
+  let report!: IntersectionObserverCallback;
+  const observed = new Set<Element>();
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) { report = callback; }
+    observe(target: Element) { observed.add(target); }
+    unobserve(target: Element) { observed.delete(target); }
+    disconnect() { observed.clear(); }
+  });
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    manifest: { schemaVersion: 3, id: 'planner', name: 'Planner', kind: 'chip', entry: 'main.js', version: '1',
+      tools: [], mcpApps: {
+        ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
+        host: { views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'task' }],
+          contributions: [{ id: 'open', title: 'Open here', position: 'composer.toolbar', view: 'view', presentation: 'popover' }] },
+      } } }];
+  const scene = (sessionId: string) => <PluginUiProvider>
+    <div data-chat-input-root>
+      <div data-testid="actions"><PluginUiSlot position="composer.toolbar" toolbarGroup="legacy" sessionId={sessionId} /></div>
+      <textarea />
+    </div>
+  </PluginUiProvider>;
+  const view = render(scene('task-a'));
+  const actions = screen.getByTestId('actions');
+  const layout = (visible: boolean) => act(async () => {
+    report([...observed].map(target => ({
+      target, isIntersecting: visible && (!actions.contains(target) || actions.querySelector('button') !== null),
+    })) as IntersectionObserverEntry[], {} as IntersectionObserver);
+  });
+  await layout(true);
+  expect(host.consumers('planner')).toHaveLength(1);
+  await act(async () => { host.publish('planner', 'open', { sessionId: 'task-a' }, () => ({ visible: false })); });
+  expect(screen.queryByText('Open here')).toBeNull();
+  await layout(true);
+  expect(screen.queryByText('Open here')).toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  await act(async () => { host.publish('planner', 'open', { sessionId: 'task-a' }, () => ({ visible: true })); });
+  expect(screen.getByText('Open here')).toBeTruthy();
+  await act(async () => { view.rerender(scene('task-b')); });
+  expect(host.consumers('planner')).toMatchObject([{ sessionId: 'task-b' }]);
+  await layout(false);
+  expect(host.consumers('planner')).toBeUndefined();
+  await layout(true);
+  expect(host.consumers('planner')).toHaveLength(1);
+  view.unmount();
+  await act(async () => {});
+  expect(observed.size).toBe(0);
+  expect(host.consumers('planner')).toBeUndefined();
+});
+
 it.each([100, 1000])('subscribes only visible native controls among %i mounted history rows', async count => {
   let report!: IntersectionObserverCallback;
   const elements = new Set<Element>();

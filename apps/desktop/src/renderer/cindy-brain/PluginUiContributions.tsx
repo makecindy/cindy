@@ -868,18 +868,18 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
 }) {
   const root = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(false);
-  const hasInline = entries.some(entry => entry.inlineComposerAction);
+  const isComposerToolbar = appearance === 'composer-toolbar';
   useEffect(() => {
     const element = root.current;
     if (element) return observeSlotVisibility(
-      element.closest(hasInline ? '[data-chat-input-root]' : '[data-message-client-id]') ?? element.parentElement ?? element, setActive);
-  }, [hasInline]);
+      element.closest(isComposerToolbar ? '[data-chat-input-root]' : '[data-message-client-id]') ?? element.parentElement ?? element, setActive);
+  }, [isComposerToolbar]);
   return <span ref={root}
-    data-plugin-composer-toolbar={appearance === 'composer-toolbar' ? '' : undefined}
+    data-plugin-composer-toolbar={isComposerToolbar ? '' : undefined}
     className={appearance === 'navigation'
     ? 'flex min-w-0 flex-col gap-0.5 [-webkit-app-region:no-drag]'
     : appearance === 'titlebar' ? 'inline-flex min-w-0 max-w-[min(16rem,30vw)] flex-nowrap items-center gap-1 overflow-x-auto [-webkit-app-region:no-drag]'
-      : `inline-flex min-w-0 flex-wrap items-center gap-1 [-webkit-app-region:no-drag] ${appearance === 'composer-toolbar' ? 'empty:hidden' : ''}`}>
+      : `inline-flex min-w-0 flex-wrap items-center gap-1 [-webkit-app-region:no-drag] ${isComposerToolbar ? 'empty:hidden' : ''}`}>
     {entries.map(entry => <EntryControl key={`${entry.instanceId}:${entry.contribution.id}`} entry={entry}
       sessionId={sessionId} clientId={clientId} active={active} appearance={appearance} />)}
   </span>;
