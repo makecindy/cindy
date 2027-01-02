@@ -391,6 +391,48 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect((sameScopeEntries[0]!.message as { content: Array<{ id?: string }> }).content.map((b) => b.id)).toEqual(['toolu_a']);
     expect((sameScopeEntries[2]!.message as { content: Array<{ id?: string }> }).content.map((b) => b.id)).toEqual(['toolu_b']);
     expect(sameScopeEntries[4]!.parentUuid).toBe('r_turn2_b');
+
+    const splitAssistantText = [
+      assistantLine('a_prev_ok', [validToolUse('toolu_a')], { parentUuid: 'u0' }),
+      userLine('r_prev_ok', [{ type: 'tool_result', tool_use_id: 'toolu_a', is_error: false, content: 'ok' }], {
+        parentUuid: 'a_prev_ok',
+      }),
+      assistantLine('a_split_1', [unparsedToolUse('toolu_a')], { parentUuid: 'r_prev_ok' }),
+      assistantLine('a_split_2', [validToolUse('toolu_b')], { parentUuid: 'a_split_1' }),
+      userLine('r_split_b', [{ type: 'tool_result', tool_use_id: 'toolu_b', is_error: false, content: 'ok-b' }], {
+        parentUuid: 'a_split_2',
+      }),
+      userLine('r_split_a_bad', [parseFailureResult('toolu_a')], {
+        parentUuid: 'r_split_b',
+      }),
+    ].join('\n');
+    const splitAssistant = cleanupClaudeJsonlUnparsedToolBlocksText(splitAssistantText);
+    expect(splitAssistant.changed).toBe(true);
+    expect(splitAssistant.removedToolUseCount).toBe(1);
+    expect(splitAssistant.removedToolResultCount).toBe(1);
+    expect(parseLines(splitAssistant.text).map((entry) => entry.uuid)).toEqual([
+      'a_prev_ok',
+      'r_prev_ok',
+      'a_split_2',
+      'r_split_b',
+    ]);
+
+    const promptWalkText = [
+      assistantLine('a_old_bad', [unparsedToolUse('toolu_prompt_walk')], { parentUuid: 'u0' }),
+      userLine('u_next_prompt', [{ type: 'text', text: 'new turn prompt' }], { parentUuid: 'a_old_bad' }),
+      assistantLine('a_later_valid', [validToolUse('toolu_prompt_walk')], { parentUuid: 'u_next_prompt' }),
+      userLine('r_later_misparented', [parseFailureResult('toolu_prompt_walk')], {
+        parentUuid: 'u_next_prompt',
+      }),
+    ].join('\n');
+    const promptWalk = cleanupClaudeJsonlUnparsedToolBlocksText(promptWalkText);
+    expect(promptWalk.removedToolUseCount).toBe(1);
+    expect(promptWalk.removedToolResultCount).toBe(0);
+    expect(parseLines(promptWalk.text).map((entry) => entry.uuid)).toEqual([
+      'u_next_prompt',
+      'a_later_valid',
+      'r_later_misparented',
+    ]);
   });
 
   it('keeps a malformed tail line while cleaning earlier lines', () => {
