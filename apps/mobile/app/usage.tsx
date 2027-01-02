@@ -19,7 +19,7 @@ import {
   refreshUsageWidgets,
   usageWidgetsSupported,
 } from '@/widgets/usageWidgetSync';
-import { automaticUsageComputers } from '@/widgets/usageWidgetAutomatic';
+import { automaticUsageComputers, resolveAutoUsageDeviceId } from '@/widgets/usageWidgetAutomatic';
 import { UsageWidgetGuide } from '@/widgets/UsageWidgetGuide';
 import { Text } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
@@ -193,7 +193,7 @@ export default function UsageScreen() {
   }, [runRefresh]);
 
   const allView = useMemo(() => scope === 'all' ? buildAllComputersUsageView(store) : null, [store, scope]);
-  const autoId = store?.autoDeviceId ?? (computers.length === 1 ? computers[0]?.id : undefined);
+  const autoId = resolveAutoUsageDeviceId(store);
   const autoState = autoId ? store?.states[autoId] : undefined;
   const autoName = computers.find(computer => computer.id === autoId)?.name
     ?? (autoState?.kind === 'snapshot' ? autoState.deviceName : undefined);

@@ -6,7 +6,9 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
 import { useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
-import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
+import { useAgentIslandActivityMap, useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
+import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { createLogger } from '@/lib/logger';
 import {
   collectAppAttentionStatuses,
@@ -113,6 +115,8 @@ export function AppBadgeAttentionSync() {
   const attentionKinds = useSessionAttentionKinds();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const localActivities = useAgentIslandActivityMap();
+  const autoRunsFor = useInboxAutoRuns();
+  const turnInboxPolicies = useLocalTurnInboxPolicies();
   const creatorSessions = useMemo(
     () => [...sessions, ...remoteSessions, ...history.sessions],
     [sessions, remoteSessions, history.sessions],
@@ -165,6 +169,7 @@ export function AppBadgeAttentionSync() {
     allSessions,
     runningSessionIds,
   );
+  const inboxNow = useTaskInboxClock(allSessions, autoRunsFor);
   const allTaskAttentionStatuses = useMemo(
     () => collectAppAttentionStatuses({
       sessions: allSessions,
@@ -173,8 +178,11 @@ export function AppBadgeAttentionSync() {
       localActivities,
       runningSessionIds: displayRunningSessionIds,
       orcaLeadWorkerAttention,
+      autoRunsFor,
+      turnInboxPolicies,
+      now: inboxNow,
     }),
-    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention],
+    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention, autoRunsFor, turnInboxPolicies, inboxNow],
   );
   const visibleTaskAttentionStatuses = useMemo(
     () => collectAppAttentionStatuses({
@@ -184,12 +192,15 @@ export function AppBadgeAttentionSync() {
       localActivities,
       runningSessionIds: displayRunningSessionIds,
       orcaLeadWorkerAttention,
+      autoRunsFor,
+      turnInboxPolicies,
+      now: inboxNow,
       isSessionHidden: createSidebarVisibilityMatcher({
         ...badgeVisibilityContext,
         now: Date.now(),
       }),
     }),
-    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention, badgeVisibilityContext],
+    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention, autoRunsFor, turnInboxPolicies, inboxNow, badgeVisibilityContext],
   );
   const count = visibleTaskAttentionStatuses.size;
   useEffect(() => {

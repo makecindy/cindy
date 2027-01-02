@@ -26,6 +26,7 @@ export type TextDocumentFindController = {
   current: number;
   truncated?: boolean;
   searching?: boolean;
+  failed?: boolean;
   activeRow: number | null;
   onToggle(): void;
   onQueryChange(value: string): void;
@@ -260,8 +261,16 @@ export function TextDocumentPreview({
             }}
             onSubmitEditing={controller.onNext}
           />
-          <Text style={[textStyles.caption, { color: colors.textSecondary }]}>
-            {controller.searching ? "…" : `${controller.current}/${controller.total}${controller.truncated ? "+" : ""}`}
+          <Text
+            accessibilityRole={!controller.searching && controller.failed ? "alert" : undefined}
+            style={[
+              textStyles.caption,
+              { color: !controller.searching && controller.failed ? colors.errorText : colors.textSecondary },
+            ]}
+          >
+            {controller.searching ? "…" : controller.failed
+              ? t("message.attachmentPreview.findFailed")
+              : `${controller.current}/${controller.total}${controller.truncated ? "+" : ""}`}
           </Text>
           <PreviewIconButton
             icon={ChevronLeft}

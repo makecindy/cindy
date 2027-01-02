@@ -446,8 +446,13 @@ function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
   return reportedModelDetails.length ? { ...view, reportedModelDetails } : view;
 }
 
-export function listPluginEngineViewsWithDetails(): PluginEngineView[] {
-  return listPluginEngineViews({ passive: false }).map(withReportedModelDetails);
+export function listPluginEngineViewsWithDetails(
+  options?: { allowStaleModels?: boolean; passive?: boolean },
+): PluginEngineView[] {
+  return listPluginEngineViews({
+    passive: options?.passive ?? (options?.allowStaleModels ? true : false),
+    ...(options?.allowStaleModels ? { allowStaleModels: true } : {}),
+  }).map(withReportedModelDetails);
 }
 
 const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'ownerStamp']);

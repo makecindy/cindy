@@ -7,7 +7,8 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 
-import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { checkHostIpcValue, findHostIpcEntry, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { buildUserProvider } from '@cindy/model-providers';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostIpcBindings } from './index.ts';
@@ -361,6 +362,7 @@ async function setupBatch3Harness(t, opts = {}) {
 
   return {
     profileDir,
+    baseUrl: `http://127.0.0.1:${port}`,
     db,
     invoke,
     ownerStamp,
@@ -1441,6 +1443,68 @@ test('PR #15677 regressions: clearDeferredRestart wakes both pre-prepare and lat
     { sessionId: 'pre-prepare-codex', reason: 'deferred-codex-restart-superseded' },
     { sessionId: 'late-codex-session', reason: 'deferred-codex-restart-superseded' },
   ]);
+});
+
+test('legacy v1 maker:model-price-override:set preserves existing timeOfUse when currency matches', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const providerId = 'deepseek-direct-test';
+  const deepseekProvider = buildUserProvider({
+    id: providerId,
+    name: 'DeepSeek Direct Test',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://api.deepseek.com/v1',
+        wireProtocol: 'openai-chat',
+        catalogPresetId: 'deepseek',
+        models: [{ id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' }],
+      },
+    },
+  });
+  const h = await setupBatch3Harness(t, {
+    extraProviders: [{ ...deepseekProvider, connected: true }],
+  });
+  const target = { providerId, agent: 'pi', modelId: 'deepseek-v4-pro' };
+  const tou = {
+    schedule: 'deepseek-official',
+    offPeak: {
+      inputPerMtok: 0.5,
+      outputPerMtok: 1.5,
+      cacheReadPerMtok: 0.05,
+      cacheCreatePerMtok: null,
+    },
+  };
+  const v2Set = await h.invoke('maker:model-price-override:set:v2', target, {
+    currency: 'USD',
+    inputPerMtok: 2,
+    outputPerMtok: 6,
+    timeOfUse: tou,
+  });
+  assert.deepEqual(v2Set.override?.timeOfUse, tou);
+
+  const v1Entry = findHostIpcEntry('maker:model-price-override:set');
+  assert.ok(v1Entry);
+  const v1Res = await fetch(`${h.baseUrl}/api/ipc/${encodeURIComponent('maker:model-price-override:set')}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${TOKEN}`,
+      'x-cindy-host-instance': 'batch3-test',
+      [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(v1Entry),
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      args: [target, { currency: 'USD', inputPerMtok: 2.5, outputPerMtok: 7 }],
+      owner: h.ownerStamp(),
+    }),
+  });
+  assert.equal(v1Res.status, 200);
+  const v1Set = (await v1Res.json()).result;
+  assert.equal(v1Set.override?.inputPerMtok, 2.5);
+  assert.equal(v1Set.override?.outputPerMtok, 7);
+  assert.equal(v1Set.override?.timeOfUse, undefined);
+
+  const afterV1 = await h.invoke('maker:model-price-override:get:v2', target);
+  assert.equal(afterV1.override?.inputPerMtok, 2.5);
+  assert.equal(afterV1.override?.outputPerMtok, 7);
+  assert.deepEqual(afterV1.override?.timeOfUse, tou);
 });
 
 

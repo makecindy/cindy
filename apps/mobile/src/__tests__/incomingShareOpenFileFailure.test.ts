@@ -7,9 +7,11 @@ import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 const native = vi.hoisted(() => {
   const state = {
     failurePending: false,
+    failureReason: undefined as string | undefined,
     updatePending: false,
     listener: undefined as (() => void) | undefined,
     supportsFailureNotice: true,
+    supportsFailureReason: true,
   };
   const notifyUpdated = () => {
     if (state.listener) state.listener();
@@ -19,6 +21,14 @@ const native = vi.hoisted(() => {
     readSnapshot: vi.fn(() => null),
     readSnapshotAsync: vi.fn(async () => null),
     clearSnapshot: vi.fn(() => true),
+    get consumeOpenFileFailureReason() {
+      if (!state.supportsFailureNotice || !state.supportsFailureReason) return undefined;
+      return () => {
+        const pending = state.failurePending;
+        state.failurePending = false;
+        return pending ? state.failureReason ?? 'copy_failed' : null;
+      };
+    },
     get consumeOpenFileFailure() {
       if (!state.supportsFailureNotice) return undefined;
       return () => {
@@ -39,8 +49,9 @@ const native = vi.hoisted(() => {
   return {
     state,
     module,
-    reportOpenFileFailure() {
+    reportOpenFileFailure(reason?: string) {
       state.failurePending = true;
+      state.failureReason = reason;
       notifyUpdated();
     },
     notifyUpdated,
@@ -84,6 +95,8 @@ vi.mock('@/session/incomingShareCleanup', () => ({ cleanupExpiredIncomingShares:
 
 const FAILURE_TITLE = 'composer.incomingShare.openFailedTitle';
 const FAILURE_MESSAGE = 'composer.incomingShare.openFailedMessage';
+const TOO_LARGE_MESSAGE = 'composer.incomingShare.openFailedTooLargeMessage';
+const NO_SPACE_MESSAGE = 'composer.incomingShare.openFailedNoSpaceMessage';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -92,9 +105,11 @@ let container: HTMLDivElement;
 beforeEach(() => {
   alert.mockReset();
   native.state.failurePending = false;
+  native.state.failureReason = undefined;
   native.state.updatePending = false;
   native.state.listener = undefined;
   native.state.supportsFailureNotice = true;
+  native.state.supportsFailureReason = true;
   appState.current = 'active';
   appState.listener = undefined;
   container = document.createElement('div');
@@ -183,4 +198,25 @@ it('stays quiet on binaries whose native module cannot report open-file failures
   native.notifyUpdated();
   await settle();
   expect(alert).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['file_too_large', TOO_LARGE_MESSAGE],
+  ['no_space', NO_SPACE_MESSAGE],
+  ['copy_failed', FAILURE_MESSAGE],
+  ['slot_write_failed', FAILURE_MESSAGE],
+])('tells the user why opening failed when the native reason is %s', async (reason, message) => {
+  await mountBridge();
+  native.reportOpenFileFailure(reason);
+  await settle();
+  expect(alert).toHaveBeenCalledExactlyOnceWith(FAILURE_TITLE, message);
+});
+
+it('falls back to the generic message on binaries that only report that a failure happened', async () => {
+  native.state.supportsFailureReason = false;
+  await mountBridge();
+  native.reportOpenFileFailure('file_too_large');
+  await settle();
+  expect(alert).toHaveBeenCalledExactlyOnceWith(FAILURE_TITLE, FAILURE_MESSAGE);
+  expect(native.state.failurePending).toBe(false);
 });

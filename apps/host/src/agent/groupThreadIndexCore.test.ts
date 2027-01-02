@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import type { Message, Snapshot } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.ts';
-import type { CachedRoomThreadIndex } from '../../../desktop/src/main/maker-ipc/chatThreadIndexCache.ts';
+import { THREAD_INDEX_CACHE_VERSION, type CachedRoomThreadIndex } from '../../../desktop/src/main/maker-ipc/chatThreadIndexCache.ts';
 import { createHostThreadIndex, threadBackfillPlan, type HostThreadSummaryInput } from './groupThreadIndexCore.ts';
 
 const room = 'room-1';
@@ -209,7 +209,7 @@ test('a new history revision forgets the saved index and the scanned memory, but
   assert.deepEqual([moved.threads, moved.threadsSyncing], [[], true], 'the new revision scans again from nothing');
 
   const restarted = rig();
-  restarted.disk.set(room, { version: 2, roomId: room, historyRevision: 'g0', cursor: '400', backfillComplete: true, entries: {} });
+  restarted.disk.set(room, { version: THREAD_INDEX_CACHE_VERSION, roomId: room, historyRevision: 'g0', cursor: '400', backfillComplete: true, entries: {} });
   const mismatch = await restarted.read();
   assert.deepEqual([restarted.forgets, mismatch.threadsSyncing], [[room], true], 'an index saved for another revision is dropped on load');
 });
@@ -235,6 +235,45 @@ test('an edit marks its root dirty and a recalled root leaves the saved index, o
   r.index.invalidate(self, room, [{ type: 'message.updated', entityId: 'r250a', data: { message: { threadRootId: 'm250' } } }], () => []);
   assert.equal(r.saves.length, saves, 'a change after the scope ended is ignored');
   assert.equal(r.caches.at(-1)!.disposed, true);
+});
+
+test('excludes integration/notice/local-history from standalone topic roots, hydrates followed zero-reply roots, and emits explicit locked boolean', async () => {
+  const r = rig();
+  const realTopic = message(350, { id: 'm350', replyCount: 0, locked: false });
+  const lockedTopic = message(351, { id: 'm351', replyCount: 0, locked: true });
+  const integrationMsg = message(352, { id: 'm352', origin: 'integration', replyCount: 0 });
+  const noticeMsg = message(353, {
+    id: 'm353',
+    replyCount: 0,
+    content: [{ type: 'card', namespace: 'cindy.group-notice', schemaRevision: 1, data: {} }] as never,
+  });
+  const localHistoryMsg = message(354, {
+    id: 'm354',
+    replyCount: 0,
+    content: [{ type: 'card', namespace: 'cindy.local-history', schemaRevision: 1, data: {} }] as never,
+  });
+  const page = [...range(301, 349), realTopic, lockedTopic, integrationMsg, noticeMsg, localHistoryMsg, ...range(355, 400)];
+  r.threadReplies.set('m350', [message(360, { id: 'r350a', threadRootId: 'm350' })]);
+
+  const shown = await r.read({
+    page,
+    rawPage: page,
+    rawSnapshot: page,
+    s: {
+      room: { id: room, chat_mode: 'topic' },
+      members: [],
+      messages: page,
+      cursor: '400',
+      reads: [{ thread_key: 'm350', read_seq: '350', following: true }],
+    } as unknown as Snapshot,
+  });
+  const byId = new Map((shown.threads ?? []).map(row => [row.rootId, row]));
+  assert.equal(byId.has('m352'), false);
+  assert.equal(byId.has('m353'), false);
+  assert.equal(byId.has('m354'), false);
+  assert.equal(byId.get('m350')?.locked, false);
+  assert.equal(byId.get('m351')?.locked, true);
+  assert.equal(byId.get('m350')?.replyCount, 1);
 });
 
 test('passes active owner members without disabled group assistant to lastMention and responders views', async () => {

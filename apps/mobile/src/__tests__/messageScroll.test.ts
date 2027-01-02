@@ -326,6 +326,23 @@ describe('messageScroll', () => {
     })).toBe(MOBILE_MESSAGE_LIST_BOTTOM_PADDING + 12);
   });
 
+  it.each([
+    ['android', false, 108],
+    ['android', true, undefined],
+    ['ios', false, undefined],
+  ] as const)('reserves inline issue feedback clearance on %s (sharing: %s)', (platform, shareSelectionActive, expected) => {
+    expect(resolveSessionContentBottomInset({
+      bottomOverlayHeight: 96,
+      companionInlineInteraction: true,
+      inlineFeedbackInteraction: true,
+      platform,
+      shareSelectionActive,
+      composerSlot: 'editable',
+      nativeComposerFrameAvailable: false,
+      inlineGap: 12,
+    })).toBe(expected);
+  });
+
   it('treats top overscroll as the automatic load-earlier trigger range', () => {
     expect(isNearMessageListTop({ offsetY: -20 })).toBe(true);
     expect(isNearMessageListTop({ offsetY: 96 })).toBe(true);

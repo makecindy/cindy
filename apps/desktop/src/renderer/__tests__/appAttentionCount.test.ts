@@ -344,3 +344,42 @@ describe('app attention total', () => {
     expect(countAppAttention(input({ sessions, attentionKinds, isSessionHidden: tasksModeHidden }))).toBe(8);
   });
 });
+
+describe('app attention auto-run hold', () => {
+  const activityAt = '2026-12-09T10:00:00.000Z';
+  const deliveredAt = Date.parse(activityAt);
+  const nowMs = deliveredAt + 1_000;
+  const boundSession = () => session('bound', { lastActivityAt: activityAt });
+  const holdInput = (overrides: Partial<AppAttentionCountInput> = {}) =>
+    input({
+      sessions: [boundSession()],
+      attentionKinds: new Map([['bound', 'done']]),
+      now: nowMs,
+      ...overrides,
+    });
+
+  it('holds a done task whose bound schedule fires again within ten minutes', () => {
+    const autoRunsFor = () => [{ nextFireAt: deliveredAt + 5 * 60_000 }];
+    expect(countAppAttention(holdInput())).toBe(1);
+    expect(countAppAttention(holdInput({ autoRunsFor }))).toBe(0);
+  });
+
+  it('counts the task again once the hold window has passed', () => {
+    const autoRunsFor = () => [{ nextFireAt: deliveredAt + 5 * 60_000 }];
+    expect(countAppAttention(holdInput({ autoRunsFor, now: deliveredAt + 7 * 60_000 }))).toBe(1);
+  });
+
+  it('keeps counting when the next run is further than ten minutes away', () => {
+    const autoRunsFor = () => [{ nextFireAt: deliveredAt + 30 * 60_000 }];
+    expect(countAppAttention(holdInput({ autoRunsFor }))).toBe(1);
+  });
+
+  it('keeps counting awaiting and error tasks and tasks whose turn policy is notify', () => {
+    const autoRunsFor = () => [{ nextFireAt: deliveredAt + 5 * 60_000 }];
+    expect(countAppAttention(holdInput({ autoRunsFor, attentionKinds: new Map([['bound', 'awaiting']]) }))).toBe(1);
+    expect(countAppAttention(holdInput({ autoRunsFor, attentionKinds: new Map([['bound', 'error']]) }))).toBe(1);
+    expect(
+      countAppAttention(holdInput({ autoRunsFor, turnInboxPolicies: new Map([['bound', 'notify']]) })),
+    ).toBe(1);
+  });
+});

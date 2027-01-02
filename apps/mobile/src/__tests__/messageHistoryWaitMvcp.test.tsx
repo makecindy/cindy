@@ -828,11 +828,14 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
   });
 
   it.each([
-    ['below an original message', 'original message', { position: 'absolute', width: '100%', minHeight: '100%' }],
-    ['in an ordinary chat', undefined, { position: undefined, width: undefined, minHeight: 0 }],
-  ])('measures the unclipped Android list by its own height %s', async (_name, conversationHeader, measured) => {
+    ['below an original message', 'original message', false, { position: 'absolute', width: '100%', minHeight: '100%' }],
+    ['with inline issue confirmation', undefined, true, { position: 'absolute', width: '100%', minHeight: '100%' }],
+    ['in an ordinary chat', undefined, false, { position: undefined, width: undefined, minHeight: 0 }],
+  ] as const)('measures the unclipped Android list by its own height %s', async (_name, conversationHeader, inlineFeedbackInteraction, measured) => {
     const onRender = vi.spyOn(listHarness, 'onRender');
-    const view = await mountRenderer(MessageRenderer, { items: makeItems(0, 6), scrollResetKey: 'session-1', conversationHeader });
+    const view = await mountRenderer(MessageRenderer, {
+      items: makeItems(0, 6), scrollResetKey: 'session-1', conversationHeader, inlineFeedbackInteraction,
+    });
     try {
       const props = onRender.mock.calls.at(-1)?.[0] as any;
       const merge = (value: any): any => Array.isArray(value) ? Object.assign({}, ...value.map(merge)) : value || {};

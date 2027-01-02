@@ -42,6 +42,17 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 | `dbRpcWindowReplies`、`dbRpcWindowQueryRows`、`dbRpcWindowTransferredBytes` | 上次采样以来的回复数、查询结果行数和显式移交给工作线程的缓冲区字节数。未估算结构化克隆大小 |
 | `remoteMediaPayloadBytes`、`remoteMediaBackingBytes` | 本地缓存有效载荷与按底层缓冲区去重后的容量。多个视图可以共享同一缓冲区 |
 
+桌面主进程在同一 `memory-usage` 来源下紧随 `sample main{...}` 另起一行输出 `sample mainWindow{...}`，避免挤占原有 `Tab=` 列表的 2000 字符上传上限；独立 Host 进程只写 `sample main{...}`，没有 `sample mainWindow{...}` 行。各数值字段读取失败或不可用时省略，不按 0 记录。
+
+| `sample mainWindow{...}` 字段 | 含义与单位 |
+| --- | --- |
+| `present`、`pid`、`workingSetMb` | 主窗口是否存在（0/1）、主窗口渲染进程 OS PID，以及按 PID 匹配 `app.getAppMetrics()` 得到的工作集（单位 MiB，可据此在 `Tab=` 列表中精确区分主窗口与内嵌网页/插件 Tab） |
+| `hidden`、`displayInactive`、`awayCover`、`backgroundThrottlingAllowed` | 主窗口不可见或最小化（0/1）、系统锁屏或休眠（0/1）、远程桌面离开遮罩激活（0/1），以及 WebContents 是否允许后台节流（0/1，表示允许而非当前正在节流） |
+| `rendererSampled`、`rendererSkipCode` | 本轮是否采到至少一个有效的渲染进程数值（0/1）；为 0 时记录跳过码：`1` 上轮未完成、`2` WebContents 已销毁、`3` 渲染进程已崩溃、`4` 主框架加载中、`5` IPC 发送失败、`6` 1 秒超时、`7` 返回空样本或无有效字段、`8` 采样期间渲染进程退出 |
+| `heapUsedKiB`、`heapTotalKiB`、`heapPhysicalKiB`、`v8MallocKiB`、`blinkAllocatedKiB`、`blinkTotalKiB` | 渲染进程 preload 读取的 V8 堆与 Blink 内存（单位 KiB）。当 preload 无法提供堆统计时，`heapUsedKiB` 与 `heapTotalKiB` 会兜底读取 `performance.memory`（字节换算为 KiB）；两者口径略有差异，来源切换时不宜直接同比 |
+| `domNodes` | `document.getElementsByTagName('*').length` 元素计数，仅含当前文档内元素，不含文本节点、Shadow DOM 或已脱离文档的节点，不能单独用来排除 DOM 泄漏 |
+| `sessions`、`activeSessions`、`historyViews`、`historyItems`、`messages`、`messageChars` | 渲染进程 `makerChatStore` 当前持有的会话数、活跃视图数、历史视图数、历史视图加载项总数（含主窗口项、`earlier` 早期窗口项、未就绪回退的 `retained` 项及已加载的工作区详情消息）、消息数组条数及估算字符数。`messages` 与 `historyItems` 存在镜像重叠，禁止相加 |
+
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
 
 对照本地 `released idle runtime` 和远程 `gently reclaiming cold idle run` 日志时，查看 `trigger=memory-pressure` 的记录。`pressureSources` 列出决策样本中达到触发条件的所有信号，可同时包含可用内存不足（`available`）、系统告警（`system`）、压缩内存（`compressed`）、V8 堆（`v8-heap`）和机器码（`v8-code`）。单独出现 `hysteresis` 表示本次没有信号达到进入阈值，但尚未退出压力状态。样本中有读数时，日志还记录 `v8HeapUsedBytes`、`v8HeapLimitBytes`、`v8CodeCommittedBytes` 和 `v8CodeLimitBytes`。这些是回收决策使用的数值，判断回收效果还要看后续的 `memory-usage`。

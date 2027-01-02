@@ -246,6 +246,11 @@ export function useContextSheetMediaAssets(input: {
   return { assets: cached ?? NO_ASSETS, requestPermission, status };
 }
 
+export async function isContextSheetMediaAssetAvailable(asset: ContextSheetMediaAsset): Promise<boolean> {
+  const info = await MediaLibrary.getAssetInfoAsync(asset.id, { shouldDownloadFromNetwork: false });
+  return info != null;
+}
+
 const HEIC_EXT_PATTERN = /\.(heic|heif)$/i;
 const HEIC_JPEG_COMPRESS = 0.9;
 

@@ -9,7 +9,7 @@ import { createSharedTaskJournal, type SharedTaskJournalEntry } from '../../../d
 import { captureDomainAdmission } from '../assembly/domain-admission.js';
 import type { SharedTaskResources } from '../assembly/shared-tasks-stage5.js';
 import { createHostSharedTaskApi } from '../shared-tasks.js';
-import { captureSharedTaskNetwork, type SharedTaskNetworkPorts } from './shared-task-network.js';
+import { captureSharedTaskNetwork, isOriginDiscoveryServiceRoute, type SharedTaskNetworkPorts } from './shared-task-network.js';
 
 export interface SharedTaskResourcePorts extends Omit<SharedTaskResources, 'network' | 'connect'> {
   network: SharedTaskNetworkPorts;
@@ -50,14 +50,16 @@ export async function createSharedTaskResources(input: SharedTaskResourcePorts) 
     check();
     const file = ownerScopedPath(profile, owner, 'device-link-relay', 'agent-net', `sharing-v${version}.enc`);
     const doc = readSharingVault(profile, file, version, credentials, bytes => files.set(file, bytes));
-    for (const r of [...doc.routes, ...doc.services ?? []]) {
-      if (r?.v !== version || !validSharingRoute(r, () => !r.guest && !r.retired)) throw Error('Invalid sharing vault route');
-      if (r.kind === 'shared-task') origins.push(r);
-    }
     for (const r of doc.routes) {
+      if (r?.v !== version || !validSharingRoute(r, () => !r.guest && !r.retired)) throw Error('Invalid sharing vault route');
       if (r.kind !== 'shared-task') continue;
+      origins.push(r);
       if (routes.has(r.resourceId)) throw Error('Ambiguous sharing route');
       routes.set(r.resourceId, r);
+    }
+    for (const r of doc.services ?? []) {
+      if (r?.v !== version || !validSharingRoute(r, () => !r.guest && !r.retired)) throw Error('Invalid sharing vault route');
+      if (r.kind === 'shared-task' && !isOriginDiscoveryServiceRoute(r)) origins.push(r);
     }
   }
   const journal = createSharedTaskJournal(db);

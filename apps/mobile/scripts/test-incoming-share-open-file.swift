@@ -230,7 +230,7 @@ enum IncomingShareOpenFileTest {
       allowedInboxDir: inbox,
       maxCopyBytes: 5
     ) { _ in fatalError("Oversized file must not write snapshot") }
-    precondition(budgetOutcome == .failed("copy_budget_exceeded"))
+    precondition(budgetOutcome == .failed("file_too_large"))
 
     let spaceOutcome = IncomingShareOpenFileIntake.importFile(
       from: externalBig,
@@ -239,7 +239,7 @@ enum IncomingShareOpenFileTest {
       allowedInboxDir: inbox,
       availableBytes: { IncomingShareOpenFileIntake.minFreeBytes + 4 }
     ) { _ in fatalError("Low-space copy must not write snapshot") }
-    precondition(spaceOutcome == .failed("copy_budget_exceeded"))
+    precondition(spaceOutcome == .failed("no_space"))
 
     let slotFailInbox = inbox.appendingPathComponent("keep-on-slot-fail.txt")
     try Data("keep".utf8).write(to: slotFailInbox)

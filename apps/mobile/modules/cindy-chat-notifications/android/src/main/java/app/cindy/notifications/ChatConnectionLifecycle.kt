@@ -255,3 +255,25 @@ internal class ChatConnectionServiceState {
     }
   }
 }
+
+internal fun resolveChatSocketErrorCode(nestedCode: String?, topLevelCode: String?): String =
+  nestedCode?.takeIf { it.isNotBlank() } ?: topLevelCode?.takeIf { it.isNotBlank() } ?: ""
+
+internal fun isChatSocketAuthErrorCode(code: String?): Boolean {
+  val normalized = code ?: return false
+  return normalized.contains("AUTH", ignoreCase = true)
+    || normalized.contains("TOKEN", ignoreCase = true)
+    || normalized.contains("UNAUTH", ignoreCase = true)
+}
+
+internal fun handleChatSocketError(
+  errCode: String?,
+  token: String,
+  onAuthFailure: (String) -> Unit,
+  closeForReconnect: () -> Unit,
+) {
+  if (isChatSocketAuthErrorCode(errCode)) {
+    onAuthFailure(token)
+  }
+  closeForReconnect()
+}

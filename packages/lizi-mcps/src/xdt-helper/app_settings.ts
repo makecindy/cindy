@@ -15,7 +15,7 @@ export interface AppSettingsCallbacks {
 export function registerAppSettingsTools(registry: XdtHelperToolRegistry,
   callbacks: AppSettingsCallbacks, context: () => LiziMcpSessionContext): void {
   if (callbacks.navigationDeviceId) registry.register({ name: 'get_settings_link', category: 'settings',
-    description: '为需要用户操作的 Cindy 内部设置生成可点击入口。省略 page 列出真实设置页；传 page 和可选 query 定位设置搜索。返回的 Markdown 必须原样展示，不只说“设置→某页”，不编造菜单或连接器。链接绑定这台任务电脑，桌面直接打开，手机或另一台电脑通过已有远控权限打开目标电脑设置。仅导航，不修改设置，不表示连接完成。插件缺少或失效的授权应先用已发现的真实插件身份调用 connect_account，直接展示原生连接按钮；仅宿主确认没有支持的配置动作时才退回设置链接。',
+    description: '为 Cindy 应用级设置页生成可点击入口。单个伙伴的性格或工作规则请查 list_tools({key:"teammates.profile"}) 的客户端指引，勿用应用级个性化页代替。省略 page 列出真实设置页；传 page 和可选 query 定位设置搜索。返回的 Markdown 必须原样展示，不只说“设置→某页”，不编造菜单或连接器。链接绑定这台任务电脑，桌面直接打开，手机或另一台电脑通过已有远控权限打开目标电脑设置。仅导航，不修改设置，不表示连接完成。插件缺少或失效的授权应先用已发现的真实插件身份调用 connect_account，直接展示原生连接按钮；仅宿主确认没有支持的配置动作时才退回设置链接。',
     inputShape: { page: z.enum(TAB_IDS).optional(), query: z.string().trim().min(1).max(200).optional() },
     handler: async ({ page, query }) => {
       const caller = context();
