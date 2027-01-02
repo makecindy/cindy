@@ -91,7 +91,7 @@ async function fixture(platform: 'darwin' | 'win32' | 'linux' = 'darwin') {
         }>;
       }>('../../../../host/src/agent/windows-production-cutover');
       const win = await openWindowsCutover(source, await captureWindowsStartup(source, probes),
-        () => ({ assertCurrent, signal: alive.signal, close() { alive.abort(); } }));
+        () => ({ assertCurrent, settleLock() {}, signal: alive.signal, close() { alive.abort(); } }));
       dispose.push(win.release);
       return win.cutover;
     }

@@ -13,7 +13,7 @@ import { localWriterBoot, prepareRetirementCutover } from './retirement-coordina
 import { createDesktopScanner } from './profile-coexistence.js';
 import { admitHostProfile } from './handover-admission.js';
 import { once } from 'node:events';
-import { chmodSync, existsSync, lstatSync, realpathSync, unlinkSync, watch, type BigIntStats } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readdirSync, realpathSync, unlinkSync, watch, type BigIntStats } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
@@ -58,7 +58,39 @@ function registrationStamp(profile: string) {
 
 function sameLock(before: string, after: string) {
   const content = (row: string) => { const [dev, ino, size, , mtime] = row.split('/'); return [dev, ino, size, mtime].join('/'); };
-  return before === '-' || content(before) === content(after);
+  return before === '-' ? after.split('/')[2] === '0' : content(before) === content(after);
+}
+
+function takeRegistrationLock(profile: string) {
+  const status = settleLocalProfileMigrationLock(profile, BRAND_IDENTITY.dbFilePrefix);
+  if (status === 'busy') throw new AdmissionError('WRITER_STILL_RUNNING');
+  if (status !== 'acquired') throw new AdmissionError('HANDOVER_UNVERIFIED');
+}
+
+async function clearLeftoverJournal(profile: string) {
+  const leftovers = registrationNames.slice(1, 4);
+  const inode = (name: string) => lstatSync(join(profile, name), { bigint: true, throwIfNoEntry: false })?.ino;
+  const present = () => leftovers.filter(name => inode(name) !== undefined);
+  const found = present().length;
+  if (!found) return;
+  let heard = false, touched = false, report = () => {};
+  const watcher = watch(profile, { persistent: false }, (_, name) => {
+    if (name != null && leftovers.includes(name)) { heard = true; report(); }
+    else if (name == null || name !== registrationLock && (!kept.has(name) || kept.get(name) !== inode(name))) touched = true;
+  });
+  watcher.on('error', () => { touched = true; });
+  const kept = new Map(readdirSync(profile).map(name => [name, inode(name)]));
+  const before = lstatSync(profile, { bigint: true });
+  try {
+    takeRegistrationLock(profile);
+    const after = lstatSync(profile, { bigint: true });
+    if (present().length === found) return;
+    await new Promise<void>(resolve => {
+      let timer = setTimeout(resolve, 5_000);
+      report = () => { clearTimeout(timer); timer = setTimeout(resolve, 1_000); };
+    });
+    return heard && !touched ? { before, after } : undefined;
+  } finally { watcher.close(); }
 }
 
 export function monitorOriginalRegistration(profile: string, recovery?: WatchRecovery) {
@@ -105,13 +137,11 @@ export function monitorOriginalRegistration(profile: string, recovery?: WatchRec
       settleLock() {
         intact();
         lifetime.signal.throwIfAborted();
-        const [lock, journal, ...others] = initial.split('|');
-        if (journal !== '-') return;
-        if (settleLocalProfileMigrationLock(profile, BRAND_IDENTITY.dbFilePrefix) === 'busy')
-          throw new AdmissionError('WRITER_STILL_RUNNING');
+        takeRegistrationLock(profile);
         const settled = stamp();
+        const [lock, ...others] = initial.split('|');
         const [settledLock, ...settledOthers] = settled.split('|');
-        if (sameLock(lock, settledLock) && settledOthers.join('|') === [journal, ...others].join('|')) initial = settled;
+        if (sameLock(lock, settledLock) && settledOthers.join('|') === others.join('|')) initial = settled;
         else lose('registration-stamp');
         lifetime.signal.throwIfAborted();
       },
@@ -143,8 +173,13 @@ async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'a
   const socket = cutoverSocket(scope, endpoint.instanceId);
   const barrier = await acquireBarrier(lease.profile);
   let registration: ReturnType<typeof monitorOriginalRegistration> | undefined;
-  try { if (barrier) registration = monitorOriginalRegistration(lease.profile); }
-  catch (error) { await barrier?.release(); throw error; }
+  try {
+    if (barrier) {
+      await clearLeftoverJournal(lease.profile);
+      if (!lstatSync(join(lease.profile, registrationLock), { bigint: true, throwIfNoEntry: false })) takeRegistrationLock(lease.profile);
+      registration = monitorOriginalRegistration(lease.profile);
+    }
+  } catch (error) { await barrier?.release(); throw error; }
   const signal = barrier && registration && AbortSignal.any([barrier.signal, registration.signal]);
   const assertCurrent = () => {
     signal?.throwIfAborted();
@@ -374,8 +409,11 @@ export async function captureCutoverStartup(profile: string, requested = false, 
       if (requested) throw new AdmissionError('HANDOVER_UNVERIFIED');
       return;
     }
-    try { return { windows: await captureWindowsStartup(profile, windows.ports) }; }
-    catch (error) { throw error instanceof AdmissionError ? error : new AdmissionError('HANDOVER_UNVERIFIED'); }
+    try {
+      const startup = await captureWindowsStartup(profile, windows.ports);
+      await clearLeftoverJournal(profile);
+      return { windows: startup };
+    } catch (error) { throw error instanceof AdmissionError ? error : new AdmissionError('HANDOVER_UNVERIFIED'); }
   }
   return captureDefaultStartup(profile, requested);
 }
@@ -406,12 +444,14 @@ async function captureDefaultStartup(profile: string, requested: boolean) {
   }
   if (process.platform !== 'darwin') throw new AdmissionError('HANDOVER_UNVERIFIED');
   const retired = readDesktopRetirement(profile);
+  const cleared = await clearLeftoverJournal(profile);
   const registered = registrationStamp(profile);
   const boot = await localWriterBoot();
   resolveHomeDir();
   const before = await userProcessTable(profile);
   const scope = cutoverScope(profile);
-  const stamp = lstatSync(profile, { bigint: true });
+  const current = lstatSync(profile, { bigint: true });
+  const stamp = cleared?.after.ctimeNs === current.ctimeNs ? cleared.before : current;
   const started = await execFile('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { timeout: 4000, env: { LC_ALL: 'C' } });
   const match = /\bsec\s*=\s*(\d+)\s*,/.exec(started.stdout);
   if (!match || !stamp.isDirectory()) throw new AdmissionError('HANDOVER_UNVERIFIED');

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import fs, { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type FSWatcher } from 'node:fs';
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type FSWatcher } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import Database from 'better-sqlite3';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
 import { settleLocalProfileMigrationLock, withLocalProfileMigrationStartupBarrier } from '../../../desktop/src/main/localProfileDataMigration.js';
@@ -123,8 +124,8 @@ test('letting the placeholder go on purpose is not reported as a loss', onMac, a
   assert.deepEqual(losses, []);
 });
 
-test('registration watches are rebuilt after the watch service returns and notice the next change', { timeout: 15_000 }, async t => {
-  const { service, monitor, emit, losses } = registration(t);
+for (const change of ['a desktop taking the lock', 'the lock file itself changing'] as const) test(`registration watches are rebuilt after the watch service returns and notice ${change}`, { timeout: 15_000 }, async t => {
+  const { file, service, monitor, emit, losses } = registration(t);
   const before = service.open.size;
   const first = service.opened;
   service.stop();
@@ -139,8 +140,14 @@ test('registration watches are rebuilt after the watch service returns and notic
   assert.equal(losses.length, 0);
   emit(registrationName);
   monitor.assertCurrent();
-  emit(registrationName + '-journal');
-  assert.deepEqual(losses, [{ place: 'registration-change', detail: registrationName + '-journal' }]);
+  if (change === 'the lock file itself changing') {
+    writeFileSync(file, 'changed');
+    emit(registrationName);
+    assert.deepEqual(losses, [{ place: 'registration-stamp' }]);
+  } else {
+    emit(registrationName + '-journal');
+    assert.deepEqual(losses, [{ place: 'registration-change', detail: registrationName + '-journal' }]);
+  }
 });
 
 for (const lock of ['missing', 'left by a desktop'] as const) {
@@ -173,17 +180,65 @@ for (const lock of ['missing', 'left by a desktop'] as const) {
   });
 }
 
-test('a desktop holding the local data lock stops the Host from taking it', { timeout: 15_000 }, async t => {
+for (const when of ['before', 'after'] as const) test(`a desktop that took the local data lock ${when} the watch started stops the Host from taking it`, { timeout: 15_000 }, t => {
   const profile = profileDirectory(t);
   const db = new DatabaseSync(join(profile, registrationName));
-  t.after(() => db.close());
+  let monitor: ReturnType<typeof monitorOriginalRegistration> | undefined;
+  try {
+    if (when === 'before') db.exec('BEGIN IMMEDIATE');
+    monitor = monitorOriginalRegistration(profile);
+    if (when === 'after') db.exec('BEGIN IMMEDIATE');
+    assert.equal(existsSync(join(profile, registrationName + '-journal')), true);
+    assert.throws(monitor.settleLock, { code: 'WRITER_STILL_RUNNING' });
+  } finally {
+    monitor?.close();
+    db.close();
+  }
+});
+
+const otherProcess = {
+  nothing: '',
+  'a new file': `fs.writeFileSync('new.json', '{}')`,
+  'a file that comes and goes': `fs.writeFileSync('brief.json', '{}'); fs.unlinkSync('brief.json')`,
+  'a replaced file': `fs.writeFileSync('next.json', '{}'); fs.renameSync('next.json', 'settings.json')`,
+  'a removed file': `fs.unlinkSync('settings.json')`,
+};
+for (const [change, script] of Object.entries(otherProcess)) test(`clearing a killed desktop's lock hides only its own trace: another process changes ${change}`, onMac, async t => {
+  const profile = profileDirectory(t);
+  writeFileSync(join(profile, 'settings.json'), '{}');
+  await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+  writeFileSync(join(profile, registrationName), '');
+  writeFileSync(join(profile, registrationName + '-journal'), Buffer.alloc(512));
+  // real-wait: FSEvents may still be reporting the files this test just made
+  await delay(1_500);
+  const before = lstatSync(profile, { bigint: true }).ctimeNs;
+  let changes = 0;
+  const exec = Database.prototype.exec;
+  t.mock.method(Database.prototype, 'exec', function (this: Database.Database, sql: string) {
+    if (script && sql === 'BEGIN IMMEDIATE' && this.name.endsWith(registrationName) && !changes++)
+      assert.equal(spawnSync(process.execPath, ['-e', script], { cwd: profile }).status, 0);
+    return exec.call(this, sql);
+  });
+  const startup = await captureCutoverStartup(profile, true);
+  assert.ok(startup && 'revision' in startup);
+  assert.equal(changes, script ? 1 : 0);
+  assert.equal(existsSync(join(profile, registrationName + '-journal')), false);
+  const after = lstatSync(profile, { bigint: true }).ctimeNs;
+  assert.notEqual(after, before);
+  assert.equal(startup.revision, String(script ? after : before));
+});
+
+for (const problem of ['is damaged', 'cannot be created'] as const) test(`the Host does not take over while the local data lock ${problem}`, {
+  skip: problem === 'cannot be created' && (process.platform === 'win32' || process.getuid?.() === 0), timeout: 15_000,
+}, t => {
+  const profile = profileDirectory(t);
+  const file = join(profile, registrationName);
+  if (problem === 'is damaged') writeFileSync(file, 'not a database'.repeat(100));
+  else chmodSync(profile, 0o500);
   const monitor = monitorOriginalRegistration(profile);
-  t.after(() => monitor.close());
-  const { lost } = losing(monitor.signal);
-  db.exec('BEGIN IMMEDIATE');
-  assert.throws(monitor.settleLock, { code: 'WRITER_STILL_RUNNING' });
-  await lost();
-  db.exec('ROLLBACK');
+  try { assert.throws(monitor.settleLock, { code: 'HANDOVER_UNVERIFIED' }); }
+  finally { monitor.close(); chmodSync(profile, 0o700); }
+  assert.equal(existsSync(file), problem === 'is damaged');
 });
 
 test('a registration changed while the watches are down loses the profile', { timeout: 15_000 }, async t => {

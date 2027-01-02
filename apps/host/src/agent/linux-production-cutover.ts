@@ -7,10 +7,8 @@ import { recordedFileKey, retiredWriterPath, retirementFileKey, sharedRetirement
 import { accessSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, watch } from 'node:fs';
 import { basename, join } from 'node:path';
 import { AdmissionError, withUnadoptedProfile } from '@cindy/maker-core/handover-gate';
-import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { linuxCutoverPaths, ownedDirectory, publishLinuxRecord, readLinuxCutover, readLinuxRecord, recordedDirectory, type LinuxPaths } from '../../../desktop/src/main/linuxCutoverBinding.js';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
-import { settleLocalProfileMigrationLock } from '../../../desktop/src/main/localProfileDataMigration.js';
 import { captureDirIdentity } from '../device-link/fsDomainKey.js';
 import { resolveHostAppDataDir, resolveHostRegion } from '../profile-path.mjs';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
@@ -183,8 +181,6 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
           publishLinuxRecord(closedRecord, { receipt: receipt.id, ctime: sealedAt, pluginImport });
         }
         assertCurrent();
-        if (settleLocalProfileMigrationLock(paths.target, BRAND_IDENTITY.dbFilePrefix) === 'busy')
-          throw new AdmissionError('WRITER_STILL_RUNNING');
         importedProfile = undefined;
         admitted = true;
       },

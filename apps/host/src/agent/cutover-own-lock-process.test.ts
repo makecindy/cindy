@@ -135,18 +135,22 @@ function startHost(env: Profile) {
     },
     async stopsByItself() {
       // real-wait: bounds how long the separate Host process may take to stop.
-      const [code] = await Promise.race([exited, delay(30_000, [undefined], { ref: false })]);
-      assert.equal(code, 1, log());
+      assert.ok(await Promise.race([exited, delay(30_000, undefined, { ref: false })]), log());
+      assert.match(log(), /profile ownership lost \{\s+place: 'registration-change',\s+detail: '[^']+-journal'/);
     },
   };
 }
 
-async function desktopTakesTheLock(profile: string) {
+async function desktopTakesTheLock(profile: string, killed = false) {
   const desktop = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', `
     import { withLocalProfileMigrationStartupBarrier } from '../desktop/src/main/localProfileDataMigration.ts';
-    await withLocalProfileMigrationStartupBarrier(${JSON.stringify(profile)}, 'cindy', () => {});
+    await withLocalProfileMigrationStartupBarrier(${JSON.stringify(profile)}, 'cindy', () => {
+      if (${killed}) process.kill(process.pid, 'SIGKILL');
+    });
   `], { cwd: hostDir, stdio: ['ignore', 'inherit', 'inherit'] });
-  assert.deepEqual(await once(desktop, 'exit'), [0, null]);
+  const [code] = await once(desktop, 'exit');
+  assert.equal(code === 0, !killed);
+  assert.equal(fs.existsSync(path.join(profile, LOCK + '-journal')), killed);
 }
 
 test('an account that took over the local data keeps the Host running across restarts and account changes, and a desktop taking the lock still stops it', realHost, async context => {
@@ -201,6 +205,23 @@ const adoptedTask = (profile: string) => {
   const db = createBetterSqliteDatabase(database(profile), { readonly: true, fileMustExist: true });
   try { return db.prepare("SELECT title FROM sessions WHERE id='before-login'").get(); } finally { db.close(); }
 };
+async function finished(profile: string) {
+  assert.equal((await adopt(profile)).kind, 'adopted');
+  return () => assert.deepEqual(adoptedTask(profile), { title: 'Before login' });
+}
+
+async function turnedDown(profile: string) {
+  const pending = database(profile) + '.local-profile-copy-pending';
+  const assertKept = await finished(profile);
+  fs.writeFileSync(record(profile), JSON.stringify({ status: 'declined', decidedAt: 1 }));
+  fs.writeFileSync(pending, JSON.stringify({ version: 1, attemptId: 'interrupted', phase: 'published' }));
+  return () => {
+    assertKept();
+    assert.equal(fs.existsSync(pending), false);
+    assert.equal(JSON.parse(fs.readFileSync(record(profile), 'utf8')).status, 'declined');
+  };
+}
+
 const interrupted = {
   'a takeover stopped halfway'(profile: string) {
     fs.mkdirSync(path.dirname(record(profile)), { recursive: true });
@@ -237,11 +258,18 @@ const interrupted = {
   },
 };
 
-for (const [state, prepare] of Object.entries(interrupted)) {
-  test(`the Host finishes ${state} and keeps running`, realHost, async context => {
+for (const [state, prepare, desktopKilled] of [
+  ...Object.entries(interrupted).map(([state, prepare]) => [state, prepare, false] as const),
+  ['a takeover stopped halfway', interrupted['a takeover stopped halfway'], true] as const,
+  ['a finished takeover', finished, true] as const,
+  ['a takeover that was turned down after its database was in place', turnedDown, false] as const,
+]) {
+  test(`the Host settles ${state}${desktopKilled ? ', left with the lock of a desktop that was killed,' : ''} and keeps running`, realHost, async context => {
     const env = await localProfile(context);
+    if (desktopKilled) await desktopTakesTheLock(env.profile);
     const assertFinished = await prepare(env.profile);
     await takeOver(env.profile);
+    if (desktopKilled) await desktopTakesTheLock(env.profile, true);
     const host = startHost(env);
     await host.keepsRunning(OWNER);
     assertFinished();
