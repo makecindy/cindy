@@ -279,6 +279,73 @@ describe('ToolUseIdRewriteTransform', () => {
     expect(text.replace('Bash_210_dup2', 'Bash_210')).toBe(SSE_BODY);
   });
 
+  it('deduplicates a multiline tool start once and preserves interleaved SSE fields', async () => {
+    const body =
+      'event: content_block_start\r\n' +
+      'data: {"type":"content_block_start","index":1,\r\n' +
+      ': heartbeat\nid: 42\r\n' +
+      'data:"content_block":{"type":"tool_use","id":"Bash_210","name":"Bash","input":{}}}\r\n\n';
+    const rewriter = new ToolUseIdDedupeRewriter(new Set(['Bash_210']));
+    const out = await runTransform(Array.from(Buffer.from(body), byte => Buffer.from([byte])), rewriter);
+    const lines = out.toString().split(/\r?\n/);
+    expect(lines.filter(line => !line.startsWith('data:'))).toEqual([
+      'event: content_block_start', ': heartbeat', 'id: 42', '', '',
+    ]);
+    const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5)).join('\n');
+    expect(JSON.parse(data)).toEqual({
+      type: 'content_block_start', index: 1,
+      content_block: { type: 'tool_use', id: 'Bash_210_dup2', name: 'Bash', input: {} },
+    });
+    expect(rewriter.renameCount).toBe(1);
+  });
+
+  it('emits adjacent LF events at each lone CR separator before EOF', () => {
+    const start = (id: string, index: number) => sseToolUseStart(id, 'Bash', index).replace(/\n$/, '\r');
+    const transform = new ToolUseIdRewriteTransform(new ToolUseIdDedupeRewriter(new Set(['Bash_210'])));
+    const output: Buffer[] = [];
+    transform.on('data', chunk => output.push(chunk));
+    transform.write(start('Bash_210', 1) + start('Bash_210', 2));
+    expect(Buffer.concat(output).toString()).toBe(start('Bash_210_dup2', 1) + start('Bash_210_dup3', 2));
+    transform.end();
+  });
+
+  it('preserves CR line endings without treating a split CRLF as a blank line', async () => {
+    const start = sseToolUseStart('Bash_210').replaceAll('\n', '\r');
+    const multiline = start.replace(',"content_block"', ',\r\ndata: "content_block"');
+    const rewriter = new ToolUseIdDedupeRewriter(new Set(['Bash_210']));
+    const out = await runTransform(Array.from(Buffer.from(multiline), byte => Buffer.from([byte])), rewriter);
+    expect(out.toString()).toBe(start.replace('Bash_210', 'Bash_210_dup2'));
+  });
+
+  it('observes a fresh multiline ID before a later call without changing the first event', async () => {
+    const fresh = sseToolUseStart('Bash_210').replace('{"type"', '{\ndata: "type"');
+    const later = sseToolUseStart('Bash_210', 'Bash', 2);
+    const out = await runTransform([Buffer.from(fresh + later)], new ToolUseIdDedupeRewriter(new Set()));
+    expect(out.toString()).toBe(fresh + sseToolUseStart('Bash_210_dup2', 'Bash', 2));
+  });
+
+  it('does not reserve an ID from an invalid event with a valid first data line', async () => {
+    const valid = sseToolUseStart('Bash_210');
+    const invalid = valid.replace('\n\n', '\ndata: broken\n\n');
+    const out = await runTransform([Buffer.from(invalid + valid)], new ToolUseIdDedupeRewriter(new Set()));
+    expect(out.toString()).toBe(invalid + valid);
+  });
+
+  it('passes an oversized event through until its blank line and rewrites the next event before EOF', () => {
+    const rewriter = new ToolUseIdDedupeRewriter(new Set(['Bash_210']));
+    const transform = new ToolUseIdRewriteTransform(rewriter);
+    const output: Buffer[] = [];
+    transform.on('data', chunk => output.push(chunk));
+    const event = sseToolUseStart('Bash_210');
+    const chunks = [Buffer.from('data: {\n'), Buffer.alloc(4 * 1024 * 1024, 0x20), Buffer.from('\n' + event)];
+    for (const chunk of chunks) transform.write(chunk);
+    expect(Buffer.concat(output).equals(Buffer.concat(chunks))).toBe(true);
+    output.length = 0;
+    transform.write(event);
+    expect(Buffer.concat(output).toString()).toBe(sseToolUseStart('Bash_210_dup2'));
+    transform.end();
+  });
+
   it('无撞车时整流字节透传(与原流逐字节一致)', async () => {
     const rewriter = new ToolUseIdDedupeRewriter(new Set(['Edit_999']));
     const out = await runTransform([Buffer.from(SSE_BODY, 'utf8')], rewriter);
