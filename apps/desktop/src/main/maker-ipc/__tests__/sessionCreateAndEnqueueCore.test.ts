@@ -1658,7 +1658,87 @@ describe('runSessionCreateAndEnqueue', () => {
       'model-groups:resolve',
       'model-groups:bind-session',
       'maker:create-session',
+      'model-groups:unbind-session',
     ]);
+    expect(dispatchLocal).toHaveBeenCalledWith('model-groups:unbind-session', [
+      { sessionId: 'session-atomic-2' },
+    ]);
+  });
+
+  it('rolls back prebound model-group binding when deferred creation or enqueue fails, but skips rollback after owner change', async () => {
+    const deleteUnsentSession = vi.fn(async () => undefined);
+    const unbindModelGroupSession = vi.fn(async () => undefined);
+    const route = {
+      outcome: 'routed' as const,
+      decisionId: 'dec-rollback',
+      route: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:test:engine',
+        model: 'dsh-v1',
+        accountId: 'acct-b',
+      },
+    };
+    const request = baseRequest({
+      id: 'session-rollback-prebound',
+      agentKind: 'acp',
+      model: 'dsh-v1',
+      providerId: 'acp-plugin:test:engine',
+      modelRoute: { routeId: 'daily', isSourceRoute: false },
+    });
+
+    const deferredRequest = baseRequest({
+      id: 'session-rollback-prebound-deferred',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      modelRoute: { routeId: 'daily', isSourceRoute: false },
+    });
+    const deferredRoute = {
+      outcome: 'routed' as const,
+      decisionId: 'dec-rollback-deferred',
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      },
+    };
+    const deferredFailPorts = makePorts({
+      resolveModelGroup: vi.fn(async () => deferredRoute),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: vi.fn(async () => { throw new Error('unbind best effort'); }),
+      prepareDeferredSession: vi.fn(async () => { throw new Error('prepare failed'); }),
+    });
+    await expect(runSessionCreateAndEnqueue(deferredRequest, deferredFailPorts)).rejects.toThrow('prepare failed');
+    expect(deferredFailPorts.unbindModelGroupSession).toHaveBeenCalledExactlyOnceWith('session-rollback-prebound-deferred');
+
+    const enqueueFailPorts = makePorts({
+      resolveModelGroup: vi.fn(async () => route),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession,
+      applyModelGroupBinding: vi.fn(async () => undefined),
+      deleteUnsentSession,
+      enqueueInput: vi.fn(async () => { throw new Error('enqueue failed'); }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, enqueueFailPorts)).rejects.toThrow('enqueue failed');
+    expect(deleteUnsentSession).toHaveBeenCalledExactlyOnceWith('session-rollback-prebound');
+    expect(unbindModelGroupSession).toHaveBeenCalledExactlyOnceWith('session-rollback-prebound');
+
+    let ownerCurrent = true;
+    const ownerChangedUnbind = vi.fn(async () => undefined);
+    const ownerChangedPorts = makePorts({
+      assertOwnerCurrent: () => {
+        if (!ownerCurrent) throw new Error('[OWNER_CHANGED] switched');
+      },
+      resolveModelGroup: vi.fn(async () => route),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: ownerChangedUnbind,
+      createSession: vi.fn(async () => {
+        ownerCurrent = false;
+        throw new Error('create failed after owner switch');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, ownerChangedPorts)).rejects.toThrow('create failed after owner switch');
+    expect(ownerChangedUnbind).not.toHaveBeenCalled();
   });
 
   it('forwards routed modelGroup into create-session and deferred payloads so session creation logs model-group provenance accurately', async () => {
