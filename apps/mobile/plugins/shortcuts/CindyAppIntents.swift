@@ -51,6 +51,18 @@ private func mapBridgeError(_ error: Error) -> CindyShortcutIntentError {
   if let intentError = error as? CindyShortcutIntentError {
     return intentError
   }
+  if let queryError = error as? CindyShortcutQueryError {
+    switch queryError {
+    case .deviceLocked: return .deviceLocked
+    case .notSignedIn: return .notSignedIn
+    case .timedOut: return .timedOut
+    case .failed(let message):
+      return .failed(message.isEmpty ? localizedString("Could not complete the request.") : message)
+    }
+  }
+  if error is CancellationError {
+    return .timedOut
+  }
   if let attachmentError = error as? CindyShortcutsStore.AttachmentError {
     switch attachmentError {
     case .tooManyFiles: return .tooManyAttachments
@@ -454,47 +466,36 @@ struct GetTaskStatusIntent: AppIntent {
   }
 
   func perform() async throws -> some IntentResult & ReturnsValue<CindyTaskStatusEntity> & ProvidesDialog {
-    if refreshLive {
-      if let live = try? await CindyShortcutsBridge.shared.performBackgroundRequest(
-        kind: "get_task_status",
-        payload: ["refreshLive": true],
-        timeoutSeconds: 12
-      ), (live["ok"] as? Bool) == true {
-        let waiting = (live["waitingCount"] as? Int) ?? 0
-        let unread = (live["unreadCount"] as? Int) ?? 0
-        let running = (live["runningCount"] as? Int) ?? 0
-        let topTitle = live["topTaskTitle"] as? String
-        let topLink = (live["topTaskLink"] as? String).flatMap(URL.init(string:))
-        let summary = (live["summary"] as? String)
-          ?? Self.formatSummary(waiting: waiting, unread: unread, running: running, topTitle: topTitle, topDevice: live["topTaskDeviceName"] as? String)
-        let entity = CindyTaskStatusEntity(
-          summary: summary,
-          waitingCount: waiting,
-          unreadCount: unread,
-          runningCount: running,
-          topTaskTitle: topTitle,
-          topTaskLink: topLink
+    let resolved: CindyShortcutResolvedTaskStatus?
+    do {
+      resolved = try await CindyShortcutsQueryResolver.resolveTaskStatus(refreshLive: refreshLive) {
+        kind, payload, timeoutSeconds in
+        try await CindyShortcutsBridge.shared.performBackgroundRequest(
+          kind: kind,
+          payload: payload,
+          timeoutSeconds: timeoutSeconds
         )
-        CindyShortcutResultCache.shared.store(entity)
-        return .result(value: entity, dialog: IntentDialog(stringLiteral: summary))
       }
+    } catch {
+      throw mapBridgeError(error)
     }
 
-    if let cached = CindyShortcutsStore.loadCachedTaskStatus() {
-      let summary = Self.formatSummary(
-        waiting: cached.waitingCount,
-        unread: cached.unreadCount,
-        running: cached.runningCount,
-        topTitle: cached.topTaskTitle,
-        topDevice: cached.topTaskDeviceName
-      )
+    if let resolved {
+      let summary = resolved.summary
+        ?? Self.formatSummary(
+          waiting: resolved.waitingCount,
+          unread: resolved.unreadCount,
+          running: resolved.runningCount,
+          topTitle: resolved.topTaskTitle,
+          topDevice: resolved.topTaskDeviceName
+        )
       let entity = CindyTaskStatusEntity(
         summary: summary,
-        waitingCount: cached.waitingCount,
-        unreadCount: cached.unreadCount,
-        runningCount: cached.runningCount,
-        topTaskTitle: cached.topTaskTitle,
-        topTaskLink: cached.topTaskLink.flatMap(URL.init(string:))
+        waitingCount: resolved.waitingCount,
+        unreadCount: resolved.unreadCount,
+        runningCount: resolved.runningCount,
+        topTaskTitle: resolved.topTaskTitle,
+        topTaskLink: resolved.topTaskLink.flatMap(URL.init(string:))
       )
       CindyShortcutResultCache.shared.store(entity)
       return .result(value: entity, dialog: IntentDialog(stringLiteral: summary))
@@ -568,35 +569,30 @@ struct GetSubscriptionQuotaIntent: AppIntent {
 
   func perform() async throws -> some IntentResult & ReturnsValue<CindyQuotaSummaryEntity> & ProvidesDialog {
     let requestedId = (computer?.id != CindyComputerEntity.autoID) ? computer?.id : nil
-
-    if refreshLive {
-      var payload: [String: Any] = ["refreshLive": true]
-      if let requestedId, !requestedId.isEmpty {
-        payload["deviceId"] = requestedId
-      }
-      if let live = try? await CindyShortcutsBridge.shared.performBackgroundRequest(
-        kind: "get_quota_summary",
-        payload: payload,
-        timeoutSeconds: 12
-      ), (live["ok"] as? Bool) == true, let summary = live["summary"] as? String {
-        let entity = CindyQuotaSummaryEntity(
-          summary: summary,
-          computerName: (live["computerName"] as? String) ?? localizedString("Computer"),
-          lowestRemainingPercent: live["lowestRemainingPercent"] as? Int,
-          todayTokens: live["todayTokens"] as? String
+    let resolved: CindyShortcutResolvedQuota?
+    do {
+      resolved = try await CindyShortcutsQueryResolver.resolveSubscriptionQuota(
+        requestedDeviceId: requestedId,
+        refreshLive: refreshLive
+      ) { kind, payload, timeoutSeconds in
+        try await CindyShortcutsBridge.shared.performBackgroundRequest(
+          kind: kind,
+          payload: payload,
+          timeoutSeconds: timeoutSeconds
         )
-        CindyShortcutResultCache.shared.store(entity)
-        return .result(value: entity, dialog: IntentDialog(stringLiteral: summary))
       }
+    } catch {
+      throw mapBridgeError(error)
     }
 
-    if let reading = CindyShortcutsStore.loadCachedQuota(deviceId: requestedId) {
-      let summary = Self.formatReading(reading)
+    if let resolved {
+      let summary = resolved.summary ?? resolved.cachedReading.map(Self.formatReading)
+        ?? localizedString("No quota data available yet. Open Cindy while your computer is online to sync.")
       let entity = CindyQuotaSummaryEntity(
         summary: summary,
-        computerName: reading.computerName,
-        lowestRemainingPercent: CindyShortcutsStore.lowestSubscriptionPercent(from: reading),
-        todayTokens: reading.todayTokens.map(CindyShortcutsStore.formatCompactTokens)
+        computerName: resolved.computerName ?? localizedString("Computer"),
+        lowestRemainingPercent: resolved.lowestRemainingPercent,
+        todayTokens: resolved.todayTokens
       )
       CindyShortcutResultCache.shared.store(entity)
       return .result(value: entity, dialog: IntentDialog(stringLiteral: summary))
