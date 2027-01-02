@@ -1014,7 +1014,9 @@ for (const [kind, limits, raisedLimits] of [
     const startedAt = limited.startedAt;
     assert.equal(f.live.sent.length, 1);
 
-    assert.equal((await f.set('Revised objective')).status, 200);
+    assert.equal((await f.set('Revised objective', {
+      maxTurns: null, budgetTokens: null, noProgressLimit: 3,
+    })).status, 200);
     const afterReSet = (await f.read()).body.result;
     assert.equal(afterReSet.objective, 'Revised objective');
     assert.equal(afterReSet.status, 'budgetLimited');
@@ -1061,6 +1063,21 @@ for (const status of ['paused', 'blocked']) {
     }
     assert.equal((await f.read()).body.result.status, status);
 
+    if (status === 'paused') {
+      assert.equal((await f.set('Revised paused objective', {
+        maxTurns: null, budgetTokens: 1000, noProgressLimit: 3,
+      })).status, 200);
+      const edited = (await f.read()).body.result;
+      assert.equal(edited.objective, 'Revised paused objective');
+      assert.equal(edited.status, 'paused');
+      assert.equal(edited.maxTurns, 5);
+      assert.equal(edited.budgetTokens, 1000);
+      assert.equal(edited.turnsUsed, 1);
+      assert.equal(edited.tokensUsed, 80);
+      assert.equal(edited.startedAt, startedAt);
+      assert.equal(f.live.sent.length, 1);
+    }
+
     assert.equal((await f.set('Continued objective')).status, 200);
     const resumed = (await f.read()).body.result;
     assert.equal(resumed.objective, 'Continued objective');
@@ -1069,7 +1086,7 @@ for (const status of ['paused', 'blocked']) {
     assert.equal(resumed.tokensUsed, 80);
     assert.equal(resumed.startedAt, startedAt);
     assert.equal(resumed.maxTurns, 5);
-    assert.equal(resumed.budgetTokens, 500);
+    assert.equal(resumed.budgetTokens, status === 'paused' ? 1000 : 500);
   });
 }
 
