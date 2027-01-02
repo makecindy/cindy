@@ -369,7 +369,7 @@ export function TaskTagsPanel({
   const motion = useSharedValue({ from: -1, count: 0 });
   const dragY = useSharedValue(0);
   const dragScroll = useSharedValue(0);
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [viewportHeight, setViewportHeight] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
@@ -412,6 +412,9 @@ export function TaskTagsPanel({
       cancelAnimation(dragY);
     };
   }, [tags, target, expanded, blocked]);
+  useLayoutEffect(() => {
+    if (dragFrame.current !== null) cancelDrag();
+  }, [windowWidth, windowHeight, insets.top, insets.bottom, viewportHeight]);
   useEffect(() => {
     scrollOffset.current = 0;
     setScrollY(0);
@@ -626,7 +629,7 @@ export function TaskTagsPanel({
     if (busy || blocked) return;
     const expectedOrder = tags.map((tag) => tag.id);
     const from = expectedOrder.indexOf(tagId);
-    drag.current = {
+    const active = {
       id: tagId,
       from,
       to: from,
@@ -637,15 +640,15 @@ export function TaskTagsPanel({
       top: 0,
       height: 0,
     };
+    drag.current = active;
     setDraggedId(tagId);
     motion.value = { from, count: expectedOrder.length };
     dragY.value = 0;
     dragScroll.value = 0;
     viewportRef.current?.measureInWindow((_x, y, _width, height) => {
-      if (drag.current) {
-        drag.current.top = y;
-        drag.current.height = height;
-      }
+      if (drag.current !== active) return;
+      active.top = y;
+      active.height = height;
     });
     dragFrame.current = requestAnimationFrame(trackDrag);
   }

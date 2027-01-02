@@ -12,6 +12,13 @@ vi.mock("@/session/SessionContextHeader", () => ({
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   compact: null as any,
+  window: { height: 800, width: 400 },
+  measure: vi.fn(),
+  pans: [] as Array<{
+    onStart(event: { absoluteY: number }): void;
+    onFinalize(event: { translationY: number; absoluteY: number }, success: boolean): void;
+  }>,
+  settle: null as ((finished: boolean) => void) | null,
   input: null as any,
   onCatalog: null as any,
   context: {
@@ -22,7 +29,10 @@ const h = vi.hoisted(() => ({
   },
 }));
 vi.mock("react-native", () => ({
-  View: ({ children }: any) => <div>{children}</div>,
+  View: ({ children, ref }: any) => {
+    React.useImperativeHandle(ref, () => ({ measureInWindow: h.measure }));
+    return <div>{children}</div>;
+  },
   ScrollView: ({ children }: any) => <div>{children}</div>,
   Pressable: ({ children, onPress, disabled, accessibilityLabel }: any) => (
     <button
@@ -33,7 +43,7 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  useWindowDimensions: () => ({ height: 800, width: 400 }),
+  useWindowDimensions: () => h.window,
 }));
 vi.mock("@/components/MobilePrimitives", () => ({
   ScreenBackButton: ({ onPress, testID }: any) => (
@@ -52,17 +62,28 @@ vi.mock("@/components/AppText", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({
   default: { View: ({ children }: any) => <div>{children}</div> },
-  useSharedValue: (value: any) => ({ value }),
+  useSharedValue: (value: any) => React.useRef({ value }).current,
   useAnimatedStyle: () => ({}),
   runOnJS: (fn: any) => fn,
-  withTiming: (v: any) => v,
+  Easing: { bezier: vi.fn() },
+  withTiming: (value: number, _options: unknown, done: (finished: boolean) => void) => {
+    h.settle = done;
+    return value;
+  },
   cancelAnimation: vi.fn(),
   ReduceMotion: { System: "system" },
 }));
 vi.mock("@/platform/gestureHandler", () => {
-  const builder: any = new Proxy({}, { get: () => () => builder });
   return {
-    Gesture: { Pan: () => builder },
+    Gesture: { Pan: () => {
+      const handlers: any = {};
+      h.pans.push(handlers);
+      const builder: any = new Proxy({}, { get: (_, key) => (value: unknown) => {
+        handlers[key] = value;
+        return builder;
+      } });
+      return builder;
+    } },
     GestureDetector: ({ children }: any) => children,
   };
 });
@@ -190,6 +211,10 @@ const render = async () =>
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   resetTaskTagCatalogCache();
+  h.window = { height: 800, width: 400 };
+  h.measure.mockReset();
+  h.pans.length = 0;
+  h.settle = null;
   onExpandedChange.mockClear();
   h.context.status = "online";
   h.context.connectionEpoch = 1;
@@ -198,7 +223,69 @@ beforeEach(() => {
   node = document.createElement("div");
   root = createRoot(node);
 });
-afterEach(() => act(() => root.unmount()));
+afterEach(() => {
+  act(() => root.unmount());
+  vi.useRealTimers();
+});
+
+const renderDraggableTags = () => act(async () => root.render(
+  <TaskTagsPanel session={session} expanded onExpandedChange={onExpandedChange} />,
+));
+
+async function mountDraggableTags() {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  const tags = Array.from({ length: 7 }, (_, i) => ({ ...tag, id: String(i), name: String(i) }));
+  h.invoke.mockResolvedValue({ tags, sessions: [] });
+  await renderDraggableTags();
+  h.invoke.mockClear();
+  return h.pans[2]!;
+}
+
+it("cancels a tag edge scroll when a split window grows under the finger", async () => {
+  h.window = { width: 800, height: 372 };
+  const pan = await mountDraggableTags();
+  h.measure.mockImplementation(measure => measure(0, 180, 600, 132));
+  act(() => pan.onStart({ absoluteY: 290 }));
+  h.window = { width: 800, height: 840 };
+  await renderDraggableTags();
+  await act(async () => {
+    vi.advanceTimersByTime(80);
+    pan.onFinalize({ translationY: 0, absoluteY: 290 }, true);
+    h.settle?.(true);
+  });
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it("ignores the old viewport measurement after starting another tag drag", async () => {
+  const pan = await mountDraggableTags();
+  act(() => pan.onStart({ absoluteY: 290 }));
+  const stale = h.measure.mock.calls[0]![0];
+  act(() => pan.onFinalize({ translationY: 0, absoluteY: 290 }, false));
+  act(() => pan.onStart({ absoluteY: 290 }));
+  await act(async () => {
+    h.measure.mock.calls[1]![0](0, 180, 360, 308);
+    stale(0, 180, 360, 132);
+    vi.advanceTimersByTime(80);
+    pan.onFinalize({ translationY: 0, absoluteY: 290 }, true);
+    h.settle?.(true);
+  });
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it("keeps a completed one-row drop if layout changes while the drop animation settles", async () => {
+  const pan = await mountDraggableTags();
+  act(() => pan.onStart({ absoluteY: 290 }));
+  act(() => pan.onFinalize({ translationY: 44, absoluteY: 334 }, true));
+  h.window = { width: 800, height: 400 };
+  await renderDraggableTags();
+  await act(async () => h.settle?.(true));
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(h.invoke.mock.calls[0]![2][0]).toEqual({
+    action: "reorder",
+    expectedOrder: ["0", "1", "2", "3", "4", "5", "6"],
+    tagIds: ["0", "1", "3", "2", "4", "5", "6"],
+  });
+});
 it("shows busy without marking the host offline and retries only when requested", async () => {
   h.invoke.mockRejectedValueOnce(Object.assign(new Error('queue full'), { code: 'BACKPRESSURE' }));
   await render();
