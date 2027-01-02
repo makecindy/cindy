@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { CHAT_REACTION_EMOJIS, type ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
@@ -67,11 +67,12 @@ export function BotGroupReactionBar({ messageId, reactions, align = 'left', canT
   );
 }
 
-export function BotGroupEmojiPickerSheet({ visible, mode, messageId, reactions, initialEmoji, readOnly, onSelect, onLoadReactors, onClose }: {
+export function BotGroupEmojiPickerSheet({ visible, mode, messageId, reactions, confirmedReactions, initialEmoji, readOnly, onSelect, onLoadReactors, onClose }: {
   visible: boolean;
   mode: 'pick' | 'details';
   messageId: string | null;
   reactions: readonly ChatReaction[] | undefined;
+  confirmedReactions: readonly ChatReaction[] | undefined;
   initialEmoji?: string;
   readOnly: boolean;
   onSelect(emoji: string, nextPresent: boolean): void;
@@ -82,7 +83,12 @@ export function BotGroupEmojiPickerSheet({ visible, mode, messageId, reactions, 
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [selectedEmoji, setSelectedEmoji] = useState<string | undefined>(initialEmoji);
-  const [reactors, setReactors] = useState<{ loading: boolean; list: BotGroupReactor[]; failed: boolean } | null>(null);
+  const rosterScope = useMemo(() => ({ messageId, selectedEmoji, onLoadReactors }), [messageId, selectedEmoji, onLoadReactors]);
+  const [loadedReactors, setReactors] = useState<{ scope: typeof rosterScope; loading: boolean; list: BotGroupReactor[]; failed: boolean } | null>(null);
+  const reactors = loadedReactors?.scope === rosterScope ? loadedReactors : null;
+  const confirmedReaction = confirmedReactions?.find(item => item.emoji === selectedEmoji);
+  const confirmedCount = confirmedReaction?.count;
+  const confirmedMine = confirmedReaction?.me;
 
   useEffect(() => {
     if (visible) setSelectedEmoji(initialEmoji ?? reactions?.[0]?.emoji);
@@ -98,18 +104,21 @@ export function BotGroupEmojiPickerSheet({ visible, mode, messageId, reactions, 
   }, [visible, mode, reactions, selectedEmoji]);
 
   useEffect(() => {
+    const { messageId, selectedEmoji, onLoadReactors } = rosterScope;
     if (!visible || mode !== 'details' || !messageId || !selectedEmoji || !onLoadReactors) {
       setReactors(null);
       return;
     }
     const controller = new AbortController();
-    setReactors({ loading: true, list: [], failed: false });
+    setReactors(previous => previous?.scope === rosterScope && !previous.loading && !previous.failed
+      ? previous
+      : { scope: rosterScope, loading: true, list: [], failed: false });
     void onLoadReactors(messageId, selectedEmoji, controller.signal).then(
-      list => { if (!controller.signal.aborted) setReactors({ loading: false, list, failed: false }); },
-      () => { if (!controller.signal.aborted) setReactors({ loading: false, list: [], failed: true }); },
+      list => { if (!controller.signal.aborted) setReactors({ scope: rosterScope, loading: false, list, failed: false }); },
+      () => { if (!controller.signal.aborted) setReactors({ scope: rosterScope, loading: false, list: [], failed: true }); },
     );
     return () => { controller.abort(); };
-  }, [visible, mode, messageId, selectedEmoji, onLoadReactors]);
+  }, [visible, mode, rosterScope, confirmedCount, confirmedMine]);
 
   const activeSet = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
   const selectedReaction = selectedEmoji ? reactions?.find(item => item.emoji === selectedEmoji) : undefined;
