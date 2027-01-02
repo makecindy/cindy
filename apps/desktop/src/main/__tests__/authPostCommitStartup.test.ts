@@ -351,7 +351,17 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     expect(deps.notifyAuthListeners).not.toHaveBeenCalled();
   });
 
-  it.each(['ordinary', 'handover', 'handover-other-account'])('returns through the real startup IPC while the owner task remains pending (%s)', async (mode) => {
+  it.each([
+    'ordinary',
+    'handover',
+    'handover-other-account',
+    'not-in-applications',
+    'postponed-busy',
+    'postponed-sharing',
+    'postponed-unsent',
+    'postponed-self-hosted-relay',
+    'postponed-check',
+  ] as const)('returns through the real startup IPC while the owner task remains pending (%s)', async (mode) => {
     const run = setup('cloud');
     const start = bootstrap.indexOf("ipcMain.handle('auth:initialize',");
     const end = bootstrap.indexOf("ipcMain.handle('auth:get-login-state',", start);
@@ -359,10 +369,19 @@ describe('authentication does not wait for optional plugin provisioning', () => 
       compilerOptions: { target: ScriptTarget.ES2022 },
     }).outputText;
     let initialize!: () => Promise<unknown>;
+    const postponedReasonByMode: Record<string, string | undefined> = {
+      'not-in-applications': 'not-in-applications',
+      'postponed-busy': 'busy',
+      'postponed-sharing': 'sharing',
+      'postponed-unsent': 'unsent',
+      'postponed-self-hosted-relay': 'self-hosted-relay',
+      'postponed-check': 'check',
+    };
     const deps = {
       hostClientMode: false,
-      hasManagedRetirement: () => mode !== 'ordinary',
-      getActiveAppSession: () => ({ dataOwnerId: mode === 'handover' ? 'owner' : 'another-account' }),
+      hasManagedRetirement: () => mode === 'handover' || mode === 'handover-other-account',
+      managedSwitchPostponedReason: () => postponedReasonByMode[mode],
+      getActiveAppSession: () => ({ dataOwnerId: mode === 'handover-other-account' ? 'another-account' : 'owner' }),
       routineHandover: { signedIn: vi.fn(async () => {}) },
       authRefreshOverride: null,
       syncHostMirrorOwner: null,
@@ -387,7 +406,9 @@ describe('authentication does not wait for optional plugin provisioning', () => 
       expect(deps.noteAuthColdStartState).toHaveBeenCalledWith(run.state, null);
       expect(deps.noteStructuredDiagnosticsAuthSettled).toHaveBeenCalledTimes(1);
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(deps.routineHandover.signedIn).toHaveBeenCalledTimes(mode === 'handover' ? 1 : 0);
+      expect(deps.routineHandover.signedIn).toHaveBeenCalledTimes(
+        mode === 'handover' || mode === 'not-in-applications' ? 1 : 0,
+      );
     } finally {
       run.finish();
     }

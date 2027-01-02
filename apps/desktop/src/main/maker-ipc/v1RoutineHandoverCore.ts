@@ -67,6 +67,7 @@ export function createRoutineHandoverGate(ports: {
   handingOver(): boolean;
   working(): Promise<readonly string[]>;
   unsent(): Promise<readonly string[]>;
+  notInApplications(): boolean;
   sharing(): Promise<ProviderShareActivity>;
   selfHostedRelay(): SelfHostedRelayActivity;
   stayNow(): RoutineHandoverPostponeReason | null;
@@ -100,6 +101,13 @@ export function createRoutineHandoverGate(ports: {
     if (ports.hint(reason)) return;
     const stop = ports.onShowable(() => { if (retired || ports.hint(reason)) stop(); });
   };
+  const stayForNotInApplications = (root: string): boolean => {
+    if (!ports.notInApplications()) return false;
+    if (settled() || ports.ownerRoot() !== root) return true;
+    log.info('handover postponed to the next start: Cindy is not in the Applications folder');
+    postpone('not-in-applications');
+    return true;
+  };
   const stayForSharing = async (root: string) => {
     const sharing = await ports.sharing();
     if (settled() || ports.ownerRoot() !== root) return true;
@@ -117,7 +125,7 @@ export function createRoutineHandoverGate(ports: {
     return true;
   };
   const handOverOnce = async (root: string) => {
-    if (settled() || await stayForSharing(root) || stayForSelfHostedRelay(root)) return;
+    if (settled() || stayForNotInApplications(root) || await stayForSharing(root) || stayForSelfHostedRelay(root)) return;
     const before = await ports.working();
     if (settled()) return;
     const result = await ports.check();
@@ -134,7 +142,7 @@ export function createRoutineHandoverGate(ports: {
       postpone(ports.stayNow() ?? 'busy');
       return;
     }
-    if (await stayForSharing(root) || stayForSelfHostedRelay(root)) return;
+    if (stayForNotInApplications(root) || await stayForSharing(root) || stayForSelfHostedRelay(root)) return;
     const unsent = await ports.unsent();
     if (settled()) return;
     const workingAfter = result?.ok ? await ports.working() : [];
@@ -161,18 +169,20 @@ export function createRoutineHandoverGate(ports: {
     async signedIn(): Promise<void> {
       if (settled()) return;
       const root = ports.ownerRoot();
+      if (stayForNotInApplications(root)) return;
       if (!await mayHaveUnconvertedRoutines(root) && !settled() && ports.ownerRoot() === root) await handOver(root);
     },
     async upgraded(): Promise<void> {
       if (settled() || !ports.handingOver()) return;
       const root = ports.ownerRoot();
+      if (stayForNotInApplications(root)) return;
       const left = await waiting();
       if (settled() || ports.ownerRoot() !== root || !ports.handingOver()) return;
       if (left?.length === 0) {
         const reasons = await ports.working();
         if (settled() || ports.ownerRoot() !== root || !ports.handingOver()) return;
         if (reasons.length && !running.has(root)) {
-          if (await stayForSharing(root) || !ports.handingOver() || stayForSelfHostedRelay(root)) return;
+          if (stayForNotInApplications(root) || await stayForSharing(root) || !ports.handingOver() || stayForSelfHostedRelay(root)) return;
           log.info('handover postponed to the next start: work is in progress', { reasons });
           postpone('busy');
         } else {

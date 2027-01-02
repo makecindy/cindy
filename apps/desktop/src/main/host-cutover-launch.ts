@@ -358,7 +358,7 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
     const identity = retirementFileIdentity(file);
     if (process.platform !== 'darwin' || !Number.isSafeInteger(before.generation)) throw new AdmissionError('HANDOVER_UNVERIFIED');
     const write = promisify(execFile)('/usr/bin/sqlite3', ['-batch', '-bail', '-init', '/dev/null', file], {
-      timeout: 3000, maxBuffer: 4096, env: { LC_ALL: 'C' },
+      timeout: Math.max(1, Math.min(10_000, Math.ceil(started + 13_000 - performance.now()))), maxBuffer: 4096, env: { LC_ALL: 'C' },
     });
     write.child.stdin?.on('error', () => {});
     write.child.stdin?.end(transportCloseSql([id, boot, recordedCutoverScope(profile), recordedFileIdentity(file), before.dataOwnerId], before.generation, shared) + pluginTaskRetirementSql());

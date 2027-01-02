@@ -234,7 +234,7 @@ it.each([['was sent', true], ['is still being made', false]])('does not switch w
   const answer = Promise.withResolvers<object>();
   const retire = vi.fn(), postpone = vi.fn();
   await createRoutineHandoverGate({
-    handingOver: () => true, working: async () => [], sharing: read, selfHostedRelay: () => 'none', ownerRoot: () => state.dir, waiting: async () => [], check: async () => ({ ok: true }),
+    handingOver: () => true, working: async () => [], notInApplications: () => false, sharing: read, selfHostedRelay: () => 'none', ownerRoot: () => state.dir, waiting: async () => [], check: async () => ({ ok: true }),
     unsent: async () => {
       const making = openProviderShare(() => answer.promise);
       if (sent) { answer.resolve({ expiresAt: inHours(1) }); await making; }

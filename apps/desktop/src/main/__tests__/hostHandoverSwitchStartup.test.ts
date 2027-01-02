@@ -13,9 +13,19 @@ let root: string;
 beforeAll(() => { root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-switch-start-'))); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
-type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; broken?: 'VERIFY' | 'REBOOT'; switching?: boolean; adopted?: boolean };
+type Start = {
+  packaged: 'off' | 'on' | 'stop' | null;
+  saved?: boolean;
+  argv?: string[];
+  unused?: boolean;
+  broken?: 'VERIFY' | 'REBOOT';
+  switching?: boolean;
+  adopted?: boolean;
+  inApplications?: boolean;
+  platform?: NodeJS.Platform;
+};
 
-async function launch(name: string, { saved, switching, adopted, ...start }: Start) {
+async function launch(name: string, { saved, switching, adopted, ...start }: Start, receiptSuffix = '') {
   const appData = path.join(root, name);
   const profile = path.join(appData, 'Cindy');
   mkdirSync(profile, { recursive: true });
@@ -23,7 +33,7 @@ async function launch(name: string, { saved, switching, adopted, ...start }: Sta
   if (saved !== undefined) writeFileSync(file, JSON.stringify({ enabled: saved }));
   if (switching) writeFileSync(path.join(profile, 'handover-reboot.sqlite'), '');
   if (adopted) writeFileSync(path.join(profile, 'writer-admission.sqlite'), 'owned by the Host');
-  const receipt = path.join(root, name + '.json');
+  const receipt = path.join(root, `${name}${receiptSuffix}.json`);
   await promisify(execFile)(process.execPath, [
     '--require', localRequire.resolve('tsx/cjs'),
     path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receipt, 'handover-switch',
@@ -50,6 +60,18 @@ const cases: Array<[string, Start, { steps: string[]; argv?: string[]; kept?: ob
   ['the launch argument switches once and is not kept', { packaged: 'off', argv: [ARGUMENT, '--quiet'] }, { steps: ['checked', 'entered'], argv: ['--quiet'] }],
   ['the launch argument does nothing on a profile that was never used', { packaged: 'off', argv: [ARGUMENT], unused: true }, { steps: [] }],
   ['a package without a Host keeps its arguments', { packaged: null, argv: [ARGUMENT], unused: true }, { steps: [], argv: [ARGUMENT] }],
+  ['a macOS app outside Applications postpones a default-on switch instead of entering Host', { packaged: 'on', inApplications: false },
+    { steps: ['postponed:not-in-applications'] }],
+  ['a macOS app outside Applications postpones --handover-to-host instead of entering Host', { packaged: 'off', argv: [ARGUMENT, '--quiet'], inApplications: false },
+    { steps: ['postponed:not-in-applications'], argv: ['--quiet'] }],
+  ['a half-switched macOS computer continues even when opened outside Applications', { packaged: 'off', switching: true, inApplications: false },
+    { steps: ['checked', 'entered'] }],
+  ['an already switched macOS computer attaches even when opened outside Applications', { packaged: 'off', adopted: true, inApplications: false },
+    { steps: ['checked', 'entered', 'attached'] }],
+  ['Windows ignores isInApplicationsFolder and starts switching normally', { packaged: 'off', saved: true, inApplications: false, platform: 'win32' },
+    { steps: ['checked', 'entered'], kept: { enabled: true } }],
+  ['Linux ignores isInApplicationsFolder and starts switching normally', { packaged: 'off', saved: true, inApplications: false, platform: 'linux' },
+    { steps: ['checked', 'entered'], kept: { enabled: true } }],
 ];
 
 it('decides on every start whether this computer may touch its Host', async () => {
@@ -57,3 +79,11 @@ it('decides on every start whether this computer may touch its Host', async () =
   expect(Object.fromEntries(cases.map(([name], index) => [name, seen[index]])))
     .toEqual(Object.fromEntries(cases.map(([name, , expected]) => [name, { argv: [], kept: null, ...expected }])));
 }, 60_000);
+
+it('keeps a previously enabled switch intact when opened outside Applications, then starts once reopened from Applications', async () => {
+  const name = 'saved-switch-moved-to-applications';
+  const outside = await launch(name, { packaged: 'off', saved: true, inApplications: false }, '-outside');
+  expect(outside).toEqual({ steps: ['postponed:not-in-applications'], argv: [], kept: { enabled: true } });
+  const inside = await launch(name, { packaged: 'off', inApplications: true }, '-inside');
+  expect(inside).toEqual({ steps: ['checked', 'entered'], argv: [], kept: { enabled: true } });
+}, 30_000);

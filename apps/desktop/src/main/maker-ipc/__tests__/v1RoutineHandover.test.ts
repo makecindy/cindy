@@ -5,8 +5,10 @@ const mocks = vi.hoisted(() => ({
   retire: vi.fn(() => true),
   check: vi.fn(async () => ({ ok: true }) as import('../../managedProfileCheckCore.js').ProfileCheck),
   postpone: vi.fn(),
+  postponedReason: vi.fn((): import('../../../shared/windowSlashCommands.js').HostSwitchPostponeReason | undefined => undefined),
   notice: vi.fn(() => true),
   withdrawn: vi.fn(() => false),
+  outsideApplications: vi.fn(() => false),
   managed: vi.fn(() => true),
   unsent: vi.fn(async () => [] as string[]),
   sharing: vi.fn(async () => 'none' as import('../../device-link/providerShareActivityCore.js').ProviderShareActivity),
@@ -28,8 +30,11 @@ vi.mock('../../notificationService.js', () => ({ getDesktopNotificationsEnabled:
 vi.mock('../../profileHandoverLauncher.js', () => ({
   hasManagedRetirement: mocks.managed, requestManagedRetirement: mocks.retire,
   checkManagedRetirement: mocks.check, postponeManagedSwitch: mocks.postpone,
+  managedSwitchPostponedReason: mocks.postponedReason,
 }));
-vi.mock('../../hostHandoverSwitchCore.js', () => ({ installedHandoverSwitch: () => ({ withdrawn: mocks.withdrawn }) }));
+vi.mock('../../hostHandoverSwitchCore.js', () => ({
+  installedHandoverSwitch: () => ({ withdrawn: mocks.withdrawn, outsideApplications: mocks.outsideApplications }),
+}));
 vi.mock('../../device-link/providerShareActivity.js', () => ({
   readProviderShareActivity: mocks.sharing, providerShareOpenedSinceCheck: mocks.opened,
 }));
@@ -51,6 +56,8 @@ const idle: RelaunchBusyActivitySources = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.withdrawn.mockReturnValue(false);
+  mocks.outsideApplications.mockReturnValue(false);
+  mocks.postponedReason.mockReturnValue(undefined);
   mocks.managed.mockReturnValue(true);
   mocks.unsent.mockResolvedValue([]);
   mocks.sharing.mockResolvedValue('none');
@@ -239,4 +246,47 @@ it('does not postpone or show a busy notice after requestManagedRetirement succe
   await notLocked.upgraded();
   expect(mocks.postpone).toHaveBeenCalledExactlyOnceWith('busy');
   expect(mocks.notice).toHaveBeenCalledExactlyOnceWith(null, 'profileHandover.SWITCH_POSTPONED_BUSY');
+});
+
+it('shows the move-to-Applications notice first when postponed at startup or during retirement, and stays quiet if withdrawn', async () => {
+  mocks.managed.mockReturnValue(false);
+  mocks.postponedReason.mockReturnValue('not-in-applications');
+  mocks.outsideApplications.mockReturnValue(true);
+  mocks.sharing.mockResolvedValue('sharing');
+  mocks.selfHostedRelay.mockReturnValue('active');
+  mocks.unsent.mockResolvedValue(['draft']);
+  await expectPostponed(createDesktopRoutineHandover(() => null, () => ({ ...idle, anySessionInTurn: () => true }), () => false), 'not-in-applications');
+  expect(mocks.sharing).not.toHaveBeenCalled();
+  expect(mocks.selfHostedRelay).not.toHaveBeenCalled();
+  expect(mocks.check).not.toHaveBeenCalled();
+
+  vi.clearAllMocks();
+  mocks.managed.mockReturnValue(false);
+  mocks.postponedReason.mockReturnValue('not-in-applications');
+  mocks.outsideApplications.mockReturnValue(true);
+  mocks.withdrawn.mockReturnValue(true);
+  await createDesktopRoutineHandover(() => null, () => idle, () => false).signedIn();
+  expect(mocks.postpone).not.toHaveBeenCalled();
+  expect(mocks.notice).not.toHaveBeenCalled();
+});
+
+it('shows the move-to-Applications notice only once across repeated signedIn and upgraded calls', async () => {
+  mocks.managed.mockReturnValue(false);
+  mocks.postponedReason.mockReturnValue('not-in-applications');
+  mocks.outsideApplications.mockReturnValue(true);
+  mocks.sharing.mockResolvedValue('sharing');
+  mocks.selfHostedRelay.mockReturnValue('active');
+  mocks.unsent.mockResolvedValue(['draft']);
+  const gate = createDesktopRoutineHandover(() => null, () => ({ ...idle, anySessionInTurn: () => true }), () => false);
+  await gate.signedIn();
+  await gate.signedIn();
+  await gate.upgraded();
+  expect(mocks.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(mocks.notice).toHaveBeenCalledExactlyOnceWith(null, 'profileHandover.SWITCH_POSTPONED_NOT_IN_APPLICATIONS');
+  expect(mocks.sharing).not.toHaveBeenCalled();
+  expect(mocks.selfHostedRelay).not.toHaveBeenCalled();
+  expect(mocks.unsent).not.toHaveBeenCalled();
+  expect(mocks.check).not.toHaveBeenCalled();
+  expect(mocks.retire).not.toHaveBeenCalled();
+  expect(mocks.app.quit).not.toHaveBeenCalled();
 });
