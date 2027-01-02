@@ -557,33 +557,25 @@ export function useSyncedComposerDraft(
     else noteClearedAt(clearedAt);
   }, [noteClearedAt]);
 
-  const mergeAttachmentsWithLocal = useCallback(
-    (incoming: readonly ComposerDraftAttachment[]): RemoteSerializedAttachment[] => {
-      const pendingRemoved = pendingRemovedIdsRef.current;
-      const visibleIncoming = pendingRemoved.size
-        ? incoming.filter((item) => !pendingRemoved.has(item.id))
-        : incoming;
-      const incomingMobile = visibleIncoming.map(composerDraftAttachmentToMobile);
-      const incomingIds = new Set(incomingMobile.map((item) => item.id));
-      const knownSyncedIds = new Set(cachedHostAttachmentsRef.current.map(item => item.id));
-      const current = optionsRef.current.getCurrentAttachments();
-      const localOnly = current.filter((item) => {
-        if (incomingIds.has(item.id)) return false;
-        if (knownSyncedIds.has(item.id)) return false;
-        if (pendingRemoved.has(item.id)) return false;
-        return true;
-      });
-      cachedHostAttachmentsRef.current = visibleIncoming.map((item) => ({ ...item }));
-      return [...incomingMobile, ...localOnly];
-    },
-    [],
-  );
-
-  const applyRemoteAttachments = useCallback((incoming: readonly ComposerDraftAttachment[]) => {
-    const merged = mergeAttachmentsWithLocal(incoming);
-    if (jsonValuesEqual(merged, optionsRef.current.getCurrentAttachments())) return;
-    optionsRef.current.onApplyRemoteAttachments(merged);
-  }, [mergeAttachmentsWithLocal]);
+  const applyRemoteAttachments = useCallback((
+    incoming: readonly ComposerDraftAttachment[],
+    source: 'snapshot' | 'receipt' = 'snapshot',
+  ) => {
+    const pendingRemoved = pendingRemovedIdsRef.current;
+    const visible = pendingRemoved.size ? incoming.filter(item => !pendingRemoved.has(item.id)) : incoming;
+    const incomingIds = new Set(visible.map(item => item.id));
+    const previousIds = new Set(cachedHostAttachmentsRef.current.map(item => item.id));
+    const current = optionsRef.current.getCurrentAttachments();
+    const retained = current.filter(item => {
+      if (pendingRemoved.has(item.id)) return false;
+      if (incomingIds.has(item.id)) return source === 'receipt';
+      return !previousIds.has(item.id);
+    });
+    cachedHostAttachmentsRef.current = visible.map(item => ({ ...item }));
+    if (source === 'receipt' && retained.length === current.length) return;
+    const next = source === 'receipt' ? retained : [...visible.map(composerDraftAttachmentToMobile), ...retained];
+    if (!jsonValuesEqual(next, current)) optionsRef.current.onApplyRemoteAttachments(next);
+  }, []);
 
   const invokeMutate = useCallback(
     async (
@@ -693,6 +685,17 @@ export function useSyncedComposerDraft(
     for (const listener of localComposerScopeListeners) listener(notice);
   }, []);
 
+  const applyReceiptAttachments = useCallback((
+    { draft, revision, clearedAt }: ComposerDraftMutateResult,
+    cached: SyncedComposerDraftCacheEntry | undefined,
+  ) => {
+    if (revision !== revisionRef.current || revision < (cached?.revision ?? 0)
+      || revision <= localClearRevisionRef.current || cached?.pendingClear) return false;
+    if (draft ? draft.sessionKey !== optionsRef.current.sessionKey || draft.revision !== revision : clearedAt === undefined) return false;
+    applyRemoteAttachments(draft?.attachments ?? [], 'receipt');
+    return true;
+  }, [applyRemoteAttachments]);
+
   const observeAttachmentReceipt = useCallback((
     targetDeviceId: string,
     targetSessionKey: string,
@@ -717,19 +720,16 @@ export function useSyncedComposerDraft(
         noteDraftPresence(receipt.draft?.text ?? '', receipt.draft?.attachments ?? [], receipt.clearedAt);
       }
     }
-    if (!record || record.revision < revisionRef.current || record.revision < (cached?.revision ?? 0)
-      || record.revision <= localClearRevisionRef.current || cached?.pendingClear) return;
-    const attachments = record.attachments.map(item => ({ ...item }));
+    if (!applyReceiptAttachments(receipt, cached)) return;
     persistLocalSnapshot(
       targetDeviceId,
       targetSessionKey,
       cached?.dirtyText ? cached.text : optionsRef.current.getCurrentText(),
-      attachments,
-      record.revision,
-      record.updatedAt,
+      cachedHostAttachmentsRef.current,
+      receipt.revision,
+      record?.updatedAt ?? receipt.clearedAt ?? Date.now(),
     );
-    cachedHostAttachmentsRef.current = attachments;
-  }, [noteDraftPresence, persistLocalSnapshot]);
+  }, [applyReceiptAttachments, noteDraftPresence, persistLocalSnapshot]);
 
   const finishAttachmentRemoval = useCallback((deviceId: string, sessionKey: string, attachmentId: string) => {
     const key = localDraftScopeKey(deviceId, sessionKey);
@@ -1517,10 +1517,11 @@ export function useSyncedComposerDraft(
         }
         if (confirmed) {
           const remainingPending = getPendingText(targetDeviceId, targetSessionKey);
-          const attachments = res.draft?.attachments ?? cachedHostAttachmentsRef.current;
           if (res.revision === revisionRef.current) {
             noteDraftPresence(res.draft?.text ?? text, res.draft?.attachments ?? [], res.clearedAt);
+            applyReceiptAttachments(res, sharedEntry);
           }
+          const attachments = cachedHostAttachmentsRef.current;
           const confirmedAt = res.draft?.updatedAt ?? updatedAt;
           if (remainingPending?.text === text && !canSettle) {
             if (!deferred || deferred.revision <= res.revision) {
@@ -1580,7 +1581,7 @@ export function useSyncedComposerDraft(
         }
       }
     },
-    [adoptSharedText, applyRecord, canConfirmDraftText, flushPendingClearOnHost, getPendingClearFlight, getPendingText, invokeMutate, isAwaitingReconnectGet, noteClearedAt, noteDraftPresence, notifyLocalComposerScope, persistLocalSnapshot, settleSharedTextReceipt, settleUncertainDraftText],
+    [adoptSharedText, applyReceiptAttachments, applyRecord, canConfirmDraftText, flushPendingClearOnHost, getPendingClearFlight, getPendingText, invokeMutate, isAwaitingReconnectGet, noteClearedAt, noteDraftPresence, notifyLocalComposerScope, persistLocalSnapshot, settleSharedTextReceipt, settleUncertainDraftText],
   );
 
   resumePendingTextRef.current = (targetDeviceId, targetSessionKey, epoch, forceFlush = false) => {

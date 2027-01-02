@@ -657,6 +657,25 @@ function uploadedFile(id: string, size = 2048): RemoteSerializedAttachment {
   return { id, name, path, ext: '.pdf', size, category: 'pdf', mimeType };
 }
 
+async function uploadSessionFile(session: Awaited<ReturnType<typeof mountSyncedSession>>, file: RemoteSerializedAttachment) {
+  files.upload.mockResolvedValueOnce(file);
+  await act(async () => {
+    session.current().local.enqueueUploads([
+      { kind: 'file', name: file.name, uri: `file:///cache/${file.name}`, size: file.size },
+    ], { token: 'token' });
+    await session.current().local.waitForPendingUploads();
+  });
+  await settleAsync();
+}
+
+function pushSessionDraft(deviceId: string, draft: ComposerDraftRecord, op: ComposerDraftChangedEvent['op'] = 'setText') {
+  act(() => {
+    for (const listener of draftPushListeners) {
+      listener(deviceId, { sessionKey: draft.sessionKey, op, draft, revision: draft.revision, updatedAt: draft.updatedAt });
+    }
+  });
+}
+
 async function uploadWhileAway(host: ReturnType<typeof createHostDraftBackend>, file: RemoteSerializedAttachment) {
   const session = await mountSyncedSession('a', host);
   const transfer = Promise.withResolvers<RemoteSerializedAttachment>();
@@ -673,6 +692,31 @@ async function uploadWhileAway(host: ReturnType<typeof createHostDraftBackend>, 
   await settleAsync();
   expect(other.current().attachments).toEqual([]);
   other.unmount();
+}
+
+async function leaveWithPendingAdd(host: ReturnType<typeof createHostDraftBackend>, receipt: 'clear' | 'absent' | 'present' | 'lost' | 'unknown') {
+  await uploadWhileAway(host, uploadedFile('plan'));
+  const gate = Promise.withResolvers<void>();
+  const file: ComposerDraftAttachment = {
+    id: 'plan', name: 'plan.pdf', ext: '.pdf', category: 'pdf', size: 2048,
+    mimeType: 'application/pdf', addedAt: Date.now(),
+  };
+  const first = await mountSyncedSession('a', host, {}, true, {
+    invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+      if ((args?.[0] as ComposerDraftMutation)?.op !== 'addAttachment') return host.invoke<T>(device, channel, args);
+      if (receipt === 'clear') {
+        const cleared = await host.invoke<object>(device, channel, [{ op: 'clear', sessionKey: 'a' }]);
+        await gate.promise;
+        return { ...cleared, applied: false } as T;
+      }
+      const draft = host.seedDesktopDraft('a', 'replacement', receipt === 'absent' ? [] : [file]);
+      await gate.promise;
+      if (receipt === 'lost') throw new Error('connection lost');
+      return { applied: false, revision: draft.revision, draft: receipt === 'unknown' ? null : draft } as T;
+    },
+  });
+  first.unmount();
+  return { gate, file };
 }
 
 describe('session file send draft sync', () => {
@@ -930,6 +974,59 @@ describe('session file send draft sync', () => {
     expect(files.remove).toHaveBeenCalledWith('file:///stage/large', { idempotent: true });
   });
 
+  it.each([
+    ['add', 'receipt'], ['rejected add', 'receipt'], ['remove', 'receipt'], ['empty removal', 'receipt'], ['text', 'receipt'],
+    ['add', 'push'], ['remove', 'push'],
+  ] as const)('reconciles a desktop removal during %s with the %s first', async (op, first) => {
+    const host = createHostDraftBackend();
+    await uploadWhileAway(host, uploadedFile('plan'));
+    const removing = op === 'remove' || op === 'empty removal';
+    const session = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        const mutation = args?.[0] as ComposerDraftMutation;
+        if (op === 'rejected add' && mutation?.op === 'addAttachment' && mutation.attachment.id === 'notes') {
+          const draft = host.drafts.get('a')!;
+          return { applied: false, revision: draft.revision, draft } as T;
+        }
+        if (op === 'empty removal' && mutation?.op === 'removeAttachment') {
+          const result = await host.invoke<{ revision: number }>(device, channel, args);
+          return { applied: true, revision: result.revision, draft: null, clearedAt: Date.now() } as T;
+        }
+        return host.invoke<T>(device, channel, args);
+      },
+    });
+    await uploadSessionFile(session, uploadedFile('large', 20 * 1024 * 1024 + 1));
+    if (removing) await uploadSessionFile(session, uploadedFile('notes'));
+    const previous = host.drafts.get('a')!;
+    expect(previous.attachments.map(item => item.id)).toContain('plan');
+    const removed = host.seedDesktopDraft('a', op === 'empty removal' ? '' : 'desktop', previous.attachments.filter(item => item.id !== 'plan'));
+    if (first === 'push') pushSessionDraft(session.deviceId, removed, 'removeAttachment');
+    if (op === 'text') {
+      await session.typeDocument(textComposerDocument('new text'));
+    } else if (removing) {
+      act(() => session.current().removeRemoteFileAttachment('notes'));
+      await settleAsync();
+    } else {
+      await uploadSessionFile(session, uploadedFile('notes'));
+    }
+    const expected = op === 'add' ? ['large', 'notes'] : ['large'];
+    const visibleIds = () => session.current().attachments.map(item => item.id).sort();
+    expect(visibleIds()).toEqual(expected);
+    const latest = host.drafts.get('a')!;
+    pushSessionDraft(session.deviceId, latest, op === 'text' ? 'setText' : op === 'add' ? 'addAttachment' : 'removeAttachment');
+    expect(visibleIds()).toEqual(expected);
+    pushSessionDraft(session.deviceId, previous, 'addAttachment');
+    expect(visibleIds()).toEqual(expected);
+    const writes = host.calls.filter(call => call.op);
+    act(() => session.current().leave());
+    session.unmount();
+    const back = await mountSyncedSession('a', host, {}, false);
+    expect(back.current().attachments.map(item => item.id).sort()).toEqual(expected);
+    await back.reconnect();
+    expect(host.calls.filter(call => call.op)).toEqual(writes);
+    expect(back.current().attachments.map(item => item.id).sort()).toEqual(expected);
+  });
+
   it('rejoins a pending add without duplicating it and honors a subsequent live clear', async () => {
     const host = createHostDraftBackend();
     const file = uploadedFile('plan');
@@ -1002,29 +1099,9 @@ describe('session file send draft sync', () => {
     { receipt: 'absent', next: 'present', removals: 1 },
     { receipt: 'present', next: 'absent', removals: 0 },
     { receipt: 'lost', next: 'reconnect', removals: 1 },
-  ])('settles an offline removal across pages ($receipt, next=$next)', async ({ receipt, next, removals }) => {
+  ] as const)('settles an offline removal across pages ($receipt, next=$next)', async ({ receipt, next, removals }) => {
     const host = createHostDraftBackend();
-    await uploadWhileAway(host, uploadedFile('plan'));
-    const gate = Promise.withResolvers<void>();
-    const file: ComposerDraftAttachment = {
-      id: 'plan', name: 'plan.pdf', ext: '.pdf', category: 'pdf', size: 2048,
-      mimeType: 'application/pdf', addedAt: Date.now(),
-    };
-    const first = await mountSyncedSession('a', host, {}, true, {
-      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
-        if ((args?.[0] as ComposerDraftMutation)?.op !== 'addAttachment') return host.invoke<T>(device, channel, args);
-        if (receipt === 'clear') {
-          const cleared = await host.invoke<object>(device, channel, [{ op: 'clear', sessionKey: 'a' }]);
-          await gate.promise;
-          return { ...cleared, applied: false } as T;
-        }
-        const draft = host.seedDesktopDraft('a', 'replacement', receipt === 'absent' ? [] : [file]);
-        await gate.promise;
-        if (receipt === 'lost') throw new Error('connection lost');
-        return { applied: false, revision: draft.revision, draft } as T;
-      },
-    });
-    first.unmount();
+    const { gate, file } = await leaveWithPendingAdd(host, receipt);
     const offline = await mountSyncedSession('a', host, {}, false);
     act(() => offline.current().removeRemoteFileAttachment('plan'));
     expect(readSyncedComposerDraftSync(offline.deviceId, 'a')?.pendingRemovedAttachmentIds).toEqual(['plan']);
@@ -1036,13 +1113,7 @@ describe('session file send draft sync', () => {
     const back = await mountSyncedSession('a', host);
     if (next === 'present' || next === 'absent') {
       const draft = host.seedDesktopDraft('a', 'replacement', next === 'present' ? [file] : []);
-      act(() => {
-        for (const listener of draftPushListeners) {
-          listener(back.deviceId, {
-            sessionKey: 'a', op: 'setText', draft, revision: draft.revision, updatedAt: Date.now(),
-          });
-        }
-      });
+      pushSessionDraft(back.deviceId, draft);
     }
     expect(back.current().attachments).toEqual([]);
     gate.resolve();
@@ -1120,15 +1191,7 @@ describe('session file send draft sync', () => {
         return { ...cleared, applied: false, draft: null } as T;
       },
     });
-    const next = uploadedFile('notes');
-    files.upload.mockResolvedValueOnce(next);
-    await act(async () => {
-      session.current().local.enqueueUploads([
-        { kind: 'file', name: next.name, uri: 'file:///cache/notes.pdf', size: next.size },
-      ], { token: 'token' });
-      await session.current().local.waitForPendingUploads();
-    });
-    await settleAsync();
+    await uploadSessionFile(session, uploadedFile('notes'));
     const expected = readded ? ['plan', 'notes'] : ['notes'];
     expect(session.current().attachments.map(item => item.id)).toEqual(['plan', 'notes']);
     expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(expected);
@@ -1152,24 +1215,10 @@ describe('session file send draft sync', () => {
     { receipt: 'present', next: 'absent', removals: 0 },
     { receipt: 'unknown', next: null, removals: 0 },
     { receipt: 'present', next: 'reconnect', removals: 1 },
-  ])('honors removal while rejoining a rejected add ($receipt, next=$next)', async ({ receipt, next, removals }) => {
+  ] as const)('honors removal while rejoining a rejected add ($receipt, next=$next)', async ({ receipt, next, removals }) => {
     const host = createHostDraftBackend();
-    await uploadWhileAway(host, uploadedFile('plan'));
-    const gate = Promise.withResolvers<void>();
+    const { gate, file } = await leaveWithPendingAdd(host, receipt);
     const get = Promise.withResolvers<void>();
-    const file: ComposerDraftAttachment = {
-      id: 'plan', name: 'plan.pdf', ext: '.pdf', category: 'pdf', size: 2048,
-      mimeType: 'application/pdf', addedAt: Date.now(),
-    };
-    const first = await mountSyncedSession('a', host, {}, true, {
-      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
-        if ((args?.[0] as ComposerDraftMutation)?.op !== 'addAttachment') return host.invoke<T>(device, channel, args);
-        const draft = host.seedDesktopDraft('a', 'replacement', receipt === 'absent' ? [] : [file]);
-        await gate.promise;
-        return { applied: false, revision: draft.revision, draft: receipt === 'unknown' ? null : draft } as T;
-      },
-    });
-    first.unmount();
     const back = await mountSyncedSession('a', host, {}, true, {
       invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
         if (channel === COMPOSER_DRAFT_GET_CHANNEL) await get.promise;
@@ -1184,13 +1233,7 @@ describe('session file send draft sync', () => {
       expect(host.calls.filter(call => call.op === 'removeAttachment')).toHaveLength(0);
     } else if (next) {
       const draft = host.seedDesktopDraft('a', 'replacement', next === 'present' ? [file] : []);
-      act(() => {
-        for (const listener of draftPushListeners) {
-          listener(back.deviceId, {
-            sessionKey: 'a', op: 'setText', draft, revision: draft.revision, updatedAt: Date.now(),
-          });
-        }
-      });
+      pushSessionDraft(back.deviceId, draft);
       expect(back.current().attachments).toEqual([]);
     }
     gate.resolve();
@@ -1244,14 +1287,7 @@ describe('session file send draft sync', () => {
       host.seedDesktopDraft('a', '', [file, notes]);
       act(() => session.current().removeRemoteFileAttachment('notes'));
     } else {
-      const next = uploadedFile('notes');
-      files.upload.mockResolvedValueOnce(next);
-      await act(async () => {
-        session.current().local.enqueueUploads([
-          { kind: 'file', name: next.name, uri: 'file:///cache/notes.pdf', size: next.size },
-        ], { token: 'token' });
-        await session.current().local.waitForPendingUploads();
-      });
+      await uploadSessionFile(session, uploadedFile('notes'));
     }
     await settleAsync();
     expect(session.current().attachments.map(item => item.id)).toEqual(['plan']);
