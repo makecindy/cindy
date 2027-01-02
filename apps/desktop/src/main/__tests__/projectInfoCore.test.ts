@@ -1207,7 +1207,7 @@ it('excludes importParent from project disjointness checks while still authorizi
     });
 
     vi.mocked(reserveNewProject).mockImplementationOnce(async (options) => {
-      await options.confirmImport?.(options.repositoryUrl, clonedDir);
+      await options.confirmImport?.(options.repositoryUrl ?? 'https://github.com/org/repo-a', clonedDir);
       return {
         directory: clonedDir,
         repository: { url: 'https://github.com/org/repo-a.git', name: 'repo-a' },
@@ -1253,7 +1253,7 @@ it('excludes importParent from project disjointness checks while still authorizi
     );
 
     vi.mocked(reserveNewProject).mockImplementationOnce(async (options) => {
-      await options.confirmImport?.(options.repositoryUrl, clonedDir);
+      await options.confirmImport?.(options.repositoryUrl ?? 'https://github.com/org/repo-a', clonedDir);
       return {
         directory: clonedDir,
         repository: { url: 'https://github.com/org/repo-a.git', name: 'repo-a' },
