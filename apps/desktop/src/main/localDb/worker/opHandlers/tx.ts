@@ -873,6 +873,10 @@ function botsReplaceCanonicalSession(
           'compatibilityMissingCanonicalSessionId',
         );
   const expectedVersion = expectNumber(p.expectedProfileVersion, 'expectedProfileVersion');
+  if (p.reopenOnly !== undefined && typeof p.reopenOnly !== 'boolean') {
+    throw new Error('reopenOnly must be a boolean');
+  }
+  const reopenOnly = p.reopenOnly === true;
   const s = asRecord(p.session, 'session');
   const now = expectNumber(p.now, 'now');
   return db.transaction(() => {
@@ -935,6 +939,11 @@ function botsReplaceCanonicalSession(
         }
       }
       return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
+    }
+    if (reopenOnly) {
+      throw Object.assign(new Error('Bot 主任务已变化，请刷新后重试'), {
+        code: 'PRECONDITION_FAILED',
+      });
     }
     insertBotSession(db, { ...s, id: sessionId, parentSessionId: null });
     let archived: string | null = null;

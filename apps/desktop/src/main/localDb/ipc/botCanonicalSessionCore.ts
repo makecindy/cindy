@@ -180,6 +180,7 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
         expectedCanonicalSessionId: recoverableCompatibilityMirror ? null : expectedCanonicalSessionId,
         compatibilityMissingCanonicalSessionId: recoverableCompatibilityMirror ? expectedCanonicalSessionId : null,
         expectedProfileVersion,
+        ...(reopenOnly ? { reopenOnly: true } : {}),
         session: botSessionPayload(insertRow),
         now,
       }, undefined, owner.assertWritable);

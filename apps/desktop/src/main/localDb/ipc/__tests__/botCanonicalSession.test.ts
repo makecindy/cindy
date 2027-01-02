@@ -2997,6 +2997,35 @@ describe('Bot canonical Session lifecycle', () => {
     ).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
   });
 
+  it('rejects reopen in the write transaction if the canonical session is deleted during beforeCommit', async () => {
+    const profile = { botId: 'bot-1', expectedProfileVersion: 1 };
+    const { session } = await createBotCanonicalSession({ ...profile, expectedCanonicalSessionId: null });
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', archived_at = 2 WHERE id = ?").run(session.id);
+
+    configureBotCanonicalReplacementCoordinator(async (_sessionId, operation, options) => {
+      if (options?.allowPendingQueuedInput !== true) {
+        throw Object.assign(new Error('Companion task is still running'), { code: 'SESSION_RUNNING' });
+      }
+      return operation();
+    });
+
+    const beforeCommit = vi.fn(async () => {
+      h.sqlite!.prepare("UPDATE sessions SET status = 'deleted' WHERE id = ?").run(session.id);
+    });
+
+    await expect(
+      createBotCanonicalSession({ ...profile, expectedCanonicalSessionId: session.id }, beforeCommit),
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    expect(beforeCommit).toHaveBeenCalledOnce();
+    expect(h.sqlite!.prepare('SELECT id, status FROM sessions').all())
+      .toEqual([{ id: session.id, status: 'deleted' }]);
+    expect(h.sqlite!.prepare('SELECT session_id AS sessionId, role FROM bot_session_links WHERE bot_id = ?').all('bot-1'))
+      .toEqual([{ sessionId: session.id, role: 'canonical' }]);
+    expect(h.sqlite!.prepare('SELECT canonical_session_id AS canonicalSessionId FROM bot_profiles WHERE id = ?').get('bot-1'))
+      .toEqual({ canonicalSessionId: session.id });
+  });
+
   it.each([
     ['profile paused', "UPDATE bot_profiles SET status = 'paused'"],
     ['profile archived', "UPDATE bot_profiles SET status = 'archived'"],
