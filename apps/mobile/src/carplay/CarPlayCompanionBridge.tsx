@@ -148,6 +148,7 @@ export function CarPlayCompanionBridge() {
     let saved: string | null = null;
     let reason = api.enabled ? 'connecting' : 'signIn';
     let baseReason = reason;
+    let busyFromLocalCall = false;
     let resolving = false;
     let ownsActiveCall = false;
     let reading: CarPlayTarget | null = null;
@@ -398,7 +399,8 @@ export function CarPlayCompanionBridge() {
       }
     };
 
-    const unavailable = (next: string) => {
+    const unavailable = (next: string, fromLocalCall = false) => {
+      busyFromLocalCall = fromLocalCall;
       reason = next;
       publish();
     };
@@ -436,6 +438,12 @@ export function CarPlayCompanionBridge() {
           ownsActiveCall = false;
           releaseStartup();
         }
+      }
+      if (busyFromLocalCall && (!call.target || isLiveCallPhase(call.snapshot.phase))) {
+        busyFromLocalCall = false;
+        if (reason === 'busy') reason = baseReason;
+        publish();
+        return;
       }
       publishStateOnly();
     });
@@ -476,14 +484,18 @@ export function CarPlayCompanionBridge() {
 
     const start = async (target?: CarPlayTarget, read = false) => {
       if (!isConnected() || !foreground || !api.enabled || resolving || reading) return;
-      if (!target && (!selected || reason !== 'ready')) return;
       const existingCall = mobileVoiceCallStore.getState();
+      if (busyFromLocalCall && !existingCall.target) {
+        busyFromLocalCall = false;
+        if (reason === 'busy') reason = baseReason;
+      }
+      if (!target && (!selected || reason !== 'ready')) return;
       if (existingCall.target) {
         if (read) void car.stopReading?.(scope).catch(() => undefined);
         if (isLiveCallPhase(existingCall.snapshot.phase)) {
           publish();
         } else {
-          unavailable('busy');
+          unavailable('busy', true);
         }
         return;
       }
@@ -593,7 +605,7 @@ export function CarPlayCompanionBridge() {
           if (isLiveCallPhase(currentCall.snapshot.phase)) {
             publish();
           } else {
-            unavailable('busy');
+            unavailable('busy', true);
           }
           return;
         }
@@ -762,7 +774,7 @@ export function CarPlayCompanionBridge() {
           if (isLiveCallPhase(currentCall.snapshot.phase)) {
             publish();
           } else {
-            unavailable('busy');
+            unavailable('busy', true);
           }
           return;
         }
