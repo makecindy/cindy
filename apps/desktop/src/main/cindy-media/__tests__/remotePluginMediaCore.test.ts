@@ -193,6 +193,13 @@ describe('on-demand remote plugin originals', () => {
     }
   });
 
+  it('leaves an original it cannot retrieve as its own address, without a retrieval reference', () => {
+    const svg = 'cindy-media://blobs/' + hash + '.svg';
+    const issued = createPluginMediaReceipts().issue([svg], 'task', 'source');
+    expect(issued.result).toEqual([svg]);
+    expect(issued).not.toHaveProperty('remoteMedia');
+  });
+
   it('only issues references that stay resolvable, and asks for smaller batches beyond the limit', () => {
     for (const count of [512, 513]) {
       const registry = createPluginMediaReceipts();

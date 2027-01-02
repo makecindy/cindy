@@ -6,7 +6,7 @@ import { isSharedTaskMediaKey } from '@cindy/device-link';
 import { GHOST_CINDY_DEPOSIT_MAX_BYTES } from '../../shared/ghost.js';
 import { isAgentNetMediaReference } from '../device-link/agentNetMediaRouting.js';
 import type { createMediaTransfer } from '../device-link/mediaTransfer.js';
-import type { createBlobStore } from './blobStore.js';
+import { mimeForExt, type createBlobStore } from './blobStore.js';
 import type { PublishImagePorts } from './publishImageCore.js';
 import { sniffMediaMime } from './sniffMediaMime.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -28,7 +28,7 @@ export function createPluginMediaReceipts(now = Date.now) {
     const seen = new Map<string, string>();
     const omitted = new Set<string>();
     function visit(value: unknown, depth: number): unknown {
-      if (typeof value === 'string' && BLOB.test(value)) {
+      if (typeof value === 'string' && mimeForExt(BLOB.exec(value)?.[2] ?? '')) {
         const existing = seen.get(value);
         if (existing) return existing;
         if (seen.size >= MAX_HANDLES) {
