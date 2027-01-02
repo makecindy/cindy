@@ -704,29 +704,25 @@ export function createOverrideSettingsFile<T>(options: {
 
   function reset(beforePublish?: () => void): T {
     const file = options.filePath();
-    const checkPublish = () => {
-      options.assertWritable?.();
-      beforePublish?.();
-      if (options.filePath() !== file) {
-        throw new Error(`${options.label} settings target path changed before publish`);
+    options.assertWritable?.();
+    beforePublish?.();
+    if (options.filePath() !== file) {
+      throw new Error(`${options.label} settings target path changed before publish`);
+    }
+    try {
+      fs.unlinkSync(file);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        options.log.warn(`${options.label} settings reset failed`, {
+          error: err instanceof Error ? err.message : String(err),
+          path: file,
+        });
+        throw err;
       }
-    };
-    checkPublish();
+    }
     cachedResolvedPath = file;
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = Date.now();
-    try {
-      if (fs.existsSync(file)) {
-        checkPublish();
-        fs.unlinkSync(file);
-      }
-    } catch (err) {
-      options.log.warn(`${options.label} settings reset failed`, {
-        error: err instanceof Error ? err.message : String(err),
-        path: file,
-      });
-      throw err;
-    }
     cachedFileIdentity = null;
     lastStrictFailureKey = null;
     servedDefaultsFor = null;
@@ -765,7 +761,6 @@ export function createOverrideSettingsFile<T>(options: {
           );
         }
         checkWritable();
-        invalidate();
         return reset(checkWritable);
       },
     );

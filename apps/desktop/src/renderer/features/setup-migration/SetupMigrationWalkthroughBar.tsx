@@ -34,6 +34,9 @@ export function SetupMigrationWalkthroughBar() {
   const { t } = useTranslation();
   const walk = useSetupMigrationWalkthrough();
   const [items, setItems] = useState<SetupMigrationChecklistItem[]>([]);
+  const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
+  const savedItem = useRef<string | null>(null);
   const advancing = useRef(false);
   const active = walk !== null;
 
@@ -75,26 +78,35 @@ export function SetupMigrationWalkthroughBar() {
   }, [items]);
 
   const markDoneAndNext = () => {
-    if (!current) return;
     const api = window.electronAPI?.setupMigration;
-    const doneItems = items.map((item) => (item.id === current.id ? { ...item, done: true } : item));
-    setItems(doneItems);
+    if (!api || !current || savingNow.current) return;
+    const { id } = current;
+    savingNow.current = true;
+    setSaving(true);
     void api
-      ?.dismiss({ kind: 'checklist-item', id: current.id })
-      .then(() => notifySetupMigrationStateChanged())
-      .catch(() => {
-        setItems((latest) => latest.map((item) => (item.id === current.id ? { ...item, done: false } : item)));
-        toast.error(t('settings.agentResource.saveFailed'));
+      .dismiss({ kind: 'checklist-item', id })
+      .then(() => {
+        savedItem.current = id;
+        setItems((latest) => latest.map((item) => (item.id === id ? { ...item, done: true } : item)));
+        notifySetupMigrationStateChanged();
+      })
+      .catch(() => toast.error(t('settings.agentResource.saveFailed')))
+      .finally(() => {
+        savingNow.current = false;
+        setSaving(false);
       });
-    const next = nextWalkthroughItem(doneItems);
-    if (next) openChecklistRoute(next);
   };
 
   useEffect(() => {
     if (!current?.done) return;
+    if (savedItem.current === current.id) {
+      savedItem.current = null;
+      goNext();
+      return;
+    }
     const timer = window.setTimeout(goNext, AUTO_NEXT_MS);
     return () => window.clearTimeout(timer);
-  }, [current?.done, goNext]);
+  }, [current?.done, current?.id, goNext]);
 
   useEffect(() => {
     if (!finished) return;
@@ -142,7 +154,7 @@ export function SetupMigrationWalkthroughBar() {
             <Button variant="secondary" size="sm" tone="quiet" compact onClick={goNext}>
               {t('setupMigration.walkthrough.skip')}
             </Button>
-            <Button variant="secondary" size="sm" compact onClick={markDoneAndNext}>
+            <Button variant="secondary" size="sm" compact disabled={saving} onClick={markDoneAndNext}>
               {t('setupMigration.walkthrough.next')}
             </Button>
           </span>

@@ -877,7 +877,7 @@ describe('a settings file that cannot be read right now', () => {
     setPreserveUnreadableSettingsFilesByDefault(false);
   });
 
-  type FailingCall = 'readFileSync' | 'statSync';
+  type FailingCall = 'readFileSync' | 'statSync' | 'unlinkSync';
 
   interface ListSettings { order: string[]; limit: number; enabled: boolean }
 
@@ -1004,6 +1004,34 @@ describe('a settings file that cannot be read right now', () => {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     });
+  });
+
+  it.each([
+    ['reset', async (store: OverrideSettingsFile<ListSettings>) => store.reset()],
+    ['resetAtomic', (store: OverrideSettingsFile<ListSettings>) => store.resetAtomic()],
+  ] as const)('%s reports a busy file instead of treating it as absent, and later saves keep what is in it', async (_name, reset) => {
+    const { dir, file, store } = createListStore();
+    const saved = { order: ['a', 'b'], limit: 9 };
+    try {
+      fs.writeFileSync(file, JSON.stringify(saved), 'utf-8');
+      expect(store.read()).toMatchObject(saved);
+      const exists = fs.existsSync;
+      vi.spyOn(fs, 'existsSync').mockImplementation(target => target !== file && exists(target));
+      for (const method of ['statSync', 'readFileSync', 'unlinkSync'] as const) failCallOnFile(file, method, 'EBUSY');
+      await expect(reset(store)).rejects.toThrow('EBUSY');
+      expect(store.read()).toMatchObject(saved);
+      vi.restoreAllMocks();
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual(saved);
+      store.writePatch({ enabled: false });
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ ...saved, enabled: false });
+      await reset(store);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(store.read()).toEqual({ order: [], limit: 5, enabled: true });
+      await expect(reset(store)).resolves.toEqual({ order: [], limit: 5, enabled: true });
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('saves a list straight away once the real content has been read again', () => {
