@@ -75,6 +75,7 @@ export function resolveHomeProjectChildWindow(input: {
   childOffsets: readonly number[];
   overscan: number;
   windowSize: number;
+  viewport?: { height: number; shift: number };
 }): HomeProjectChildWindowRange {
   const itemCount = Math.max(0, input.childOffsets.length - 1);
   if (itemCount === 0) {
@@ -83,8 +84,17 @@ export function resolveHomeProjectChildWindow(input: {
   const overscan = Math.max(0, Math.floor(input.overscan));
   const windowSize = Math.max(1, Math.floor(input.windowSize));
   const maxStart = Math.max(0, itemCount - windowSize);
-  const start = Math.max(0, Math.min(maxStart, Math.floor(input.anchor) - overscan));
-  const end = Math.min(itemCount, start + windowSize + overscan * 2);
+  const anchor = Math.max(0, Math.floor(input.anchor));
+  const start = Math.max(0, Math.min(maxStart, anchor - overscan));
+  let end = Math.min(itemCount, start + windowSize + overscan * 2);
+  const { childOffsets, viewport } = input;
+  if (viewport && Number.isFinite(viewport.height) && viewport.height > 0 && end < itemCount) {
+    const nextAnchor = Math.min(itemCount, anchor + Math.max(1, Math.floor(viewport.shift)));
+    const requiredBottom = childOffsets[nextAnchor] + viewport.height;
+    if (childOffsets[end] < requiredBottom) {
+      end = findHomeProjectChildIndex(childOffsets, requiredBottom) + 1;
+    }
+  }
   const totalHeight = input.childOffsets[itemCount] ?? 0;
   return {
     end,
