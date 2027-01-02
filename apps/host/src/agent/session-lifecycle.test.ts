@@ -447,23 +447,45 @@ test('Host create refuses plugin engines and SSH on a remote target before any t
   assert.equal(f.state.starts, 0);
 });
 
-test('createHostRuntimeSession reports whether the session row was newly inserted or reused after a concurrent create', async t => {
+test('createHostRuntimeSession reports whether the session row was newly inserted or reused and closes only the created runtime', async t => {
   const f = await fixture(t);
-  const outcomes: boolean[] = [];
+  const projectDir = path.join(f.profile, 'proj');
+  mkdirSync(projectDir, { recursive: true });
+  await f.db.drizzle.insert(recentWorkdirs).values({ path: projectDir, lastUsedAt: Date.now() });
+  const outcomes: Array<{ created: boolean; closeCreatedRuntime?: () => Promise<void> }> = [];
   await createHostRuntimeSession(
     f.ports,
-    { ...f.input, id: 'same-id-race', deferRuntimeStart: true },
+    { ...f.input, id: 'same-id-race', workspaceKind: 'project', workingDir: projectDir },
     { assertCurrent() {} },
     true,
-    ({ created }) => { outcomes.push(created); },
+    (outcome) => { outcomes.push(outcome); },
   );
   await createHostRuntimeSession(
     f.ports,
-    { ...f.input, id: 'same-id-race', deferRuntimeStart: true },
+    { ...f.input, id: 'same-id-race', workspaceKind: 'project', workingDir: projectDir },
     { assertCurrent() {} },
     true,
-    ({ created }) => { outcomes.push(created); },
+    (outcome) => { outcomes.push(outcome); },
   );
-  assert.deepEqual(outcomes, [true, false]);
+  assert.deepEqual(outcomes.map(o => o.created), [true, false]);
+  assert.equal(typeof outcomes[0]?.closeCreatedRuntime, 'function');
+  assert.equal(outcomes[1]?.closeCreatedRuntime, undefined);
   assert.equal((await f.db.drizzle.select().from(sessions)).length, 1);
+
+  const replacement = { id: 'same-id-race', agentKind: 'pi', workDir: projectDir, capabilities: {} } as Session;
+  f.live.set('same-id-race', replacement);
+  await outcomes[0]?.closeCreatedRuntime?.();
+  assert.equal(f.live.get('same-id-race'), replacement);
+
+  const createdRuntimeOutcomes: Array<{ created: boolean; closeCreatedRuntime?: () => Promise<void> }> = [];
+  await createHostRuntimeSession(
+    f.ports,
+    { ...f.input, id: 'fresh-project-close', workspaceKind: 'project', workingDir: projectDir },
+    { assertCurrent() {} },
+    true,
+    (outcome) => { createdRuntimeOutcomes.push(outcome); },
+  );
+  assert.equal(f.live.has('fresh-project-close'), true);
+  await createdRuntimeOutcomes[0]?.closeCreatedRuntime?.();
+  assert.equal(f.live.has('fresh-project-close'), false);
 });

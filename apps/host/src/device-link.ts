@@ -64,6 +64,7 @@ import {
 } from '../../desktop/src/main/device-link/remotePluginCallService.js';
 import { hostedStartOptions } from '../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
 import type { HostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
+import type { HostRuntimeSessionCreateOutcome } from './agent/create-runtime-session.js';
 import type { SshAccessTarget } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
 import type { SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
 import type { WebTunnelTarget } from '../../desktop/src/main/loopback-tunnel/webTunnelTarget.js';
@@ -451,7 +452,7 @@ export interface HostDeviceLinkPorts {
   createRuntimeSession(
     input: unknown,
     assertCurrent: () => void,
-    onOutcome?: (outcome: { created: boolean }) => void,
+    onOutcome?: (outcome: HostRuntimeSessionCreateOutcome) => void,
   ): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
   deleteMessage?: (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => Promise<unknown>;
@@ -1890,7 +1891,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const createSessionWithBackfill = async (
     input: unknown,
     scope: ReturnType<typeof captureDeviceWorktreeWrite>,
-    onOutcome?: (outcome: { created: boolean }) => void,
+    onOutcome?: (outcome: HostRuntimeSessionCreateOutcome) => void,
   ) => {
     const body = requireObject(input);
     const requestedId = typeof body.id === 'string' && body.id ? body.id : null;
@@ -1911,6 +1912,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const routeI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   registry.register(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async ([rawRequest]) => {
     const scope = captureDeviceWorktreeWrite();
+    let closeCreatedRuntime: (() => Promise<void>) | undefined;
     return runSessionCreateAndEnqueue(
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
@@ -1959,8 +1961,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           deps.hasQueuedItems?.(sessionId) === true,
         createSession: async (opts) => {
           let created: boolean | undefined;
+          closeCreatedRuntime = undefined;
           const raw = await createSessionWithBackfill(opts, scope, (outcome) => {
             created = outcome.created;
+            closeCreatedRuntime = outcome.closeCreatedRuntime;
           });
           const rec = raw && typeof raw === 'object' && !Array.isArray(raw)
             ? (raw as Record<string, unknown>)
@@ -1978,10 +1982,22 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         deleteUnsentSession: async (sessionId) => {
           assertCurrent();
           scope.assertWriteAllowed();
-          return Boolean(await deleteUnsentSessionRow(sessionId, undefined, () => {
+          const deleted = Boolean(await deleteUnsentSessionRow(sessionId, undefined, () => {
             assertCurrent();
             scope.assertWriteAllowed();
           }));
+          if (deleted && closeCreatedRuntime) {
+            const close = closeCreatedRuntime;
+            closeCreatedRuntime = undefined;
+            try {
+              assertCurrent();
+              scope.assertWriteAllowed();
+              await close();
+            } catch (error) {
+              log.warn('Failed to close rolled-back runtime session', { sessionId, error });
+            }
+          }
+          return deleted;
         },
       }),
     );

@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
-import { DeviceLinkClient, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY,
+import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY,
   sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import type { Maker, Session } from '@cindy/maker-core';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
@@ -18,6 +19,8 @@ import { readProjectDirectories, setProjectDirectories } from '../../desktop/src
 import { hasRecentWorkdir, removeRecentWorkdir, upsertRecentWorkdir } from '../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { sessions } from '../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
+import { createUserSession } from '../../desktop/src/main/localDb/ipc/createUserSession.js';
+import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
 import { clearOrcaManualInterruptTestingState, getManualInterrupt, markKnownOrcaWorkerSession }
   from '../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
@@ -25,6 +28,8 @@ import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { createHostRuntimeSession, type HostRuntimeSessionCreateOutcome, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
+import { hostSessionRowPorts } from './assembly/maker-session-lifecycle.js';
 import { createHostAtContext } from './ipc-bindings/maker-at-context.js';
 import { createHostDeviceLink } from './device-link.ts';
 import { createHostServer } from './server.mjs';
@@ -47,7 +52,19 @@ async function until(condition: () => boolean) {
   }
 }
 
-async function harness(input: TestContext, beforeGoalStop?: (id: string) => Promise<void>, viewCalls?: string[]) {
+async function harness(
+  input: TestContext,
+  beforeGoalStop?: (id: string) => Promise<void>,
+  viewCalls?: string[],
+  overrides?: {
+    invoke?: (route: string, body?: unknown) => Promise<{ status: number; body: unknown }>;
+    createRuntimeSession?: (
+      input: unknown,
+      assertCurrent: () => void,
+      onOutcome?: (outcome: HostRuntimeSessionCreateOutcome) => void,
+    ) => Promise<unknown>;
+  },
+) {
   const t = lifoCleanup(input);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-dl-abort-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -127,9 +144,9 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     profileHoldGeneration: () => profileState.generation,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
     getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
-    invoke: async (route: string) => ({ status: 404, body: { message: `unexpected ${route}` } }),
+    invoke: overrides?.invoke ?? (async (route: string) => ({ status: 404, body: { message: `unexpected ${route}` } })),
     subscribe: () => () => {},
-    createRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    createRuntimeSession: overrides?.createRuntimeSession ?? (async () => { throw new Error('Not part of this test'); }),
     closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
     atContext: (check: () => void) => ({
       scan: (kind: unknown, request: unknown) => catalog.scan(kind, request, check),
@@ -497,4 +514,109 @@ test('a remote control change that waited for the settings lock across a hold is
   assert.equal(h.host.state().enabled, false);
   assert.equal(await send('enable'), 200);
   assert.equal(h.host.state().enabled, true);
+});
+
+test('Host create-session-and-enqueue rollback cleans up project session row, model group binding, and created runtime while preserving enqueue error', async t => {
+  setSessionOpeningModelAdmission(async body => body);
+  const boundSessions = new Set<string>();
+  const live = new Map<string, Session>();
+  const closedRuntimes: Session[] = [];
+  const runtimeMaker: Pick<Maker, 'createSession' | 'closeSessionIfCurrent'> = {
+    async createSession(opts, _signal, observer) {
+      observer?.assertStartCurrent();
+      const existing = live.get(opts.id!);
+      if (existing) return existing;
+      const session = { id: opts.id, agentKind: opts.agentKind, workDir: opts.workingDir, capabilities: {} } as Session;
+      live.set(session.id, session);
+      observer?.onCreated?.(session);
+      return session;
+    },
+    async closeSessionIfCurrent(session) {
+      if (live.get(session.id) === session) {
+        live.delete(session.id);
+        closedRuntimes.push(session);
+      }
+      return 'closed';
+    },
+  };
+  let hostProfile = '';
+  const runtimePorts = (): HostRuntimeSessionCreatePorts => ({
+    ...hostSessionRowPorts(),
+    getAgentGraph: () => ({ maker: runtimeMaker }),
+    isPiSelectionInvalid: () => false,
+    assertProviderExecutionSupported() {},
+    admitLocalRoute: async () => {},
+    serverDeps: {
+      createSession: (body, guard) => createUserSession(body, {
+        senderId: 0,
+        userDataDir: hostProfile,
+        assertCurrent: guard?.assertCurrent,
+        expectedWorkspaceKind: guard?.expectedWorkspaceKind,
+        assertBeforeInsert: guard?.beforeInsert,
+        didInsert: guard?.didInsert,
+        notifyPluginSessionCreated() {},
+      }),
+    },
+  });
+  const h = await harness(t, undefined, undefined, {
+    createRuntimeSession: (rawInput, check, onOutcome) =>
+      createHostRuntimeSession(runtimePorts(), rawInput, { assertCurrent: check }, true, onOutcome),
+    invoke: async (route, body) => {
+      const req = (body ?? {}) as Record<string, unknown>;
+      if (route === '/api/sessions/get') {
+        const rows = await h.drizzle.select().from(sessions);
+        const found = rows.find((row) => row.id === req.sessionId);
+        return { status: 200, body: found ?? null };
+      }
+      if (route === '/api/model-groups/resolve') {
+        return {
+          status: 200,
+          body: {
+            outcome: 'routed',
+            routeId: 'route-1',
+            agentKind: 'codex',
+            providerId: 'xd',
+            model: 'fixture-model',
+          },
+        };
+      }
+      if (route === '/api/model-groups/bind-session') {
+        if (typeof req.sessionId === 'string') boundSessions.add(req.sessionId);
+        return { status: 200, body: { ok: true, bound: true } };
+      }
+      if (route === '/api/model-groups/unbind-session') {
+        if (typeof req.sessionId === 'string') boundSessions.delete(req.sessionId);
+        return { status: 200, body: { ok: true } };
+      }
+      if (route === '/api/input/enqueue') {
+        return { status: 500, body: { message: 'queue offline' } };
+      }
+      return { status: 404, body: { message: `unexpected ${route}` } };
+    },
+  });
+  hostProfile = h.profile;
+
+  const projectDir = path.join(h.profile, 'project-repo');
+  fs.mkdirSync(projectDir, { recursive: true });
+  const reply = await h.desktop.invoke('host', {
+    channel: CREATE_SESSION_AND_ENQUEUE_CHANNEL,
+    args: [{
+      id: 'proj-enqueue-fail',
+      agentKind: 'codex',
+      workingDir: projectDir,
+      workspaceKind: 'project',
+      model: 'fixture-model',
+      providerId: 'xd',
+      modelRoute: { routeId: 'route-1' },
+      firstMessage: { clientId: 'first-msg-1', text: 'hello' },
+    }],
+  });
+
+  assert.equal(reply.ok, false);
+  assert.match(reply.error.message, /queue offline/);
+  assert.equal((await h.drizzle.select().from(sessions)).length, 0);
+  assert.equal(boundSessions.size, 0);
+  assert.equal(live.size, 0);
+  assert.equal(closedRuntimes.length, 1);
+  assert.equal(closedRuntimes[0]?.id, 'proj-enqueue-fail');
 });
