@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../../remote-agent/controller/deviceCatalog';
+import { readSessionContextWindowBudget } from '../../maker-host/session-context-budget-store';
 import { clearSessionProvider } from '../../maker-host/session-provider-store';
+import { sanitizePendingManualModelChoice } from '../pendingRemoteModelChoice';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { estimateHandoffTokens } from '../agentHandoff';
 import { createAgentDeviceRuntimeSelection } from '../agentDeviceRuntimeSelection';
 import { createContextOverflowRollover } from '../contextOverflowRollover';
@@ -16,23 +19,29 @@ import type { ApplySessionRuntimeSelection } from '../sessionRuntimeSelectionApp
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState,
   getPendingSessionRuntimeMutation, getSessionRuntimeControlSnapshot, type SessionRuntimeProfile } from '../sessionRuntimeControl';
 
+vi.mock('../../maker-host/session-context-budget-store.js', () => ({ readSessionContextWindowBudget: vi.fn(() => null) }));
+
 beforeEach(() => {
+  vi.mocked(readSessionContextWindowBudget).mockReset();
   clearSessionProvider('s1');
   clearSessionRuntimeControlState('s1');
 });
 
-function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'worker', cold = false) {
+function setup(
+  agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'worker', cold = false,
+  pending = createPendingAgentSwitchRegistry(),
+) {
   const agentKind = agent === 'cc' ? 'claude-code' : agent;
   const state = { tokens: 1000, window: 200000, verified: true, stale: false };
   const row = { source: null, status: 'active', orcaRole: role, agentKind: agent, model: 'old', providerId: 'provider',
     agentDeviceId: 'executor', effort: 'high', fastMode: false, remoteHostId: null, sdkSessionId: 'native', clearedAt: null };
   const runtime = { isTurnRunning: () => false, getUsageSnapshot: () => ({ contextTokens: state.tokens, contextWindow: 1000000 }),
+    getContextUsage: vi.fn(async () => ({ model: 'new', maxTokens: state.window, totalTokens: state.tokens })),
     setModel: vi.fn(), setFastMode: vi.fn(), requiresModelSwitchRebuild: vi.fn(async () => false) };
   let live: typeof runtime | undefined = cold ? undefined : runtime;
   const close = vi.fn(async () => { live = undefined; });
   const rebuild = vi.fn<(id: string, handoff: string, meta: { handoffCoverage?: string }) => Promise<void>>();
   const history = [{ role: 'user', content: 'history', clientId: 'u1', createdAt: 1 }];
-  const pending = createPendingAgentSwitchRegistry();
   const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
   const drainPersistQueue = vi.fn(async () => {});
   const rollover = createContextOverflowRollover({
@@ -56,7 +65,7 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
   const clearProviderGroupBinding = vi.fn(async () => {});
   const bindings = {
     broadcastSessionPatched: vi.fn(),
-    maker: { getSession: () => live, closeSession: close }, agentSwitchPending: pending,
+    maker: { getSession: () => live, closeSession: close, closeSessionIfCurrent: close }, agentSwitchPending: pending,
     isSessionInTurn: () => false,
     assertAgentDeviceRouteUsable: vi.fn(async () => null), readUsableAgentDeviceCatalog: readProviders,
     resolveHandoffWindow: async () => null, contextOverflowRolloverHolder: rollover,
@@ -87,10 +96,157 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
   const fallback = () => applyRemote({ sessionId: 's1', model: 'new', providerId: 'other',
     atomicSelection: { effort: 'high', fastMode: true }, internalOptions: { source: 'fallback' }, runtimeStatus: row,
     assertRuntimeOwnerCurrent, assertSharedTaskCurrent: { admit: vi.fn() }, supersededByOwnerBoundary: () => false });
-  return { state, stage, fallback, history, clearProviderGroupBinding,
+  return { row, state, stage, fallback, history, clearProviderGroupBinding,
     send: (nextInputChars?: number) => applyPendingAgentSwitchIfIdle(deps, 's1', { nextInputChars }),
     readProviders, pending, runtime, close, rebuild, persist, rollover, drainPersistQueue, assertRuntimeOwnerCurrent };
 }
+
+describe('device-link owner switching an existing Pi session on another computer', () => {
+  const fromPhone = (stage: () => Promise<unknown>) =>
+    runDeviceLinkInvokeContext({ controllerDeviceId: 'controller', channel: 'maker:switch-session-agent' }, stage);
+
+  it.each([
+    { change: 'model', cold: false, model: 'old', providerId: 'provider' },
+    { change: 'provider', cold: true, model: 'new', providerId: 'previous' },
+  ])('applies a verified $change change once on send (cold=$cold)', async ({ cold, model, providerId }) => {
+    const h = setup('pi', null, cold);
+    Object.assign(h.row, { model, providerId });
+    h.state.tokens = 140_000;
+    h.state.window = 300_000;
+    await fromPhone(() => h.stage());
+    expect(h.pending.get('s1')).toMatchObject({ deviceLinkModelSelectionOrigin: 'owner', targetAgentDeviceId: 'executor' });
+    expect(h.persist).not.toHaveBeenCalled();
+    await h.send();
+    expect(h.pending.get('s1')).toBeUndefined();
+    await h.send();
+    expect(h.readProviders).toHaveBeenCalledExactlyOnceWith('executor', 'pi', 'new', 'provider');
+    expect(h.runtime.setModel).toHaveBeenCalledExactlyOnceWith('new', { providerId: 'provider', effort: 'high' });
+    expect(h.persist).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({ model: 'new', providerId: 'provider' }), undefined);
+    expect(h.rebuild).not.toHaveBeenCalled();
+    expect(h.close).not.toHaveBeenCalled();
+  });
+
+  it('hands off before switching when the task budget is smaller than the Pi catalog window', async () => {
+    const h = setup('pi', null);
+    vi.mocked(readSessionContextWindowBudget).mockReturnValue(100_000);
+    h.state.window = 300_000;
+    h.state.tokens = 95_000;
+    const prepare = vi.spyOn(h.rollover, 'prepareModelWindowSwitch');
+    await fromPhone(() => h.stage());
+    await h.send();
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({
+      contextWindow: 100_000, verifiedHandoffWindow: 100_000,
+    }));
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+    expect(h.runtime.getContextUsage).not.toHaveBeenCalled();
+    expect(h.rebuild).toHaveBeenCalledOnce();
+    expect(h.persist).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { cached: 95_000, final: 100_000 },
+    { cached: 20_000, final: 200_000 },
+  ])('uses the executor reading before committing a hot switch (final window $final)', async ({ cached, final }) => {
+    const h = setup('pi', null);
+    h.state.tokens = cached;
+    h.runtime.getContextUsage.mockResolvedValue({ model: 'new', maxTokens: final, totalTokens: final * 0.95 });
+    const prepare = vi.spyOn(h.rollover, 'prepareModelWindowSwitch');
+    await fromPhone(() => h.stage());
+    await h.send(120);
+    expect(h.runtime.setModel).toHaveBeenCalledBefore(h.runtime.getContextUsage);
+    expect(prepare).toHaveBeenLastCalledWith('s1', expect.objectContaining({
+      contextWindow: final, verifiedHandoffWindow: final, nextInputChars: 120,
+    }));
+    expect(h.rebuild).toHaveBeenCalledOnce();
+    expect(h.rebuild).toHaveBeenCalledBefore(h.persist);
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it.each([{ model: 'old', maxTokens: 300_000 }, { model: 'new', maxTokens: 0 }])(
+    'retires a switched runtime with an unverified final window (%j)', async reading => {
+      const h = setup('pi', null);
+      h.runtime.getContextUsage.mockResolvedValue({ ...reading, totalTokens: 10_000 });
+      await fromPhone(() => h.stage());
+      await expect(h.send()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+      expect(h.close).toHaveBeenCalledOnce();
+      expect(h.persist).not.toHaveBeenCalled();
+      expect(h.pending.get('s1')?.requiresModelReselection).toBe(true);
+    },
+  );
+
+  it('rechecks a saved owner choice after restart before committing it to the session', async () => {
+    const store = testModelChoiceStore(() => 'account');
+    const initial = setup('pi', null, false, createPendingAgentSwitchRegistry(store));
+    await fromPhone(() => initial.stage());
+    const saved = await store.read('s1');
+    const restored = setup('pi', null, true, createPendingAgentSwitchRegistry(store));
+    restored.state.tokens = 190_000;
+    await restored.send();
+    expect(restored.readProviders).toHaveBeenCalledExactlyOnceWith('executor', 'pi', 'new', 'provider');
+    expect(restored.rebuild).toHaveBeenCalledOnce();
+    expect(restored.persist).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({ model: 'new' }),
+      { modelChoiceCommit: { expected: saved?.raw, binding: null } });
+    expect(restored.pending.get('s1')).toBeUndefined();
+  });
+
+  it.each([
+    { targetAgentDeviceId: null },
+    { targetAgentDeviceId: 'share:source' },
+    { deviceLinkModelSelectionOrigin: 'scoped' },
+    { runtimeSource: 'agent' },
+    { sameAgentSelection: false },
+  ])('does not restore owner status for an ineligible choice %j', override => {
+    const intent = sanitizePendingManualModelChoice({
+      sameAgentSelection: true, targetAgentKind: 'pi', targetAgentDeviceId: 'executor',
+      deviceLinkModelSelectionOrigin: 'owner', model: 'new', providerId: 'provider', ...override,
+    });
+    expect(intent).toBeDefined();
+    expect(intent).not.toHaveProperty('deviceLinkModelSelectionOrigin');
+  });
+
+  it('keeps the old route when the execution computer rejects the Pi switch', async () => {
+    const h = setup('pi', null);
+    await fromPhone(() => h.stage());
+    h.runtime.setModel.mockRejectedValueOnce(new Error('Pi did not confirm the requested model and context window'));
+    await expect(h.send()).rejects.toThrow('Pi did not confirm');
+    expect(h.persist).not.toHaveBeenCalled();
+    expect(h.pending.get('s1')).toMatchObject({ model: 'new', deviceLinkModelSelectionOrigin: 'owner' });
+  });
+
+  it('retries a stale catalog and hands off under pressure using the refreshed window', async () => {
+    const h = setup('pi', null);
+    await fromPhone(() => h.stage(1_000_000));
+    h.state.tokens = 190_000;
+    h.state.stale = true;
+    await expect(h.send()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('catalog is stale') });
+    expect(h.rebuild).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
+    h.state.stale = false;
+    await h.send();
+    expect(h.rebuild).toHaveBeenCalledOnce();
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+    expect(h.persist).toHaveBeenCalledOnce();
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  it('requires a new choice when a fresh catalog cannot verify the Pi window', async () => {
+    const h = setup('pi', null);
+    await fromPhone(() => h.stage(300_000));
+    h.state.verified = false;
+    await expect(h.send()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    expect(h.pending.get('s1')?.requiresModelReselection).toBe(true);
+    await expect(h.send()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    expect(h.readProviders).toHaveBeenCalledOnce();
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+    expect(h.rebuild).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
+    h.state.verified = true;
+    await fromPhone(() => h.stage());
+    await h.send();
+    expect(h.persist).toHaveBeenCalledOnce();
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+});
 
 describe('Orca remote-Agent window protection at send', () => {
   it.each([
