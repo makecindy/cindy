@@ -39,7 +39,7 @@ const v8Flags = [];
 const switches = new Map(Object.entries(JSON.parse(process.env.STARTUP_SWITCHES ?? '{}')));
 const noop = () => {};
 const isGpuScenario = typeof scenario === 'string' && scenario.startsWith('gpu-');
-if (isGpuScenario && process.env.CINDY_TEST_EXTRA_ARGV) {
+if (scenario && process.env.CINDY_TEST_EXTRA_ARGV) {
   process.argv.push(...JSON.parse(process.env.CINDY_TEST_EXTRA_ARGV));
 }
 const app = {
