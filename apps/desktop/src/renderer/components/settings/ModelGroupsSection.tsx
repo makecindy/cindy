@@ -1063,9 +1063,11 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
 
   const list = (
     <SettingsSection variant="page" title={t('modelGroups.title')} description={t('modelGroups.description')} testId="model-groups-settings">
-      <ModelGroupsOverview config={config} data={overview} availability={availability}
-        onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
-        onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
+      {loaded && (
+        <ModelGroupsOverview config={config} data={overview} availability={availability}
+          onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
+          onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
+      )}
       <SettingsSection
         title={t('modelGroups.routes')}
         titleId={modelGroupsSettings.routes.targetId}
@@ -1111,7 +1113,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
               </SettingsCard>
             </div>
           )}
-          {sourceRoutes.length === 0 && (
+          {loaded && sourceRoutes.length === 0 && (
             <SettingsCard className="empty:hidden">
               <ProviderAllocationRows config={config} />
               {userRoutes.length === 0 && (

@@ -17,6 +17,7 @@ const native = vi.hoisted(() => ({
   rejectUnreadableSnapshot: vi.fn(),
   cancelPendingImports: vi.fn(),
   consumeOpenFileFailure: vi.fn(),
+  consumeOpenFileFailureReason: vi.fn(),
   getShareContainerUri: vi.fn(),
   addListener: vi.fn(),
 }));
@@ -68,6 +69,7 @@ import {
   discardSharedPayloads,
   rejectUnreadableSharedPayloads,
   cancelPendingSharedPayloads,
+  consumeOpenFileFailureReason,
 } from '@/session/incomingShareNative';
 
 beforeEach(() => {
@@ -720,4 +722,30 @@ it('forwards cancelPendingSharedPayloads when native module supports it and cons
     native.cancelPendingImports = savedCancel;
     native.consumeOpenFileFailure = savedConsume;
   }
+});
+
+it.each([
+  ['file_too_large', 'file_too_large'],
+  ['no_space', 'no_space'],
+  ['copy_failed', 'unknown'],
+  ['slot_write_failed', 'unknown'],
+  [null, null],
+])('maps the native open-file failure reason %s to %s', (nativeReason, expected) => {
+  native.consumeOpenFileFailureReason.mockReturnValueOnce(nativeReason);
+  expect(consumeOpenFileFailureReason()).toBe(expected);
+});
+
+it('reports an unknown reason on builds that only know whether a failure happened, and never throws', () => {
+  const savedReason = native.consumeOpenFileFailureReason;
+  (native as { consumeOpenFileFailureReason?: () => string | null }).consumeOpenFileFailureReason = undefined;
+  try {
+    native.consumeOpenFileFailure.mockReturnValueOnce(true);
+    expect(consumeOpenFileFailureReason()).toBe('unknown');
+    native.consumeOpenFileFailure.mockReturnValueOnce(false);
+    expect(consumeOpenFileFailureReason()).toBeNull();
+  } finally {
+    native.consumeOpenFileFailureReason = savedReason;
+  }
+  native.consumeOpenFileFailureReason.mockImplementationOnce(() => { throw new Error('bridge busy'); });
+  expect(consumeOpenFileFailureReason()).toBeNull();
 });
