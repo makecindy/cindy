@@ -201,6 +201,7 @@ import {
   setPluginObserveAdapter,
   setPluginCompanionAdapter,
   assertPluginTargetQueuedDelivery,
+  isPluginTargetDeliveryAuthorizationError,
   getPluginTaskSourceSessionId,
   setPluginTaskUninstaller,
   setArchivedPluginPageActivityCleaner,
@@ -27460,7 +27461,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onAcceptedQueuedMessage: async (sessionId, item, restoredFromSnapshot): Promise<void> => {
       if (item.clientId.startsWith('plugin-target:')) {
         try { await assertPluginTargetQueuedDelivery(sessionId, item.clientId); }
-        catch { throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized'); }
+        catch (error) {
+          if (isPluginTargetDeliveryAuthorizationError(error)) {
+            throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized');
+          }
+          throw error;
+        }
       }
       if (restoredFromSnapshot && item.clientId.startsWith('bot-dm:')) {
         throw new AcceptedCallbackDispatchCancelled('Buddy direct messages were retired');
