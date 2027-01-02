@@ -112,6 +112,7 @@ function props(groupDevice: boolean): ProjectsSectionProps {
     allKnownProjects: [],
     allProjectKeysForOrder: [],
     filter: {
+      tags: 'all', setTags: vi.fn(),
       creators: 'all', creatorOptions: [], toggleCreator: vi.fn(), setCreatorsAll: vi.fn(), setCreatorsNone: vi.fn(),
       hideAutomations: false, setHideAutomations: vi.fn(),
       hideTaskCreated: false, setHideTaskCreated: vi.fn(),

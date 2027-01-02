@@ -100,6 +100,9 @@ sources:
   - "apps/host/src/agent/wave4/taskSendCore.ts"
   - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSidebarFilter.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/sidebarTagFilter.ts"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
   - "apps/host/src/agent/wave4/taskCopyCore.ts"
   - "apps/host/src/agent/wave4/taskWaitingCore.ts"
@@ -342,6 +345,12 @@ Select **×** on the card to close it; the same recap won’t come back. To turn
 In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.
 
 When a group task step finishes, Cindy skips empty files and files larger than 100 MiB. The step result lists each skipped file and the reason. Other eligible files still upload.
+
+## Filter tasks by tag
+
+On desktop, open **Sidebar settings → Filters → Tags** and select one or more tags. If you choose **Work** and **Follow up**, you’ll see tasks with either tag. A task with both tags appears once. Select a project to narrow the results to that project. Pinned items stay in place.
+
+You can select identically named tags on different computers separately. Choose **Untagged** to see tasks without tags. The session list and Inbox remember their selections independently. Choose **All** in the Tags menu to clear the tag filter for the current view, or **Reset filters** to clear the other filters as well.
 
 ## Move a task to another project
 

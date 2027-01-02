@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { sidebarModeKey } from '@/hooks/sidebarModeKey';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { useStableCallback } from '@/hooks/useStableCallback';
+import type { FilterTags, TagSession } from '../lib/sidebarTagFilter';
 
 import { type PluginSessionFilter, type PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
@@ -39,6 +40,7 @@ import {
   type FilterCreators,
   loadStatus,
   loadProjects,
+  loadTags,
   loadVendor,
   nextVendorAfterToggle,
   loadGroupBy,
@@ -70,6 +72,7 @@ import {
   VENDOR_KEY,
   LAST_ACTIVITY_KEY,
   PROJECTS_KEY,
+  TAGS_KEY,
   CREATORS_KEY,
   type PinnedSortBy,
   loadProjectOrder,
@@ -79,6 +82,7 @@ import {
   finishManualPinnedOrderLegacyMigration,
   persistStatus,
   persistProjects,
+  persistTags,
   persistVendor,
   persistGroupBy,
   persistGroupDialogue,
@@ -150,6 +154,10 @@ export interface UseSidebarFilterReturn {
   setCreatorsNone: () => void;
   projects: FilterProjects;
   projectsAsSet: Set<string> | null;
+  tags: FilterTags;
+  tagSessions?: readonly TagSession[];
+  tagDeviceIndex?: ReadonlyMap<string, { name: string }>;
+  setTags: (tags: FilterTags) => void;
   isFilterActive: boolean;
   isSessionContentFiltered: boolean;
   vendor: FilterVendor;
@@ -283,7 +291,7 @@ export function useSidebarFilter(
   pluginSourceControls?: ReturnType<typeof useSidebarPluginSources>,
   projectKeyScope: ProjectKeyComparisonScope = window.electronAPI.platform,
 ): UseSidebarFilterReturn & {
-  inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideIm' | 'hideTaskCreated' | 'hideGroupChat'>;
+  inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'tags' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideIm' | 'hideTaskCreated' | 'hideGroupChat'>;
 } {
   const { mode } = useTaskListMode();
   const [hideAutomations, setHideAutomationsState, inboxHideAutomations] = useModeFilterState(mode, loadHideAutomations, scope => HIDE_AUTOMATIONS_KEYS[scope]);
@@ -329,6 +337,14 @@ export function useSidebarFilter(
     mode, scope => loadProjects(ownerId, scope),
     scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, scope), ownerId) : null,
   );
+  const [tags, setTagsState, inboxTags] = useModeFilterState(
+    mode, scope => loadTags(ownerId, scope),
+    scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(TAGS_KEY, scope), ownerId) : null,
+  );
+  const setTags = useStableCallback((value: FilterTags) => {
+    setTagsState(value);
+    persistTags(value, ownerId, mode);
+  });
   const [storedCreators, setCreators, inboxStoredCreators] = useModeFilterState(
     mode, scope => loadCreators(ownerId, scope),
     scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(CREATORS_KEY, scope), ownerId) : null,
@@ -675,6 +691,7 @@ export function useSidebarFilter(
 
   const resetContentFilters = useStableCallback(() => {
     setPluginSources?.('all');
+    if (tags !== 'all') setTags('all');
     setProjectsState((prev) => {
       if (prev === 'all') return prev;
       persistProjects('all', ownerId, mode);
@@ -765,7 +782,7 @@ export function useSidebarFilter(
   });
 
   const isSessionContentFiltered =
-    status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideIm || hideTaskCreated || hideGroupChat || pluginSources !== 'all';
+    status !== 'active' || projects !== 'all' || tags !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideIm || hideTaskCreated || hideGroupChat || pluginSources !== 'all';
 
   const isFilterActive = isSessionContentFiltered || (groupBy !== 'flat' && hideEmptyProjects) || groupBy !== 'project' || sortBy !== 'recency';
 
@@ -773,6 +790,7 @@ export function useSidebarFilter(
     const visibleProjects = removeProjectsFromFilter(inboxProjects, hiddenProjectKeys, projectKeyScope);
     return {
       projects: visibleProjects,
+      tags: inboxTags,
       projectsAsSet: visibleProjects === 'all' ? null : new Set(visibleProjects),
       creators: normalizeTaskCreators(inboxStoredCreators, creatorOptions),
       vendor: inboxVendor,
@@ -782,7 +800,7 @@ export function useSidebarFilter(
       hideTaskCreated: inboxHideTaskCreated,
       hideGroupChat: inboxHideGroupChat,
     };
-  }, [inboxProjects, hiddenProjectKeys, projectKeyScope, inboxStoredCreators, creatorOptions, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideIm, inboxHideTaskCreated, inboxHideGroupChat]);
+  }, [inboxProjects, inboxTags, hiddenProjectKeys, projectKeyScope, inboxStoredCreators, creatorOptions, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideIm, inboxHideTaskCreated, inboxHideGroupChat]);
 
   return {
     inbox,
@@ -806,6 +824,8 @@ export function useSidebarFilter(
     status,
     projects,
     projectsAsSet,
+    tags,
+    setTags,
     isFilterActive,
     isSessionContentFiltered,
     vendor,
