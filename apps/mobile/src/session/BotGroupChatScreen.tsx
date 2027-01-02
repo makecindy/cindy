@@ -1587,14 +1587,34 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }) : 0;
   const composerSlowmodeSelfLastSentAt = useMemo(() => {
     if (!group || composerSlowmodeSeconds <= 0) return null;
+    const timelineEntryModes = !direct
+      ? resolveBotGroupTimelineEntryModes(group.messages, {
+          roomChatMode: group.chatMode,
+          chatModeChangedSeq: group.chatModeChangedSeq,
+        })
+      : null;
+    const expectedEntryMode: BotGroupChatMode = composerSlowmodeScope === 'topic_post' ? 'topic' : 'standard';
     let latest = 0;
     for (const candidate of group.messages) {
       if (candidate.deleted || candidate.kind !== 'message' || candidate.isSelf !== true) continue;
-      if (composerSlowmodeScope === 'topic_post' ? Boolean(candidate.threadRootId) : (topicMode && !candidate.threadRootId)) continue;
+      if (composerSlowmodeScope === 'topic_post') {
+        if (candidate.threadRootId) continue;
+        const mode = timelineEntryModes?.get(candidate.id) ?? 'topic';
+        if (mode !== 'topic') continue;
+      } else if (threadRootId) {
+        if (topicMode && !candidate.threadRootId) continue;
+        if (!topicMode && !candidate.threadRootId) {
+          const mode = timelineEntryModes?.get(candidate.id) ?? 'standard';
+          if (mode !== 'standard') continue;
+        }
+      } else if (!candidate.threadRootId) {
+        const mode = timelineEntryModes?.get(candidate.id) ?? (topicMode ? 'topic' : 'standard');
+        if (mode !== expectedEntryMode) continue;
+      }
       if (candidate.createdAt > latest) latest = candidate.createdAt;
     }
     return latest > 0 ? latest : null;
-  }, [group, composerSlowmodeScope, composerSlowmodeSeconds, topicMode]);
+  }, [group, composerSlowmodeScope, composerSlowmodeSeconds, topicMode, threadRootId, direct]);
 
   const toggleLockTopic = useCallback((message: BotGroupMessageView) => {
     if (!topicLockAvailable || !message.canLock) return;
@@ -2431,7 +2451,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
                 <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
                 <Text style={styles.lockedBarText}>{t('groupChat.errors.topicLocked')}</Text>
               </View>
-              {threadRootMessage?.canLock && !group.archived && !group.dissolvedAt ? (
+              {topicLockAvailable && threadRootMessage?.canLock && !group.archived && !group.dissolvedAt ? (
                 <MainWindowActionButton
                   density="compact"
                   action={{

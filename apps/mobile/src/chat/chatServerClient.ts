@@ -303,6 +303,21 @@ export const chatMessageAttachments = (message: ChatMessage): BotGroupAttachment
 const mediaNames = (message: ChatMessage) => message.deleted ? '' : message.content
   .flatMap(block => block.type === 'media' ? [attachmentName(block)] : []).join(', ');
 
+function isStandaloneTopicRoot(message: ChatMessage, room: Pick<ChatRoom, 'chat_mode_changed_seq'>): boolean {
+  const entryMode = message.entryMode ?? message.entry_mode;
+  if (entryMode === 'standard') return false;
+  const changedSeq = room.chat_mode_changed_seq;
+  if (entryMode !== 'topic' && changedSeq && /^\d+$/.test(changedSeq) && /^\d+$/.test(message.seq) && BigInt(message.seq) < BigInt(changedSeq)) return false;
+  return !message.threadRootId
+    && !message.deleted
+    && message.origin !== 'system'
+    && message.origin !== 'integration'
+    && !readBotGroupThreadShareCard(message)
+    && !message.content.some(block =>
+      block.type === 'card'
+      && (block.namespace === 'cindy.plan' || block.namespace === 'cindy.group-notice' || block.namespace === 'cindy.local-history'));
+}
+
 function joinedMemberName(message: ChatMessage): string | undefined {
   const joined = message.origin === 'system' && !message.deleted && !message.threadRootId && message.content.find(block =>
     block.type === 'card' && block.namespace === 'cindy.membership' && block.schemaRevision === 1 && block.data?.type === 'member.joined');
@@ -721,10 +736,6 @@ export function chatGroupView(
     }
     for (const update of page.messageUpdates ?? []) if (update.deleted) poolById.set(update.id, update);
     const isTopicMode = room.chat_mode === 'topic';
-    const isStandaloneTopicRoot = (message: ChatMessage) =>
-      !message.threadRootId && !message.deleted && message.origin !== 'system'
-      && !readBotGroupThreadShareCard(message)
-      && !message.content.some(block => block.type === 'card' && block.namespace === 'cindy.plan');
     const rootIds = new Set<string>();
     const repliesByRoot = new Map<string, ChatMessage[]>();
     for (const message of poolById.values()) {
@@ -735,7 +746,7 @@ export function chatGroupView(
           list.push(message);
           repliesByRoot.set(message.threadRootId, list);
         }
-      } else if ((!message.deleted || retainedRoot(message)) && ((message.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(message)))) {
+      } else if ((!message.deleted || retainedRoot(message)) && ((message.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(message, room)))) {
         rootIds.add(message.id);
       }
     }
@@ -769,7 +780,7 @@ export function chatGroupView(
       const root = poolById.get(rootId);
       if (root?.deleted && !retainedRoot(root)) continue;
       const replies = (repliesByRoot.get(rootId) ?? []).sort(compareSeqDesc);
-      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0 && !(isTopicMode && isStandaloneTopicRoot(root))) continue;
+      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0 && !(isTopicMode && isStandaloneTopicRoot(root, room))) continue;
       const latest = replies[0];
       const participated = (root ? isSelfActivity(root) : false) || replies.some(isSelfActivity);
       const mentions = [
@@ -2035,6 +2046,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     async backfillThreads(roomId: string, snapshot: ChatSnapshot, seedMessages: readonly ChatMessage[], signal?: AbortSignal,
       mentions: readonly ChatMessage[] = [], previous?: ThreadBackfill, previousCoveredCursor?: string): Promise<ThreadBackfill> {
       const room = chatId(roomId);
+      const isTopicMode = snapshot.room.chat_mode === 'topic';
+      const keepBackfillMessage = (m: ChatMessage) =>
+        !!m.threadRootId || (!m.deleted && ((m.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(m, snapshot.room))));
       const stored = await cache();
       const byId = new Map<string, ChatMessage>();
       const put = (m: ChatMessage) => {
@@ -2068,7 +2082,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           const batch = await request<ChatMessage[]>(`/conversations/${room}/messages?${query}`, 'GET', undefined, undefined, signal);
           if (!Array.isArray(batch) || !batch.length) break;
           for (const m of batch) {
-            if (m.threadRootId || (!m.deleted && (m.replyCount ?? 0) > 0)) put(m);
+            if (keepBackfillMessage(m)) put(m);
           }
           let nextMin = minSeq;
           for (const m of batch) {
@@ -2093,7 +2107,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         if (m.threadRootId) {
           rootIds.add(m.threadRootId);
           noteSeq(m.threadRootId, m.seq);
-        } else if (!m.deleted && (m.replyCount ?? 0) > 0) {
+        } else if (!m.deleted && ((m.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(m, snapshot.room)))) {
           rootIds.add(m.id);
           noteSeq(m.id, m.seq);
         }
@@ -2136,8 +2150,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         if (prev === null || prev?.deleted) roots[id] = prev;
       }
       const missingRoots = orderedLiveRootIds
-        .slice(0, THREAD_HYDRATE_MAX_THREADS)
-        .filter(id => !byId.has(id) && roots[id] !== null);
+        .filter(id => !byId.has(id) && roots[id] !== null)
+        .slice(0, THREAD_HYDRATE_MAX_THREADS);
       if (missingRoots.length && !signal?.aborted) {
         for (const [id, result] of await lookup(room, missingRoots.map(chatId))) {
           if ('message' in result) { put(result.message); roots[id] = result.message; }
@@ -2152,14 +2166,15 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         }
       }
       const needReplies = orderedLiveRootIds
-        .filter(id => roots[id] !== null && byId.get(id)?.deleted !== true)
-        .slice(0, THREAD_HYDRATE_MAX_THREADS)
         .filter(id => {
-          if (retryRoots.has(id)) return false;
+          if (roots[id] === null || byId.get(id)?.deleted === true || retryRoots.has(id)) return false;
           const root = byId.get(id);
-          const expected = Math.min(root?.replyCount ?? 1, THREAD_BACKFILL_PAGE_SIZE);
+          const expected = root
+            ? Math.min(root.replyCount ?? 1, THREAD_BACKFILL_PAGE_SIZE)
+            : 1;
           return (replyCounts.get(id) ?? 0) < expected;
-        });
+        })
+        .slice(0, THREAD_HYDRATE_MAX_THREADS);
       if (needReplies.length && !signal?.aborted && snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE) {
         let cursor = 0;
         const workers = Math.min(THREAD_HYDRATE_CONCURRENCY, needReplies.length);
@@ -2179,13 +2194,23 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           }
         }));
       }
+      const finalReplyCounts = new Map<string, number>();
+      for (const m of byId.values()) {
+        if (m.threadRootId && !m.deleted && m.origin !== 'system') {
+          finalReplyCounts.set(m.threadRootId, (finalReplyCounts.get(m.threadRootId) ?? 0) + 1);
+        }
+      }
       const mentionIds = new Set(mentions.map(message => message.id));
       const keepMention = (id: string) => mentionIds.has(id) || mentionRoots.has(id);
+      const isRepliedThreadMessage = (m: ChatMessage) =>
+        Boolean(m.threadRootId) || (m.replyCount ?? 0) > 0 || (finalReplyCounts.get(m.id) ?? 0) > 0;
       const messages = [...byId.values()]
-        .filter(m => !!m.threadRootId || (!m.deleted && (m.replyCount ?? 0) > 0))
+        .filter(keepBackfillMessage)
         .sort((a, b) => {
           const priority = Number(keepMention(b.id)) - Number(keepMention(a.id));
           if (priority) return priority;
+          const threadPriority = Number(isRepliedThreadMessage(b)) - Number(isRepliedThreadMessage(a));
+          if (threadPriority) return threadPriority;
           const diff = BigInt(chatCursor(b.seq)) - BigInt(chatCursor(a.seq));
           return diff > 0n ? 1 : diff < 0n ? -1 : 0;
         })

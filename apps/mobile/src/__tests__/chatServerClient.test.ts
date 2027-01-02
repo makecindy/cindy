@@ -2858,4 +2858,192 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(execCalls).toBe(1);
     expect(planCalls).toBe(1);
   });
+
+  it('preserves zero-reply standalone topic roots during backfillThreads in topic mode without fetching replies', async () => {
+    const requestedPaths: string[] = [];
+    const olderTopicRoot = {
+      id: id(101),
+      seq: '10',
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'user',
+      replyCount: 0,
+      content: [{ type: 'text', text: '零回复老话题' }],
+      createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    const olderNotice = {
+      id: id(102),
+      seq: '11',
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'integration',
+      replyCount: 0,
+      content: [{ type: 'card', namespace: 'cindy.group-notice', schemaRevision: 1, payload: { code: 'mode' } }],
+      createdAt: '2026-12-01T00:01:00.000Z',
+    };
+    const latestPage = Array.from({ length: 100 }, (_, index) => ({
+      id: id(200 + index),
+      seq: String(200 + index),
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'user',
+      replyCount: 0,
+      content: [{ type: 'text', text: `话题 ${index}` }],
+      createdAt: '2026-12-02T00:00:00.000Z',
+    }));
+    const request = async (path: string) => {
+      requestedPaths.push(path);
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.includes('before=')) return [olderTopicRoot, olderNotice];
+      return [];
+    };
+    const client = createChatServerClient(request as never, undefined, async () => ({} as never));
+    const result = await client.backfillThreads(
+      id(1),
+      {
+        room: { id: id(1), kind: 'group', name: 'Topic Group', chat_mode: 'topic' } as never,
+        members: [],
+        messages: latestPage as never,
+        reads: [],
+        cursor: '299',
+      } as never,
+      [],
+    );
+
+    const ids = result.messages.map(item => item.id);
+    expect(ids).toContain(olderTopicRoot.id);
+    expect(ids).not.toContain(olderNotice.id);
+    expect(requestedPaths.some(path => path.includes(`threadRootId=${olderTopicRoot.id}`))).toBe(false);
+  });
+
+  it('does not let recent zero-reply topic roots starve hydration or evict older replied threads', async () => {
+    const requestedPaths: string[] = [];
+    const olderRepliedRoot = {
+      id: id(101),
+      seq: '10',
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'user',
+      replyCount: 1,
+      content: [{ type: 'text', text: '老活跃话题' }],
+      createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    const olderReply = {
+      id: id(102),
+      seq: '11',
+      threadRootId: olderRepliedRoot.id,
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'user',
+      replyCount: 0,
+      content: [{ type: 'text', text: '老活跃话题的回复' }],
+      createdAt: '2026-12-01T00:01:00.000Z',
+    };
+    const latestPage = Array.from({ length: 100 }, (_, index) => ({
+      id: id(500 + index),
+      seq: String(500 + index),
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'user',
+      replyCount: 0,
+      content: [{ type: 'text', text: `零回复新话题 ${index}` }],
+      createdAt: '2026-12-02T00:00:00.000Z',
+    }));
+    const fillerPages = Array.from({ length: 350 }, (_, index) => ({
+      id: id(1000 + index),
+      seq: String(100 + index),
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'user',
+      replyCount: 0,
+      content: [{ type: 'text', text: `零回复中间话题 ${index}` }],
+      createdAt: '2026-12-01T12:00:00.000Z',
+    }));
+    const request = async (path: string) => {
+      requestedPaths.push(path);
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.includes('before=')) return [olderRepliedRoot];
+      if (path.includes(`threadRootId=${olderRepliedRoot.id}`)) return [olderReply];
+      return [];
+    };
+    const client = createChatServerClient(request as never, undefined, async () => ({} as never));
+    const result = await client.backfillThreads(
+      id(1),
+      {
+        room: { id: id(1), kind: 'group', name: 'Topic Group', chat_mode: 'topic' } as never,
+        members: [],
+        messages: latestPage as never,
+        reads: [],
+        cursor: '599',
+      } as never,
+      fillerPages as never,
+    );
+
+    expect(requestedPaths.some(path => path.includes(`threadRootId=${olderRepliedRoot.id}`))).toBe(true);
+    const ids = result.messages.map(item => item.id);
+    expect(ids).toContain(olderRepliedRoot.id);
+    expect(ids).toContain(olderReply.id);
+  });
+
+  it('excludes pre-switch standard messages from topic backfill but keeps post-switch zero-reply topics', async () => {
+    const author = { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null };
+    const older = (idNo: number, seq: string, extra: Record<string, unknown> = {}) => ({
+      id: id(idNo), seq, authorId: id(11), author, origin: 'user', replyCount: 0,
+      content: [{ type: 'text', text: `历史消息 ${seq}` }], createdAt: '2026-12-01T00:00:00.000Z', ...extra,
+    });
+    const explicitStandard = older(101, '10', { entry_mode: 'standard' });
+    const implicitPreSwitch = older(102, '12');
+    const postSwitchTopic = older(103, '160');
+    const latestPage = Array.from({ length: 100 }, (_, index) => older(200 + index, String(200 + index)));
+    const room = { id: id(1), kind: 'group', name: 'Topic Group', chat_mode: 'topic', chat_mode_changed_seq: '150' } as never;
+    const request = async (path: string) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.includes('before=')) return [postSwitchTopic, implicitPreSwitch, explicitStandard];
+      return [];
+    };
+    const client = createChatServerClient(request as never, undefined, async () => ({} as never));
+    const snap = { room, members: [], messages: latestPage, reads: [], cursor: '299' } as never as Parameters<typeof client.backfillThreads>[1];
+    const result = await client.backfillThreads(id(1), snap, []);
+
+    const ids = result.messages.map(item => item.id);
+    expect(ids).toContain(postSwitchTopic.id);
+    expect(ids).not.toContain(explicitStandard.id);
+    expect(ids).not.toContain(implicitPreSwitch.id);
+    const view = chatGroupView({ snapshot: { ...snap, messages: [] }, messages: [], cachedMessages: [explicitStandard, implicitPreSwitch, postSwitchTopic] as never, before: null }, id(11));
+    expect(view.threads?.map(thread => thread.rootId)).toEqual([postSwitchTopic.id]);
+  });
+
+  it('still backfills replies of a followed topic root whose replyCount is unknown', async () => {
+    const author = { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null };
+    const root = {
+      id: id(101), seq: '10', authorId: id(11), author, origin: 'user',
+      content: [{ type: 'text', text: '未携带回复数的话题' }], createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    const reply = { ...root, id: id(102), seq: '11', threadRootId: root.id, content: [{ type: 'text', text: '历史回复' }] };
+    const latestPage = Array.from({ length: 100 }, (_, index) => ({
+      ...root, id: id(200 + index), seq: String(200 + index), replyCount: 0, content: [{ type: 'text', text: `话题 ${index}` }],
+    }));
+    const requestedPaths: string[] = [];
+    const request = async (path: string) => {
+      requestedPaths.push(path);
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.includes(`threadRootId=${root.id}`)) return [reply];
+      return [];
+    };
+    const client = createChatServerClient(request as never, undefined, async () => ({} as never));
+    const result = await client.backfillThreads(
+      id(1),
+      {
+        room: { id: id(1), kind: 'group', name: 'Topic Group', chat_mode: 'topic' } as never,
+        members: [],
+        messages: latestPage as never,
+        reads: [{ thread_key: root.id, read_seq: '10', following: true }],
+        cursor: '299',
+      } as never,
+      [root] as never,
+    );
+
+    expect(requestedPaths.some(path => path.includes(`threadRootId=${root.id}`))).toBe(true);
+    expect(result.messages.map(item => item.id)).toContain(reply.id);
+  });
 });

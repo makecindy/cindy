@@ -14032,4 +14032,80 @@ describe('group entry and send motion stability', () => {
       timing.mockRestore();
     }
   });
+
+  it('excludes legacy standard-mode self messages from topic_post slowmode cooldown and hides unlock when topic lock is unavailable', async () => {
+    const now = Date.now();
+    const legacyGroup = group({
+      serverBacked: true,
+      chatMode: 'topic',
+      chatModeChangedSeq: '2',
+      supportsTopicMode: true,
+      supportsSlowmode: true,
+      supportsTopicLock: false,
+      topicPostSlowmodeSeconds: 300,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('legacy-self', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', content: '切换前自己发的普通消息', createdAt: now - 5_000 }),
+        message('topic-locked', 2, { serverSequence: '2', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', title: '锁定话题', content: '正文', locked: true, canLock: true, replyCount: 0, createdAt: now - 2_000 }),
+      ],
+    });
+
+    await render(legacyGroup, 'ready', undefined, '');
+    expect(byId('botGroup.composer.slowmode')).not.toBeNull();
+    expect(byId('botGroup.composer.slowmode')?.textContent ?? '').not.toContain('4:5');
+    expect(byId('botGroup.composer.slowmode')?.textContent ?? '').not.toContain('29');
+
+    await render(legacyGroup, 'ready', 'topic-locked', '');
+    expect(byId('botGroup.topicRootLocked')).not.toBeNull();
+    expect(byId('botGroup.topicRootLocked.unlock')).toBeNull();
+  });
+
+  it('keeps self thread replies eligible for standard-mode main-timeline message slowmode cooldown', async () => {
+    const now = Date.now();
+    const standardGroup = group({
+      serverBacked: true,
+      chatMode: 'standard',
+      supportsSlowmode: true,
+      slowmodeSeconds: 300,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('root-1', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', content: '主消息', replyCount: 1, createdAt: now - 600_000 }),
+        message('reply-self', 2, { serverSequence: '2', threadRootId: 'root-1', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', content: '刚刚发的子回复', createdAt: now - 5_000 }),
+      ],
+    });
+
+    await render(standardGroup, 'ready', undefined, '');
+    const text = byId('botGroup.composer.slowmode')?.textContent ?? '';
+    expect(text).toMatch(/4:5|29\d/);
+  });
+
+  it('excludes topic-era self roots from standard-mode thread reply slowmode cooldown', async () => {
+    const now = Date.now();
+    const standardGroup = group({
+      serverBacked: true,
+      chatMode: 'standard',
+      chatModeChangedSeq: '3',
+      supportsSlowmode: true,
+      slowmodeSeconds: 300,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('topic-era-root', 2, { serverSequence: '2', entryMode: 'topic', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', content: '话题时代发的主帖', replyCount: 0, createdAt: now - 5_000 }),
+        message('std-root', 3, { serverSequence: '3', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', content: '标准模式主消息', replyCount: 0, createdAt: now - 600_000 }),
+      ],
+    });
+
+    await render(standardGroup, 'ready', 'std-root', '');
+    const text = byId('botGroup.composer.slowmode')?.textContent ?? '';
+    expect(text).toContain('slowmodeActive');
+    expect(text).not.toContain('slowmodeCooldown');
+  });
 });
