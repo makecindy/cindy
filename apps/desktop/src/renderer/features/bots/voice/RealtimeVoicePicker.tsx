@@ -32,7 +32,7 @@ export function RealtimeVoicePicker({
   selection,
   disabled,
   preview,
-  previewDisabled,
+  previewDisabled: previewDisabledProp,
   manualInput,
   label,
   inheritOption,
@@ -42,6 +42,7 @@ export function RealtimeVoicePicker({
   const { t } = useTranslation();
   const fieldLabel = label ?? t('bots.voiceMode.realtime.callVoice');
   const { modelId, protocol, providerId, agent, voice } = selection;
+  const previewDisabled = previewDisabledProp || protocol === 'openai-live';
   const gateway = providerId === 'xd';
   const system = gateway ? model?.realtimeVoice?.voices ?? [] : model?.systemVoices ?? realtimeSystemVoices(protocol, modelId);
   const list = model?.hasCustomVoiceCatalog

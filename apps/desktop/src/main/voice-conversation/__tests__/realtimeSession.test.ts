@@ -59,6 +59,8 @@ async function fixture(
       if (e.type === 'session.update')
         socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
       if (e.setup) socket.send(JSON.stringify({ setupComplete: {} }));
+      if (e.type === 'session.start') socket.send(JSON.stringify({ type: 'session.started', session: e.session }));
+      if (e.type === 'session.close') socket.send(JSON.stringify({ type: 'session.closed', usage: { seconds: 1 } }));
     });
   });
   const handoff = vi.fn(async () => true);
@@ -118,6 +120,66 @@ async function fixture(
     },
   };
 }
+
+it('uses Live sessions for audio, captions, client delegation and graceful shutdown', async () => {
+  const handoff = vi.fn(async (_id: string, _supplement: string) => ({ accepted: true, taskId: 'task-live' }));
+  const f = await fixture('openai-live', { modelId: 'openai/gpt-live-1.2', voice: 'marin' }, { handoff }, true);
+  expect(f.received).toEqual([{
+    type: 'session.start',
+    session: {
+      model: 'openai/gpt-live-1.2',
+      instructions: expect.any(String),
+      audio: { format: { type: 'audio/pcm', rate: 24_000 }, output: { voice: 'marin' } },
+      delegation: { type: 'client' },
+    },
+  }]);
+  f.session.audio(new Int16Array(320).fill(100).buffer);
+  f.send({ type: 'session.output_audio.delta', delta: 'AQACAA==' });
+  f.send({ type: 'session.output_transcript.delta', delta: 'Hello.' });
+  await f.drainEvents();
+  const outputId = f.events.find(e => e.type === 'realtime-audio')?.itemId;
+  expect(outputId).toMatch(/^live-output-/);
+  expect(f.turns).toContainEqual([outputId, 'assistant', 'Hello.', false]);
+  expect(f.received[1]).toMatchObject({ type: 'session.input_audio.append', audio: expect.any(String) });
+
+  f.send({ type: 'session.input_transcript.delta', delta: 'Check the ', start_ms: 80, end_ms: 400 });
+  const delegation = { type: 'session.delegation.created', delegation: { id: 'delegate-1', target: 'client' }, offset_ms: 900 };
+  f.send(delegation);
+  f.send(delegation);
+  f.send({ type: 'session.input_transcript.delta', delta: 'test results.', start_ms: 400, end_ms: 800 });
+  await f.drainEvents();
+  expect(f.events).toContainEqual({ type: 'realtime-interrupt', throughResponse: 1 });
+  expect(handoff).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(handoff).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^live-input-/), ''), { timeout: 2_000 });
+  expect(f.turns).toContainEqual([handoff.mock.calls[0]?.[0], 'user', 'Check the test results.', true]);
+  await vi.waitFor(() => expect(f.received).toContainEqual({
+    type: 'session.commentary.append', delegation_id: 'delegate-1', content: 'The application accepted the task.',
+  }));
+  expect(f.session.deliverResult('task-live', 'The tests passed.')).toBe(true);
+  expect(f.session.sendTextTurn('External send')).toBeNull();
+  f.session.setMuted(true);
+  f.session.setMuted(false);
+  const closed = f.awaitPeerClose();
+  f.session.stop();
+  await closed;
+  expect(f.received.slice(2).map(e => e.type)).toEqual([
+    'session.commentary.append',
+    'session.commentary.append',
+    'session.input_audio.mute',
+    'session.input_audio.unmute',
+    'session.close',
+  ]);
+});
+
+it('reports a Live budget cutoff without reconnecting', async () => {
+  const f = await fixture('openai-live', { modelId: 'openai/gpt-live-1' });
+  f.send({ type: 'session.usage.updated', usage: { seconds: 30 } });
+  f.closePeer(1008, 'budget_exceeded');
+  await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'error', text: 'quota' }));
+  expect(f.session.getLastDisconnect()).toMatchObject({
+    reason: 'quota_exceeded', quotaExceeded: true, recoverable: false,
+  });
+});
 
 async function reconnectAudioFixture(protocol: RealtimeProtocol, gate?: AudioGate) {
   const disconnected = Promise.withResolvers<ReconnectAudioBuffer | null>();

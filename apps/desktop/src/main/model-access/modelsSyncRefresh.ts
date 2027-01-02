@@ -86,6 +86,8 @@ export function withModelsSyncOverallDeadline<T>(
   });
 }
 
+export const MODEL_ACCESS_CAPABILITIES = 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,realtime_endpoints,realtime_protocol:dashscope.realtime,realtime_protocol:openai.live,rerank';
+
 export function buildModelsSyncRequest(baseUrl: string | (() => string), canSwitchAutoEngines = false): {
   path: typeof XD_MODELS_SYNC_PATH;
   options: { baseUrl: string | (() => string); timeoutMs: number; cache: 'no-store'; headers: Record<string, string> };
@@ -96,7 +98,7 @@ export function buildModelsSyncRequest(baseUrl: string | (() => string), canSwit
       baseUrl,
       timeoutMs: XD_MODELS_SYNC_TIMEOUT_MS,
       headers: {
-        'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,realtime_endpoints,realtime_protocol:dashscope.realtime,rerank'
+        'X-Cindy-Model-Capabilities': MODEL_ACCESS_CAPABILITIES
           + (canSwitchAutoEngines ? ',silent_switch' : ''),
       },
       cache: 'no-store',

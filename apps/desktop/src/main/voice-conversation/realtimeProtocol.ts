@@ -5,6 +5,7 @@ import {
   type RealtimeProtocol,
 } from '../../shared/realtimeVoice.js';
 
+import { encodeOpenAILiveEvent, OpenAILiveBridge, openAILiveStart } from './openaiLive.js';
 import { DashScopeRealtimeBridge } from './dashscopeRealtime.js';
 import type { RealtimeConnection } from './realtimeModels.js';
 
@@ -82,6 +83,7 @@ export function realtimeHeaders(
 export function withRealtimeGatewayLocale(binding: RealtimeConnection, locale?: string): RealtimeConnection {
   const tag = locale?.trim().replaceAll('_', '-');
   if (
+    binding.protocol === 'openai-live' ||
     (binding.protocol !== 'openai-realtime' && !binding.gatewayNative) ||
     binding.diagnostics?.credentialSource !== 'gateway' ||
     !tag || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(tag)
@@ -457,11 +459,13 @@ function toolRequest(event: WireEvent, requestKey: string): RealtimeToolRequest 
 export type RealtimeProtocolAdapterOptions = {
   gatewayNative?: boolean;
   locale?: string;
+  onLiveCaptionBoundary?(events: WireEvent[]): void;
 };
 
 export class RealtimeProtocolAdapter {
   readonly gatewayNative: boolean;
   private readonly resampler?: RealtimePcmResampler;
+  readonly openAILive?: OpenAILiveBridge;
   private readonly dashScope?: DashScopeRealtimeBridge;
   private geminiModel?: string;
   private geminiSeq = 0;
@@ -481,7 +485,8 @@ export class RealtimeProtocolAdapter {
 
   constructor(readonly protocol: RealtimeProtocol, options?: RealtimeProtocolAdapterOptions) {
     this.gatewayNative = Boolean(options?.gatewayNative);
-    if (protocol === 'openai-realtime') this.resampler = new RealtimePcmResampler();
+    if (protocol === 'openai-realtime' || protocol === 'openai-live') this.resampler = new RealtimePcmResampler();
+    if (protocol === 'openai-live') this.openAILive = new OpenAILiveBridge(options?.onLiveCaptionBoundary);
     if (protocol === 'qwen-audio-realtime') {
       this.dashScope = new DashScopeRealtimeBridge(options?.locale);
     }
@@ -535,6 +540,9 @@ export class RealtimeProtocolAdapter {
   }
 
   start(options: SessionOptions) {
+    if (this.openAILive) {
+      return openAILiveStart(options.model, options.voice, options.kind === 'call' ? options.instructions : undefined);
+    }
     if (this.protocol === 'gemini-live') {
       this.geminiModel = options.model.replace(/^models\//, '');
     }
@@ -550,6 +558,7 @@ export class RealtimeProtocolAdapter {
   }
 
   encode(event: WireEvent): string | null {
+    if (this.openAILive) return encodeOpenAILiveEvent(event);
     if (this.dashScope) {
       return this.encodeEvents(event).at(-1) ?? null;
     }
@@ -598,6 +607,13 @@ export class RealtimeProtocolAdapter {
   }
 
   decodeIncoming(raw: string): { events: WireEvent[]; rawTypes: string[] } {
+    if (this.openAILive) {
+      const event: unknown = JSON.parse(raw);
+      if (!event || typeof event !== 'object' || !('type' in event) || typeof event.type !== 'string') {
+        throw new Error('invalid_event');
+      }
+      return { events: this.openAILive.consume(event), rawTypes: [event.type] };
+    }
     if (this.protocol === 'gemini-live') {
       const msg = JSON.parse(raw);
       if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {

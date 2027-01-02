@@ -696,3 +696,21 @@ it('selects the native endpoint on the credential-owning gateway, and falls back
   deps.gatewayModels = [{ ...model, realtimePurpose: 'transcription', realtimeEndpoints: [native] }];
   expect(realtimeModels(deps)).toEqual([]);
 });
+
+it.each(['openai/gpt-live-1', 'openai/gpt-live-1.1', 'openai/gpt-live-1.2'])('requires a catalog Live endpoint for %s', (modelId) => {
+  const { deps } = gatewayRealtimeFixture([], 'https://gateway.test/v1');
+  const row = gatewayRow(modelId);
+  const selection = { mode: 'realtime', providerId: 'xd', modelId, voice: '', protocol: 'openai-live' } as const;
+  deps.gatewayModels = [row];
+  expect(realtimeModels(deps)).toEqual([]);
+  deps.gatewayModels = [{
+    ...row,
+    realtimeEndpoints: [{ protocol: 'openai.live', path: '/openai/v1/live/sessions', operation: 'realtime.session' }],
+  }];
+  expect(normalizeRealtimeVoiceSelection(selection)).toEqual(selection);
+  expect(realtimeModels(deps)[0]).toMatchObject({ protocol: 'openai-live', protocolLocked: true });
+  const connection = resolveRealtimeConnection(deps, selection);
+  expect(connection).toMatchObject({ url: 'wss://gateway.test/openai/v1/live/sessions', protocol: 'openai-live' });
+  expect(Object.keys(connection.headers)).toEqual(['authorization']);
+  expect(resolveRealtimeConnection(deps, { ...selection, protocol: 'openai-realtime' })).toEqual(connection);
+});

@@ -151,6 +151,10 @@ export type RemoteVoiceCallBridgeDeps = {
   log?: Pick<Logger, 'debug' | 'info' | 'warn'>;
 };
 
+function relayRealtimeProtocol(protocol: RealtimeVoiceSelection['protocol']) {
+  return protocol === 'openai-live' ? 'openai-realtime' : protocol;
+}
+
 function toRemoteModelOption(model: RealtimeVoiceModel): RemoteVoiceCallModelOption {
   const protocol = model.protocol ?? 'openai-realtime';
   const systemVoices = model.providerId === 'xd'
@@ -164,7 +168,7 @@ function toRemoteModelOption(model: RealtimeVoiceModel): RemoteVoiceCallModelOpt
     providerId: model.providerId,
     providerName: model.providerName,
     ...(model.agent ? { agent: model.agent } : {}),
-    ...(model.protocol ? { protocol: model.protocol } : {}),
+    ...(model.protocol ? { protocol: relayRealtimeProtocol(model.protocol) } : {}),
     protocolLocked: model.protocolLocked,
     ...(model.pickerVisible !== undefined ? { pickerVisible: model.pickerVisible } : {}),
     ...(model.recommendedTier ? { recommendedTier: model.recommendedTier } : {}),
@@ -224,7 +228,7 @@ function toRemoteSelection(
     ...(selection.agent ? { agent: selection.agent } : {}),
     modelId: selection.modelId,
     voice: selection.voice,
-    protocol: selection.protocol,
+    protocol: relayRealtimeProtocol(selection.protocol),
     ...(selection.speed !== undefined ? { speed: selection.speed } : {}),
   };
 }
@@ -251,7 +255,7 @@ function toRemoteCompanionOverride(
   return {
     ...(override.mode ? { mode: override.mode } : {}),
     ...(override.realtimeVoice ? { realtimeVoice: override.realtimeVoice } : {}),
-    ...(override.realtimeProtocol ? { realtimeProtocol: override.realtimeProtocol } : {}),
+    ...(override.realtimeProtocol ? { realtimeProtocol: relayRealtimeProtocol(override.realtimeProtocol) } : {}),
     ...(override.realtimeModelKey ? { realtimeModelKey: override.realtimeModelKey } : {}),
     ...(override.speechVoice ? { speechVoice: override.speechVoice } : {}),
     ...(override.speechModelKey ? { speechModelKey: override.speechModelKey } : {}),
@@ -269,12 +273,13 @@ export function resolveRemoteRealtimeSelection(
     const matched = models.find((m) => voiceModelKey(m) === voiceModelKey(saved));
     return matched ? { selection: saved, modelName: matched.name } : null;
   }
-  const gatewayDefault = models.find(
+  const defaults = models.filter((m) => m.protocol !== 'openai-live');
+  const gatewayDefault = defaults.find(
     (m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined,
   );
   const candidate =
     gatewayDefault ??
-    models.find((m) => m.pickerVisible !== false && m.protocol !== undefined);
+    defaults.find((m) => m.pickerVisible !== false && m.protocol !== undefined);
   if (!candidate) return null;
   const protocol = candidate.protocol ?? 'openai-realtime';
   const voice =

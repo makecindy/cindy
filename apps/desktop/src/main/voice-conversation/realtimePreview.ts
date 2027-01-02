@@ -26,6 +26,7 @@ export class RealtimeVoicePreview {
   ) {}
 
   async start(options: { voice: string; speed?: number; text: string }) {
+    if (this.binding.protocol === 'openai-live') throw new SpeechError('unavailable');
     try {
       return await this.play(options);
     } catch (error) {

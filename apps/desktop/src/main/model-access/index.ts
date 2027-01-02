@@ -66,6 +66,7 @@ import {
   type CredentialsSync,
 } from './credentialsSync.js';
 import {
+  MODEL_ACCESS_CAPABILITIES,
   buildModelsSyncRequest,
   cindyAutoModelIdsChanged,
   ensureCredentialsReadyForModelsRefresh,
@@ -174,6 +175,7 @@ const realtimeVoiceGuides = createRealtimeVoiceGuides(
   (path, signal) => serverApiFetch(path, {
     baseUrl: () => getClientEndpoint('modelAccessApiBaseUrl'),
     cache: 'no-store', signal, timeoutMs: 5_000,
+    headers: { 'X-Cindy-Model-Capabilities': MODEL_ACCESS_CAPABILITIES },
   }),
 );
 export function loadGatewayRealtimeGuide(modelId: string, force = false) {

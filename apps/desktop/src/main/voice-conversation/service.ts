@@ -1180,6 +1180,7 @@ export class VoiceConversationService {
     if (
       this.call !== call ||
       !call.realtime ||
+      call.realtimeProtocol === 'openai-live' ||
       (call.realtimeProtocol !== 'openai-realtime' && !call.connectionIsGatewayNative) ||
       call.realtimeMuted ||
       call.suspendedForDictation ||
