@@ -88,4 +88,12 @@ describe('app actions', () => {
     await run('power.read', {}, { assertCurrent, confirm, signal: task.signal } as never);
     expect(perform).toHaveBeenCalledWith('power.read', {}, expect.objectContaining({ signal: task.signal }));
   });
+
+  it('still says the result is unknown when the task is stopped while the action was running', async () => {
+    const { run, confirm, perform, assertCurrent } = setup();
+    const task = new AbortController();
+    perform.mockImplementation(async () => { task.abort(); return { ok: false, code: 'OUTCOME_UNKNOWN' }; });
+    await expect(run('power.read', {}, { assertCurrent, confirm, signal: task.signal } as never)).resolves
+      .toMatchObject({ ok: false, errorCode: 'OUTCOME_UNKNOWN', message: expect.stringContaining('可能已经生效') });
+  });
 });

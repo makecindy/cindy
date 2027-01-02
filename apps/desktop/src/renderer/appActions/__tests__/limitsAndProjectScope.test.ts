@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { runAppAction } from '..';
 import { APP_ACTIONS } from '../../../shared/appActions';
 import { appActionRisk, type AppActionDefinition } from '../../../shared/appActions/define';
@@ -93,5 +94,18 @@ describe('Android automation for one project', () => {
     await expect(run('builtin-tools.update', { id: 'android', enabled: true })).resolves.toMatchObject({ ok: true });
     expect(setEnabled).toHaveBeenCalledExactlyOnceWith('android', true);
     expect(setProjectEnabled).not.toHaveBeenCalled();
+  });
+});
+
+describe('moving where a connection runs', () => {
+  it('changes nothing when the account was switched while the request was being checked', async () => {
+    const setRunLocation = vi.fn();
+    Object.assign((window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI.maker, {
+      listProviders: async () => { setDataOwnerGeneration('account-b', 2); return { providers: [{ id: 'relay' }] }; },
+      setProviderRunLocation: setRunLocation });
+    setDataOwnerGeneration('account-a', 1);
+    await expect(run('provider.run-location', { providerId: 'relay', computerId: null })).resolves
+      .toMatchObject({ ok: false, code: 'OWNER_CHANGED' });
+    expect(setRunLocation).not.toHaveBeenCalled();
   });
 });

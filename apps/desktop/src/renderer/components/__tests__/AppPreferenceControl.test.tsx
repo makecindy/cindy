@@ -188,4 +188,12 @@ describe('an action loaded for another account', () => {
     expect(state.reply).toHaveBeenCalledExactlyOnceWith({ requestId: 'action', ok: false });
     expect(state.runAction).not.toHaveBeenCalled();
   });
+
+  it('runs nothing once the task that asked for it was stopped', async () => {
+    await act(async () => { await receive({ ...request(), requestId: 'stop-note', operation: 'cancel', cancelRequestId: 'stopped' }); });
+    expect(state.reply).not.toHaveBeenCalled();
+    await act(async () => { await receive(action('stopped')); });
+    expect(state.reply).toHaveBeenCalledExactlyOnceWith({ requestId: 'stopped', ok: false });
+    expect(state.runAction).not.toHaveBeenCalled();
+  });
 });

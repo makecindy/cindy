@@ -23,8 +23,10 @@ describe('performing an app action in the window', () => {
     const task = new AbortController();
     const waiting = performAppAction('skills.delete', {}, 600_000, task.signal);
     expect(send).toHaveBeenCalledOnce();
+    const [, dispatched] = send.mock.calls[0] as [string, { requestId: string }];
     task.abort();
     await expect(waiting).resolves.toEqual({ ok: false, code: 'OUTCOME_UNKNOWN' });
     expect(vi.getTimerCount()).toBe(0);
+    expect(send).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ operation: 'cancel', cancelRequestId: dispatched.requestId }));
   });
 });

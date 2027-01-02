@@ -37,7 +37,13 @@ async function requestWindow(request: Omit<AppPreferenceRequest, 'requestId' | '
   signal?.throwIfAborted();
   const requestId = randomUUID();
   const reply = await new Promise<z.infer<typeof replySchema>>((resolve, reject) => {
-    const stop = () => { pending.delete(requestId); clearTimeout(timer); reject(new Error('PREFERENCE_REQUEST_ABORTED')); };
+    const stop = () => {
+      pending.delete(requestId); clearTimeout(timer);
+      if (!window.isDestroyed())
+        window.webContents.send(APP_PREFERENCE_REQUEST, { requestId: randomUUID(), ownerStamp: getActiveDataOwnerPushStamp(),
+          expiresAt: Date.now() + 5000, operation: 'cancel', cancelRequestId: requestId } satisfies AppPreferenceRequest);
+      reject(new Error('PREFERENCE_REQUEST_ABORTED'));
+    };
     const timer = setTimeout(() => { pending.delete(requestId); signal?.removeEventListener('abort', stop); reject(new Error('PREFERENCE_CONFIRMATION_TIMEOUT')); }, timeoutMs);
     signal?.addEventListener('abort', stop, { once: true });
     pending.set(requestId, { senderId: window.webContents.id, settle: value => {

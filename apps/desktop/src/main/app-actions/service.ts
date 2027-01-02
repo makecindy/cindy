@@ -70,7 +70,7 @@ export function createAppActionsService(
     await stillCurrent(caller);
     const outcome = await perform(id, parsed.data, { timeoutMs: definition.timeoutMs ?? DEFAULT_TIMEOUT_MS, confirmed,
       ...(caller.signal ? { signal: caller.signal } : {}) });
-    await stillCurrent(caller);
+    await caller.assertCurrent();
     if (!outcome.ok) return { ok: false, action: id, errorCode: outcome.code,
       message: outcome.message ?? (outcome.code === 'OUTCOME_UNKNOWN'
         ? '没有等到执行结果，可能已经生效；请先读取当前状态，不要直接重试。' : '操作没有完成。') };

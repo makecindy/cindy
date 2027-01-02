@@ -21,7 +21,7 @@ import { normalizeProviderShareMemberNote, providerShareMemberName } from '../..
 import type { ProviderShareCustodyView } from '../../shared/providerShareCustody';
 import type { RemoteAgentLimits } from '../../shared/remoteAgentLimits';
 import { disconnectProvider, supportsBuiltinConnectionManagement } from '@/components/settings/providerDisconnect';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { refreshModelGroups, saveModelGroups } from '@/features/model-groups/modelGroupsClient';
 import {
   patchModelRouteCandidate, patchSourceRouteSources, setModelRouteReserve, setSourceRouteReserve,
@@ -356,9 +356,11 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     return next;
   },
   'provider.run-location': async ({ providerId, computerId }) => {
+    const owner = getDataOwnerGeneration();
     const { provider, disabledProviders } = await findProvider(providerId);
     if (computerId !== null && !(await runLocations(provider, disabledProviders)).some(item => item.computerId === computerId))
       unavailable('这台电脑不在线，或没有登录并开放同一个供应商。');
+    if (!isDataOwnerGenerationCurrent(owner)) throw new AppActionError('OWNER_CHANGED', '账号已切换，没有修改运行位置。');
     await maker().setProviderRunLocation({ providerId, location: computerId });
     const next = providerControls((await findProvider(providerId)).provider);
     requireApplied((next.runLocation === 'local' ? null : next.runLocation) === computerId);
