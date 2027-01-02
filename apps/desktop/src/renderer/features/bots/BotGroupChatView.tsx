@@ -508,7 +508,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.lockTopicFailed'));
     }
   }, [groupId, t]);
-  const [renameTarget, setRenameTarget] = useState<BotGroupMessageView | null>(null);
+  const [renameTargetId, setRenameTargetId] = useState<string | null>(null);
   const onRenameTopic = useCallback(async (message: BotGroupMessageView, title: string): Promise<boolean> => {
     const owner = getDataOwnerGeneration();
     try {
@@ -1186,7 +1186,13 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
   const unreadReceipts = pending.flatMap((entry) => entry.status === 'sent' && entry.messageId ? [entry.messageId] : []).join(',');
   useEffect(() => { if (unreadReceipts) loadRef.current(); }, [unreadReceipts]);
   const messageByIdRef = useRef(new Map<string, BotGroupMessageView>());
-  messageByIdRef.current = new Map(realMessages.map((message) => [message.id, message]));
+  const messageById = new Map(realMessages.map((message) => [message.id, message]));
+  messageByIdRef.current = messageById;
+  const renameTarget = renameTargetId ? messageById.get(renameTargetId) : undefined;
+  const canRenameTarget = Boolean(renameTarget?.canRenameTopic && !renameTarget.deleted && !group?.archived && !group?.dissolvedAt);
+  useEffect(() => {
+    if (renameTargetId && !canRenameTarget) setRenameTargetId(null);
+  }, [renameTargetId, canRenameTarget]);
   const lastRealSequence = realMessages[realMessages.length - 1]?.sequence ?? 0;
   const enterAfterRef = useRef<number | null>(null);
   if (enterAfterRef.current === null && state.kind === 'ready') enterAfterRef.current = lastRealSequence;
@@ -2517,7 +2523,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
                 key: 'rename-topic',
                 label: t('bots.groupChat.timeline.renameTopic'),
                 icon: <Pencil size={14} strokeWidth={2} className="shrink-0 text-[var(--text-secondary)]" />,
-                onSelect: () => setRenameTarget(message),
+                onSelect: () => setRenameTargetId(message.id),
               }] : []),
               ...(message.canLock ? [{
                 key: 'lock-topic',
@@ -2753,11 +2759,12 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
         onRefresh={() => loadRef.current()} onClose={closeThread} resize={threadResize} />
     ) : null}
     <RenameTopicDialog
-      open={renameTarget !== null}
+      key={renameTargetId}
+      open={canRenameTarget}
       initialTitle={renameTarget?.title}
-      onOpenChange={(open) => { if (!open) setRenameTarget(null); }}
+      onOpenChange={(open) => { if (!open) setRenameTargetId(null); }}
       onConfirm={async (nextTitle) => {
-        if (!renameTarget) return false;
+        if (!renameTarget || !canRenameTarget) return false;
         return onRenameTopic(renameTarget, nextTitle);
       }}
     />
