@@ -101,3 +101,38 @@ test('createHostProductTurn classifies unsuccessful done events as error Worker 
   assert.equal(settled[3]?.diagnostic, 'Turn ended with status: max_turn_requests');
   assert.equal(settled[3]?.finalText, 'partial');
 });
+
+test('createHostProductTurn passes only instanceId and generation to settlePluginTasks on unbound recovery failure', async () => {
+  const session = fakeSession('plugin-recovery-session');
+  const settledCalls: Array<{
+    sessionId: string;
+    execution: { instanceId: string; generation: number };
+    inputClientIds?: readonly string[];
+  }> = [];
+  const productTurn = createHostProductTurn({
+    getBoundSession: () => session,
+    settlePluginTasks: (sessionId, execution, inputClientIds) => {
+      settledCalls.push({ sessionId, execution, inputClientIds });
+    },
+    log: { warn() {} },
+  });
+
+  const errorEvent: AgentEvent = {
+    type: 'error',
+    data: { message: 'prompt is too long', reason: 'context_overflow', isTerminal: true },
+  };
+  const owner = productTurn.capture(session, errorEvent, null, ['plugin-target:req-1']);
+  productTurn.defer(owner);
+
+  const settled = productTurn.settleDeferred(session.id, {
+    data: { message: 'prompt is too long', reason: 'context_overflow' },
+  });
+  assert.equal(settled, true);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(settledCalls.length, 1);
+  assert.equal(settledCalls[0]?.sessionId, session.id);
+  assert.deepEqual(Object.keys(settledCalls[0]!.execution).sort(), ['generation', 'instanceId']);
+  assert.deepEqual(settledCalls[0]?.execution, { instanceId: 'plugin-recovery-session-inst', generation: 1 });
+  assert.deepEqual(settledCalls[0]?.inputClientIds, ['plugin-target:req-1']);
+});

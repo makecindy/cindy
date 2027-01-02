@@ -91,7 +91,11 @@ export function createHostProductTurn(deps: {
     commitActivity: (sessionId) => listActivity.commit(sessionId),
     settlePluginTasks: (sessionId, execution, inputClientIds) => {
       if (currentFinalizingOwner && skipPluginTasks.has(currentFinalizingOwner)) return;
-      deps.settlePluginTasks?.(sessionId, execution, inputClientIds);
+      deps.settlePluginTasks?.(
+        sessionId,
+        { instanceId: execution.instanceId, generation: execution.generation },
+        inputClientIds,
+      );
     },
     interrupt: async (_sessionId, owner) => { if (owner) await settleWorker(owner); },
   });

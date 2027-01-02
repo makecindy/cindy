@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   captureProductTurnFailureOwner,
   createDeferredProductTurnFailureGate,
+  createProductTurnFailureFinalizer,
 } from '../productTurnFailureOwner.js';
 
 function fakeSession(
@@ -128,5 +129,34 @@ describe('deferred product turn failure gate', () => {
     ).toBe(true);
     expect(settled).toBe('second');
     expect(gate.pending('task')?.instanceId).toBe('first');
+  });
+
+  it('passes only instanceId and generation to settlePluginTasks when finalizing an unbound failure owner', async () => {
+    const session = fakeSession('task', 'inst-1', 2);
+    const owner = captureProductTurnFailureOwner(
+      session,
+      terminalError(session, 'context overflow'),
+      undefined,
+      ['plugin-target:req-1'],
+    );
+    const gate = createDeferredProductTurnFailureGate();
+    gate.defer(owner);
+
+    const calls: Array<{ sessionId: string; execution: { instanceId: string; generation: number }; inputClientIds?: string[] }> = [];
+    const finalize = createProductTurnFailureFinalizer({
+      gate,
+      isCurrentOwner: () => true,
+      commitActivity: () => {},
+      settlePluginTasks: (sessionId, execution, inputClientIds) => {
+        calls.push({ sessionId, execution, inputClientIds });
+      },
+      interrupt: async () => {},
+    });
+
+    await finalize('task', owner);
+    expect(calls).toHaveLength(1);
+    expect(Object.keys(calls[0]!.execution).sort()).toEqual(['generation', 'instanceId']);
+    expect(calls[0]!.execution).toEqual({ instanceId: 'inst-1', generation: 2 });
+    expect(calls[0]!.inputClientIds).toEqual(['plugin-target:req-1']);
   });
 });
