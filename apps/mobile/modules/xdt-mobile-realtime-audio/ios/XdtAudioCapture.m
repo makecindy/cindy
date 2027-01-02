@@ -114,12 +114,16 @@ static NSError *UnsupportedInputFormatError(void) {
 @property(nonatomic, readonly) BOOL settled;
 - (instancetype)initWithItemId:(NSString *)itemId onFinished:(void (^)(NSString *, double))onFinished;
 - (BOOL)settle;
-- (void)reportFinishedAtMs:(double)playedMs;
+- (void)interruptAtMs:(double)heardMs;
+- (void)finishPlayedMs:(double)playedMs;
+- (void)finishInterrupted;
 @end
 
 @implementation XdtPlayback {
   void (^_onFinished)(NSString *, double);
   atomic_bool _settled;
+  atomic_bool _interrupted;
+  double _heardMs;
 }
 - (instancetype)initWithItemId:(NSString *)itemId onFinished:(void (^)(NSString *, double))onFinished {
   if ((self = [super init])) {
@@ -130,10 +134,21 @@ static NSError *UnsupportedInputFormatError(void) {
 }
 - (BOOL)settled { return atomic_load(&_settled); }
 - (BOOL)settle { return !atomic_exchange(&_settled, true); }
-- (void)reportFinishedAtMs:(double)playedMs {
+- (void)interruptAtMs:(double)heardMs {
+  if (!atomic_exchange(&_interrupted, true)) _heardMs = heardMs;
+}
+- (void)finishPlayedMs:(double)playedMs {
   dispatch_async(dispatch_get_main_queue(), ^{
-    if ([self settle] && self->_onFinished) self->_onFinished(self->_itemId, playedMs);
+    if (!atomic_load(&self->_interrupted)) [self reportPlayedMs:playedMs];
   });
+}
+- (void)finishInterrupted {
+  if (!atomic_load(&_interrupted)) return;
+  const double heardMs = _heardMs;
+  dispatch_async(dispatch_get_main_queue(), ^{ [self reportPlayedMs:heardMs]; });
+}
+- (void)reportPlayedMs:(double)playedMs {
+  if ([self settle] && _onFinished) _onFinished(_itemId, playedMs);
 }
 @end
 
@@ -337,7 +352,7 @@ static NSError *UnsupportedInputFormatError(void) {
     if (error) *error = UnsupportedInputFormatError();
     return NO;
   }
-  [self settleInterruptedPlayback];
+  [self interruptPlayback];
   @try {
     [_player stop];
     [_cuePlayer stop];
@@ -365,14 +380,18 @@ static NSError *UnsupportedInputFormatError(void) {
   }
 }
 
-- (void)settleInterruptedPlayback {
+- (void)interruptPlayback {
   atomic_fetch_add(&_playbackGeneration, 1);
+  for (XdtPlayback *playback in _playbacks) {
+    if (playback.done) [playback interruptAtMs:_activePlaybackHeardMs];
+  }
   _activePlaybackQueuedMs = _activePlaybackHeardMs;
   _activePlaybackStartMs = NSDate.date.timeIntervalSince1970 * 1000.0 - _activePlaybackHeardMs;
   _scheduledEndMs = 0;
-  for (XdtPlayback *playback in _playbacks) {
-    if (playback.done) [playback reportFinishedAtMs:_activePlaybackHeardMs];
-  }
+}
+
+- (void)finishInterruptedPlayback {
+  for (XdtPlayback *playback in _playbacks) [playback finishInterrupted];
 }
 
 - (XdtPlayback *)playbackForItemId:(NSString *)itemId {
@@ -398,10 +417,12 @@ static NSError *UnsupportedInputFormatError(void) {
   return NO;
 }
 
-- (void)finishDroppedPlayback:(NSString *)itemId {
-  XdtPlayback *playback = [self playbackForItemId:itemId];
-  playback.done = YES;
-  [playback reportFinishedAtMs:_activePlaybackHeardMs];
+- (void)endDroppedPlayback:(NSString *)itemId {
+  for (XdtPlayback *playback in _playbacks) {
+    if (playback.settled || ![playback.itemId isEqualToString:itemId]) continue;
+    playback.done = YES;
+    [playback interruptAtMs:_activePlaybackHeardMs];
+  }
 }
 
 - (void)cancelPlayback {
@@ -434,6 +455,7 @@ static NSError *UnsupportedInputFormatError(void) {
     _activePlaybackHeardMs = 0;
   }
   const NSUInteger generation = atomic_load(&_playbackGeneration);
+  __weak AVAudioEngine *weakEngine = _engine;
 
   if (inputFrames > 0) {
     const int16_t *src = (const int16_t *)pcm16.bytes;
@@ -480,7 +502,7 @@ static NSError *UnsupportedInputFormatError(void) {
             completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
                  completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
         (void)callbackType;
-        if (done) [playback reportFinishedAtMs:queuedMs];
+        if (done && weakEngine.isRunning) [playback finishPlayedMs:queuedMs];
       }];
       if (!_player.isPlaying) {
         [_player play];
@@ -500,7 +522,7 @@ static NSError *UnsupportedInputFormatError(void) {
             completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
                  completionHandler:^(AVAudioPlayerNodeCompletionCallbackType callbackType) {
         (void)callbackType;
-        [playback reportFinishedAtMs:queuedMs];
+        if (weakEngine.isRunning) [playback finishPlayedMs:queuedMs];
       }];
       if (!_player.isPlaying) {
         [_player play];
@@ -658,7 +680,7 @@ static NSError *UnsupportedInputFormatError(void) {
 }
 
 - (void)tearDownEngine {
-  atomic_fetch_add(&_playbackGeneration, 1);
+  [self interruptPlayback];
   _activePlaybackItemId = nil;
   _activePlaybackStartMs = 0;
   _activePlaybackQueuedMs = 0;

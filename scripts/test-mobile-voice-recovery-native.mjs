@@ -77,36 +77,48 @@ final class AVAudioEngine { var isRunning = false }
 enum XdtPlaybackEnqueueResult { case queued, engineStopped, interrupted, failed }
 
 final class XdtAudioCapture {
-  enum Stop { case none, notified, silent, withoutNotification }
+  enum Stop { case none, notified, silent, withoutNotification, immediately(notifications: Int) }
   static var latest: XdtAudioCapture!
   static var newEngineAlwaysStops = false
   static var stops: [Stop] = []
+  static var everyStop: Stop?
   static var voiceProcessingAfterRestart = true
-  var playbackBroken = false, interruptNextChunk = false, restartError: Error?
-  var unfinished = Set<String>()
+  static var firstFrameDelay = 0.01
+  static var startSeconds = 0.0
+  var playbackBroken = false, chunksToInterrupt = 0, restartError: Error?
+  var unfinished = Set<String>(), done = Set<String>(), dropped = Set<String>()
   var hasUnfinishedPlayback: Bool { !unfinished.isEmpty }
   var engine = AVAudioEngine()
   var engines = 0, restarts = 0, queued: [String] = []
-  var overflowed = false, voiceProcessingActive = false, receivedFrames = false
+  var overflowed = false, voiceProcessingActive = false
   var captureMuted = false, captureRound: Int64 = 0, dictationStartCueEnabled = false
   var onPlaybackLevel: ((String, Double, Double) -> Void)?, onPlaybackFinished: ((String, Double) -> Void)?
   var chunks: [[String: Any]] = [], chunkIndex = 0
+  var firstFrameAt: Double?, delivered = false
   init() { XdtAudioCapture.latest = self }
 
-  private func run(_ stop: Stop) {
-    receivedFrames = false
+  var receivedFrames: Bool { deliverIfDue(); return delivered }
+  private func run(_ next: Stop) {
+    Thread.sleep(forTimeInterval: Self.startSeconds)
+    let stop = Self.everyStop ?? next
+    delivered = false
+    firstFrameAt = nil
     engine.isRunning = true
+    let engine = engine
     switch stop {
-    case .none: deliver()
+    case .none: firstFrameAt = ProcessInfo.processInfo.systemUptime + Self.firstFrameDelay
     case .silent: break
     case .withoutNotification: engine.isRunning = false
     case .notified:
-      let engine = engine
       DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) { engine.isRunning = false; post(engine) }
+    case .immediately(let notifications):
+      engine.isRunning = false
+      DispatchQueue.global().async { for _ in 0..<notifications { post(engine) } }
     }
   }
-  func deliver() {
-    receivedFrames = true
+  private func deliverIfDue() {
+    guard engine.isRunning, !delivered, let firstFrameAt, ProcessInfo.processInfo.systemUptime >= firstFrameAt else { return }
+    delivered = true
     guard !captureMuted else { return }
     chunks.append(["chunkIndex": chunkIndex, "fromVoiceProcessing": voiceProcessingActive, "base64Pcm16": "", "capturedAt": 0.0, "sampleRate": 16_000.0, "durationMs": 10.0])
     chunkIndex += 1
@@ -119,26 +131,30 @@ final class XdtAudioCapture {
   }
   func restartAfterConfigurationChange() throws {
     restarts += 1
+    dropped.formUnion(done)
     if let restartError { throw restartError }
     voiceProcessingActive = Self.voiceProcessingAfterRestart
     run(Self.stops.isEmpty ? .none : Self.stops.removeFirst())
   }
-  func stop() { unfinished.removeAll(); tearDownEngine() }
-  func tearDownEngine() { engine.isRunning = false }
+  func stop() { unfinished.removeAll(); done.removeAll(); dropped.removeAll(); tearDownEngine() }
+  func tearDownEngine() { deliverIfDue(); dropped.formUnion(done); engine.isRunning = false }
   func finish(_ id: String) {
+    done.remove(id); dropped.remove(id)
     guard unfinished.remove(id) != nil else { return }
     onPlaybackFinished?(id, 0)
   }
-  func finishDroppedPlayback(_ id: String) { finish(id) }
-  func drain() -> [Any] { defer { chunks.removeAll() }; return chunks }
-  func enqueuePlaybackItemId(_ id: String, pcm16: Data, sampleRate: Double, done: Bool) -> XdtPlaybackEnqueueResult {
+  func endDroppedPlayback(_ id: String) { if unfinished.contains(id) { done.insert(id); dropped.insert(id) } }
+  func finishInterruptedPlayback() { for id in dropped { finish(id) } }
+  func drain() -> [Any] { deliverIfDue(); defer { chunks.removeAll() }; return chunks }
+  func enqueuePlaybackItemId(_ id: String, pcm16: Data, sampleRate: Double, done isLast: Bool) -> XdtPlaybackEnqueueResult {
     if playbackBroken { return .failed }
     unfinished.insert(id)
     guard engine.isRunning else { return .engineStopped }
-    if interruptNextChunk { interruptNextChunk = false; engine.isRunning = false; return .interrupted }
+    if isLast { done.insert(id) }
+    if chunksToInterrupt > 0 { chunksToInterrupt -= 1; engine.isRunning = false; return .interrupted }
     queued.append(id); return .queued
   }
-  func stopPlayback() -> [AnyHashable: Any] { unfinished.removeAll(); return [:] }
+  func stopPlayback() -> [AnyHashable: Any] { unfinished.removeAll(); done.removeAll(); dropped.removeAll(); return [:] }
   func playDictationStartCue() -> Bool { false }
   func playCueKind(_: String) {}
   func resetCaptureMuted(_ muted: Bool, round: Int64) { captureMuted = muted; captureRound = round }
@@ -157,6 +173,9 @@ final class Call {
     XdtAudioCapture.stops = stops
     XdtAudioCapture.newEngineAlwaysStops = newEngineAlwaysStops
     XdtAudioCapture.voiceProcessingAfterRestart = true
+    XdtAudioCapture.firstFrameDelay = 0.01
+    XdtAudioCapture.startSeconds = 0
+    XdtAudioCapture.everyStop = nil
     XdtAudioCapture.latest = module.testCapture
     let start = function("start") as! ([String: Any]?) throws -> [String: Any]
     _ = try! start(["voiceProcessing": true, "captureId": "1", "captureMuted": muted, "captureRound": 1.0])
@@ -167,6 +186,9 @@ final class Call {
   }
   func stopPlayback() { _ = try! (function("stopPlayback") as! () throws -> [String: Any])() }
   func stop() { _ = try! (function("stop") as! () throws -> Void)() }
+  func enterBackground() { (function("background") as! () -> Void)() }
+  func stopEngine(notify: Bool = true) { let engine = capture.engine; engine.isRunning = false; if notify { post(engine) } }
+  var finished: Int { events("onPlaybackFinished").count }
   func events(_ name: String) -> [[String: Any]] { module.eventLock.withLock { module.events.filter { $0.name == name }.map(\.body) } }
   var errors: [[String: Any]] { events("onAudioError") }
   var chunks: [[String: Any]] { events("onAudioChunk") }
@@ -205,9 +227,11 @@ scenario("a reply is finished when the engine stops again before it is queued") 
   let call = Call(stops: [.silent, .withoutNotification]); wait(0.05)
   call.capture.engine.isRunning = false
   check(call.play("greeting", done: true), "reply refused")
-  check(call.events("onPlaybackFinished").count == 1, "the call bar would stay on preparing")
+  wait(0.1)
+  check(call.finished == 1, "the call bar would stay on preparing")
   check(call.errors.isEmpty, "call reported \(call.errors)")
-  post(call.capture.engine); wait(0.1)
+  call.stopEngine(); wait(0.1)
+  check(call.finished == 1, "finished \(call.finished) times")
   check(!call.chunks.isEmpty, "no audio")
   call.stop()
 }
@@ -256,6 +280,7 @@ scenario("a failed recovery tells a muted call that a reply is waiting") {
 scenario("a call never continues without voice processing") {
   let call = Call(stops: [.notified])
   XdtAudioCapture.voiceProcessingAfterRestart = false
+  XdtAudioCapture.firstFrameDelay = 0
   wait(0.2)
   check(call.capture.engines == 2 && call.capture.voiceProcessingActive, "kept the engine without echo cancellation")
   check(!call.chunks.isEmpty && call.chunks.allSatisfy { $0["fromVoiceProcessing"] as? Bool == true }, "sent audio without echo cancellation")
@@ -280,12 +305,107 @@ scenario("a muted call with no reply left to hear waits for unmute") {
 }
 scenario("a chunk interrupted while it was queued is not submitted twice") {
   let call = Call(); wait(0.05)
-  call.capture.interruptNextChunk = true
+  call.capture.chunksToInterrupt = 1
   check(call.play("reply"), "reply refused")
   check(call.capture.queued.isEmpty && call.capture.restarts == 1, "queued \(call.capture.queued), restarts \(call.capture.restarts)")
   check(call.play("reply") && call.capture.queued == ["reply"], "next chunk lost")
   check(call.errors.isEmpty, "call reported \(call.errors)")
   call.stop()
+}
+scenario("a reply interrupted on its second try is finished once, after the call recovered") {
+  let call = Call(stops: [.silent]); wait(0.05)
+  call.stopEngine(notify: false)
+  call.capture.chunksToInterrupt = 1
+  check(call.play("greeting", done: true), "reply refused")
+  wait(0.1)
+  check(call.finished == 1, "finished \(call.finished) times")
+  call.stopEngine(); wait(0.1)
+  check(call.finished == 1, "finished \(call.finished) times after another stop")
+  check(call.errors.isEmpty && call.capture.queued.isEmpty, "errors \(call.errors), queued \(call.capture.queued)")
+  call.stop()
+}
+scenario("a dropped reply is not finished when a muted call cannot recover") {
+  for interrupted in [false, true] {
+    let call = Call(muted: true); wait(0.05)
+    if interrupted {
+      call.stopEngine(notify: false)
+      call.capture.chunksToInterrupt = 1
+      XdtAudioCapture.everyStop = .silent
+    }
+    check(call.play("reply", done: true), "reply refused")
+    call.capture.restartError = NSError(domain: "test", code: -10875)
+    XdtAudioCapture.everyStop = .notified
+    call.stopEngine(); wait(0.5)
+    check(call.errors.count == 1 && call.errors.first?["playbackFailed"] as? Bool == true, "errors: \(call.errors)")
+  }
+}
+scenario("an engine restarted just before the deadline gets time for its first frame") {
+  for rebuilt in [false, true] {
+    let call = Call(stops: [.notified]); wait(2.95)
+    XdtAudioCapture.firstFrameDelay = 0.2
+    if rebuilt { call.capture.restartError = NSError(domain: "test", code: 1) }
+    let before = call.chunks.count
+    call.stopEngine(); wait(0.6)
+    check(call.errors.isEmpty, "rebuilt \(rebuilt): call reported \(call.errors)")
+    check(call.chunks.count == before + 1, "rebuilt \(rebuilt): no audio")
+    check(call.capture.engines == (rebuilt ? 2 : 1), "engines created: \(call.capture.engines)")
+    call.stop()
+  }
+}
+scenario("the extra time ends the attempt once and accepts no further restart") {
+  for stopsAgain in [false, true] {
+    let call = Call(stops: [.notified]); wait(2.95)
+    XdtAudioCapture.stops = [.silent]
+    call.stopEngine(); wait(0.15)
+    check(call.errors.isEmpty, "gave up before the first frame was due: \(call.errors)")
+    let restarts = call.capture.restarts
+    if stopsAgain { call.stopEngine(); wait(0.05) } else { wait(0.5) }
+    check(call.errors.count == 1, "stopsAgain \(stopsAgain): errors \(call.errors)")
+    check(call.capture.restarts == restarts, "restarted after the deadline")
+  }
+}
+scenario("an unrelated error long after a recovery does not mention it") {
+  let call = Call(stops: [.notified]); wait(3.3)
+  check(call.chunks.first?["captureRecovery"] != nil, "recovery not recorded")
+  call.capture.overflowed = true; wait(0.05)
+  check(call.errors.count == 1 && call.errors.first?["captureRecovery"] == nil, "errors: \(call.errors)")
+}
+scenario("an engine that keeps stopping ends the attempt after five restarts") {
+  let call = Call(); wait(0.05)
+  XdtAudioCapture.everyStop = .immediately(notifications: 1)
+  call.stopEngine(); wait(0.3)
+  check(call.capture.restarts == 5 && call.capture.engines == 1, "restarts \(call.capture.restarts), engines \(call.capture.engines)")
+  check(call.errors.count == 1 && (call.errors.first?["captureRecovery"] as? [String: Any])?["failure"] as? String == "restart_limit", "errors: \(call.errors)")
+}
+struct Wait { var ms = 0.0, restarts = 0 }
+func longestWait(notifications: Int, chunks: Bool, background: Bool) -> Wait {
+  var longest = Wait()
+  for attempt in 0..<12 {
+    let call = Call(); wait(0.03)
+    XdtAudioCapture.startSeconds = 0.025
+    XdtAudioCapture.everyStop = .immediately(notifications: notifications)
+    call.stopEngine()
+    let calls = DispatchQueue(label: "calls")
+    if chunks { for _ in 0..<40 { calls.async { _ = call.play("reply") } } }
+    wait(0.03 + Double(attempt) * 0.006)
+    let before = call.capture.restarts, began = ProcessInfo.processInfo.systemUptime
+    if background { call.enterBackground() } else if chunks { calls.sync { call.stop() } } else { call.stop() }
+    longest.ms = max(longest.ms, (ProcessInfo.processInfo.systemUptime - began) * 1000)
+    longest.restarts = max(longest.restarts, call.capture.restarts - before)
+    calls.sync {}
+  }
+  return longest
+}
+scenario("hanging up and leaving the app do not wait behind a pile of restarts") {
+  for notifications in [1, 2, 40] {
+    for chunks in [false, true] {
+      for background in [false, true] {
+        let longest = longestWait(notifications: notifications, chunks: chunks, background: background)
+        print("  \(notifications) notification(s), \(chunks ? "with" : "no") chunks, \(background ? "background" : "hang-up"): \(Int(longest.ms)) ms, \(longest.restarts) restarts")
+        check(longest.restarts <= 5, "waited behind \(longest.restarts) restarts")
+      }
+    }
+  }
 }
 scenario("a playback failure on a running engine still ends the capture") {
   let call = Call(); wait(0.05)

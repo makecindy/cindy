@@ -30,12 +30,23 @@ struct XdtDictationRecoveryState {
   private(set) var firstChunkRecoveryAttempted: Bool = false
   private(set) var voiceCallStartupEndsAt: TimeInterval?
   private(set) var voiceCallRecoveryDeadline: TimeInterval?
+  private(set) var voiceCallRestarts: Int = 0
+  private(set) var voiceCallEngineStartedAt: TimeInterval?
   let maxConfigRecoveryAttempts: Int
+  let maxVoiceCallRestarts: Int
   let voiceCallRecoverySeconds: TimeInterval
+  let voiceCallFirstFrameSeconds: TimeInterval
 
-  init(maxConfigRecoveryAttempts: Int = 2, voiceCallRecoverySeconds: TimeInterval = 3) {
+  init(
+    maxConfigRecoveryAttempts: Int = 2,
+    maxVoiceCallRestarts: Int = 5,
+    voiceCallRecoverySeconds: TimeInterval = 3,
+    voiceCallFirstFrameSeconds: TimeInterval = 0.5
+  ) {
     self.maxConfigRecoveryAttempts = maxConfigRecoveryAttempts
+    self.maxVoiceCallRestarts = maxVoiceCallRestarts
     self.voiceCallRecoverySeconds = voiceCallRecoverySeconds
+    self.voiceCallFirstFrameSeconds = voiceCallFirstFrameSeconds
   }
 
   mutating func reset() {
@@ -48,13 +59,25 @@ struct XdtDictationRecoveryState {
   }
 
   mutating func beginVoiceCallStartup(now: TimeInterval) {
+    endVoiceCallRecovery()
     voiceCallStartupEndsAt = now + voiceCallRecoverySeconds
-    voiceCallRecoveryDeadline = nil
   }
 
   mutating func endVoiceCallRecovery() {
     voiceCallStartupEndsAt = nil
     voiceCallRecoveryDeadline = nil
+    voiceCallRestarts = 0
+    voiceCallEngineStartedAt = nil
+  }
+
+  mutating func recordVoiceCallEngineStart(now: TimeInterval) {
+    voiceCallEngineStartedAt = now
+  }
+
+  func remainingFirstFrameWait(now: TimeInterval) -> TimeInterval? {
+    guard let voiceCallEngineStartedAt else { return nil }
+    let remaining = voiceCallEngineStartedAt + voiceCallFirstFrameSeconds - now
+    return remaining > 0 ? remaining : nil
   }
 
   mutating func recordDeliveredChunk(effectiveIndex: Int) -> Bool {
@@ -125,7 +148,11 @@ struct XdtDictationRecoveryState {
     }
     let deadline = voiceCallRecoveryDeadline ?? now + voiceCallRecoverySeconds
     voiceCallRecoveryDeadline = deadline
-    return now < deadline ? .proceed : .fail(reason: reason)
+    guard now < deadline, voiceCallRestarts < maxVoiceCallRestarts else {
+      return .fail(reason: reason)
+    }
+    voiceCallRestarts += 1
+    return .proceed
   }
 
   mutating func beginVoiceCallRebuild() -> Bool {
@@ -180,6 +207,7 @@ struct XdtVoiceCallRecoveryTrace {
   enum Trigger: String { case engine, playback }
   enum Failure: String {
     case deadline
+    case restartLimit = "restart_limit"
     case rebuildLimit = "rebuild_limit"
     case rebuildFailed = "rebuild_failed"
     case voiceProcessingOff = "voice_processing_off"

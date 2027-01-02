@@ -29,20 +29,64 @@ static const float LiveLevel = 0.5f;
 }
 @end
 
+@interface FakeSink : NSObject
+@property(nonatomic) AVAudioFormat *format;
+@end
+@implementation FakeSink
+- (AVAudioFormat *)inputFormatForBus:(AVAudioNodeBus)bus { return self.format; }
+@end
+
+@interface FakePlayer : NSObject
+@property(nonatomic, weak) id engine;
+@property(nonatomic) BOOL isPlaying;
+@property(nonatomic) NSMutableArray<AVAudioPlayerNodeCompletionHandler> *completions;
+- (void)completeQueued;
+@end
+@implementation FakePlayer
+- (void)scheduleBuffer:(AVAudioPCMBuffer *)buffer
+    completionCallbackType:(AVAudioPlayerNodeCompletionCallbackType)type
+         completionHandler:(AVAudioPlayerNodeCompletionHandler)handler {
+  if (!self.completions) self.completions = [NSMutableArray new];
+  [self.completions addObject:[handler copy]];
+}
+- (AVAudioTime *)lastRenderTime { return nil; }
+- (void)play { self.isPlaying = YES; }
+- (void)reset {}
+- (void)stop { self.isPlaying = NO; [self completeQueued]; }
+- (void)completeQueued {
+  NSArray *handlers = self.completions;
+  self.completions = nil;
+  for (AVAudioPlayerNodeCompletionHandler handler in handlers) handler(AVAudioPlayerNodeCompletionDataPlayedBack);
+}
+@end
+
 @interface FakeEngine : RunningEngine
 @property(nonatomic) FakeInput *inputNode;
 @property(nonatomic) NSUInteger starts;
 @property(nonatomic) NSUInteger connections;
+@property(nonatomic) NSUInteger disconnections;
+@property(nonatomic) BOOL failsToStart;
 @end
 @implementation FakeEngine
-- (void)disconnectNodeInput:(id)node {}
+- (void)disconnectNodeInput:(id)node { self.disconnections++; }
 - (void)attachNode:(id)node {}
 - (void)detachNode:(id)node {}
 - (id)mainMixerNode { return nil; }
 - (void)prepare {}
 - (void)stop { self.isRunning = NO; }
-- (void)connect:(id)from to:(id)to format:(AVAudioFormat *)format { self.connections++; }
-- (BOOL)startAndReturnError:(NSError **)error { self.starts++; self.isRunning = YES; return YES; }
+- (void)connect:(id)from to:(id)to format:(AVAudioFormat *)format {
+  self.connections++;
+  if ([to isKindOfClass:FakeSink.class]) [(FakeSink *)to setFormat:format];
+}
+- (BOOL)startAndReturnError:(NSError **)error {
+  self.starts++;
+  if (self.failsToStart) {
+    [NSThread sleepForTimeInterval:0.05];
+    return NO;
+  }
+  self.isRunning = YES;
+  return YES;
+}
 @end
 
 static FakeEngine *NextEngine;
@@ -51,6 +95,8 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
 
 @interface XdtAudioCapture (Fixture)
 - (void)useEngine:(id)engine;
+- (void)useSink:(id)sink;
+- (void)usePlayer:(id)player;
 - (void)prepareAtRate:(double)rate;
 - (AVAudioEngine *)prepareOfflinePlaybackAtRate:(double)rate error:(NSError **)error;
 - (void)feed:(float)level frames:(UInt32)frames channels:(UInt32)channels;
@@ -77,6 +123,12 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
     _sink = [[AVAudioSinkNode alloc] initWithReceiverBlock:^OSStatus(
       const AudioTimeStamp *time, AVAudioFrameCount frames, const AudioBufferList *data) { return noErr; }];
   }
+}
+- (void)useSink:(id)sink { _sink = sink; }
+- (void)usePlayer:(id)player {
+  _player = player;
+  _playbackRate = 24000;
+  _playbackFormat = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:24000 channels:1];
 }
 - (AVAudioEngine *)prepareOfflinePlaybackAtRate:(double)rate error:(NSError **)error {
   AVAudioFormat *format = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
@@ -314,13 +366,21 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
 - (void)testRepeatedRestartsKeepTheEngineAndFollowTheNewFormat {
   XdtAudioCapture *capture = [self captureAtRate:48000 muted:NO round:0];
   FakeEngine *engine = [self fakeEngineAtRate:48000];
+  FakeSink *sink = [FakeSink new];
+  sink.format = engine.inputNode.format;
+  [capture useSink:sink];
   [capture useEngine:engine];
   NSInteger lastIndex = -1;
+  NSUInteger reconnections = 0;
   for (NSNumber *rate in @[@48000, @24000, @16000, @48000]) {
     engine.isRunning = NO;
+    if (sink.format.sampleRate != rate.doubleValue) reconnections++;
     engine.inputNode.format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate.doubleValue channels:1];
     NSError *error = nil;
     XCTAssertTrue([capture restartAfterConfigurationChange:&error]);
+    XCTAssertEqual(sink.format.sampleRate, rate.doubleValue);
+    XCTAssertEqual(engine.connections, reconnections);
+    XCTAssertEqual(engine.disconnections, reconnections);
     XCTAssertFalse(capture.receivedFrames);
     for (int i = 0; i < 4; i++) [capture feed:LiveLevel frames:rate.unsignedIntValue / 50 channels:1];
     XCTAssertTrue(capture.receivedFrames);
@@ -331,6 +391,7 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
       lastIndex++;
     }
   }
+  XCTAssertEqual(reconnections, 3u);
   XCTAssertEqual((id)capture.engine, (id)engine);
   XCTAssertEqual(engine.starts, 4u);
   XCTAssertEqual(engine.inputNode.voiceProcessingCalls, 0u);
@@ -376,6 +437,10 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
   [completedEngine stop];
   [completed useEngine:[self fakeEngineAtRate:48000]];
   XCTAssertTrue([completed restartAfterConfigurationChange:&error]);
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+  XCTAssertEqualObjects(finished, @[]);
+  [completed finishInterruptedPlayback];
+  [completed finishInterruptedPlayback];
   [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
   XCTAssertEqualObjects(finished, @[@"greeting"]);
 }
@@ -391,6 +456,7 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
   [engine stop];
   [capture useEngine:[self fakeEngineAtRate:48000]];
   XCTAssertTrue([capture restartAfterConfigurationChange:&error]);
+  [capture finishInterruptedPlayback];
   [capture stop];
   [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
   XCTAssertEqual(finished, 0u);
@@ -426,6 +492,7 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
     [capture tearDownEngine];
     XCTAssertTrue([self start:capture onEngine:[self fakeEngineAtRate:48000]]);
     XCTAssertTrue(capture.hasUnfinishedPlayback);
+    [capture finishInterruptedPlayback];
     if (cancelled.boolValue) [capture stopPlayback];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
     XCTAssertEqualObjects(finished, cancelled.boolValue ? @[] : @[@"reply"]);
@@ -444,6 +511,79 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
   engine.inputNode.ignoresVoiceProcessing = YES;
   XCTAssertTrue([self start:capture onEngine:engine]);
   XCTAssertFalse(capture.voiceProcessingActive);
+  [capture stop];
+}
+
+- (XdtAudioCapture *)captureWithPlayer:(FakePlayer *)player onEngine:(FakeEngine *)engine
+                              finished:(NSMutableArray *)finished {
+  XdtAudioCapture *capture = [self captureAtRate:48000 muted:NO round:0];
+  engine.isRunning = YES;
+  player.engine = engine;
+  [capture useEngine:engine];
+  [capture usePlayer:player];
+  capture.onPlaybackFinished = ^(NSString *itemId, double playedMs) { [finished addObject:@[itemId, @(playedMs)]]; };
+  [self enqueueReply:@"reply" ms:300 done:YES into:capture];
+  return capture;
+}
+
+- (void)runMainLoopUntil:(dispatch_semaphore_t)finished {
+  while (dispatch_semaphore_wait(finished, DISPATCH_TIME_NOW)) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+  }
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+}
+
+- (void)testAReplyStaysUnfinishedWhileARestartFailsInTheBackground {
+  NSMutableArray *finished = [NSMutableArray new];
+  FakePlayer *player = [FakePlayer new];
+  FakeEngine *engine = [self fakeEngineAtRate:48000];
+  XdtAudioCapture *capture = [self captureWithPlayer:player onEngine:engine finished:finished];
+  engine.failsToStart = YES;
+  engine.isRunning = NO;
+  [player completeQueued];
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  XCTAssertEqualObjects(finished, @[]);
+  __block BOOL restarted = YES;
+  __block BOOL unfinished = NO;
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    restarted = [capture restartAfterConfigurationChange:nil];
+    [capture tearDownEngine];
+    unfinished = capture.hasUnfinishedPlayback;
+    dispatch_semaphore_signal(done);
+  });
+  [self runMainLoopUntil:done];
+  XCTAssertFalse(restarted);
+  XCTAssertTrue(unfinished);
+  XCTAssertEqualObjects(finished, @[]);
+  [capture stop];
+}
+
+- (void)testBuffersDroppedByARestartDoNotReportTheWholeReplyAsPlayed {
+  for (NSNumber *stopped in @[@YES, @NO]) {
+    NSMutableArray *finished = [NSMutableArray new];
+    FakePlayer *player = [FakePlayer new];
+    FakeEngine *engine = [self fakeEngineAtRate:48000];
+    XdtAudioCapture *capture = [self captureWithPlayer:player onEngine:engine finished:finished];
+    if (stopped.boolValue) engine.isRunning = NO;
+    XCTAssertTrue([capture restartAfterConfigurationChange:nil]);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    XCTAssertEqualObjects(finished, @[]);
+    [capture finishInterruptedPlayback];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    XCTAssertEqualObjects(finished, (@[@[@"reply", @0]]));
+    [capture stop];
+  }
+}
+
+- (void)testAReplyPlayedToItsEndReportsItsFullLength {
+  NSMutableArray *finished = [NSMutableArray new];
+  FakePlayer *player = [FakePlayer new];
+  XdtAudioCapture *capture = [self captureWithPlayer:player onEngine:[self fakeEngineAtRate:48000] finished:finished];
+  [player completeQueued];
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  XCTAssertEqualObjects(finished, (@[@[@"reply", @300]]));
+  XCTAssertFalse(capture.hasUnfinishedPlayback);
   [capture stop];
 }
 @end

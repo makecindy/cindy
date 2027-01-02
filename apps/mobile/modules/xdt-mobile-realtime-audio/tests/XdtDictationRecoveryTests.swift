@@ -144,7 +144,7 @@ final class XdtDictationRecoveryTests: XCTestCase {
   }
 
   func testVoiceCallKeepsRestartingThroughRepeatedChangesUntilTheDeadline() {
-    var state = XdtDictationRecoveryState()
+    var state = XdtDictationRecoveryState(maxVoiceCallRestarts: 20)
     let reason = XdtDictationRecoveryState.routeConfigChangedReason
     state.beginVoiceCallStartup(now: 100)
 
@@ -164,6 +164,31 @@ final class XdtDictationRecoveryTests: XCTestCase {
       state.beginVoiceCallRecovery(isCapturing: false, ownedVoiceProcessing: true, reason: reason, now: 200),
       .ignore
     )
+  }
+
+  func testVoiceCallRestartsAreLimitedPerRecovery() {
+    var state = XdtDictationRecoveryState(maxVoiceCallRestarts: 5)
+    state.beginVoiceCallStartup(now: 10)
+    for step in 0..<5 {
+      XCTAssertEqual(changeDuringCall(&state, at: 10 + Double(step) * 0.05), .proceed)
+    }
+    XCTAssertEqual(
+      changeDuringCall(&state, at: 10.3),
+      .fail(reason: XdtDictationRecoveryState.routeConfigChangedReason)
+    )
+    state.endVoiceCallRecovery()
+    XCTAssertEqual(changeDuringCall(&state, at: 20), .proceed)
+  }
+
+  func testFirstFrameWaitStartsAtTheLastEngineStartAndEnds() throws {
+    var state = XdtDictationRecoveryState(voiceCallFirstFrameSeconds: 0.5)
+    XCTAssertNil(state.remainingFirstFrameWait(now: 3))
+    state.recordVoiceCallEngineStart(now: 1)
+    state.recordVoiceCallEngineStart(now: 2.9)
+    XCTAssertEqual(try XCTUnwrap(state.remainingFirstFrameWait(now: 3)), 0.4, accuracy: 0.001)
+    XCTAssertNil(state.remainingFirstFrameWait(now: 3.4001))
+    state.endVoiceCallRecovery()
+    XCTAssertNil(state.remainingFirstFrameWait(now: 3))
   }
 
   func testVoiceCallRebuildsAreLimitedAndDoNotExtendTheDeadline() {
