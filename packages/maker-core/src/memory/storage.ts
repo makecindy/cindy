@@ -396,10 +396,11 @@ export class MemoryStorage {
         if (filename === INDEX_FILENAME && !current.hasFrontmatter) {
           const body = changes.body.trimEnd();
           const heading = findCoreHeading(body);
+          const hadHeading = findCoreHeading(current.body) !== null;
           const title = changes.title.replace(/\s+/g, ' ').trim();
           const headingTitle = heading?.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
           const updated = heading
-            ? title === current.frontmatter.title || headingTitle === title
+            ? (!hadHeading && title === current.frontmatter.title) || headingTitle === title
               ? body
               : body.slice(0, heading.start) + `${heading.indent}# ${title}` + body.slice(heading.end)
             : title === INDEX_FILENAME.slice(0, -3) ? body : `# ${title}\n\n${body}`;
