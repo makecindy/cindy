@@ -5,7 +5,7 @@ import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { codexScopedQuotaGroupKey, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import { earliestExpiringPerAccount, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import { scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import {
   parsePluginQuotaWindowLabel,
   pluginQuotaWindowKind,
@@ -15,6 +15,13 @@ import {
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { ANTIGRAVITY_LOGO, MENUBAR_ROUTE_LOGO } from './logos.js';
 import { antigravityGeminiModels, buildMenubarRouting, quotaOverview, type MenubarAlertTube, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
+import { sameReportedSubscriptionIdentity, unifiedSubscriptionAccountKeys } from './subscriptionIdentity.js';
+import {
+  compareQuotaReadingPriority,
+  earliestExpiringPerAccountDeterministic,
+  orderQuotaPoolMembers,
+  quotaPoolReadingPriority,
+} from './quotaPoolSelection.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -289,6 +296,7 @@ export interface MenubarBuildInput {
   settings: MenubarSettings;
   sources: MenubarSourceInput[];
   routes?: readonly MenubarRouteInput[];
+  routing?: QuotaRoutingSnapshot;
   tasks: MenubarTaskInput[];
   usage: MenubarUsageInput;
   updatedAtMs: number | null;
@@ -695,6 +703,10 @@ export function orderSources<T extends { id: string; kind: string }>(
   return { ordered, isHidden };
 }
 
+function routingConnectionId(source: Pick<MenubarSubscriptionInput, 'device' | 'providerId'>): string {
+  return source.device ? ['remote', source.device.id, source.providerId].join(':') : ['local', source.providerId].join(':');
+}
+
 class Builder {
   private readonly states = new Map<string, SubscriptionState>();
   private readonly timeFormat: Intl.DateTimeFormat;
@@ -702,6 +714,10 @@ class Builder {
   private readonly dateFormat: Intl.DateTimeFormat;
   private readonly visible: MenubarSourceInput[];
   private readonly ordered: MenubarSourceInput[];
+  private readonly routingSources: MenubarSubscriptionInput[];
+  private readonly accountIdentityKeys: ReadonlyMap<MenubarSubscriptionInput, string>;
+  private readonly hiddenLocalAccounts: MenubarSubscriptionInput[];
+  private readonly localEngineCardIds = new Map<string, string>();
   private readonly isHidden: (source: MenubarSourceInput) => boolean;
 
   constructor(private readonly input: MenubarBuildInput) {
@@ -711,7 +727,51 @@ class Builder {
     const { ordered, isHidden } = orderSources(input.sources, input.settings);
     this.ordered = ordered;
     this.isHidden = isHidden;
-    const visible = ordered.filter((source) => !isHidden(source));
+    const hiddenIds = new Set(input.settings.hidden);
+    this.hiddenLocalAccounts = ordered.filter((source): source is MenubarSubscriptionInput =>
+      source.kind === 'subscription' && hiddenIds.has(source.id) && !source.device && !source.shared);
+    const shownIds = new Set(ordered.map((source) => source.id));
+    const routingSeen = new Set<string>();
+    const routingSources = (input.routing?.subscriptions ?? [])
+      .filter((source): source is MenubarSubscriptionInput =>
+        source.kind === 'subscription' && source.lastSeenAtMs == null
+        && (source.windows.length > 0 || (source.balances?.length ?? 0) > 0)
+        && (!!source.device || !!source.routingAgent))
+      .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
+      .map((source) => {
+        if (source.device || !source.routingAgent) return source;
+        const id = ['local-plan', source.id, source.routingAgent].join(':');
+        this.localEngineCardIds.set(id, source.id);
+        return { ...source, id };
+      })
+      .filter((source) => {
+        if (this.localEngineCardIds.has(source.id)) {
+          if (routingSeen.has(source.id)) return false;
+          routingSeen.add(source.id);
+          return true;
+        }
+        if (shownIds.has(source.id) || routingSeen.has(source.id)) return false;
+        routingSeen.add(source.id);
+        return true;
+      });
+    const primaryAgents = new Map<string, AgentKind>();
+    for (const source of ordered) {
+      if (source.kind === 'subscription' && source.routingAgent) {
+        primaryAgents.set(routingConnectionId(source), source.routingAgent);
+      }
+    }
+    const primarySources: MenubarSubscriptionInput[] = [];
+    const otherSources: MenubarSubscriptionInput[] = [];
+    for (const source of routingSources) {
+      const primary = source.routingAgent && primaryAgents.get(routingConnectionId(source)) === source.routingAgent;
+      (primary ? primarySources : otherSources).push(source);
+    }
+    this.routingSources = [...primarySources, ...otherSources];
+    this.accountIdentityKeys = unifiedSubscriptionAccountKeys([
+      ...ordered,
+      ...this.routingSources,
+    ].filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription'));
+    const visible = ordered.filter((source) => !this.isHidden(source));
     this.visible = visible.length > 0 ? visible : ordered;
     for (const source of input.sources) {
       if (source.kind === 'subscription') this.states.set(source.id, this.sharedPoolState(source) ?? subscriptionState(source, input.nowMs));
@@ -1166,7 +1226,7 @@ class Builder {
       (w) => w.resetsAtMs === null || w.resetsAtMs > this.input.nowMs,
     );
     if (liveWindows.length === 0) return undefined;
-    const accountKey = source.accountKeys?.[0] ?? source.id;
+    const accountKey = this.accountIdentityKeys.get(source) ?? source.accountKeys?.[0] ?? source.id;
     const separateBuckets = Object.entries(source.codexBuckets ?? {}).filter(([, bucket]) =>
       bucket.windows?.some((window) => liveWindows.includes(window)),
     ).map(([key]) => key);
@@ -1228,7 +1288,7 @@ class Builder {
       const member = this.poolMemberOf(account, models);
       return member ? [member] : [];
     });
-    const pool = computeWeightedQuotaPool(members, now);
+    const pool = computeWeightedQuotaPool(orderQuotaPoolMembers(members, now, () => source), now);
     const { usableNowPercent, cycleRemainingPercent, shortThrottled, recovery } = pool;
     if (usableNowPercent === null || cycleRemainingPercent === null) {
       return { windows: [], counted: [], limit: null, remaining: null, cycleLimit: null, cycleRemaining: null,
@@ -1405,6 +1465,20 @@ class Builder {
     };
   }
 
+  private routeHidden(source: MenubarSourceInput): boolean {
+    if (source.kind !== 'subscription' || !source.device) return false;
+    if (source.routingAgent && this.input.settings.hidden.includes(routingConnectionId(source))) return true;
+    if (this.input.settings.hidden.includes(source.id)) return true;
+    return this.hiddenLocalAccounts.some((hidden) => sameReportedSubscriptionIdentity(source, hidden));
+  }
+
+  private localEngineVisible(source: MenubarSubscriptionInput): boolean {
+    const cardId = this.localEngineCardIds.get(source.id);
+    if (!cardId) return false;
+    const card = this.ordered.find((item) => item.id === cardId);
+    return card ? this.visible.includes(card) : !this.input.settings.hidden.includes(cardId);
+  }
+
   private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
     const routes = this.input.routes ?? [];
     if (this.input.gate) return undefined;
@@ -1414,9 +1488,13 @@ class Builder {
       t: this.t,
       settings: this.input.settings,
       visible: this.visible,
-      routable: this.ordered.filter(source => {
+      routable: [...this.ordered, ...this.routingSources].filter(source => {
         if (source.kind === 'subscription' && source.family === 'qianfan-personal') return false;
-        return this.visible.includes(source) || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id));
+        if (source.kind === 'subscription' && this.routeHidden(source)) return false;
+        if (source.kind === 'subscription' && this.localEngineCardIds.has(source.id)) return this.localEngineVisible(source);
+        return this.visible.includes(source)
+          || (this.routingSources.includes(source as MenubarSubscriptionInput) && !this.isHidden(source))
+          || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id));
       }),
       read: (source, models) => this.routedReading(source, models, roomy),
       shortDuration: (ms) => this.shortDuration(ms),
@@ -1756,7 +1834,9 @@ class Builder {
 
   private details(): Record<string, MenubarDetail> {
     const details: Record<string, MenubarDetail> = {};
-    for (const source of this.ordered) details[source.id] = this.detail(source);
+    for (const source of [...this.ordered, ...this.routingSources]) {
+      if (!Object.prototype.hasOwnProperty.call(details, source.id)) details[source.id] = this.detail(source);
+    }
     return details;
   }
 
@@ -2760,10 +2840,13 @@ class Builder {
   } | null {
     const byId = new Map(this.visible.map((source) => [source.id, source]));
     const ownPoolMembers: QuotaPoolMemberInput[] = [];
+    const ownPoolMemberById = new Map<string, QuotaPoolMemberInput>();
     for (const source of this.visible) {
       if (source.kind !== 'subscription' || source.shared) continue;
       const member = this.poolMemberOf(source);
-      if (member) ownPoolMembers.push(member);
+      if (!member) continue;
+      ownPoolMembers.push(member);
+      ownPoolMemberById.set(source.id, member);
     }
     const memberKeyById = new Map(ownPoolMembers.map((member) => [member.id, member.dedupeKey]));
     const items = sources.flatMap((cell) => {
@@ -2798,6 +2881,11 @@ class Builder {
         name: cell.name,
         remaining,
         resetsAt: resetsAtMs,
+        priority: quotaPoolReadingPriority(
+          ownPoolMemberById.get(cell.id) ?? { id: cell.id, name: cell.id },
+          source?.kind === 'subscription' ? source : undefined,
+          this.input.nowMs,
+        ),
         item: {
           id: cell.id,
           cell: itemCell,
@@ -2809,10 +2897,20 @@ class Builder {
         },
       }];
     });
-    const unique = earliestExpiringPerAccount(items)
-      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
+    const unique = earliestExpiringPerAccountDeterministic(items)
+      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining
+        || compareQuotaReadingPriority(a.priority, b.priority));
     if (unique.length === 0) return null;
-    const ownPool = ownPoolMembers.length > 0 ? computeWeightedQuotaPool(ownPoolMembers, this.input.nowMs) : null;
+    const ownPool = ownPoolMembers.length > 0
+      ? computeWeightedQuotaPool(orderQuotaPoolMembers(
+        ownPoolMembers,
+        this.input.nowMs,
+        (member) => {
+          const memberSource = byId.get(member.id);
+          return memberSource?.kind === 'subscription' ? memberSource : undefined;
+        },
+      ), this.input.nowMs)
+      : null;
     const summary = summarizePoolExpiring(unique, ownPool);
     if (!summary) return null;
     const count = unique.length;
