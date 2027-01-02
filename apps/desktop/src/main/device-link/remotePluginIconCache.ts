@@ -79,14 +79,21 @@ function prunePluginIcons(icons: Record<string, StoredPluginIconEntry>): Record<
 export interface RemotePluginIconCacheStore {
   read: () => RemotePluginIconCacheData;
   update: (mutator: (current: RemotePluginIconCacheData) => RemotePluginIconCacheData) => Promise<void>;
+  scopeKey?: () => string;
 }
 
 export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, now: () => number = Date.now) {
   let inFlightUpdates = 0;
   let updateTail: Promise<void> = Promise.resolve();
   const runUpdate = (mutator: (current: RemotePluginIconCacheData) => RemotePluginIconCacheData): Promise<void> => {
+    const enqueuedScope = store.scopeKey?.();
     inFlightUpdates += 1;
-    const run = updateTail.then(() => store.update(mutator));
+    const run = updateTail.then(() => {
+      if (store.scopeKey && store.scopeKey() !== enqueuedScope) {
+        throw new Error('remote-plugin-icons-cache settings scope changed while waiting for the write lock');
+      }
+      return store.update(mutator);
+    });
     updateTail = run.then(
       () => {
         inFlightUpdates -= 1;
@@ -224,6 +231,7 @@ const fileStore = createOverrideSettingsFile<RemotePluginIconCacheData>({
 });
 
 export const remotePluginIconCache = createRemotePluginIconCache({
+  scopeKey: activeOwnerScopeKey,
   read: () => {
     fileStore.invalidateIfChanged();
     return fileStore.read();

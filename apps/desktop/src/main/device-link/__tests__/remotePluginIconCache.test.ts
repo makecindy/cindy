@@ -194,4 +194,58 @@ describe('createRemotePluginIconCache', () => {
     expect(cache.getForDevice('mac-async')).toEqual({ refs: [], icons: {} });
     expect(state.icons).toEqual({});
   });
+
+  it('rejects queued updates if the owner scope changes before they reach store.update', async () => {
+    let currentOwner = 'owner-a';
+    const states: Record<string, RemotePluginIconCacheData> = {
+      'owner-a': { icons: {}, deviceRefs: {} },
+      'owner-b': {
+        icons: { [refB]: { dataUrl: iconB, lastUsedAt: 1_000 } },
+        deviceRefs: { 'mac-shared': [refB] },
+      },
+    };
+    let releaseFirstWrite!: () => void;
+    const firstWriteGate = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve;
+    });
+    let firstWriteEntered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      firstWriteEntered = resolve;
+    });
+    let firstCall = true;
+    const store = {
+      scopeKey: () => currentOwner,
+      read: () => states[currentOwner]!,
+      update: async (mutator: (current: RemotePluginIconCacheData) => RemotePluginIconCacheData) => {
+        const ownerAtStart = currentOwner;
+        if (firstCall) {
+          firstCall = false;
+          firstWriteEntered();
+          await firstWriteGate;
+          if (currentOwner !== ownerAtStart) {
+            throw new Error('owner scope changed');
+          }
+        }
+        states[ownerAtStart] = normalizeRemotePluginIconCacheData(mutator(states[ownerAtStart]!));
+      },
+    };
+
+    const cache = createRemotePluginIconCache(store, () => 4_000);
+    const pendingPut = cache.putForDevice('mac-shared', [refA], { [refA]: iconA });
+    await firstEntered;
+
+    const queuedClear = cache.clearDevice('mac-shared');
+    const queuedPut = cache.putForDevice('mac-other', [refA], { [refA]: iconA });
+    currentOwner = 'owner-b';
+    releaseFirstWrite();
+
+    await expect(pendingPut).rejects.toThrow('owner scope changed');
+    await expect(queuedClear).rejects.toThrow('settings scope changed');
+    await expect(queuedPut).rejects.toThrow('settings scope changed');
+
+    expect(states['owner-b']).toEqual({
+      icons: { [refB]: { dataUrl: iconB, lastUsedAt: 1_000 } },
+      deviceRefs: { 'mac-shared': [refB] },
+    });
+  });
 });
