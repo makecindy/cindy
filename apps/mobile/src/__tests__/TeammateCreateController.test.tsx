@@ -193,3 +193,23 @@ it.each([
   await act(async () => currentSheet.onClosed());
   expect(opened).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), receipt);
 });
+
+it('keeps a reopened group form visible and submittable when a stale creation invokes onCreated and onClose', async () => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction('group'));
+  const staleSheet = h.groupSheet;
+  await render(hosts, hosts, {}, true);
+  await act(async () => h.groupSheet.onClosed());
+  await render(hosts, hosts, {}, false);
+  await act(async () => h.menu.onAction('group'));
+  expect(h.groupSheet.visible).toBe(true);
+
+  await act(async () => { staleSheet.onCreated('stale-group'); staleSheet.onClose(); });
+  expect(h.groupSheet.visible).toBe(true);
+  expect(h.groupCreated).not.toHaveBeenCalled();
+
+  await act(async () => { h.groupSheet.onCreated('fresh-group'); h.groupSheet.onClose(); });
+  expect(h.groupSheet.visible).toBe(false);
+  await act(async () => h.groupSheet.onClosed());
+  expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'fresh-group');
+});

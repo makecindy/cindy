@@ -141,7 +141,7 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
     {botOpen ? <CompanionCreateSheet key={botOpen.sessionId} visible={visible} deviceId={botOpen.host.deviceId} deviceName={botOpen.host.deviceName}
       collectionId={TEAMMATE_COLLECTION_ID} online={hostIsOnline('bot', botOpen.host)} deviceOptions={formHosts('bot', botOpen.host)}
       onDeviceChange={(deviceId) => changeDevice('bot', deviceId)}
-      onClose={() => setVisible(false)} onCreated={(ref) => { if (sheetVisible.current && activeSession.current === botOpen.sessionId) receipt.current = ref; }}
+      onClose={() => { if (activeSession.current === botOpen.sessionId) setVisible(false); }} onCreated={(ref) => { if (sheetVisible.current && activeSession.current === botOpen.sessionId) receipt.current = ref; }}
       onClosed={() => {
         if (activeSession.current !== botOpen.sessionId) return;
         activeSession.current = 0;
@@ -151,7 +151,7 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
     {withGroups ? <BotGroupCreateSheet visible={visible && !!groupOpen} host={groupOpen?.host ?? null}
       online={!!groupOpen && hostIsOnline('group', groupOpen.host)} deviceOptions={groupOpen ? formHosts('group', groupOpen.host) : orderedGroups}
       onDeviceChange={(deviceId) => changeDevice('group', deviceId)}
-      onClose={() => setVisible(false)}
+      onClose={() => { if (groupSessionId && activeSession.current === groupSessionId) setVisible(false); }}
       onCreated={(groupId) => { if (sheetVisible.current && groupSessionId && activeSession.current === groupSessionId) groupReceipt.current = groupId; }}
       onClosed={() => {
         if (!groupSessionId || activeSession.current !== groupSessionId) return;
