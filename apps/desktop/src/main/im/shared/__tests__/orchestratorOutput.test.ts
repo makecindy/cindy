@@ -1106,6 +1106,18 @@ describe('personal WeChat desktop reply mirroring', () => {
       await publishChannelTurn(session, 'starting');
       expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'SQLITE_CORRUPT' });
 
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('snapshot-row'), { code: 'SQLITE_BUSY_SNAPSHOT' }));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'SQLITE_BUSY' });
+
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('x'), { cause: { code: 'SQLITE_IOERR_SECRET_PEER_TOKEN_9' } }));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'SQLITE_IOERR' });
+
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'SQLITE_UNKNOWN_SECRET_SUFFIX' }));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'UNKNOWN_ERROR' });
+
       mocks.limit.mockResolvedValue([wechatRow]);
       mocks.attach.mockImplementationOnce(() => {
         throw Object.assign(new Error('sensitive-user-payload'), { code: 'CUSTOM_SECRET_CODE' });
@@ -1115,6 +1127,8 @@ describe('personal WeChat desktop reply mirroring', () => {
       expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('secret');
       expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('sensitive');
       expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('CUSTOM_SECRET_CODE');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('SECRET_PEER_TOKEN');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('SNAPSHOT');
     } finally {
       output.unregister();
     }
