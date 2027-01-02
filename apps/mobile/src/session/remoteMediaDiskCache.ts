@@ -42,7 +42,6 @@ type RetainCacheHit = (uri: string, protect: () => () => void) => void;
 export interface RemoteMediaDiskCache {
   protect(sourceUrl: string, expectedUri?: string): () => void;
   lookup(sourceUrl: string, version?: string, retain?: RetainCacheHit): Promise<RemoteMediaDiskCacheHit | null>;
-  canFit(requiredBytes?: number, protectedSourceUrl?: string): Promise<boolean>;
   prune(requiredBytes?: number, protectedSourceUrl?: string): Promise<boolean>;
   remove(sourceUrl: string, expected?: RemoteMediaDiskCacheHit): Promise<void>;
   store(
@@ -242,42 +241,29 @@ export function createRemoteMediaDiskCache(
     }
   }
 
-  async function canFit(requiredBytes = 0, protectedSourceUrl?: string): Promise<boolean> {
-    if (!await tryInit()) return false;
-    if (!options.availableBytes) return true;
-    const needed = requiredBytes + (options.reserveBytes ?? 0);
-    const available = options.availableBytes();
-    if (available >= needed) return true;
-    const protectedKey = protectedSourceUrl === undefined ? undefined : cacheKeyOf(protectedSourceUrl);
-    let evictable = 0;
-    for (const [key, entry] of entries!) {
-      if (key === protectedKey || downloading.has(key) || protectedFiles.has(io.fileUri(entry.name)) ||
-        options.canEvict?.(entry.mimeType) === false) continue;
-      evictable += entry.size;
-      if (available + evictable >= needed) return true;
-    }
-    return false;
-  }
-
   async function prune(requiredBytes = 0, protectedSourceUrl?: string): Promise<boolean> {
     if (!await tryInit()) return false;
     const protectedKey = protectedSourceUrl === undefined ? undefined : cacheKeyOf(protectedSourceUrl);
     const needed = requiredBytes + (options.reserveBytes ?? 0);
     const enough = () => !options.availableBytes || options.availableBytes() >= needed;
     if (enough()) return true;
+    const isEvictable = (key: string, entry: IndexEntry) =>
+      key !== protectedKey &&
+      !downloading.has(key) &&
+      !protectedFiles.has(io.fileUri(entry.name)) &&
+      options.canEvict?.(entry.mimeType) !== false;
     const oldest = [...entries!.entries()].sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
-    const evictable = oldest.filter(([key, entry]) =>
-      key !== protectedKey && !downloading.has(key) && !protectedFiles.has(io.fileUri(entry.name)) &&
-      options.canEvict?.(entry.mimeType) !== false);
+    const evictable = oldest.filter(([key, entry]) => isEvictable(key, entry));
     if (options.availableBytes) {
       const potential = options.availableBytes() + evictable.reduce((sum, [, entry]) => sum + entry.size, 0);
       if (potential < needed) return false;
     }
     for (const [key, entry] of evictable) {
       if (enough()) break;
+      if (entries!.get(key) !== entry || !isEvictable(key, entry)) continue;
       try {
         await io.deleteFile(entry.name);
-        entries!.delete(key);
+        if (entries!.get(key) === entry) entries!.delete(key);
       } catch { }
     }
     await persistIndex().catch(() => undefined);
@@ -291,7 +277,6 @@ export function createRemoteMediaDiskCache(
       if (expectedUri && (!entry || io.fileUri(entry.name) !== expectedUri)) throw new Error('MEDIA_SOURCE_CHANGED');
       return entry ? protectEntry(key, entry.name) : () => undefined;
     },
-    canFit,
     prune,
     async remove(sourceUrl, expected) {
       await init();
