@@ -893,13 +893,7 @@ export function resolvePendingCustomMcpTokens(
     if (!chosen) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
     if (!applyCustomMcpTokenPayload(scopedKey, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
     removePendingCustomMcpToken(pendingScopedKey);
-    if (backupScopedKey && backupExists) {
-      try {
-        removePendingCustomMcpToken(backupScopedKey);
-      } catch {
-        logCustomMcpTokenMutationFailure('write', 'backup-cleanup', 'remove_failed');
-      }
-    }
+    if (backupScopedKey && backupExists) removePendingCustomMcpToken(backupScopedKey);
     const override = customMcpTokenReadOverrides.get(scopedKey);
     if (override) {
       override.committed = true;
