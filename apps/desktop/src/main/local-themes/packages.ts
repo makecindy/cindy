@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES } from '@cindy/plugin-protocol';
 import { CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackagePath, parseCindyPackageManifest, type CindyThemePackageManifest } from '../../shared/cindyFile';
-import { parseLocalThemeDocument, isLocalThemeId, LOCAL_THEME_SUFFIX, type LocalThemeDocument, type LocalThemeRemoveResult } from '../../shared/local-themes';
+import { parseLocalThemeDocument, isLocalThemeId, LOCAL_THEME_ID_MAX_LENGTH, LOCAL_THEME_SUFFIX, type LocalThemeDocument, type LocalThemeRemoveResult } from '../../shared/local-themes';
 import { appearanceResourceReferences, type AppearanceResourceDefinition } from '../../shared/appearanceDefinition';
 import { APPEARANCE_RESOURCE_MAX_BYTES, inspectAppearanceResource, prepareAppearanceResource } from '../appearance/resources';
 import { CINDY_MANIFEST_MAX_BYTES, readCindyZipEntry, type InspectedCindyFile } from '../cindy-files/cindyFilesCore';
@@ -217,6 +217,7 @@ export async function installThemePackage(
       throw new CindyFileError('invalid');
     }
     const theme = parseTheme(raw, inspected.manifest);
+    if (theme.id.length + LOCAL_THEME_SUFFIX.length > LOCAL_THEME_ID_MAX_LENGTH) throw new CindyFileError('invalid');
     for (const asset of Object.values(theme.brand ?? {})) {
       const bytes = await read(asset, THEME_BRAND_MAX_BYTES);
       if (checkedBrands.has(asset)) continue;
@@ -365,7 +366,7 @@ export async function readThemePackageResource(themesDir: string, id: string, re
 }
 
 export async function removeInstalledTheme(themeId: string, themesDir: string): Promise<LocalThemeRemoveResult> {
-  if (typeof themeId !== 'string' || themeId.length > 256 || !isLocalThemeId(themeId)) {
+  if (typeof themeId !== 'string' || themeId.length > LOCAL_THEME_ID_MAX_LENGTH || !isLocalThemeId(themeId)) {
     return { success: false, code: 'THEME_REMOVE_INVALID' };
   }
   const rawId = themeId.slice(0, -LOCAL_THEME_SUFFIX.length);
