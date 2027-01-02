@@ -2270,6 +2270,73 @@ describe('Chat Server result delivery and refresh', () => {
     expect(dispatched.autoReviewUserText).toBe('');
     expect(dispatched.channelGuestInput).toBe(expectedGuest);
   });
+  it.each([
+    ['owner-human', 'owner', 'owner', 'auto', false],
+    ['guest-tools-auto', 'guest', 'tools', 'auto', true],
+    ['guest-tools-same-as-owner', 'guest', 'tools', 'same-as-owner', true],
+    ['assistant-handoff-in-owner-lane', 'assistant', 'owner', 'auto', true],
+  ] as const)('adjusts group prompt cross-session guidance for %s', async (_label, sender, accessMode, guestPermission, expectsRestricted) => {
+    const otherId = '30000000-0000-4000-8000-000000000099';
+    const assistantActorId = '10000000-0000-4000-8000-000000000099';
+    service.dispose();
+    const settings = groupSettingsStore.createGroupBotSettingsPort();
+    const entry = settings.read(roomId, 'local-bot');
+    entry.settings.guestPermission = guestPermission;
+    const stub = vi.spyOn(groupSettingsStore, 'createGroupBotSettingsPort').mockReturnValue({
+      ...settings,
+      read: () => entry,
+      noteOwnerActivity: () => entry,
+      recordGuestReply: () => entry,
+    });
+    onTestFinished(() => { stub.mockRestore(); });
+    service = startServer();
+    const authorId = sender === 'owner' ? selfId : sender === 'assistant' ? assistantActorId : otherId;
+    const requesterId = sender === 'guest' ? otherId : selfId;
+    const sourceMessage = {
+      id: execution.source_message_id,
+      seq: '1',
+      authorId,
+      author: { kind: sender === 'assistant' ? 'bot' : 'human', name: sender },
+      origin: sender === 'assistant' ? 'bot' : 'user',
+      deleted: false,
+      threadRootId: null,
+      createdAt: '2026-10-03T00:00:00Z',
+      content: [{ type: 'text', text: `${sender} request` }],
+    };
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: selfId, guestAccess: 'tools', accessRevision: 1 },
+      { id: assistantActorId, kind: 'bot', assistant: true, name: 'Cindy', state: 'joined', role: 'member', accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: selfId },
+      { id: otherId, kind: 'human', name: 'Guest', state: 'joined', role: 'member', ownerActorId: otherId },
+    ];
+    fixture.handle.mockImplementation(route => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: accessMode, requester_id: requesterId };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.endsWith('/snapshot')) {
+        return { body: { room: room(roomId), members, messages: [sourceMessage], cursor: '1' } };
+      }
+      if (route === `/conversations/${roomId}/members`) return { body: members };
+      if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: sourceMessage };
+      if (route.includes('/messages?')) return { body: [sourceMessage] };
+      if (route === `/conversations/${roomId}/executions/${execution.id}` || route.endsWith('/heartbeat')) {
+        return { body: { execution: { ...execution, access_mode: accessMode, requester_id: requesterId } } };
+      }
+      return response(route);
+    });
+    await start();
+    const dispatched = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    if (expectsRestricted) {
+      expect(dispatched.channelGuestInput).toBe(true);
+      expect(dispatched.message).toContain('Do not call `send_to_session`');
+      expect(dispatched.message).not.toContain('start or continue a task with `send_to_session`');
+    } else {
+      expect(dispatched.channelGuestInput).toBeUndefined();
+      expect(dispatched.message).toContain('start or continue a task with `send_to_session`');
+    }
+  });
   it('records the execution trace through the production Chat Server entry', async () => {
     const trace: string[] = [];
     fixture.handle.mockImplementation((route, method, body) => {

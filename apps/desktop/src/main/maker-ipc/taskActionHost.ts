@@ -217,8 +217,18 @@ export function describeTaskActionBlock(params: {
       ? verdict.reason
       : 'This automatic turn is not covered by the task permission.',
   ];
-  if (params.tool === 'set_group_avatar' && subject.zone === 'external' && subject.surface === 'cloud-group') {
-    reasons.push('不能借用其他成员的账号权限，请改用群助手或自己的伙伴更换群头像。');
+  if (subject.zone === 'external' && subject.surface === 'cloud-group') {
+    if (params.tool === 'set_group_avatar') {
+      reasons.push('不能借用其他成员的账号权限，请改用群助手或自己的伙伴更换群头像。');
+    } else if (params.tool === 'send_to_session') {
+      reasons.push(
+        "Group turns triggered by another member, the group assistant, or another member's buddy cannot start or message other sessions even when group tool access is enabled. There is no toggle to allow cross-session dispatch for non-owner turns; ask the account user to send the request directly or dispatch the session themselves.",
+      );
+    } else {
+      reasons.push(
+        'Group turns not sent directly by the account user cannot perform account-level task actions even when group tool access is enabled; ask the account user to run this action directly.',
+      );
+    }
   }
   if (subject.zone === 'self' && params.tool === 'send_to_session' && params.dispatcherSessionId) {
     reasons.push(`Replies to the task whose message started this turn (target_session_id "${params.dispatcherSessionId}", with only message, delivery, silent and receipt_status) are admitted without this check.`);

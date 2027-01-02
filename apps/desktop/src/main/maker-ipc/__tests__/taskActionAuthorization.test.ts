@@ -2153,8 +2153,27 @@ describe('restorable local task action delivery authorization', () => {
           ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED',
           message: expect.stringContaining(`External surface "${testCase.deniedSurface}"`),
         });
+        if (testCase.deniedSurface === 'cloud-group') {
+          expect(decision).toMatchObject({
+            message: expect.stringContaining('no toggle to allow cross-session dispatch'),
+          });
+        }
       }
     }
+  });
+
+  it('explains cloud-group non-dispatch task action denials without claiming a toggle exists', async () => {
+    const h = desktopFixture('automatic');
+    Object.assign(h.caller, { role: 'group', routeKey: 'group:g1:access:tools:1:policy:auto' });
+    const decision = await h.authorize(call('delete_session'));
+    expect(decision).toMatchObject({
+      ok: false,
+      errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED',
+      message: expect.stringContaining('External surface "cloud-group" is not allowed to perform task actions.'),
+    });
+    expect(decision).toMatchObject({
+      message: expect.stringContaining('cannot perform account-level task actions even when group tool access is enabled'),
+    });
   });
 });
 
