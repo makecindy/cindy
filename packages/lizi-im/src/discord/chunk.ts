@@ -123,12 +123,23 @@ function stateAfterToken(
     : { inFence, fenceLang, fenceIndent };
 }
 
+function indentWidth(indent: string): number {
+  let width = 0;
+  for (const ch of indent) {
+    width += ch === '\t' ? 4 - (width % 4) : 1;
+  }
+  return width;
+}
+
 function isClosingFence(token: string, openingIndent: string): boolean {
-  if (openingIndent.length === 0) {
-    return /^```[^`\n]*\n?$/.test(token);
+  if (openingIndent.length === 0 && /^```[^`\n]*\n?$/.test(token)) {
+    return true;
   }
   const closing = token.match(/^([ \t]*)```[ \t]*\r?\n?$/);
-  return closing !== null && (closing[1] ?? '').length <= openingIndent.length;
+  if (!closing) return false;
+  const openWidth = indentWidth(openingIndent);
+  const closeWidth = indentWidth(closing[1] ?? '');
+  return openWidth <= 3 ? closeWidth <= 3 : closeWidth <= openWidth + 3;
 }
 
 function normalizeFenceIndent(indent: string): string {

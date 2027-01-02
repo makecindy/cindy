@@ -129,6 +129,13 @@ describe('BlueBubbles local ingress', () => {
     expect(f.send.mock.calls.map(call => call[1])).toEqual(['Status a*b*', raw, raw]);
   });
 
+  it('sends code-formatted NO_REPLY replies instead of treating them as the silent sentinel', async () => {
+    const f = await fixture();
+    await f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text: '`NO_REPLY`' });
+    await f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text: '```\nNO_REPLY\n```' });
+    expect(f.send.mock.calls.map(call => call[1])).toEqual(['NO_REPLY', 'NO_REPLY']);
+  });
+
   it('holds only the formatted echo when a Markdown send is uncertain', async () => {
     const f = await fixture();
     const config = f.im.getEditableConfig();

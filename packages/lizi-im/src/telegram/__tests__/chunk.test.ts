@@ -59,6 +59,23 @@ describe('chunkTelegramSource', () => {
       expect(html).not.toContain('```');
     }
   });
+
+  it('closes fences when opening and closing indentation differ within CommonMark limits', () => {
+    for (const [openIndent, closeIndent] of [['', '  '], ['  ', '   '], ['\t', '  ']] as const) {
+      const markdown = [
+        `${openIndent}\`\`\`ts`,
+        'const x = 1;',
+        `${closeIndent}\`\`\``,
+        '',
+        ...Array.from({ length: 400 }, (_, i) => `普通正文段落第 ${i} 行`),
+      ].join('\n');
+      const chunks = chunkTelegramSource(markdown);
+      expect(chunks.length).toBeGreaterThan(1);
+      for (const chunk of chunks.slice(1)) {
+        expect(chunk.startsWith('```')).toBe(false);
+      }
+    }
+  });
 });
 
 function expectFencedChunks(

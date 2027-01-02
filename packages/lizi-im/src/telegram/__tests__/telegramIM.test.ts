@@ -5302,4 +5302,35 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     expect(api.calls.slice(callOffset).filter((c) => c.method === 'deleteMessage' && String(c.params.chat_id) === '-100200')).toHaveLength(1);
     expect(windowEntries.map((e) => e.text)).toEqual(['最终总结：PDF 核心结论已整理完成。']);
   });
+
+  it('logs a controlled diagnostic code instead of raw transport error text when handshake fails', async () => {
+    const warnings: string[] = [];
+    const transportError = Object.assign(new Error('fetch failed via http://secret-proxy.internal:8080'), {
+      cause: { code: 'ECONNREFUSED' },
+    });
+    const fakeApi = createFakeApi({ getMeError: transportError });
+    const testCtx = createHost(os.tmpdir());
+    testCtx.host.createLogger = () => ({
+      trace: () => undefined,
+      debug: () => undefined,
+      info: () => undefined,
+      warn: (...args) => {
+        warnings.push(args.map(String).join(' '));
+      },
+      error: () => undefined,
+      fatal: () => undefined,
+    });
+    const testIm = new TelegramIM(testCtx.host, { apiFactory: () => fakeApi });
+    testIm.registerIpc();
+    try {
+      await testCtx.handlers.get('telegramBot:set-config')!({
+        token: '123456:test-token-abcdefghijklmn',
+        ownerUserId: OWNER_ID,
+      });
+      expect(warnings.some((msg) => msg.includes('ECONNREFUSED'))).toBe(true);
+      expect(warnings.some((msg) => msg.includes('secret-proxy.internal'))).toBe(false);
+    } finally {
+      await testIm.dispose();
+    }
+  });
 });

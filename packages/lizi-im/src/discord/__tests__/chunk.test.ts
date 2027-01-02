@@ -116,6 +116,23 @@ describe('chunkDiscordText', () => {
     expectFencedChunks(chunks.slice(1), 'ts', 'const **value', '11. 完成后查看输出。');
     for (const chunk of chunks.slice(1)) expect(chunk.startsWith('```ts\n')).toBe(true);
   });
+
+  it('closes fences when opening and closing indentation differ within CommonMark limits', () => {
+    for (const [openIndent, closeIndent] of [['', '  '], ['  ', '   '], ['\t', '  ']] as const) {
+      const markdown = [
+        `${openIndent}\`\`\`ts`,
+        'const x = 1;',
+        `${closeIndent}\`\`\``,
+        '',
+        ...Array.from({ length: 120 }, (_, i) => `普通正文段落第 ${i} 行`),
+      ].join('\n');
+      const chunks = chunkDiscordText(markdown, 800);
+      expect(chunks.length).toBeGreaterThan(1);
+      for (const chunk of chunks.slice(1)) {
+        expect(chunk.startsWith('```')).toBe(false);
+      }
+    }
+  });
 });
 
 function expectFencedChunks(
