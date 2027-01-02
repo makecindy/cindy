@@ -320,6 +320,7 @@ function mountScreen(opts: {
     pendingUploads: [],
     auth: { getAccessToken: async () => 'token' },
     releaseUploadedSources: noop,
+    retainUnsyncedAttachments: vi.fn(() => new Set<string>()),
     discardAllPendingUploads: noop,
     discardMobileUploadedAttachment: (attachment: RemoteSerializedAttachment) => {
       opts.deletedUploads.push(attachment.id);
@@ -568,6 +569,7 @@ describe('mobile queued message edit preservation across navigation', () => {
       firstMount.addImage('added-2', 'file://added-2.png', 'asset-2');
 
       firstMount.leave(leaveKind);
+      expect(firstMount.bindings.retainUnsyncedAttachments).not.toHaveBeenCalled();
       await Promise.resolve();
       await Promise.resolve();
 
