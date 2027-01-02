@@ -25,9 +25,11 @@ import { enrollTokenReporting } from '../../../../desktop/src/main/product-token
 import { TOKEN_GRANTS_FILE } from '../../../../desktop/src/main/product-token-usage/revocationCore.js';
 import { HOST_IPC_ENTRIES, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { wireAnalytics } from '../../assembly/wiring/analytics.js';
+import { createWave4ConfirmationsWiring } from '../../assembly/wave4-plugin-confirmations-window.js';
 import { analyticsPreferencesFamily } from '../../assembly/analytics-preferences.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import type { MediaDocument } from './mediaDraftProtector.js';
+import { createHostWindowKeyBinding } from './runtimeOwners.js';
 
 const accountKey = 'c3cdebb6d5b9f734d4d1344370b9a4a7a19ad9106aa3c9f966ae3b1cdb4c6a28';
 const otherRealmKey = 'b4940bcb7fe6ace1b78302256b0b4ebec604789a141fac27782dcaf296b7e0e4';
@@ -36,7 +38,8 @@ const baseline = 'a'.repeat(64);
 const schemaSQL = fs.readFileSync(new URL('../../../../desktop/drizzle/0155_account_usage_first_day.sql', import.meta.url), 'utf8');
 
 type Reply = { ok: boolean; sends: number; armed: number; published: number };
-async function fixture(t: TestContext, now?: () => number) {
+async function fixture(t: TestContext, options: { standalone?: boolean; now?: () => number } = {}) {
+  const { standalone = false, now } = options;
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'analytics-owner-')));
   const profile = join(root, 'CindyHost', resolveHostRegion());
   const importSource = join(root, 'source');
@@ -52,12 +55,16 @@ async function fixture(t: TestContext, now?: () => number) {
   });
 
   const state = { active: true, held: false, generation: 0, after: undefined as ((step: string) => void) | undefined };
-  const occupancy = await admitHostProfile(profile, root, {
+  const occupancy = await admitHostProfile(profile, root, standalone ? undefined : {
     target: profile, importSource, assertCurrent() { assert.ok(state.active); },
     verifyRetirement: async profile => ({ profile, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' }),
   }, () => state.held);
   cleanup.push(() => occupancy.release());
-  const lease = occupancy.admission; assert.ok(lease);
+  const lease = occupancy.admission;
+  assert.equal(lease === null, standalone);
+  const assertWritable = () => { assert.equal(state.held, false); lease?.assertCurrent(); };
+  const taskWriteAdmission = { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
+    profileHoldGeneration: () => state.generation, assertWritable };
   configureAppDataDir(root); configureUserDataDir(profile);
   commitVolatileAppSession('cloud', 'A', true);
   const owner = getActiveDataOwnerPushStamp(), dir = ownerScopedUserDataPath();
@@ -67,7 +74,14 @@ async function fixture(t: TestContext, now?: () => number) {
   setCurrentDbClient(client, 'A');
   cleanup.push(() => { clearCurrentDbClient(client); db.close(); });
   const signed = new WeakSet<DocumentRegistration>();
-  const controllers = createHostConfirmations({
+  const standaloneConfirmation = standalone ? createWave4ConfirmationsWiring({
+    current: () => !!getCurrentDbClientSnapshot(),
+    bindConfirmations: confirmations => confirmations,
+    registerSessionWindow: () => { throw new Error('No profile handover owner'); },
+    groupRooms: { profile, realm: () => 'cn', admission: () => null, groupEntry: () => null },
+    admission: taskWriteAdmission, lease: () => null, readOwnerStamp: getActiveDataOwnerPushStamp,
+  }) : null;
+  const controllers = standaloneConfirmation?.confirmations ?? createHostConfirmations({
     current: () => !!getCurrentDbClientSnapshot(),
     onRegistered(registration, proof) {
       assert.ok(proof.connectionGeneration > 0);
@@ -118,9 +132,9 @@ async function fixture(t: TestContext, now?: () => number) {
     account, accountUser, currentSessionToken: token,
     serverApi: createHostServerApi({ token: () => token, locale: () => 'en',
       refresh: async () => assert.fail(), invalidate: async () => assert.fail() }),
-    profileDir: profile, taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
-      profileHoldGeneration: () => state.generation, assertWritable: lease.assertCurrent },
+    admission: lease, profileDir: profile, taskWriteAdmission,
     captureWave4(ctx) {
+      if (!lease) return null;
       const scope = controllers.captureDocument(ctx, getActiveDataOwnerPushStamp, { assertCurrent: lease.assertDeliveryCurrent });
       if (!scope) return null;
       const { registration } = scope;
@@ -142,7 +156,7 @@ async function fixture(t: TestContext, now?: () => number) {
   });
   const entries = HOST_IPC_ENTRIES.filter(entry => entry.channel in bindings);
   assert.equal(entries.length, 2);
-  const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: lease.assertCurrent, ...(now ? { now } : {}) });
+  const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable, ...(now ? { now } : {}) });
   const child = fork(new URL('./analyticsNative.fixture.ts', import.meta.url), [], {
     execArgv: ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs'],
   });
@@ -158,8 +172,9 @@ async function fixture(t: TestContext, now?: () => number) {
   const { key, pid } = await receive();
   assert.notEqual(process.pid, pid);
   const nativeWindowPublicKey = createPublicKey(key);
+  const windowKey = createHostWindowKeyBinding(standalone ? undefined : nativeWindowPublicKey);
   const server = createHostServer({
-    instanceId, token, nativeWindowPublicKey, events: createEventHub(), ipcRoute: route,
+    instanceId, token, nativeWindowPublicKey: windowKey.read, bindNativeWindowKey: windowKey.bind, events: createEventHub(), ipcRoute: route,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => !!getCurrentDbClientSnapshot(),
     connectController(caller: string, send: Parameters<typeof controllers.connect>[1]) {
       const disconnect = controllers.connect(caller, send);
@@ -170,13 +185,15 @@ async function fixture(t: TestContext, now?: () => number) {
   });
   await once(server.listen(0, '127.0.0.1'), 'listening');
   cleanup.push(async () => {
-    controllers.close(); server.closeAllConnections();
+    if (standaloneConfirmation) standaloneConfirmation.close();
+    else controllers.close();
+    server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   });
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const base = 'http://127.0.0.1:' + address.port;
-  child.send({ base, owner, instanceId, token, profile });
+  child.send({ base, owner, instanceId, token, profile, standalone });
   assert.equal(await receive(), 'ready');
   const send = async (op: string): Promise<Reply> => {
     child.send(op);
@@ -187,7 +204,7 @@ async function fixture(t: TestContext, now?: () => number) {
     spend: () => db.exec('UPDATE daily_token_attribution SET input_tokens = input_tokens + 400'),
     account, accountUser,
     async seedLegacyGrant() {
-      const entry = await enrollTokenReporting(client, lease.assertCurrent);
+      const entry = await enrollTokenReporting(client, assertWritable);
       const grant = { ...entry.legacy, account: entry.account };
       const install = (key: string) => fs.writeFileSync(grants, JSON.stringify({ [key]: grant }));
       install(accountKey);
@@ -195,6 +212,21 @@ async function fixture(t: TestContext, now?: () => number) {
     },
     hold() { state.held = true; state.generation++; } };
 }
+
+test('standalone attached desktop saves statistics preferences after a background request opens the window', async t => {
+  const f = await fixture(t, { standalone: true });
+  assert.deepEqual(await f.send('disable'), { ok: true, sends: 0, published: 1, armed: 0 });
+  assert.deepEqual([f.read(), f.generation(), f.days(), f.setting().analyticsEnabled], ['{}', undefined, 0, false]);
+  assert.deepEqual(await f.send('enable'), { ok: true, sends: 0, published: 2, armed: 0 });
+  assert.equal(f.setting().analyticsEnabled, true);
+  assert.deepEqual(await f.send('reset'), { ok: true, sends: 0, published: 3, armed: 0 });
+  assert.equal(f.setting().analyticsEnabled, undefined);
+  assert.equal(f.sink.received, 0);
+
+  f.state.after = step => { if (step === 'apply') f.hold(); };
+  assert.equal((await f.send('disable')).ok, false);
+  assert.equal(f.setting().analyticsEnabled, undefined);
+});
 
 test('analytics process signs three stages, serializes timer reentry and revokes both tables', async t => {
   const f = await fixture(t);
@@ -288,7 +320,7 @@ test('legacy reporting index reuses the original window and revocation ends all 
 });
 
 test('revocation clears grants and reporting window when client clock leads host by 15ms', async t => {
-  const f = await fixture(t, () => Date.now() - 15);
+  const f = await fixture(t, { now: () => Date.now() - 15 });
   await f.seedLegacyGrant();
   const enabled = await f.send('reset');
   assert.equal(enabled.ok, true);
