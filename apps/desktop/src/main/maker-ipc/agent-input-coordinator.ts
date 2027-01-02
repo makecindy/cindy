@@ -1300,6 +1300,7 @@ interface SteerObservation {
   providerAccepted: AgentInputQueuedMessage | null;
   policyBlocked: boolean;
   attempted: boolean;
+  controlBlockedBeforeDispatch?: boolean;
   failureReason?: ControlSteerFallbackReason | 'STEER_REJECTED' | 'STEER_UNCERTAIN';
   failureMessage?: string;
   uncertainIsolated?: boolean;
@@ -4868,17 +4869,19 @@ export class AgentInputCoordinator {
       const deliveryRuntimeCurrent = !(deliveryHint instanceof Promise)
         || ((steerVendorTurnGeneration === null || this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration)
           && (!steerRuntime || this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime));
+      const controlBlocked = opts?.controlInput !== undefined && this.isControlSteerBlocked(
+        sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
+      );
       if (!matchesExpectedTurn() || !deliveryRuntimeCurrent || current.queueInteractionLocks.length > 0
         || current.queueAbortPending || inputBoundarySignal.aborted || steerAbort.signal.aborted
         || !this.isCurrentSteerRequest(current, item.clientId, steerGeneration, steerRequestToken)
-        || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
-          sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
-        ))
+        || controlBlocked
         || (opts?.removeFromQueue === true && (
           this.isQueueRowProtectedFromSteer(current, item.clientId)
           || this.isQueueItemEditLocked(current, item.clientId)
           || (steersStoredQueueItem && !current.pendingQueue.some((queued) => queued.clientId === item.clientId))
         ))) {
+        if (controlBlocked) observation.controlBlockedBeforeDispatch = true;
         const latest = current;
         const clearedHere = this.clearSteeringMarker(latest, item.clientId, {
           generation: steerGeneration,
@@ -9547,7 +9550,7 @@ export class AgentInputCoordinator {
     this.backgroundWaitSteerAttempts.add(item);
     const expectedTurnSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? undefined;
     const expectedTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? undefined;
-    const accepted = await this.steer(sessionId, item, {
+    const observed = await this.steerObserved(sessionId, item, {
       removeFromQueue: true,
       fallbackToTurn: false,
       expectedTurnSession,
@@ -9559,10 +9562,17 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
         error: errorMessage(error),
       });
-      return false;
+      return { accepted: false, attempted: true, policyBlocked: false, providerAccepted: null };
     });
-    log.info('background-wait steer settled', { sessionId, clientId: item.clientId, accepted });
-    if (!accepted) this.scheduleDrain(sessionId, 'background-wait-steer-not-accepted');
+    if (!observed.accepted && observed.controlBlockedBeforeDispatch) {
+      this.backgroundWaitSteerAttempts.delete(item);
+    }
+    log.info('background-wait steer settled', {
+      sessionId,
+      clientId: item.clientId,
+      accepted: observed.accepted,
+    });
+    if (!observed.accepted) this.scheduleDrain(sessionId, 'background-wait-steer-not-accepted');
   }
 
   private scheduleDrain(sessionId: string, reason: string): void {

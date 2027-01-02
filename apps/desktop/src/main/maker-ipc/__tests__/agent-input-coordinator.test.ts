@@ -14714,6 +14714,14 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
 
     expect(h.steerToAgent).not.toHaveBeenCalled();
     expect(queuedIds(h)).toEqual(['follow-up']);
+
+    holdHint = false;
+    h.setPendingInteraction(false);
+    h.coordinator.onInteractionResolved(sid);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(queuedIds(h)).toEqual([]);
   });
 });
 
