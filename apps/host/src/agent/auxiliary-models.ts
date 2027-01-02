@@ -172,7 +172,10 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
     buildRouteOptions: (...args) => buildAuxiliaryRouteOptions(...args),
     refreshModelGroups: () => (options.hold.reason() ? undefined : options.refreshModelGroups()),
     getEffectiveChain: () => chain.getEffectiveAuxiliaryModelChain(),
-    recoverTestedRoutes: refs => routeHealth.recoverTestedAuxiliaryRoutes(refs),
+    recoverTestedRoutes: refs => {
+      routeHealth.recoverTestedAuxiliaryRoutes(refs);
+      service.reportAuxiliaryChainOutcome('success');
+    },
     retainRoutes: (effective, saved) => routeHealth.retainAuxiliaryModelRoutes(effective, saved),
     dismissNotice: (sessionId, noticeId) => routeHealth.dismissAuxiliaryModelNotice(sessionId, noticeId),
     refreshHealth: () => service.refreshAuxiliaryModelHealth(),

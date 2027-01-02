@@ -14,6 +14,7 @@ import { pluginScheduleNavigationState } from '@/features/scheduler/lib/pluginSc
 
 const createSchedule = vi.fn();
 const modelFixtures = vi.hoisted(() => ({
+  schedules: [] as Schedule[],
   providers: [] as ProviderView[],
   loading: false,
   sessionReferences: new Map<string, SessionReference>(),
@@ -116,7 +117,7 @@ vi.mock('@/components/ui/tooltip', async () => {
 
 vi.mock('@/features/scheduler/hooks/useSchedules', () => ({
   useSchedules: () => ({
-    schedules: [],
+    schedules: modelFixtures.schedules,
     runningById: {},
     loading: false,
     error: null,
@@ -238,6 +239,7 @@ vi.mock('@/features/scheduler/components/ScheduleChips', async () => {
 });
 
 beforeEach(() => {
+  modelFixtures.schedules = [];
   modelFixtures.providers = [DEFAULT_CLAUDE_PROVIDER];
   modelFixtures.loading = false;
   modelFixtures.sessionReferences.clear();
@@ -440,6 +442,55 @@ describe('Scheduler template entry', () => {
   });
 });
 
+const projectSaveError = 'Project schedules could not be read (parse-error). This change was not saved, and the existing file was left unchanged.';
+
+it('shows the save failure and keeps the new task form open', async () => {
+  createSchedule.mockRejectedValueOnce(new Error(projectSaveError));
+  render(createElement(SchedulerPage));
+  fireEvent.click(await screen.findByRole('button', { name: /Review Template/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+  await waitFor(() => expect(toastMocks.error).toHaveBeenCalledWith(projectSaveError));
+  expect(screen.getByDisplayValue('Check open pull requests')).toBeTruthy();
+});
+
+const projectTask: Schedule = {
+  id: 'daily', name: 'Daily review', prompt: 'Review changes', source: 'user',
+  kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false,
+  agentKind: 'claude-code', workspaceKind: 'project', workingDir: '/repo', useWorktree: false,
+  notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+};
+
+it('shows the project upsert failure in the schedule form without closing it', async () => {
+  const onOpenChange = vi.fn();
+  vi.mocked(window.electronAPI.maker.projectAutomation.upsertSchedule).mockRejectedValueOnce(new Error(projectSaveError));
+  render(createElement(ScheduleFormDialog, {
+    open: true, editProjectSchedule: true, initial: { ...projectTask, source: 'project' },
+    onOpenChange, onSubmit: vi.fn(),
+  }));
+  fireEvent.click(await screen.findByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  await waitFor(() => expect(toastMocks.error).toHaveBeenCalledWith(projectSaveError));
+  expect(onOpenChange).not.toHaveBeenCalledWith(false);
+});
+
+it('shows the project save failure when promoting a task and keeps the original', async ({ onTestFinished }) => {
+  vi.stubGlobal('CSS', { escape: String });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  Object.assign(window.electronAPI, {
+    localDb: { projectAliases: { list: async () => [], onChanged: () => vi.fn() } },
+  });
+  modelFixtures.schedules = [projectTask];
+  const remove = vi.fn();
+  Object.assign(window.electronAPI.maker.schedule, { delete: remove });
+  const message = projectSaveError.replace('parse-error', 'migration-incomplete');
+  vi.mocked(window.electronAPI.maker.projectAutomation.upsertSchedule).mockRejectedValueOnce(new Error(message));
+  render(createElement(SchedulerPage));
+  fireEvent.contextMenu((await screen.findAllByText(projectTask.name))[0]!);
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'scheduler.list.promote.menu' }));
+  await waitFor(() => expect(toastMocks.error).toHaveBeenCalledWith(message));
+  expect(remove).not.toHaveBeenCalled();
+  expect(toastMocks.success).not.toHaveBeenCalled();
+});
+
 it('keeps a remote schedule when promotion loads its script execution mode', async ({ onTestFinished }) => {
   vi.stubGlobal('CSS', { escape: String });
   onTestFinished(() => { vi.unstubAllGlobals(); });
@@ -521,8 +572,10 @@ it('creates an automation on a selected standalone Host without requesting deskt
   render(createElement(SchedulerPage));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:schedule:list', [null, { summaryOnly: true }]));
 
-  const createButtons = await screen.findAllByRole('button', { name: 'scheduler.button.newAutomation' });
-  await act(async () => { fireEvent.click(createButtons[0]!); });
+  await screen.findByRole('heading', { name: 'scheduler.empty.remoteHeading' });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.button.newAutomation' }));
+  });
   await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
   fireEvent.change(screen.getByPlaceholderText('scheduler.editor.promptDialog.namePlaceholder'), {
     target: { value: 'Host job' },

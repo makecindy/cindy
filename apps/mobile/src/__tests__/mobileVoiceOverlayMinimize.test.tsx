@@ -18,19 +18,27 @@ const native = vi.hoisted(() => ({
   pan: null as PanConfig | null,
   layouts: new Map<string, (event: LayoutEvent) => void>(),
   barScales: [] as Array<{ value: number }>,
+  reduceMotion: true,
+  bubbleRenders: 0,
+  panelRenders: 0,
 }));
 
 vi.mock('react-native', () => {
   const layout = (testID?: string, onLayout?: (event: LayoutEvent) => void) => {
     if (testID && onLayout) native.layouts.set(testID, onLayout);
   };
-  const view = ({ children, onLayout, testID }: {
+  const view = ({ children, onLayout, testID, style }: {
     children?: ReactNode;
     onLayout?: (event: LayoutEvent) => void;
     testID?: string;
+    style?: unknown;
   }) => {
     layout(testID, onLayout);
-    return createElement('div', { 'data-testid': testID }, children);
+    if (testID === 'mobileVoiceOverlay.bubble') native.bubbleRenders++;
+    if (testID === 'mobileVoiceOverlay.panel') native.panelRenders++;
+    const dynamic = Array.isArray(style) ? style.at(-1) : undefined;
+    const height = typeof dynamic?.opacity === 'number' ? dynamic.height : undefined;
+    return createElement('div', { 'data-testid': testID, 'data-bar-height': height }, children);
   };
   const button = ({ accessibilityLabel, children, onLayout, onPress, disabled, testID }: {
     accessibilityLabel?: string;
@@ -75,7 +83,7 @@ vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children }: { children: ReactNode }) => createElement('span', null, children),
 }));
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => native.reduceMotion }));
 vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/theme', async () => {
   const { lightColors } = await import('@/theme/tokens');
@@ -103,6 +111,8 @@ afterEach(() => {
   dismissMobileVoiceOverlay();
   native.layouts.clear();
   native.barScales.length = 0;
+  native.reduceMotion = true;
+  native.bubbleRenders = native.panelRenders = 0;
   vi.useRealTimers();
 });
 
@@ -133,6 +143,49 @@ const strings = {
 };
 
 describe('MobileVoiceOverlayHost', () => {
+  it.each([false, true])('updates the waveform without rendering the transcript and controls for each level (reduce motion: %s)', reduced => {
+    native.reduceMotion = reduced;
+    const ui = mount(<MobileVoiceOverlayHost />);
+    const onAction = vi.fn();
+    const values = () => Array.from(ui.find('mobileVoiceOverlay.send')!.querySelectorAll('[data-bar-height]'),
+      bar => Number(bar.getAttribute('data-bar-height')));
+    const update = (level: number, pending = 'hello') =>
+      updateMobileVoiceOverlay('voice', { settled: '', pending, level, phase: 'listening' });
+    act(() => {
+      presentMobileVoiceOverlay({ sessionId: 'voice', tapMode: true, minimizeSupported: true, strings, onAction });
+      update(0.25);
+    });
+    const counts = () => [native.bubbleRenders, native.panelRenders];
+    const initial = counts();
+    expect(values()).toHaveLength(25);
+    expect(values().at(-1)).toBe(10);
+    for (const level of [0.5, 0.75]) act(() => update(level));
+    expect(values().slice(-2)).toEqual(reduced ? [22, 22] : [16, 22]);
+    expect(counts()).toEqual(initial);
+    act(() => update(0.75, 'hello again'));
+    expect(ui.find('mobileVoiceOverlay.bubble')?.textContent).toBe('hello again');
+    expect(values().slice(-2)).toEqual(reduced ? [22, 22] : [16, 22]);
+    ui.click('mobileVoiceOverlay.edit');
+    expect(onAction).toHaveBeenCalledExactlyOnceWith('edit');
+  });
+
+  it('starts a new wave when recordings change between renders at the same level', () => {
+    native.reduceMotion = false;
+    const ui = mount(<MobileVoiceOverlayHost />);
+    const start = (sessionId: string) => {
+      presentMobileVoiceOverlay({ sessionId, tapMode: false, strings, onAction: vi.fn() });
+      updateMobileVoiceOverlay(sessionId, { settled: '', pending: '', level: 0.75, phase: 'listening' });
+    };
+    act(() => start('first'));
+    act(() => {
+      dismissMobileVoiceOverlay('first');
+      start('second');
+    });
+    const bars = ui.find('mobileVoiceOverlay.send')!.querySelectorAll('[data-bar-height]');
+    expect(Number(bars[23].getAttribute('data-bar-height'))).toBeCloseTo(5.44);
+    expect(Number(bars[24].getAttribute('data-bar-height'))).toBe(22);
+  });
+
   it('shows the controls immediately and waits for the first transcript before showing a bubble', () => {
     const ui = mount(<MobileVoiceOverlayHost />);
     act(() => {

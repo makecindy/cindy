@@ -39,15 +39,16 @@ function fixture(read: HostMemoryReader, kind: 'claude-code' | 'acp' | 'codex' =
   const closes: number[] = [];
   const lock = vi.fn();
   const ordinary = vi.fn(async () => true);
+  const released = vi.fn();
   const watcher = createClaudeIdleReleaseWatcher({
     agentKind: kind, listSessions: () => live, getSession: id => live.find(s => s.id === id),
     readMinutes: () => 30, memoryPressure: pressure, now: Date.now,
     isOrdinaryTask: ordinary, hasPendingInput: async () => false, isHostBusy: () => false,
     withLock: async (id, task) => { lock(id); return task(); },
     close: async s => { closes.push(Date.now()); live.splice(live.indexOf(s), 1); return true; },
-    released: vi.fn(), warn: vi.fn(),
+    released, warn: vi.fn(),
   });
-  return { watcher, session, live, closes, lock, ordinary, activity: () => activity(), turn: () => generation++ };
+  return { watcher, session, live, closes, lock, ordinary, released, activity: () => activity(), turn: () => generation++ };
 }
 
 it.each([60_009, 60_010, 60_011, 60_020])('uses the completed sample at %i ms sweep spacing', async period => {
@@ -259,6 +260,22 @@ describe('default macOS sampling failure', () => {
   });
 
   const unusedReader: HostMemoryReader = () => null;
+  it.each(['claude-code', 'codex', 'acp'] as const)('reports the pressure sample that released %s', async kind => {
+    vmStat = kind === 'acp' ? 'fail' : 'ample';
+    heap = 0.14;
+    code = 0.8;
+    const pressure = createIdleReleaseMemoryPressure(undefined, Date.now, { v8HeapOnly: kind === 'claude-code' });
+    const f = fixture(unusedReader, kind, pressure);
+    await f.watcher.scanNow();
+    vi.setSystemTime(300_000);
+    await f.watcher.scanNow();
+    expect(f.released).toHaveBeenCalledWith(kind, 300_000, {
+      trigger: 'memory-pressure', pressureSources: ['v8-code'],
+      v8HeapUsedBytes: heap * heapLimit, v8HeapLimitBytes: heapLimit,
+      v8CodeCommittedBytes: code * codeLimit, v8CodeLimitBytes: codeLimit,
+    });
+  });
+
   function idle(kind: 'codex' | 'acp' = 'codex', pressure = createIdleReleaseMemoryPressure(), count = 3) {
     const f = fixture(unusedReader, kind, pressure);
     for (let i = 1; i < count; i++) f.live.push({ ...f.session, id: `${kind}-${i}` });

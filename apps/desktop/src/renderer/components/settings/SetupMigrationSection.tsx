@@ -8,6 +8,7 @@ import {
   startChecklistWalkthrough,
 } from '@/features/setup-migration/SetupMigrationChecklist';
 import { openChecklistRoute } from '@/features/setup-migration/checklistTargets';
+import { toast } from '@/lib/toast';
 import {
   notifySetupMigrationStateChanged,
   openSetupMigration,
@@ -41,7 +42,7 @@ export function SetupMigrationSection() {
     window.electronAPI?.setupMigration
       ?.dismiss(request)
       .then(() => notifySetupMigrationStateChanged())
-      .catch(() => {});
+      .catch(() => toast.error(t('settings.agentResource.saveFailed')));
   };
 
   const pending = state?.lastRun?.checklist.filter((item) => !item.done) ?? [];

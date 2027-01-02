@@ -44,7 +44,8 @@ function isOrgAccount(user: User | null): boolean {
 function initialSelection(offer: GuestAdoptionOffer, org: boolean): GuestAdoptionSelection {
   const selection = {} as GuestAdoptionSelection;
   for (const item of GUEST_ADOPTION_ITEMS) {
-    selection[item] = offer.counts[item] > 0 && (item !== 'nativeSubscriptions' || !org);
+    selection[item] = offer.counts[item] > 0
+      && (offer.reselection?.selection[item] ?? (item !== 'nativeSubscriptions' || !org));
   }
   return selection;
 }
@@ -106,6 +107,8 @@ function ChooseView({
     [offer],
   );
   const anySelected = items.some((item) => selection[item]);
+  const rejectedSelection = offer.reselection?.selection;
+  const selectionChanged = !rejectedSelection || items.some((item) => selection[item] !== rejectedSelection[item]);
   useEffect(() => primaryRef.current?.focus(), []);
 
   const accept = (
@@ -115,7 +118,7 @@ function ChooseView({
       variant={org ? 'secondary' : 'primary'}
       palette="confirmation"
       className={ACTION_CLASS}
-      disabled={!anySelected}
+      disabled={!anySelected || !selectionChanged}
       onClick={() => onDecide({ accept: true, selection })}
     >
       {t('localDbGate.guestAdoption.accept')}
@@ -140,8 +143,8 @@ function ChooseView({
       <h2 id={titleId} className="text-18 font-medium text-[var(--confirm-title)]">
         {t('localDbGate.guestAdoption.title')}
       </h2>
-      <p className="mt-1.5 text-14 text-[var(--confirm-desc)]">
-        {t('localDbGate.guestAdoption.description')}
+      <p className="mt-1.5 text-14 text-[var(--confirm-desc)]" role={offer.reselection ? 'status' : undefined}>
+        {offer.reselection ? t('localDbGate.guestAdoption.reselectCheckout') : t('localDbGate.guestAdoption.description')}
       </p>
       <ul className="-mx-2 mt-3.5">
         {items.map((item) => (

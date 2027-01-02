@@ -8,6 +8,7 @@ export function providerForExternalKey(externalKey: string): HookProvider | null
   if (externalKey.startsWith('discord:')) return 'discord';
   if (externalKey.startsWith('wecom:')) return 'wecom';
   if (externalKey.startsWith('dingtalk:')) return 'dingtalk';
+  if (externalKey.startsWith('taptap:')) return 'taptap';
   if (
     externalKey.startsWith('slack:') ||
     externalKey.startsWith('team-slack:') ||
@@ -62,6 +63,11 @@ export function dingtalkLaneIdentityOf(externalKey: string): { scopeId: string; 
     return null;
   }
   return { scopeId: fields[0]!, staffId: fields[expected - 1]! };
+}
+
+export function taptapLaneIdentityOf(externalKey: string): { botId: string; userId: string } | null {
+  const match = /^taptap:thr:(\d+):(\d+):[0-9a-f]{32}:g\d+$/.exec(externalKey);
+  return match ? { botId: match[1]!, userId: match[2]! } : null;
 }
 
 export function providerForTaskDispatch(

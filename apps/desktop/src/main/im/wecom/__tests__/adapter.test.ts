@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { guestPolicySkipped } from '../../shared/__tests__/guestPolicyProbe';
 import path from 'node:path';
 
 import Database from 'better-sqlite3';
@@ -78,7 +79,7 @@ describe('wecom teammate-owned connection', () => {
     expect(adapter.turnPermissionPolicyFor?.(ownerEvent)).toBeUndefined();
     const guestPolicy = adapter.turnPermissionPolicyFor?.(guestEvent);
     expect(guestPolicy).toBeDefined();
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!) ?? false).toBe(false);
+    expect(guestPolicySkipped(adapter, 'wecom', 'bypassPermissions')).toBe(false);
   });
 
   it('scopes channelToolScopeFor to verified owner identity and invalidates on connection or owner changes', () => {

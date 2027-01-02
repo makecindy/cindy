@@ -409,3 +409,71 @@ it('rejects privacy input startup with DESKTOP_ACCESSIBILITY_REQUIRED on permiss
   expect(f.failed).not.toHaveBeenCalled();
   expect(f.child.stdin.end).toHaveBeenCalledOnce();
 });
+
+it('keeps DESKTOP_ACCESSIBILITY_REQUIRED when exit fires before stdout delivers permission during startup', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const starting = watchPrivacyInput(f.local, f.failed, f.runtime);
+  await Promise.resolve();
+  f.child.emit('exit', 2, null);
+  f.line('permission\n');
+  f.child.emit('close', 2, null);
+  await expect(starting).rejects.toThrow('DESKTOP_ACCESSIBILITY_REQUIRED');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.child.kill).not.toHaveBeenCalled();
+  expect(f.failed).not.toHaveBeenCalled();
+});
+
+it('rejects privacy input startup when helper exits without permission before close completes', async () => {
+  const f = fixture();
+  const starting = watchPrivacyInput(f.local, f.failed, f.runtime);
+  await Promise.resolve();
+  f.child.emit('exit', 2, null);
+  f.child.emit('close', 2, null);
+  await expect(starting).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  expect(f.failed).not.toHaveBeenCalled();
+});
+
+it('does not return a privacy input monitor if helper exits right after sending ready', async () => {
+  const f = fixture();
+  const starting = watchPrivacyInput(f.local, f.failed, f.runtime);
+  await Promise.resolve();
+  f.line('ready\n');
+  f.child.emit('exit', 0, null);
+  await expect(starting).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  expect(f.failed).not.toHaveBeenCalled();
+});
+
+it('keeps Windows coverage heartbeat alive through confirm and resume', async () => {
+  vi.useFakeTimers();
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const f = fixture();
+  const starting = watchPrivacyInput(f.local, f.failed, f.runtime);
+  await Promise.resolve();
+  f.line('ready\n');
+  const monitor = await starting;
+
+  const verified = monitor.verifyCoverage!([Buffer.from([7, 0, 0, 0])]);
+  f.line('covered\n');
+  expect(await verified).toBe(true);
+
+  const confirming = monitor.confirm();
+  expect(f.child.stdin.write).toHaveBeenLastCalledWith('confirm\n');
+  f.line('confirmed\n');
+  await confirming;
+
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(f.child.stdin.write).toHaveBeenLastCalledWith('ping\n');
+  f.line('guarded\n');
+  await vi.advanceTimersByTimeAsync(2100);
+  f.line('guarded\n');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(f.failed).not.toHaveBeenCalled();
+
+  const resuming = monitor.resume();
+  expect(f.child.stdin.write).toHaveBeenLastCalledWith('resume\n');
+  f.line('ready\n');
+  await resuming;
+  expect(f.failed).not.toHaveBeenCalled();
+  monitor.stop();
+});

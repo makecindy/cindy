@@ -82,49 +82,27 @@
       "invalidSession": "This session is unavailable or does not support voice calls."
     },
     "settings": {
-      "title": "Voice Call Settings",
       "open": "Open voice call settings",
-      "refresh": "Refresh voice models",
-      "close": "Close voice call settings",
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Realtime Voice · Cindy AI",
       "cindyPro": "Realtime Voice Pro · Cindy AI",
-      "cindyStandardHint": "Standard tier · ~{{price}}/min (fast response, billed by usage)",
-      "cindyProHint": "Pro tier · ~{{price}}/min (stronger understanding, higher rate billed by usage)",
-      "byokBadge": "Bring Your Own Key (BYOK)",
-      "modelSection": "Realtime Voice Model",
-      "protocolSection": "Realtime API Protocol",
-      "voiceSection": "Call Voice",
       "followDefault": "Use computer default",
       "followDefaultHint": "Defaults to {{model}}",
       "defaultNone": "No available model",
-      "modelUnavailable": "The saved model is currently unavailable. Choose another one.",
       "noModelsHint": "Enable Cindy AI or add a BYOK provider (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM) in Settings on “{{device}}”.",
-      "byokDesktopHint": "Supports Cindy AI and local BYOK providers; add new API keys in Model Providers on “{{device}}”.",
-      "customVoiceActive": "Active custom voice",
-      "manualVoice": "Enter voice ID manually",
-      "manualVoicePlaceholder": "Enter a voice ID, e.g. marin",
-      "applyVoice": "Save",
-      "scopeFootnote": "Model and voice are saved for this buddy and sync between mobile and desktop.",
       "nextCallHint": "Changes take effect on your next voice call without interrupting the current one.",
       "offline": "“{{device}}” is offline. Reconnect to change voice settings.",
       "hostUpgrade": "Cindy on “{{device}}” does not support remote voice settings yet. Update the desktop app and try again.",
       "loadFailed": "Could not load voice settings. Try again.",
       "saveFailed": "Could not save voice settings. Try again.",
       "retry": "Retry",
-      "globalCurrentSection": "Current global voice settings",
-      "editGlobalVoice": "Edit global voice settings",
       "voiceFallbackNotice": "The saved buddy voice does not match the current global model and fell back to the global voice.",
-      "companionModeSection": "Buddy conversation mode",
-      "companionVoiceSection": "Buddy voice",
       "followGlobal": "Follow global",
       "modeRealtime": "Realtime voice",
-      "modeRealtimeShort": "Low-latency full-duplex audio",
       "modeSpeech": "Speech synthesis",
-      "modeSpeechShort": "Uses the session chat model with TTS",
       "restoreFollowGlobal": "Restore follow global",
-      "companionOverrideFootnote": "Only mode and voice overrides are saved for this buddy. Models, speed, and sentence playback live in global Voice settings.",
-      "estimatedPerMinute": "About {{price}} / min, billed by usage"
+      "companionOverrideFootnote": "Model, speed, and sentence playback are set globally and shared by all buddies and sessions.",
+      "globalVoice": "Global voice settings"
     }
   },
   "piSubagentControl": {
@@ -158,6 +136,11 @@
   "renderer": {
     "sourcePeer": "From {{name}}'s Cindy",
     "sourcePeerUnnamed": "A Cindy message",
+    "turnChanges": {
+      "title": "Changed files ({{count}})",
+      "single": "Changed {{name}}",
+      "partial": "Only the changes captured exactly are shown"
+    },
     "sourceLocalApp": "Sent by local app “{{name}}”",
     "sourceLocalAppId": "App ID: {{id}}",
     "failedSamplingAttempt": "This reply did not complete. Its content is for reference only.",
@@ -167,6 +150,8 @@
     "jumpToBottom": "Jump to bottom",
     "openForkOrigin": "Open fork source message",
     "viewForkOrigin": "View fork source",
+    "historyGapLoading": "Loading messages in between",
+    "historyGapLoad": "Load messages in between",
     "emptyMessages": "No messages yet",
     "historyNotCached": "No history cached on this phone. Connect to the computer to sync.",
     "syncing": "Syncing",
@@ -214,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "Copying",
@@ -378,6 +364,7 @@
     "saveImage": "Save image",
     "imageSaved": "Image saved",
     "saveFailed": "Couldn’t save the image. Try again.",
+    "cachedOriginal": "Showing a cached copy. It may be out of date.",
     "originalUnavailable": "Original image unavailable",
     "retryOriginal": "Retry Original Image",
     "loadingOriginal": "Loading original image…",
@@ -422,7 +409,10 @@
     "piImageInputUnsupported": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi session.",
     "modelImageInputUnsupported": "Image input is not enabled for the current model. Switch to a model that supports images, or enable “Supports image input” in model settings and retry.",
     "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
-    "targetModelWindowUnverified": "The target model’s context window can’t be verified right now, so the model wasn’t switched. Choose an available model from the model list, then resume sending the queue.",
+    "targetModelWindowUnverified": "Cindy couldn’t verify the target model’s context window. Select the previous model or one with a verified context window, then retry sending.",
+    "remoteModelCatalogStale": "The remote model catalog is out of date. Select the previous model or wait for the catalog to refresh, then retry sending.",
+    "remoteModelVersions": "The session host runs Cindy {{host}} and the computer providing the model runs Cindy {{supplier}}.",
+    "remoteModelCatalogUnchecked": "Cindy couldn’t check the remote model catalog. Select the previous model or one with a verified context window, then retry sending.",
     "acpModelNotOffered": "The plugin engine didn’t offer the selected model. The session owner can try choosing another model next to the message box, then retry. If no models are available, check the engine’s connection.",
     "workdirMissing": "This session’s working directory no longer exists, so your message wasn’t sent. Restore the directory and retry, or start a new session.",
     "workdirMissingStatus": "Not sent – working directory missing",
@@ -548,6 +538,8 @@
     "taskMove": {
       "moved": "Moved from {{from}} to {{to}}",
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
+      "modelHost": "The model still runs on {{host}}. Keep that computer on and online.",
+      "needsModel": "No model for this session is available here. Choose a model to continue.",
       "anotherComputer": "another computer"
     }
   },
@@ -758,6 +750,7 @@
     "lineNumbers": "Line numbers",
     "copyCurrentPage": "Copy current page",
     "copyCurrentPageDone": "Copied current page ({{page}} of {{count}})",
+    "findFailed": "Search failed",
     "rendered": "View document"
   },
   "modelMismatch": {

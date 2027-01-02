@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from '../autoReviewUnavailablePrompt';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { setMainLocale } from '../../../i18n.desktop';
 
 import {
@@ -21,6 +22,13 @@ import {
 
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
+
+it('preserves explicit Codex model access denial in terminal notices', () => {
+  expect(terminalErrorText({
+    message: CODEX_MODEL_ACCESS_DENIED_MESSAGE,
+    reason: 'model_unavailable', errorStatus: 403,
+  })).toContain('无权访问此模型');
+});
 
 it.each([undefined, 'budget', 'rate-limit', 'session-breaker', 'dispatch-not-accepted', 'dispatch-error'])(
   'uses neutral silent-stop IM copy for cause %s', silentStopFailureCause => {
@@ -547,6 +555,12 @@ it.each(['telegram', 'wechat'])('explains review quota to %s and strips the fall
 });
 
 describe('subscriptionAccountErrorNotice (#16251)', () => {
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps Pi pool guidance for an undispatched personal turn (%s)', code => {
+    const error = new Error(`${code}: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.`);
+    expect(subscriptionAccountErrorNotice(error)).toContain('请切换模型');
+    expect(terminalErrorText({ message: error.message }, { surface: 'personal' })).toBe(subscriptionAccountErrorNotice(error));
+  });
+
   it('points a plugin-managed engine to its own settings and preserves the managed account guidance', () => {
     const err = new Error('LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session');
     const engine = { name: 'Example Worker' };
@@ -735,6 +749,25 @@ describe('远端电脑与设备互联终态错误本地化', () => {
       })).toContain(expected);
       expect(terminalErrorText({ message: raw })).toBe(expected);
       expect(terminalErrorText({ message: raw })).not.toContain('REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
+    },
+  );
+
+  it.each([{ surface: 'personal' }, { surface: 'official' }, undefined] as const)(
+    'explains unreadable ACP media in terminal errors with options %j',
+    options => {
+      const message =
+        'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+      const failure = { reason: 'acp-request-failed', errorStatus: 400, unreadableMedia: true, message };
+      const expected = options?.surface === 'personal'
+        ? '引擎无法读取对话中的文件或媒体。请在 Cindy 中新建任务。'
+        : '引擎无法读取对话中的文件或媒体。请先发送纯文字消息继续。如果仍然失败，请新建任务。';
+      expect(terminalErrorText(failure, options)).toBe(expected);
+      expect(terminalErrorNotice(message, options)).toBe(expected);
+      expect(terminalErrorNotice({ reason: 'turn-failed', message }, options)).toBeNull();
+      expect(terminalErrorNotice({
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      }, options)).toBeNull();
     },
   );
 

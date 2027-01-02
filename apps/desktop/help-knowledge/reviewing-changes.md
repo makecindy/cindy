@@ -28,7 +28,7 @@ There are two places to see what the agent changed: the **changes card** under e
 **Acting on changes:**
 
 - **Stage** / **Unstage** / **Revert** whole files or single hunks, or use **Stage all** / **Unstage all** / **Revert all**. Revert asks for confirmation (untracked files are deleted).
-- **Commit or push** (top of the tab): write a commit message, then **Commit** or **Commit and push** (optionally **Include unstaged changes**), or **Push** local commits. Cindy asks before a force push.
+- **Commit or push** (top of the tab): write a commit message, then **Commit** or **Commit and push** (optionally **Include unstaged changes**), or **Push** local commits. Cindy asks before a force push. If a pre-commit check or hook rejects the commit, choose **Fix with Agent** in the notice to put the condensed, redacted output into the composer without sending it.
 - Writes are paused while the agent is running, and during detached HEAD, merge conflicts, or an in-progress git operation. Sessions on SSH hosts or another computer are view-only.
 
 **Independent review (`/review`):**

@@ -7,12 +7,11 @@ struct Fixture {
     args: CliArgs,
 }
 
+static FIXTURE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Fixture {
     fn new() -> Self {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let unique = FIXTURE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let root =
             std::env::temp_dir().join(format!("cindy-retry-test-{}-{unique}", std::process::id()));
         fs::create_dir(&root).unwrap();
@@ -167,6 +166,146 @@ fn missing_backup_is_not_reported_as_a_successful_rollback() {
         fs::read(moved_backup.join("Cindy.exe")).unwrap(),
         b"old exe"
     );
+}
+
+struct RunningHost(std::process::Child);
+
+impl RunningHost {
+    fn start(fixture: &Fixture) -> Self {
+        let programs = host_stop::host_program_dir(&fixture.args.app_dir);
+        fs::create_dir_all(&programs).unwrap();
+        let node = programs.join("node.exe");
+        fs::copy(std::env::current_exe().unwrap(), &node).unwrap();
+        let host = Self(
+            std::process::Command::new(&node)
+                .arg(programs.join("host.mjs"))
+                .args([
+                    "--exact",
+                    "installer::retry_tests::retry_process_fixture",
+                    "--ignored",
+                ])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !background_host_running(&fixture.args.app_dir) {
+            assert!(std::time::Instant::now() < deadline, "host did not appear");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        host
+    }
+
+    fn alive(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+
+    fn end(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for RunningHost {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+#[test]
+fn a_background_host_without_a_confirmed_stop_is_neither_killed_nor_replaced() {
+    let fixture = Fixture::new();
+    let mut host = RunningHost::start(&fixture);
+    let retry = retry_args(&fixture.args);
+    let mut elevated = retry_args(&fixture.args);
+    elevated.zip = fixture.args.zip.clone();
+    elevated.elevated = true;
+    for (args, code, can_retry) in [
+        (&elevated, host_stop::STILL_IN_USE, true),
+        (&retry, host_stop::RESTART_REQUIRED, false),
+    ] {
+        let mut attempt = AttemptState::default();
+        let error = stop_background_host(args, &mut attempt, &mut |_| {}).unwrap_err();
+        assert_eq!(error.to_string(), code);
+        assert_eq!(!attempt.host_unconfirmed, can_retry);
+        assert_eq!(finish_failed_attempt(args, &attempt), can_retry);
+        assert_eq!(retry.zip.exists(), can_retry);
+    }
+    assert!(ensure_retry_processes_closed(&fixture.args).is_ok());
+    let error = terminate_appdir_processes(&fixture.args.app_dir, &mut |_| {}).unwrap_err();
+    assert_eq!(error.to_string(), host_stop::STILL_IN_USE);
+    assert!(host.alive());
+
+    host.end();
+    let mut attempt = AttemptState::default();
+    assert!(!stop_background_host(&fixture.args, &mut attempt, &mut |_| {}).unwrap());
+}
+
+#[test]
+fn a_host_that_appears_after_the_stop_keeps_every_installed_file() {
+    let fixture = Fixture::new();
+    let (extract, backup) = fixture.prepare(&fixture.args);
+    let mut host = RunningHost::start(&fixture);
+    let mut attempt = AttemptState::default();
+    let replace = |attempt: &mut AttemptState| {
+        replace_and_launch(
+            &fixture.args,
+            &extract,
+            &backup,
+            attempt,
+            &mut |_| {},
+            |_| Ok(()),
+        )
+    };
+    let error = replace(&mut attempt).unwrap_err();
+    assert_eq!(error.to_string(), host_stop::STILL_IN_USE);
+    assert!(!attempt.rollback_failed);
+    assert!(host.alive());
+    fixture.assert_old_app();
+
+    host.end();
+    replace(&mut attempt).unwrap();
+    assert_eq!(
+        fs::read(fixture.args.app_dir.join("Cindy.exe")).unwrap(),
+        b"new exe"
+    );
+}
+
+#[test]
+fn an_update_that_cannot_be_prepared_fails_before_the_host_is_asked_to_stop() {
+    for (broken, expected_retry) in [(true, false), (false, false)] {
+        let fixture = Fixture::new();
+        let retry = retry_args(&fixture.args);
+        fs::rename(&fixture.args.zip, &retry.zip).unwrap();
+        if broken {
+            fs::write(&retry.zip, b"broken archive").unwrap();
+        }
+        let mut host = RunningHost::start(&fixture);
+        let mut asked = false;
+        let mut locks = Vec::new();
+        let mut failure = None;
+        let lock = retry.lock.clone();
+        run(retry, |event| match event {
+            InstallerEvent::Phase(Phase::Waiting, message) if message == "stopHost" => {
+                asked = true;
+                locks.push(fs::read_to_string(&lock).unwrap());
+            }
+            InstallerEvent::Failed {
+                error, can_retry, ..
+            } => failure = Some((error, can_retry)),
+            _ => {}
+        });
+        let (error, can_retry) = failure.unwrap();
+        assert_eq!(asked, !broken);
+        assert_eq!(error == host_stop::RESTART_REQUIRED, !broken, "{error}");
+        assert_eq!(can_retry, expected_retry);
+        assert!(locks
+            .iter()
+            .all(|lock| *lock == format!("updating {}", std::process::id())));
+        assert!(!lock.exists());
+        assert!(host.alive());
+        fixture.assert_old_app();
+    }
 }
 
 #[test]
@@ -388,4 +527,75 @@ fn missing_archive_and_existing_retry_are_not_silently_reused() {
     assert!(!finish_failed_attempt(args, &AttemptState::default()));
     fs::create_dir(&retry).unwrap();
     assert!(!retry_available(&retry));
+}
+
+#[test]
+fn the_update_lock_stays_held_until_it_names_the_elevated_copy() {
+    let fixture = Fixture::new();
+    let mut attempt = AttemptState::default();
+    write_update_lock(&fixture.args, &mut attempt).unwrap();
+    let current = || fs::read_to_string(&fixture.args.lock).unwrap();
+    hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| {
+        assert_eq!(current(), lock_holder(std::process::id()));
+        Ok(Some(4242))
+    })
+    .unwrap();
+    assert_eq!(current(), lock_holder(4242));
+    assert!(!holds_update_lock(&fixture.args));
+
+    hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| Ok(None)).unwrap();
+    assert!(!fixture.args.lock.exists());
+}
+
+#[test]
+fn a_refused_elevation_leaves_the_lock_to_the_updater_that_wrote_it() {
+    let fixture = Fixture::new();
+    let mut attempt = AttemptState::default();
+    write_update_lock(&fixture.args, &mut attempt).unwrap();
+    assert!(hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| Err(
+        ElevateError::UserCancelled
+    ))
+    .is_err());
+    assert_eq!(
+        fs::read_to_string(&fixture.args.lock).unwrap(),
+        format!("updating {}", std::process::id())
+    );
+    assert!(attempt.lock_written);
+}
+
+#[test]
+fn elevation_without_a_stopped_host_writes_no_lock() {
+    let fixture = Fixture::new();
+    let attempt = AttemptState::default();
+    hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| Ok(Some(4242))).unwrap();
+    assert!(!fixture.args.lock.exists());
+}
+
+#[test]
+fn a_retry_that_needs_elevation_continues_with_the_lock_it_was_given() {
+    let fixture = Fixture::new();
+    let elevated_retry = CliArgs {
+        elevated: true,
+        ..retry_args(&fixture.args)
+    };
+    fs::rename(&fixture.args.zip, &elevated_retry.zip).unwrap();
+    let mut attempt = AttemptState::default();
+    write_update_lock(&fixture.args, &mut attempt).unwrap();
+    hand_lock_to_elevated_copy(&fixture.args, &attempt, |_| Ok(Some(std::process::id()))).unwrap();
+
+    let mut replaced = false;
+    let mut failure = None;
+    run(elevated_retry.clone(), |event| match event {
+        InstallerEvent::Phase(Phase::Launching, _) => replaced = true,
+        InstallerEvent::Failed {
+            error, can_retry, ..
+        } => failure = Some((error, can_retry)),
+        _ => {}
+    });
+    let (error, can_retry) = failure.unwrap();
+    assert!(replaced, "{error}");
+    assert!(can_retry);
+    assert!(!fixture.args.lock.exists());
+    assert_eq!(ensure_retry_processes_closed(&elevated_retry), Ok(()));
+    fixture.assert_old_app();
 }

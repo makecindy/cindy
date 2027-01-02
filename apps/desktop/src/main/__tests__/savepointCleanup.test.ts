@@ -15,6 +15,7 @@ const selectQueue: Array<unknown[] | Error> = [];
 let getDbClientError: Error | null = null;
 
 vi.mock('../git-snapshot/savepointRefs', () => ({
+  SAVEPOINT_ABORT_KILL_GRACE_MS: 200,
   deleteSavepointRef: (...args: unknown[]) => deleteRefMock(...args),
   listSavepointRefs: (...args: unknown[]) => listRefsMock(...args),
 }));
@@ -120,9 +121,9 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
 
     await reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true });
 
-    expect(listRefsMock).toHaveBeenCalledWith('/repo/root');
+    expect(listRefsMock).toHaveBeenCalledWith('/repo/root', { timeoutMs: 5_000 });
     expect(deleteRefMock).toHaveBeenCalledTimes(1);
-    expect(deleteRefMock).toHaveBeenCalledWith('/repo/root', 's-deleted');
+    expect(deleteRefMock).toHaveBeenCalledWith('/repo/root', 's-deleted', { timeoutMs: 5_000 });
   });
 
   it('skips entirely when the session query fails', async () => {
@@ -162,9 +163,9 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     await reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true });
 
     expect(listRefsMock).toHaveBeenCalledTimes(1);
-    expect(listRefsMock).toHaveBeenCalledWith('/repo');
+    expect(listRefsMock).toHaveBeenCalledWith('/repo', { timeoutMs: 5_000 });
     expect(deleteRefMock).toHaveBeenCalledTimes(1);
-    expect(deleteRefMock).toHaveBeenCalledWith('/repo', 's1');
+    expect(deleteRefMock).toHaveBeenCalledWith('/repo', 's1', { timeoutMs: 5_000 });
   });
 
   it('skips workdirs inside a managed worktree', async () => {
@@ -190,7 +191,7 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     await expect(reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true })).resolves.toBeUndefined();
 
     expect(deleteRefMock).toHaveBeenCalledTimes(1);
-    expect(deleteRefMock).toHaveBeenCalledWith('/ok/repo', 's2');
+    expect(deleteRefMock).toHaveBeenCalledWith('/ok/repo', 's2', { timeoutMs: 5_000 });
   });
 
   it('stops a stalled background scan without treating unknown directories as deleted', async () => {
@@ -237,7 +238,7 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
       existingRepo,
       expect.objectContaining({ repairSafeDirectory: false }),
     );
-    expect(deleteRefMock).toHaveBeenCalledWith(existingRepo, 's-live');
+    expect(deleteRefMock).toHaveBeenCalledWith(existingRepo, 's-live', { timeoutMs: 5_000 });
   });
 
   it('does not let 200+ deleted workdirs crowd out live repositories', async () => {
@@ -258,7 +259,7 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     await reconcileSavepointRefsForDeletedSessions();
 
     expect(gitExecMock).toHaveBeenCalledTimes(1);
-    expect(deleteRefMock).toHaveBeenCalledWith(liveRepoA, 's-live-a');
+    expect(deleteRefMock).toHaveBeenCalledWith(liveRepoA, 's-live-a', { timeoutMs: 5_000 });
   });
 
   it.each(['usable', 'missing', 'relative PATH'] as const)('isolates cwd ENOENT when Git is %s', async (gitAvailability) => {
@@ -297,7 +298,7 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
       expect(deleteRefMock).not.toHaveBeenCalled();
       expect(gitExecMock.mock.calls.map(([, cwd]) => cwd)).toEqual([failedRepoA, undefined]);
     } else {
-      expect(deleteRefMock).toHaveBeenCalledExactlyOnceWith(liveRepo, 's-live');
+      expect(deleteRefMock).toHaveBeenCalledExactlyOnceWith(liveRepo, 's-live', { timeoutMs: 5_000 });
       expect(gitExecMock.mock.calls.map(([, cwd]) => cwd)).toEqual(
         canConfirmMissing ? [failedRepoA, undefined, failedRepoB, liveRepo] : [failedRepoA, failedRepoB, liveRepo],
       );
@@ -313,7 +314,50 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
 
     await reconcileSavepointRefsForDeletedSessions();
 
-    expect(listRefsMock).toHaveBeenCalledWith(crRepo);
-    expect(deleteRefMock).toHaveBeenCalledWith(crRepo, 's-cr');
+    expect(listRefsMock).toHaveBeenCalledWith(crRepo, { timeoutMs: 5_000 });
+    expect(deleteRefMock).toHaveBeenCalledWith(crRepo, 's-cr', { timeoutMs: 5_000 });
+  });
+
+  it('passes shutdown signal, 5s timeout, and 200ms abort kill grace to listSavepointRefs and deleteSavepointRef', async () => {
+    selectQueue.push([{ id: 's-1', status: 'deleted', workingDir: '/work/dir' }]);
+    repoByCwd.set('/work/dir', { repoRoot: '/repo/root' });
+    listRefsMock.mockResolvedValue([
+      { sessionId: 's-1', sha: 'a'.repeat(40) },
+      { sessionId: 's-2', sha: 'b'.repeat(40) },
+    ]);
+    selectQueue.push([
+      { id: 's-1', status: 'deleted' },
+      { id: 's-2', status: 'deleted' },
+    ]);
+
+    const controller = new AbortController();
+    deleteRefMock.mockImplementationOnce(async (_repo: string, _id: string, opts?: { signal?: AbortSignal }) => {
+      await new Promise<void>((resolve) => {
+        if (opts?.signal?.aborted) {
+          resolve();
+          return;
+        }
+        opts?.signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+    });
+
+    const reconciling = reconcileSavepointRefsForDeletedSessions({
+      isDirectory: async () => true,
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => {
+      expect(deleteRefMock).toHaveBeenCalledTimes(1);
+    });
+    controller.abort();
+    await reconciling;
+
+    const expectedOpts = {
+      signal: controller.signal,
+      timeoutMs: 5_000,
+      abortKillGraceMs: 200,
+    };
+    expect(listRefsMock).toHaveBeenCalledWith('/repo/root', expectedOpts);
+    expect(deleteRefMock).toHaveBeenCalledTimes(1);
+    expect(deleteRefMock).toHaveBeenCalledWith('/repo/root', 's-1', expectedOpts);
   });
 });

@@ -1,4 +1,4 @@
-import { classifyUpstreamHttpError, isUpstreamHttpStatus, responsesInputItemCount } from '@cindy/model-compat';
+import { classifyUpstreamHttpError, isUpstreamHttpStatus, responsesInputItemCount, type ResponseStreamDiagnostics } from '@cindy/model-compat';
 import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk, type RecoverableBodyDiagnostics } from './oversized-attachments.js';
 import { countInlineRequestImages, mergeRequestSizeBudgets, readRequestSizeControlDiagnostics, requestSizeBudgetAfterRejection, requestSizeModelFamily, summarizeInlineRequestImages, withParsedBodyHint, type ImageRouteInfo, type InlineImageSourceStats, type RequestSizeBudget, type RequestSizeControlDiagnostics, type WireFormat } from './request-size-control.js';
@@ -708,6 +708,8 @@ function respondRequestTooLarge(opts: {
   limitBytes: number;
   declaredBytes: number | null;
   receivedBytes: number;
+  measurement?: 'exact' | 'lower-bound';
+  attest?: ProxyOptions['attestLocalRequestBodyLimit'];
   anthropicRequestErrors?: boolean;
   reason?: 'request_body_too_large' | 'attachment_recovery_storage_exhausted'
     | 'attachment_recovery_unavailable' | 'recovered_body_too_large';
@@ -715,6 +717,11 @@ function respondRequestTooLarge(opts: {
 }): void {
   const { req, res, logger } = opts;
   const storageExhausted = opts.reason === 'attachment_recovery_storage_exhausted';
+  const receipt = !storageExhausted && opts.measurement && opts.receivedBytes > opts.limitBytes
+    ? opts.attest?.({ method: opts.method, url: opts.url, headers: opts.headers }, {
+      observedBytes: opts.receivedBytes, limitBytes: opts.limitBytes, measurement: opts.measurement,
+    })
+    : undefined;
   logger.warn?.(storageExhausted ? 'attachment recovery has insufficient temporary disk space → 507' : '✖ request body exceeds proxy limit → 413', {
     reqId: opts.reqId,
     method: opts.method,
@@ -737,6 +744,7 @@ function respondRequestTooLarge(opts: {
     'content-type': 'application/json',
     'content-length': String(payload.length),
     connection: 'close',
+    ...(receipt ? { 'x-request-id': receipt } : {}),
   });
   res.write(payload);
 
@@ -1038,6 +1046,14 @@ function forward(
   }
   const upstreamReq = reqFn(upstreamOptions);
   const upstreamStartedAt = Date.now();
+  let receivedBytes = 0;
+  let lastChunkBytes = 0;
+  let lastChunkAt: number | null = null;
+  const recordUpstreamChunk = (chunk: Buffer, bytes: number): void => {
+    receivedBytes = bytes;
+    lastChunkBytes = chunk.length;
+    lastChunkAt = Date.now();
+  };
   if (forwardLifecycle?.onStart) {
     notifyForwardLifecycle(() => forwardLifecycle.onStart?.());
   }
@@ -1049,6 +1065,7 @@ function forward(
   let failActiveResponse: ((err: unknown) => void) | null = null;
   let completeAfterTerminalSseEvent: (() => boolean) | null = null;
   const pendingResponseTransforms = new Set<Transform>();
+  let responseStreamDiagnostics: (() => Record<string, unknown>) | null = null;
 
   const finishClientAfterUpstreamFailure = (
     err: Error,
@@ -1097,6 +1114,11 @@ function forward(
       reqId,
       method,
       path: upstreamPathname,
+      bytes: receivedBytes,
+      lastChunkBytes,
+      lastChunkAt,
+      elapsedMs: Date.now() - upstreamStartedAt,
+      ...(responseStreamDiagnostics?.() ?? {}),
     });
     upstreamReq.destroy(new Error('client aborted before response completed'));
   });
@@ -1161,7 +1183,10 @@ function forward(
       const abortRecovery = (): void => recoveryAbort.abort();
       clientRes.once('close', abortRecovery);
       const early413Chunks: Buffer[] = [];
-      upstreamRes.on('data', (chunk: Buffer) => early413Chunks.push(chunk));
+      upstreamRes.on('data', (chunk: Buffer) => {
+        recordUpstreamChunk(chunk, receivedBytes + chunk.length);
+        early413Chunks.push(chunk);
+      });
       upstreamRes.once('error', () => undefined);
       upstreamRes.resume();
       setImmediate(() => upstreamReq.destroy());
@@ -1257,6 +1282,7 @@ function forward(
           return;
         }
         bufferedBytes += chunk.length;
+        recordUpstreamChunk(chunk, bufferedBytes);
         chunks.push(chunk);
       };
       const onEnd = async () => {
@@ -1546,8 +1572,6 @@ function forward(
       }
     };
 
-    let lastChunkBytes = 0;
-    let lastChunkAt: number | null = null;
     const failStreamingResponse = (
       reason: 'error' | 'aborted' | 'close',
       rawError?: unknown,
@@ -1624,7 +1648,7 @@ function forward(
     const STREAM_GATE_PENDING_CAP_BYTES = 64 * 1024;
     const STREAM_GATE_INFERRED_EVENT_CAP_BYTES = 8 * 1024 * 1024;
     const SSE_EVENT_MARKER_RE = /(^|\r?\n)(event|data):/;
-    const SSE_PREFIX_RE = /^(?:(?:|:[^\r\n]*)\r?\n)*(?:event|data):/;
+    const SSE_PREFIX_RE = /^(?:(?::[^\r\n]*|id:[^\0\r\n]*|retry: ?[0-9]+)?\r?\n)*(?:event|data):/;
     const SSE_DATA_FIELD_RE = /(?:^|\r?\n)data:/;
     const streamGateDecoder = gateStreamValidity && !isCompressed && (isSse || canInferSse)
       ? new TextDecoder()
@@ -1675,6 +1699,10 @@ function forward(
       if (responseBodyTransform) {
         delete respHeaders['content-length'];
         responseBodyTransform.on('error', (err) => failStreamingResponse('error', err));
+        const diagnosticsSource = responseBodyTransform as Partial<ResponseStreamDiagnostics>;
+        if (typeof diagnosticsSource.responseStreamDiagnostics === 'function') {
+          responseStreamDiagnostics = () => diagnosticsSource.responseStreamDiagnostics?.() ?? {};
+        }
       }
       streamGateCommitted = true;
       clientRes.writeHead(status, upstreamRes.statusMessage, respHeaders);
@@ -1771,8 +1799,7 @@ function forward(
     upstreamRes.on('data', (chunk: Buffer) => {
       if (upstreamResponseTerminal !== null) return;
       totalBytes += chunk.length;
-      lastChunkBytes = chunk.length;
-      lastChunkAt = Date.now();
+      recordUpstreamChunk(chunk, totalBytes);
       observerData(chunk);
       scanChunkForTerminalSseEvent(chunk);
       if (collectErrBody && errBufBytes < ERROR_RESPONSE_DUMP_MAX_BYTES) {
@@ -3069,6 +3096,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
               ? recoveryReason : 'request_body_too_large',
           declaredBytes: null,
           receivedBytes: (err as { receivedBytes?: number }).receivedBytes ?? 0,
+          measurement: 'lower-bound',
+          attest: opts.attestLocalRequestBodyLimit,
           diagnostics,
         });
         return null;
@@ -3219,6 +3248,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           limitBytes: maxBodyBytes,
           declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
           receivedBytes: localRawBody.length,
+          measurement: 'exact',
+          attest: opts.attestLocalRequestBodyLimit,
         });
         return null;
       }
@@ -3356,6 +3387,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         limitBytes: maxBodyBytes,
         declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
         receivedBytes: outBody.length,
+        measurement: 'exact',
+        attest: opts.attestLocalRequestBodyLimit,
       });
       return null;
     }
@@ -3770,6 +3803,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return;
     }
 
+    const webSocketCtx = { url, headers, upstreamBase: formatUpstreamBase(target) };
     liveWebSockets += 1;
 
     let established = false;
@@ -3891,7 +3925,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         if (settled || clientSocket.destroyed) return;
         let outboundHeaders = headers;
         if (opts.prepareWebSocketRequest) {
-          const prepared = await opts.prepareWebSocketRequest({ url, headers });
+          const prepared = await opts.prepareWebSocketRequest(webSocketCtx);
           if (settled || clientSocket.destroyed) return;
           const revoke = (): void => {
             settle('host-authorization-revoked', 'cancelled');
@@ -4021,7 +4055,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         upstreamSocket.on('error', abort('upstream-error'));
 
         let guarded: ReturnType<NonNullable<ProxyOptions['webSocketTransforms']>> | undefined;
-        try { guarded = preparedTransforms?.() ?? opts.webSocketTransforms?.({ url, headers }); }
+        try { guarded = preparedTransforms?.() ?? opts.webSocketTransforms?.(webSocketCtx); }
         catch { abort('websocket-guard-failed')(); return; }
         if (guarded) {
           guarded.outbound.on('error', abort('websocket-outbound-rejected'));

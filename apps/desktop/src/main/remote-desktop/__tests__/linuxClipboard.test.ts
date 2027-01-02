@@ -1,17 +1,67 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ClipboardSync, type RemoteDesktopRequest } from '@cindy/device-link';
-const h = vi.hoisted(() => ({ text: 'text', read: vi.fn() }));
+const h = vi.hoisted(() => ({
+  text: 'text',
+  read: vi.fn(),
+  release: vi.fn(),
+  gnome: false,
+  gnomeClear: vi.fn(),
+}));
 vi.mock('../linuxClipboardNative', () => ({
   readLinuxClipboardSnapshot: async () => {
     h.read();
     if (h.text.length > 512000) throw new Error('CLIPBOARD_TOO_LONG');
-    return { formats: ['text/plain'], content: { text: h.text } };
+    return h.text
+      ? { formats: ['text/plain'], content: { text: h.text } }
+      : { formats: [], content: {} };
   },
+  releaseLinuxClipboard: h.release,
 }));
-import { linuxClipboardVersion, linuxSelection } from '../linuxClipboard';
+vi.mock('../linuxGnomeClipboard', () => ({
+  gnomeClipboardReady: () => h.gnome,
+  clearGnomeClipboard: h.gnomeClear,
+}));
+import { clearLinuxClipboard, linuxClipboardVersion, linuxSelection } from '../linuxClipboard';
 beforeEach(() => {
   h.text = 'text';
   h.read.mockClear();
+  h.release.mockReset();
+  h.gnome = false;
+});
+it('clears by releasing the content Cindy still owns', async () => {
+  const version = await linuxClipboardVersion();
+  h.release.mockImplementation(async () => {
+    h.text = '';
+    return true;
+  });
+  const cleared = await clearLinuxClipboard(version, () => {});
+  expect(cleared).not.toBe(version);
+  expect(cleared).toBe(await linuxClipboardVersion());
+});
+it.each([
+  ['before the check', 0],
+  ['after the check, taking ownership from Cindy', 1],
+  ['while Cindy lets go', 2],
+])('keeps newer content and reports no clear when it arrives %s', async (_when, stage) => {
+  const version = await linuxClipboardVersion();
+  if (stage === 0) h.text = 'newer';
+  h.release.mockImplementation(async () => {
+    h.text = 'newer';
+    return stage === 2;
+  });
+  await expect(clearLinuxClipboard(version, () => {})).rejects.toThrow(
+    'DESKTOP_CLIPBOARD_CHANGED',
+  );
+  expect(h.text).toBe('newer');
+  expect(h.release).toHaveBeenCalledTimes(stage === 0 ? 0 : 1);
+});
+it('leaves the check and the clear to the GNOME helper as one request', async () => {
+  h.gnome = true;
+  h.gnomeClear.mockResolvedValue('9');
+  const check = () => {};
+  await expect(clearLinuxClipboard('8', check)).resolves.toBe('9');
+  expect(h.gnomeClear).toHaveBeenCalledExactlyOnceWith('8', check);
+  expect(h.release).not.toHaveBeenCalled();
 });
 it('changes the opaque generation when clipboard contents change', async () => {
   const before = await linuxClipboardVersion();

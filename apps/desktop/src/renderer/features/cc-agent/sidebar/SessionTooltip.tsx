@@ -26,6 +26,7 @@ import { usePrStatuses } from '@/contexts/PrRefsContext';
 import { prStatusColor, PR_STATUS_ICON, prFailureCopyKey } from '../gitContextPrVisuals';
 import { formatSidebarFutureTime } from '../lib/formatSidebarTime';
 import { useAutomationScheduleSessionInfo } from '../hooks/useAutomationScheduleSessionIndex';
+import type { UnmergedMarker } from './sessionUnmergedStore';
 
 const META_TOOLTIP_DELAY_MS = 450;
 
@@ -45,6 +46,7 @@ export interface SessionTooltipMeta {
   sourceLabel?: string;
   hasAutomation?: boolean;
   followerNames?: readonly string[];
+  unmerged?: UnmergedMarker | null;
 }
 
 export interface SessionTooltipProps {
@@ -381,7 +383,7 @@ function SessionMetaTooltipBody({
   subtle?: boolean;
 }) {
   const { t } = useTranslation();
-  const { session, sourceLabel, hasAutomation, followerNames } = meta;
+  const { session, sourceLabel, hasAutomation, followerNames, unmerged } = meta;
   const vendor = engineIconKindOf(session.agentKind);
   const agentDeviceId =
     session.agentDeviceId && !session.remoteHostId ? session.agentDeviceId : null;
@@ -438,6 +440,9 @@ function SessionMetaTooltipBody({
   }
   if (followerNames && followerNames.length > 0) {
     segments.push(<span key="teammates">{followerNames.join(', ')}</span>);
+  }
+  if (unmerged) {
+    segments.push(<span key="unmerged">{t(`ccAgent.sidebar.unmergedChanges.${unmerged}`)}</span>);
   }
 
   return (

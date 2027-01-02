@@ -195,7 +195,7 @@ describe('importSharedCodexThread', () => {
     expect(fs.existsSync(path.join(rootDir, '..', 'tmp', 'evil.jsonl'))).toBe(false);
   });
 
-  it('re-import reuses existing rollout/state without overwriting; rollback restores changed state (deleted-session re-import)', async () => {
+  it('rejects non-migration re-import when thread rollout or state already exists without modifying existing data', async () => {
     const first = await importSharedCodexThread({
       threadId: THREAD_ID,
       stateRows: stateRows(),
@@ -208,17 +208,65 @@ describe('importSharedCodexThread', () => {
     expect(first.rolloutWritten).toBe(true);
     expect(first.stateWritten).toBe(true);
 
+    await expect(
+      importSharedCodexThread({
+        threadId: THREAD_ID,
+        stateRows: stateRows(),
+        rolloutBuffer: Buffer.from('{"v":2}\n'),
+        rolloutFilename: `rollout-${THREAD_ID}.jsonl`,
+        newCwd: '/new/proj-relocated',
+        title: 't',
+        updatedAt: Date.now(),
+      }),
+    ).rejects.toMatchObject({ code: 'CODEX_THREAD_EXISTS' });
+
+    await expect(
+      importSharedCodexThread({
+        threadId: THREAD_ID,
+        stateRows: stateRows(),
+        rolloutBuffer: Buffer.from('{"v":2}\n'),
+        rolloutFilename: `rollout-2026-07-05T00-00-00-${THREAD_ID}.jsonl`,
+        newCwd: '/new/proj-relocated',
+        title: 't',
+        updatedAt: Date.now(),
+      }),
+    ).rejects.toMatchObject({ code: 'CODEX_THREAD_EXISTS' });
+
+    expect(fs.readFileSync(first.rolloutPath!, 'utf-8')).toBe('{"v":1}\n');
+    expect(fs.readdirSync(path.join(codexHome, 'sessions'))).toEqual([`rollout-${THREAD_ID}.jsonl`]);
+    const db = new Database(stateDbPath, { readonly: true });
+    const row = db.prepare('SELECT cwd, rollout_path FROM threads WHERE id = ?').get(THREAD_ID) as {
+      cwd: string;
+      rollout_path: string;
+    };
+    const toolCount = db.prepare('SELECT COUNT(*) AS n FROM thread_dynamic_tools WHERE thread_id = ?').get(THREAD_ID) as { n: number };
+    db.close();
+    expect(row.cwd).toBe('/new/proj');
+    expect(row.rollout_path).toBe(first.rolloutPath);
+    expect(toolCount.n).toBe(1);
+  });
+
+  it('migration update of pre-existing thread state rolls back previousState on removeSharedCodexThread', async () => {
+    const first = await importSharedCodexThread({
+      threadId: THREAD_ID,
+      stateRows: stateRows(),
+      rolloutBuffer: Buffer.from('{"v":1}\n'),
+      rolloutFilename: `rollout-${THREAD_ID}.jsonl`,
+      newCwd: '/new/proj',
+      title: 't',
+      updatedAt: Date.now(),
+    });
     const second = await importSharedCodexThread({
+      migration: true,
       threadId: THREAD_ID,
       stateRows: stateRows(),
       rolloutBuffer: Buffer.from('{"v":2}\n'),
-      rolloutFilename: `rollout-${THREAD_ID}.jsonl`,
+      rolloutFilename: `rollout-migrated-${THREAD_ID}.jsonl`,
       newCwd: '/new/proj-relocated',
       title: 't',
       updatedAt: Date.now(),
     });
-    expect(second.rolloutPath).toBe(first.rolloutPath);
-    expect(second.rolloutWritten).toBe(false);
+    expect(second.rolloutWritten).toBe(true);
     expect(second.stateWritten).toBe(false);
     expect(second.previousState).toMatchObject({
       dbPath: stateDbPath,
@@ -227,23 +275,9 @@ describe('importSharedCodexThread', () => {
         rollout_path: first.rolloutPath,
       },
     });
-    expect(second.statePresent).toBe(true);
-    expect(fs.readFileSync(second.rolloutPath!, 'utf-8')).toBe('{"v":1}\n');
-
-    const db = new Database(stateDbPath, { readonly: true });
-    const row = db.prepare('SELECT cwd, rollout_path FROM threads WHERE id = ?').get(THREAD_ID) as {
-      cwd: string;
-      rollout_path: string;
-    };
-    const toolCount = db.prepare('SELECT COUNT(*) AS n FROM thread_dynamic_tools WHERE thread_id = ?').get(THREAD_ID) as { n: number };
-    db.close();
-    expect(row.cwd).toBe('/new/proj-relocated');
-    expect(row.rollout_path).toBe(second.rolloutPath);
-    expect(toolCount.n).toBe(1);
-
     await removeSharedCodexThread(THREAD_ID, second);
     expect(fs.existsSync(first.rolloutPath!)).toBe(true);
-    expect(desktopThreadExists(THREAD_ID)).toBe(true);
+    expect(fs.existsSync(second.rolloutPath!)).toBe(false);
     const restoredDb = new Database(stateDbPath, { readonly: true });
     const restoredRow = restoredDb
       .prepare('SELECT cwd, rollout_path FROM threads WHERE id = ?')

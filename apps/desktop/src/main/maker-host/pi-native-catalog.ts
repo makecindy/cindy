@@ -1,12 +1,14 @@
-import { copilotModelsUrl, isMiniMaxPlanDeepSeekFlash, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
+import { copilotModelsUrl, isMiniMaxPlanDeepSeekFlash, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi, vertexPublisherModelsUrl } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
 import { PI_REASONING_EFFORTS, discoveredVideoModelMaxOutput, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
-import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderWireProtocol } from '@cindy/model-providers';
+import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderRuntimeModelConfig, ProviderWireProtocol } from '@cindy/model-providers';
 import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.js';
+import { reasoningCapability } from '../../shared/modelReasoningOverride.js';
 import { applyQwen38NativeOverlay, shouldApplyQwen38Overlay } from '../local-model-runtime/qwenProfile.js';
 import { hostCredentialEndpointAllowed } from './pi-provider-transport.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
+import type { ModelCatalogOverrides } from './model-plane/localCatalogOverrides.js';
 
 export const PI_PROVIDER_HEADER = 'x-cindy-pi-provider-id';
 
@@ -85,6 +87,10 @@ export function catalogCostForPiNative(cost: ModelCost | undefined): PiNativeMod
       cacheWrite: tier.cacheWrite ?? cost.cacheWrite ?? 0,
     })) } : {}),
   };
+}
+
+function isPiReasoningEffort(effort: string): effort is PiReasoningEffort {
+  return (PI_REASONING_EFFORTS as readonly string[]).includes(effort);
 }
 
 export function catalogThinkingLevelMap(
@@ -262,7 +268,9 @@ export function buildPiNativeProvidersFromConfigs(
         baseUrl: string;
         wireProtocol?: ProviderWireProtocol;
         requestPath?: string;
+        modelsUrl?: string;
         headers?: Record<string, string>;
+        headersState?: 'configured' | 'unknown';
         piCatalogProviderId?: string;
         catalogPresetId?: string;
         models: Array<{
@@ -272,7 +280,7 @@ export function buildPiNativeProvidersFromConfigs(
           contextWindow?: number;
           supportsImageInput?: boolean;
           reasoning?: boolean;
-          reasoningEfforts?: PiReasoningEffort[];
+          reasoningEfforts?: ProviderRuntimeModelConfig['reasoningEfforts'];
           api?: PiModelApi;
           piApi?: PiModelApi;
           selectedInterface?: import('@cindy/model-providers').ModelInterfaceSnapshot;
@@ -290,6 +298,7 @@ export function buildPiNativeProvidersFromConfigs(
   bundledModelsByProvider?: PiBundledModelCatalog,
   resolvedCatalog?: Catalog,
   oauthProxyEndpoint?: string,
+  patches?: ModelCatalogOverrides['patches'],
 ): PiNativeProvidersResult {
   const providers: PiNativeProviderSpec[] = [];
   const env: Record<string, string> = {};
@@ -389,10 +398,14 @@ export function buildPiNativeProvidersFromConfigs(
         (model.id === openaiAddition?.id && !model.route &&
           (!model.piApi || model.piApi === openaiAddition.api) ? openaiAddition : undefined),
     );
+    const vertexCatalog = vertexPublisherModelsUrl(rt.baseUrl);
+    const implicitVertex = rt.wireProtocol === 'google-generative-ai' && !rt.requestPath && vertexCatalog &&
+      (!rt.modelsUrl || rt.modelsUrl.trim() === vertexCatalog);
     const modelApis = rt.models.map(
       (model, index) =>
         model.api ?? model.piApi ??
         (model.route ? wireProtocolToPiApi(model.route.wireProtocol) : undefined) ??
+        (implicitVertex ? 'google-vertex' : undefined) ??
         resolvedCatalog?.providers.find(provider => provider.id === cfg.id)?.models.pi?.find(item => item.id === model.id)?.api ??
         standardModels[index]?.api ??
         runtimeApi ??
@@ -409,6 +422,10 @@ export function buildPiNativeProvidersFromConfigs(
     const providerApi = runtimeApi ?? modelApis[0];
     if (!providerApi) {
       onSkip?.(cfg.id, 'pi protocol not configured for provider default');
+      continue;
+    }
+    if (rt.headersState === 'unknown') {
+      onSkip?.(cfg.id, 'custom headers are unreadable');
       continue;
     }
     const headers =
@@ -501,9 +518,11 @@ export function buildPiNativeProvidersFromConfigs(
           reasoning: resolved.reasoningOverride === 'omit' ? false : resolved.efforts.length > 0 ||
             (resolved.supportsReasoning !== undefined &&
               (configuredModel.reasoning ?? resolved.supportsReasoning)),
-          reasoningEfforts: resolved.efforts.filter((effort): effort is PiReasoningEffort =>
-            (PI_REASONING_EFFORTS as readonly string[]).includes(effort)),
-        } : configuredModel;
+          reasoningEfforts: resolved.efforts.filter(isPiReasoningEffort),
+        } : {
+          ...configuredModel,
+          reasoningEfforts: configuredModel.reasoningEfforts?.filter(isPiReasoningEffort),
+        };
         const supportedEfforts = new Set(m.reasoningEfforts ?? []);
         const modelApi = modelApis[index]!;
         const bundledModel = metadataModels[index];
@@ -682,7 +701,13 @@ export function buildPiNativeProvidersFromConfigs(
           (modelApi === 'openai-completions' || modelApi === 'anthropic-messages')) {
           spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
         }
-        if (
+        const budget = resolvedProvider?.source === 'user' && resolved?.userModelConfig
+          ? patches?.[encodeURIComponent(resolvedProvider.id) + ':' + m.id]?.perAgent?.pi?.thinkingTokenBudget
+          : undefined;
+        if (budget !== undefined && modelApi === 'openai-completions' && resolved &&
+            resolved.userModelConfig?.reasoning !== false && reasoningCapability(resolved) !== 'unsupported') {
+          spec.samplingParams = { ...spec.samplingParams, thinking_token_budget: budget };
+        } else if (
           savedRuntime.catalogPresetId === 'vllm' &&
           modelApi === 'openai-completions' &&
           spec.reasoning &&

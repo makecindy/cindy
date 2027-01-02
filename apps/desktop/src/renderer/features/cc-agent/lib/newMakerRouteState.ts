@@ -167,8 +167,8 @@ export function readNewMakerDialogueTargetRequest(
   };
 }
 
-export function newTaskTargetWorkingDir(workingDir: string, remoteHostId: string | null): string {
-  return remoteHostId && workingDir.startsWith('/') ? workingDir : workingDir.trim();
+export function newTaskTargetWorkingDir(workingDir: string, remoteTargetId: string | null): string {
+  return remoteTargetId && workingDir.startsWith('/') ? workingDir : workingDir.trim();
 }
 
 export function makeProjectNewMakerRouteState(target: {
@@ -176,6 +176,7 @@ export function makeProjectNewMakerRouteState(target: {
   deviceName?: string | null;
   remoteHostId?: string | null;
   workingDir: string;
+  preserveWorkspaceIfSameDevice?: boolean;
   rememberDeviceWorkspace?: boolean;
 }): NewMakerRouteState & { workspaceTargetRequest: NewMakerWorkspaceTargetRequest } {
   workspaceTargetRequestSequence += 1;
@@ -193,7 +194,7 @@ export function makeProjectNewMakerRouteState(target: {
     deviceId === null && typeof target.remoteHostId === 'string' && target.remoteHostId.trim().length > 0
       ? target.remoteHostId.trim()
       : null;
-  const workingDir = newTaskTargetWorkingDir(target.workingDir, remoteHostId);
+  const workingDir = newTaskTargetWorkingDir(target.workingDir, remoteHostId ?? deviceId);
   return {
     workspacePrompt: 'project',
     workspaceTargetRequest: {
@@ -203,6 +204,7 @@ export function makeProjectNewMakerRouteState(target: {
       ...(remoteHostId ? { remoteHostId } : {}),
       workingDir,
       explicitNoProject: false,
+      ...(target.preserveWorkspaceIfSameDevice === true ? { preserveWorkspaceIfSameDevice: true } : {}),
       ...(target.rememberDeviceWorkspace !== false ? { rememberDeviceWorkspace: true } : {}),
     },
   };
@@ -270,7 +272,7 @@ export function readNewMakerWorkspaceTargetRequest(
     }
   }
   const remoteHostId = typeof rawRemoteHostId === 'string' ? rawRemoteHostId.trim() : null;
-  const workingDir = rawWorkingDir === null ? null : newTaskTargetWorkingDir(rawWorkingDir, remoteHostId);
+  const workingDir = rawWorkingDir === null ? null : newTaskTargetWorkingDir(rawWorkingDir, remoteHostId ?? deviceId);
   return {
     requestId: record.requestId,
     deviceId: deviceId === null ? null : deviceId.trim(),

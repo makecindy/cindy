@@ -74,6 +74,7 @@ function fileFailureDiagnostic(stage: FileFailureStage, error: unknown) {
 
 export interface DiscordMcpDeps {
   getSessionContext(): LiziMcpSessionContext;
+  captureScopeGuard?(context: LiziMcpSessionContext): () => void;
   personalAccess(context: LiziMcpSessionContext): Promise<{ im: Pick<DiscordIM, 'captureTools' | 'getStatus' | 'getFinalTextDeliveryStatus' | 'botContextId'>; assertCurrent(): void }>;
   authorizeFile(context: LiziMcpSessionContext, file: string): Promise<boolean>;
 }
@@ -86,7 +87,9 @@ export function createDiscordMcpServer(deps: DiscordMcpDeps): McpServer {
     if (active) {
       if (active.channel !== 'discord' || !('im' in active)) throw new DiscordOperationError('NO_ACTIVE_DISCORD_SCOPE');
       const scope: DiscordToolScope = active;
+      const assertHostScope = deps.captureScopeGuard?.(context);
       const assertCurrent = () => {
+        assertHostScope?.();
         scope.assertCurrent?.();
         if (readChannelToolScope(context) !== active) throw new DiscordOperationError('DISCORD_SCOPE_EXPIRED');
         if (scope.im.botContextId !== scope.botId) throw new DiscordOperationError('DISCORD_IDENTITY_CHANGED');

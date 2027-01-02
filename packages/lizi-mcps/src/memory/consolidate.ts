@@ -97,7 +97,7 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
             deps.logger?.warn('consolidate: index refresh failed', { code: e instanceof MemoryError ? e.code : 'unknown' });
           }
         }
-        if (ctx.scopes.user && !(project && destScope === 'project')) writtenScope = destScope;
+        if ((ctx.scopes.user || ctx.projectOnly) && !(project && destScope === 'project')) writtenScope = destScope;
         return {
           ...merged,
           scope: destScope,

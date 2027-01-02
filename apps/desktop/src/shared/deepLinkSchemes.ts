@@ -23,7 +23,7 @@ export function isDeepLinkProviderConnectId(value: unknown): value is string {
   );
 }
 
-export const DEEP_LINK_IM_BOT_APPS = ['wechat', 'feishu', 'telegram', 'slack', 'discord', 'wecom', 'dingtalk', 'x'] as const;
+export const DEEP_LINK_IM_BOT_APPS = ['wechat', 'feishu', 'telegram', 'slack', 'discord', 'wecom', 'dingtalk', 'taptap', 'x'] as const;
 export type DeepLinkImBotApp = (typeof DEEP_LINK_IM_BOT_APPS)[number];
 
 export function isDeepLinkImBotApp(value: unknown): value is DeepLinkImBotApp {

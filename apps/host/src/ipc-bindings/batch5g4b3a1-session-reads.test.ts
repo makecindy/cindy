@@ -110,8 +110,8 @@ async function fixture(t: TestContext, options: { declareStartupResume?: () => v
   let held = false;
   const published: unknown[] = [];
   const resume = createStartupResumeCore(hostStartupResumePorts({
-    dispatcher: null, profileDir, isHeld: () => held, holdGeneration: () => 0, isDeclared: () => false, companionShadow: () => null,
-    canStart: () => false, waitForCompanionShadow: async () => null,
+    dispatcher: null, profileDir, version: '9.9.9', isHeld: () => held, holdGeneration: () => 0, isDeclared: () => false, companionShadow: () => null,
+    isReady: () => false, hasDeviceLink: () => false, waitForCompanionShadow: async () => null,
     publish: event => published.push(event), log: { info() {} },
   }));
   resume.start();

@@ -22,6 +22,7 @@ import {
   type HostProviderGroupShareExecutionPort,
 } from './provider-group-owner.js';
 import type { HostProviderGroupShareOutbound } from './provider-group-share-outbound.js';
+import { createShareTaskLease } from '../agent/shareTaskLeaseCore.js';
 
 test('real createHostProviderGroupShareOutbound end-to-end first + continue turn with allowFast:false, zero deviceStarter, renewal, and owner close disposal', async t => {
   const h = await createRealShareExecutionJoint(t, { members: [SHARE_MEMBER] });
@@ -65,6 +66,56 @@ test('real createHostProviderGroupShareOutbound end-to-end first + continue turn
   assert.equal(h.outbound.disposed(), false);
   await h.owner.close();
   assert.equal(h.outbound.disposed(), true, 'owner.close() must dispose shareExecution outbound');
+});
+
+async function groupAndOrdinaryStarter(t: Parameters<typeof createRealShareExecutionJoint>[0]) {
+  const h = await createRealShareExecutionJoint(t, {
+    members: [SHARE_MEMBER],
+    wrapShareExecution: ({ handoff, shareAccess }) => ({ handoff, shareAccess }),
+  });
+  const lease = createShareTaskLease({ handoff: h.outbound.handoff, prepareAccess: async () => () => {} });
+  const ledger = (id: string) => ({
+    taken: h.peers.ledger.allocations.filter(row => row.sessionId === id).length,
+    returned: h.peers.ledger.releases.filter(row => row.sessionId === id).length,
+    open: h.peers.ledger.slots.size,
+  });
+  const ordinary = (open: HostProviderGroupShareOutbound['starter']['startDeviceAgentSession']) => ({
+    ...h.outbound,
+    starter: { ...h.outbound.starter, startDeviceAgentSession: input => lease.start({
+      sessionId: input.options.sessionId!, agentDeviceId: input.deviceId, providerId: input.options.providerId,
+      agentKind: input.agentKind, model: input.options.model,
+    }, { check() {} }, () => open(input)) },
+  } satisfies HostProviderGroupShareOutbound);
+  return { h, lease, ledger, ordinary };
+}
+
+test('a group turn on a shared model goes through the ordinary task starter and takes one place, returned once however many sides leave', async t => {
+  const { h, lease, ledger, ordinary } = await groupAndOrdinaryStarter(t);
+  const id = 'joint-one-place';
+  h.seedSession(id);
+  const shared = ordinary(h.outbound.starter.startDeviceAgentSession);
+
+  await h.runLiveShareTurn(shared, id, 'first', 'first');
+  await h.runLiveShareTurn(shared, id, 'continue', 'second');
+  assert.deepEqual([h.executorState.sends.length, ledger(id)], [2, { taken: 1, returned: 0, open: 1 }]);
+
+  lease.release(id);
+  h.outbound.handoff.leave(id);
+  await waitFor(() => ledger(id).open === 0, 'the place is returned');
+  await h.owner.close();
+  assert.deepEqual(ledger(id), { taken: 1, returned: 1, open: 0 });
+  assert.equal(h.outbound.disposed(), false, 'stopping the group leaves the places of ordinary tasks alone');
+});
+
+test('a group turn whose engine fails to start on a shared model returns its one place once', async t => {
+  const { h, ledger, ordinary } = await groupAndOrdinaryStarter(t);
+  const id = 'joint-failed-start';
+  h.seedSession(id);
+
+  await assert.rejects(h.runLiveShareTurn(ordinary(async () => { throw new Error('engine failed'); }), id, 'first', 'first'), /engine failed/);
+  await waitFor(() => ledger(id).open === 0, 'the place is returned');
+  await h.owner.close();
+  assert.deepEqual([h.executorState.sends.length, ledger(id)], [0, { taken: 1, returned: 1, open: 0 }]);
 });
 
 test('mixed group [SHARE_MEMBER, MINI_MEMBER] with allowFast:false falls back cleanly to same-account device mini', async t => {

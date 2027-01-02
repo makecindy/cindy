@@ -63,7 +63,7 @@ describe("resolveMobileInvokeTimeoutMs", () => {
 
   it('其余通道回退协议契约表;无登记则 undefined(client 默认 15s)', () => {
     for (const [channel, ms] of Object.entries(INVOKE_TIMEOUT_OVERRIDES_MS)) {
-      expect(resolveMobileInvokeTimeoutMs(channel)).toBe(ms);
+      expect(resolveMobileInvokeTimeoutMs(channel)).toBe(MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS[channel] ?? ms);
     }
     expect(resolveMobileInvokeTimeoutMs('maker:get-capabilities')).toBe(
       INVOKE_TIMEOUT_OVERRIDES_MS['maker:get-capabilities'],

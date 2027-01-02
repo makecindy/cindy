@@ -43,6 +43,7 @@ export function createNativeOtaRequestCoordinator(bridge: NativeOtaBridge, clien
         const token = bridge.cindyBeginSelfHostOtaRequest(options.channel);
         const requests: Promise<unknown>[] = [];
         let finished = false;
+        let unsettled = 0;
         const finish = () => {
           if (finished) return;
           bridge.cindyFinishSelfHostOtaRequest(token);
@@ -50,6 +51,9 @@ export function createNativeOtaRequestCoordinator(bridge: NativeOtaBridge, clien
         };
         const track = <R>(promise: Promise<R>, budget: number) => {
           requests.push(promise);
+          unsettled += 1;
+          const settle = () => { unsettled -= 1; };
+          promise.then(settle, settle);
           return withTimeout(promise, budget);
         };
         const currentId = options.currentUpdateId?.toLowerCase();
@@ -79,11 +83,11 @@ export function createNativeOtaRequestCoordinator(bridge: NativeOtaBridge, clien
           await Promise.allSettled(requests);
           finish();
         });
-        return { result, drained };
+        return { result, drained, hasPendingRequests: () => unsettled > 0 };
       });
-      const result = transaction.then(async ({ result, drained }) => {
+      const result = transaction.then(async ({ result, drained, hasPendingRequests }) => {
         const value = await result;
-        await drained;
+        if (!hasPendingRequests()) await drained;
         return value;
       });
       queue = transaction.then(({ drained }) => drained).then(() => undefined, () => undefined);

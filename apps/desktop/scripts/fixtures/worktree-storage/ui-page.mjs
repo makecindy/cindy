@@ -43,10 +43,13 @@ export default {
     const measuring = await ui.t('ccAgent.worktreeStorage.measuring');
     if (ui.case === 'default') {
       assert.ok(text.includes('85.3 GB') && text.includes('101.5 GB'));
-      assert.ok(!text.includes(measuring));
+      assert.ok(!text.includes(measuring) && !text.includes('≥'));
       assert.ok(await popover.getByTestId('worktree-storage-lock-btn').first().isEnabled());
     } else if (ui.case === 'measuring') {
-      assert.ok(text.includes(measuring) && text.includes('85.3 GB'));
+      assert.ok(text.includes(measuring));
+      assert.equal(await popover.getByTestId('worktree-storage-total').innerText(), '≥ 85.3 GB');
+      assert.ok((await popover.getByTestId('worktree-storage-tab-inuse').innerText()).includes('≥ 85.3 GB'));
+      assert.equal((await page.getByTestId('worktree-storage-trigger').innerText()).trim(), '≥ 85.3 GB');
     } else {
       assert.ok(text.includes('≥ 6.2 GB'));
       assert.equal((await page.getByTestId('worktree-storage-trigger').innerText()).trim(), '≥ 6.2 GB');

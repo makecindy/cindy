@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { LegacyGhostRecoveryStatus } from '../../../desktop/src/shared/legacyGhostRecovery.js';
+import type { MarketSourceSelection } from '../../../desktop/src/main/host-window-adapters/marketSourcePickWindowCore.js';
 import type { MarketSourceSummary, MarketSource } from '../../../desktop/src/shared/pluginMarket.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -117,6 +118,7 @@ function bindPlugins(ctx: MountContext) {
     'ghosts:retry-legacy-recovery': bind(service => service.retryLegacyRecovery()),
     'ghosts:uninstall': bind((service, [id, target]) => service.uninstall(id as string, target)),
     'plugin-market:add-source': bind((service, [payload]) => service.addSource(payload)),
+    'plugin-market:pick-local-source': bind((service, [selected]) => service.addPickedSource(selected as MarketSourceSelection)),
     'plugin-market:refresh-source': bind((service, [name]) => service.refreshSource(name)),
     'plugin-market:remove-source': bind((service, [name]) => service.removeSource(name)),
     'plugin-market:uninstall': bind((service, [id, target]) => service.uninstallMarket(id as string, target)),
@@ -142,12 +144,12 @@ export const pluginsMountFamily = {
   bind: bindPlugins,
   resultFields: {
     'ghosts:legacy-recovery-status': recovery, 'ghosts:restore-builtin': ok, 'ghosts:retry-legacy-recovery': recovery,
-    'ghosts:uninstall': ok, 'plugin-market:add-source': summary, 'plugin-market:refresh-source': summary,
+    'ghosts:uninstall': ok, 'plugin-market:add-source': summary, 'plugin-market:pick-local-source': summary, 'plugin-market:refresh-source': summary,
     'plugin-market:remove-source': ok, 'plugin-market:uninstall': ok,
   },
   replyChannels: [
     'ghosts:legacy-recovery-status', 'ghosts:restore-builtin', 'ghosts:retry-legacy-recovery', 'ghosts:uninstall',
-    'plugin-market:add-source', 'plugin-market:refresh-source', 'plugin-market:remove-source', 'plugin-market:uninstall',
+    'plugin-market:add-source', 'plugin-market:pick-local-source', 'plugin-market:refresh-source', 'plugin-market:remove-source', 'plugin-market:uninstall',
   ],
   replyScope: ctx => {
     const owner = ctx.localDbAdmission.readOwnerStamp();

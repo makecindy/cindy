@@ -49,6 +49,7 @@ import { createPiEnvironment } from '../piEnvironment.js';
 import { startCodexHttpBridge, withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
 import { createMakerLogger } from '../../maker-host/logger-adapter.js';
 import { createCustomMcpRegistry } from '../custom-mcp-registry.js';
+import { CustomMcpProvider } from '../custom-mcp-provider.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 function config(id: string): CustomMcpConfig {
@@ -309,6 +310,27 @@ describe('refreshCustomMcpProviders', () => {
     expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'safe_one']);
   });
 
+  it('skips custom MCP servers with unreadable headers while registering healthy peers', async () => {
+    const arr: McpProvider[] = [builtin('cindy_browser')];
+    registerCustomMcpArrays(arr);
+    const broken: CustomMcpConfig = { ...config('broken_headers'), headers: {}, headersUnreadable: true };
+    storeMock.listCustomMcpServers.mockResolvedValue([
+      config('healthy_one'),
+      broken,
+      config('healthy_two'),
+    ]);
+
+    await refreshCustomMcpProviders();
+    await expect(ensureCustomMcpProvidersReady()).resolves.toBeUndefined();
+
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one', 'healthy_two']);
+    expect((await listRegistrableCustomMcpServers()).map((entry) => entry.id)).toEqual([
+      'healthy_one',
+      'healthy_two',
+    ]);
+    expect(() => new CustomMcpProvider(broken, () => null)).toThrow('Custom MCP header credentials are unreadable');
+  });
+
   it('still allows ids that merely resemble a builtin name', async () => {
     const arr: McpProvider[] = [builtin('cindy_browser')];
     registerCustomMcpArrays(arr);
@@ -330,6 +352,74 @@ describe('refreshCustomMcpProviders', () => {
     storeMock.listCustomMcpServers.mockResolvedValue([config('cindy_browser')]);
     await refreshCustomMcpProviders();
     expect(arr.map((p) => p.name)).toEqual(['cindy_browser']);
+  });
+
+  it('retries isolated unreadable MCP servers on readiness boundaries once header storage recovers while keeping healthy providers', async () => {
+    const arr: McpProvider[] = [builtin('cindy_browser')];
+    registerCustomMcpArrays(arr);
+    const healthy = config('healthy_one');
+    const unreadable = { ...config('transient_one'), headersUnreadable: true };
+    const recovered = { ...config('transient_one'), headers: { Authorization: 'Bearer invalid-recovered-token' } };
+
+    storeMock.listCustomMcpServers
+      .mockResolvedValueOnce([healthy, unreadable])
+      .mockResolvedValueOnce([healthy, unreadable])
+      .mockResolvedValueOnce([healthy, recovered]);
+
+    await ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one']);
+
+    await ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one']);
+
+    await ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one', 'transient_one']);
+
+    await ensureCustomMcpProvidersReady();
+    expect(storeMock.listCustomMcpServers).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves healthy CustomMcpProvider instances and app-server configs across unreadable-header readiness retries', async () => {
+    const clearAppServerConfigs = vi.fn();
+    const registerAppServer = vi.fn();
+    const resetAppServers = vi.fn();
+    const healthy = { ...config('healthy_one'), headers: { 'X-Tenant': 'acme' } };
+    const unreadable = { ...config('stuck_one'), headersUnreadable: true };
+    const recovered = { ...config('stuck_one'), headers: { Authorization: 'Bearer invalid-recovered' } };
+    const listCustomMcpServers = vi.fn<() => Promise<CustomMcpConfig[]>>()
+      .mockResolvedValueOnce([healthy, unreadable])
+      .mockResolvedValueOnce([healthy, unreadable])
+      .mockResolvedValueOnce([healthy, recovered])
+      .mockResolvedValueOnce([healthy, recovered]);
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer,
+      resetAppServers,
+      clearAppServerConfigs,
+    });
+    const arr: McpProvider[] = [builtin('cindy_browser')];
+    registry.registerCustomMcpArrays(arr);
+
+    await registry.ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one']);
+    const initialHealthyInstance = arr[1];
+    expect(clearAppServerConfigs).toHaveBeenCalledTimes(1);
+
+    await registry.ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one']);
+    expect(arr[1]).toBe(initialHealthyInstance);
+    expect(clearAppServerConfigs).toHaveBeenCalledTimes(1);
+
+    await registry.ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one', 'stuck_one']);
+    expect(arr[1]).toBe(initialHealthyInstance);
+    expect(clearAppServerConfigs).toHaveBeenCalledTimes(2);
+
+    await registry.refreshCustomMcpProviders();
+    expect(arr[1]).not.toBe(initialHealthyInstance);
+    expect(clearAppServerConfigs).toHaveBeenCalledTimes(3);
   });
 });
 

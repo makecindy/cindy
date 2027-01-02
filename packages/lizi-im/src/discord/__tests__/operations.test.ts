@@ -88,6 +88,23 @@ describe('Discord narrow operations', () => {
     expect(discordOperationFailure({ status: 429, retry_after: 4 })).toEqual({ ok: false, errorCode: 'DISCORD_RATE_LIMITED', retryAfter: 4 });
     expect(discordOperationFailure({ status: 403 })).toMatchObject({ errorCode: 'DISCORD_PERMISSION_DENIED' });
   });
+  it('uses rawError.retry_after as the wait time for a 429 when no top-level retry time is present', () => {
+    const retryAfterRead = vi.fn(() => 7);
+    const rawErrorRead = vi.fn(() => ({ get retry_after() { return retryAfterRead(); } }));
+    const error = { status: 429, get rawError() { return rawErrorRead(); } };
+    expect(discordOperationFailure(error)).toEqual({ ok: false, errorCode: 'DISCORD_RATE_LIMITED', retryAfter: 7 });
+    expect(rawErrorRead).toHaveBeenCalledTimes(1);
+    expect(retryAfterRead).toHaveBeenCalledTimes(1);
+  });
+  it('never reads rawError for non-429 failures', () => {
+    const rawErrorRead = vi.fn(() => ({ retry_after: 9 }));
+    for (const status of [400, 403, 404, 413, 503]) {
+      const failure = discordOperationFailure({ status, get rawError() { return rawErrorRead(); } });
+      expect(failure).toMatchObject({ ok: false });
+      expect(failure.retryAfter).toBeUndefined();
+    }
+    expect(rawErrorRead).not.toHaveBeenCalled();
+  });
   it('allows only own-message edits/deletes and prevents automatic mentions on send', async () => {
     const h = harness(); h.rest.get.mockResolvedValueOnce(raw('7', '30', '3'));
     await expect(h.tools.changeOwnMessage('g/10/20/30', '7', 'edit')).rejects.toMatchObject({ code: 'DISCORD_NOT_OWN_MESSAGE' });

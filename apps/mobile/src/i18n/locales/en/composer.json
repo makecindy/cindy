@@ -16,6 +16,9 @@
     "cancelUpload": "Cancel uploading {{name}}",
     "uploadFailed": "{{name}} · Upload failed",
     "preparing": "Preparing…",
+    "verifyingPercent": "Preparing · {{percent}}% checked",
+    "stalled": "No progress update yet. Keep waiting.",
+    "stalledCancelable": "No progress update yet. Wait or tap × to cancel.",
     "uploadingPercent": "Uploading {{percent}}%",
     "uploadPercent": "{{percent}}%",
     "processing": "Processing…",
@@ -135,7 +138,9 @@
     "clearSearch": "Clear search",
     "loadingDevices": "Loading computers…",
     "openFailedTitle": "Couldn’t receive this share",
-    "openFailedMessage": "Try sharing again from the original app."
+    "openFailedMessage": "Try sharing again from the original app.",
+    "openFailedTooLargeMessage": "This file is too large to open in Cindy. Try a smaller file.",
+    "openFailedNoSpaceMessage": "Not enough storage space on this phone to open this file. Free up some space and try again."
   },
   "holdToTalk": {
     "releaseToSend": "Release to send",

@@ -28,6 +28,7 @@ export interface GhostCardTaskAutoArchive {
   getState(sessionId: string): GhostCardTaskAutoArchiveState;
   isPending(sessionId: string): boolean;
   cancel(sessionId: string): void;
+  resetAfterRestore(sessionId: string): void;
   cancelPending(sessionId: string): void;
   noteUserMessage(sessionId: string, clientId: string | null): void;
   checkAfterLeave(sessionId: string, departure: Departure, check: LeaveCheck): void;
@@ -115,6 +116,10 @@ export function createGhostCardTaskAutoArchive(): GhostCardTaskAutoArchive {
     getState,
     isPending,
     cancel,
+    resetAfterRestore(sessionId) {
+      stopChecking(sessionId);
+      if (clearCycle(sessionId)) changed(sessionId);
+    },
     cancelPending(sessionId) {
       if (isPending(sessionId)) cancel(sessionId);
       else {

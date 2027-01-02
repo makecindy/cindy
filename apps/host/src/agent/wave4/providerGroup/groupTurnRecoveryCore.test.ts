@@ -261,6 +261,29 @@ test('a superseding callback keeps the newer run alive when the older executor f
   assert.equal(old.calls.waits.length, 1);
 });
 
+test('a re-armed message is sent on only with its own token while its run is current', async () => {
+  const info = { reason: 'usage-limit-reset', attempt: 1, maxAttempts: 1, sessionTotal: 0 };
+  const rearmed = async () => {
+    const h = await harness();
+    await failTurn(h);
+    const next = h.recovery.lease.rearmContinue(SESSION, h.recovery.lease.leaseRecovery(SESSION, token(h))!, Date.now())!;
+    const forwarded: unknown[][] = [];
+    h.coordinator.continueAfterProviderGroupRecovery = async (...args) => { forwarded.push(args); return 'resumed'; };
+    return { h, next, forwarded, send: (id: number) => h.recovery.lease.continueSession(SESSION, id, info) };
+  };
+  const sent = await rearmed();
+  assert.equal(await sent.send(token(sent.h)), 'superseded');
+  assert.equal(await sent.send(sent.next), 'resumed');
+  assert.deepEqual(sent.forwarded, [[SESSION, sent.next, info]]);
+
+  for (const lose of [(h: H) => h.setOwner('owner-b'), (h: H) => h.bumpGeneration(), (h: H) => h.recovery.retireRuns(), (h: H) => h.recovery.dispose()]) {
+    const { h, next, forwarded, send } = await rearmed();
+    lose(h);
+    assert.equal(await send(next), 'superseded');
+    assert.deepEqual(forwarded, []);
+  }
+});
+
 test('rearming moves the run to the new wait token and cancelling stays available', async () => {
   const h = await harness();
   await failTurn(h);
@@ -753,6 +776,7 @@ test('retireRuns releases each in-flight run budget once without affecting late 
       isRecoveryLeaseCurrent: () => false,
       rearmUsageLimitWait: () => null,
       cancelUsageLimitWait: () => ({}) as never,
+      continueAfterProviderGroupRecovery: async () => 'superseded',
     },
     budget: {
       isExhausted: id => realGuard.isBudgetExhausted(id),
@@ -870,6 +894,7 @@ test('retireRuns returns budget to the guard captured at claim time and never de
       isRecoveryLeaseCurrent: () => false,
       rearmUsageLimitWait: () => null,
       cancelUsageLimitWait: () => ({}) as never,
+      continueAfterProviderGroupRecovery: async () => 'superseded',
     },
     get budget() { return currentBudget; },
     scheduler: null,
@@ -943,6 +968,7 @@ test('retireRuns skips release for unbudgeted runs, isolates release throws, avo
       isRecoveryLeaseCurrent: () => false,
       rearmUsageLimitWait: () => null,
       cancelUsageLimitWait: () => ({}) as never,
+      continueAfterProviderGroupRecovery: async () => 'superseded',
     },
     budget: {
       isExhausted: () => false,
@@ -984,6 +1010,7 @@ test('retireRuns skips release for unbudgeted runs, isolates release throws, avo
       isRecoveryLeaseCurrent: () => false,
       rearmUsageLimitWait: () => null,
       cancelUsageLimitWait: () => ({}) as never,
+      continueAfterProviderGroupRecovery: async () => 'superseded',
     },
     budget: {
       isExhausted: () => false,

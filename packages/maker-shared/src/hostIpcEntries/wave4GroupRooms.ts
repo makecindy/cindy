@@ -1,3 +1,4 @@
+import { GROUP_PLUGIN_CARD } from './makerBotGroupOutbox.js';
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../botGroupChat.js';
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
@@ -55,6 +56,14 @@ const planWrite = {
     object({ ok: { ...flag, literal: false }, errorCode: text, message: text, ...slowmodeFailure }),
   ] },
 } as const;
+
+const replyInput = (withPlugin: boolean) => object({
+  ...topic, text: { ...text, maxLength: 8000 }, ...(withPlugin ? { pluginCard: GROUP_PLUGIN_CARD } : {}),
+  clientId: { ...text, nonBlank: true, maxLength: 160 },
+  mentions: object({ all: flag, allBots: optional(flag), botIds: { ...array(text), maxItems: 100 } }),
+  quote: optional(object({ messageId: id })), attachments: optional({ ...array(attachment), maxItems: BOT_GROUP_ATTACHMENTS_MAX }),
+  skipRootAuthorInference: optional(flag),
+});
 
 const groupResult = (properties: Record<string, HostIpcSchema>): HostIpcSchema => ({
   type: 'oneOf', variants: [
@@ -155,14 +164,19 @@ export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
     ...read, channel: 'maker:chat-server:readers',
     params: [object(message)],
     result: result({ readers: object({ messageId: id, eligibleCount: integer, readCount: integer, listed: flag,
-      readers: array(object({ ...member, readAt: { ...integer, nullable: true } })) }) }),
+      readers: array(object({ ...member, readAt: { ...integer, nullable: true } })),
+      relevant: optional(object({
+        readers: array(object({ ...member, readAt: { ...integer, nullable: true } })),
+        unread: array(object({ ...member, readAt: { ...integer, nullable: true } })),
+        truncated: optional(flag),
+      })) }) }),
   },
   {
-    ...write, channel: 'maker:chat-server:reply',
-    params: [object({ ...topic, text: { ...text, maxLength: 8000 }, clientId: { ...text, nonBlank: true, maxLength: 160 },
-      mentions: object({ all: flag, allBots: optional(flag), botIds: { ...array(text), maxItems: 100 } }),
-      quote: optional(object({ messageId: id })), attachments: optional({ ...array(attachment), maxItems: BOT_GROUP_ATTACHMENTS_MAX }),
-      skipRootAuthorInference: optional(flag) })],
+    ...write, channel: 'maker:chat-server:reply', params: [replyInput(false)],
+    result: result({ messageId: id }),
+  },
+  {
+    ...write, channel: 'maker:chat-server:reply:v2', params: [replyInput(true)],
     result: result({ messageId: id }),
   },
   {

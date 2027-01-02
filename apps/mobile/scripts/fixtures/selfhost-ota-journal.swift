@@ -63,6 +63,8 @@ struct JournalTests {
   }
   static func main() throws {
     let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+    for scenario in FetchCase.allCases { try scenario.run(in: root) }
+    print("PASS: adapted FetchUpdateProcedure queue, persistence, errors, no update and rollback")
     let directory = root.appendingPathComponent("journal-cases", isDirectory: true)
     let embedded = Update(1, embedded: true)
     let release = Update(2)

@@ -5,9 +5,12 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
-import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, type AdmissionRestartReason } from '@cindy/maker-core/handover-gate';
+import { isSqliteLockContention } from '@cindy/maker-core/runtime-owner-lock';
+import { cutoverScope, recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import {
   resolveVerifiedWindowsPhysicalPath,
@@ -20,16 +23,27 @@ import { localWriterBoot, prepareRetirementCutover, type RebootWitnessStore } fr
 
 function refuse(): never { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
 function busy(): never { throw new AdmissionError('WRITER_STILL_RUNNING'); }
-function reboot(): never { throw new AdmissionError('WRITER_RESTART_REQUIRED'); }
+function reboot(reason: AdmissionRestartReason): never { throw new AdmissionError('WRITER_RESTART_REQUIRED', reason); }
 
 const filename = 'handover-reboot.sqlite';
+const HANDOVER_SQLITE_BUSY_TIMEOUT_MS = 2_000;
+const SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS = 300;
 const uuid = /^win32:(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+function runWindowsSqlite<T>(action: () => T): T {
+  try { return action(); }
+  catch (error) {
+    if (isSqliteLockContention(error)) busy();
+    throw error;
+  }
+}
 
 interface Sample {
   bootType: number;
   started: number;
   singleton: string;
   writers: number[];
+  onlyProxyHelper?: boolean;
 }
 
 export interface WindowsCutoverPorts {
@@ -66,6 +80,9 @@ $writers = @($rows | Where-Object {
   $_.Name -match '^(Cindy|CindyDev|Electron)\.exe$' -and $_.ProcessId -notin @($helper,$hostId) -and
   !($_.ParentProcessId -eq $helper -and $_.SessionId -eq $child.SessionId -and $_.CreationDate -ge $child.CreationDate -and $_.CommandLine -match ' --type=')
 } | ForEach-Object { $_.ProcessId })
+$proxyHelper = [regex]::Escape([IO.Path]::Combine($root,'proxy-helper'))
+$other = @($rows | Where-Object { $_.ProcessId -in $writers -and
+  $_.CommandLine -notmatch '[\\/]chromium-proxy-worker\.cjs"?\s*$' -and $_.CommandLine -notmatch (' --type=.* --user-data-dir="?' + $proxyHelper + '"?( |$)') })
 $handles = @()
 try {
   foreach ($file in [IO.Directory]::GetFiles($root)) {
@@ -77,7 +94,7 @@ try {
     }
   }
   [pscustomobject]@{bootType=[int]$kind.InnerText; started=([DateTimeOffset]$start).ToUnixTimeMilliseconds()
-    singleton=$child.CreationDate.ToUniversalTime().Ticks.ToString(); writers=$writers} | ConvertTo-Json -Compress
+    singleton=$child.CreationDate.ToUniversalTime().Ticks.ToString(); writers=$writers; onlyProxyHelper=($other.Count -eq 0)} | ConvertTo-Json -Compress
 } finally { foreach ($handle in $handles) { $handle.Dispose() } }
 `;
 
@@ -94,10 +111,15 @@ const native: WindowsCutoverPorts = {
   },
 };
 
-function identity(file: string) {
+function regularFile(file: string) {
   const stat = lstatSync(file, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n || !stat.ino || realpathSync.native(file) !== file) refuse();
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  return stat;
+}
+
+function identity(file: string) {
+  const stat = regularFile(file);
+  return [stat.dev, restartStableIdentity(stat)].join('/');
 }
 
 function files(profile: string) {
@@ -114,10 +136,10 @@ function files(profile: string) {
   return JSON.stringify(accounts);
 }
 
-function receipt(db: DatabaseSync, scope: string, file: string) {
+function receipt(db: DatabaseSync, profile: string, file: string) {
   const rows = db.prepare('SELECT id,boot,scope,identity,owner,generation FROM transport_close LIMIT 2').all();
   const row = rows[0];
-  if (rows.length !== 1 || row.scope !== scope || row.identity !== identity(file) ||
+  if (rows.length !== 1 || row.scope !== recordedCutoverScope(profile) || row.identity !== restartStableIdentity(regularFile(file)) ||
       typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) || typeof row.boot !== 'string' || !uuid.test(row.boot) ||
       typeof row.owner !== 'string' || !row.owner.trim() || !Number.isSafeInteger(row.generation) || Number(row.generation) < 0) return refuse();
   return { boot: row.boot, owner: row.owner, digest: createHash('sha256').update(JSON.stringify(row)).digest('hex') };
@@ -158,14 +180,18 @@ export async function captureWindowsStartup(profile: string, ports = native) {
     const key = identity(file);
     const boot = await ports.boot();
     if (!uuid.test(boot.boot) || !/^[a-f0-9]{64}$/.test(boot.machine)) refuse();
-    const db = new DatabaseSync(file, { readOnly: true });
+    let db: DatabaseSync | undefined;
     try {
+      db = new DatabaseSync(file, { readOnly: true, timeout: HANDOVER_SQLITE_BUSY_TIMEOUT_MS });
       db.exec('PRAGMA trusted_schema=OFF');
-      const retired = receipt(db, scope, file);
+      const retired = receipt(db, canonical, file);
       if (key !== identity(file) || scope !== cutoverScope(canonical)) refuse();
       const plugin = hasPluginTaskRetirement(db, retired.owner);
       return { ports, profile: canonical, scope, key, boot, retired, accounts, plugin, modified: lstatSync(file, { bigint: true }).mtimeNs };
-    } finally { db.close(); }
+    } catch (error) {
+      if (isSqliteLockContention(error)) busy();
+      throw error;
+    } finally { db?.close(); }
   } finally { pin.close(); }
 }
 
@@ -205,7 +231,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       }
     };
     let first: Sample | undefined;
-    async function inspect(exclusive: boolean) {
+    async function inspect(exclusive: boolean, quitBy = 0): Promise<Sample> {
       assertCurrent();
       if (!Number.isSafeInteger(lock.singletonPid) || !lock.singletonPid || lock.singletonPid < 1 || files(canonical) !== accounts) return refuse();
       const sample = await ports.inspect(canonical, lock.singletonPid, exclusive);
@@ -215,22 +241,26 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           !Number.isSafeInteger(sample.bootType) || sample.bootType < 0 ||
           typeof sample.singleton !== 'string' || !/^[1-9]\d*$/.test(sample.singleton) ||
           !Array.isArray(sample.writers)) return refuse();
-      if (sample.writers.length) busy();
+      if (sample.writers.length) {
+        if (sample.onlyProxyHelper !== true || performance.now() >= quitBy) busy();
+        await delay(100, undefined, { signal });
+        return inspect(exclusive, quitBy);
+      }
       first ??= sample;
       if (first.singleton !== sample.singleton || first.started !== sample.started || first.bootType !== sample.bootType) refuse();
       return sample;
     }
-    const initial = await inspect(true);
+    const initial = await inspect(true, performance.now() + 5000);
     const current = await ports.boot();
     assertCurrent();
     if (current.machine !== boot.machine || current.boot !== boot.boot) refuse();
-    const db = store = new DatabaseSync(file);
+    const db = store = new DatabaseSync(file, { timeout: HANDOVER_SQLITE_BUSY_TIMEOUT_MS });
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL');
     if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete' ||
         db.prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('view','trigger')").get()) refuse();
     const verify = () => {
       assertCurrent();
-      if (receipt(db, scope, file).digest !== retired.digest) refuse();
+      if (receipt(db, canonical, file).digest !== retired.digest) refuse();
     };
     db.exec('BEGIN IMMEDIATE');
     verify();
@@ -263,7 +293,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       },
     };
     const previous = read();
-    if (previous && previous.boot !== boot.boot && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot();
+    if (previous && previous.boot !== boot.boot && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot('windows-modified-since-boot');
     const scan = createDesktopScanner(canonical, undefined, undefined, { requireAdmissionClient: true, readOnly: true });
     let verifications = 0;
     const proof = await prepareRetirementCutover({
@@ -282,7 +312,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           return { complete: true, pids };
         },
         assertRebootWindowCovered() {
-          if (!previous || previous.boot === boot.boot || retired.boot === boot.boot || initial.bootType !== 0) reboot();
+          if (!previous || previous.boot === boot.boot || retired.boot === boot.boot || initial.bootType !== 0) reboot('windows-reboot-window');
         },
         async transports() {
           verify();
@@ -319,23 +349,39 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           sealed = true;
         },
       },
-      async checkpoint() {
-        verify();
-        db.exec('BEGIN IMMEDIATE');
-        checkpoint = await proof.rememberShutdown();
+      async checkpoint(assertCanPublish?: () => void) {
+        db.exec(`PRAGMA busy_timeout=${SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS}`);
+        runWindowsSqlite(() => verify());
+        assertCanPublish?.();
+        runWindowsSqlite(() => db.exec('BEGIN IMMEDIATE'));
+        try {
+          checkpoint = await proof.rememberShutdown();
+        } catch (error) {
+          if (db.isTransaction) { try { db.exec('ROLLBACK'); } catch {} }
+          if (isSqliteLockContention(error)) busy();
+          throw error;
+        }
+        runWindowsSqlite(() => verify());
+        assertCanPublish?.();
       },
-      async finishClean(releaseLocks: () => void) {
-        verify();
+      async finishClean(releaseLocks: () => void, assertCanPublish?: () => void) {
+        db.exec(`PRAGMA busy_timeout=${SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS}`);
+        runWindowsSqlite(() => verify());
+        assertCanPublish?.();
         if (!checkpoint || (await scan()).length) busy();
-        verify();
-        const saved = db.prepare('UPDATE windows_reboot SET clean=? WHERE id=1 AND receipt=? AND fingerprint=?')
-          .run(identity(ledger), retired.digest, checkpoint);
+        const expectedCheckpoint = checkpoint;
+        runWindowsSqlite(() => verify());
+        assertCanPublish?.();
+        const saved = runWindowsSqlite(() => db.prepare('UPDATE windows_reboot SET clean=? WHERE id=1 AND receipt=? AND fingerprint=?')
+          .run(identity(ledger), retired.digest, expectedCheckpoint));
         if (saved.changes !== 1) refuse();
         releaseLocks();
       },
     };
   } catch (error) {
     await release();
-    throw error instanceof AdmissionError ? error : new AdmissionError('HANDOVER_UNVERIFIED');
+    throw error instanceof AdmissionError
+      ? error
+      : new AdmissionError(isSqliteLockContention(error) ? 'WRITER_STILL_RUNNING' : 'HANDOVER_UNVERIFIED');
   }
 }

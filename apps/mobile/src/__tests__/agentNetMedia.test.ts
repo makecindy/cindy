@@ -96,7 +96,7 @@ vi.mock('@/session/remoteMediaDiskCache', () => ({
   }),
 }));
 vi.mock('@/device-link/peerFileRegistry', () => ({ PEER_FILE_DISK_RESERVE_BYTES: 1 }));
-import { openMobileAgentNetMedia, uploadMobileAgentNetMedia } from '@/device-link/agentNetMedia';
+import { openMobileAgentNetMedia, uploadMobileAgentNetMedia, type MobileAgentNetMediaReceipt } from '@/device-link/agentNetMedia';
 const networkId = 'private:11111111-1111-4111-8111-111111111111';
 const key = buildAgentNetMediaKey({ slot: '11111111-1111-4111-8111-111111111111', networkId,
   id: '22222222-2222-4222-8222-222222222222', headerSha256: 'a'.repeat(64), contentType: 'video/mp4' });
@@ -247,4 +247,140 @@ it('refreshes to a renewed matching-scope identity before acquiring a cache-miss
   };
   await expect(openMobileAgentNetMedia(imageKey)).rejects.toThrow('AGENT_NET_OWNER_CHANGED');
   expect(retiredAcquire).toHaveBeenCalledTimes(1);
+});
+
+function videoKey(index: number): string {
+  const digit = String(index);
+  return buildAgentNetMediaKey({
+    slot: '11111111-1111-4111-8111-111111111111',
+    networkId,
+    id: `${digit}0000000-0000-4000-8000-00000000000${digit}`,
+    headerSha256: digit.repeat(64),
+    contentType: 'video/mp4',
+  });
+}
+
+function trackedStream(index: number) {
+  let active = true;
+  const release = vi.fn();
+  const close = vi.fn(async () => { active = false; });
+  const retain = vi.fn(() => release);
+  return {
+    url: `http://127.0.0.1:${12340 + index}/${'Q'.repeat(42)}${index}`,
+    size: 100_000_000,
+    isOpen: () => active,
+    close,
+    retain,
+    release,
+  };
+}
+
+it('keeps retained video streams open when a fifth stream opens and evicts the oldest idle stream', async () => {
+  const streams = [1, 2, 3, 4, 5].map(trackedStream);
+  for (const s of streams) fake.open.mockResolvedValueOnce(s);
+
+  const receipts: MobileAgentNetMediaReceipt[] = [];
+  let releaseFirst: (() => void) | undefined;
+  for (let i = 0; i < 5; i += 1) {
+    const opened = await openMobileAgentNetMedia(videoKey(i + 1));
+    receipts.push(opened);
+    if (i === 0) releaseFirst = opened.protectLocalFile();
+  }
+
+  expect(streams[0].isOpen()).toBe(true);
+  expect(streams[0].close).not.toHaveBeenCalled();
+  expect(receipts[0].isAvailable?.()).toBe(true);
+  expect(streams[1].isOpen()).toBe(false);
+  expect(streams[1].close).toHaveBeenCalledOnce();
+  expect(receipts[1].isAvailable?.()).toBe(false);
+  expect(streams[2].isOpen()).toBe(true);
+  expect(streams[3].isOpen()).toBe(true);
+  expect(streams[4].isOpen()).toBe(true);
+
+  releaseFirst?.();
+  expect(streams[0].release).toHaveBeenCalledOnce();
+});
+
+it('temporarily exceeds four streams when all are retained and reclaims released ones on the next open', async () => {
+  const streams = [1, 2, 3, 4, 5, 6].map(trackedStream);
+  for (const s of streams) fake.open.mockResolvedValueOnce(s);
+
+  const releases: Array<() => void> = [];
+  const receipts: MobileAgentNetMediaReceipt[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    const opened = await openMobileAgentNetMedia(videoKey(i + 1));
+    receipts.push(opened);
+    releases.push(opened.protectLocalFile());
+  }
+
+  expect(streams.slice(0, 5).every((s) => s.isOpen())).toBe(true);
+  expect(receipts.every((r) => r.isAvailable?.() === true)).toBe(true);
+
+  const extraHoldOnThird = receipts[2].protectLocalFile();
+  releases[2]();
+  releases[2]();
+  releases[0]();
+  releases[1]();
+
+  const sixth = await openMobileAgentNetMedia(videoKey(6));
+  expect(sixth.isAvailable?.()).toBe(true);
+  expect(streams[0].isOpen()).toBe(false);
+  expect(streams[1].isOpen()).toBe(false);
+  expect(streams[2].isOpen()).toBe(true);
+  expect(streams[3].isOpen()).toBe(true);
+  expect(streams[4].isOpen()).toBe(true);
+  expect(streams[5].isOpen()).toBe(true);
+
+  extraHoldOnThird();
+  releases[3]();
+  releases[4]();
+});
+
+it('still closes the oldest unused video stream when opening a fifth stream', async () => {
+  const streams = [1, 2, 3, 4, 5].map(trackedStream);
+  for (const s of streams) fake.open.mockResolvedValueOnce(s);
+
+  const receipts: MobileAgentNetMediaReceipt[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    receipts.push(await openMobileAgentNetMedia(videoKey(i + 1)));
+  }
+
+  expect(streams[0].isOpen()).toBe(false);
+  expect(streams[0].close).toHaveBeenCalledOnce();
+  expect(receipts[0].isAvailable?.()).toBe(false);
+  expect(streams.slice(1).every((s) => s.isOpen())).toBe(true);
+});
+
+it('bounds retained preview overflow to reserve native-engine headroom and recovers after close or release', async () => {
+  const streams = [1, 2, 3, 4, 5, 6, 7, 8].map(trackedStream);
+  for (const s of streams) fake.open.mockResolvedValueOnce(s);
+
+  const releases: Array<() => void> = [];
+  for (let i = 0; i < 6; i += 1) {
+    const opened = await openMobileAgentNetMedia(videoKey(i + 1));
+    releases.push(opened.protectLocalFile());
+  }
+
+  expect(fake.open).toHaveBeenCalledTimes(6);
+  await expect(openMobileAgentNetMedia(videoKey(7))).rejects.toThrow('MEDIA_SESSION_LIMIT');
+  expect(fake.open).toHaveBeenCalledTimes(6);
+  expect(streams.slice(0, 6).every((s) => s.isOpen())).toBe(true);
+
+  const reusedFirst = await openMobileAgentNetMedia(videoKey(1));
+  expect(reusedFirst.getUrl).toBe(streams[0].url);
+  expect(fake.open).toHaveBeenCalledTimes(6);
+
+  await streams[0].close();
+  const seventh = await openMobileAgentNetMedia(videoKey(7));
+  expect(seventh.getUrl).toBe(streams[6].url);
+  expect(fake.open).toHaveBeenCalledTimes(7);
+  releases.push(seventh.protectLocalFile());
+
+  releases[1]();
+  const eighth = await openMobileAgentNetMedia(videoKey(8));
+  expect(eighth.getUrl).toBe(streams[7].url);
+  expect(streams[1].isOpen()).toBe(false);
+  expect(streams.slice(2, 8).every((s) => s.isOpen())).toBe(true);
+
+  for (const release of releases) release();
 });

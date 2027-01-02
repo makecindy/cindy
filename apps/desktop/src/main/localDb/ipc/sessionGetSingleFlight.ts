@@ -1,8 +1,10 @@
+import { invalidateSessionListFlight } from './sessionListSingleFlight.js';
+
 export type SessionGetCallerScope = 'local' | 'remote';
 
 const WRITE_SQL_KEYWORD_RE = /\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/i;
 const SESSION_GET_AFFECTED_TABLES_RE =
-  /\b(?:sessions|messages|session_task_tags|task_tags|im_session_bindings)\b/i;
+  /\b(?:sessions|messages|session_task_tags|task_tags|im_session_bindings|bot_session_links|bot_profiles|plugin_task_requests|orca_workers|orca_teams|schedules|schedule_runs|schedule_session_latest_runs)\b/i;
 
 export function sqlMayAffectSessionGet(sql: string): boolean {
   return WRITE_SQL_KEYWORD_RE.test(sql) && SESSION_GET_AFFECTED_TABLES_RE.test(sql);
@@ -54,6 +56,7 @@ export function runSessionGetSingleFlight<T>(
 }
 
 export function invalidateSessionGetFlight(sessionId?: string): void {
+  invalidateSessionListFlight();
   if (sessionId === undefined) {
     inflight.clear();
     keysBySessionId.clear();

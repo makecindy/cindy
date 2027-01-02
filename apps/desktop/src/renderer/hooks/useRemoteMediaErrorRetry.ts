@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { freshMediaUrl, markMediaReload } from '../../shared/mediaReload';
 import {
   isRemoteMediaUrl,
   nextRemoteMediaManualRetryToken,
@@ -12,10 +13,12 @@ export function useRemoteMediaErrorRetry(src: string, enabled = true): {
   onLoadError: () => void;
   retry: () => void;
   manualRetryToken: string | null;
+  mediaSrc: string;
 } {
   const [errored, setErrored] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [manualRetryToken, setManualRetryToken] = useState<string | null>(null);
+  const [reloaded, setReloaded] = useState<{ src: string; url: string } | null>(null);
   useEffect(() => {
     setErrored(false);
     setRetryCount(0);
@@ -30,6 +33,7 @@ export function useRemoteMediaErrorRetry(src: string, enabled = true): {
   }, [enabled]);
   const retry = useCallback(() => {
     setManualRetryToken(isRemoteMediaUrl(src) ? nextRemoteMediaManualRetryToken() : null);
+    setReloaded({ src, url: freshMediaUrl(src) });
     setErrored(false);
     setRetryCount(0);
   }, [src]);
@@ -40,6 +44,7 @@ export function useRemoteMediaErrorRetry(src: string, enabled = true): {
   useEffect(() => {
     if (!errored || !enabled || !isRemoteMediaUrl(src)) return;
     const onReconnect = () => {
+      setReloaded({ src, url: markMediaReload(src) });
       setErrored(false);
       setRetryCount(0);
       setManualRetryToken(null);
@@ -56,11 +61,12 @@ export function useRemoteMediaErrorRetry(src: string, enabled = true): {
       return;
     }
     const timer = setTimeout(() => {
+      setReloaded({ src, url: markMediaReload(src) });
       setRetryCount((count) => count + 1);
       setErrored(false);
       setManualRetryToken(null);
     }, REMOTE_MEDIA_RETRY_BASE_MS * 2 ** retryCount);
     return () => clearTimeout(timer);
   }, [errored, enabled, retryCount, src]);
-  return { errored, onLoadError, retry, manualRetryToken };
+  return { errored, onLoadError, retry, manualRetryToken, mediaSrc: reloaded?.src === src ? reloaded.url : src };
 }

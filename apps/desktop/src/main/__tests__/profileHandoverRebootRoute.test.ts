@@ -24,10 +24,7 @@ import { cutoverProofV2, type CutoverReleaseIdentity } from '../hostReleaseIdent
 import { linuxCutoverPaths } from '../linuxCutoverBinding';
 import { managedBinding, managedRoute, runManagedCoordinator } from '../profileHandoverLauncher';
 import { recoveryMessage, recoveryStage } from '../profileHandoverRecovery';
-import {
-  profileWitnessScope,
-  verifyAdoptedRebootRoute,
-} from '../profileHandoverRecoveryCore';
+import { evaluateAdoptedReboot, profileWitnessScope, verifyAdoptedRebootRoute } from '../profileHandoverRecoveryCore';
 
 const COMMIT_V1 = '1'.repeat(40);
 const COMMIT_V2 = '2'.repeat(40);
@@ -124,15 +121,40 @@ it('verifyAdoptedRebootRoute strictly allows only absent/stale and fails closed 
     },
   };
 
-  expect(verifyAdoptedRebootRoute({ ...base, endpointStatus: 'absent' })).toBe(true);
-  expect(verifyAdoptedRebootRoute({ ...base, endpointStatus: 'stale' })).toBe(true);
-  expect(verifyAdoptedRebootRoute({ ...base, endpointStatus: 'live' })).toBe(false);
-  expect(verifyAdoptedRebootRoute({ ...base, endpointStatus: 'incompatible' })).toBe(false);
-  expect(Boolean(Reflect.apply(verifyAdoptedRebootRoute, undefined, [{ ...base, endpointStatus: 'unknown' }]))).toBe(false);
-  expect(Boolean(Reflect.apply(verifyAdoptedRebootRoute, undefined, [{ ...base, endpointStatus: undefined }]))).toBe(false);
-  expect(verifyAdoptedRebootRoute({ ...base, ledgerStage: 'BUSY' })).toBe(false);
-  expect(verifyAdoptedRebootRoute({ ...base, witness: { ...base.witness, clean: undefined } })).toBe(false);
-  expect(verifyAdoptedRebootRoute({ ...base, checkpoint: { ...base.checkpoint, binding: 'other' } })).toBe(false);
+  for (const ledgerStage of ['BUSY', 'LEDGER', 'DIRECTORY', undefined]) expect(verifyAdoptedRebootRoute({ ...base, ledgerStage })).toBe(false);
+  for (const ledgerStage of ['OFFLINE', 'PENDING']) {
+    const route = { ...base, ledgerStage };
+    expect(verifyAdoptedRebootRoute({ ...route, endpointStatus: 'absent' })).toBe(true);
+    expect(verifyAdoptedRebootRoute({ ...route, endpointStatus: 'stale' })).toBe(true);
+    expect(verifyAdoptedRebootRoute({ ...route, endpointStatus: 'live' })).toBe(false);
+    expect(verifyAdoptedRebootRoute({ ...route, endpointStatus: 'incompatible' })).toBe(false);
+    expect(Boolean(Reflect.apply(verifyAdoptedRebootRoute, undefined, [{ ...route, endpointStatus: 'unknown' }]))).toBe(false);
+    expect(Boolean(Reflect.apply(verifyAdoptedRebootRoute, undefined, [{ ...route, endpointStatus: undefined }]))).toBe(false);
+    expect(verifyAdoptedRebootRoute({ ...route, witness: { ...route.witness, clean: undefined } })).toBe(false);
+    expect(verifyAdoptedRebootRoute({ ...route, checkpoint: { ...route.checkpoint, binding: 'other' } })).toBe(false);
+  }
+});
+
+it.each(['OFFLINE', 'PENDING'])('a restart is recorded on a %s ledger only when the Host asked for it in this start', ledgerStage => {
+  const scope = randomBytes(32).toString('hex');
+  const fingerprint = randomBytes(32).toString('hex');
+  const machine = 'a'.repeat(64);
+  const currentBoot = 'win32:' + randomUUID();
+  const witness = { scope, machine, boot: currentBoot, fingerprint, clean: null };
+  const base = {
+    platform: 'win32' as const, adopted: true, hostState: 'absent' as const, ledgerStage, exitCode: 75, signalCode: null,
+    currentBoot, machine, expectedScope: scope, expectedBinding: 'desktop',
+    transport: { id: 'receipt', boot: 'win32:' + randomUUID(), owner: 'owner', generation: 1 },
+    witness, existingCheckpoint: null,
+  };
+  expect(evaluateAdoptedReboot(base)).toEqual({ allow: true, recovery: { boot: currentBoot, fingerprint, binding: 'desktop' } });
+  for (const changed of [
+    { ledgerStage: 'BUSY' }, { ledgerStage: 'LEDGER' }, { ledgerStage: undefined },
+    { adopted: false }, { hostState: 'running' as const }, { hostState: 'starting' as const },
+    { exitCode: 1 }, { exitCode: null }, { signalCode: 'SIGKILL' as const },
+    { witness: null }, { witness: { ...witness, boot: 'win32:' + randomUUID() } }, { witness: { ...witness, scope: 'other' } },
+    { witness: { ...witness, machine: 'other' } }, { witness: { ...witness, clean: 'closed' } },
+  ]) expect(evaluateAdoptedReboot({ ...base, ...changed }), JSON.stringify(changed)).toEqual({ allow: false });
 });
 
 it('managedRoute(REBOOT) binds expectedReleaseFor(input) and blocks incompatible live host, mid-probe replacement, and old writer lock before allowing Fast Startup and cold reboot recovery', async () => {

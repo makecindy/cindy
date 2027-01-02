@@ -42,9 +42,34 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 | `dbRpcWindowReplies`、`dbRpcWindowQueryRows`、`dbRpcWindowTransferredBytes` | 上次采样以来的回复数、查询结果行数和显式移交给工作线程的缓冲区字节数。未估算结构化克隆大小 |
 | `remoteMediaPayloadBytes`、`remoteMediaBackingBytes` | 本地缓存有效载荷与按底层缓冲区去重后的容量。多个视图可以共享同一缓冲区 |
 
+桌面主进程在同一 `memory-usage` 来源下紧随 `sample main{...}` 另起一行输出 `sample mainWindow{...}`，避免挤占原有 `Tab=` 列表的 2000 字符上传上限；独立 Host 进程只写 `sample main{...}`，没有 `sample mainWindow{...}` 行。各数值字段读取失败或不可用时省略，不按 0 记录。
+
+| `sample mainWindow{...}` 字段 | 含义与单位 |
+| --- | --- |
+| `present`、`pid`、`workingSetMb` | 主窗口是否存在（0/1）、主窗口渲染进程 OS PID，以及按 PID 匹配 `app.getAppMetrics()` 得到的工作集（单位 MiB，可据此在 `Tab=` 列表中精确区分主窗口与内嵌网页/插件 Tab） |
+| `hidden`、`displayInactive`、`awayCover`、`backgroundThrottlingAllowed` | 主窗口不可见或最小化（0/1）、系统锁屏或休眠（0/1）、远程桌面离开遮罩激活（0/1），以及 WebContents 是否允许后台节流（0/1，表示允许而非当前正在节流） |
+| `rendererSampled`、`rendererSkipCode` | 本轮是否采到至少一个有效的渲染进程数值（0/1）；为 0 时记录跳过码：`1` 上轮未完成、`2` WebContents 已销毁、`3` 渲染进程已崩溃、`4` 主框架加载中、`5` IPC 发送失败、`6` 1 秒超时、`7` 返回空样本或无有效字段、`8` 采样期间渲染进程退出 |
+| `heapUsedKiB`、`heapTotalKiB`、`heapPhysicalKiB`、`v8MallocKiB`、`blinkAllocatedKiB`、`blinkTotalKiB` | 渲染进程 preload 读取的 V8 堆与 Blink 内存（单位 KiB）。当 preload 无法提供堆统计时，`heapUsedKiB` 与 `heapTotalKiB` 会兜底读取 `performance.memory`（字节换算为 KiB）；两者口径略有差异，来源切换时不宜直接同比 |
+| `domNodes` | `document.getElementsByTagName('*').length` 元素计数，仅含当前文档内元素，不含文本节点、Shadow DOM 或已脱离文档的节点，不能单独用来排除 DOM 泄漏 |
+| `sessions`、`activeSessions`、`historyViews`、`historyItems`、`messages`、`messageChars` | 渲染进程 `makerChatStore` 当前持有的会话数、活跃视图数、历史视图数、历史视图加载项总数（含主窗口项、`earlier` 早期窗口项、未就绪回退的 `retained` 项及已加载的工作区详情消息）、消息数组条数及估算字符数。`messages` 与 `historyItems` 存在镜像重叠，禁止相加 |
+
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
 
+对照本地 `released idle runtime` 和远程 `gently reclaiming cold idle run` 日志时，查看 `trigger=memory-pressure` 的记录。`pressureSources` 列出决策样本中达到触发条件的所有信号，可同时包含可用内存不足（`available`）、系统告警（`system`）、压缩内存（`compressed`）、V8 堆（`v8-heap`）和机器码（`v8-code`）。单独出现 `hysteresis` 表示本次没有信号达到进入阈值，但尚未退出压力状态。样本中有读数时，日志还记录 `v8HeapUsedBytes`、`v8HeapLimitBytes`、`v8CodeCommittedBytes` 和 `v8CodeLimitBytes`。这些是回收决策使用的数值，判断回收效果还要看后续的 `memory-usage`。
+
 ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况；V8 堆代码统计只用于区分代码类别变化，不参与回收判断。
+
+V8 默认只回收长时间没有执行的字节码。仍被引用的函数一旦有了基线编译（Sparkplug）代码，机器码和字节码会继续保留，即使之后不再执行。主进程的模块函数大多一直可达，关闭会话不会让这部分变小，占用会随用过的功能增多而累积。ARM64 主进程因此在 `startDesktop()` 开头请求 `--flush-baseline-code`，减少这一个累积来源。它不处理其他机器码来源，目前也没有证据证明它能消除机器码保留区耗尽导致的闪退。
+
+函数约经过 6 次符合条件的主 GC 都没有执行，基线代码才成为回收候选，再次执行时按需重新编译。正在执行或 V8 要求保留的函数不会释放。空闲本身不保证占用回落：V8 在一个空闲周期里默认最多主动发起 2 次主 GC，没有新分配时可能一直达不到回收条件。JIT 各层编译保持开启。
+
+启动时带了任何 `--js-flags`，或 `--enable-features`、`--disable-features` 里有 V8 开头的特性，应用就不再自动请求，V8 完全按启动参数运行。应用不解析这些参数的内容，所以与回收无关的 V8 参数也会让自动请求跳过。需要对照时，用 `--js-flags=--no-flush-baseline-code` 启动。
+
+在当前的 Electron 42.11.16 上，这个标志可以在 V8 初始化后、启动 Worker 之前设置。它对同一进程的 Worker 也生效，只设置一次，不在运行中反复切换。升级 Electron 或新增其他运行时 V8 开关时，需在真实 Electron 中重新验证。
+
+V8 编译缓存会校验标志。改变标志后，Electron 内置的 Node 模块编译缓存不再匹配，每次启动后才加载的内置模块和新建的 Worker 都要重新编译这部分代码。应用自己的主进程编译缓存在标志设置之后启用，旧缓存失效后会重新生成；打包的 macOS 应用不启用这份缓存。
+
+手动调用 `gc()`、`HeapProfiler.collectGarbage` 或生成堆快照触发的 GC 不会增加函数的闲置次数，不能用来验证这项回收。验证时需要持续分配来触发主 GC，或在测试进程中临时使用 `--gc-global`。这两种方式都会加快回收，不代表实际空闲时的回落速度。
 
 需要判断机器码空间里主要是哪些正则时，在日志目录的 `log-config.json` 中设置 `"mainRegexpDiagnostics": true`，重启后每 30 分钟在 `regexp-diagnostics` 日志类别输出一次来源汇总；该开关默认关闭，未开启时不启动堆快照解析。每条记录包含 `regexpTotalObjects`、`regexpTotalGroups`、`regexpTotalBytes`、`codeSpaceUsedBytes`、`codeSpaceCommittedBytes`、`heapUsedBytes`、`heapTotalBytes`、`heapSizeLimitBytes`、`mcpBridgeSessions`，以及按数量排序的前 20 组 `regexpGroups`。每组只包含 `hash` 前缀、`flags`、数量、脱敏截断并转义的 `summary` 和对象总字节数 `totalBytes`：`summary` 最多取原文长度减一的前缀并追加省略号，反斜杠和控制字符转义，其余字符逐个用 `*` 遮蔽，不输出完整正则原文、文件路径、会话正文或原始堆快照，也不把堆快照写入磁盘。输出组数、摘要长度和总字节数都有上限；读取或解析失败时只记录警告并省略对应字段，不按 0 记录。
 

@@ -15,6 +15,7 @@ import { Select } from '@/components/ui/select';
 import { MixedBalanceSummary } from '@/components/new-chat/MixedBalance';
 import { referenceBalanceKey, routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
 import {
+  SETTINGS_HINT,
   SettingsBlock,
   SettingsCard,
   SettingsPageHeader,
@@ -36,6 +37,7 @@ import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { createLogger } from '@/lib/logger';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines';
+import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
@@ -391,7 +393,8 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       return true;
     } catch (error) {
       log.warn('save failed', error);
-      toast.error(t('modelGroups.settings.saveFailed'));
+      toast.error(!target && extractIpcError(error)?.code === 'REVISION_CONFLICT'
+        ? t('modelGroups.settings.saveConflict') : t('modelGroups.settings.saveFailed'));
       return false;
     }
   }, [target, t]);
@@ -968,7 +971,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                           {route.strategy === 'weighted' && (
                             <span className="flex items-center">
                               <WeightInput
-                                key={`${key}:${modelGroupWeight(candidate.weight)}`}
+                                key={JSON.stringify([route.id, key])}
                                 value={modelGroupWeight(candidate.weight)}
                                 label={t('modelGroups.settings.weightAria', { name: label })}
                                 onCommit={(weight) => patchCandidate(key, (item) => {
@@ -1069,13 +1072,14 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
 
   const list = (
     <SettingsSection variant="page" title={t('modelGroups.title')} description={t('modelGroups.description')} testId="model-groups-settings">
-      <ModelGroupsOverview config={config} data={overview} availability={availability}
-        onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
-        onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
+      {loaded && (
+        <ModelGroupsOverview config={config} data={overview} availability={availability}
+          onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
+          onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
+      )}
       <SettingsSection
         title={t('modelGroups.routes')}
         titleId={modelGroupsSettings.routes.targetId}
-        description={t('modelGroups.routesDescription')}
         caption={t('modelGroups.settings.scopeNote')}
         action={!privacy && (
           <Button variant="secondary" size="md" onClick={() => void addRoute()} disabled={!loaded || userRoutes.length >= MODEL_GROUP_LIMITS.routes}
@@ -1085,6 +1089,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
           </Button>
         )}
       >
+        <p className={SETTINGS_HINT}>{t('modelGroups.routesDescription')}</p>
         <div className="flex flex-col gap-4">
           {userRoutes.length > 0 && (
             <div role="group" aria-label={t('modelGroups.kinds.byModel')} data-model-group-kind="model" className="flex flex-col gap-1.5">
@@ -1117,7 +1122,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
               </SettingsCard>
             </div>
           )}
-          {sourceRoutes.length === 0 && (
+          {loaded && sourceRoutes.length === 0 && (
             <SettingsCard className="empty:hidden">
               <ProviderAllocationRows config={config} />
               {userRoutes.length === 0 && (

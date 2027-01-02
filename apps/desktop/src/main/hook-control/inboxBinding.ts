@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { IM_SESSION_SOURCES } from '@cindy/maker-shared/session-list';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
-import { isPathWithin } from './paths.js';
+import { availableProjectRoots, isPathWithin } from './paths.js';
 
 export type HookInboxLocation = {
   workingDir?: string | null;
@@ -24,6 +24,7 @@ export function inboxLocationAllowed(
   { workingDir, projectDir, requireExactWorkspaceRoot }: HookInboxLocation,
   roots: readonly string[],
   dialogueRoots: readonly string[],
+  removedRoots: readonly string[] = [],
 ): boolean {
   if (!workingDir || !path.isAbsolute(workingDir)) return false;
   const inDialogue = (dir: string) => dialogueRoots.some(root => isPathWithin(root, dir));
@@ -35,7 +36,7 @@ export function inboxLocationAllowed(
     return roots.some(root => isPathWithin(root, projectDir) && isPathWithin(projectDir, root));
   }
   const base = getManagedWorktreeBasePath(workingDir.replaceAll('\\', '/'));
-  return roots.some(root => isPathWithin(root, workingDir) && (!base || isPathWithin(base, root)));
+  return availableProjectRoots(roots, removedRoots, workingDir).some(root => !base || isPathWithin(base, root));
 }
 
 export function hasInboxBinding(sessionId: string, location: HookInboxLocation): boolean {

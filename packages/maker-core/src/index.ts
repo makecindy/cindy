@@ -38,7 +38,13 @@ export {
   resolveReviewReadPath,
   type ReviewReadGrant,
 } from './agents/shared/review-read-scope.js';
-export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
+export {
+  isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinAnyRoot,
+  isReviewSensitiveCredentialPathWithinRoot,
+  isReviewSensitiveCredentialRoot,
+  isSensitiveCredentialPath,
+} from './agents/shared/sensitive-credential-paths.js';
 export { GITHUB_READ_ONLY_QUERIES, isReadOnlyGithubQueryArgs, permitsProjectQuery, resolveProjectQueryToolInput } from './agents/shared/project-query.js';
 export {
   buildStartupContextFootprint,
@@ -88,7 +94,8 @@ export type {
   PiCloseHandler,
   PiOversizedFrameHandler,
 } from './agents/pi/transport.js';
-export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
+export type { OneShotPart, ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
+export type { CodexCommandGateAdapter, CodexCommandGateBinding } from './agents/base-agent.js';
 export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity, AgentMcpSyncResult } from './agents/base-agent.js';
 export {
   buildAcpMcpFingerprints,

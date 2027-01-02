@@ -242,6 +242,7 @@ vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string) => key }),
 }));
 vi.mock('@/carplay/native', () => ({ native }));
@@ -1349,6 +1350,20 @@ describe('CarPlay recents', () => {
 
   it('reads the latest task answer past a synthetic voice call record', async () => {
     h.messages.unshift({ role: 'assistant', content: '', agentMeta: { voiceCall: { callId: 'ended' } } });
+    await mountBoth();
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
+  });
+
+  it.each([
+    ['a background turn', { turnScope: 'background' }],
+    ['a subagent', { parentToolUseId: 'toolu_subagent_1' }],
+    ['a persisted subagent parentUuid', { parentUuid: 'toolu_subagent_2' }],
+  ])('reads the main task answer instead of %s output that is newer', async (_name, agentMeta) => {
+    h.messages.unshift(
+      { role: 'assistant', content: '后台整理已经完成。', agentMeta },
+      { role: 'user', content: '请去整理后台资料', agentMeta },
+    );
     await mountBoth();
     await emitCommand('read:1');
     expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');

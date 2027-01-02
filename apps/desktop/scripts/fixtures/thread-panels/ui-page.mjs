@@ -392,7 +392,14 @@ export default {
     await page.locator('html[data-wallpaper-active="true"]').waitFor({ state: 'detached' });
     assert.equal(await panel.evaluate(el => getComputedStyle(el).backgroundColor), themeSurface,
       'turning wallpaper off restores the theme surface');
-    if (ui.case === 'failed') await panel.getByRole('button', { name: await ui.t('bots.retry'), exact: true }).click();
+    if (ui.case === 'failed') {
+      const retry = panel.getByRole('button', { name: await ui.t('bots.retry'), exact: true });
+      await retry.click();
+      await retry.focus();
+      await retry.dispatchEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true });
+      await ui.capture('composing-escape');
+      assert.equal(await panel.count(), 1, 'composition Escape keeps the private topic open');
+    }
     await panel.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
     await page.locator('[data-closed]').waitFor({ state: 'attached' });
   },

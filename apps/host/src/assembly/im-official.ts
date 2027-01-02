@@ -1,6 +1,7 @@
 import {
   addOfficialBinding,
   addOfficialProject,
+  removeOfficialProject,
   changeCompanionBinding,
   parseProviderCompanionChange,
   rebindOfficialTeam,
@@ -25,6 +26,7 @@ export const IM_OFFICIAL_CHANNELS = [
   HOOK_CONTROL_INVOKE.SET_PROVIDER_COMPANION,
   HOOK_CONTROL_INVOKE.SET_PROVIDER_DEFAULT_WORKSPACE,
   HOOK_CONTROL_INVOKE.ADD_PROJECT,
+  HOOK_CONTROL_INVOKE.REMOVE_PROJECT,
   HOOK_CONTROL_INVOKE.ADD_BINDING,
   HOOK_CONTROL_INVOKE.PROVIDER_BIND_REVOKE,
   HOOK_CONTROL_INVOKE.REBIND_TEAM,
@@ -44,6 +46,7 @@ export interface ImOfficialPorts {
   requireCompanion(botId: string): Promise<unknown>;
   registerProject(directory: string): Promise<{ ok: true } | { ok: false; message: string }>;
   syncProjectWorkspaces(assertCurrent: () => void): Promise<void>;
+  removeProjectFromIm(directory: string): Promise<void>;
   broadcast(view: SlackHookView): void;
 }
 
@@ -104,6 +107,30 @@ export function createImOfficialBindings(ports: ImOfficialPorts): Record<(typeof
         broadcast: view => ports.broadcast(view),
       }, change);
       return { hook };
+    },
+    [HOOK_CONTROL_INVOKE.REMOVE_PROJECT]: async ([payload]) => {
+      const scope = enter();
+      const assertOwner = ports.captureOwner();
+      const assertCurrent = () => { assertOwner(); scope.assertSame(); };
+      return removeOfficialProject({
+        removeFromIm: async directory => {
+          assertCurrent();
+          await ports.removeProjectFromIm(directory);
+          assertCurrent();
+        },
+        isOwnerCurrent: () => {
+          try {
+            assertOwner();
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        view: () => {
+          scope.assertSame();
+          return scope.settings.manager.snapshot();
+        },
+      }, payload);
     },
     [HOOK_CONTROL_INVOKE.ADD_PROJECT]: async ([payload]) => {
       const scope = enter();

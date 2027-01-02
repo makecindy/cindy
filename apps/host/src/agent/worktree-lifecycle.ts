@@ -12,7 +12,6 @@ import {
   createWorktree,
   discardPrecreatedWorktree,
   discardPrecreatedWorktreeByRecoveryKey,
-  detectCwd,
   getForSession,
   getRemovalPreview,
   listBranches,
@@ -22,7 +21,8 @@ import {
   suggestName,
 } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { readBranchSyncStatus, readOriginDefaultBranch, type BranchSyncReadOptions } from '../../../desktop/src/main/worktree/branchSync.js';
-import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { readWorktreeBaseStatusFromMeta, refreshWorktreeBaseForSession } from '../../../desktop/src/main/worktree/baseRefreshCore.js';
+import { createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { detectCwdForHostRead } from '../../../desktop/src/main/worktree/detectCwd.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import {
@@ -165,6 +165,44 @@ export function createHostWorktreeLifecycle(profileDir: string) {
     ) => captureRecordRecycle(profileDir, { ...sources, withRuntimeGuard }, request, channel),
     restore: (id: string, owner: string, scope: Parameters<typeof restoreHostWorktree>[3], assertCurrent: () => void) =>
       restoreHostWorktree(profileDir, id, owner, scope, assertCurrent),
+    baseStatus: async (
+      sessionId: string,
+      owner: OwnerStampLike,
+      client?: CurrentDbClientSnapshot | null,
+    ) => {
+      const [entries, scope] = await Promise.all([
+        readWorktreesForRead(profileDir),
+        readOwnerWorktreeScope(client),
+      ]);
+      const owned = projectWorktreeRegistry(entries, scope, owner);
+      if (!owned.some((meta) => meta.sessionId === sessionId)) {
+        return readWorktreeBaseStatusFromMeta(null);
+      }
+      const raw = entries.find((meta) => meta.sessionId === sessionId) ?? null;
+      return readWorktreeBaseStatusFromMeta(raw);
+    },
+    refreshBase: (
+      sessionId: string,
+      ownerId: string,
+      assertCurrent: () => void,
+      opts: {
+        isTurnRunning: (id: string, worktreePath: string) => boolean | Promise<boolean>;
+        onWorktreeChanged?: (id: string) => void;
+        signal?: AbortSignal;
+      },
+    ) =>
+      withStableOwnerBoundaryMutation(ownerId, async () => {
+        assertCurrent();
+        ensureWriteEntry();
+        return withWorktreeGitAdmission(assertCurrent, () =>
+          refreshWorktreeBaseForSession(sessionId, {
+            assertWriteAllowed: assertCurrent,
+            isTurnRunning: opts.isTurnRunning,
+            onWorktreeChanged: opts.onWorktreeChanged,
+            signal: opts.signal,
+          }),
+        );
+      }),
     restoreStatus: (sessionId: string, input: Parameters<typeof readHostWorktreeRestoreStatus>[2]) =>
       readHostWorktreeRestoreStatus(profileDir, sessionId, input),
     hibernate: (
@@ -272,7 +310,8 @@ export function createHostWorktreeLifecycle(profileDir: string) {
           ownerSessionId = sessionId;
         } else {
           const registered = readWorktreesForRead(profileDir).find((meta) => pathKey(meta.path) === worktreeKey);
-          if (registered && scope.sessions.get(registered.sessionId)?.status !== 'deleted') {
+          const registeredRow = registered ? scope.sessions.get(registered.sessionId) : undefined;
+          if (registered && registeredRow && registeredRow.status !== 'deleted') {
             ownerSessionId = registered.sessionId;
           } else {
             const matching = [...scope.sessions.values()].filter(
@@ -451,12 +490,12 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       }
     },
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
-      const result = await detectCwd(cwd, options);
+      const result = await detectHostWorktreeForRead(cwd, options);
       return checkoutAdvice({ ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false });
     },
     async listBranches(baseRepo: string, options?: ReadOnlyGitBudget) {
       const budget = createReadOnlyGitBudget(options);
-      const branches = await listBranches(baseRepo);
+      const branches = await listBranches(baseRepo, (args, cwd, opts) => readOnlyGitExec(args, cwd, budget, opts));
       const remoteDefaultBranch = await readOriginDefaultBranch(baseRepo, {
         readOnly: true,
         ...budget,
@@ -464,7 +503,13 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       return { ...branches, remoteDefaultBranch };
     },
     listSparseProfiles: (baseRepo: string) => listWorktreeSparseProfiles(baseRepo),
-    suggestName,
+    suggestName: (baseRepo: string, options?: ReadOnlyGitBudget) => {
+      const budget = createReadOnlyGitBudget(options);
+      return suggestName(baseRepo, {
+        exec: (args, cwd, opts) => readOnlyGitExec(args, cwd, budget, opts),
+        ignoreGitErrors: true,
+      });
+    },
     async getForSession(
       sessionId: string,
       owner: OwnerStampLike,

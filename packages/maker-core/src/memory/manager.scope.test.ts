@@ -58,6 +58,193 @@ function trackingSqlite() {
   };
 }
 
+it('closes only the stores inside a folder that is about to be removed', async () => {
+  const opened: Database.Database[] = [];
+  let whileOpening = () => {};
+  const manager = new MakerMemoryManager({
+    basePath: rootA, agents: {}, logger: noopLogger, initialEnabled: true,
+    sqliteFactory: file => { const db = new DatabaseCtor(file); opened.push(db); whileOpening(); return db; },
+    resolveStorageDir: scope => path.join(scope, '.cindy', 'memory'),
+  });
+  const [removed, sibling] = ['companion', 'companion-2'].map(name => path.join(rootB, name, 'workspace'));
+  await manager.getStore(removed!);
+  await manager.getStore(sibling!);
+  manager.closeStoresUnder(path.join(rootB, 'companion'));
+  expect(opened.map(db => db.open)).toEqual([false, true]);
+  expect([manager.hasStore(removed!), manager.hasStore(sibling!)]).toEqual([false, true]);
+
+  whileOpening = () => queueMicrotask(() => manager.closeStoresUnder(path.join(rootB, 'companion')));
+  await expect(manager.getStore(removed!)).rejects.toThrow();
+  expect(opened.map(db => db.open)).toEqual([false, true, false]);
+  whileOpening = () => {};
+  await (await manager.getStore(removed!)).write({ type: 'user', name: 'kept', title: 'Kept', description: 'Kept', body: 'Kept' });
+  manager.dispose();
+});
+
+it('defers closing an evicted store sqlite handle until in-flight operations finish and prefers idle victims', async () => {
+  const openedByDir = new Map<string, Database.Database>();
+  let onOwnerCheck: (() => void) | null = null;
+  const manager = new MakerMemoryManager({
+    basePath: rootA,
+    agents: {},
+    logger: noopLogger,
+    initialEnabled: true,
+    maxOpenStores: 1,
+    ownerScopeKey: () => {
+      onOwnerCheck?.();
+      return 'owner-a';
+    },
+    sqliteFactory: (file) => {
+      const db = new DatabaseCtor(file);
+      openedByDir.set(path.dirname(file), db);
+      return db;
+    },
+    resolveStorageDir: (scope) => path.join(scope, '.cindy', 'memory'),
+  });
+  let inFlightOps: Array<Promise<unknown[]>> = [];
+  try {
+    const dirA = path.join(rootB, 'proj-a');
+    const dirB = path.join(rootB, 'proj-b');
+    const storeA = await manager.getStore(dirA);
+    await storeA.write({ type: 'project', name: 'note', title: 'Note', description: 'Desc', body: 'oolong tea' });
+    const dbA = openedByDir.get(path.join(dirA, '.cindy', 'memory'))!;
+    expect(dbA.open).toBe(true);
+
+    let spawning = false;
+    onOwnerCheck = () => {
+      if (spawning || !openedByDir.has(path.join(dirB, '.cindy', 'memory'))) return;
+      spawning = true;
+      try {
+        inFlightOps.push(storeA.search('oolong'));
+      } finally {
+        spawning = false;
+      }
+    };
+    await manager.getStore(dirB);
+    onOwnerCheck = null;
+    expect(inFlightOps.length).toBeGreaterThan(0);
+    expect(manager.hasStore(dirA)).toBe(true);
+    expect(dbA.open).toBe(true);
+    const results = await Promise.all(inFlightOps);
+    expect(results.every((hits) => hits.length === 1)).toBe(true);
+    expect(manager.hasStore(dirA)).toBe(false);
+    expect(dbA.open).toBe(false);
+  } finally {
+    await Promise.allSettled(inFlightOps);
+    manager.dispose();
+  }
+});
+
+it('prefers evicting an idle store over a busy store when exceeding maxOpenStores', async () => {
+  const openedByDir = new Map<string, Database.Database>();
+  let onOwnerCheck: (() => void) | null = null;
+  const manager = new MakerMemoryManager({
+    basePath: rootA,
+    agents: {},
+    logger: noopLogger,
+    initialEnabled: true,
+    maxOpenStores: 2,
+    ownerScopeKey: () => {
+      onOwnerCheck?.();
+      return 'owner-a';
+    },
+    sqliteFactory: (file) => {
+      const db = new DatabaseCtor(file);
+      openedByDir.set(path.dirname(file), db);
+      return db;
+    },
+    resolveStorageDir: (scope) => path.join(scope, '.cindy', 'memory'),
+  });
+  const inFlightOps: Array<Promise<unknown[]>> = [];
+  try {
+    const dirA = path.join(rootB, 'busy-a');
+    const dirB = path.join(rootB, 'idle-b');
+    const dirC = path.join(rootB, 'new-c');
+    const storeA = await manager.getStore(dirA);
+    await storeA.write({ type: 'project', name: 'note', title: 'Note', description: 'Desc', body: 'oolong tea' });
+    await manager.getStore(dirB);
+    const dbA = openedByDir.get(path.join(dirA, '.cindy', 'memory'))!;
+    const dbB = openedByDir.get(path.join(dirB, '.cindy', 'memory'))!;
+
+    let spawning = false;
+    onOwnerCheck = () => {
+      if (spawning || !openedByDir.has(path.join(dirC, '.cindy', 'memory'))) return;
+      spawning = true;
+      try {
+        inFlightOps.push(storeA.search('oolong'));
+      } finally {
+        spawning = false;
+      }
+    };
+    await manager.getStore(dirC);
+    onOwnerCheck = null;
+    expect(dbB.open).toBe(false);
+    expect(manager.hasStore(dirB)).toBe(false);
+    expect(manager.hasStore(dirA)).toBe(true);
+    expect(dbA.open).toBe(true);
+    const results = await Promise.all(inFlightOps);
+    expect(results.every((hits) => hits.length === 1)).toBe(true);
+    expect(dbA.open).toBe(true);
+  } finally {
+    await Promise.allSettled(inFlightOps);
+    manager.dispose();
+  }
+});
+
+it('does not close a cache-hit busy store even if another eviction pass runs before the op finishes', async () => {
+  const openedByDir = new Map<string, Database.Database>();
+  const manager = new MakerMemoryManager({
+    basePath: rootA,
+    agents: {},
+    logger: noopLogger,
+    initialEnabled: true,
+    maxOpenStores: 1,
+    ownerScopeKey: () => 'owner-a',
+    sqliteFactory: (file) => {
+      const db = new DatabaseCtor(file);
+      openedByDir.set(path.dirname(file), db);
+      return db;
+    },
+    resolveStorageDir: (scope) => path.join(scope, '.cindy', 'memory'),
+  });
+  const inFlightWrites: Array<Promise<unknown>> = [];
+  try {
+    const dirA = path.join(rootB, 'rehit-a');
+    const dirB = path.join(rootB, 'rehit-b');
+    const dirC = path.join(rootB, 'rehit-c');
+    const storeA = await manager.getStore(dirA);
+    await storeA.write({ type: 'project', name: 'note', title: 'Note', description: 'Desc', body: 'oolong tea' });
+
+    for (let i = 0; i < 6; i += 1) {
+      inFlightWrites.push(
+        storeA.write({
+          type: 'project',
+          name: `busy-${i}`,
+          title: `Busy ${i}`,
+          description: 'Desc',
+          body: `oolong ${i}`,
+        }),
+      );
+    }
+    expect(storeA.isBusy()).toBe(true);
+    const storeB = await manager.getStore(dirB);
+    expect(storeA.isBusy()).toBe(true);
+    const reacquiredA = await manager.getStore(dirA);
+    expect(storeA.isBusy()).toBe(true);
+    await manager.getStore(dirC);
+    const dbA = openedByDir.get(path.join(dirA, '.cindy', 'memory'))!;
+    await Promise.all(inFlightWrites);
+
+    expect(dbA.open).toBe(true);
+    expect(reacquiredA).toBe(storeA);
+    await expect(reacquiredA.search('oolong')).resolves.toHaveLength(7);
+    expect(storeB).toBeDefined();
+  } finally {
+    await Promise.allSettled(inFlightWrites);
+    manager.dispose();
+  }
+});
+
 describe('MakerMemoryManager · owner scope guard (#2341)', () => {
   it.each(['write', 'update', 'delete', 'consolidate', 'resetAll'] as const)(
     'finds an unchanged file restored after %s without reopening the store', async (operation) => {
@@ -1050,6 +1237,21 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     expect(dialogue).toContain('memory_list');
     await (await manager.getStore(BOT_SCOPE)).write(record('user', 'bot-habit'));
     expect(await manager.getPromptIndex(BOT_SCOPE, { withholdUser: true })).toContain('[user_bot-habit.md]');
+  });
+
+  it('projectOnly: 仅注入当前项目索引, 不读取账号级存储且不引导查询 user 记忆', async () => {
+    await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).write(record('user', 'home-address'));
+    await (await manager.getStore(WORKDIR)).write(record('project', 'arch'));
+
+    const index = await manager.getPromptIndex(WORKDIR, { projectOnly: true });
+
+    expect(index).not.toContain('home-address');
+    expect(index).not.toContain('memory_list');
+    expect(index).toContain('shared provider');
+    expect(index).toContain('[project_arch.md]');
+    expect(await manager.getPromptIndex(DIALOGUE_DIR, { projectOnly: true })).toBe('');
+    const ctx = await loadMemoryContext({ manager, scopeKey: WORKDIR, projectOnly: true });
+    expect(ctx.index).toBe(index);
   });
 
   it('伙伴的项目: 带账号级索引和读写说明, 不带项目索引; 别人也能说话时只留说明; 总开关关着时只剩自己那一份', async () => {

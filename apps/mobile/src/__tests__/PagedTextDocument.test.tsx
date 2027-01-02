@@ -19,6 +19,8 @@ const captured = vi.hoisted(() => ({
       query: string;
       total: number;
       current: number;
+      searching?: boolean;
+      failed?: boolean;
       activeRow: number | null;
       onToggle(): void;
       onQueryChange(value: string): void;
@@ -182,6 +184,49 @@ describe('PagedTextDocument paging context', () => {
     expect(open).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps the chosen source page when returning from a diagram', async () => {
+    const file = fixture(blockLines(600).join('\n'));
+    const pages = await openTextPages(file);
+    const open = vi.spyOn(file, 'open');
+    const props = { pages, name: 'big.mmd', onFailure: vi.fn(), showSource: vi.fn() };
+    const render = (initialLine: number, rendered?: 'diagram') => act(async () => {
+      root.render(createElement(PagedTextDocument, { ...props, initialLine, rendered }));
+    });
+    await render(50, 'diagram');
+    expect(open).not.toHaveBeenCalled();
+    await render(50);
+    expect(captured.props?.page.number).toBe(2);
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('button[aria-label="message.attachmentPreview.nextPage"]')!.click();
+      });
+      await flush();
+    }
+    expect(captured.props?.page.number).toBe(5);
+    open.mockClear();
+    await render(50, 'diagram');
+    await render(50);
+    expect(host.querySelector('[data-page]')?.getAttribute('data-page')).toBe('5');
+    expect(open).not.toHaveBeenCalled();
+    await render(70);
+    expect(captured.props?.page.number).toBe(3);
+  });
+
+  it('reports a failed target page read for retry instead of showing the first page', async () => {
+    const file = fixture(blockLines(600).join('\n'));
+    const pages = await openTextPages(file);
+    const onFailure = vi.fn();
+    vi.spyOn(file, 'open').mockImplementationOnce(() => { throw new Error('EIO'); });
+    await act(async () => {
+      root.render(createElement(PagedTextDocument, {
+        pages, name: 'big.txt', initialLine: 50, onFailure, showSource: vi.fn(),
+      }));
+    });
+    await flush();
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-testid="pagedPreview"]')).toBeNull();
+  });
+
   it('passes the local source line to a rendered markdown page', async () => {
     const lines = blockLines(70);
     const pages = await openTextPages(fixture(lines.join('\n') + '\n'));
@@ -265,9 +310,34 @@ describe('PagedTextDocument paging context', () => {
     await flush(250);
     expect(captured.props?.find.total).toBe(0);
     expect(captured.props?.find.current).toBe(0);
+    expect(captured.props?.find.failed).toBe(false);
     act(() => captured.props!.find.onClose());
     await flush();
     expect(captured.props?.find.open).toBe(false);
     expect(captured.props?.find.query).toBe('');
+  });
+
+  it('marks search as failed when page reading rejects and clears failure on a later successful query', async () => {
+    const lines = blockLines(70);
+    lines[49] = `L0050 RECOVERED-TOKEN ${'x'.repeat(2024)}`;
+    const file = fixture(lines.join('\n') + '\n');
+    const pages = await openTextPages(file);
+    await renderDocument(pages);
+    vi.spyOn(file, 'open').mockImplementationOnce(() => { throw new Error('EIO'); });
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('BROKEN-QUERY'));
+    await flush(250);
+    expect(captured.props?.find.searching).toBe(false);
+    expect(captured.props?.find.failed).toBe(true);
+    expect(captured.props?.find.total).toBe(0);
+    expect(captured.props?.find.current).toBe(0);
+
+    act(() => captured.props!.find.onQueryChange('RECOVERED-TOKEN'));
+    expect(captured.props?.find.failed).toBe(false);
+    await flush(250);
+    expect(captured.props?.find.searching).toBe(false);
+    expect(captured.props?.find.failed).toBe(false);
+    expect(captured.props?.find.total).toBe(1);
+    expect(captured.props?.find.current).toBe(1);
   });
 });

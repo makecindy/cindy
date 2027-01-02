@@ -10,6 +10,7 @@ import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
 import { playVoiceInputStartCue } from '@/voice-input/startCue';
 import type { PcmChunk } from '@/voice-input/WebMicAudioEngine';
 import { toast } from '@/lib/toast';
+import { VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE } from '../../shared/voiceInputErrors';
 
 vi.mock('@/voice-input/startGuards', () => ({
   resolveVoiceInputStartGuards: vi.fn(async () => ({
@@ -119,6 +120,39 @@ describe('useAskUserDictation', () => {
   afterEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('explains a missing local model without starting recognition', async () => {
+    const readiness = { ok: false, auth: 'local', failureReason: 'local-asr-model-unavailable', error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
+    vi.mocked(resolveVoiceInputStartGuards).mockResolvedValueOnce({
+      ok: false, failed: 'readiness', permission: { ok: true, status: 'granted' }, readiness,
+    } as unknown as Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>);
+    const start = vi.fn();
+    installVoiceInputApi({ start });
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'toast');
+    const { result } = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: vi.fn(), getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { result.current.start(); });
+    await waitFor(() => expect(toastError).toHaveBeenCalledExactlyOnceWith('voiceInputOverlay.localModelUnavailable'));
+    toastError.mockRestore();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original custom service setup error', async () => {
+    const rawMessage = '请配置 WebSocket URL、模型、协议和 API key';
+    vi.mocked(resolveVoiceInputStartGuards).mockResolvedValueOnce({
+      ok: false, failed: 'readiness', permission: { ok: true, status: 'granted' },
+      readiness: { ok: false, auth: 'api-key', failureReason: 'custom-asr-config-missing', error: rawMessage },
+    } as unknown as Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>);
+    installVoiceInputApi({ start: vi.fn() });
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'toast');
+    const { result } = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: vi.fn(), getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { result.current.start(); });
+    await waitFor(() => expect(toastError).toHaveBeenCalledExactlyOnceWith(rawMessage));
+    toastError.mockRestore();
   });
 
   it.each(['cancel', 'unmount'] as const)('captures before readiness and ignores a late service start after %s', async (action) => {
@@ -578,6 +612,38 @@ describe('useAskUserDictation', () => {
         'ask-user microphone capture failed {"event":"track_ended","track":{"enabled":false,"muted":true,"readyState":"ended"}}',
       );
       expect(JSON.stringify(logToMain.mock.calls)).not.toContain('USB headset');
+    } finally {
+      await act(async () => { await hook.result.current.cancel(); });
+      hook.unmount();
+    }
+  });
+
+  it('keeps microphone names and device identifiers out of debug engine logs', async () => {
+    let captureOptions: CaptureSessionOptionsStub | undefined;
+    queueCaptureSession((options) => { captureOptions = options; });
+    const logToMain = vi.fn();
+    const start = vi.fn(async () => ({ ok: true, runId: 'ask-debug-run' }));
+    installVoiceInputApi({ start, logToMain });
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    try {
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledOnce());
+      act(() => {
+        captureOptions!.onStateChange?.('stream_started', {
+          label: 'USB headset',
+          sampleRate: 48_000,
+          echoCancellation: true,
+          settings: { deviceId: 'secret-device', groupId: 'secret-group', sampleRate: 48_000 },
+        });
+      });
+      const debugCalls = logToMain.mock.calls.filter(([level]) => level === 'debug');
+      expect(debugCalls).toHaveLength(1);
+      expect(JSON.stringify(debugCalls)).toContain('stream_started');
+      expect(JSON.stringify(debugCalls)).toContain('48000');
+      expect(JSON.stringify(debugCalls)).not.toMatch(/label|deviceId|groupId|USB headset|secret-device|secret-group/);
     } finally {
       await act(async () => { await hook.result.current.cancel(); });
       hook.unmount();

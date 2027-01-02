@@ -275,7 +275,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             holdGeneration: () => scope.profileHoldGeneration(),
             live,
             assertExclusiveWriter: () => scope.assertWritable(),
-            storage: { groups: storage.groups, bindings: storage.bindings },
+            storage: { groups: storage.groups, bindings: storage.bindings, withWriter: storage.withWriter },
             locator,
             runtime,
             scheduling,
@@ -323,6 +323,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         },
       });
       commandOwner = command;
+      command.startFastPolicyRefresh?.();
       let closing: Promise<void> | undefined;
       return {
         command, runtime, scheduling, policy, rebalance, execution,

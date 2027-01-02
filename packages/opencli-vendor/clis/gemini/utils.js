@@ -1837,26 +1837,52 @@ function exportGeminiDeepResearchReportScript(maxWaitMs) {
     })()
   `;
 }
-function extractDocsUrlFromTabs(tabs) {
-    if (!Array.isArray(tabs))
+function isGoogleDocsUrl(url) {
+    return /^https:\/\/docs\.google\.com\/document\//i.test(url);
+}
+function getTabId(tab) {
+    const raw = tab.page ?? tab.targetId ?? tab.id;
+    return typeof raw === 'string' || typeof raw === 'number' ? String(raw) : '';
+}
+function extractNewDocsUrlFromTabs(tabsAfter, tabsBefore) {
+    if (!Array.isArray(tabsAfter) || !Array.isArray(tabsBefore))
         return '';
-    for (const tab of tabs) {
+    const beforeDocsUrls = new Set();
+    const beforeDocsTabIds = new Set();
+    for (const tab of tabsBefore) {
         if (!tab || typeof tab !== 'object')
             continue;
         const url = String(tab.url ?? '').trim();
-        if (/^https:\/\/docs\.google\.com\/document\//i.test(url))
-            return url;
+        if (!isGoogleDocsUrl(url))
+            continue;
+        beforeDocsUrls.add(url);
+        const tabId = getTabId(tab);
+        if (tabId)
+            beforeDocsTabIds.add(tabId);
+    }
+    for (const tab of tabsAfter) {
+        if (!tab || typeof tab !== 'object')
+            continue;
+        const url = String(tab.url ?? '').trim();
+        if (!isGoogleDocsUrl(url))
+            continue;
+        if (beforeDocsUrls.has(url))
+            continue;
+        const tabId = getTabId(tab);
+        if (tabId && beforeDocsTabIds.has(tabId))
+            continue;
+        return url;
     }
     return '';
 }
 export async function exportGeminiDeepResearchReport(page, timeoutSeconds = 120) {
     await ensureGeminiPage(page);
     const timeoutMs = Math.max(1, timeoutSeconds) * 1000;
-    const tabsBefore = await page.tabs().catch(() => []);
+    const tabsBefore = await page.tabs().catch(() => null);
     const exportScript = exportGeminiDeepResearchReportScript(timeoutMs);
     const raw = await page.evaluate(exportScript).catch(() => null);
-    const tabsAfter = await page.tabs().catch(() => []);
-    const docsUrlFromTabs = extractDocsUrlFromTabs(tabsAfter) || extractDocsUrlFromTabs(tabsBefore);
+    const tabsAfter = await page.tabs().catch(() => null);
+    const docsUrlFromTabs = extractNewDocsUrlFromTabs(tabsAfter, tabsBefore);
     if (docsUrlFromTabs) {
         return { url: docsUrlFromTabs, source: 'tab' };
     }

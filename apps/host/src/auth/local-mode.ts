@@ -9,6 +9,7 @@ import { LOCAL_PROFILE_DATA_OWNER_ID } from '../../../desktop/src/main/profile/p
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaultsProfile.js';
+import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { resolveApprovedUserDataRoot } from '../../../desktop/src/main/utils/approvedUserDataRoot.js';
 import { openMaintenanceDirectory } from '../../../desktop/src/main/utils/maintenanceDirectory.js';
 import { toUint64StatId } from '../../../desktop/src/main/utils/pinnedDirectory.js';
@@ -45,6 +46,22 @@ function openProfile(directory: string, lease: Lease, writable = false) {
   const pin = openMaintenanceDirectory(directory, writable ? { createTail: 0 } : {});
   function statIdentity(stat: fs.BigIntStats) {
     return stat.dev + ':' + toUint64StatId(stat.ino);
+  }
+  let persistedProfileIdentity = pin.identity;
+  if (process.platform !== 'win32') {
+    try {
+      const profileStat = fs.statSync(pin.path, { bigint: true });
+      if (!profileStat.isDirectory() || !profileStat.ino || statIdentity(profileStat) !== pin.identity) unavailable();
+      persistedProfileIdentity = restartStableIdentity(profileStat);
+    } catch (error) {
+      pin.close();
+      throw error;
+    }
+  }
+  function matchesProfileIdentity(recorded: unknown): boolean {
+    if (typeof recorded !== 'string') return false;
+    if (recorded === persistedProfileIdentity) return true;
+    return process.platform !== 'win32' && recorded === pin.identity;
   }
   function check() {
     lease.assertCurrent();
@@ -133,10 +150,16 @@ function openProfile(directory: string, lease: Lease, writable = false) {
       if (entry && !entry.isDirectory()) unavailable();
     }
     check();
-    return db ? db.dev + ':' + db.ino : null;
+    if (!db) return null;
+    const live = db.dev + ':' + db.ino;
+    return {
+      live,
+      persisted: process.platform === 'win32' ? live : restartStableIdentity(db),
+      legacy: live,
+    };
   }
   try { check(); } catch (error) { pin.close(); throw error; }
-  return { ...pin, check, read, write, mode, verifyLocalFiles, clearIntent() {
+  return { ...pin, persistedProfileIdentity, matchesProfileIdentity, check, read, write, mode, verifyLocalFiles, clearIntent() {
     check();
     fs.unlinkSync(path.join(pin.path, intentFile));
     syncDirectory();
@@ -162,6 +185,55 @@ export function hasLocalModeTransition(profile: string) {
 
 export function readsLocalStartup(profile: string, lease: Lease) {
   try { return readHostStartupMode(profile, lease) === 'local'; } catch { return false; }
+}
+
+export function persistHostSessionMode(
+  profile: string,
+  lease: Lease | null,
+  mode: Mode,
+  assertCurrent: Guard,
+): void {
+  if (lease) {
+    const disk = openProfile(profile, lease, true);
+    try {
+      const existing = disk.read(sessionFile);
+      if (!existing || existing.activeMode === mode) return;
+      disk.write(sessionFile, { ...existing, activeMode: mode }, assertCurrent);
+    } finally {
+      disk.close();
+    }
+    return;
+  }
+  assertCurrent();
+  const file = path.join(profile, sessionFile);
+  const before = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!before) return;
+  if (!before.isFile() || before.nlink !== 1n || !before.ino) unavailable();
+  const result = readBoundedFileNoFollowSyncWithStat(file, 64 * 1024);
+  if (!result || result.stat.dev !== before.dev || result.stat.ino !== before.ino) unavailable();
+  const parsed: unknown = JSON.parse(result.bytes.toString('utf8'));
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') unavailable();
+  const existing = parsed as Record<string, unknown>;
+  if (existing.activeMode === mode) return;
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  const identity = fs.fstatSync(fd, { bigint: true });
+  try {
+    fs.writeFileSync(fd, JSON.stringify({ ...existing, activeMode: mode }));
+    fs.fsyncSync(fd);
+    const entry = fs.lstatSync(temporary, { bigint: true });
+    if (!entry.isFile() || entry.nlink !== 1n || !entry.ino || entry.dev !== identity.dev || entry.ino !== identity.ino) unavailable();
+    assertCurrent();
+    fs.renameSync(temporary, file);
+    if (process.platform !== 'win32') {
+      const dirFd = fs.openSync(profile, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+    }
+  } finally {
+    fs.closeSync(fd);
+    const entry = fs.lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+    if (entry && entry.dev === identity.dev && entry.ino === identity.ino) fs.unlinkSync(temporary);
+  }
 }
 
 export function isHostOwnerReady(state: {
@@ -233,10 +305,13 @@ type Disk = ReturnType<typeof openProfile>;
 function journal(disk: Disk) {
   const row = disk.read(intentFile);
   if (!row) return null;
-  if (row.version !== 1 || row.profile !== disk.identity || typeof row.sequence !== 'number' || !Number.isSafeInteger(row.sequence) || row.sequence < 1 || row.phase !== 'pending' ||
+  if (row.version !== 1 || !disk.matchesProfileIdentity(row.profile) || typeof row.sequence !== 'number' || !Number.isSafeInteger(row.sequence) || row.sequence < 1 || row.phase !== 'pending' ||
       !validOwner(row.from) || !validOwner(row.to) || row.from.mode === row.to.mode ||
       !(row.to.mode === 'local' || row.from.mode === 'local' && row.to.mode === 'signed-out')) unavailable();
-  if (row.localDatabase !== null && (typeof row.localDatabase !== 'string' || !/^\d+:\d+$/.test(row.localDatabase))) unavailable();
+  const validLocalDb = process.platform === 'win32'
+    ? typeof row.localDatabase === 'string' && /^\d+:\d+$/.test(row.localDatabase)
+    : typeof row.localDatabase === 'string' && (/^\d+\/\d+$/.test(row.localDatabase) || /^\d+:\d+$/.test(row.localDatabase));
+  if (row.localDatabase !== null && !validLocalDb) unavailable();
   return { from: row.from, to: row.to, localDatabase: row.localDatabase };
 }
 
@@ -291,12 +366,17 @@ export function createHostLocalMode<T>(ports: LocalModePorts<T>) {
           else unavailable();
         } else target = action === 'enter' ? local : signedOut;
         const localDatabase = disk.verifyLocalFiles(source.mode === 'local' || target.mode === 'local' && action === 'recover');
-        if (intent?.localDatabase && localDatabase !== intent.localDatabase) unavailable();
+        if (intent?.localDatabase) {
+          if (!localDatabase) unavailable();
+          const dbMatches = intent.localDatabase === localDatabase.persisted
+            || (process.platform !== 'win32' && intent.localDatabase === localDatabase.legacy);
+          if (!dbMatches) unavailable();
+        }
         if (target.mode === 'cloud') await ports.verifyCloudOwner(target.owner!, 'recover');
         if (source.mode === 'cloud' && action !== 'recover') await ports.verifyCloudOwner(source.owner!, 'cutover');
         function verifyFiles() {
           const db = disk.verifyLocalFiles(!!localDatabase);
-          if (localDatabase && db !== localDatabase) unavailable();
+          if (localDatabase && db?.live !== localDatabase.live) unavailable();
           check();
         }
         held ??= await ports.beginHostOwnerHandoff();
@@ -312,7 +392,15 @@ export function createHostLocalMode<T>(ports: LocalModePorts<T>) {
             persisted = source.mode;
           }
           retain = true;
-          disk.write(intentFile, { version: 1, sequence: source.generation + 1, phase: 'pending', from, to: target, profile: disk.identity, localDatabase }, original);
+          disk.write(intentFile, {
+            version: 1,
+            sequence: source.generation + 1,
+            phase: 'pending',
+            from,
+            to: target,
+            profile: disk.persistedProfileIdentity,
+            localDatabase: localDatabase?.persisted ?? null,
+          }, original);
         }
         retain = true;
         const stop = ports.boundary.begin();

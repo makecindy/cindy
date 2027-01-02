@@ -23,6 +23,7 @@ import {
   setSessionProvider,
 } from '../../maker-host/session-provider-store.js';
 import {
+  registerCodexScopedCustomProviderRoutes,
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
@@ -230,6 +231,45 @@ describe('applyRuntimeSetModelChange', () => {
 
     expect(result.closeSession).not.toHaveBeenCalled();
     expect(result.setModel).toHaveBeenCalledWith('a-alt-model', { providerId: 'provider-a' });
+  });
+
+  it('keeps one scoped-only dynamic identity across eligible Responses models without closing the session', async () => {
+    const routeA = imageGenerationRoutes[0]!;
+    const release = registerCodexScopedCustomProviderRoutes('scoped-proxy:1', imageGenerationRoutes);
+    try {
+      setCodexAppliedCustomProviderRoutes([]);
+      const sessionId = rememberSession('imagegen-scoped-same-provider');
+      setSessionProvider(sessionId, routeA.providerId);
+      const setModel = vi.fn(async () => {});
+      const closeSession = vi.fn(async () => {});
+      const maker: RuntimeSetModelMaker = {
+        getSession: () => ({
+          agentKind: 'codex',
+          remoteHostId: null,
+          codexProxyActive: true,
+          codexThreadModelProviderId: routeA.modelProviderId,
+          model: 'shared-model',
+          setModel,
+        }),
+        listActiveSessions: () => [
+          { id: sessionId, agentKind: 'codex', remoteHostId: null, isTurnRunning: () => false },
+        ],
+        closeSession,
+      };
+
+      const result = await applyRuntimeSetModelChange({
+        maker,
+        sessionId,
+        model: 'a-alt-model',
+        providerId: routeA.providerId,
+      });
+
+      expect(result).toMatchObject({ status: 'applied' });
+      expect(closeSession).not.toHaveBeenCalled();
+      expect(setModel).toHaveBeenCalledWith('a-alt-model', { providerId: routeA.providerId });
+    } finally {
+      release();
+    }
   });
 
   it('prioritizes a dynamic Provider identity rebuild over context-host preflight', async () => {
@@ -1534,6 +1574,43 @@ describe('applyRuntimeSetModelChange', () => {
     expect(closeSession).not.toHaveBeenCalled();
     expect(setModel).toHaveBeenCalledWith('grok-4.5', { providerId: 'xai' });
     expect(getSessionProvider(sessionId)).toBe('xai');
+  });
+
+  it('defers a forced Pi rebuild while the session is compacting', async () => {
+    const sessionId = rememberSession('runtime-set-model-pi-compacting');
+    setSessionProvider(sessionId, 'xd');
+    const setModel = vi.fn(async () => {});
+    const closeSession = vi.fn(async () => {});
+    const registerPendingCredentialSwitch = vi.fn();
+    const live = {
+      id: sessionId, agentKind: 'pi' as const, remoteHostId: null, model: 'gpt-6.3-astra',
+      isTurnRunning: () => false, isCompacting: () => true,
+      setModel,
+      previewModelSwitch: vi.fn(async () => ({ action: 'hot' as const,
+        targetContextWindow: 272_000, windowVerified: true })),
+    };
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => live,
+      listActiveSessions: () => [live],
+      closeSession,
+    };
+
+    await expect(applyRuntimeSetModelChange({
+      maker,
+      sessionId,
+      model: 'gpt-6.3-astra',
+      providerId: 'xd',
+      forceSessionRebuild: true,
+      registerPendingCredentialSwitch,
+    })).resolves.toEqual({ status: 'deferred' });
+
+    expect(closeSession).not.toHaveBeenCalled();
+    expect(setModel).not.toHaveBeenCalled();
+    expect(registerPendingCredentialSwitch).toHaveBeenCalledWith(sessionId, {
+      model: 'gpt-6.3-astra',
+      providerId: 'xd',
+      forceSessionRebuild: true,
+    });
   });
 
   it('defers a busy Pi proxy-identity switch until the turn boundary', async () => {

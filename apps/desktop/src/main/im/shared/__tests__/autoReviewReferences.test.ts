@@ -120,6 +120,26 @@ describe('read-only managed attachment paths', () => {
     });
   });
 
+  it('supports session-scoped cc-agent/images attachment paths while rejecting metadata, folder contents, and directories', () => {
+    const macSessionSvg =
+      '/home/xdanger/.config/Cindy/cc-agent/images/beb118ea-ed99-4b76-b6c3-588374638885/046e1625-4f74-4a25-bd0a-e863eea456b0-1798605140059.svg';
+    const winSessionPdf =
+      'C:\\Users\\alice\\AppData\\Roaming\\Cindy\\cc-agent\\images\\sess-1\\report.pdf';
+    const projected = projectAutoReviewUserReferences({
+      readOnlyAttachmentPaths: [
+        macSessionSvg,
+        winSessionPdf,
+        '/home/xdanger/.config/Cindy/cc-agent/images/sess-1/logo.svg.xdt-meta.json',
+        '/home/xdanger/.config/Cindy/cc-agent/images/sess-1/archive.zip.contents',
+        '/home/xdanger/.config/Cindy/cc-agent/images/sess-1',
+        '/home/xdanger/.config/Cindy/cc-agent/images/sess-1/../../local.db',
+      ],
+    });
+    expect(projected).toEqual({
+      readOnlyAttachmentPaths: [macSessionSvg, winSessionPdf],
+    });
+  });
+
   it('rejects directory roots, traversal, non-managed paths, and wire-supplied paths', () => {
     const projected = hookAutoReviewReferences(undefined, { images: 0, files: 1 }, [
       hookFile,

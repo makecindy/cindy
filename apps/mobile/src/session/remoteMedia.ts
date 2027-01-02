@@ -52,10 +52,12 @@ export interface MobileRemoteMediaFetchResult {
 export interface MobileRemoteMediaPresignResult {
   getUrl: string;
   expiresAt: string;
+  isAvailable?(): boolean;
   protectLocalFile?(): () => void;
 }
 
 export interface MobileResolvedRemoteMedia {
+  cachedOriginalFallback?: boolean;
   playbackPreview?: 'mobile' | 'compact';
   isAvailable?(): boolean;
   closeUnusedStream?(): void;
@@ -73,10 +75,14 @@ export interface MobileResolvedRemoteMedia {
 }
 
 export interface MobileRemoteMediaFetchOptions {
+  videoUploadRequested?: () => boolean;
+  metadataOnly?: boolean;
+  yieldsToReads?: boolean;
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
   adaptivePlayback?: boolean | 'stalled';
   originalImage?: boolean;
+  originalCacheMiss?: boolean;
   revalidate?: boolean;
   latest?: boolean;
   beforeFetch?: () => Promise<unknown>;
@@ -110,6 +116,7 @@ export interface MobileRemoteMediaResolveOptions {
   adaptivePlayback?: boolean | 'stalled';
   revalidate?: boolean;
   latest?: boolean;
+  yieldsToReads?: boolean;
   beforeFetch?: () => Promise<unknown>;
   onFileExportStart?: () => void;
   discardBackgroundOssKey?: (key: string) => void;
@@ -313,6 +320,7 @@ export async function resolveMobileRemoteMedia(
     ...(media.kind === 'video' && opts?.stream !== false ? { playback: true, ...(opts?.adaptivePlayback ? { adaptivePlayback: opts.adaptivePlayback } : {}) } : {}),
     ...(opts?.revalidate || media.kind === 'video' ? { revalidate: true } : {}),
     ...(opts?.latest ? { latest: true } : {}),
+    ...(opts?.yieldsToReads ? { yieldsToReads: true } : {}),
     ...(opts?.onFileExportStart ? { onFileExportStart: opts.onFileExportStart } : {}),
     ...(opts?.beforeFetch ? { beforeFetch: opts.beforeFetch } : {}),
     ...(stream === false && !opts?.thumbnail && !opts?.preview ? { retainBackground: async (result: MobileRemoteMediaFetchResult, isCurrent?: () => boolean) => {
@@ -385,7 +393,7 @@ export async function resolveMobileRemoteMedia(
       mimeType: fetched.mimeType,
     });
   }
-  const sourceVersion = media.kind === 'image' && !fetched.preview && validFileVersion(fetched.version)
+  const sourceVersion = media.kind === 'image' && validFileVersion(fetched.version)
     ? fetched.version
     : undefined;
   const local = peerMediaUri(fetched);
@@ -441,7 +449,12 @@ export async function resolveMobileRemoteMedia(
   }
   const signedMedia: MobileResolvedRemoteMedia = {
     url: signed.getUrl,
-    ...(isLocalAgentNetMediaReceipt(signed) ? { protectLocalFile: signed.protectLocalFile } : {}),
+    ...(isLocalAgentNetMediaReceipt(signed)
+      ? {
+          ...(signed.isAvailable ? { isAvailable: signed.isAvailable } : {}),
+          protectLocalFile: signed.protectLocalFile,
+        }
+      : {}),
     ossKey: fetched.ossKey,
     mimeType: fetched.mimeType,
     size: fetched.size,

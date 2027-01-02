@@ -46,6 +46,8 @@ import {
   retainWorkerProjection,
   revalidateActiveWorkerSettings,
   revalidateActiveWorkersProjection,
+  revalidateWorkersProjection,
+  subscribeAllWorkerProjections,
   subscribeWorkerProjections,
 } from '../workerProjectionStore';
 import {
@@ -237,6 +239,57 @@ describe('useWorkers / worker projection store', () => {
     act(() => release());
     expect(listRetainedWorkerProjections()).toEqual([]);
     expect(getAllWorkerProjectionVersion()).toBeGreaterThan(versionBeforeRelease);
+  });
+
+  it('tells all-lead subscribers about member changes but not about read status alone', async () => {
+    mocks.isRemoteSessionSticky.mockReturnValue(true);
+    mocks.listWorkersByLead.mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
+    const leadListener = vi.fn();
+    const allLeadsListener = vi.fn();
+    const offLead = subscribeWorkerProjections(['lead-remote'], leadListener);
+    const offAll = subscribeAllWorkerProjections(allLeadsListener);
+    const release = retainWorkerProjection('lead-remote');
+
+    await waitFor(() => expect(getWorkerProjectionSnapshot('lead-remote').workerStatus).toBe('failed'));
+    expect(leadListener).toHaveBeenCalledTimes(1);
+    expect(allLeadsListener).not.toHaveBeenCalled();
+
+    mocks.listWorkersByLead.mockResolvedValueOnce([workerRecord('worker-1', 'session-1', false, 'running')]);
+    await revalidateActiveWorkersProjection('lead-remote');
+    expect(leadListener).toHaveBeenCalledTimes(2);
+    expect(allLeadsListener).toHaveBeenCalledTimes(1);
+
+    mocks.listWorkersByLead.mockResolvedValueOnce([]);
+    await revalidateWorkersProjection('lead-remote');
+    expect(allLeadsListener).toHaveBeenCalledTimes(2);
+
+    offLead();
+    offAll();
+    release();
+  });
+
+  it('tells all-lead subscribers when a lead with known members is retained again', async () => {
+    mocks.isRemoteSessionSticky.mockReturnValue(true);
+    const members = [workerRecord('worker-1', 'session-1', false, 'running')];
+    mocks.listWorkersByLead.mockResolvedValueOnce(members);
+    const release = retainWorkerProjection('lead-returning');
+    await waitFor(() => expect(getWorkerProjectionSnapshot('lead-returning').workerStatus).toBe('applied'));
+    mocks.listWorkersByLead.mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
+    await revalidateWorkersProjection('lead-returning');
+    expect(getWorkerProjectionSnapshot('lead-returning').workerStatus).toBe('failed');
+    release();
+
+    const retainedLeads: string[][] = [];
+    const offAll = subscribeAllWorkerProjections(() => {
+      retainedLeads.push(listRetainedWorkerProjections().map(([leadSessionId]) => leadSessionId));
+    });
+    mocks.listWorkersByLead.mockResolvedValueOnce(members);
+    const releaseAgain = retainWorkerProjection('lead-returning');
+    await waitFor(() => expect(getWorkerProjectionSnapshot('lead-returning').workerStatus).toBe('applied'));
+    expect(retainedLeads).toEqual([['lead-returning']]);
+
+    offAll();
+    releaseAgain();
   });
 
   it('keeps projection owners when the lead collection is only reordered', async () => {

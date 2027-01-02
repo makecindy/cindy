@@ -31,6 +31,12 @@ private final class CindyIncomingShareUpdateBridge: @unchecked Sendable {
     }
   }
 
+  func clearPendingUpdate() {
+    lock.lock()
+    pendingUpdate = false
+    lock.unlock()
+  }
+
   func setObserver(_ handler: (() -> Void)?) {
     let shouldFlush: Bool
     lock.lock()
@@ -82,6 +88,16 @@ private final class OpenFileLifetime: @unchecked Sendable {
     if cancelImmediately {
       next?.cancel()
     }
+  }
+
+  func cancel() {
+    let activeCoordinator: NSFileCoordinator?
+    lock.lock()
+    expired = true
+    activeCoordinator = coordinator
+    coordinator = nil
+    lock.unlock()
+    activeCoordinator?.cancel()
   }
 
   func expire(on app: UIApplication) {
@@ -255,11 +271,19 @@ public final class CindyIncomingShareModule: Module {
     Function("rejectUnreadableSnapshot") { () throws -> Void in
       try IncomingShareSlot.rejectUnreadable()
     }
+    Function("cancelPendingImports") { () -> Void in
+      IncomingShareOpenFileGate.shared.invalidatePending()
+      CindyIncomingShareUpdateBridge.shared.clearPendingUpdate()
+      _ = IncomingShareOpenFileFailureNotice.shared.consume()
+    }
     Function("discardSnapshot") { (expected: String) throws -> Bool in try discard(expected, false, 150) }
     AsyncFunction("completeDiscardSnapshotAsync") { (expected: String) throws -> Bool in try completeDiscard(expected) }
       .runOnQueue(ioQueue)
     Function("consumeOpenFileFailure") { () -> Bool in
       IncomingShareOpenFileFailureNotice.shared.consume()
+    }
+    Function("consumeOpenFileFailureReason") { () -> String? in
+      IncomingShareOpenFileFailureNotice.shared.consumeReason()
     }
     Function("getShareContainerUri") { () -> String? in
       guard let group = try? self.group,
@@ -279,19 +303,26 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
     options: [UIApplication.OpenURLOptionsKey: Any] = [:]
   ) -> Bool {
     guard url.isFileURL else { return false }
+    let lifetime = OpenFileLifetime()
+    let importToken = IncomingShareOpenFileGate.shared.begin {
+      lifetime.cancel()
+    }
     guard let group = Bundle.main.object(forInfoDictionaryKey: "ExpoShareIntoAppGroupId") as? String,
           let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
       NSLog("[CindyShare] open file failed (missing_app_group)")
       Self.openFileQueue.async {
+        defer { importToken.finish() }
+        if importToken.isCancelled { return }
         IncomingShareOpenFileIntake.report(.failed("missing_app_group"), to: .shared) {
-          CindyIncomingShareUpdateBridge.shared.notifyUpdated()
+          if !importToken.isCancelled {
+            CindyIncomingShareUpdateBridge.shared.notifyUpdated()
+          }
         }
       }
       return true
     }
 
     let accessed = url.startAccessingSecurityScopedResource()
-    let lifetime = OpenFileLifetime()
     let task = app.beginBackgroundTask(withName: "CindyIncomingShareOpenFile") {
       lifetime.expire(on: app)
     }
@@ -307,8 +338,16 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
 
     Self.openFileQueue.async {
       defer {
+        importToken.finish()
         if accessed { url.stopAccessingSecurityScopedResource() }
         lifetime.endTask(on: app)
+      }
+      let isImportCancelled = {
+        lifetime.isExpired() || importToken.isCancelled
+      }
+      let checkImportCancellation = {
+        try lifetime.check()
+        try importToken.check()
       }
       let outcome = IncomingShareOpenFileIntake.importFile(
         from: url,
@@ -316,21 +355,30 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
         privateRoots: privateRoots,
         tempInboxDir: tempInboxURL,
         allowedInboxDir: inboxURL,
-        isCancelled: lifetime.isExpired,
+        isCancelled: isImportCancelled,
         onCoordinatorChange: lifetime.setCoordinator
       ) { encoded in
+        try checkImportCancellation()
         let snapshot = try IncomingShareSlot.makeSnapshot(encoded)
-        try IncomingShareSlot.withStorage(group: group, wait: true, checkCancellation: lifetime.check) { storage in
+        try IncomingShareSlot.withStorage(group: group, wait: true, checkCancellation: checkImportCancellation) { storage in
+          try checkImportCancellation()
           try storage.replace(with: snapshot)
+          if isImportCancelled() {
+            _ = try? storage.clear(snapshot)
+            throw POSIXError(.ECANCELED)
+          }
         }
       }
       if case .failed(let reason) = outcome {
         NSLog("[CindyShare] open file failed (%@)", reason)
       }
+      if importToken.isCancelled { return }
       IncomingShareOpenFileIntake.report(
         outcome, backgroundTimeExpired: lifetime.didBackgroundTimeEnd(), to: .shared
       ) {
-        CindyIncomingShareUpdateBridge.shared.notifyUpdated()
+        if !importToken.isCancelled {
+          CindyIncomingShareUpdateBridge.shared.notifyUpdated()
+        }
       }
     }
     return true

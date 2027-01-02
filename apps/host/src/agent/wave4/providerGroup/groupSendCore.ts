@@ -35,6 +35,7 @@ export interface ProviderGroupSendFacts {
   sdkSessionId?: string | null;
   resumeSessionId?: string | null;
   remoteHostId?: string | null;
+  agentDeviceId?: string | null;
 }
 
 export interface ProviderGroupSendClaim {

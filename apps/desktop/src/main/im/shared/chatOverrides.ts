@@ -1,12 +1,24 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readImDefaults as readImDefaultSettings } from './runtimePorts.js';
 import type { PermissionMode } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 
-import { IM_CHAT_DM_KEY, type ImChatRoute, type ImChatSettingsChannel } from '../../../shared/imChatSettings.js';
+import type { BotModelRoute } from '../../../shared/botModelChain.js';
+import {
+  IM_CHAT_DM_KEY,
+  isImChatSettingsChannel,
+  type ImChatRoute,
+  type ImChatSettingsChannel,
+} from '../../../shared/imChatSettings.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { createLogger } from '../../logger.js';
 import { imChatIdOfLane, imChatSettingsKeyOfLane } from './chatLanes.js';
-import { readImChatSettings } from './chatSettingsStore.js';
+import {
+  listImChatSettings,
+  readImChatSettings,
+  type StoredImChatSettings,
+} from './chatSettingsStore.js';
+import { imCompanionSettingsKey } from './guestGate.js';
 import {
   getImProjectPorts,
   imProjectDefaultsForDir,
@@ -16,6 +28,83 @@ import {
 import type { ImLaneProjectDefaults, ImLaneRouteOverride, ImSessionNamespace } from './types.js';
 
 const log = createLogger('im/chat-overrides');
+type ImModelSettings = Pick<StoredImChatSettings, 'route' | 'inheritedEffort'>;
+const companionImDmRouteOverride = new AsyncLocalStorage<ImModelSettings | null>();
+
+export function withCompanionImDmRouteOverride<T>(
+  settings: ImModelSettings | null,
+  run: () => Promise<T>,
+): Promise<T> {
+  return companionImDmRouteOverride.run(settings, run);
+}
+
+function imChatRouteToBotModelRoute(route: ImChatRoute): BotModelRoute {
+  return {
+    harness: route.agentKind === 'claude-code' ? 'claude' : route.agentKind,
+    model: route.model,
+    providerId: route.providerId,
+    agentDeviceId: route.agentDeviceId,
+    effort: route.effort,
+    fastMode: false,
+    ...(route.modelGroup ? { modelGroup: route.modelGroup } : {}),
+  };
+}
+
+function parseCompanionImRouteKey(
+  routeKey: string | null | undefined,
+): { channel: ImChatSettingsChannel; botContextId: string; chatId: string } | null {
+  if (!routeKey) return null;
+  const match = /^im:([a-z]+):/.exec(routeKey);
+  if (!match || !isImChatSettingsChannel(match[1])) return null;
+  const channel = match[1];
+  const rest = routeKey.slice(match[0].length);
+  const groupMarker = rest.indexOf(':g:');
+  if (groupMarker <= 0) return null;
+  const botContextId = rest.slice(0, groupMarker);
+  const groupPart = rest.slice(groupMarker + 3);
+  const topicMarker = groupPart.indexOf(':t:');
+  const chatId = topicMarker >= 0 ? groupPart.slice(0, topicMarker) : groupPart;
+  if (!chatId) return null;
+  return { channel, botContextId, chatId };
+}
+
+function readCompanionImChatEntryForLane(
+  botId: string,
+  routeKey: string | null | undefined,
+): StoredImChatSettings | null {
+  const parsed = parseCompanionImRouteKey(routeKey);
+  if (!parsed) return null;
+  const settingsBotId = imCompanionSettingsKey(parsed.botContextId, botId);
+  const direct = readImChatSettings(parsed.channel, settingsBotId, parsed.chatId);
+  if (direct) return direct;
+  if (parsed.channel === 'discord' && !parsed.chatId.includes('/')) {
+    const suffix = `/${parsed.chatId}`;
+    return listImChatSettings('discord', settingsBotId).find((item) => item.chatId.endsWith(suffix))?.settings ?? null;
+  }
+  return null;
+}
+
+export function readCompanionImChatModel(
+  botId: string,
+  role: string,
+  routeKey: string | null | undefined,
+) {
+  const settings = role === 'canonical' ? companionImDmRouteOverride.getStore()
+    : role === 'channel' ? readCompanionImChatEntryForLane(botId, routeKey) : null;
+  return {
+    route: settings?.route ? imChatRouteToBotModelRoute(settings.route) : null,
+    inheritedEffort: settings?.inheritedEffort,
+  };
+}
+
+export async function readCompanionImChatProjectDir(
+  botId: string,
+  routeKey: string | null | undefined,
+): Promise<string | null> {
+  const projectDir = readCompanionImChatEntryForLane(botId, routeKey)?.projectDir;
+  if (!projectDir) return null;
+  return (await liveImProjectDir(projectDir, `companion group ...${routeKey?.slice(-6) ?? ''}`)) ?? null;
+}
 
 export function imChatRouteOverride(
   channel: ImChatSettingsChannel,

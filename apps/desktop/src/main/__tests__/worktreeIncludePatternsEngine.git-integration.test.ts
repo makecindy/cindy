@@ -931,4 +931,32 @@ describe('includePatternsEngine directory pruning and streaming comparison', () 
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('copies and diffs included files when the destination root is the filesystem root', async () => {
+    const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-include-fs-root-')));
+    const baseRepo = path.join(tmpRoot, 'repo');
+    const destSubdir = path.join(tmpRoot, 'dest');
+    const fsRoot = path.parse(destSubdir).root;
+    const targetFile = path.join(destSubdir, 'app.env');
+    const rel = path.relative(fsRoot, targetFile).split(path.sep).join('/');
+    try {
+      fs.mkdirSync(path.dirname(path.join(baseRepo, rel)), { recursive: true });
+      fs.mkdirSync(destSubdir, { recursive: true });
+      fs.writeFileSync(path.join(baseRepo, rel), 'ROOT_OK=1\n');
+      fs.writeFileSync(path.join(baseRepo, '.xdtworktreeinclude'), `${rel}\n`);
+
+      await expect(copyWorktreeIncludeFiles(baseRepo, fsRoot, [rel])).resolves.toEqual([
+        { relpath: rel, status: 'copied' },
+      ]);
+      expect(fs.readFileSync(targetFile, 'utf8')).toBe('ROOT_OK=1\n');
+      await expect(listChangedWorktreeIncludeFiles(baseRepo, fsRoot)).resolves.toEqual([]);
+
+      fs.writeFileSync(targetFile, 'ROOT_OK=2\n');
+      await expect(listChangedWorktreeIncludeFiles(baseRepo, fsRoot)).resolves.toEqual([
+        { relpath: rel, reason: 'content-differs' },
+      ]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

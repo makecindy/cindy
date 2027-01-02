@@ -30,6 +30,7 @@ const mockState = vi.hoisted(() => ({
     _sessionInstanceId: string | undefined,
   ) => ({ ok: true as const })),
   capturedProvidersConfig: null as null | Record<string, unknown>,
+  capturedBreakerConfig: null as null | { limits?: { maxDelegationDepth?: number | (() => number) } },
   afterSelectCompanion: null as null | (() => void),
   invitationSession: null as null | { instanceId: string; stablePermissionModeState: { mode: string; generation: number } },
   invitationInput: null as null | { key: string; boundary: string; ownerInput?: boolean; accountScoped?: boolean; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
@@ -66,6 +67,7 @@ vi.mock('../../logger.js', () => ({
 
 vi.mock('../../maker-ipc/register.js', () => ({
   tryGetOrcaCollabService: () => mockState.collabService,
+  captureRemotePluginTaskOpener: () => null,
   captureSessionAgentRequest: async (_sessionId: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
   readLocalTaskQueuePaused: () => undefined,
   isSessionInTurn: () => false,
@@ -87,7 +89,10 @@ vi.mock('@cindy/mcps', async (importOriginal) => {
   return {
     resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
     createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
-    createSendToSessionCreateBreaker: actual.createSendToSessionCreateBreaker,
+    createSendToSessionCreateBreaker: vi.fn((options: Record<string, unknown>) => {
+      mockState.capturedBreakerConfig = options as { limits?: { maxDelegationDepth?: number | (() => number) } };
+      return actual.createSendToSessionCreateBreaker(options as never);
+    }),
     setSessionPathAuthorizer: vi.fn(),
     createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
       mockState.capturedProvidersConfig = config;
@@ -1573,6 +1578,317 @@ it('orca.readReport enforces collab service wrap, restricted-surface check, and 
     });
   } finally {
     mockState.collabService = null;
+    clearCurrentDbClient(db);
+    await db.dispose();
+    commitVolatileAppSession('signed-out');
+    userData.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('reads max delegation depth dynamically from agent resource settings for desktop creates', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-breaker-'));
+  let previous: string | null = null;
+  try {
+    previous = userDataPath.getUserDataDir();
+  } catch {}
+  userDataPath.configureUserDataDir(root);
+  try {
+    createDesktopMcpProviders({
+      botCapabilities,
+      getMakerMemoryManager: vi.fn(),
+      lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote: vi.fn(),
+    });
+    const readDepth = mockState.capturedBreakerConfig?.limits?.maxDelegationDepth;
+    expect(typeof readDepth).toBe('function');
+    const depth = readDepth as () => number;
+    const settingsFile = path.join(root, 'agent-resource-settings.json');
+    let stampSeconds = Math.floor(Date.now() / 1000) + 5;
+    const writeSettings = (value: unknown) => {
+      fs.writeFileSync(settingsFile, JSON.stringify(value));
+      const stamp = new Date(stampSeconds++ * 1000);
+      fs.utimesSync(settingsFile, stamp, stamp);
+    };
+    expect(depth()).toBe(4);
+    writeSettings({ maxDelegationDepth: 7 });
+    expect(depth()).toBe(7);
+    writeSettings({ maxDelegationDepth: 0 });
+    expect(depth()).toBe(0);
+    writeSettings({ maxDelegationDepth: 'invalid' });
+    expect(depth()).toBe(4);
+  } finally {
+    if (previous) userDataPath.configureUserDataDir(previous);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('detects live WeChat companion turns in Desktop scheduler.isWechatCaller without vendorOptions', () => {
+  createDesktopMcpProviders({
+    botCapabilities,
+    getMakerMemoryManager: vi.fn(),
+    lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => true, getPlugins: () => [] } as never,
+    invokeRemote: vi.fn(),
+  });
+  const scheduler = mockState.capturedProvidersConfig?.scheduler as
+    | { isWechatCaller?: (ctx: { agentKind: string; workingDir: string; sessionId?: string; sessionInstanceId?: string }) => boolean }
+    | undefined;
+  expect(scheduler?.isWechatCaller).toBeTypeOf('function');
+  const prevSession = mockState.invitationSession;
+  mockState.invitationSession = { instanceId: 'inst-live', stablePermissionModeState: { mode: 'auto', generation: 1 } };
+  const release = beginChannelToolScope({
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+    scope: {
+      channel: 'wechat',
+      botId: 'bot-1',
+      laneUserId: 'wx-peer',
+      chatId: 'wx-peer',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: true,
+    },
+  });
+  try {
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-live',
+    })).toBe(true);
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot',
+    })).toBe(true);
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-stale',
+    })).toBe(false);
+    release();
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-live',
+    })).toBe(false);
+  } finally {
+    release();
+    mockState.invitationSession = prevSession;
+  }
+});
+
+it('attaches callerPluginProviderId in Desktop taskModelSnapshot only for active ACP sessions', async () => {
+  const listAvailableModels = vi.fn(async () => ({
+    ok: true as const,
+    agentDeviceId: null,
+    pluginEngines: [
+      { providerId: 'acp-plugin:demo:engine', name: 'Demo', available: true, models: [{ id: 'default', label: 'Default' }] },
+    ],
+  }));
+  mockState.collabService = createCollabService({ listAvailableModels });
+  createDesktopMcpProviders({
+    botCapabilities,
+    getMakerMemoryManager: vi.fn(),
+    lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+    invokeRemote: vi.fn(),
+  });
+  const helper = mockState.capturedProvidersConfig?.xdtHelper as XdtHelperMcpDeps;
+  expect(helper.taskModelSnapshot).toBeTypeOf('function');
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-task-model-snapshot-'));
+  const userData = vi.spyOn(userDataPath, 'getUserDataDir').mockReturnValue(root);
+  commitVolatileAppSession('cloud', 'test-owner');
+  const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  setCurrentDbClient(db, 'test-owner');
+  const prevSession = mockState.invitationSession;
+  const prevInput = mockState.invitationInput;
+  mockState.invitationSession = { instanceId: 'inst-1', stablePermissionModeState: { mode: 'auto', generation: 1 } };
+  mockState.invitationInput = {
+    key: 'owner-input',
+    boundary: 'inst-1:1',
+    accountScoped: true,
+    ownerInput: true,
+    permission: { isCurrent: () => true, planModeEnabled: false, permissionMode: 'auto' },
+  };
+  try {
+    await db.exec(
+      'CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, permission_mode TEXT, plan_mode_enabled INTEGER, ' +
+      'title TEXT, user_send_at INTEGER, working_dir TEXT, worktree_path TEXT, project_dir TEXT, workspace_kind TEXT, ' +
+      'provider_id TEXT, cleared_at INTEGER, hidden_at INTEGER, archived_at INTEGER, remote_host_id TEXT, ' +
+      'agent_device_id TEXT, orca_role TEXT, orca_remote_lead TEXT, agent_kind TEXT, source TEXT, ' +
+      'side_chat_promoted INTEGER, model TEXT, effort TEXT, fast_mode TEXT, sdk_session_id TEXT, ' +
+      'last_turn_ended_at INTEGER, active_turn_started_at INTEGER, context_tokens INTEGER, scheduled_model_baseline TEXT)',
+    );
+    await db.exec('CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER)');
+    await db.exec(
+      "INSERT INTO sessions(id, status, source, working_dir, agent_kind, provider_id, model) " +
+      "VALUES ('acp-task','active','desktop','/repo','acp','acp-plugin:demo:engine','default'), " +
+      "('codex-task','active','desktop','/repo','codex','openai','gpt-5')",
+    );
+    const acpSnapshot = await helper.taskModelSnapshot!(
+      { agentKind: 'pi', workingDir: '/repo', sessionId: 'acp-task', sessionInstanceId: 'inst-1' },
+      'local',
+      'local',
+    );
+    expect(acpSnapshot).toMatchObject({
+      ok: true,
+      callerPluginProviderId: 'acp-plugin:demo:engine',
+    });
+
+    const codexSnapshot = await helper.taskModelSnapshot!(
+      { agentKind: 'codex', workingDir: '/repo', sessionId: 'codex-task', sessionInstanceId: 'inst-1' },
+      'local',
+      'local',
+    );
+    expect(codexSnapshot).toMatchObject({ ok: true });
+    expect('callerPluginProviderId' in codexSnapshot).toBe(false);
+  } finally {
+    mockState.invitationSession = prevSession;
+    mockState.invitationInput = prevInput;
+    clearCurrentDbClient(db);
+    await db.dispose();
+    commitVolatileAppSession('signed-out');
+    userData.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('auto-inherits matching ACP engine on remote send_to_session create and falls back when unsupported or overridden', async () => {
+  let supportsPlugin = true;
+  let remoteEngines: Array<{
+    providerId: string;
+    name: string;
+    available: boolean;
+    models: Array<{ id: string; label: string; efforts?: string[] }>;
+  }> = [
+    {
+      providerId: 'acp-plugin:_root__alpha:main',
+      name: 'Alpha',
+      available: true,
+      models: [
+        { id: 'default', label: 'Default' },
+        { id: 'alpha-pro', label: 'Alpha Pro', efforts: ['low', 'high'] },
+      ],
+    },
+  ];
+  const listAvailableModels = vi.fn(async () => ({
+    ok: true as const,
+    agentDeviceId: null,
+    pluginEngines: remoteEngines,
+  }));
+  const sentCreates: Array<Record<string, unknown>> = [];
+  const invokeRemote = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+    const wire = args[0] as { action?: string; sessionId?: string; create?: Record<string, unknown> };
+    if (wire.action === 'task-action-capability') {
+      return {
+        ok: true,
+        result: {
+          taskActionVersion: 1,
+          taskActionLease: 1,
+          ordinaryCreateVersion: 1,
+          ordinaryCreateAutoTitle: 1,
+          ...(supportsPlugin ? { ordinaryCreatePluginEngine: 1 } : {}),
+        },
+      };
+    }
+    sentCreates.push(wire.create ?? {});
+    return {
+      ok: true,
+      result: {
+        ok: true,
+        agentKind: (wire.create?.agentKind as string) ?? 'codex',
+        wakeKind: 'created',
+        targetSessionId: wire.sessionId,
+        targetTitle: 'Remote task',
+        targetLastUserSendAt: null,
+        workingDir: '/remote',
+        model: (wire.create?.model as string) ?? 'remote-default',
+        providerId: (wire.create?.providerId as string) ?? 'openai',
+        effort: (wire.create?.effort as string) ?? null,
+        fastMode: false,
+      },
+    };
+  });
+  mockState.collabService = createCollabService({ listAvailableModels });
+  createDesktopMcpProviders({
+    botCapabilities,
+    getMakerMemoryManager: vi.fn(),
+    lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+    invokeRemote,
+    historyRemote: {
+      captureAccess: () => () => undefined,
+      listDevices: vi.fn(async () => ({ devices: [] })),
+    } as never,
+  });
+  const helper = mockState.capturedProvidersConfig?.xdtHelper as XdtHelperMcpDeps;
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-remote-acp-inherit-'));
+  const userData = vi.spyOn(userDataPath, 'getUserDataDir').mockReturnValue(root);
+  commitVolatileAppSession('cloud', 'test-owner');
+  const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  setCurrentDbClient(db, 'test-owner');
+  try {
+    await db.exec(
+      'CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, permission_mode TEXT, plan_mode_enabled INTEGER, ' +
+      'title TEXT, user_send_at INTEGER, working_dir TEXT, worktree_path TEXT, project_dir TEXT, workspace_kind TEXT, ' +
+      'provider_id TEXT, cleared_at INTEGER, hidden_at INTEGER, archived_at INTEGER, remote_host_id TEXT, ' +
+      'agent_device_id TEXT, orca_role TEXT, orca_remote_lead TEXT, agent_kind TEXT, source TEXT, ' +
+      'side_chat_promoted INTEGER, model TEXT, effort TEXT, fast_mode TEXT, sdk_session_id TEXT, ' +
+      'last_turn_ended_at INTEGER, active_turn_started_at INTEGER, context_tokens INTEGER, scheduled_model_baseline TEXT, ' +
+      'created_by_session TEXT)',
+    );
+    await db.exec('CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER)');
+    await db.exec('CREATE TABLE bot_profiles(id TEXT PRIMARY KEY, display_name TEXT, status TEXT)');
+    await db.exec(
+      "INSERT INTO sessions(id, status, permission_mode, source, working_dir, agent_kind, provider_id, model, effort) " +
+      "VALUES ('acp-parent','active','auto','desktop','/repo','acp','acp-plugin:_ns__local__alpha:main','alpha-pro','high')",
+    );
+
+    const inherited = await helper.sendToSession!({
+      device: 'studio',
+      dispatcherSessionId: 'acp-parent',
+      message: 'Delegate remotely',
+    });
+    expect(inherited).toMatchObject({
+      ok: true,
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__alpha:main',
+      model: 'alpha-pro',
+      effort: 'high',
+    });
+    expect(sentCreates.at(-1)).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__alpha:main',
+      model: 'alpha-pro',
+      effort: 'high',
+    });
+
+    listAvailableModels.mockClear();
+    const overridden = await helper.sendToSession!({
+      device: 'studio',
+      dispatcherSessionId: 'acp-parent',
+      message: 'Use explicit built-in',
+      agentKind: 'codex',
+      model: 'gpt-5',
+    });
+    expect(overridden).toMatchObject({ ok: true, agentKind: 'codex', model: 'gpt-5' });
+    expect(listAvailableModels).not.toHaveBeenCalled();
+
+    supportsPlugin = false;
+    const legacy = await helper.sendToSession!({
+      device: 'studio',
+      dispatcherSessionId: 'acp-parent',
+      message: 'Legacy destination',
+    });
+    expect(legacy).toMatchObject({ ok: true, agentKind: 'codex', model: 'remote-default' });
+    expect(listAvailableModels).not.toHaveBeenCalled();
+
+    supportsPlugin = true;
+    remoteEngines = [];
+    const missing = await helper.sendToSession!({
+      device: 'studio',
+      dispatcherSessionId: 'acp-parent',
+      message: 'Engine missing on destination',
+    });
+    expect(missing).toMatchObject({ ok: true, agentKind: 'codex', model: 'remote-default' });
+    expect(sentCreates.at(-1)?.agentKind).toBeUndefined();
+  } finally {
     clearCurrentDbClient(db);
     await db.dispose();
     commitVolatileAppSession('signed-out');

@@ -57,7 +57,7 @@ export function normalizeCompanionModelRoute(value: unknown): CompanionModelRout
       model: record.model.trim(),
       providerId,
       effort: typeof record.effort === 'string' ? record.effort : '',
-      fastMode: false,
+      fastMode: record.fastMode === 'ultrafast' ? 'ultrafast' : record.fastMode === true,
       ...(agentDeviceId ? { agentDeviceId } : {}),
       ...(modelGroup ? { modelGroup } : {}),
     };

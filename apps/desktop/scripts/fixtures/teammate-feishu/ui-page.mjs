@@ -81,7 +81,8 @@ export default {
         await dialog.getByRole('button', { name: await ui.t('bots.channels.edit.save'), exact: true }).click();
         await page.getByText('New group', { exact: true }).waitFor();
         assert.equal(await page.getByText('Old group', { exact: true }).count(), 0);
-        assert.equal(await page.getByRole('radio', { name: await ui.t('bots.channels.groups.mode.always'), exact: true }).isVisible(), true);
+        await page.getByRole('button', { name: await ui.t('settings.imBot.chats.expandAria', { name: 'New group' }), exact: true }).click();
+        await page.getByRole('radio', { name: await ui.t('settings.imBot.chats.groupActivation.always'), exact: true }).waitFor({ state: 'visible' });
         await ui.capture('groups-refreshed');
       }
     }

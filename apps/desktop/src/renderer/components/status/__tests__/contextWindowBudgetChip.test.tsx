@@ -255,6 +255,38 @@ afterEach(() => {
 });
 
 describe('ContextWindowBudgetChip', () => {
+  it('shows the saved local route and reloads its saved window when the card reopens', async () => {
+    let budget = 436_000;
+    const getBounds = vi.fn(async (_sessionId: string, route?: unknown) => boundsView({
+      defaultWindow: 272_000,
+      maxWindow: 436_000,
+      defaultEffectiveWindow: route ? 272_000 : 436_000,
+      maxEffectiveWindow: 436_000,
+      budget: route ? null : budget,
+    }));
+    installElectronApi(getBounds);
+    mockUpdate.mockImplementation(async (_sessionId, patch) => {
+      budget = patch.contextWindowBudget;
+      return { id: SESSION_ID };
+    });
+    const { unmount } = renderChip({ model: 'gpt-6.3-astra', agentKind: 'codex', useSavedTaskRoute: true });
+    await openTierCard();
+    await waitFor(() => expect(tierTokens()).toEqual(['218000', '436000']));
+    expect(checkedOf(document, '436000')).toBe(true);
+    expect(document.querySelector('[data-context-window-options] > summary')?.textContent).toContain('436K');
+
+    fireEvent.click(document.querySelector('[role="radio"][data-token="218000"]')!);
+    await waitFor(() => expect(checkedOf(document, '218000')).toBe(true));
+    expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 218_000 });
+    await waitFor(() => expect(getBounds).toHaveBeenLastCalledWith(SESSION_ID, undefined));
+
+    unmount();
+    budget = 436_000;
+    renderChip({ model: 'gpt-6.3-astra', agentKind: 'codex', useSavedTaskRoute: true });
+    await openTierCard();
+    await waitFor(() => expect(checkedOf(document, '436000')).toBe(true));
+  });
+
   it.each([190_400, 244_800])('explains the native ceiling only when the task threshold reaches it: %i', async limit => {
     const codexContext = { contextWindow: 272_000, usableContextWindow: 258_400, autoCompactTokenLimit: limit };
     Object.assign(window.electronAPI.maker, { getModelContextLimit: vi.fn().mockResolvedValue({ codexContext }) });
@@ -456,6 +488,58 @@ describe('ContextWindowBudgetChip', () => {
     expect(screen.getByText('—')).toBeTruthy();
     expect(screen.queryByText('20%')).toBeNull();
   });
+
+  it('keeps draft ContextCapacityRing capped on Provider Share custom user providers while showing the peer override', () => {
+    const providers = {
+      providers: [{
+        id: 'basalt',
+        name: 'Basalt',
+        source: 'user',
+        agents: ['pi'],
+        auth: { method: 'apiKey' },
+        routing: { pi: {} },
+        models: {
+          pi: [{
+            id: 'Qwen3.8-FN-NVFP4-DQ6_K',
+            name: 'Qwen3.8',
+            contextWindow: 262_144,
+            contextWindowMax: 262_144,
+            contextWindowOverride: 524_288,
+            contextWindowVerified: true,
+            efforts: [],
+            defaultEffort: null,
+          }],
+        },
+      }],
+    } as unknown as React.ComponentProps<typeof ContextWindowBudgetChip>['providers'];
+
+    const shareView = render(
+      <ContextCapacityRing
+        contextTokens={262_144}
+        model="Qwen3.8-FN-NVFP4-DQ6_K"
+        providerId="basalt"
+        vendorKey="pi"
+        sdkContextWindow={0}
+        agentDeviceId="share:team"
+        providers={providers}
+      />,
+    );
+    expect(shareView.getByText('100%')).toBeTruthy();
+    shareView.unmount();
+
+    const peerView = render(
+      <ContextCapacityRing
+        contextTokens={262_144}
+        model="Qwen3.8-FN-NVFP4-DQ6_K"
+        providerId="basalt"
+        vendorKey="pi"
+        sdkContextWindow={0}
+        agentDeviceId="device-b"
+        providers={providers}
+      />,
+    );
+    expect(peerView.getByText('50%')).toBeTruthy();
+  });
   it('opens the current model settings from the expanded window controls without changing the task budget', async () => {
     renderChip({ providerId: 'xd', agentKind: 'cc' });
     await openTierCard();
@@ -605,18 +689,149 @@ describe('ContextWindowBudgetChip', () => {
     expect(screen.getByText('ccAgent.contextWindowBudget.readOnlyHint')).toBeTruthy();
   });
 
-  it('keeps the card right after its trigger so the bottom bar stays walkable', async () => {
-    renderChip();
-    const trigger = document.querySelector('[data-context-window-budget-chip]')!;
+  it('portals the card to document.body while keeping the bottom bar Tab-walkable', async () => {
+    render(
+      <div className="wallpaper-composer-zone">
+        <ContextWindowBudgetChip
+          sessionId={SESSION_ID}
+          contextTokens={0}
+          model="grok-4.6"
+          providerId="xd"
+          agentKind="cc"
+          providers={routeCatalog}
+        >
+          <span>12%</span>
+        </ContextWindowBudgetChip>
+        <button type="button" id="after-ctx-chip">next</button>
+      </div>,
+    );
+    const trigger = document.querySelector('[data-context-window-budget-chip]') as HTMLButtonElement;
+    const afterChip = document.getElementById('after-ctx-chip') as HTMLButtonElement;
     await openTierCard();
     const wrapper = document.querySelector('[data-radix-popper-content-wrapper]');
     expect(wrapper).not.toBeNull();
-    const host = wrapper!.parentElement!;
-    expect(host).not.toBe(document.body);
-    expect(host.className).toContain('contents');
-    expect(
-      trigger.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(wrapper!.parentElement).toBe(document.body);
+    expect(trigger.closest('.wallpaper-composer-zone')!.contains(wrapper)).toBe(false);
+
+    const card = wrapper!.querySelector('[role="dialog"]') as HTMLElement;
+    const tabbables = Array.from(
+      card.querySelectorAll<HTMLElement>('summary, button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+    );
+    expect(tabbables.length).toBeGreaterThan(0);
+
+    tabbables[0]!.focus();
+    fireEvent.keyDown(tabbables[0]!, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: 'Tab' });
+    expect(document.activeElement).toBe(tabbables[0]);
+
+    const last = tabbables[tabbables.length - 1]!;
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(document.activeElement).toBe(afterChip);
+  });
+
+  it('hands off Tab from the collapsed options summary to the control after the trigger', async () => {
+    render(
+      <div className="wallpaper-composer-zone">
+        <ContextWindowBudgetChip
+          sessionId={SESSION_ID}
+          contextTokens={0}
+          model="grok-4.6"
+          providerId="xd"
+          agentKind="cc"
+          providers={routeCatalog}
+        >
+          <span>12%</span>
+        </ContextWindowBudgetChip>
+        <button type="button" id="after-collapsed-ctx-chip">next</button>
+      </div>,
+    );
+    const trigger = document.querySelector('[data-context-window-budget-chip]') as HTMLButtonElement;
+    const afterChip = document.getElementById('after-collapsed-ctx-chip') as HTMLButtonElement;
+
+    fireEvent.click(trigger);
+    await waitFor(() => {
+      expect(document.querySelector('[data-context-window-options]')).not.toBeNull();
+    });
+    const details = document.querySelector('[data-context-window-options]') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+
+    const summary = details.querySelector('summary') as HTMLElement;
+    summary.tabIndex = 0;
+    summary.focus();
+    expect(document.activeElement).toBe(summary);
+
+    fireEvent.keyDown(summary, { key: 'Tab' });
+    expect(document.activeElement).toBe(afterChip);
+  });
+
+  it('forwards data-rsb-territory only when hosted inside the right sidebar pane', async () => {
+    const mainView = render(
+      <main data-panel-drag-root="chat-main">
+        <ContextWindowBudgetChip
+          sessionId={SESSION_ID}
+          contextTokens={0}
+          model="grok-4.6"
+          providerId="xd"
+          agentKind="cc"
+          providers={routeCatalog}
+        >
+          <span>12%</span>
+        </ContextWindowBudgetChip>
+      </main>,
+    );
+    fireEvent.click(mainView.container.querySelector('[data-context-window-budget-chip]')!);
+    await waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    });
+    expect(document.querySelector('[role="dialog"]')?.hasAttribute('data-rsb-territory')).toBe(false);
+    mainView.unmount();
+
+    const sidebarView = render(
+      <aside data-panel-drag-root="right-tabs">
+        <ContextWindowBudgetChip
+          sessionId={SESSION_ID}
+          contextTokens={0}
+          model="grok-4.6"
+          providerId="xd"
+          agentKind="cc"
+          providers={routeCatalog}
+        >
+          <span>12%</span>
+        </ContextWindowBudgetChip>
+      </aside>,
+    );
+    fireEvent.click(sidebarView.container.querySelector('[data-context-window-budget-chip]')!);
+    await waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    });
+    expect(document.querySelector('[role="dialog"]')?.hasAttribute('data-rsb-territory')).toBe(true);
+  });
+
+  it('closes the body-portaled card when ContextCapacityRing visible flips to false and stays closed on return', async () => {
+    const ring = (visible: boolean) => (
+      <ContextCapacityRing
+        visible={visible}
+        sessionId={SESSION_ID}
+        contextTokens={20_000}
+        model="grok-4.6"
+        providerId="xd"
+        vendorKey="cc"
+        sdkContextWindow={1_000_000}
+        providers={routeCatalog}
+      />
+    );
+    const view = render(ring(true));
+    await openTierCard();
+    expect(document.querySelector('[data-radix-popper-content-wrapper]')).not.toBeNull();
+
+    view.rerender(ring(false));
+    expect(document.querySelector('[data-radix-popper-content-wrapper]')).toBeNull();
+
+    view.rerender(ring(true));
+    expect(document.querySelector('[data-radix-popper-content-wrapper]')).toBeNull();
   });
 
   it('shows the saved tier percentage inside the ring details', async () => {
@@ -644,6 +859,78 @@ function chipText(): string {
     await waitFor(() => {
       expect(chipText()).toContain('optionPercent#{"percent":25}');
     });
+  });
+
+  it.each([true, false])('retains a local budget with only a cached window (saved route %s)', async (useSavedTaskRoute) => {
+    let budget: number | null = null;
+    const getBounds = vi.fn(async () => boundsView({
+      defaultWindow: null, budget, budgetCustomized: budget !== null,
+    }));
+    installElectronApi(getBounds);
+    mockUpdate.mockImplementation(async (_id, patch) => {
+      budget = patch.contextWindowBudget;
+    });
+    const ring = <ContextCapacityRing sessionId={SESSION_ID} model="grok-4.6" vendorKey="cc"
+      useSavedTaskRoute={useSavedTaskRoute} contextTokens={120_000} sdkContextWindow={1_000_000} />;
+    const view = render(ring);
+    const rows = await openTierCard();
+    expect(checkedOf(document, '1000000')).toBe(true);
+    getBounds.mockClear();
+    await act(async () => { fireEvent.click(rows.find((row) => row.dataset.token === '500000')!); });
+    expect(getBounds).toHaveBeenCalledTimes(1);
+    expect(getBounds).toHaveBeenCalledWith(SESSION_ID, useSavedTaskRoute ? undefined : {
+      agent: 'claude-code', providerId: null, model: 'grok-4.6',
+    });
+    expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 500_000 });
+    expect(checkedOf(document, '500000')).toBe(true);
+    expect(document.querySelector('[data-context-window-options] summary')?.textContent).toContain('500K');
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('12');
+
+    view.unmount();
+    render(ring);
+    const reopened = await openTierCard();
+    expect(checkedOf(document, '500000')).toBe(true);
+    expect(document.querySelector('[data-context-window-options] summary')?.textContent).toContain('500K');
+    getBounds.mockClear();
+    await act(async () => { fireEvent.click(reopened.find((row) => row.dataset.token === '1000000')!); });
+    expect(getBounds).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenLastCalledWith(SESSION_ID, { contextWindowBudget: null });
+    expect(checkedOf(document, '1000000')).toBe(true);
+    expect(document.querySelector('[data-context-window-options] summary')?.textContent).toContain('1M');
+  });
+
+  it('keeps the local budget separate from unverified limits and clamps it to the existing ceiling', async () => {
+    installElectronApi(vi.fn(async () => boundsView({
+      defaultWindow: null, budget: 900_000, budgetCustomized: true,
+      modelLimit: 2_000_000, defaultEffectiveWindow: 2_000_000, maxEffectiveWindow: 2_000_000,
+    })));
+    mockModelContextLimit.mockReturnValue({ limit: 600_000, isCustomized: true });
+    renderChip({ providers: null });
+    await openTierCard();
+    expect(tierTokens()).toEqual(['300000', '600000']);
+    expect(checkedOf(document, '600000')).toBe(true);
+  });
+
+  it.each([[500_000, false], [999, true], [Number.NaN, true], [500_000.25, true], [100_000_001, true]])(
+    'ignores an invalid local budget %s (customized %s) without model bounds',
+    async (budget, budgetCustomized) => {
+      installElectronApi(vi.fn(async () => boundsView({ defaultWindow: null, budget, budgetCustomized })));
+      renderChip({ providers: null });
+      await openTierCard();
+      expect(checkedOf(document, '1000000')).toBe(true);
+      expect(tierTokens()).toEqual(['250000', '500000', '1000000']);
+    },
+  );
+
+  it('does not infer a window from a saved local budget when the model cache is empty', async () => {
+    installElectronApi(vi.fn(async () => boundsView({
+      defaultWindow: null, budget: 500_000, budgetCustomized: true,
+    })));
+    mockGetModelsForVendor.mockReturnValue([]);
+    renderChip({ providers: null, details: 'Context usage' });
+    fireEvent.click(document.querySelector('[data-context-window-budget-chip]')!);
+    expect(await screen.findByText('Context usage')).toBeTruthy();
+    expect(document.querySelector('[data-context-window-options]')).toBeNull();
   });
 
   it('uses the model-level limit as the effective default when the catalog only has a fallback window', async () => {
@@ -1331,7 +1618,8 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     fireEvent.click(triggerB);
     expandWindowOptions();
     await waitFor(() => {
-      const tokens = [...shellB.container.querySelectorAll('[role=radio]')]
+      const popoverB = document.getElementById(triggerB.getAttribute('aria-controls')!);
+      const tokens = [...(popoverB?.querySelectorAll('[role=radio]') ?? [])]
         .map((el) => el.getAttribute('data-token'));
       expect(tokens).toContain('500000');
     });
@@ -1344,9 +1632,12 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     fireEvent.click(triggerC);
     expandWindowOptions();
     await waitFor(() => {
-      expect(checkedOf(shellC.container, '500000')).toBe(true);
+      const popoverC = document.getElementById(triggerC.getAttribute('aria-controls')!);
+      expect(popoverC).not.toBeNull();
+      expect(checkedOf(popoverC!, '500000')).toBe(true);
     });
-    expect(checkedOf(shellC.container, '1000000')).not.toBe(true);
+    const popoverC = document.getElementById(triggerC.getAttribute('aria-controls')!)!;
+    expect(checkedOf(popoverC, '1000000')).not.toBe(true);
   });
 
   it('a budget commit in one instance syncs the other instance for the same session', async () => {
@@ -1361,11 +1652,13 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     fireEvent.click(triggerA);
     expandWindowOptions();
     await waitFor(() => {
-      expect(shellA.container.querySelectorAll('[role=radio]').length).toBeGreaterThan(0);
+      const popoverA = document.getElementById(triggerA.getAttribute('aria-controls')!);
+      expect(popoverA?.querySelectorAll('[role=radio]').length ?? 0).toBeGreaterThan(0);
     });
 
     answer = boundsView({ budget: 500_000, budgetCustomized: true, defaultEffectiveWindow: 1_000_000 });
-    const fiveHundred = shellA.container.querySelector('[role="radio"][data-token="500000"]');
+    const popoverA = document.getElementById(triggerA.getAttribute('aria-controls')!)!;
+    const fiveHundred = popoverA.querySelector('[role="radio"][data-token="500000"]');
     expect(fiveHundred).not.toBeNull();
     fireEvent.click(fiveHundred!);
     await waitFor(() => {
@@ -1376,9 +1669,45 @@ describe('ContextWindowBudgetChip — Greptile 2026-10-17 三条 P2', () => {
     fireEvent.click(triggerB);
     expandWindowOptions();
     await waitFor(() => {
-      expect(checkedOf(shellB.container, '500000')).toBe(true);
+      const popoverB = document.getElementById(triggerB.getAttribute('aria-controls')!);
+      expect(popoverB).not.toBeNull();
+      expect(checkedOf(popoverB!, '500000')).toBe(true);
     });
-    expect(checkedOf(shellB.container, '1000000')).not.toBe(true);
+    const popoverB = document.getElementById(triggerB.getAttribute('aria-controls')!)!;
+    expect(checkedOf(popoverB, '1000000')).not.toBe(true);
+  });
+
+  it('does not steal focus back to the superseded trigger when another status card takes over', async () => {
+    installElectronApi(vi.fn(async () => boundsView({ budget: null, defaultEffectiveWindow: 1_000_000 })));
+    const shellA = render(<ContextWindowBudgetChip children={<span>12%</span>} sessionId={SESSION_ID} contextTokens={0}
+      model="grok-4.6" providerId="xd" agentKind="cc" providers={null} />);
+    const shellB = render(<ContextWindowBudgetChip children={<span>12%</span>} sessionId={SESSION_ID} contextTokens={0}
+      model="grok-4.6" providerId="xd" agentKind="cc" providers={null} />);
+
+    const triggerA = shellA.container.querySelector('[data-context-window-budget-chip]') as HTMLElement;
+    const triggerB = shellB.container.querySelector('[data-context-window-budget-chip]') as HTMLElement;
+
+    fireEvent.click(triggerA);
+    await waitFor(() => {
+      expect(document.getElementById(triggerA.getAttribute('aria-controls')!)).not.toBeNull();
+    });
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(triggerB);
+      });
+      expect(document.getElementById(triggerA.getAttribute('aria-controls')!)).toBeNull();
+      expect(document.getElementById(triggerB.getAttribute('aria-controls')!)).not.toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+      expect(document.activeElement).not.toBe(triggerA);
+      expect(document.getElementById(triggerB.getAttribute('aria-controls')!)).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

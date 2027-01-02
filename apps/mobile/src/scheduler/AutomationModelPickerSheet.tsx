@@ -362,6 +362,8 @@ export function AutomationModelPickerSheet({
                         ? t('models.pluginEngines.defaultModel')
                         : modelId),
                   ].filter(Boolean).join(' · ');
+                  const sameEngineModel = draft.agentKind === 'acp' && draft.providerId === selection.providerId
+                    && draft.model === modelId && (draft.modelAgentDeviceId || '') === (selection.deviceId || '');
                   onChange(
                     {
                       agentKind: 'acp',
@@ -370,7 +372,7 @@ export function AutomationModelPickerSheet({
                       model: modelId,
                       providerId: selection.providerId,
                       effort: selection.effort || '',
-                      fastMode: false,
+                      fastMode: sameEngineModel ? draft.fastMode : false,
                       modelGroup: null,
                     },
                     { modelName: modelLabel, routeName: null },

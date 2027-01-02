@@ -38,6 +38,7 @@ async function callSearch(
     getImages?: Parameters<typeof createGroupHistoryMcpServer>[0]['getImages'];
     readImage?: Parameters<typeof createGroupHistoryMcpServer>[0]['readImage'];
     compressInlineImage?: Parameters<typeof createGroupHistoryMcpServer>[0]['compressInlineImage'];
+    captureScopeGuard?: Parameters<typeof createGroupHistoryMcpServer>[0]['captureScopeGuard'];
   } = {},
 ) {
   const release = scope
@@ -75,7 +76,8 @@ async function callSearch(
     }),
     search,
     getImages: options.getImages,
-    readImage: options.readImage,
+    readImage: options.readImage ?? (async () => { throw new Error('unexpected image read'); }),
+    captureScopeGuard: options.captureScopeGuard,
     compressInlineImage: options.compressInlineImage,
   });
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
@@ -173,6 +175,22 @@ describe('cindy_group_history search permission boundary', () => {
     );
     expect(JSON.stringify(stale.result)).toContain('NO_ACTIVE_IM_SCOPE');
     expect(stale.search).not.toHaveBeenCalled();
+  });
+
+  it('a turn the launcher no longer allows cannot search, and hits found while it ends are not returned', async () => {
+    const scope = { access: 'lane', provider: LANE_A.provider, lane: LANE_A } as const;
+    const refused = await callSearch({ query: '历史' }, scope, {
+      captureScopeGuard: () => { throw new Error('held'); },
+    });
+    expect(JSON.stringify(refused.result)).toContain('PERMISSION_DENIED');
+    expect(refused.search).not.toHaveBeenCalled();
+
+    const ended = await callSearch({ query: '历史' }, scope, {
+      captureScopeGuard: () => () => { throw new Error('turn ended'); },
+    });
+    expect(ended.search).toHaveBeenCalledOnce();
+    expect(JSON.stringify(ended.result)).toContain('SCOPE_EXPIRED');
+    expect(JSON.stringify(ended.result)).not.toContain('正文');
   });
 
   it('把命中包进不可信栅栏, 正文自带的闭合标签与指令不能撬开边界', async () => {
@@ -342,6 +360,20 @@ describe('get_images tool', () => {
     expect(JSON.stringify(result)).toContain('SCOPE_EXPIRED');
     expect(result.content).not.toContainEqual(expect.objectContaining({ type: 'image' }));
   });
+  it('discards a download when the launcher withdraws the turn while it is awaiting bytes', async () => {
+    let allowed = true;
+    const { result } = await callSearch({ message_id: '42' }, scope, {
+      tool: 'get_images',
+      captureScopeGuard: () => () => { if (!allowed) throw new Error('held'); },
+      getImages: async () => ({ imageRefs: [ref] }),
+      readImage: async () => {
+        allowed = false;
+        return { data: 'aW1hZ2U=', mimeType: 'image/jpeg' };
+      },
+    });
+    expect(JSON.stringify(result)).toContain('SCOPE_EXPIRED');
+    expect(result.content).not.toContainEqual(expect.objectContaining({ type: 'image' }));
+  });
   it('discards a compressed image when its turn ends during compression', async () => {
     const { result } = await callSearch({ message_id: '42' }, scope, {
       tool: 'get_images',
@@ -360,7 +392,7 @@ describe('get_images tool', () => {
 describe('get_files tool', () => {
   const lane = { provider: 'feishu-personal:bot', chatId: 'oc_chat', threadId: 'omt_topic' };
   type ReadFiles = NonNullable<Parameters<typeof beginGroupHistoryAccess>[0]['scope']['readMessageFiles']>;
-  const call = (readMessageFiles: ReadFiles | undefined, options: { remoteHostId?: string } = {}) => callSearch(
+  const call = (readMessageFiles: ReadFiles | undefined, options: Pick<NonNullable<Parameters<typeof callSearch>[2]>, 'remoteHostId' | 'captureScopeGuard'> = {}) => callSearch(
     { message_id: 'om_file' },
     { access: 'lane', provider: lane.provider, lane, readMessageFiles },
     { tool: 'get_files', ...options },
@@ -407,13 +439,15 @@ describe('get_files tool', () => {
     expect(empty.result.isError).toBe(true);
   });
 
-  it('withholds paths when the turn ends during the download', () => withFiles(async (dir) => {
+  it.each(['its access is released', 'the launcher withdraws it'])('withholds paths when the turn ends during the download because %s', how => withFiles(async (dir) => {
     const file = path.join(dir, 'take.wav');
     await fs.writeFile(file, 'audio');
+    let allowed = true;
     const { result } = await call(async () => {
-      resetGroupHistoryAccessForTests();
+      if (how === 'its access is released') resetGroupHistoryAccessForTests();
+      else allowed = false;
       return { attachments: [{ kind: 'file', absPath: file, originalName: 'take.wav', mimeType: 'audio/wav' }], unsupported: [] };
-    });
+    }, { captureScopeGuard: () => () => { if (!allowed) throw new Error('held'); } });
     expect(textOf(result)).toContain('SCOPE_EXPIRED');
     expect(textOf(result)).not.toContain(dir);
   }));

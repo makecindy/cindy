@@ -4,6 +4,7 @@ import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
 import type { DesktopCcPrefs } from '../../index';
 
 const mocks = vi.hoisted(() => ({
+  isControlProjectRemoved: vi.fn(async (_directory: string) => false),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   bindingGet: vi.fn(),
   bindingAttach: vi.fn(),
@@ -28,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   wakeSessionInputAfterCredentialSwitch: vi.fn(),
   getPendingCredentialSwitchTarget: vi.fn(() => undefined),
   readModelRouteSnapshot: vi.fn(
-    async (): Promise<{ model: string; effort: string; providerId: string | null } | null> => null,
+    async (): Promise<{ model: string; effort: string; providerId: string | null; fastMode?: boolean } | null> => null,
   ),
   readPermissionMode: vi.fn(async () => 'auto'),
   updatePermissionMode: vi.fn(async () => {}),
@@ -61,6 +62,7 @@ vi.mock('../../../maker-host/model-route-guard-live', () => ({
 }));
 vi.mock('../../index', () => ({ getDesktopCcPrefs: mocks.getDesktopCcPrefs }));
 vi.mock('../controlProjects', () => ({
+  isControlProjectRemoved: mocks.isControlProjectRemoved,
   listProjectsForControl: vi.fn(async () => []),
   listSessionsForWorkspace: vi.fn(async () => []),
   readSessionTitle: vi.fn(async () => null),
@@ -1286,6 +1288,21 @@ describe('control:new 新建会话（非 threadScoped 分支 — feishu 实际�
     );
   });
 
+  it('卡片发出后项目被移除：不新建任务，卡片换成最新的项目列表', async () => {
+    const createSession = setupDesktopPrefs({
+      model: 'm', providerId: null, effort: 'high', permissionMode: 'auto', fastMode: false,
+    });
+    mocks.isControlProjectRemoved.mockResolvedValueOnce(true);
+    const im = makeIm();
+
+    await pressControlNew(im);
+
+    expect(mocks.isControlProjectRemoved).toHaveBeenLastCalledWith('E:/Cindy/cindy');
+    expect(createSession).not.toHaveBeenCalled();
+    expect(im.updateInteractiveCard).toHaveBeenCalledTimes(1);
+    expect(im.updateInteractiveCard).toHaveBeenCalledWith('ctr-new', expect.anything());
+  });
+
   it('feishu 私聊 /ctr：权限档保持 desktop 偏好', async () => {
     const createSession = setupDesktopPrefs({
       model: 'deepseek-v4-pro',
@@ -1382,7 +1399,7 @@ describe('ACP 插件引擎 IM 卡片模型准入与权限模式 (PR #12927 P2 �
       },
     } as unknown as IMCardActionEvent);
 
-    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith(PLUGIN_PROVIDER);
+    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith(PLUGIN_PROVIDER, 'gemini-4-neon');
     expect(mocks.updateModelEffort).not.toHaveBeenCalled();
     expect(live.setModel).not.toHaveBeenCalled();
     expect(mocks.markManualOverride).not.toHaveBeenCalled();
@@ -1390,6 +1407,35 @@ describe('ACP 插件引擎 IM 卡片模型准入与权限模式 (PR #12927 P2 �
       'model-card',
       expect.objectContaining({ body: expect.stringContaining('关闭') }),
     );
+  });
+
+  it.each([
+    { speeds: ['standard', 'fast'], expected: true },
+    { speeds: undefined, expected: false },
+  ])('keeps the task speed only where the picked ACP model offers it ($expected)', async ({ speeds, expected }) => {
+    mocks.readModelRouteSnapshot.mockResolvedValue({ model: 'a', effort: 'medium', providerId: PLUGIN_PROVIDER, fastMode: true });
+    let speed: boolean = false;
+    const live = {
+      agentKind: 'acp', setModel: vi.fn(async () => {}), setEffort: vi.fn(async () => {}),
+      getFastMode: () => speed, setFastMode: vi.fn(async (next: boolean) => { speed = next; }),
+    };
+    (turnRunner.getMakerSessionById as ReturnType<typeof vi.fn>).mockReturnValue(live);
+    mocks.listPluginEngineViewsForAdmission.mockResolvedValue([{
+      key: '_ns__local__agy-acp:agy', providerId: PLUGIN_PROVIDER, name: 'Engine', availability: { state: 'available' },
+      models: [{ id: 'b', displayName: 'B', ...(speeds ? { speeds } : {}) }],
+      permissionModes: [{ id: 'default', displayName: 'Default', description: '' }], defaultPermissionMode: 'default',
+    }]);
+    const im = makeIm();
+    let handler: ((e: IMCardActionEvent) => Promise<void>) | null = null;
+    (im.onCardAction as ReturnType<typeof vi.fn>).mockImplementation((cb) => { handler = cb; return () => {}; });
+    createCardActionHandler(adapter, cards, turnRunner)(im)();
+    await registeredHandler(handler)({
+      messageId: 'model-card', senderId: 'U_NEW', buttonId: 'model:pick',
+      payload: { sessionId: 'sess-acp', modelId: 'b', modelLabel: 'B', providerId: PLUGIN_PROVIDER },
+    } as unknown as IMCardActionEvent);
+    expect(live.setModel).toHaveBeenCalledWith('b', undefined);
+    expect(speed).toBe(expected);
+    expect(mocks.updateModelEffort).toHaveBeenLastCalledWith('sess-acp', 'b', '', undefined, expected);
   });
 
   it('keeps the ACP model with a localized notice when the local catalog cannot be confirmed', async () => {

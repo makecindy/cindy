@@ -4,11 +4,6 @@ import type { TFunction } from 'i18next';
 import { prStatusKey, type SessionPrRef } from '@cindy/maker-shared';
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import {
-  isTeammateOwnInboxTask,
-  parseTurnInboxPolicy,
-  taskInboxHandled,
-} from '@cindy/maker-shared/live-task-priority';
-import {
   classifyPartnerTaskList,
   type ClassifiedPartnerTask,
   type PartnerTaskBucket,
@@ -62,6 +57,7 @@ import { useBotDelegationRecords } from './botDelegationHistory';
 import { useBotGroupList } from './botGroupStore';
 import { useRemoteGroupAssistantSessionKeys } from './remoteGroupAssistantSessions';
 import {
+  isPartnerTaskSession,
   isSessionOwnedByExplicitPartner,
   matchesTaskCreators,
   parseQualifiedSessionRef,
@@ -113,7 +109,7 @@ export interface BotWorkspaceTasksSummary {
   working: BotWorkspaceTaskItem[];
   snoozed: BotWorkspaceTaskItem[];
   archived: BotWorkspaceTaskItem[];
-  silentTasks: BotWorkspaceTaskItem[];
+  channelTasks: BotWorkspaceTaskItem[];
   inboxCount: number;
   workingCount: number;
   snoozedCount: number;
@@ -320,25 +316,13 @@ export function classifyBotWorkspaceTasks(
   const working = shared.working.map(toDesktopItem);
   const snoozed = shared.snoozed.map(toDesktopItem);
   const archived = shared.archived.map(toDesktopItem);
-  const signalsBySession = new Map(inputs.map((input) => [input.session, input.signals]));
-  const silentTasks = shared.allTasks
-    .filter((classified) => {
-      const session = classified.session;
-      if (session.status !== 'active' || classified.bucket !== null || classified.inboxSection !== null) {
-        return false;
-      }
-      const signals = signalsBySession.get(session);
-      const turnInboxPolicy = signals?.turnInboxPolicy ?? parseTurnInboxPolicy(session.lastTurnInboxPolicy);
-      if (turnInboxPolicy !== 'silent') return false;
-      if (isTeammateOwnInboxTask(session)) return false;
-      if (signals?.projectMuted) return false;
-      return !(session.pinnedAt && taskInboxHandled(session));
-    })
-    .map(toDesktopItem);
   const allTasks = [...inbox, ...working, ...snoozed, ...archived,
     ...shared.allTasks.filter((item) => item.bucket === null).map(toDesktopItem)];
   const desktopItemBySession = new Map(allTasks.map((item) => [item.session, item]));
   const sidebarTasks = shared.sidebarTasks
+    .map((item) => desktopItemBySession.get(item.session))
+    .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
+  const channelTasks = shared.channelTasks
     .map((item) => desktopItemBySession.get(item.session))
     .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
 
@@ -349,7 +333,7 @@ export function classifyBotWorkspaceTasks(
     working,
     snoozed,
     archived,
-    silentTasks,
+    channelTasks,
     inboxCount: shared.inboxCount,
     workingCount: shared.workingCount,
     snoozedCount: shared.snoozedCount,
@@ -515,7 +499,7 @@ export function useBotWorkspaceData(
         .filter(
           (task) =>
             task.id !== bot.sessionId &&
-            isTaskListSession(task) &&
+            isPartnerTaskSession(task) &&
             (task.status === 'active' || task.status === 'archived') &&
             !groupOwnedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`) &&
             matchesTaskCreators(task, [creatorKey], creators),
@@ -648,7 +632,7 @@ export function useBotNestedTasksMap(
     () =>
       [...local, ...remote].filter(
         (task) =>
-          isTaskListSession(task) &&
+          isPartnerTaskSession(task) &&
           task.status === 'active' &&
           !excludedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`),
       ),

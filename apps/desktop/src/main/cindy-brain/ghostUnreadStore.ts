@@ -1,19 +1,15 @@
 import { assertGhostPrefsWritable, relocateGhostPreferenceMaps } from './ghostPreferenceRelocation.js';
 
-import { GHOST_BADGE_SUMMARY_MAX_CHARS } from '../../shared/ghost.js';
+import { GHOST_BADGE_SUMMARY_MAX_CHARS, type GhostUnreadEntry } from '../../shared/ghost.js';
 import { isGhostInstanceId } from '../../shared/pluginIdentity.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
-export interface GhostUnreadEntry {
-  ghostId: string;
-  summary?: string;
-  at: number;
-}
+export type { GhostUnreadEntry };
 
 interface GhostUnreadShape {
-  entries: Record<string, { summary?: string; at: number }>;
+  entries: Record<string, Omit<GhostUnreadEntry, 'ghostId'>>;
 }
 
 const MAX_UNREAD_ENTRIES = 200;
@@ -22,8 +18,8 @@ const log = desktopMakerLogger.child('ghost-unread');
 
 function toShape(entries: GhostUnreadEntry[]): GhostUnreadShape['entries'] {
   const shape: GhostUnreadShape['entries'] = {};
-  for (const entry of entries) {
-    shape[entry.ghostId] = { ...(entry.summary ? { summary: entry.summary } : {}), at: entry.at };
+  for (const { ghostId, ...entry } of entries) {
+    shape[ghostId] = entry;
   }
   return shape;
 }
@@ -57,14 +53,18 @@ export function normalizeGhostUnreadEntries(value: unknown): GhostUnreadEntry[] 
   for (const [ghostId, raw] of Object.entries(value as Record<string, unknown>)) {
     if (!isGhostInstanceId(ghostId)) continue;
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
-    const at = (raw as { at?: unknown }).at;
+    const { at, summary, needsAction } = raw as Record<string, unknown>;
     if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
-    const summary = (raw as { summary?: unknown }).summary;
     const keepSummary =
       typeof summary === 'string' &&
       summary.length > 0 &&
       summary.length <= GHOST_BADGE_SUMMARY_MAX_CHARS;
-    entries.push({ ghostId, ...(keepSummary ? { summary: summary as string } : {}), at });
+    entries.push({
+      ghostId,
+      ...(keepSummary ? { summary } : {}),
+      ...(needsAction === true ? { needsAction: true } : {}),
+      at,
+    });
   }
   entries.sort((a, b) => b.at - a.at);
   return entries.slice(0, MAX_UNREAD_ENTRIES);
@@ -91,11 +91,13 @@ export function markGhostUnread(
   ghostId: string,
   summary: string | undefined,
   at: number,
+  needsAction?: boolean,
 ): { entries: GhostUnreadEntry[]; evicted: string[] } {
   assertGhostPrefsWritable('ghost-unread.json');
   const result = applyGhostUnreadMark(loadGhostUnread(), {
     ghostId,
     ...(summary ? { summary } : {}),
+    ...(needsAction ? { needsAction: true } : {}),
     at,
   });
   persist(result.entries);

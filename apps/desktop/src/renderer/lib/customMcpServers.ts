@@ -1,6 +1,7 @@
 import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
 
-import type { CustomMcpConfig, CustomMcpListEntry, CustomMcpOAuthState } from '@/../shared/customMcp';
+import { MCP_TOOL_SCHEMA_INVALID, type CustomMcpConfig, type CustomMcpListEntry, type CustomMcpOAuthState } from '@/../shared/customMcp';
+import { extractIpcError } from '@/utils/ipcError';
 
 export type CustomMcpServerEntry = CustomMcpListEntry & { oauthState?: CustomMcpOAuthState };
 
@@ -20,12 +21,16 @@ export async function listCustomMcpServers(): Promise<CustomMcpServerEntry[]> {
 
 export async function authorizeCustomMcpServer(
   config: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>,
-): Promise<boolean> {
+): Promise<boolean | typeof MCP_TOOL_SCHEMA_INVALID> {
   const authorize = window.electronAPI.maker.authorizeCustomMcp;
   if (typeof authorize !== 'function') return false;
   try {
     return await authorize(config);
-  } catch {
+  } catch (error) {
+    const ipcError = extractIpcError(error);
+    if (ipcError?.code === 'PRECONDITION_FAILED' && ipcError.message === MCP_TOOL_SCHEMA_INVALID) {
+      return MCP_TOOL_SCHEMA_INVALID;
+    }
     return false;
   }
 }

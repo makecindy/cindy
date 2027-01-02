@@ -169,7 +169,7 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       companion: true,
       origin: { kind: 'im', channel: 'imessage', taskId: event.messageId },
     }),
-    turnPolicyOptionalForMode: mode => mode === 'bypassPermissions',
+    isCompanionBot: () => true,
     onUserMessagePersisted: async ({ userMessageId, persisted }) => {
       if (persisted && userMessageId) im.acknowledgeIncoming(userMessageId);
     },

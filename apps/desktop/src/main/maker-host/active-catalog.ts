@@ -191,6 +191,18 @@ let xdGatewayEmbeddingFallbackSuppressed = false;
 let xdGatewayPaymentRequiredRoutes = new Set<string>();
 let xdCodexAnthropicBridgeModelIds = new Set<string>();
 
+function readXdGatewayState() {
+  return {
+    models: xdGatewayModels,
+    realtimeVoiceDefaults: xdRealtimeVoiceDefaults,
+    authoritative: xdGatewayModelsAuthoritative,
+    embeddingFallbackSuppressed: xdGatewayEmbeddingFallbackSuppressed,
+    paymentRequiredRoutes: xdGatewayPaymentRequiredRoutes,
+  };
+}
+
+let settledXdGatewayState = readXdGatewayState();
+
 let anthropicModels: CatalogModel[] = [];
 
 let localOverrides: ModelCatalogOverrides = EMPTY_MODEL_CATALOG_OVERRIDES;
@@ -424,14 +436,14 @@ let effectiveRegistryMetaIndex: Map<string, RegistryMetaFields> | null = null;
 
 let revision = 0;
 
-let changedListener: ((nextRevision: number) => void) | null = null;
+let changedListener: ((nextRevision: number, remoteVisible: boolean) => void) | null = null;
 const catalogListeners = new Set<(nextRevision: number) => void>();
 
-function markChanged(): void {
+function markChanged(remoteVisible = true): void {
   merged = null;
   effectiveRegistryMetaIndex = null;
   revision += 1;
-  changedListener?.(revision);
+  changedListener?.(revision, remoteVisible);
   for (const listener of catalogListeners) {
     try {
       listener(revision);
@@ -1639,6 +1651,9 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
         if (target === undefined) {
           return model.supportsFastMode === true ? { ...model, supportsFastMode: false } : model;
         }
+        if (!members?.length && target && model.supportsFastMode !== false) {
+          return { ...model, fastModelId: target, supportsFastMode: undefined };
+        }
         return { ...model, fastModelId: target,
           supportsFastMode: model.supportsFastMode !== false && Boolean(target &&
             available.has(target.replace(/^xai\//, '')) &&
@@ -2088,6 +2103,10 @@ export function setDiscoveredProviderModels(
   markChanged();
 }
 
+export function hasXaiAccountModels(providerId: string): boolean {
+  return xaiAccountModels.has(providerId);
+}
+
 export function setXaiDiscoveredModels(models: readonly XaiDiscoveredModel[] | null, providerId = 'xai'): void {
   if (providerId !== 'xai') {
     if (models === null) xaiAccountModels.delete(providerId);
@@ -2130,8 +2149,9 @@ export function setXdGatewayModels(
     preservePaymentRequiredRoutes?: boolean;
     suppressEmbeddingFallback?: boolean;
     realtimeVoiceDefaults?: RealtimeVoiceDefaults | null;
+    remoteContentChanged?: boolean;
   },
-): void {
+): boolean {
   xdGatewayModels = [...models];
   if (options && 'realtimeVoiceDefaults' in options) {
     xdRealtimeVoiceDefaults = options.realtimeVoiceDefaults
@@ -2172,7 +2192,12 @@ export function setXdGatewayModels(
     );
   }
   xdCodexAnthropicBridgeModelIds = deriveXdCodexAnthropicBridgeModelIds(models);
-  markChanged();
+  const settled = readXdGatewayState();
+  const remoteVisible = options?.remoteContentChanged === true
+    || !isDeepStrictEqual(settledXdGatewayState, settled);
+  settledXdGatewayState = settled;
+  markChanged(remoteVisible);
+  return remoteVisible;
 }
 
 export function getXdGatewayModels(): readonly XdGatewayModelInfo[] {
@@ -2209,8 +2234,17 @@ export function markXdGatewayModelAccessUnknown(): void {
     const agent = model.agents?.[0];
     return agent !== undefined && isXdGatewaySilentSwitchTarget(model, agent);
   })) {
-    markChanged();
+    markChanged(false);
   }
+}
+
+export function isXdSilentSwitchPreviewSettled(
+  providerId: string,
+  agent: AgentKind,
+  modelId: string,
+): boolean {
+  return providerId === 'xd' && settledXdGatewayState.authoritative
+    && settledXdGatewayState.models.some(model => model.id === modelId && isXdGatewaySilentSwitchTarget(model, agent));
 }
 
 export function getActiveCatalogRevision(): number {
@@ -2218,7 +2252,7 @@ export function getActiveCatalogRevision(): number {
 }
 
 export function setActiveCatalogChangedListener(
-  listener: ((nextRevision: number) => void) | null,
+  listener: ((nextRevision: number, remoteVisible: boolean) => void) | null,
 ): void {
   changedListener = listener;
 }

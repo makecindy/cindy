@@ -19,6 +19,7 @@ import {
   retiredWriterPath, sharedRetirementBinder, withSharedRetirement,
 } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
 import { captureCutoverStartup, openProductionCutover } from './production-cutover.js';
+import { bootNamed } from '../test-support/boot-identity.js';
 import { admitHostProfile } from './handover-admission.js';
 import { openLinuxCutover } from './linux-production-cutover.js';
 
@@ -123,7 +124,7 @@ async function open(f: ReturnType<typeof fixture>) {
   const initial = await boot(first);
   try { await assert.rejects(admitHostProfile(f.profile, f.profile, initial.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
   finally { await initial.release(); }
-  return boot({ ...first, boot: { ...first.boot, boot: 'next-boot' }, quietSinceBoot: true });
+  return boot({ ...first, boot: { ...first.boot, boot: bootNamed('next-boot') }, quietSinceBoot: true });
 }
 
 function readReceipt(paths: ReturnType<typeof linuxCutoverPaths>) {

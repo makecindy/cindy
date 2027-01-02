@@ -90,23 +90,25 @@ export async function gpuCaptureStream(
   const resume = async (timeoutMs = 500): Promise<boolean> => {
     const active = () =>
       !stopped && alive() && canvas.isConnected && Boolean(track) && track.readyState !== 'ended';
-    if (!active()) return false;
+    if (!active() || heldFrameCount < 0) return false;
     const waitGeneration = ++swapGeneration;
     settleSwapWaiter();
-    if (heldFrameCount >= 0 && frameCount <= heldFrameCount) {
-      await new Promise<void>((resolve) => {
+    let receivedFrame = frameCount > heldFrameCount;
+    if (!receivedFrame) {
+      receivedFrame = await new Promise<boolean>((resolve) => {
         let timerId: ReturnType<typeof setTimeout> | undefined;
         const finish = () => {
           if (timerId !== undefined) clearTimeout(timerId);
           if (swapWaiter === finish) swapWaiter = null;
-          resolve();
+          resolve(frameCount > heldFrameCount);
         };
         swapWaiter = finish;
         timerId = setTimeout(finish, timeoutMs);
       });
     }
-    if (waitGeneration === swapGeneration) heldFrameCount = -1;
-    return active();
+    if (waitGeneration !== swapGeneration) return false;
+    heldFrameCount = -1;
+    return receivedFrame && active();
   };
   return { stream, stop, refresh, hold, resume };
 }

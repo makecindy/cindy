@@ -148,7 +148,15 @@ async function readAccount(
           throw new Error(response.error.message);
         }
         const result = plan === 'kimi' ? parseKimiAccountUsageResult(response.result) : parseOpenCodeGoAccountUsageResult(response.result);
-        if (result.status !== 'ready' || result.stale) return null;
+        if (result.status === 'ready' && result.stale) {
+          failed.push(key);
+          return null;
+        }
+        if (result.status === 'unavailable') {
+          if (result.error !== 'auth' && result.error !== 'no-credentials') failed.push(key);
+          return null;
+        }
+        if (result.status !== 'ready') return null;
         const source = plan === 'kimi' ? kimiSource(provider, result, deps.nowMs) : opencodeGoSource(provider, result, deps.nowMs);
         return { ...source, device, id: key, ...(agent ? { routingAgent: agent } : {}) };
       } catch (error) {
@@ -192,7 +200,11 @@ async function readRemotePluginEngineList(
   deviceId: string,
 ): Promise<{ ok: true; engines: PluginEngineView[] } | { ok: false }> {
   try {
-    const response = await deps.invoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+    const response = await deps.invoke(
+      deviceId,
+      PLUGIN_ENGINES_INVOKE.LIST,
+      deps.forceRefresh ? [{ includeIcons: false }] : [{ includeIcons: false, staleWhileRevalidate: true }],
+    );
     if (!response.ok) {
       if (response.error.code === 'CHANNEL_NOT_ALLOWED') return { ok: true, engines: [] };
       deps.onError?.(`remote:${deviceId}:plugin-engines`, new Error(response.error.message));

@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { guestPolicySkipped } from '../../shared/__tests__/guestPolicyProbe';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -163,8 +164,8 @@ describe('dingtalk teammate-owned connection', () => {
     expect(personalOwnerPolicy).toBeUndefined();
     expect(personalGuestPolicy).toBeDefined();
     expect(adapter.turnPermissionPolicyFor?.({ messageId: 'dm' } as IMMessageEvent)).toBeUndefined();
-    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!) ?? false).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', companionGuestPolicy!) ?? false).toBe(false);
+    expect(guestPolicySkipped(personal, 'dingtalk', 'bypassPermissions')).toBe(false);
+    expect(guestPolicySkipped(adapter, 'dingtalk', 'bypassPermissions')).toBe(false);
   });
 
   it('scopes channelToolScopeFor to verified owner identity and invalidates on connection or owner changes', () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import type { CompanionCloudSnapshot, CompanionTranscriptMessage } from '../../../shared/companionCloud';
@@ -188,8 +188,13 @@ export function useCompanionCloudScrollback(input: {
   messagesRef.current = messages;
   const epochRef = useRef(0);
 
-  useEffect(() => {
-    epochRef.current += 1;
+  const scope = useMemo(() => ({
+    eligible, botId: input.botId, sessionId: input.sessionId, clearedAtMs: input.clearedAtMs,
+  }), [eligible, input.botId, input.sessionId, input.clearedAtMs]);
+  const activeScope = useRef<typeof scope | null>(null);
+
+  useLayoutEffect(() => {
+    activeScope.current = scope;
     loadingRef.current = false;
     inFlightRef.current = null;
     exhaustedRef.current = false;
@@ -200,7 +205,11 @@ export function useCompanionCloudScrollback(input: {
     setLoading(false);
     setExhausted(false);
     setLoadFailed(false);
-  }, [eligible, input.botId, input.sessionId, input.clearedAtMs]);
+    return () => {
+      activeScope.current = null;
+      epochRef.current += 1;
+    };
+  }, [scope]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -216,7 +225,7 @@ export function useCompanionCloudScrollback(input: {
     stopWhen?: (state: { addedCount: number; oldestMs: number | null; foundTarget: boolean }) => boolean;
     targetClientId?: string;
   }): Promise<boolean> => {
-    if (!eligible || !input.botId) return false;
+    if (activeScope.current !== scope || !eligible || !input.botId) return false;
     if (loadingRef.current) return false;
     if (!options.forceRetry && (exhaustedRef.current || loadFailed)) return false;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) { setBrowserOffline(true); setLoadFailed(true); return false; }
@@ -299,7 +308,7 @@ export function useCompanionCloudScrollback(input: {
     })();
     inFlightRef.current = run;
     return run;
-  }, [eligible, input.botId, input.clearedAtMs, input.sessionId, loadFailed]);
+  }, [scope, eligible, input.botId, input.clearedAtMs, input.sessionId, loadFailed]);
 
   const loadMore = useCallback(() => fetchPages({ forceRetry: false }), [fetchPages]);
   const retry = useCallback(() => fetchPages({ forceRetry: true }), [fetchPages]);
@@ -316,7 +325,7 @@ export function useCompanionCloudScrollback(input: {
     });
   }, [eligible, fetchPages]);
   const loadUntilMessage = useCallback(async (targetClientId: string): Promise<boolean> => {
-    if (!targetClientId.startsWith(CLOUD_HISTORY_CLIENT_PREFIX)) return false;
+    if (activeScope.current !== scope || !targetClientId.startsWith(CLOUD_HISTORY_CLIENT_PREFIX)) return false;
     const hasLocally = () =>
       messagesRef.current.some((m) => m.clientId === targetClientId)
       || Boolean(input.sessionId && makerChatStore.getSnapshot(input.sessionId).messages.some((m) => m.clientId === targetClientId));
@@ -324,6 +333,7 @@ export function useCompanionCloudScrollback(input: {
     if (!eligible) return false;
     if (inFlightRef.current) {
       await inFlightRef.current;
+      if (activeScope.current !== scope) return false;
       if (hasLocally()) return true;
     }
     if (exhaustedRef.current) return false;
@@ -332,7 +342,7 @@ export function useCompanionCloudScrollback(input: {
       targetClientId,
       stopWhen: ({ foundTarget }) => foundTarget,
     });
-  }, [eligible, fetchPages, input.sessionId]);
+  }, [scope, eligible, fetchPages, input.sessionId]);
   const offlineNotice = eligible && !exhausted && (loadFailed || (!input.localHasMore && browserOffline));
   return {
     eligible,

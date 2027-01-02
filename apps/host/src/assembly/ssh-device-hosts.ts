@@ -2,6 +2,7 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { homedir } from 'node:os';
 import { SSH_ACCESS_CHANNEL, SSH_TUNNEL_CHANNEL } from '@cindy/device-link';
 import { generateOpenSshEd25519KeyPair } from '@cindy/maker-remote-ssh';
+import { probePinnedSshHost } from '@cindy/maker-remote-ssh/host-keys';
 import { createSshTunnelForwarders } from '../../../desktop/src/main/ssh-access/sshTunnelForwarder.js';
 import { probeSshBanner } from '../../../desktop/src/main/ssh-access/sshdProbe.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -115,7 +116,9 @@ export function wireSshDeviceHosts(s: Wave4SshServices, location?: Location) {
           assertWritePorts() { current(); management.assertCurrent(); },
           invoke: (id, request, validate) => invoke(id, SSH_ACCESS_CHANNEL, request, validate),
           generateKeyPair: generateOpenSshEd25519KeyPair,
-          probeAddress: (host, port) => probeSshBanner(port, { host }),
+          probeAddress: (host, port, fingerprint) => fingerprint
+            ? probePinnedSshHost(host, port, fingerprint)
+            : probeSshBanner(port, { host }),
           onChanged() {
             current();
             s.eventHub.publish({ type: 'plugin_push', channel: 'ssh-device-hosts:changed', payload: null,

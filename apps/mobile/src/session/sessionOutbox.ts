@@ -43,6 +43,13 @@ export function shouldHoldOutboxDispatchForConnection(
     || state.syncInProgress;
 }
 
+function canReachOutboxTarget(connection: MobileOutboxConnectionState): boolean {
+  return connection.relayOnline
+    && connection.targetAvailable !== false
+    && !connection.deviceUnresponsive
+    && !connection.autoRecoveringError;
+}
+
 export function hasActiveOutboxHandoff(
   records: readonly Pick<
     DurableOutboxRecord,
@@ -52,27 +59,53 @@ export function hasActiveOutboxHandoff(
   connection: MobileOutboxConnectionState,
   settledClientIds: ReadonlySet<string> | (() => ReadonlySet<string>),
 ): boolean {
-  if (
-    !connection.relayOnline
-    || connection.targetAvailable === false
-    || connection.deviceUnresponsive
-    || connection.autoRecoveringError
-  ) return false;
-  const group = records.filter((record) => record.deviceId === target.deviceId
-    && record.item.sessionId === target.sessionId
-    && record.cleanupOutcome === undefined);
+  if (!canReachOutboxTarget(connection)) return false;
+  const group = taskOutboxGroup(records, target);
   let settled: ReadonlySet<string> | undefined;
   for (const record of group) {
     if (!isDurableOutboxHandedOff(record) || record.cancelRequested) continue;
     settled ??= typeof settledClientIds === 'function' ? settledClientIds() : settledClientIds;
     if (!settled.has(record.item.clientId)) return true;
   }
+  return isOutboxHeadLeaving(group);
+}
+
+type OutboxHandoffRecord = Parameters<typeof hasActiveOutboxHandoff>[0][number];
+
+function isOutboxHeadLeaving(group: readonly OutboxHandoffRecord[]): boolean {
   const head = group.find((record) => !isDurableOutboxHandedOff(record));
   return !!head
     && (head.state === 'queued' || head.state === 'sending')
     && !head.error
     && !head.cancelRequested
     && !head.suspended;
+}
+
+function taskOutboxGroup<T extends OutboxHandoffRecord>(
+  records: readonly T[],
+  target: { deviceId: string; sessionId: string },
+): T[] {
+  return records.filter((record) => record.deviceId === target.deviceId
+    && record.item.sessionId === target.sessionId
+    && record.cleanupOutcome === undefined);
+}
+
+export function isOutboxMessageLeaving(
+  records: readonly OutboxHandoffRecord[],
+  target: { deviceId: string; sessionId: string },
+  connection: MobileOutboxConnectionState,
+): boolean {
+  return canReachOutboxTarget(connection) && isOutboxHeadLeaving(taskOutboxGroup(records, target));
+}
+
+export function unacknowledgedOutboxClientIds(
+  records: readonly OutboxHandoffRecord[],
+  target: { deviceId: string; sessionId: string },
+): string[] {
+  return taskOutboxGroup(records, target)
+    .filter((record) => !isDurableOutboxHandedOff(record) && record.state !== 'failed'
+      && !record.cancelRequested && !record.suspended)
+    .map((record) => record.item.clientId);
 }
 
 export function isSafelyUnsentOutboxEnqueueError(error: unknown): boolean {

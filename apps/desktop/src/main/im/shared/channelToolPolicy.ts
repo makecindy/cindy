@@ -1,4 +1,5 @@
 import type { TurnPermissionPolicy } from '@cindy/maker-core';
+import { isExternalAutoReviewRequester } from '@cindy/maker-shared/execution-policy';
 
 import {
   checkDestructiveToolCall,
@@ -209,9 +210,7 @@ export function isCindyMemoryToolCall(toolName: string, input: unknown): boolean
 export function isGuestTurnAuthority(
   context: TurnPermissionPolicy['autoReviewContext'] | undefined,
 ): boolean {
-  if (!context) return false;
-  return context.requesterAuthority === 'guest'
-    || (context.requesterAuthority === 'unknown' && context.source === 'group');
+  return isExternalAutoReviewRequester(context);
 }
 
 export function channelGuestForceConfirmToolCall(toolName: string, input: unknown): boolean {

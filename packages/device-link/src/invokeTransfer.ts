@@ -235,33 +235,71 @@ function decodeClock(): number {
   return globalThis.performance?.now?.() ?? Date.now();
 }
 
-export class InvokeResultCache {
+class CachedResultPool {
   private readonly entries = new Map<string, CachedResult>();
   private chars = 0;
+
+  get(key: string): CachedResult | undefined {
+    return this.entries.get(key);
+  }
+
+  forget(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.chars -= entry.text.length;
+    this.entries.delete(key);
+  }
+
+  remember(key: string, entry: CachedResult): void {
+    this.forget(key);
+    if (entry.text.length > MAX_CACHE_CHARS) return;
+    this.entries.set(key, entry);
+    this.chars += entry.text.length;
+    while (this.entries.size > MAX_CACHE_ENTRIES || this.chars > MAX_CACHE_CHARS) {
+      this.forget(this.entries.keys().next().value!);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.chars = 0;
+  }
+}
+
+interface CacheSlot {
+  pool: CachedResultPool;
+  key: string;
+}
+
+export class InvokeResultCache {
+  private readonly deltaListings = new CachedResultPool();
+  private readonly otherResults = new CachedResultPool();
   private epoch = 0;
 
   constructor(private readonly codec: DeviceLinkTransferCodec | undefined) {}
 
   prepare(dst: string, payload: InvokePayload, noResultCache = false): PreparedInvokeTransfer {
     const key = noResultCache ? null : cacheKey(dst, payload);
+    const isDeltaListing = isInvokeDeltaChannel(payload.channel);
+    const slot: CacheSlot | null = key ? { pool: isDeltaListing ? this.deltaListings : this.otherResults, key } : null;
     const epoch = this.epoch;
-    const cached = key ? this.entries.get(key) : undefined;
+    const cached = slot?.pool.get(slot.key);
     const transfer: InvokeTransferOptions = {};
     if (this.codec?.gunzipBase64) transfer.gzip = 1;
     if (cached && (cached.unverified ?? 0) < MAX_UNVERIFIED_DELTAS) transfer.ifNoneMatch = cached.tag;
-    if (key && transfer.gzip && isInvokeDeltaChannel(payload.channel)) transfer.delta = 1;
+    if (slot && transfer.gzip && isDeltaListing) transfer.delta = 1;
     const prepared = transfer.gzip || transfer.ifNoneMatch || transfer.delta ? { ...payload, transfer } : payload;
     const state = { deltaFailed: false };
     return {
       payload: prepared,
-      decode: (result, observe) => this.decode(key, epoch, cached, result, observe, state),
+      decode: (result, observe) => this.decode(slot, epoch, cached, result, observe, state),
       retryWithoutBase: () => state.deltaFailed,
     };
   }
 
   clear(): void {
-    this.entries.clear();
-    this.chars = 0;
+    this.deltaListings.clear();
+    this.otherResults.clear();
     this.epoch += 1;
   }
 
@@ -270,7 +308,7 @@ export class InvokeResultCache {
   }
 
   private decode(
-    key: string | null,
+    slot: CacheSlot | null,
     epoch: number,
     cached: CachedResult | undefined,
     result: InvokeResultPayload,
@@ -298,19 +336,19 @@ export class InvokeResultCache {
       try {
         observe?.({ inflateMs: inflatedAt - startedAt, parseMs: decodeClock() - inflatedAt });
       } catch { }
-      return this.finishDecode(key, epoch, transfer, text, value);
+      return this.finishDecode(slot, epoch, transfer, text, value);
     };
     if (transfer.notModified) {
       if (!cached || cached.tag !== transfer.tag) return failed(new Error('unexpected notModified'));
-      return this.finishDecodeParsed(parsed(cached.text), key, cached.unverified);
+      return this.finishDecodeParsed(parsed(cached.text), slot, cached.unverified);
     }
     if (transfer.delta) {
-      return this.decodeDelta(key, cached, transfer, (text, value, inflatedAt) => {
+      return this.decodeDelta(slot, cached, transfer, (text, value, inflatedAt) => {
         try {
           observe?.({ inflateMs: inflatedAt - startedAt, parseMs: decodeClock() - inflatedAt });
         } catch { }
         const unverified = this.codec?.contentTag ? 0 : (cached?.unverified ?? 0) + 1;
-        return this.finishDecode(key, epoch, transfer, text, value, unverified);
+        return this.finishDecode(slot, epoch, transfer, text, value, unverified);
       }, state);
     }
     if (typeof transfer.gzipBase64 === 'string') {
@@ -333,19 +371,19 @@ export class InvokeResultCache {
     } catch (err) {
       return failed(err);
     }
-    return this.finishDecode(key, epoch, transfer, text, result.result, this.codec?.contentTag ? 0 : 1);
+    return this.finishDecode(slot, epoch, transfer, text, result.result, this.codec?.contentTag ? 0 : 1);
   }
 
-  private finishDecodeParsed(result: InvokeResultPayload, key: string | null, unverified: number | undefined): InvokeResultPayload {
-    if (result.ok && key && unverified) {
-      const entry = this.entries.get(key);
+  private finishDecodeParsed(result: InvokeResultPayload, slot: CacheSlot | null, unverified: number | undefined): InvokeResultPayload {
+    if (result.ok && slot && unverified) {
+      const entry = slot.pool.get(slot.key);
       if (entry) entry.unverified = unverified;
     }
     return result;
   }
 
   private decodeDelta(
-    key: string | null,
+    slot: CacheSlot | null,
     cached: CachedResult | undefined,
     transfer: InvokeResultTransfer,
     finish: (text: string, value: unknown, inflatedAt: number) => InvokeResultPayload,
@@ -353,7 +391,7 @@ export class InvokeResultCache {
   ): InvokeResultPayload | Promise<InvokeResultPayload> {
     const delta = transfer.delta!;
     const failed = (err: unknown): InvokeResultPayload => {
-      if (key && this.entries.get(key) === cached) this.forget(key);
+      if (slot && slot.pool.get(slot.key) === cached) slot.pool.forget(slot.key);
       if (state) state.deltaFailed = true;
       return {
         ok: false,
@@ -399,45 +437,22 @@ export class InvokeResultCache {
     return rebuild(delta.patch);
   }
 
-  private forget(key: string): void {
-    const entry = this.entries.get(key);
-    if (!entry) return;
-    this.chars -= entry.text.length;
-    this.entries.delete(key);
-  }
-
   private finishDecode(
-    key: string | null,
+    slot: CacheSlot | null,
     epoch: number,
     transfer: InvokeResultTransfer,
     text: string,
     value: unknown,
     unverified = 0,
   ): InvokeResultPayload {
-    if (key && epoch === this.epoch) {
+    if (slot && epoch === this.epoch) {
       if (typeof transfer.tag === 'string' && transfer.tag.length <= MAX_TAG_CHARS) {
-        this.remember(key, { tag: transfer.tag, text, ...(unverified ? { unverified } : {}) });
+        slot.pool.remember(slot.key, { tag: transfer.tag, text, ...(unverified ? { unverified } : {}) });
       } else {
-        this.forget(key);
+        slot.pool.forget(slot.key);
       }
     }
     return { ok: true, result: value };
-  }
-
-  private remember(key: string, entry: CachedResult): void {
-    const previous = this.entries.get(key);
-    if (previous) {
-      this.chars -= previous.text.length;
-      this.entries.delete(key);
-    }
-    if (entry.text.length > MAX_CACHE_CHARS) return;
-    this.entries.set(key, entry);
-    this.chars += entry.text.length;
-    while (this.entries.size > MAX_CACHE_ENTRIES || this.chars > MAX_CACHE_CHARS) {
-      const [oldestKey, oldest] = this.entries.entries().next().value!;
-      this.chars -= oldest.text.length;
-      this.entries.delete(oldestKey);
-    }
   }
 }
 

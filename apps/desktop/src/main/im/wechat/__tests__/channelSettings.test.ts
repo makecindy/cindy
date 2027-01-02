@@ -14,6 +14,7 @@ import {
   writeWechatWorkingDir,
   writeWechatCompanionBinding,
   writeWechatSyncDesktopReplies,
+  writeWechatLongTaskProcessingNotice,
 } from '../channelSettings';
 
 let root = '';
@@ -164,6 +165,7 @@ describe('personal WeChat channel settings', () => {
       version: 1,
       workingDir: null,
       syncDesktopReplies: false,
+      longTaskProcessingNotice: true,
       workingDirAvailable: true,
     });
     expect(resolveWechatWorkingDir('bot-2', root)).toBe(
@@ -216,5 +218,63 @@ describe('personal WeChat desktop reply sync switch', () => {
     writeWechatSyncDesktopReplies(true, root);
     expect(() => writeWechatSyncDesktopReplies(false, root, undefined, snapshot)).toThrow('WECHAT_SETTINGS_CHANGED');
     expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(true);
+  });
+});
+
+describe('personal WeChat long-task processing notice switch', () => {
+  it('defaults to on for missing files, old files and non-boolean values', () => {
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(true);
+    fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({ version: 1, workingDir: null }));
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(true);
+    for (const invalid of ['no', 0, null, {}]) {
+      fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({
+        version: 1, workingDir: null, longTaskProcessingNotice: invalid,
+      }));
+      expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(true);
+    }
+    fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({
+      version: 1, workingDir: null, longTaskProcessingNotice: false,
+    }));
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(false);
+  });
+
+  it('persists the switch without dropping existing settings and rejects non-boolean updates', () => {
+    const selected = path.join(root, 'project');
+    fs.mkdirSync(selected);
+    writeWechatWorkingDir(selected, root);
+    writeWechatCompanionBinding('bot-cindy', root);
+    writeWechatSyncDesktopReplies(true, root);
+
+    const disabled = writeWechatLongTaskProcessingNotice(false, root);
+    expect(disabled.longTaskProcessingNotice).toBe(false);
+    expect(disabled.syncDesktopReplies).toBe(true);
+    expect(disabled.companionBotId).toBe('bot-cindy');
+    expect(disabled.workingDir).toBe(fs.realpathSync.native(selected).replace(/\\/g, '/'));
+
+    expect(writeWechatWorkingDir(selected, root).longTaskProcessingNotice).toBe(false);
+    expect(resetWechatWorkingDir(root).longTaskProcessingNotice).toBe(false);
+    expect(writeWechatCompanionBinding(null, root).longTaskProcessingNotice).toBe(false);
+    expect(writeWechatSyncDesktopReplies(false, root).longTaskProcessingNotice).toBe(false);
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(false);
+
+    expect(writeWechatLongTaskProcessingNotice(true, root).longTaskProcessingNotice).toBe(true);
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(true);
+    expect(() => writeWechatLongTaskProcessingNotice('no' as unknown as boolean, root))
+      .toThrow('WECHAT_LONG_TASK_PROCESSING_NOTICE_INVALID');
+  });
+
+  it('keeps the switch when resetting a working directory with no other stored settings', () => {
+    const onlyNotice = path.join(root, 'only-notice');
+    fs.mkdirSync(onlyNotice);
+    writeWechatLongTaskProcessingNotice(false, onlyNotice);
+    expect(resetWechatWorkingDir(onlyNotice).longTaskProcessingNotice).toBe(false);
+    expect(readWechatChannelSettings(onlyNotice).longTaskProcessingNotice).toBe(false);
+  });
+
+  it('rejects a stale snapshot when another window changes the switch first', () => {
+    const snapshot = captureWechatSettings(root);
+    writeWechatLongTaskProcessingNotice(false, root);
+    expect(() => writeWechatLongTaskProcessingNotice(true, root, undefined, snapshot)).toThrow('WECHAT_SETTINGS_CHANGED');
+    expect(readWechatChannelSettings(root).longTaskProcessingNotice).toBe(false);
   });
 });

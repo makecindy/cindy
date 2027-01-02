@@ -5,6 +5,7 @@ import {
   Feather,
   Gamepad2,
   Hash,
+  Joystick,
   MessageCircle,
   MessageSquare,
   Plus,
@@ -68,7 +69,7 @@ import {
 
 export { ConnectionLanes };
 
-type HandedOverApp = 'wechat' | 'feishu' | 'wecom' | 'dingtalk' | 'telegram' | 'slack' | 'discord' | 'x';
+type HandedOverApp = 'wechat' | 'feishu' | 'wecom' | 'dingtalk' | 'telegram' | 'slack' | 'discord' | 'taptap' | 'x';
 type PersonalHandedOverApp = 'wechat' | 'feishu' | 'wecom' | 'dingtalk' | 'telegram' | 'discord';
 
 const HANDED_OVER_ORDER: readonly HandedOverApp[] = [
@@ -79,6 +80,7 @@ const HANDED_OVER_ORDER: readonly HandedOverApp[] = [
   'telegram',
   'slack',
   'discord',
+  'taptap',
   'x',
 ];
 
@@ -90,6 +92,7 @@ const SETTINGS_APP_ICON: Record<HandedOverApp, LucideIcon> = {
   telegram: Send,
   slack: Hash,
   discord: Gamepad2,
+  taptap: Joystick,
   x: AtSign,
 };
 
@@ -229,7 +232,7 @@ function officialStatusFromHook(
 }
 
 function officialProviderDetails(
-  provider: 'telegram' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'x',
+  provider: 'telegram' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap' | 'x',
   view: Partial<ProviderHookView>,
 ): HandedOverDetails {
   const bindings = Array.isArray(view.bindings) ? view.bindings : [];
@@ -312,7 +315,7 @@ function useHandedOverSettingsApps(botId: string, enabled: boolean) {
         if (hookView?.companionBotId === botId) {
           officialDetails.slack = officialSlackDetails(hookView);
         }
-        for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const) {
+        for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap', 'x'] as const) {
           const view = hookView?.[provider] as Partial<ProviderHookView> | undefined;
           if (view?.companionBotId === botId) {
             officialDetails[provider] = officialProviderDetails(provider, view);

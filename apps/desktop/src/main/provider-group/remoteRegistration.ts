@@ -26,17 +26,22 @@ import { bindGroupFastPolicy } from './fastPolicyRuntime.js';
 import { createGroupContinuityRuntime } from './continuityRuntime.js';
 import { isGroupContinuityRequest } from '../../shared/providerGroupContinuity.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
+import { readHostProviderShareReserve } from '../device-link/providerShareReserveRuntime.js';
 import { readBoundSubscriptionBelowReserve } from '../subscription-accounts/runtime.js';
+import { isDesktopProviderGroupHostOwned } from './hostOwnedGroup.desktop.js';
+import { hostOwnedGroupWrite } from './hostOwnedGroupCore.js';
 
 export function registerProviderGroupRemoteHandler(options: { onGroupChanged?: (providerId: string) => void } = {}): void {
   const continuity = createGroupContinuityRuntime(readProviderRunningTurnsByProvider);
   setProviderGroupContinuityHandler((...args) => runDesktopProviderWork(() => continuity.handle(...args)));
   const deps: ProviderGroupRemoteHandlerDeps = {
     readBoundReserve(controller, request) {
+      const effectiveReserve = Math.max(request.reservePercent, readHostProviderShareReserve(request.providerId));
       return readBoundSubscriptionBelowReserve(
-        request.providerId, hostSessionIdFor(controller, request.sessionId), request.model, request.reservePercent,
+        request.providerId, hostSessionIdFor(controller, request.sessionId), request.model, effectiveReserve,
       );
     },
+    readLocalReservePercent: readHostProviderShareReserve,
     prepareContinuity: continuity.prepare,
     bindFastPolicy: bindGroupFastPolicy,
     scope: getProviderGroupOwnerScope,
@@ -47,8 +52,10 @@ export function registerProviderGroupRemoteHandler(options: { onGroupChanged?: (
       currentProviderPartyUsageStore().replaceReported(controller, sinceDay, rows),
     sessionGroup: readProviderGroupOfSession,
     rebalanceSuggestion: readProviderGroupRebalanceSuggestion,
-    rebalanceDecision: (...args) => withDesktopSubscriptionWriter(() => recordProviderGroupRebalanceDecision(...args)),
-    rebalancePreference: (...args) => withDesktopSubscriptionWriter(() => setProviderGroupRebalancePreference(...args)),
+    rebalanceDecision: hostOwnedGroupWrite(isDesktopProviderGroupHostOwned,
+      (...args: Parameters<typeof recordProviderGroupRebalanceDecision>) => withDesktopSubscriptionWriter(() => recordProviderGroupRebalanceDecision(...args))),
+    rebalancePreference: hostOwnedGroupWrite(isDesktopProviderGroupHostOwned,
+      (...args: Parameters<typeof setProviderGroupRebalancePreference>) => withDesktopSubscriptionWriter(() => setProviderGroupRebalancePreference(...args))),
   };
   setProviderGroupRemoteHandler({
     handle: (controller, raw) => runDesktopProviderWork(async () => {

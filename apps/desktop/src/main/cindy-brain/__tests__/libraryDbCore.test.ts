@@ -196,6 +196,65 @@ describe('libraryDbCore', () => {
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.code).toBe('DB_NOT_OPEN');
   });
+
+  it('readonlyOnly 依据编译后的语句只放行只读查询，写语句与无法判定的语句一律拦', async () => {
+    core.execStatement(dbPath, 'CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)', undefined);
+    core.execStatement(dbPath, 'INSERT INTO items (name) VALUES (?)', ['a']);
+
+    expect(core.execStatement(dbPath, 'SELECT name FROM items', undefined, { readonlyOnly: true }))
+      .toEqual({ ok: true, rows: [{ name: 'a' }] });
+    expect(core.execStatement(
+      dbPath,
+      'WITH cte AS (SELECT name FROM items) SELECT name FROM cte',
+      undefined,
+      { readonlyOnly: true },
+    )).toEqual({ ok: true, rows: [{ name: 'a' }] });
+
+    const nonReadonly = [
+      "INSERT INTO items (name) VALUES ('b')",
+      "INSERT INTO items (name) VALUES ('c') RETURNING name",
+      "UPDATE items SET name = 'x'",
+      'DELETE FROM items',
+      "WITH d AS (SELECT 'a' AS name) DELETE FROM items WHERE name IN (SELECT name FROM d)",
+      'REINDEX',
+      'ANALYZE',
+      'PRAGMA user_version = 1',
+      'SELECT 1; DELETE FROM items',
+      'SELECT * FROM missing_table',
+    ];
+    for (const sql of nonReadonly) {
+      expect(core.execStatement(dbPath, sql, undefined, { readonlyOnly: true }))
+        .toMatchObject({ ok: false, code: 'DB_WRITE_BLOCKED' });
+    }
+    expect(core.execStatement(path.join(tmp, 'unopened.sqlite'), 'SELECT 1', undefined, { readonlyOnly: true }))
+      .toMatchObject({ ok: false, code: 'DB_WRITE_BLOCKED' });
+    expect(fs.existsSync(path.join(tmp, 'unopened.sqlite'))).toBe(false);
+
+    const unknownReadonlyCtor = class {
+      pragma() { return undefined; }
+      exec() {}
+      close() {}
+      async backup() {}
+      transaction<T>(fn: () => T) { return fn; }
+      prepare() {
+        return {
+          reader: true,
+          run: () => ({ changes: 0, lastInsertRowid: 0 }),
+          get: () => undefined,
+          all: () => [],
+          iterate: function* () {},
+        };
+      }
+    } as unknown as SqliteDatabaseConstructor;
+    const unknownCore = createLibraryDbCore({ DatabaseCtor: unknownReadonlyCtor });
+    await unknownCore.openDatabase(dbPath);
+    expect(unknownCore.execStatement(dbPath, 'SELECT 1', undefined, { readonlyOnly: true }))
+      .toMatchObject({ ok: false, code: 'DB_WRITE_BLOCKED' });
+    unknownCore.closeAll();
+
+    expect(core.execStatement(dbPath, 'SELECT name FROM items', undefined))
+      .toEqual({ ok: true, rows: [{ name: 'a' }] });
+  });
 });
 
 describe('LibrarySqlService(进程内模式)', () => {

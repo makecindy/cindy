@@ -101,7 +101,7 @@ try {
       [source, simplified, dark, locale],
     );
     if (oldDiagram) await page.waitForFunction((svg) => !svg.isConnected, oldDiagram);
-    await page.waitForSelector(`${diagram} .nodes foreignObject`);
+    await page.waitForSelector(`${diagram} :is(.nodes foreignObject, .messageText)`);
   }
   async function copyCount(count) {
     await page.waitForFunction(
@@ -223,7 +223,7 @@ try {
         .getByRole('menuitem', { name: await label('chat.media.copyImage'), exact: true })
         .click();
       await copyCount(2);
-      await page.getByRole('menuitem').waitFor({ state: 'hidden' });
+      await page.locator('[role=menuitem]:visible').first().waitFor({ state: 'hidden' });
       await validatePng(diagram, 1);
       if (evidence && simplified) {
         const suffix = dark ? 'dark' : 'light';
@@ -251,6 +251,73 @@ try {
       await page.waitForFunction(() => document.body.style.overflow !== 'hidden');
     }
   }
+  async function openSavedDiagram(source, dark) {
+    await mount(false, dark, 'zh-CN', source);
+    await page.getByRole('button', { name: await label('chat.mermaid.zoom'), exact: true }).click();
+    await page.evaluate(() => {
+      window.savedDiagram = null;
+      window.electronAPI.saveMediaAs = async ({ url }) => {
+        window.savedDiagram = url;
+        return { canceled: false };
+      };
+    });
+    await page.getByRole('button', { name: await label('chat.media.saveAs'), exact: true }).click();
+    const url = await page.waitForFunction(() => window.savedDiagram);
+    const saved = await browser.newPage();
+    await saved.goto(await url.jsonValue());
+    return saved;
+  }
+  async function closeSavedDiagram(saved) {
+    await saved.close();
+    await page.keyboard.press('Escape');
+    await page.locator('[data-mermaid-lightbox-overlay]').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.body.style.overflow !== 'hidden');
+  }
+  for (const dark of [false, true]) {
+    const saved = await openSavedDiagram('flowchart TD\n A[Start] --> B{Ready?}', dark);
+    const diagramColors = (root) =>
+      root.evaluate((svg) => ({
+        fill: window.getComputedStyle(svg.querySelector('.decision')).fill,
+        stroke: window.getComputedStyle(svg.querySelector('.flowchart-link')).stroke,
+        text: window.getComputedStyle(svg.querySelector('.nodeLabel')).color,
+      }));
+    assert.deepEqual(
+      await diagramColors(saved.locator('svg.flowchart')),
+      await diagramColors(page.locator(diagram)),
+    );
+    await closeSavedDiagram(saved);
+  }
+  const sequence = 'sequenceDiagram\n Client->>Server: Request\n Server-->>Client: Response';
+  for (const dark of [true, false]) {
+    const saved = await openSavedDiagram(sequence, dark);
+    const preview = page.locator('[data-mermaid-lightbox-overlay] svg:has(.messageText)');
+    const sequenceColors = (root) =>
+      root.evaluate((svg) => ({
+        messages: [...svg.querySelectorAll('.messageText')].map((el) => ({
+          text: el.textContent,
+          fill: window.getComputedStyle(el).fill,
+        })),
+        lines: [...svg.querySelectorAll('.messageLine0, .messageLine1')].map(
+          (el) => window.getComputedStyle(el).stroke,
+        ),
+        arrow: window.getComputedStyle(svg.querySelector('marker path')).fill,
+        background: window.getComputedStyle(svg.parentElement ?? svg).backgroundColor,
+        viewBox: svg.getAttribute('viewBox'),
+        width: svg.getAttribute('width'),
+        height: svg.getAttribute('height'),
+      }));
+    const colors = await sequenceColors(saved.locator('svg'));
+    assert.equal(colors.messages.length, 2);
+    assert.equal(colors.lines.length, 2);
+    assert.deepEqual(colors, await sequenceColors(preview));
+    await closeSavedDiagram(saved);
+  }
+  const custom = await openSavedDiagram('---\nconfig:\n  theme: forest\n---\n' + sequence, true);
+  assert.equal(
+    await custom.locator('svg').evaluate((svg) => window.getComputedStyle(svg).backgroundColor),
+    'rgba(0, 0, 0, 0)',
+  );
+  await closeSavedDiagram(custom);
   for (const locale of ['zh-CN', 'zh-TW', 'en', 'ja', 'ko']) {
     await mount(true, false, locale);
     await page.evaluate(() => window.fixture.setRejectCopy(true));

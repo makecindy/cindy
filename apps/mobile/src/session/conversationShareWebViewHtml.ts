@@ -236,7 +236,7 @@ function buildMessageHtml(
     : [message.body];
   if (message.secondaryBody) texts.push(message.secondaryBody);
   const visibleTexts = texts.map((text) =>
-    conversationShareReadableBody(message, text),
+    conversationShareReadableBody(message, text, width),
   );
   if (
     visibleTexts.some((text) => redactSensitiveText(text) !== text) &&
@@ -244,7 +244,7 @@ function buildMessageHtml(
   ) {
     throw new Error("conversation-share-image-requires-svg");
   }
-  const readable = conversationShareReadableBody(message, message.body);
+  const readable = conversationShareReadableBody(message, message.body, width);
   if (readable !== redactSensitiveText(readable)) {
     message = { ...message, body: readable, richValues: undefined };
   }

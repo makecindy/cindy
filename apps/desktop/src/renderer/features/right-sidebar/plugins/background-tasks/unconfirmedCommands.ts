@@ -30,7 +30,7 @@ interface Query {
   toolName?: string;
 }
 
-function readReceiptTaskId(content: string): string | undefined {
+export function readReceiptTaskId(content: string): string | undefined {
   return backgroundBashResultIndicatesRunning('Bash', { run_in_background: true }, content)
     ? /\bID:\s+([\w-]+)/i.exec(content)?.[1]
     : undefined;

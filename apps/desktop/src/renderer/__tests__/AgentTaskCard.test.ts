@@ -60,7 +60,8 @@ const { stopAgentTaskForMock, reportStopFailureMock, canManageMock } = vi.hoiste
   ),
   reportStopFailureMock: vi.fn(),
 }));
-vi.mock('@/lib/makerTransport', () => ({
+vi.mock('@/lib/makerTransport', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/makerTransport')>()),
   isRemoteSessionSticky: (sessionId: string) => sessionId === 'remote-session',
   getWorkflowProgressFor: getWorkflowProgressForMock,
   readBackgroundTaskOutputTailFor: vi.fn().mockResolvedValue({ ok: false, reason: 'unavailable' }),

@@ -161,7 +161,7 @@ it('samples only real input on each UTC day and adds new eligible plugins withou
   vi.setSystemTime(Date.parse('2026-12-04T23:00:00Z'));
   queue.observeForegroundInput(read);
   queue.observeForegroundInput(read);
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(5_001);
   expect(read).toHaveBeenCalledOnce();
   expect(send.mock.calls[0]![1]).toMatchObject([{ pluginId: first.pluginId, day: '2026-12-04', kind: 'enabled' }]);
 
@@ -170,13 +170,13 @@ it('samples only real input on each UTC day and adds new eligible plugins withou
   await vi.advanceTimersByTimeAsync(1_000);
   expect(send).toHaveBeenCalledOnce();
   queue.observeForegroundInput(read);
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(5_001);
   expect(send.mock.calls[1]![1]).toMatchObject([{ pluginId: second.pluginId, day: '2026-12-04', kind: 'enabled' }]);
   vi.setSystemTime(Date.parse('2026-12-05T00:00:00Z'));
   await vi.advanceTimersByTimeAsync(1_000);
   expect(send).toHaveBeenCalledTimes(2);
   queue.observeForegroundInput(read);
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(5_001);
   expect(send.mock.calls[2]![1]).toMatchObject([
     { pluginId: first.pluginId, releaseId: 'new-release', day: '2026-12-05', kind: 'enabled' },
     { pluginId: second.pluginId, day: '2026-12-05', kind: 'enabled' },
@@ -221,7 +221,7 @@ it.each(['ledger', 'manifest'] as const)('retries an unreadable %s on the next i
 
     unavailable = false;
     queue.observeForegroundInput(read);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(5_001);
     expect(send.mock.calls[1]?.[1]).toMatchObject([{ releaseId: 'sample-release', kind: 'enabled' }]);
     expect(queue.needsEnabledSample()).toBe(false);
     expect(readManifest).not.toHaveBeenCalledWith(ownCopy.dir, expect.any(Number));
@@ -235,22 +235,34 @@ it('negotiates before sending and freezes a retry without mixing newly committed
   supports.mockResolvedValueOnce(false);
   const admission = queue.admitInstallation()!;
   queue.add(admission, target, 'old-server', dayStart, { kind: 'install', installSource: 'market_search' });
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(5_001);
   expect(send).not.toHaveBeenCalled();
 
   send.mockRejectedValueOnce(Object.assign(new Error('limited'), { statusCode: 429, retryAt: dayStart + 90_000 }));
   queue.add(admission, target, 'release', dayStart, { kind: 'install', installSource: 'market_detail_related' });
-  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(5_001);
   const rows = send.mock.calls[0]![1];
   expect(rows).toEqual([{
     eventId: expect.any(String), pluginId: target.pluginId, releaseId: 'release',
     day: '2026-12-04', kind: 'install', installSource: 'market_detail_related',
   }]);
   queue.add(queue.admit()!, target, 'release', dayStart, { kind: 'uninstall' });
-  await vi.advanceTimersByTimeAsync(89_999);
+  await vi.advanceTimersByTimeAsync(85_000);
   expect(send.mock.calls[1]![1]).toEqual(rows);
-  await vi.advanceTimersByTimeAsync(1000);
+  await vi.advanceTimersByTimeAsync(5_001);
   expect(send.mock.calls[2]![1]).toMatchObject([{ kind: 'uninstall' }]);
+});
+
+it('discards pending operations if the first send observes a different signed-in realm', async () => {
+  const { queue, send, supports, setScope } = harness();
+  queue.add(queue.admitInstallation()!, target, 'old', dayStart, { kind: 'install', installSource: 'market_search' });
+  setScope('cn');
+  await vi.advanceTimersByTimeAsync(5_001);
+  expect(supports).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  queue.add(queue.admitInstallation()!, target, 'new', dayStart, { kind: 'install', installSource: 'market_search' });
+  await vi.advanceTimersByTimeAsync(5_001);
+  expect(send.mock.calls.map(([, rows]) => rows.map(row => row.releaseId))).toEqual([['new']]);
 });
 
 it('cancels an active batch and discards consent- and realm-stale events', async () => {
@@ -262,7 +274,7 @@ it('cancels an active batch and discards consent- and realm-stale events', async
     throw new Error('unreachable');
   });
   queue.add(admission, target, 'old', dayStart, { kind: 'disable' });
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(5_001);
   queue.add(admission, target, 'queued', dayStart, { kind: 'uninstall' });
   queue.invalidate();
   expect(send.mock.calls[0]?.[2].aborted).toBe(true);
@@ -270,7 +282,7 @@ it('cancels an active batch and discards consent- and realm-stale events', async
   setScope('cn');
   const nextAdmission = queue.admit()!;
   queue.add(nextAdmission, target, 'current', dayStart, { kind: 'enabled' });
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(5_001);
   expect(send.mock.calls.map(([, rows]) => rows.map(row => row.releaseId))).toEqual([['old'], ['current']]);
 });
 
@@ -307,7 +319,7 @@ it('fits the exact serialized event envelope within the shared item and byte lim
   for (let index = 0; index < 205; index++) {
     queue.add(admission, target, String(index).padEnd(128, '\u0001'), dayStart, { kind: 'install', installSource: 'market_list' });
   }
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(20_000);
   expect(send.mock.calls.flatMap(([, rows]) => rows)).toHaveLength(205);
   for (const [, rows] of send.mock.calls) {
     expect(rows.length).toBeLessThanOrEqual(100);

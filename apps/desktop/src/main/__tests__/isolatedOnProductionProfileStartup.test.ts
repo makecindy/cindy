@@ -17,7 +17,7 @@ describe('isolated-on-production-profile startup refuse', () => {
       'const message = recoveryMessage(error, t);',
       'stderr.write(`[cindy] ${message}\\n`);',
       "dialog.showErrorBox('Cindy', message);",
-      'exit(1);',
+      'abort(1);',
     ].join(' '));
     expect(acquire).not.toContain('error.message');
     expect(entry).toMatch(/prepareCindyVersionStartup\(acquireStartupProfile\)[\s\S]+?acquireStartupProfile\(devFlags\.userDataDirOverride \?\? app\.getPath\('userData'\)\)/);
