@@ -9369,9 +9369,12 @@ describe('native account assignment on the executing computer', () => {
         await expect(acquire({ accountId: 'default' })).rejects.toThrow(/belowReserve/);
       });
 
-      it('opens the reserve in the last 24 hours, but not the limit set for sharing', async () => {
+      it('opens the reserve evenly over the last 24 hours, but not the limit set for sharing', async () => {
         used = { default: 85, second: 85 };
         resetInHours = 24;
+        await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 0)).resolves.toBe('belowReserve');
+        now += 12 * hour * 1000;
+        resetInHours = 12;
         await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 0)).resolves.toBeNull();
         await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 20)).resolves.toBe('belowReserve');
         h.pools.anthropic!.accounts[0]!.reserveUntilReset = true;

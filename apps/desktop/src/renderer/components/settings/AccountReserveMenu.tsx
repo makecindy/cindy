@@ -68,7 +68,7 @@ export function AccountReserveMenu({ name, percent, untilReset, disabled, onChan
         <ShieldCheck size={18} className="mr-2.5" />
         {t('subscriptionAccounts.reserve.menu')}
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent sideOffset={Math.min(0, window.innerWidth - MENUS_SIDE_BY_SIDE_PX)}>
+      <DropdownMenuSubContent className="max-w-64" sideOffset={Math.min(0, window.innerWidth - MENUS_SIDE_BY_SIDE_PX)}>
         <DropdownMenuRadioGroup
           value={isPreset ? String(percent) : CUSTOM}
           onValueChange={(value) => { if (value !== CUSTOM) onChange({ reservePercent: Number(value) }); }}

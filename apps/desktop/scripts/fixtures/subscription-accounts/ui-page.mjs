@@ -260,6 +260,11 @@ export default {
       const autoRelease = page.getByRole('menuitemcheckbox', { name: await ui.t('subscriptionAccounts.reserve.autoRelease'), exact: true });
       await autoRelease.waitFor();
       assert.equal(await autoRelease.getAttribute('aria-checked'), 'true');
+      assert.equal(await autoRelease.evaluate(element => {
+        const menu = element.closest('[role="menu"]');
+        const { left, right } = menu.getBoundingClientRect();
+        return left >= 0 && right <= window.innerWidth && menu.scrollWidth <= menu.clientWidth;
+      }), true);
       assert.equal(await page.getByRole('menuitemradio', { name: '20%', exact: true }).getAttribute('aria-checked'), 'true');
       await ui.capture('menu');
       await page.getByRole('menuitemradio', { name: await ui.t('subscriptionAccounts.reserve.custom'), exact: true }).click();

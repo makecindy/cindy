@@ -16,6 +16,7 @@ import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import { modelSelectionCapabilityReader } from '@/session/modelSelectionCapabilities';
 import { parseHostModelGroupSwitchOffer, type HostModelGroupSwitchOffer } from '@/session/hostModelGroups';
 import * as remoteCatalogs from '@/session/remoteAgentCatalogs';
+import { reservedQuotaOffer } from '@/session/reservedQuotaOffer';
 import { resolveAgentLocationPick } from '@/session/sessionAgentSwitch';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { switchOfferCatalogProviders, switchOfferStillCurrent } from '@/session/switchOfferCatalog';
@@ -152,6 +153,7 @@ function Screen() {
     inputProjection: {}, selectComposerPluginEngine: noop, isPluginEngineEffort: () => false,
     activeSafetyRefusalRef: { current: null }, continueTailBanner: continueTail, retryQueueErrorWithRecovery: noop,
     canContinueError: false, continueQueueError: noop,
+    reservedQuotaOffer, continueWithReservedQuota: noop,
     SessionTailBanner, tailBannerState, t: i18n.t.bind(i18n), currentPluginEngine: null, historyRecoveryBusy: false,
     errorProviderName: () => null, pluginGroupSwitchOffer: null, applyPluginGroupSwitch: noop,
     formatSwitchOfferLabel: () => 'Use backup model', openSafetySwitchModelPicker: noop, modelSwitchedSinceRefusal: false,
