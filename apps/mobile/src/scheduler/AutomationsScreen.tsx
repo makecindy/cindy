@@ -56,6 +56,7 @@ import {
   countHostedAutomationsByStatus,
   isHydratedScheduleFresh,
   mergeHydratedSchedule,
+  withPendingStatus,
   selectHostedAutomations,
   type AutomationsStatusFilter,
   type HostedAutomationItem,
@@ -85,6 +86,8 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const focused = useIsFocused();
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -175,6 +178,11 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
     [visibleItems, visibleLimit],
   );
   const hasMoreListItems = visibleItems.length > pagedItems.length;
+  const shownItems = useMemo(
+    () => data.pendingStatuses.size === 0
+      ? pagedItems : pagedItems.map((item) => withPendingStatus(item, data.pendingStatuses)),
+    [data.pendingStatuses, pagedItems],
+  );
 
   const rawSelectedItem = useMemo(
     () => data.items.find((item) => item.key === selectedKey) ?? null,
@@ -190,8 +198,11 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const selectedDetailState = rawSelectedItem ? data.detailByKey[rawSelectedItem.key] : undefined;
 
   const selectedItem = useMemo(
-    () => (rawSelectedItem ? mergeHydratedSchedule(rawSelectedItem, selectedDetailState?.schedule) : null),
-    [rawSelectedItem, selectedDetailState?.schedule],
+    () => withPendingStatus(
+      rawSelectedItem ? mergeHydratedSchedule(rawSelectedItem, selectedDetailState?.schedule) : null,
+      data.pendingStatuses,
+    ),
+    [data.pendingStatuses, rawSelectedItem, selectedDetailState?.schedule],
   );
 
   useEffect(() => {
@@ -532,9 +543,12 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const handleSelectedDeleteRun = useCallback(
     (runId: string) => {
       if (!activeModalItem) return;
-      void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId);
+      void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId).catch((err) => {
+        if (!focusedRef.current) return;
+        Alert.alert(t('automations.title'), humanizeRemoteError(err));
+      });
     },
-    [activeModalItem, deleteRun],
+    [activeModalItem, deleteRun, t],
   );
   const handleSelectedLoadMoreRuns = useCallback(() => {
     if (!activeModalItem) return;
@@ -626,7 +640,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
           statusFilter={statusFilter}
           counts={counts}
           query={query}
-          pagedItems={pagedItems}
+          pagedItems={shownItems}
           totalFilteredCount={visibleItems.length}
           hasMoreListItems={hasMoreListItems}
           scopedTotalItems={scopedTotalItems}

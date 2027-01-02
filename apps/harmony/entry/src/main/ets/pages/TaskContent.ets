@@ -13,7 +13,7 @@ import { TaskTodoCard } from './TaskTodoCard';
 import { TaskQuestionHistory } from './TaskQuestionHistory';
 import { TaskWorkActivity } from './TaskWorkActivity';
 import { AnswerImageActions, TaskAnswerCards } from '../services/richCards';
-import { managementText } from '../services/homeManagement';
+import { managementText, taskErrorTitle } from '../services/homeManagement';
 import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan, redactErrorDetails, userMessageCollapseInfo, UserMessageCollapseInfo } from '../services/taskModel';
 
 @Component
@@ -175,11 +175,20 @@ export struct WorkElapsed {
 
 @Component
 export struct TaskErrorCard {
+  @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   @Prop cardId: string = 'task-error';
   @Prop @Watch('rawChanged') rawError: string = '';
   @Prop reason: string = '';
+  @Prop waitingForComputer: boolean = false;
+  @Prop resumeAt: number = 0;
+  cancelWait: () => void = () => {};
+
+  private localTime(): string {
+    const date = new Date(this.resumeAt);
+    return date.toLocaleString(this.interfaceLocale, {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  }
   @Prop retryable: boolean = false;
   @Prop dismissable: boolean = false;
   @Prop busy: boolean = false;
@@ -204,9 +213,9 @@ export struct TaskErrorCard {
       Row({ space: 8 }) {
         SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
           .fontSize(16)
-          .fontColor([$r('app.color.status_error')])
+          .fontColor([(this.colorBlind ? $r('app.color.accessible_error') : $r('app.color.status_error'))])
           .margin({ top: 2 })
-        Text(managementText(this.interfaceLocale, 'taskDetail.replyFailed'))
+        Text(taskErrorTitle(this.interfaceLocale, this.reason, this.rawError, this.waitingForComputer))
           .id(this.cardId + '-title')
           .fontSize(14 * this.uiScale)
           .lineHeight(20 * this.uiScale)
@@ -229,6 +238,13 @@ export struct TaskErrorCard {
         }
       }.width('100%').alignItems(VerticalAlign.Top)
 
+      if (this.resumeAt > 0) {
+        Text($r('app.string.quota_wait_until', this.localTime())).id('quota-wait')
+          .width('100%').fontSize(14*this.uiScale).lineHeight(20*this.uiScale).fontColor($r('app.color.ink'))
+        Button($r('app.string.quota_cancel_wait')).height(44).id('quota-cancel')
+          .backgroundColor($r('app.color.chip')).fontColor($r('app.color.ink'))
+          .enabled(!this.busy && this.linked).onClick(() => this.cancelWait())
+      }
       if (this.retryable || this.rawError) {
         Column({ space: 8 }) {
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
@@ -432,6 +448,9 @@ export struct HistoryMessage {
         }.id('task-work-preview').width('100%').padding(0).backgroundColor(Color.Transparent)
           .accessibilityDescription($r('app.string.task_work_open')).onClick(this.toggleWork)
       }
+    } else if (this.item.role === 'auto-resume') {
+      Text(this.item.title).id('task-auto-resume-' + this.item.id)
+        .width('100%').textAlign(TextAlign.Center).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
     } else if (this.item.questionHistory) {
       TaskQuestionHistory({ receipt: this.item.questionHistory, rowId: this.item.id, writable: this.questionWritable,
         submit: this.followUp, jump: this.questionJump })

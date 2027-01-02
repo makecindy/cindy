@@ -51,6 +51,8 @@ export function catalogModelIdentity(catalog: Catalog = BUNDLED_CATALOG): Catalo
       return matchAllowedModel(rawModel, allowed, { vendors, hosts });
     },
     recognizedFamily: (rawModel) => {
+      const exact = matchConfiguredExactModel(rawModel, exactModelIds);
+      if (exact) return resolver.family(exact.base);
       const slash = rawModel.indexOf('/');
       const namespace = slash > 0 ? rawModel.slice(0, slash).toLowerCase() : undefined;
       return namespace && !vendors.has(namespace) && !hosts.has(namespace) ? undefined : resolver.family(rawModel);

@@ -1,3 +1,5 @@
+import { withoutLocalMediaUrlKey } from './localMediaUrl';
+
 export const REMOTE_MEDIA_SCHEME = 'cindy-remote-media';
 export const REMOTE_MEDIA_HOST = 'm';
 
@@ -150,11 +152,12 @@ export function parseRemoteMediaUrl(
 }
 
 export function rewriteToRemoteMediaOrigin(
-  url: string,
+  localUrl: string,
   origin: RemoteMediaOrigin | undefined,
 ): string {
-  if (!origin) return url;
-  if (isRemoteMediaUrl(url)) return url;
+  if (!origin) return localUrl;
+  if (isRemoteMediaUrl(localUrl)) return localUrl;
+  const url = withoutLocalMediaUrlKey(localUrl);
   if (origin.kind === 'device') {
     if (!isRewritableMediaUrl(url)) return url;
     const targetUrl = origin.ssh ? appendDeviceSshContext(url, origin.ssh) : url;
@@ -230,6 +233,23 @@ export function stripRemoteMediaPreview(url: string): string {
   } catch {
     return url;
   }
+}
+
+const REMOTE_MEDIA_REQUESTED_QUERY = 'requested';
+
+export function toRequestedRemoteMediaUrl(url: string): string {
+  if (!isRemoteMediaUrl(url)) return url;
+  try {
+    const u = new URL(url);
+    u.searchParams.set(REMOTE_MEDIA_REQUESTED_QUERY, '1');
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+export function isRequestedRemoteMediaUrl(url: string): boolean {
+  return isRemoteMediaUrl(url) && URL.canParse(url) && new URL(url).searchParams.has(REMOTE_MEDIA_REQUESTED_QUERY);
 }
 
 export const REMOTE_MEDIA_RETRY_QUERY = 'retry';

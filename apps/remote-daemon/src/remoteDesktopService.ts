@@ -159,7 +159,9 @@ interface MediaOffer {
   lease: string;
   attemptId?: string;
   retireSent?: boolean;
+  userStopped?: boolean;
   resumeSnapshotsAt?: number;
+  previewSent?: boolean;
 }
 
 function isCredentialRequest(value: unknown): value is { op: 'credential'; version?: unknown; kind?: unknown } {
@@ -221,11 +223,14 @@ export class RemoteDesktopService {
           },
           onStopped: (lease, reason) => {
             const offer = this.mediaOffers.get(lease);
+            if (reason === 'command-stop' && !offer?.retireSent) return;
+            const userStopped = reason === 'capture-user-stopped';
             if (offer) {
+              if (userStopped) offer.userStopped = true;
               this.stoppedOffers.set(lease, offer);
-              this.retireMedia(offer, false);
+              this.retireMedia(offer, userStopped);
             }
-            if (reason === 'capture-user-stopped') {
+            if (userStopped) {
               this.stopLeaseByUser(lease);
             }
           },
@@ -276,29 +281,21 @@ export class RemoteDesktopService {
       capabilities: async (): Promise<RemoteDesktopCapabilities> => {
         const settings = this.getSettings();
         const enabled = settings.remoteControlEnabled && settings.remoteDesktopEnabled;
-        const displays = enabled ? await this.adapter.listDisplays() : [];
-        const canControl = enabled ? await this.adapter.canControl() : false;
-        clipboardAvailable = !!(canControl && await clipboard?.supported());
-        const displayModes = Boolean(
-          enabled &&
-          canControl &&
-          displays.length &&
-          this.adapter.displayModes &&
-          this.adapter.setDisplayMode &&
-          (await this.adapter.displayModesAvailable?.().catch(() => false)),
-        );
-        const viewerDisplay = Boolean(
-          enabled &&
-          canControl &&
-          displays.length &&
-          this.adapter.createViewerDisplay &&
-          (await this.adapter.viewerDisplayAvailable?.().catch(() => false)),
-        );
-        const systemAudio = Boolean(
-          enabled &&
-          displays.length &&
-          (await this.adapter.systemAudioAvailable?.().catch(() => false)),
-        );
+        const [displays, canControl] = await Promise.all([
+          enabled ? this.adapter.listDisplays() : [],
+          enabled && this.adapter.canControl(),
+        ]);
+        const canConfigure = canControl && displays.length > 0;
+        const [supportsClipboard, displayModes, viewerDisplay, systemAudio, hostMute, privacyScreen] = await Promise.all([
+          canControl && clipboard?.supported(),
+          canConfigure && this.adapter.displayModes && this.adapter.setDisplayMode &&
+            this.adapter.displayModesAvailable?.().catch(() => false),
+          canConfigure && this.adapter.createViewerDisplay && this.adapter.viewerDisplayAvailable?.().catch(() => false),
+          displays.length > 0 && this.adapter.systemAudioAvailable?.().catch(() => false),
+          canControl && this.adapter.hostMute?.available(),
+          canConfigure && privacy?.available(),
+        ]);
+        clipboardAvailable = !!supportsClipboard;
         return {
           version: 1,
           enabled,
@@ -307,8 +304,8 @@ export class RemoteDesktopService {
           ...(displayModes ? { displayModes: true } : {}),
           ...(viewerDisplay ? { viewerDisplay: true, viewerDisplayRestore: true } : {}),
           ...(systemAudio ? { systemAudio: true } : {}),
-          ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
-          ...(privacy && canControl && displays.length && await privacy.available()
+          ...(hostMute ? { hostMute: true } : {}),
+          ...(privacyScreen
             ? {
                 privacyScreen: true,
                 privacyScreenOnStart: Boolean(this.adapter.startInput && this.adapter.injectInput &&
@@ -334,6 +331,8 @@ export class RemoteDesktopService {
             clipboardContent: true,
             clipboardSync: true,
             clipboardInline: true,
+            clipboardClear: true,
+            clipboardEmptyIsCleared: true,
           } : {}),
         };
       },
@@ -362,7 +361,12 @@ export class RemoteDesktopService {
         }
         const offer = lease ? this.mediaOffers.get(lease) : undefined;
         if (offer && offer.resumeSnapshotsAt && this.now() < offer.resumeSnapshotsAt) {
-          return null;
+          if (offer.previewSent || !offer.attemptId || offer.retireSent || this.pendingOffers.has(offer.lease)) return null;
+          const jpeg = await this.media.startupPreview?.(offer.lease, offer.attemptId).catch(() => null);
+          if (!jpeg || this.mediaOffers.get(offer.lease) !== offer || offer.retireSent ||
+              !this.controller.hasLease(offer.lease)) return null;
+          offer.previewSent = true;
+          return jpeg;
         }
         const snapshotKey = lease ?? displayId;
         this.macSnapshots.get(snapshotKey)?.abort();
@@ -521,6 +525,9 @@ export class RemoteDesktopService {
           return answer;
         } catch (error) {
           this.retireMedia(offer);
+          if (offer.userStopped && !this.mediaOffers.has(offer.lease)) {
+            void this.media.stop(offer.lease).catch(() => {});
+          }
           if (replacedNativeLease && replacedNativeLease !== offer.lease && !this.mediaOffers.has(replacedNativeLease)) {
             void this.media.stop(replacedNativeLease).catch(() => {});
           }

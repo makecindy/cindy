@@ -30,6 +30,7 @@ type ModelState = Pick<
 
 type SpeakerModelStoreOptions = {
   dir: () => string;
+  fallbackDirs?: () => readonly string[];
   cdnBaseUrl: () => string;
   download?: (options: DownloadOptions) => Promise<DownloadResult>;
   onChange?: () => void;
@@ -50,11 +51,10 @@ export class SpeakerModelStore {
   }
 
   getModelPaths(): SpeakerModelPaths | null {
-    if (!SPEAKER_MODEL_ASSETS.every((asset) => this.isInstalled(asset))) return null;
-    return {
-      vadModel: this.localPath(speakerModelAsset('vad')),
-      embeddingModel: this.localPath(speakerModelAsset('embedding')),
-    };
+    const vadModel = this.resolveInstalledPath(speakerModelAsset('vad'));
+    const embeddingModel = this.resolveInstalledPath(speakerModelAsset('embedding'));
+    if (!vadModel || !embeddingModel) return null;
+    return { vadModel, embeddingModel };
   }
 
   getState(): ModelState {
@@ -167,30 +167,45 @@ export class SpeakerModelStore {
     return downloaded;
   }
 
-  private localPath(asset: SpeakerModelAsset): string {
-    return path.join(this.options.dir(), speakerModelLocalName(asset));
+  private localPath(asset: SpeakerModelAsset, dir: string = this.options.dir()): string {
+    return path.join(dir, speakerModelLocalName(asset));
+  }
+
+  private resolveInstalledPath(asset: SpeakerModelAsset): string | null {
+    const primary = this.options.dir();
+    const candidates = [primary, ...(this.options.fallbackDirs?.() ?? [])];
+    for (const dir of candidates) {
+      if (!dir) continue;
+      const file = this.localPath(asset, dir);
+      if (this.isInstalledAt(file, asset)) return file;
+    }
+    return null;
   }
 
   private isInstalled(asset: SpeakerModelAsset): boolean {
-    const file = this.localPath(asset);
+    return this.resolveInstalledPath(asset) !== null;
+  }
+
+  private isInstalledAt(file: string, asset: SpeakerModelAsset): boolean {
+    const cacheKey = `${asset.sha256}\0${file}`;
     try {
       const stamp = this.fileStamp(file, asset.bytes);
       if (stamp === null) {
-        this.checkedFiles.delete(asset.sha256);
+        this.checkedFiles.delete(cacheKey);
         return false;
       }
-      const checked = this.checkedFiles.get(asset.sha256);
+      const checked = this.checkedFiles.get(cacheKey);
       if (checked?.file === file && checked.stamp === stamp) return checked.valid;
 
       const valid = createHash('sha256').update(fs.readFileSync(file)).digest('hex') === asset.sha256;
       if (this.fileStamp(file, asset.bytes) !== stamp) {
-        this.checkedFiles.delete(asset.sha256);
+        this.checkedFiles.delete(cacheKey);
         return false;
       }
-      this.checkedFiles.set(asset.sha256, { file, stamp, valid });
+      this.checkedFiles.set(cacheKey, { file, stamp, valid });
       return valid;
     } catch {
-      this.checkedFiles.delete(asset.sha256);
+      this.checkedFiles.delete(cacheKey);
       return false;
     }
   }

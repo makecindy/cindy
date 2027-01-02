@@ -75,7 +75,10 @@ describe("canonical model APIs in registry v3", () => {
             route.referencePrices?.length &&
             entry.id === `${route.providerId}/${route.modelId}`,
         ) ||
-          (entry.id === "aliyun-bailian-token-plan/deepseek-v4.1-flash" &&
+          ([
+            "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+            "aliyun-bailian-token-plan/deepseek-v4.1-flash-1214",
+          ].includes(entry.id) &&
             entry.routes.every((route) => route.interfaces?.length))),
     );
     const beforePriceSync = {

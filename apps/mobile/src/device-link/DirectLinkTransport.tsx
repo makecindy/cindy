@@ -5,6 +5,9 @@ import { observeTransportAppState } from './transportAppState';
 import { WebView } from 'react-native-webview';
 import { DIRECT_LINK_RUNTIME_SOURCE, MAX_FRAME_BYTES, type createDirectRuntimeBridge } from '@cindy/device-link';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { timedLocalStallWork } from '@/debug/stallWork';
+
+const parseDirectMessage = timedLocalStallWork('direct_parse', (data: string) => JSON.parse(data));
 
 const origin = 'https://cindy-device-link.invalid';
 const html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; connect-src 'none';"><script>
@@ -63,7 +66,7 @@ export function DirectLinkTransport({ bridge, enabled, owner }: {
       onMessage={(event) => {
         if (live.current !== key || !activeRef.current || event.nativeEvent.data.length > 6 * MAX_FRAME_BYTES) return;
         try {
-          const message = JSON.parse(event.nativeEvent.data);
+          const message = parseDirectMessage(event.nativeEvent.data);
           if (message.type === 'ready') {
             if (detach.current) return;
             detach.current = bridge.attach((command) => {

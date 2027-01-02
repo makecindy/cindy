@@ -15,7 +15,7 @@ import {
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { modelSwitchNamesSuffix, readModelSwitchNames } from '../../shared/modelSwitchNames.js';
-import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
+import { modelGroupCandidateAccountId, modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
@@ -40,7 +40,7 @@ import {
   type HandoffSourceMessage,
 } from './agentHandoff.js';
 import {
-  cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
+  bindModelGroupSession, cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
   targetMatchesPickedKey, unbindModelGroupSession, type PendingModelGroupTarget,
 } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -57,7 +57,9 @@ import {
   type DbEngineKind,
 } from '../../shared/agentKindConversion.js';
 import {
+  cancelPendingSessionRuntimeMutation,
   captureSessionRuntimeOverrideCleanup,
+  getPendingSessionRuntimeMutation,
   recordSessionRuntimeRouteChange,
   sanitizeRouteChangeReason,
   type SessionRuntimeRouteChangeActor,
@@ -65,6 +67,11 @@ import {
 } from './sessionRuntimeControl.js';
 import { isPluginEngineSwitchSourceAllowed, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
+import {
+  assertWorkingDirReadyForSwitch,
+  isWorkingDirectoryNotReadyError,
+  type SwitchWorkingDirPreflight,
+} from './workingDirectoryPreflight.js';
 
 function throwIfAgentSwitchAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
@@ -253,6 +260,7 @@ export interface AgentSwitchSessionRow {
   source?: string | null;
   agentDeviceId?: string | null;
   permissionMode?: string | null;
+  fastMode?: boolean | 'ultrafast' | null;
   scheduledModelBaseline?: string | null;
 }
 
@@ -261,6 +269,7 @@ const AGENT_DEVICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 interface AdmittedPluginEngineTarget {
   model: string;
   effort: string;
+  fastMode: boolean | 'ultrafast';
   permissionMode: string;
   engineName: string;
 }
@@ -319,6 +328,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     providerId: string;
     model: string;
     effort?: unknown;
+    fastMode?: unknown;
+    carriedFastMode?: unknown;
     permissionMode?: string | null;
   }): AdmittedPluginEngineTarget | Promise<AdmittedPluginEngineTarget>;
   admitRemotePluginEngineTarget?(
@@ -327,6 +338,8 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       providerId: string;
       model: string;
       effort?: unknown;
+      fastMode?: unknown;
+      carriedFastMode?: unknown;
       permissionMode?: string | null;
     },
   ): Promise<AdmittedPluginEngineTarget>;
@@ -419,12 +432,14 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     model: string;
     thinking: boolean;
   }): void;
-  bootstrapSwitchedSession(sessionId: string, opts?: { thinkingEnabled?: boolean; nativeHistoryResume?: boolean; assertCurrent?: () => void }): Promise<void>;
+  prepareWorkingDirForStart?: SwitchWorkingDirPreflight;
+  bootstrapSwitchedSession(sessionId: string, opts?: { thinkingEnabled?: boolean; nativeHistoryResume?: boolean; assertCurrent?: () => void; preferFallbackOnMissing?: boolean }): Promise<void>;
   withCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
   pendingSwitches?: PendingAgentSwitchRegistry;
   onPendingSwitchChanged?(
     sessionId: string,
     intent: PublicAgentSwitchIntent | null,
+    runtimeOptions?: { preserveEffective?: boolean },
   ): void;
   onUserRouteSelectionLanded?(sessionId: string): void | Promise<void>;
   log: {
@@ -474,6 +489,7 @@ export interface PendingAgentSwitchIntent {
   providerId: string | null | undefined;
   effort?: string;
   fastMode?: boolean | 'ultrafast';
+  fastModeCarried?: true;
   confirmedContextWindow?: number;
   targetAgentDeviceId?: string | null;
   thinking?: boolean;
@@ -584,7 +600,11 @@ export async function clearPendingAgentSwitchIfUnchanged(
   return typeof cleared === 'number' && !pending.get(sessionId);
 }
 
-const failedSwitchWithdrawals = new WeakMap<PendingAgentSwitchIntent, { token: string; revision: number }>();
+const agentSwitchWithdrawals = new WeakMap<PendingAgentSwitchIntent, {
+  token: string;
+  revision: number;
+  preparation?: 'failed';
+}>();
 
 export async function withdrawFailedAgentSwitch(
   pending: PendingAgentSwitchRegistry,
@@ -593,10 +613,10 @@ export async function withdrawFailedAgentSwitch(
   publish: (sessionId: string) => void,
 ): Promise<boolean> {
   const intent = pending.get(sessionId);
-  const failure = intent && failedSwitchWithdrawals.get(intent);
-  if (!failure || failure.token !== token || intent?.preparation !== 'failed'
-    || pendingAgentSwitchApplyInFlight.has(sessionId) || pending.revision?.(sessionId) !== failure.revision) return false;
-  const cleared = await pending.clearIfRevision?.(sessionId, failure.revision);
+  const withdrawal = intent && agentSwitchWithdrawals.get(intent);
+  if (!withdrawal || withdrawal.token !== token || intent?.preparation !== withdrawal.preparation
+    || pendingAgentSwitchApplyInFlight.has(sessionId) || pending.revision?.(sessionId) !== withdrawal.revision) return false;
+  const cleared = await pending.clearIfRevision?.(sessionId, withdrawal.revision);
   if (typeof cleared !== 'number') return false;
   if (pending.revision?.(sessionId) === cleared && !pending.get(sessionId)) publish(sessionId);
   return true;
@@ -604,11 +624,14 @@ export async function withdrawFailedAgentSwitch(
 
 export function projectPendingAgentSwitchIntent(
   intent: PendingAgentSwitchIntent | undefined,
+  includeRestoredWithdrawal = false,
 ): PublicAgentSwitchIntent | null {
   if (!intent) return null;
-  const withdrawal = intent.preparation === 'failed' ? failedSwitchWithdrawals.get(intent) : undefined;
+  const withdrawal = agentSwitchWithdrawals.get(intent);
+  const canWithdraw = withdrawal && withdrawal.preparation === intent.preparation
+    && (withdrawal.preparation === 'failed' || includeRestoredWithdrawal);
   return {
-    ...(withdrawal ? { withdrawalToken: withdrawal.token } : {}),
+    ...(canWithdraw ? { withdrawalToken: withdrawal.token } : {}),
     targetAgentKind: intent.targetAgentKind,
     ...(intent.preparation ? { preparation: intent.preparation } : {}),
     ...(intent.preparationError ? { preparationError: intent.preparationError } : {}),
@@ -684,15 +707,21 @@ export function createPendingAgentSwitchRegistry(
     const current = snapshot.pending.get(sessionId);
     if (stored?.choice.kind === 'manual') {
       if (current?.persistedModelChoice !== stored.raw) {
-        const intent = stored.choice.intent;
+        const storedIntent = stored.choice.intent;
         const binding = readModelGroupSessionBinding(sessionId, { repair: false });
-        snapshot.pending.set(sessionId, { ...intent, persistedModelChoice: stored.raw,
-          ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(intent))
+        const intent: PendingAgentSwitchIntent = { ...storedIntent, persistedModelChoice: stored.raw,
+          ...(binding?.manualChoiceRevision === stored.revision && targetMatchesPickedKey(binding.pickedKey, projectPendingModelGroupTarget(storedIntent))
             ? { modelGroupPickedKey: binding.pickedKey } : {}),
-          ...(isExplicitAgentSwitchIntent(intent)
-            ? { rememberAgentSelection: { targetAgentDeviceId: intent.targetAgentDeviceId ?? null } }
-            : intent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) });
-        snapshot.revisions.set(sessionId, (revision ?? 0) + 1);
+          ...(isExplicitAgentSwitchIntent(storedIntent)
+            ? { rememberAgentSelection: { targetAgentDeviceId: storedIntent.targetAgentDeviceId ?? null } }
+            : storedIntent.targetAgentDeviceId === null ? { rememberLocalSelection: true } : { rememberRemoteSelection: true }) };
+        const restoredRevision = (revision ?? 0) + 1;
+        snapshot.pending.set(sessionId, intent);
+        snapshot.revisions.set(sessionId, restoredRevision);
+        if (supportsRemotePersistence && intent.rememberLocalSelection && !intent.sameAgentSelection
+          && !intent.blockedLocalInputClientId && isUserPendingAgentSwitchIntent(intent)) {
+          agentSwitchWithdrawals.set(intent, { token: randomUUID(), revision: restoredRevision });
+        }
       }
     } else if (current?.persistedModelChoice) {
       if (stored?.choice.kind === 'applied' && current.preparation === 'preparing' &&
@@ -1077,20 +1106,23 @@ function bootstrapSwitchedSessionWithThinking(
   thinkingEnabled: boolean | undefined,
   nativeHistoryResume = false,
   assertCurrent?: () => void,
+  preferFallbackOnMissing = false,
 ): Promise<void> {
   if (nativeHistoryResume) {
     return deps.bootstrapSwitchedSession(sessionId, {
       thinkingEnabled,
       nativeHistoryResume: true,
       ...(assertCurrent ? { assertCurrent } : {}),
+      ...(preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
     });
   }
-  if (thinkingEnabled === undefined && !assertCurrent) {
+  if (thinkingEnabled === undefined && !assertCurrent && !preferFallbackOnMissing) {
     return deps.bootstrapSwitchedSession(sessionId);
   }
   return deps.bootstrapSwitchedSession(sessionId, {
     ...(thinkingEnabled !== undefined ? { thinkingEnabled } : {}),
     ...(assertCurrent ? { assertCurrent } : {}),
+    ...(preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
   });
 }
 
@@ -1145,6 +1177,7 @@ export async function performSessionAgentSwitch(
     providerId?: unknown;
     effort?: unknown;
     fastMode?: unknown;
+    fastModeCarried?: true;
     confirmedContextWindow?: unknown;
     agentDeviceId?: unknown;
     thinking?: unknown;
@@ -1174,6 +1207,7 @@ export async function performSessionAgentSwitch(
     providerGroupSwitchReason?: 'quota-rebalance';
     permissionMode?: string;
     scheduledModelSwitch?: boolean;
+    preferFallbackOnMissing?: boolean;
     preserveModelGroupBinding?: boolean;
     modelGroupPickedKey?: string;
     routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
@@ -1183,6 +1217,7 @@ export async function performSessionAgentSwitch(
   const ownerGeneration = deps.readOwnerGeneration?.();
   const { signal } = params;
   const thinkingEnabled = typeof params.thinking === 'boolean' ? params.thinking : undefined;
+  const preferFallbackOnMissing = params.preferFallbackOnMissing === true || params.scheduledModelSwitch === true;
   throwIfAgentSwitchAborted(signal);
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
@@ -1200,9 +1235,6 @@ export async function performSessionAgentSwitch(
   throwIfAgentSwitchAborted(signal);
   if (!row || row.status === 'deleted') {
     throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
-  }
-  if (params.runtimeSource === 'agent' && row.status === 'archived') {
-    throwIpcError('UNSUPPORTED_CAPABILITY', 'archived task cannot change harness');
   }
   if (row.source === 'review') {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
@@ -1310,6 +1342,9 @@ export async function performSessionAgentSwitch(
       providerId: normalizedProviderId as string,
       model,
       effort: admitBoundByok() ?? params.effort,
+      ...(params.fastMode === undefined || params.fastModeCarried || params.configStaged === true
+        ? { carriedFastMode: params.fastMode ?? (isPluginEngineKind(row.agentKind) ? row.fastMode ?? false : false) }
+        : { fastMode: params.fastMode }),
       permissionMode: permissionMode ?? row.permissionMode ?? null,
     };
     const admission = pluginTargetDeviceId
@@ -1543,7 +1578,7 @@ export async function performSessionAgentSwitch(
         model: pluginTarget?.model ?? model,
         providerId: normalizedProviderId,
         ...(typeof stagedEffort === 'string' && stagedEffort ? { effort: stagedEffort } : {}),
-        fastMode: false,
+        fastMode: pluginTarget?.fastMode ?? (params.fastMode === 'ultrafast' ? 'ultrafast' : params.fastMode === true),
         ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
       };
       rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
@@ -1823,6 +1858,29 @@ export async function performSessionAgentSwitch(
     }
     throwIfAgentSwitchAborted(signal);
     params.assertSelectionCurrent?.();
+    const mayResumeNative = Boolean(parked) || Boolean(
+      builtinTarget && relocating && !forcedRelocation && !cleanSafetyRebuild && !subscriptionAccountChanges
+      && fromDbKind === toDbKind && deps.relocateNativeHistory && row.workingDir && (row.sdkSessionId || live),
+    );
+    if (mayResumeNative && !row.remoteHostId && deps.prepareWorkingDirForStart) {
+      const prepareWorkingDir = deps.prepareWorkingDirForStart;
+      await assertWorkingDirReadyForSwitch({
+        sessionId,
+        workingDir: row.workingDir ?? undefined,
+        agentKind: targetAgentKind,
+        remoteHostId: row.remoteHostId ?? undefined,
+        preferFallbackOnMissing,
+        prepareWorkingDirForStart: (id, workingDir, agentKind, remoteHostId, preflightOpts) =>
+          readBeforeAgentSwitch(prepareWorkingDir(id, workingDir, agentKind, remoteHostId, preflightOpts), signal),
+        assertCurrent: () => {
+          if (deps.readOwnerGeneration?.() !== ownerGeneration) throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
+          throwIfAgentSwitchAborted(signal);
+          params.assertSelectionCurrent?.();
+        },
+        log: deps.log,
+        logMessage: 'agent-switch: working directory check failed before switch',
+      });
+    }
     if (live) {
       if (params.onRelocationMutationStart) {
         params.assertSelectionCurrent?.();
@@ -1929,7 +1987,14 @@ export async function performSessionAgentSwitch(
       if (normalizedProviderId !== undefined) deps.setSessionProvider(sessionId, normalizedProviderId);
       try {
         assertTransferCurrent();
-        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, true, switchWriteAdmission?.assertCurrent);
+        await bootstrapSwitchedSessionWithThinking(
+          deps,
+          sessionId,
+          thinkingEnabled,
+          true,
+          switchWriteAdmission?.assertCurrent,
+          preferFallbackOnMissing,
+        );
         assertTransferCurrent();
         if (deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
           throw new Error('Native history resume did not restore the transferred session');
@@ -1937,10 +2002,15 @@ export async function performSessionAgentSwitch(
         nativeBootstrapReady = true;
       } catch (error) {
         await restoreNativeProbeSource(error);
-        if (isSwitchTargetUnavailable(error)) {
-          deps.log.warn('agent-switch: quota relocation target cannot take the task; staying on the source', {
-            sessionId, error: error instanceof Error ? error.message : String(error),
-          });
+        if (isSwitchTargetUnavailable(error) || isWorkingDirectoryNotReadyError(error)) {
+          deps.log.warn(
+            isWorkingDirectoryNotReadyError(error)
+              ? 'agent-switch: working directory is not ready for quota relocation; staying on the source'
+              : 'agent-switch: quota relocation target cannot take the task; staying on the source',
+            {
+              sessionId, error: error instanceof Error ? error.message : String(error),
+            },
+          );
           throw error;
         }
         relocatedNativeId = null;
@@ -2059,7 +2129,7 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId,
             sdkSessionId: parked?.sdkSessionId ?? null,
             effort: pluginTarget.effort,
-            fastMode: false,
+            fastMode: pluginTarget.fastMode,
             permissionMode: pluginTarget.permissionMode,
             ...(agentDeviceChanges ? { agentDeviceId: targetAgentDeviceId } : {}),
           }
@@ -2069,7 +2139,8 @@ export async function performSessionAgentSwitch(
             providerId: normalizedProviderId,
             sdkSessionId: relocatedNativeId ?? parked?.sdkSessionId ?? null,
             ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
-            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
+            ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast')
+              ? { fastMode: params.fastMode } : isPluginEngineKind(row.agentKind) ? { fastMode: false } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
               ? { agentDeviceId: targetAgentDeviceId }
@@ -2159,11 +2230,24 @@ export async function performSessionAgentSwitch(
         });
       }
     }
+    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
+    } else if (params.providerGroupRelocation && committedProviderId) {
+      const existingBinding = readModelGroupSessionBinding(sessionId, { repair: false });
+      if (existingBinding) {
+        bindModelGroupSession(
+          sessionId,
+          existingBinding.selection,
+          modelGroupCandidateKey({
+            agentKind: toDbKind,
+            model,
+            providerId: committedProviderId,
+            agentDeviceId: targetAgentDeviceId ?? undefined,
+          }),
+        );
+      }
     }
-
-    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     recordSessionRuntimeRouteChange(
       sessionId,
       {
@@ -2217,7 +2301,14 @@ export async function performSessionAgentSwitch(
     if ((toDbKind !== 'acp' || parked) && !nativeBootstrapReady && (relocatedNativeId || parked || !params.skipBootstrap)) {
       assertSwitchCurrent();
       try {
-        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, !!relocatedNativeId, switchWriteAdmission?.assertCurrent);
+        await bootstrapSwitchedSessionWithThinking(
+          deps,
+          sessionId,
+          thinkingEnabled,
+          !!relocatedNativeId,
+          switchWriteAdmission?.assertCurrent,
+          preferFallbackOnMissing,
+        );
         if (rebuildingRoute) assertTransferCurrent();
         if (relocatedNativeId && deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
           throw new Error('Native history resume did not restore the transferred session');
@@ -2225,7 +2316,15 @@ export async function performSessionAgentSwitch(
       } catch (err) {
         assertSwitchCurrent();
         if (rebuildingRoute) assertTransferCurrent();
-        if (relocatedNativeId || parked) {
+        if (parked && !relocatedNativeId && isWorkingDirectoryNotReadyError(err)) {
+          engineReady = false;
+          bootstrapError = err.message;
+          deps.log.warn('agent-switch: working directory became unavailable before parked resume; next send will lazy-create', {
+            sessionId,
+            targetAgentKind,
+            err: err.message,
+          });
+        } else if (relocatedNativeId || parked) {
           if (relocatedNativeId) {
             await closeFailedNativeSession();
             assertTransferCurrent();
@@ -2337,10 +2436,17 @@ export async function performSessionAgentSwitch(
           } else {
             deps.setPendingHandoff(sessionId, fullHandoff, handoffGeneration);
           }
-          if (fallbackCommitted && toDbKind !== 'acp') {
+          if (fallbackCommitted && toDbKind !== 'acp' && !isWorkingDirectoryNotReadyError(err)) {
             assertSwitchCurrent();
             try {
-              await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, false, switchWriteAdmission?.assertCurrent);
+              await bootstrapSwitchedSessionWithThinking(
+                deps,
+                sessionId,
+                thinkingEnabled,
+                false,
+                switchWriteAdmission?.assertCurrent,
+                preferFallbackOnMissing,
+              );
             } catch (err2) {
               assertSwitchCurrent();
               engineReady = false;
@@ -2351,6 +2457,9 @@ export async function performSessionAgentSwitch(
                 err: err2 instanceof Error ? err2.message : String(err2),
               });
             }
+          } else if (isWorkingDirectoryNotReadyError(err)) {
+            engineReady = false;
+            bootstrapError = err.message;
           }
         } else {
           engineReady = false;
@@ -2447,6 +2556,7 @@ export function applyPendingAgentSwitchIfIdle(
     nextInputChars?: number;
     inputClientId?: string;
     scheduled?: boolean;
+    retryClientId?: string;
     accountReplay?: UserReplayTarget;
     cleanSafetyRebuild?: {
       retryClientId?: string;
@@ -2478,6 +2588,15 @@ export function applyPendingAgentSwitchIfIdle(
     const intent = deps.pendingSwitches?.get(sessionId);
     if (!intent) return;
     const intentRevision = deps.pendingSwitches?.revision?.(sessionId);
+    const runtimePending = intent.rememberAgentSelection ? getPendingSessionRuntimeMutation(sessionId) : null;
+    const cancelRejectedRuntimePending = () => {
+      if (runtimePending?.source === 'agent' && runtimePending.profile.agentKind === intent.targetAgentKind
+        && runtimePending.profile.model === intent.model
+        && (runtimePending.profile.providerId ?? null) === (intent.providerId ?? null)
+        && getPendingSessionRuntimeMutation(sessionId) === runtimePending) {
+        cancelPendingSessionRuntimeMutation(sessionId, runtimePending.generation);
+      }
+    };
     const live = deps.getLiveSession(sessionId);
     if (live?.isTurnRunning()) return;
     const preparation = new AbortController();
@@ -2567,7 +2686,22 @@ export function applyPendingAgentSwitchIfIdle(
         throwIfAgentSwitchAborted(opts?.signal);
         if (opts?.bootstrapAfterSwitch && !result.commitSubscriptionHandoff &&
             !result.deferForAccountHandoff && !deps.getLiveSession(sessionId)) {
-          await bootstrapSwitchedSessionWithThinking(deps, sessionId, intent.thinking);
+          try {
+            await bootstrapSwitchedSessionWithThinking(
+              deps,
+              sessionId,
+              intent.thinking,
+              false,
+              undefined,
+              opts?.scheduled === true,
+            );
+          } catch (err) {
+            if (!isWorkingDirectoryNotReadyError(err)) throw err;
+            deps.log.warn('agent-switch: same-agent bootstrap skipped while working directory is not ready', {
+              sessionId,
+              err: err.message,
+            });
+          }
         }
         return;
       }
@@ -2621,7 +2755,9 @@ export function applyPendingAgentSwitchIfIdle(
         agentDeviceId: intent.targetAgentDeviceId,
         nextInputChars: opts?.nextInputChars,
         skipBootstrap: opts?.bootstrapAfterSwitch !== true,
+        ...(opts?.scheduled === true ? { preferFallbackOnMissing: true } : {}),
         accountReplay: opts?.accountReplay,
+        ...(opts?.retryClientId ? { retryClientId: opts.retryClientId } : {}),
         ...(preserveModelGroupBinding ? { preserveModelGroupBinding: true, modelGroupPickedKey: intent.modelGroupPickedKey } : {}),
         ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
         ...(applyCleanSafetyRebuild ? {
@@ -2649,16 +2785,18 @@ export function applyPendingAgentSwitchIfIdle(
       throwIfAgentSwitchAborted(opts?.signal);
     } catch (err) {
       const applyFailureCode = isIpcError(err) ? err.code : undefined;
-      const automaticContextUsageUnknown = intent.configStaged === true
-        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err));
+      const rejectedToolSelection = intent.sameAgentSelection && isExplicitAgentSwitchIntent(intent)
+        && !isDeviceLinkInvoke() && !opts?.signal?.aborted && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN';
+      const clearRejectedSelection = rejectedToolSelection || (intent.configStaged === true
+        && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err)));
       const withdrawableContextFailure = deps.enableFailedSwitchWithdrawal && !opts?.signal?.aborted
         && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent);
       if (withdrawableContextFailure && intentRevision !== undefined
         && deps.pendingSwitches?.get(sessionId) === intent
         && deps.pendingSwitches.revision?.(sessionId) === intentRevision) {
-        failedSwitchWithdrawals.set(intent, { token: randomUUID(), revision: intentRevision });
+        agentSwitchWithdrawals.set(intent, { token: randomUUID(), revision: intentRevision, preparation: 'failed' });
       } else {
-        failedSwitchWithdrawals.delete(intent);
+        agentSwitchWithdrawals.delete(intent);
       }
       publishPreparation(opts?.signal?.aborted ? undefined : 'failed', opts?.signal?.aborted ? undefined : err);
       const requiresReselection = applyFailureCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
@@ -2679,19 +2817,21 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (automaticContextUsageUnknown || (intent.sameAgentSelection && requiresReselection)) {
+      if (clearRejectedSelection || (intent.sameAgentSelection && requiresReselection)) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
-          const revision = deps.pendingSwitches.revision?.(sessionId);
-          if (automaticContextUsageUnknown && deps.pendingSwitches.clearIfRevision && revision !== undefined) {
+          if (clearRejectedSelection && deps.pendingSwitches.clearIfRevision && intentRevision !== undefined) {
             try {
-              const cleared = await deps.pendingSwitches.clearIfRevision(sessionId, revision);
-              if (cleared !== null && !deps.pendingSwitches.get(sessionId)) deps.onPendingSwitchChanged?.(sessionId, null);
+              if (await clearPendingAgentSwitchIfUnchanged(deps.pendingSwitches, sessionId, { intent, revision: intentRevision })) {
+                cancelRejectedRuntimePending();
+                deps.onPendingSwitchChanged?.(sessionId, null);
+              }
             } catch {
-              deps.log.warn('agent-switch: could not clear the rejected automatic selection', { sessionId });
+              deps.log.warn('agent-switch: could not clear the rejected model selection', { sessionId });
             }
           } else {
             try {
               await deps.pendingSwitches.clear(sessionId);
+              cancelRejectedRuntimePending();
               deps.onPendingSwitchChanged?.(sessionId, null);
             } catch {
               deps.log.warn('agent-switch: could not clear the unavailable selection', { sessionId });
@@ -2713,6 +2853,7 @@ export function applyPendingAgentSwitchIfIdle(
       if (
         opts?.signal?.aborted ||
         err instanceof UserRouteSelectionMarkerError ||
+        isWorkingDirectoryNotReadyError(err) ||
         withdrawableContextFailure ||
         intent.sameAgentSelection ||
         intent.runtimeSource === 'agent' ||
@@ -2876,7 +3017,9 @@ export function registerMakerSessionAgentSwitchHandler(
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
       await deps.pendingSwitches?.restore?.(sessionId);
-      const intent = projectPendingAgentSwitchIntent(deps.pendingSwitches?.get(sessionId))
+      const includeRestoredWithdrawal = deps.enableFailedSwitchWithdrawal === true
+        && !isDeviceLinkInvoke() && !pendingAgentSwitchApplyInFlight.has(sessionId);
+      const intent = projectPendingAgentSwitchIntent(deps.pendingSwitches?.get(sessionId), includeRestoredWithdrawal)
         ?? deps.projectDeferredCredentialSwitchIntent?.(sessionId) ?? null;
       if (intent?.targetAgentKind === 'acp' && isDeviceLinkInvoke()
         && !deviceLinkInvokeControllerSupports(CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1)) {

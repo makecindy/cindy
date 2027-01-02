@@ -35,6 +35,8 @@ export interface OwnedShareSnapshotState {
   retryAfterMs?: number;
   fetchedAt: number;
   complete: boolean;
+  completeFrom?: number;
+  unprepared?: { shares: readonly ProviderShareOwned[]; from: number };
   reconciled: boolean;
   blockedMembers: Set<string>;
   authorityRevokedMembers: Set<string>;
@@ -43,7 +45,8 @@ export interface OwnedShareSnapshotState {
 }
 
 export interface OwnedShareSnapshotPorts<S extends OwnedShareSnapshotState> {
-  prepareSnapshot?: PrepareOwnedShareSnapshot;
+  prepareSnapshot?(shares: readonly ProviderShareOwned[], evidence: Parameters<PrepareOwnedShareSnapshot>[1]
+    & { listing: ProviderShareListing<ProviderShareOwned> }): Promise<boolean>;
   current(rt: S): boolean;
   ownerScopeKey(): string;
   selfDeviceId(): string | null;
@@ -54,7 +57,7 @@ export interface OwnedShareSnapshotPorts<S extends OwnedShareSnapshotState> {
   notifyAccess(): void;
   notifySnapshot(): void;
   remoteControlEnabled(): boolean;
-  providerRemote(providerId: string): boolean;
+  providerRemote(providerId: string, shareId: string): boolean;
   warn(message: string, data?: Record<string, unknown>): void;
 }
 
@@ -129,6 +132,7 @@ export function observeOwnedShareAuthority<S extends OwnedShareSnapshotState>(po
       .filter(([, source]) => event.unavailableSources?.has(source)).map(([id]) => id)]);
     if (event.incomplete || unavailable.size) {
       rt.complete = false;
+      rt.unprepared = undefined;
       withdrawOwnedShares(ports, rt, new Set([...rt.unavailable, ...unavailable]));
     }
     let reduced = false;
@@ -179,6 +183,7 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
     const requestedGeneration = ports.ownerScopeKey();
     let observedBlockingRevision = requestedBlockingRevision;
     const requestedWall = Date.now(), requestedMono = performance.now();
+    let unprepared: (() => S['unprepared']) | undefined;
     try {
       const shares = await ports.listOwned();
       if (!ports.current(rt)) return;
@@ -219,9 +224,12 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       withdrawOwnedShares(ports, rt, unavailable);
       const preparedBlockingRevision = rt.blockingRevision;
       observedBlockingRevision = preparedBlockingRevision;
+      if (!shares.authorityIncomplete && unavailable.size === 0) {
+        unprepared = () => shares.authorityCurrent?.() === false ? undefined : { shares: next, from: requestedMono };
+      }
       let prepared = !!rt.events.prepareSnapshot;
       if (ports.prepareSnapshot) prepared = await ports.prepareSnapshot(next, {
-        complete: !shares.authorityIncomplete && unavailable.size === 0 && !retained.size,
+        complete: !shares.authorityIncomplete && unavailable.size === 0 && !retained.size, listing: shares,
         current: () => ports.current(rt) && ports.ownerScopeKey() === requestedGeneration && rt.shares === before
           && rt.blockingRevision === preparedBlockingRevision && shares.authorityCurrent?.() !== false
           && !rt.continuity.unavailable().size,
@@ -235,6 +243,8 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       const complete = !shares.authorityIncomplete && unavailable.size === 0;
       const completenessChanged = rt.complete !== complete;
       rt.complete = complete;
+      rt.completeFrom = requestedMono;
+      rt.unprepared = undefined;
       before = next;
       ports.apply(rt, next, prepared, completenessChanged);
       if (complete) { rt.blockedMembers.clear(); rt.authorityRevokedMembers.clear(); }
@@ -264,6 +274,7 @@ export async function readOwnedShares<S extends OwnedShareSnapshotState>(ports: 
       if (ports.current(rt) && (rt.shares !== before || rt.blockingRevision !== observedBlockingRevision && !ownEvidence)) continue;
       if (ports.current(rt)) {
         rt.complete = false;
+        rt.unprepared = unprepared?.();
         if (error instanceof ProviderShareListUnavailableError) {
           withdrawOwnedShares(ports, rt, new Set([...rt.unavailable, ...error.unavailableShareIds]));
         }
@@ -291,7 +302,7 @@ export function checkOwnedShareGuestAccess<S extends OwnedShareSnapshotState>(po
     return { denied: 'member-cleanup-pending' };
   }
   if (!ports.remoteControlEnabled()) return { denied: 'remote-control-off' };
-  if (!ports.providerRemote(share.providerId)) {
+  if (!ports.providerRemote(share.providerId, share.shareId)) {
     return { denied: 'provider-not-remote' };
   }
   return { access: { shareId: share.shareId, memberId: member.memberId, providerId: share.providerId } };

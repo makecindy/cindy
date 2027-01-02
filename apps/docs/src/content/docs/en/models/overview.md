@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/main/maker-host/pi-host.ts"
+  - "apps/desktop/src/main/maker-host/pi-native-catalog.ts"
+  - "apps/desktop/src/main/maker-host/model-plane/localCatalogOverrides.ts"
   - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -21,6 +23,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
+  - "apps/desktop/src/main/maker-ipc/agent-input-coordinator.ts"
+  - "apps/desktop/src/main/maker-ipc/makerSendTransaction.ts"
   - "apps/desktop/src/main/plugin-engine-accounts/runtime.ts"
   - "apps/desktop/src/main/plugin-engine-accounts/agent.ts"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
@@ -40,8 +44,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-25
-verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
+verified: 2026-12-31
+verifiedRevision: 2bb40f5e5674cda18a1cfd6fa954832faaeeef2d
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -54,6 +58,27 @@ Open **Settings → Model Providers** and choose a source you have access to.
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
 
 To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
+
+If you can’t get the model list when adding or refreshing a Google Vertex AI connection, check your API key and its permissions. A key that works for chat may lack permission to list models. You can enter a model ID manually when adding or editing the connection.
+
+## Limit thinking on a self-hosted vLLM model
+
+If the model exhausts its output allowance before returning an answer, first check that the service accepts `thinking_token_budget`. Services without support may reject the request. For custom Chat Completions models, Pi sends your budget even if the model lists no reasoning levels or you select **Unspecified**. Pi skips the budget for models explicitly marked as unable to reason.
+
+Quit Cindy and open `model-catalog-overrides.json` in the current account's data directory. Under `patches`, find the `provider ID:model ID` entry and add `"thinkingTokenBudget": 8192` to `perAgent.pi`, keeping other settings intact. URL-encode the connection's internal provider ID and keep the model ID unchanged. A new file can look like this.
+
+```json
+{
+  "version": 1,
+  "patches": {
+    "local-reasoner:qwen/test": {
+      "perAgent": { "pi": { "thinkingTokenBudget": 8192 } }
+    }
+  }
+}
+```
+
+Save and restart Cindy. All reasoning levels use the same positive integer limit. Pi reduces the budget to leave 1024 tokens for the answer and omits it when the output limit is 1024 or less. Remove `thinkingTokenBudget` and restart to restore defaults. Generic custom connections omit the budget by default, and the vLLM preset calculates it from the reasoning level.
 
 ## Check your organization’s model group quotas on desktop
 
@@ -89,6 +114,14 @@ For example, if a model’s usage grows from 4 million to 8 million tokens, its 
 On the computer running the task, open **Settings → Model Providers → Antigravity**. If you see **Retry** next to the account, select it to check the sign-in status again. If the check timed out or the email address was unavailable, check the network first. You can stay signed in to Google.
 
 If the task is already waiting for the network to return, Cindy rechecks any unconfirmed account identity during recovery. The task can continue once Cindy confirms the original account. If the task stopped, return to it and select **Retry**. If you see a different email address, check the account assigned to the task before deciding whether to switch.
+
+## How do I send a queued message after Codex disconnects?
+
+If the account service is only temporarily unreachable, a message in an existing task that is already waiting to retry stays on its original source and is sent automatically once the connection returns. It does not switch to another source on its own.
+
+If Cindy cannot verify the original Codex subscription account, your message stays in the queue. To keep using that account, open **Settings → Model Providers → OpenAI** on the computer running the task. Check that the original account is signed in, then return to the task and select **Retry**.
+
+To continue with a different source, choose another provider, computer supplying the model, or engine in the same task and select **Retry**. Once the switch takes effect, Cindy uses the new source for your queued message. Changing only the model or reasoning effort still requires the original account. You don’t need to send the same message again.
 
 ## Troubleshoot a local OpenAI subscription connection
 

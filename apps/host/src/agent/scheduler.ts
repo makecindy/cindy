@@ -24,6 +24,7 @@ import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/schedul
 import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
+import { shouldKeepSilentDispatchOpen } from '../../../desktop/src/main/scheduler-host/quietRunArchiveCore.js';
 import type { PluginAutomationAccountFactory } from '../../../desktop/src/main/device-link/pluginAutomationHostCore.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
@@ -33,6 +34,7 @@ import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/pr
 import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, rewrapSchedulerError, settleMovedSchedule, subscribeSchedulerEvents, type ScheduleServices } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { getSessionRuntimeStartOverride, resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { resolveScheduledModelSelection, type ScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
+import type { ScheduledGroupRecovery } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
 import type { ModelGroupSessionStart, ModelGroupStartRoute } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -79,7 +81,7 @@ import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 import type { HostWorkingDirectoryRecoveryPorts } from './working-directory.js';
 import { hostScheduleGap, hostScheduleGapMessage, hostScheduleGapText, type HostScheduleShape } from './hostScheduleGapCore.js';
-import { createHostScheduleNotifier, type HostScheduleNotificationPorts } from './hostScheduleNotifierCore.js';
+import { createHostScheduleNotifier, type HostScheduleNotificationPorts, type HostScheduleNotifier } from './hostScheduleNotifierCore.js';
 import { createSchedulePluginCheck, SchedulePluginNotReadyError, type SchedulePluginCheckPorts } from './schedulePluginCheckCore.js';
 
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
@@ -118,7 +120,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   prepareBoundTaskForSend?(sessionId: string, options: {
     signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
   }): Promise<void>;
-  recoverBoundModelGroup?(sessionId: string, modelGroupId: string, options: {
+  recoverBoundModelGroup?(sessionId: string, recovery: ScheduledGroupRecovery, options: {
     signal?: AbortSignal; assertCurrent(): void;
   }): Promise<boolean>;
   scriptBroker: ScriptCapabilityBroker;
@@ -167,6 +169,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   let isRunSilenced = (_runId: string): boolean => false;
   let isRunQuietFailure = (_runId: string): boolean => false;
   let hasInflightRunForSession = (_sessionId: string, _excludeRunId?: string): boolean => false;
+  let activeNotifier: HostScheduleNotifier | null = null;
   class ProfileHeldBeforeSession extends ScheduledFireDeferredError {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const { terminalErrorText } = createTurnRetryNotices(
@@ -320,9 +323,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       const notifier = createHostScheduleNotifier({
         ports: () => ports.notifications?.(),
         assertWritable: assertFireWritable,
+        holdGeneration: ports.profileHoldGeneration,
         hasUnrecoveredMatchingFailure: run => storage.hasUnrecoveredMatchingFailure(run),
         logger: ports.logger,
       });
+      activeNotifier = notifier;
       const isPrWebhookHealthy = (schedule: Schedule) => {
         const urls = schedulePrTriggers(schedule).map(rule => rule.url).filter(isGithubPrTriggerUrl);
         return urls.length > 0 && urls.every(url => ports.githubEventsHealthy?.(url) === true);
@@ -345,9 +350,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           commitBoundModelGroupDecision: (decisionId) => ports.commitBoundModelGroupDecision(decisionId),
           remoteSourceName: (agentDeviceId) => ports.remoteSourceName(agentDeviceId),
           ...(ports.recoverBoundModelGroup ? {
-            recoverBoundModelGroup: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => {
+            recoverBoundModelGroup: (sessionId: string, recovery: ScheduledGroupRecovery, signal?: AbortSignal) => {
               assertFireWritable();
-              return ports.recoverBoundModelGroup!(sessionId, modelGroupId, { signal, assertCurrent: assertFireWritable });
+              return ports.recoverBoundModelGroup!(sessionId, recovery, { signal, assertCurrent: assertFireWritable });
             },
           } : {}),
           async applyPiModelSelectionUnderLock(...args) {
@@ -437,9 +442,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           checkModelRoute: (...args) => verdictForModelRouteWithProviders(listProvidersForFire, ...args),
           async resolveDefaultModelRoute(agent, provider, model) {
             const views = await listProvidersForFire();
-            const draft = model?.trim() ? null : await getHostNewTaskDraftSelection(agent);
+            const explicitModel = model?.trim();
+            const draft = explicitModel ? null : await getHostNewTaskDraftSelection(agent);
             assertOwner();
-            return resolveDefaultScheduleRouteFromProviders(views, () => draft, agent, provider, model);
+            const candidates = explicitModel ? views : visibleDiscoveryProviders(views, readHostModelVisibility);
+            return resolveDefaultScheduleRouteFromProviders(candidates, () => draft, agent, provider, model);
           },
           async resolveRouteCopyCapabilities(agent, provider, model) {
             const views = await listProvidersForFire().catch(() => null);
@@ -538,6 +545,27 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();
       const guarded = guardTeammateProject(runner);
+      const quietArchiveBase = {
+        ...ports.quietArchive,
+        shouldKeepOpen: undefined,
+        assertOwner,
+        isProfileHeld: () => Boolean(ports.profileHold()),
+        hasInflightScheduledRun: (id: string, excludeRunId?: string) => hasInflightRunForSession(id, excludeRunId),
+        afterDeleteUnused: async (id: string) => {
+          await releaseCancelledScheduledWorktree(id).catch(error => {
+            ports.logger.warn?.('[scheduler-host] release unused scheduled worktree failed (non-fatal)', {
+              sessionId: id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+          await ports.quietArchive.afterDeleteUnused?.(id);
+        },
+      };
+      const targetArchive = createHostQuietRunArchive(quietArchiveBase);
+      const perRoundArchive = createHostQuietRunArchive({
+        ...quietArchiveBase,
+        shouldKeepOpen: ports.quietArchive.shouldKeepOpen ?? shouldKeepSilentDispatchOpen,
+      });
       return withQuietRunArchive({
         async fire(schedule, ctx) {
           return fireProviders.run({ signal: ctx.signal }, async () => {
@@ -560,21 +588,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           });
         },
       }, {
-        ...createHostQuietRunArchive({
-          ...ports.quietArchive,
-          assertOwner,
-          isProfileHeld: () => Boolean(ports.profileHold()),
-          hasInflightScheduledRun: (id, excludeRunId) => hasInflightRunForSession(id, excludeRunId),
-          afterDeleteUnused: async id => {
-            await releaseCancelledScheduledWorktree(id).catch(error => {
-              ports.logger.warn?.('[scheduler-host] release unused scheduled worktree failed (non-fatal)', {
-                sessionId: id,
-                error: error instanceof Error ? error.message : String(error),
-              });
-            });
-            await ports.quietArchive.afterDeleteUnused?.(id);
-          },
-        }),
+        archiveIfUntouched: (...args) => targetArchive.archiveIfUntouched(...args),
+        archivePerRoundIfUntouched: (...args) => perRoundArchive.archiveIfUntouched(...args),
+        deleteUnusedIfUntouched: (...args) => targetArchive.deleteUnusedIfUntouched(...args),
         isRunSilenced: runId => isRunSilenced(runId),
         isRunQuietFailure: runId => isRunQuietFailure(runId),
         warn: (message, meta) => ports.logger.warn?.(message, meta),
@@ -639,7 +655,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         try { listener(); } catch { }
       }
     },
-    async beforeReset() {},
+    async beforeReset() { activeNotifier = null; },
   });
   isRunSilenced = runId => host.getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false;
   isRunQuietFailure = runId => host.getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false;
@@ -919,6 +935,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         ...deps,
         logger: ports.logger,
       });
+    },
+    flushPendingNotifications() {
+      if (stopping || ports.profileHold() || !activeNotifier) return Promise.resolve();
+      return activeNotifier.flushPending();
     },
     beginStop() { stopping = true; },
     onStarted(listener: () => void) {

@@ -137,6 +137,48 @@ describe('model and IM settings native persistence', () => {
     expect(await updateHostSettings(caller, await request('pluginCindy', { set: { inflightLimits: [{ ghostId: 'fixture-plugin', limit: 3 }] } }))).toMatchObject({ saved: true });
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ ...previous, inflightLimits: { 'fixture-plugin': 3 } });
   });
+  describe('plugin task routes', () => {
+    const remote = { agentKind: 'codex', providerId: 'fixture-provider', model: 'fixture-model', effort: 'high', fastMode: false,
+      modelGroup: 'group-a', agentDeviceId: 'old-computer' };
+    const edited = { ...remote, permissionMode: 'plan', workingDir: '/fixture/edited' };
+    const other = { ...remote, model: 'other-model', modelGroup: 'group-b', agentDeviceId: 'other-computer', permissionMode: 'auto', workingDir: '/fixture/other' };
+    const groupOnly = { modelGroup: 'group-c' };
+    const sessions = { 'other-plugin': 'fixture-session' };
+    const editedRow = { ghostId: 'fixture-plugin', harness: 'codex', providerId: 'fixture-provider', modelId: 'fixture-model', effort: 'high', fastMode: false };
+    const otherRow = { ...editedRow, ghostId: 'other-plugin', modelId: 'other-model' };
+    const groupOnlyRow = { ghostId: 'group-only-plugin', harness: null, providerId: null, modelId: null, effort: null, fastMode: null };
+    const file = () => path.join(context.root, 'owners', 'test-first', 'ghost-errand-prefs.json');
+    const saved = () => JSON.parse(fs.readFileSync(file(), 'utf8'));
+    beforeEach(() => {
+      context.modelsPerAgent = 2;
+      configureAdditionalNativeOperations({ plugins: nativePluginSettings } as never);
+      fs.mkdirSync(path.dirname(file()), { recursive: true });
+      fs.writeFileSync(file(), JSON.stringify({ errand: { 'fixture-plugin': edited, 'other-plugin': other, 'group-only-plugin': groupOnly }, sessions }));
+    });
+    it('moves only the edited plugin to the chosen local model', async () => {
+      expect(await getHostSettings(caller, 'pluginErrand')).toMatchObject({ status: 'ready', value: { routes: [editedRow, otherRow, groupOnlyRow] } });
+      expect(await updateHostSettings(caller, await request('pluginErrand', {
+        set: { routes: [{ ...editedRow, modelId: 'fixture-1', effort: 'low' }, otherRow, groupOnlyRow] },
+      }))).toMatchObject({ saved: true });
+      expect(saved()).toEqual({ errand: {
+        'fixture-plugin': { agentKind: 'codex', providerId: 'fixture-provider', model: 'fixture-1', effort: 'low', fastMode: false,
+          agentDeviceId: null, permissionMode: 'plan', workingDir: '/fixture/edited' },
+        'other-plugin': other, 'group-only-plugin': groupOnly,
+      }, sessions });
+    });
+    it('keeps the smart route and target computer when only the effort changes', async () => {
+      expect(await updateHostSettings(caller, await request('pluginErrand', {
+        set: { routes: [{ ...editedRow, effort: 'low' }, otherRow, groupOnlyRow] },
+      }))).toMatchObject({ saved: true });
+      expect(saved()).toEqual({ errand: { 'fixture-plugin': { ...edited, effort: 'low' }, 'other-plugin': other, 'group-only-plugin': groupOnly }, sessions });
+    });
+    it('removes the whole route, including the target computer, only from the plugin that was reset', async () => {
+      expect(await updateHostSettings(caller, await request('pluginErrand', { set: { routes: [otherRow, groupOnlyRow] } }))).toMatchObject({ saved: true });
+      expect(saved()).toEqual({ errand: {
+        'fixture-plugin': { permissionMode: 'plan', workingDir: '/fixture/edited' }, 'other-plugin': other, 'group-only-plugin': groupOnly,
+      }, sessions });
+    });
+  });
   it.each(['ask', 'bypassPermissions'])('keeps a local-only %s plugin permission while the rest stays editable', async permissionMode => {
     configureAdditionalNativeOperations({ plugins: nativePluginSettings } as never);
     const dir = path.join(context.root, 'owners', 'test-first'); fs.mkdirSync(dir, { recursive: true });

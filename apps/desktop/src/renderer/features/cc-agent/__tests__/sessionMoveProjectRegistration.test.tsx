@@ -58,7 +58,7 @@ vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions, patchLocal: state.patchLocal }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  remoteProjectsStore: { getDeviceName: () => '' },
+  remoteProjectsStore: { getDeviceName: () => '', subscribe: () => () => {} },
   useRemoteProjectSessions: () => remoteSessions,
   getSessionDeviceId: (id: string) => remoteSessions.find(s => s.id === id)?.deviceLinkDeviceId ?? undefined,
 }));
@@ -117,6 +117,7 @@ vi.mock('../hooks/useProjectInfo', () => ({
 vi.mock('../sidebar/SessionProjectMenuButton', () => ({ SessionProjectMenuButton: () => null }));
 vi.mock('../sidebar/SessionTaskMenu', () => ({
   SessionTaskMenu: ({ move }: { move?: ReactNode }) => <div>{move}</div>,
+  isUnlandedCreationPreview: () => false,
 }));
 vi.mock('../sidebar/SessionProjectMoveSubmenu', () => ({
   SessionProjectMoveSubmenu: ({ onBrowseProject }: { onBrowseProject: () => void }) => (
@@ -329,7 +330,7 @@ it('stops and moves a running session when registration succeeds after choosing 
   state.confirmThree.mockResolvedValueOnce('tertiary');
   await mountAndPick();
   await waitFor(() => expect(updateInfo).toHaveBeenCalledTimes(1));
-  await waitFor(() => expect(state.stopSession).toHaveBeenCalledWith(SESSION.id, { keepQueue: true, pauseQueue: true }));
+  await waitFor(() => expect(state.stopSession).toHaveBeenCalledWith(SESSION.id, { keepQueue: true, pauseQueue: true, stopTrigger: 'move-task' }));
   expect(state.toast.error).not.toHaveBeenCalled();
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });

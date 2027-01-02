@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { CERT_LIFETIME_MS, notificationKeyPayload, notificationPayload, type DeviceView } from '@cindy/agent-net-protocol';
-import { utf8, fromBase64Url } from '@cindy/agent-net/portable';
+import { utf8, fromBase64Url, notificationCandidates } from '@cindy/agent-net/portable';
 import type { NotifyPayload } from '@cindy/device-link';
 import { mobileRelayAuthCrypto } from './relayAuthCrypto';
 import { agentNetNative } from '../../modules/cindy-agent-net/src';
@@ -10,10 +10,11 @@ import Notifications from '@/notifications/nativeNotifications';
 import { readIosPushEnvironment } from '@/notifications/nativePushEnvironment';
 import { buildPushTokenRegistrationBody } from '@/notifications/pushRegistrationModel';
 import { AUTH_REGION } from '@/config/env';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { Platform } from 'react-native';
 import type { PreparedMobileAgentNetIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
-import { hasMobileAgentNetPushReconciler, publishMobileAgentNetPushScope, requestMobileAgentNetPushRecovery } from './agentNetPushRegistry';
+import { hasMobileAgentNetPushReconciler, mobileAgentNetPushScope, publishMobileAgentNetPushScope, requestMobileAgentNetPushRecovery } from './agentNetPushRegistry';
 import { verifyMobileAgentNetCertificate } from './agentNetProtocol';
 
 interface Active {
@@ -26,6 +27,7 @@ interface Active {
   revision: number;
   trustSnapshot: string;
   persisted?: { peers: string; preview: boolean; onlyEncrypted: boolean; at: number };
+  settingsFailure?: string;
   registered?: string;
   authFailure?: { certificateSignature: string; error: unknown };
 }
@@ -71,23 +73,16 @@ export async function sendMobileAgentNetNotification(
     || c.subject !== api.certificate.subject || !binding || binding.v !== 2 || binding.networkId !== c.networkId
     || binding.deviceId !== c.deviceId || !mobileRelayAuthCrypto.ed25519Verify(fromBase64Url(c.signingKey),
       utf8(notificationKeyPayload(binding)), fromBase64Url(binding.signature))) throw new Error('UNTRUSTED_NOTIFICATION_KEY');
-  const payload = { ...input, title: Array.from(input.title).slice(0, 128).join('') };
   const id = (await identity.signer.random()).slice(0, 24); guard();
   let ciphertext = '';
-  const attempts: Array<{ lengths: readonly number[]; keepAvatar: boolean }> = payload.sender?.avatar
-    ? [{ lengths: [640, 240, 140, 80], keepAvatar: true }, { lengths: [640, 320, 160, 0], keepAvatar: false }]
-    : [{ lengths: [640, 320, 160, 0], keepAvatar: false }];
-  outer: for (const attempt of attempts) {
-    if (!attempt.keepAvatar && payload.sender?.avatar) payload.sender = { id: payload.sender.id };
-    for (const length of attempt.lengths) {
-      payload.body = Array.from(input.body ?? '').slice(0, length).join('');
-      try {
-        ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
-          text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) });
-        break outer;
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
-      }
+  const envelope = { networkId: c.networkId, from: api.identity.deviceId, to: c.deviceId, id };
+  for (const payload of notificationCandidates(input, envelope)) {
+    try {
+      ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
+        text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) });
+      break;
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
     }
   }
   if (!ciphertext) throw new Error('NOTIFICATION_TOO_LARGE');
@@ -148,19 +143,34 @@ export function updateMobileAgentNetNotificationTrust(
   const value = active;
   void (async () => {
     const {
+      extractAllowedPushFailureCode,
       hasConfirmedPushRegistration,
       isPushRegistrationInFlight,
+      isPushTokenRefused,
       noteAutomaticPushRegistrationFailure,
       readPushEnabled,
       shouldDeferAutomaticPushRegistration,
     } = await import('@/notifications/pushNotifications');
     if (!await readPushEnabled()) return;
     assertCurrent(value);
-    await persist(value);
+    const epoch = deliveryEpoch, revision = value.revision;
+    try {
+      await persist(value);
+      value.settingsFailure = undefined;
+    } catch (error) {
+      assertCurrent(value);
+      const code = extractAllowedPushFailureCode(error);
+      if (epoch === deliveryEpoch && revision === value.revision && value.settingsFailure !== (code ?? 'unknown')) {
+        value.settingsFailure = code ?? 'unknown';
+        mobileDebugLog('warn', 'network', 'push registration', { stage: 'failed', failedAt: 'notification-settings', ...(code ? { code } : {}) });
+      }
+      throw error;
+    }
     assertCurrent(value);
-    if (shouldDeferAutomaticPushRegistration()) return;
     if (hasMobileAgentNetPushReconciler()) {
-      if (directoryRefresh && (isPushRegistrationInFlight() || !hasConfirmedPushRegistration())) {
+      if (directoryRefresh && (isPushRegistrationInFlight() || !hasConfirmedPushRegistration())
+        && !await shouldDeferAutomaticPushRegistration()) {
+        assertCurrent(value);
         requestMobileAgentNetPushRecovery();
       }
       return;
@@ -168,6 +178,7 @@ export function updateMobileAgentNetNotificationTrust(
     if (isPushRegistrationInFlight() || registeringFor === value || value.registered) return;
     if (value.authFailure?.certificateSignature === value.identity.api.certificate.signature) return;
     registeringFor = value;
+    let attempt: { token: string; scope: string | null } | undefined;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
       assertCurrent(value);
@@ -175,9 +186,14 @@ export function updateMobileAgentNetNotificationTrust(
       const apnsEnvironment = Platform.OS === 'ios' ? await readIosPushEnvironment() : undefined; assertCurrent(value);
       const body = buildPushTokenRegistrationBody({ token: typeof token.data === 'string' ? token.data : '',
         platform: Platform.OS === 'android' ? 'android' : 'ios', region: AUTH_REGION, apnsEnvironment });
-      if (body) await mutateMobileAgentNetNotificationRegistration('PUT', body);
+      if (!body || isPushTokenRefused(body.token)) return;
+      attempt = { token: body.token, scope: mobileAgentNetPushScope() };
+      await mutateMobileAgentNetNotificationRegistration('PUT', body);
     } catch (error) {
-      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error); } catch { }
+      try {
+        assertCurrent(value);
+        if (attempt) noteAutomaticPushRegistrationFailure(error, attempt.token, attempt.scope);
+      } catch { }
       throw error;
     } finally { if (registeringFor === value) registeringFor = null; }
   })().catch(() => undefined);

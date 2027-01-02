@@ -163,11 +163,11 @@ export const createWorkerSpecSchema = z.object({
   agent: z
     .enum(['claude-code', 'codex', 'pi', 'acp'])
     .optional()
-    .describe('可选，跨电脑有 remote_worker_default 时省略即可使用该默认值。其他情况省略时使用适用的手工组合，无法确定时需指定 agent。acp = 插件提供的执行引擎（list_available_models 的 plugin_engines），须同时传 provider_id。'),
+    .describe('可选；ACP Lead 未显式指定路由时优先自动沿用同 ACP 引擎，跨电脑次选 remote_worker_default，其余按手工组合，无法确定须指定。acp = 插件引擎（list_available_models.plugin_engines），须同时传 provider_id。'),
   model: z
     .string()
     .optional()
-    .describe('可选，Worker 模型 id；不传优先使用适用的手工组合，否则走原默认策略。有适用的手工组合时，只传 model 可按目录推断 agent，歧义时须指定 agent；没有适用组合时需同时指定 agent。'),
+    .describe('可选，Worker 模型 id；ACP Lead 本机省 agent 仅传本引擎模型时沿用当前 ACP 引擎，否则按手工组合或原默认策略（无适用组合时须指定 agent）。'),
   provider_id: z
     .string()
     .trim()
@@ -189,7 +189,7 @@ export const createWorkerSpecSchema = z.object({
   fast: z
     .union([z.boolean(), z.literal('ultrafast')])
     .optional()
-    .describe('可选, 是否给 worker 开启 Fast 模式。对 codex 与 pi worker 生效(且需所选模型支持 Fast); claude-code 忽略。不传则继承默认。'),
+    .describe('可选, 是否给 worker 开启 Fast 模式。对 codex 与 pi worker 生效(且需所选模型支持 Fast); acp 按 models[].speeds; claude-code 忽略。不传则继承默认。'),
   label: z
     .string()
     .trim()
@@ -271,12 +271,12 @@ const DESCRIPTION = [
   '',
   '参数:',
   '- role: worker 角色 (developer / reviewer / tester / merger 或自定义 string)',
-  '- agent: 可选 (codex / claude-code / pi / acp)。acp = 插件提供的引擎：取同一 execution_device_id / agent_device_id 查询的 list_available_models.plugin_engines，传其 provider_id 与 models[].id（default = 由引擎自己选）。跨电脑工作设备须为同账号电脑；模型来源由工作电脑按其可用目录和权限校验。选择插件引擎时不使用创建偏好。不传按用户在创建 Worker 面板手工提交过的组合；没有适用记忆时需指定 agent。记忆整条不可用且未能确定 agent 时返回 INVALID_PARAMS，指定 agent 后重试即可。显式来源或位置完全禁用记忆，agent/model/effort/fast 都走原策略。',
-  '- model: 可选，Worker 模型 id；不传优先使用适用的手工组合，否则走原默认策略。有适用的手工组合时，只传 model 可按目录推断 agent，歧义时须指定 agent；没有适用组合时需同时指定 agent。',
+  '- agent: 可选 (codex / claude-code / pi / acp)。acp = 插件引擎：取同一 execution_device_id / agent_device_id 的 list_available_models.plugin_engines，传 provider_id 与 models[].id（default = 由引擎自选）；跨电脑须为同账号电脑，由工作电脑校验目录与权限。ACP Lead 未显式指定路由时（本机省 agent/provider_id/model_group/bot_id，跨电脑同省 model/agent_device_id）优先自动沿用同 ACP 引擎，不可用再回退。选插件引擎不用创建偏好。其余按创建 Worker 面板手工组合，无适用记忆须指定 agent（记忆失效返 INVALID_PARAMS）。显式来源或位置禁用记忆。',
+  '- model: 可选，Worker 模型 id；ACP Lead 本机省 agent 仅传当前 ACP 引擎提供的 model 时解析为该引擎，内置模型无缝回退。其余按手工组合或原默认策略；有适用组合时只传 model 可推断 agent（歧义须指定），无适用组合须同传 agent。',
   '- provider_id: 可选, 模型来源 provider id。优先使用 list_available_models 对应模型返回的 provider_id；显式传入后 host 会严格校验该来源已连接且提供所选模型。',
   '- model_group: 可选，自定义路由 / 模型组 id（取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id）。当用户按路由名/角色派活（如「找苦工去写测试」「让专家来 review」）或未指定具体模型且存在匹配的自定义路由时，优先传 model_group 由路由自动选路并持续托管（撞配额/故障自动接替）；支持搭配 execution_device_id（须取目标运行设备的 list_available_models 返回的 custom_routes[].id）、effort / fast；不能与 agent / model / provider_id / agent_device_id 同传。',
   '- effort: 可选, reasoning/thinking 强度 (low / medium / high / xhigh / max / ultra)。Codex: 映射 OpenAI reasoning effort(max/ultra 仅部分模型如 GPT-5.6 Sol 支持); Claude Code: 映射 extended thinking token 预算(无 ultra,自动降级为 max)。显式传入时必须匹配所选 model 能力；当前 worker 模型都不把 minimal 作为可选思考档。',
-  '- fast: 可选 boolean 或 "ultrafast"（仅支持该档位的 Codex 模型）, 是否给 worker 开启 Fast 模式 (更快输出)。用户明确说「fast / 快速 / 开/关 fast」时显式传。对 codex 与 pi worker 生效 (且需所选模型声明 supportsFastMode; 否则自动降级为关); claude-code worker 忽略此参数 (其 fast mode 在 agent 层为 no-op)。不传优先用适用的手工组合，否则按原策略用 New Maker 面板默认或 Lead 的 fastMode。',
+  '- fast: 可选 boolean 或 "ultrafast"（仅支持该档位的 Codex 模型，或 speeds 含 ultrafast 的插件引擎模型）, 是否给 worker 开启 Fast 模式 (更快输出)。用户明确说「fast / 快速 / 开/关 fast」时显式传。对 codex 与 pi worker 生效 (且需所选模型声明 supportsFastMode; 否则自动降级为关); acp worker 只能选 plugin_engines[].models[].speeds 声明的档位，否则创建失败; claude-code worker 忽略此参数 (其 fast mode 在 agent 层为 no-op)。不传优先用适用的手工组合，否则按原策略用 New Maker 面板默认或 Lead 的 fastMode。',
   '- label: worker 短标识, 1-32 chars, 只能含字母、数字、-、_, 同 workflow 内唯一, 用于 switch_focus 定位',
   '- working_dir: 可选，Worker 所在主机上已存在的绝对目录。省略时继承 Lead 任务记录的工作目录（启动时的目录），不会跟随之后 cd 进入的 worktree。希望共用你当前的 worktree（含 git worktree add 自建的）时，请显式传其绝对路径；需要独立的新 worktree 时用 new_worktree。显式 working_dir / new_worktree 按会话权限审批。指定 execution_device_id 时目录属于那台电脑，省略由那台分配；校验失败不回退。',
   '- new_worktree: 可选对象，为 Worker 新建自有 worktree；source_branch 可省略，与 Lead 同一仓库时默认目标目录当前分支或提交，其他仓库或另一台电脑上的项目优先使用该项目的新任务源分支记忆，再回退当前分支或提交。适用于有提交的 Git 项目，SSH 不支持。指定 execution_device_id 时必须显式提供目标电脑上项目根目录的 working_dir，且目标电脑须支持远程 Worker worktree；不会改用别的电脑或目录。对话 Lead 创建 worktree 时也须显式指定项目。返回 working_dir 为实际启动目录，worktree 包含自有检出目录和新分支；Worker 在本机运行时，worktree_source 返回实际源分支及回退原因。归档按普通任务规则回收，未提交改动先快照。',

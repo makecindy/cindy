@@ -3,6 +3,9 @@ import { isModelDisabled, isProviderDisabled, type Catalog, type ModelDisableOve
 import { parseAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
 import type { AuxiliaryModelHealthCandidate, AuxiliaryModelIssue } from '../../shared/auxiliaryModelHealth.js';
 import { getUtilityModelProfile } from '../../shared/utilityModelProfiles.js';
+import {
+  isRemoteUtilityRoute, type RemoteUtilityRoute, type RemoteUtilityRouteDescription,
+} from './remoteUtilityTextTypes.js';
 import { buildTextOneshotPinOptions, type OneshotCredentialProbe } from './textOneshotPinOptions.js';
 
 export type AuxiliaryChainCandidateStatus =
@@ -16,6 +19,7 @@ export interface AuxiliaryChainAvailabilityInput {
   hasCredential: OneshotCredentialProbe;
   isCindyAiPaymentRequired: (model: string, agentKind: 'codex' | 'claude-code' | 'pi') => boolean;
   cindyAiName: string;
+  describeRemote?: (route: RemoteUtilityRoute) => RemoteUtilityRouteDescription;
 }
 
 export function evaluateAuxiliaryChainAvailability(input: AuxiliaryChainAvailabilityInput): AuxiliaryChainCandidateStatus[] {
@@ -47,7 +51,17 @@ export function evaluateAuxiliaryChainAvailability(input: AuxiliaryChainAvailabi
       continue;
     }
     const { route } = parsed;
-    if (route.agentDeviceId) continue;
+    if (isRemoteUtilityRoute(route)) {
+      const remote = input.describeRemote?.(route);
+      if (!remote) continue;
+      out.push({
+        ref,
+        label: `${remote.modelName} · ${remote.sourceName}`,
+        issue: remote.status === 'provider_disabled' ? 'provider_disabled'
+          : remote.status === 'offline' || remote.status === 'missing' ? 'unavailable' : null,
+      });
+      continue;
+    }
     const known = routable.get(ref);
     const label = `${known?.modelName ?? route.model} · ${providerName(route.providerId)}`;
     let issue: AuxiliaryModelIssue | null = null;

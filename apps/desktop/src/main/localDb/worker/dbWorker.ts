@@ -9,6 +9,7 @@ import { admitWorkerTransaction, startDbRequest } from '../client/DbTransport.js
 import type { RpcRequest, RpcResponse, WorkerEvent } from '../client/DbTransport.js';
 import { dispatch, serializeWorkerError } from './dispatcher.js';
 import { clearStatementCache } from './statementCache.js';
+import { finishWriteTiming, startWriteTiming } from './slowWriteTiming.js';
 import { readLocalWorktreeReferences } from './worktreeReferences.js';
 import {
   createWorkerDatabase,
@@ -45,7 +46,12 @@ const admittedWorkerTransaction = () => {};
 
 activeWorkerPort.on('message', async (req: RpcRequest) => {
   const startedAt = performance.timeOrigin + performance.now();
-  const timing = () => ({ startedAt, finishedAt: performance.timeOrigin + performance.now() });
+  const writeProbe = req.memberAdmission || isMutatingWorkerOp(req.op) ? startWriteTiming() : undefined;
+  const timing = () => {
+    const finishedAt = performance.timeOrigin + performance.now();
+    const slowWrite = writeProbe && finishWriteTiming(writeProbe, db, reportSlowWriteProbeError);
+    return { startedAt, finishedAt, ...(slowWrite ? { slowWrite } : {}) };
+  };
   try {
     if (startupOptions.corruptionFlag && Atomics.load(startupOptions.corruptionFlag, 0)) {
       corruptionError ??= new Error('database corruption reported by another connection');
@@ -102,20 +108,13 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
     if (typeof opts.dbPath === 'string' && opts.dbPath && opts.dbPath !== ':memory:') {
       const isCorrupt = () => corruptionError !== null ||
         Boolean(startupOptions.corruptionFlag && Atomics.load(startupOptions.corruptionFlag, 0));
-      const onBackgroundCorruption = (err: unknown) => {
-        if (corruptionError) return;
-        corruptionError = err;
-        optimizeController?.stop();
-        walCheckpointController?.stop();
-        postEvent('corruption', serializeWorkerError(err));
-      };
       optimizeController = createWorkerOptimizeController(
         db,
         { postLog: (payload) => postEvent('log', payload) },
         {
           initialDelayMs: opts.optimizeInitialDelayMs,
           isCorrupt,
-          onCorruption: onBackgroundCorruption,
+          onCorruption: reportBackgroundCorruption,
         },
       );
       optimizeController.start();
@@ -125,7 +124,7 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
         {
           idleDelayMs: opts.walCheckpointIdleDelayMs,
           isCorrupt,
-          onCorruption: onBackgroundCorruption,
+          onCorruption: reportBackgroundCorruption,
         },
       );
     }
@@ -144,6 +143,23 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
       },
     });
   }
+}
+
+function reportBackgroundCorruption(err: unknown): void {
+  if (corruptionError) return;
+  corruptionError = err;
+  optimizeController?.stop();
+  walCheckpointController?.stop();
+  postEvent('corruption', serializeWorkerError(err));
+}
+
+function reportSlowWriteProbeError(err: unknown): void {
+  if (isSqliteCorruption(err)) reportBackgroundCorruption(err);
+  postEvent('log', {
+    level: 'warn',
+    scope: 'db-worker',
+    payload: { event: 'dbWorker.slowWriteProbe.failed', code: serializeWorkerError(err).code },
+  });
 }
 
 async function dispatchRequest(req: RpcRequest): Promise<unknown> {

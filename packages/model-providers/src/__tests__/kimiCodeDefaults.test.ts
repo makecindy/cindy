@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { BUNDLED_CATALOG } from "../catalog.js";
 import { buildUserProvider } from "../user-provider.js";
 import { providerCatalogForPi } from "../providerModelCatalog.js";
-import { resolveBaseModelReferencePrice } from "../modelRegistry.js";
+import {
+  findModelRegistryRoute,
+  resolveBaseModelReferencePrice,
+  resolveModelReferencePrice,
+} from "../modelRegistry.js";
 import { piNativeCatalogModels } from "../piNativeCatalog.js";
 import type { CustomProviderConfig } from "../types.js";
 
@@ -81,6 +85,48 @@ describe("Kimi K2.8 connection defaults", () => {
 });
 
 describe("Kimi K3.2 Flash connection defaults", () => {
+  it("keeps the bundled mainland price and API defaults scoped to direct routes", () => {
+    const registry = options.modelRegistry!;
+    const at = "2026-12-28";
+    for (const providerId of ["moonshot-kimi-cn", "moonshot-kimi-global"]) {
+      expect(
+        findModelRegistryRoute(registry, providerId, "kimi-k3.2-flash")?.entry,
+      ).toMatchObject({
+        contextWindow: 1_048_576,
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+        defaultEffort: "high",
+      });
+    }
+    expect(resolveModelReferencePrice(registry, "moonshot-kimi-cn", "kimi-k3.2-flash", { at })?.price).toMatchObject({
+      currency: "CNY",
+      inputPerMtok: 2,
+      outputPerMtok: 8,
+    });
+    expect(resolveModelReferencePrice(registry, "moonshot-kimi-global", "kimi-k3.2-flash", { at })).toBeUndefined();
+    expect(resolveModelReferencePrice(registry, "moonshot-kimi-code", "k3.2-flash", { at })).toBeUndefined();
+  });
+
+  it.each(["manual", "explicit request path"] as const)(
+    "retains Kimi Code thinking levels with %s configuration",
+    (kind) => {
+      const config = connection("k3.2-flash");
+      for (const agent of agents) {
+        const runtime = config.runtimes[agent]!;
+        if (kind === "manual") delete runtime.catalogPresetId;
+        else runtime.requestPath = agent === "codex" ? "/v1/responses" : "/v1/messages";
+        runtime.models = [{ id: "k3.2-flash", name: "Kimi K3.2 Flash" }];
+      }
+
+      const provider = buildUserProvider(config, options);
+      for (const agent of agents) {
+        expect(provider.models[agent]![0], agent).toMatchObject({
+          efforts: ["low", "high", "max"],
+          defaultEffort: "high",
+        });
+      }
+    },
+  );
+
   it.each(["current", "id-only"] as const)(
     "Kimi K3.2 Flash %s connections expose official efforts, context, interfaces, and unknown prices in every engine",
     (version) => {
@@ -91,11 +137,6 @@ describe("Kimi K3.2 Flash connection defaults", () => {
             { id: "k3.2-flash", name: "Kimi K3.2 Flash" },
           ];
         }
-      for (const id of ["k3.2-flash", "kimi-k3.2-flash", "moonshotai/kimi-k3.2-flash"]) {
-        expect(
-          resolveBaseModelReferencePrice(options.modelRegistry!, id),
-        ).toBeUndefined();
-      }
       const provider = buildUserProvider(config, options);
       const expectedApis = {
         "claude-code": "anthropic-messages",

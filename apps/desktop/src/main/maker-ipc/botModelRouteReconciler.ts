@@ -5,6 +5,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { isExpandedModelGroupId } from '../../shared/modelGroups.js';
+import type { IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { isReadOnlyGroupEngineUnsupported, READ_ONLY_ENGINE_UNSUPPORTED_MESSAGE } from '../../shared/botGroupChat.js';
 
 interface RuntimeRoute {
@@ -19,6 +20,7 @@ interface RuntimeRoute {
 interface BotModelGroupPick {
   route: RuntimeRoute;
   commit(): void;
+  bind?(sessionId: string): void;
   reportSwitch?(sessionId: string, from: RuntimeRoute): Promise<void>;
 }
 
@@ -153,6 +155,7 @@ export function createBotModelRouteReconciler(deps: {
   apply(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   readAppliedGroup?(sessionId: string): Promise<{ providerId: string; groupDeviceId: string | null } | null>;
   onSelectionAccepted?(sessionId: string, expectedBaseline?: string | null): Promise<void | boolean>;
+  isAwaitingCodexAccount?: IsAwaitingCodexAccount;
   applied?: { get(sessionId: string): Promise<string | undefined>; set(sessionId: string, key: string): Promise<void> };
   pickModelGroup?(groupId: string, saved: RuntimeRoute, options: { dryRun: boolean; localOnly?: boolean; context?: { effort: string; taskEffort?: true } }):
     Promise<BotModelGroupPick | null>;
@@ -270,7 +273,7 @@ export function createBotModelRouteReconciler(deps: {
           if (state.hasTaskChoice || previousKey === key) return;
           throwIpcError('PRECONDITION_FAILED', '请先选择已开启的伙伴模型');
         }
-        if (appliedRouteUnavailable) return;
+        if (appliedRouteUnavailable || deps.isAwaitingCodexAccount?.(sessionId, state.current)) return;
         let modelGroupPick: BotModelGroupPick | undefined;
         const resolved = await resolveConfiguredRoute(sessionId, state, previous, undefined, (pick) => { modelGroupPick = pick; });
         const route = resolved.route;
@@ -303,6 +306,7 @@ export function createBotModelRouteReconciler(deps: {
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+        modelGroupPick?.bind?.(sessionId);
         modelGroupPick?.commit();
         configured.set(sessionId, persistKey);
         await deps.applied?.set(sessionId, persistKey).catch(() => {});
@@ -355,6 +359,7 @@ export function createBotModelRouteReconciler(deps: {
           }
           const updated = await clearOverride();
           assertCurrent();
+          modelGroupPick?.bind?.(sessionId);
           modelGroupPick?.commit();
           const key = configuredKey(state);
           configured.set(sessionId, key);
@@ -407,8 +412,8 @@ export function createBotModelRouteReconciler(deps: {
       if (state.scheduledModelBaseline !== expectedBaseline || !baseline || baseline.pendingBotProfileVersion) {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery');
       }
-      let commitPick: (() => void) | undefined;
-      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { commitPick = pick.commit; });
+      let recoveredPick: BotModelGroupPick | undefined;
+      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { recoveredPick = pick; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       if (state.readOnlyProjectLane && isReadOnlyGroupEngineUnsupported(route)) return false;
@@ -434,7 +439,8 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery cleanup');
       }
       assertCurrent();
-      commitPick?.();
+      recoveredPick?.bind?.(sessionId);
+      recoveredPick?.commit();
       configured.set(sessionId, key);
       return true;
     },

@@ -27,6 +27,7 @@ export interface ShareSessionTransport {
   readonly memberKey?: string;
   readonly wirePeer: string;
   readonly executorDeviceId: string;
+  readonly runsOnOwner: boolean;
   readonly generation: number;
   readonly signal: AbortSignal;
   readonly invoke: RemoteAgentInvoke;
@@ -65,6 +66,7 @@ export interface ShareSessionDiagnostic {
 }
 
 export interface ShareSessionRemoteStartInput {
+  readonly shareId: string;
   readonly agentKind: Exclude<EngineKind, 'acp'>;
   readonly options: StartSessionOptions;
   readonly transport: ShareSessionTransport;
@@ -405,6 +407,7 @@ export function createProviderShareSessionStarterCore(deps: ProviderShareSession
       }
       assertScopeCurrent();
       handle = await deps.startRemoteSession({
+        shareId,
         agentKind: input.agentKind,
         options: input.options,
         transport,

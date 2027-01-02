@@ -33,6 +33,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { createLogger } from '@/lib/logger';
 import {
   DesktopHeartbeatHistory,
+  DiagnosticRepeatLimiter,
   desktopDiagnosticCode,
   desktopDiagnosticId,
 } from '../../../shared/remoteDesktopDiagnostics';
@@ -56,6 +57,8 @@ import {
 import { supportsWindowDisplay, windowDisplaySize, type Size } from './displayChoices';
 
 const log = createLogger('remote-desktop:viewer');
+const LATE_REPLY_WAIT_MS = 30_000;
+type TimedOutRequestEnd = 'late-reply' | 'no-reply' | 'connection-ended';
 type FailureSource =
   'connection-timeout' | 'connect' | 'heartbeat' | 'frame' | 'media' | 'input-overflow' | 'input' | 'request';
 
@@ -253,6 +256,7 @@ export class DesktopViewerController {
   private settingsTimer: ReturnType<typeof setTimeout> | null = null;
   private statsAt = 0;
   private frameAt = 0;
+  private floating = false;
   private hidden = false;
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null;
   private hiddenBusy = false;
@@ -265,6 +269,8 @@ export class DesktopViewerController {
     string,
     { op: RemoteDesktopRequest['op']; settle(outcome: ChannelOutcome): void }
   >();
+  private timedOutRequests = new Map<string, (reason: TimedOutRequestEnd) => void>();
+  private readonly timeoutRecords = new DiagnosticRepeatLimiter();
   private hostMode: { lease: string; modeId?: string } | null = null;
   private lastWindowRequest: Size | null = null;
   private windowResizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -343,7 +349,11 @@ export class DesktopViewerController {
     ];
     void api
       .state()
-      .then((scope) => this.updateScope(scope))
+      .then((scope) => {
+        this.updateScope(scope);
+        if (platform === 'win32' && !this.disposed && !this.scope.active && !this.scope.target)
+          new RTCPeerConnection({ iceServers: [] }).close();
+      })
       .catch(() => {});
     this.timers = [
       setInterval(() => void this.heartbeat(), 3000),
@@ -394,6 +404,7 @@ export class DesktopViewerController {
     const { generation, id, request } = message ?? {};
     if (!this.api.channelReply || typeof id !== 'string' || id.length > 64) return;
     const lease = this.session.lease;
+    const startedAt = performance.now();
     const outcome: ChannelOutcome =
       generation === this.scope.generation &&
       !this.disposed &&
@@ -407,16 +418,32 @@ export class DesktopViewerController {
       request.lease === lease.lease
         ? await this.sendOverChannel(id, request)
         : { kind: 'relay' };
-    await this.api.channelReply(generation, id, outcome).catch(() => {
+    const elapsedMs = performance.now() - startedAt;
+    const recorded = this.timedOutRequests.has(id);
+    const awaited = await this.api.channelReply(generation, id, outcome).catch(() => {
     });
+    if (
+      awaited === false &&
+      !recorded &&
+      outcome.kind !== 'relay' &&
+      elapsedMs * 2 >= remoteDesktopChannelTimeoutMs(request)
+    )
+      this.recordTimedOutRequest(
+        request.op,
+        outcome.kind === 'error' && outcome.code === 'INVOKE_TIMEOUT'
+          ? 'connection-ended'
+          : 'late-reply',
+        elapsedMs,
+      );
   }
   private sendOverChannel(id: string, request: RemoteDesktopRequest): Promise<ChannelOutcome> {
     if (this.channelRequests.has(id)) return Promise.resolve({ kind: 'relay' });
+    const startedAt = performance.now();
     return new Promise((resolve) => {
-      const timer = setTimeout(
-        () => settle({ kind: 'error', code: 'INVOKE_TIMEOUT' }),
-        remoteDesktopChannelTimeoutMs(request),
-      );
+      const timer = setTimeout(() => {
+        this.trackTimedOutRequest(id, request.op, startedAt);
+        settle({ kind: 'error', code: 'INVOKE_TIMEOUT' });
+      }, remoteDesktopChannelTimeoutMs(request));
       const settle = (outcome: ChannelOutcome) => {
         if (this.channelRequests.get(id)?.settle !== settle) return;
         this.channelRequests.delete(id);
@@ -427,7 +454,46 @@ export class DesktopViewerController {
       this.runtime.receive({ type: 'channelRequest', id, request });
     });
   }
+  private trackTimedOutRequest(
+    id: string,
+    op: RemoteDesktopRequest['op'],
+    startedAt: number,
+  ): void {
+    const end = (reason: TimedOutRequestEnd) => {
+      if (!this.timedOutRequests.delete(id)) return;
+      clearTimeout(timer);
+      this.recordTimedOutRequest(op, reason, performance.now() - startedAt, observed);
+    };
+    const observed = this.observedLink();
+    const timer = setTimeout(() => end('no-reply'), LATE_REPLY_WAIT_MS);
+    this.timedOutRequests.set(id, end);
+  }
+  private observedLink() {
+    const { latency, receiveRate } = this.state;
+    return {
+      latencyMs: latency === null ? null : Math.round(latency),
+      receivingVideo: receiveRate === null ? null : receiveRate > 0,
+    };
+  }
+  private recordTimedOutRequest(
+    op: RemoteDesktopRequest['op'],
+    reason: TimedOutRequestEnd,
+    elapsedMs: number,
+    observed = this.observedLink(),
+  ): void {
+    const record = this.timeoutRecords.admit(`${op}:${reason}`, performance.now());
+    if (!record) return;
+    log.info('remote-desktop request timed out', {
+      operation: op,
+      path: 'channel',
+      reason,
+      ...record,
+      elapsedMs: Math.round(elapsedMs),
+      ...observed,
+    });
+  }
   private abandonChannelRequests(): void {
+    for (const end of [...this.timedOutRequests.values()]) end('connection-ended');
     for (const pending of [...this.channelRequests.values()])
       pending.settle({ kind: 'error', code: 'INVOKE_TIMEOUT' });
   }
@@ -624,6 +690,7 @@ export class DesktopViewerController {
     ) {
       this.privacyConfirmed = false;
     }
+    this.floating = false;
     this.scope = scope;
     this.heartbeatRecoveryPending = false;
     this.videoRoute.restart();
@@ -980,7 +1047,7 @@ export class DesktopViewerController {
     this.publish({ controlling, ...(controlling ? {} : { composition: null }) });
     this.runtime.receive({
       type: 'control',
-      enabled: controlling,
+      enabled: controlling && !this.floating,
       ...(!controlling && releaseOnDisable ? { release: true } : {}),
     });
     if (controlling) {
@@ -1203,7 +1270,7 @@ export class DesktopViewerController {
   private windowDisplay(raw: unknown): void {
     if (this.state.siblingDisplays?.length) return;
     const hint = this.session.takeWindowDisplay(raw);
-    if (!hint || !this.state.controlling || this.hidden || this.state.closing) return;
+    if (!hint || !this.state.controlling || this.floating || this.hidden || this.state.closing) return;
     if (this.state.followWindow === false || this.state.fittedDisplay || this.mediaChanging)
       this.showWindowHint(hint.id);
     else void this.switchDisplay(hint.id, hint.serial);
@@ -1517,6 +1584,21 @@ export class DesktopViewerController {
     if (this.credentialRetry)
       void this.credential(this.credentialRetry.action, this.credentialRetry.enabled);
   }
+  setFloating(enabled: boolean): void {
+    if (this.floating === enabled) return;
+    this.floating = enabled;
+    this.cancelWindowResize();
+    this.runtime.receive(enabled
+      ? { type: 'control', enabled: false, release: true }
+      : { type: 'control', enabled: this.state.controlling });
+    if (enabled) {
+      this.fit();
+    } else if (this.state.fittedDisplay) {
+      this.scheduleWindowResize();
+    } else {
+      void this.applyRememberedResolution();
+    }
+  }
   releaseInput(): void {
     this.runtime.receive({ type: 'releaseInput' });
   }
@@ -1622,6 +1704,7 @@ export class DesktopViewerController {
       }
       return;
     }
+    if (this.floating) return;
     if (event.kind === 'escape') {
       this.runtime.receive({ type: 'systemKey', kind: 'escape' });
       return;
@@ -1760,6 +1843,7 @@ export class DesktopViewerController {
   }
   private canResizeWindow(): boolean {
     return (
+      !this.floating &&
       !!this.state.fittedDisplay &&
       !this.state.fittedDisplay.fixed &&
       this.state.controlling &&
@@ -1908,6 +1992,7 @@ export class DesktopViewerController {
       !this.state.ready ||
       !this.state.controlling ||
       this.hidden ||
+      this.floating ||
       !this.api.resolution ||
       !(caps?.resolutionRestore || supportsWindowDisplay(caps)) ||
       this.scope.target?.handoff ||
@@ -1920,7 +2005,7 @@ export class DesktopViewerController {
     const displayId = this.state.displayId;
     const original = lease.display;
     const unchanged = () =>
-      this.session.lease === lease && lease.display === original && !this.state.controlPending;
+      !this.floating && this.session.lease === lease && lease.display === original && !this.state.controlPending;
     try {
       const remembered = await this.api.resolution(this.scope.generation, displayId);
       if (!remembered) return;
@@ -2112,6 +2197,7 @@ export class DesktopViewerController {
         break;
       case 'channelReply': {
         const reply = parseRemoteDesktopChannelReply({ ...message, type: 'reply' });
+        if (reply) this.timedOutRequests.get(reply.id)?.('late-reply');
         const pending = reply && this.channelRequests.get(reply.id);
         if (!reply || !pending) break;
         if (reply.ok) pending.settle({ kind: 'result', value: reply.result });
@@ -2192,6 +2278,7 @@ export class DesktopViewerController {
         this.fail(new Error('DESKTOP_INPUT_OVERFLOW'), 'input-overflow');
         break;
       case 'fileDrop': {
+        if (this.floating) return;
         const point = message.point as { x?: unknown; y?: unknown } | undefined;
         if (Array.isArray(message.files) && message.files.length && typeof point?.x === 'number' &&
             typeof point.y === 'number')
@@ -2199,11 +2286,13 @@ export class DesktopViewerController {
         break;
       }
       case 'fileIntent':
+        if (this.floating) return;
         if ((message.action === 'copy' || message.action === 'paste' || message.action === 'download') &&
             typeof message.pasteId === 'number')
           void this.transferFiles(message.action, message.pasteId);
         break;
       case 'clipboardIntent':
+        if (this.floating) return;
         if (message.action === 'paste' || message.action === 'copy')
           this.clipboardIntent(message.action, message.pasteId);
         break;
@@ -2216,7 +2305,7 @@ export class DesktopViewerController {
         )
           return;
         if (
-          (!this.state.controlling || this.media.waitingForDisplay || this.state.controlPending) &&
+          (this.floating || !this.state.controlling || this.media.waitingForDisplay || this.state.controlPending) &&
           !message.events.every((event) => event.kind === 'release')
         ) {
           this.runtime.receive({ type: 'ack', epoch: lease.lease, sequence: message.sequence });

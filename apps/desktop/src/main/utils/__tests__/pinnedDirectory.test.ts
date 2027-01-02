@@ -11,6 +11,7 @@ import {
   configureWindowsDirectoryPin,
   pinDirectory,
   publishPinnedSibling,
+  publishPinnedSiblingSync,
   readPinnedFile,
   replacePinnedSibling,
   toUint64StatId,
@@ -30,6 +31,69 @@ beforeEach(() => {
 afterEach(() => {
   configureUserDataDir(previousUserDataDir);
   fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+it('rejects an ancestor link retargeted after resolution but before pinning', () => {
+  const alias = path.join(scratch, 'alias');
+  const parent = path.join(scratch, 'real');
+  const other = path.join(scratch, 'other');
+  for (const base of [parent, other]) fs.mkdirSync(path.join(base, 'ws'), { recursive: true });
+  fs.symlinkSync(parent, alias, dirLinkType);
+  const root = path.join(alias, 'ws');
+  const retarget = () => {
+    fs.unlinkSync(alias);
+    fs.symlinkSync(other, alias, dirLinkType);
+  };
+  const original = fs.openSync;
+  const open = vi.spyOn(fs, 'openSync');
+  try {
+    if (process.platform === 'win32') {
+      expect(fs.realpathSync.native(alias)).toBe(parent);
+      retarget();
+    } else {
+      open.mockImplementationOnce((...args: Parameters<typeof fs.openSync>) => {
+        retarget();
+        return original(...args);
+      });
+    }
+    expect(() => pinDirectory(root, root, { assertRoot: vi.fn() }).close()).toThrow(pinFailure);
+    expect(fs.realpathSync.native(alias)).toBe(other);
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it('publishes synchronously to a free name in the same folder only', () => {
+  const source = path.join(scratch, 'staged');
+  const taken = path.join(scratch, 'taken');
+  const free = path.join(scratch, 'free');
+  fs.writeFileSync(source, 'new');
+  fs.writeFileSync(taken, 'kept');
+  const { ino } = fs.lstatSync(source, { bigint: true });
+  expect(() => publishPinnedSiblingSync(source, taken, ino)).toThrow(expect.objectContaining({ code: 'EEXIST' }));
+  expect(fs.readFileSync(taken, 'utf8')).toBe('kept');
+  expect(fs.readFileSync(source, 'utf8')).toBe('new');
+  fs.mkdirSync(path.join(scratch, 'other'));
+  expect(() => publishPinnedSiblingSync(source, path.join(scratch, 'other', 'free'), ino)).toThrow(pinFailure);
+  expect(fs.readdirSync(path.join(scratch, 'other'))).toEqual([]);
+  publishPinnedSiblingSync(source, free, ino);
+  expect(fs.lstatSync(free, { bigint: true }).ino).toBe(ino);
+  expect(fs.readFileSync(free, 'utf8')).toBe('new');
+});
+
+it('verifies the pinned root before opening a missing child and releases it on rejection', () => {
+  const directory = path.join(scratch, 'verified-root');
+  fs.mkdirSync(directory);
+  const expected = fs.lstatSync(directory, { bigint: true });
+  const refused = new Error('Root refused');
+  expect(() => pinDirectory(directory, path.join(directory, 'missing'), {
+    assertRoot(stat) {
+      expect(stat.ino).toBe(expected.ino);
+      expect(stat.dev).toBe(expected.dev);
+      throw refused;
+    },
+  })).toThrow(refused);
+  fs.renameSync(directory, path.join(scratch, 'released'));
 });
 
 it('pins a startup-approved linked userData root, its descendants, and subdirectories while rejecting linked children, hard links, and unconfigured roots', async () => {

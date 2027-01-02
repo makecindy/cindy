@@ -44,6 +44,7 @@ import type { MediaMapEntry } from './sessionShareExportCore.js';
 import type { LedgerDb, removeSessionRefs, removeSessionRefsIfDeleted } from '../cindy-media/ledger.js';
 import type { createMediaIngest, IngestRef } from '../cindy-media/ingestCore.js';
 import type { ImportSharedCodexThreadParams, ImportSharedCodexThreadResult } from '../maker-host/codexLocalSessionsCore.js';
+import { UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier.js';
 import type { createWorktree, detectCwd, removeWorktreeForSession, suggestName } from '../worktree/WorktreeManager.js';
 
 export interface SessionShareImportPorts {
@@ -77,6 +78,7 @@ export interface SessionShareImportPorts {
 const log = createLogger('session-share-import');
 
 const DRAFT_TTL_MS = 10 * 60 * 1000;
+const MAX_TRANSCRIPT_ALLOCATION_ATTEMPTS = 8;
 
 export const SHARE_FILE_READ_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 
@@ -185,6 +187,9 @@ export interface ShareImportDraftPrefs {
   planMode?: boolean;
   fastMode?: boolean | 'ultrafast';
   providerId?: string | null;
+  agentDeviceId?: string;
+  handoffOnly?: true;
+  agentKind?: Exclude<XdtshareAgentKind, 'acp'>;
 }
 
 export interface CommitShareImportOptions {
@@ -290,7 +295,6 @@ interface WorkerImportPlan {
   snapshot: Record<string, unknown>;
   messages: BundleMessageRow[];
   bundledTranscripts?: BundledTranscript[];
-  activeSdkSessionId: string | null;
   workingDir?: string;
 }
 
@@ -409,7 +413,7 @@ async function writeIfMissing(
   buffer: Buffer | { source: () => Readable; rewrite: TranscriptRewrite },
   journal: Array<() => Promise<void>>,
   assertStillValid: () => void,
-): Promise<void> {
+): Promise<boolean> {
   assertStillValid();
   await fsp.mkdir(path.dirname(target), { recursive: true });
   assertStillValid();
@@ -430,9 +434,11 @@ async function writeIfMissing(
       else await pipeline(buffer.source(), new TranscriptLines(buffer.rewrite), file.createWriteStream());
     } finally { await file.close(); }
     assertStillValid();
+    return true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     assertStillValid();
+    return false;
   }
 }
 
@@ -549,7 +555,7 @@ function buildSessionRow(params: {
   newId: string;
   agentKind: XdtshareAgentKind;
   manifestProviderId?: string | null;
-  normalizeMigratedAcpProvider?: boolean;
+  migrated?: boolean;
   title: string;
   workspaceKind: string;
   orcaRole: 'lead' | 'worker' | null;
@@ -567,7 +573,6 @@ function buildSessionRow(params: {
 }): SessionImportShareSessionRow {
   const {
     newId,
-    agentKind,
     title,
     workspaceKind,
     orcaRole,
@@ -578,6 +583,8 @@ function buildSessionRow(params: {
     now,
   } = params;
   const draftPrefs = params.applyDraftPrefs ? params.draftPrefs : null;
+  const agentKind =
+    (params.migrated && draftPrefs?.handoffOnly ? draftPrefs.agentKind : undefined) ?? params.agentKind;
   const str = (v: unknown, fallback: string): string => (typeof v === 'string' && v ? v : fallback);
   const num = (v: unknown, fallback: number): number =>
     typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -590,7 +597,7 @@ function buildSessionRow(params: {
         ? params.manifestProviderId
         : null;
   const snapshotProviderId =
-    isAcp && params.normalizeMigratedAcpProvider
+    isAcp && params.migrated
       ? (canonicalAcpProviderId(rawSnapshotProviderId) ?? rawSnapshotProviderId)
       : rawSnapshotProviderId;
   const effort = isAcp
@@ -629,6 +636,7 @@ function buildSessionRow(params: {
     effort: EFFORTS.has(effort) ? effort : 'high',
     permissionMode: PERMISSION_MODES.has(permissionMode) ? permissionMode : isAcp ? 'ask' : 'auto',
     providerId,
+    ...(params.migrated && draftPrefs?.agentDeviceId ? { agentDeviceId: draftPrefs.agentDeviceId } : {}),
     status: params.status ?? 'active',
     sdkSessionId: isAcp ? null : activeSdkSessionId,
     shareOriginId: params.shareOriginId,
@@ -1005,14 +1013,16 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           newId: randomUUID(),
           snapshot: await guarded(() => readJsonEntry(zip, `${prefix}session.json`)),
           messages: await guarded(() => readMessagesJsonl(zip, `${prefix}messages.jsonl`)),
-          activeSdkSessionId: null,
         });
       }
     }
 
+    const leadHandoffOnly = !!runtimeScope.migration && opts.draftPrefs?.handoffOnly === true;
+    const workerHandoffOnly = (plan: WorkerImportPlan) =>
+      runtimeScope.migration?.memberPrefs?.get(plan.newId)?.handoffOnly === true;
     if (runtimeScope.migration) {
       const availableAcpProviders = runtimeScope.migration.availableAcpProviders;
-      if (manifest.agentKind === 'acp') {
+      if (manifest.agentKind === 'acp' && !leadHandoffOnly) {
         const requiredProvider = resolveCanonicalAcpProviderId(sessionSnapshot, manifest.providerId);
         if (!requiredProvider || !availableAcpProviders?.has(requiredProvider)) {
           throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
@@ -1023,14 +1033,6 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TEAM_CHANGED');
       const matched = new Set<string>();
       for (const plan of workerPlans) {
-        if (!runtimeScope.migration.agentPrefs?.[plan.manifest.agentKind])
-          throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
-        if (plan.manifest.agentKind === 'acp') {
-          const requiredProvider = resolveCanonicalAcpProviderId(plan.snapshot, plan.manifest.providerId);
-          if (!requiredProvider || !availableAcpProviders?.has(requiredProvider)) {
-            throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
-          }
-        }
         const member = workers.find(
           (worker) => worker.sourceSessionId === plan.snapshot.migrationSourceId,
         );
@@ -1039,6 +1041,16 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         matched.add(member.sessionId);
         plan.newId = member.sessionId;
         plan.workingDir = member.workingDir;
+        if (!workerHandoffOnly(plan)) {
+          if (!runtimeScope.migration.memberPrefs?.has(plan.newId) &&
+              !runtimeScope.migration.agentPrefs?.[plan.manifest.agentKind])
+            throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
+          if (plan.manifest.agentKind === 'acp') {
+            const requiredProvider = resolveCanonicalAcpProviderId(plan.snapshot, plan.manifest.providerId);
+            if (!requiredProvider || !availableAcpProviders?.has(requiredProvider))
+              throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_TARGET_MODEL_UNAVAILABLE');
+          }
+        }
         if (!(await guarded(() => fsp.stat(member.workingDir, { bigint: true }))).isDirectory())
           throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_WORKSPACE_CHANGED');
       }
@@ -1061,7 +1073,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       assertStillValid();
     }
 
-    const portableActiveSdkSessionId = manifest.activeSdkSessionId;
+    const portableActiveSdkSessionId = leadHandoffOnly ? null : manifest.activeSdkSessionId;
     if (portableActiveSdkSessionId && !isSafePathSegment(portableActiveSdkSessionId)) {
       throw new XdtshareError(
         'SHARE_FILE_INVALID',
@@ -1101,14 +1113,21 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         }
       }
     }
-    const nativeContext = replacementIds.size
+    let nativeContext = replacementIds.size
       ? migrationNativeContext(scopeId, nativeIds, replacementIds)
       : originContext;
-    const bundledTranscripts = originalBundledTranscripts.map((transcript) =>
-      manifest.agentKind !== 'pi' && manifest.agentKind !== 'acp'
-        ? { ...transcript, sdkSessionId: nativeContext.id(transcript.sdkSessionId) }
-        : transcript,
-    );
+    const rebuildNativeContext = (): void => {
+      nativeContext = replacementIds.size
+        ? migrationNativeContext(scopeId, nativeIds, replacementIds)
+        : originContext;
+    };
+    const allocateReplacementId = (originalId: string): string => {
+      const nextId = randomUUID();
+      replacementIds.set(originalId, nextId);
+      rebuildNativeContext();
+      return nextId;
+    };
+    const bundledTranscripts = leadHandoffOnly ? [] : originalBundledTranscripts;
     for (const plan of workerPlans) {
       if (plan.manifest.activeSdkSessionId && !isSafePathSegment(plan.manifest.activeSdkSessionId)) {
         throw new XdtshareError(
@@ -1119,19 +1138,16 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       plan.bundledTranscripts = filterBundled(
         plan.manifest.transcripts,
         `orca.workers[${plan.manifest.index}].transcripts`,
-      ).map((transcript) =>
-        plan.manifest.agentKind !== 'pi' && plan.manifest.agentKind !== 'acp'
-          ? { ...transcript, sdkSessionId: nativeContext.id(transcript.sdkSessionId) }
-          : transcript,
       );
     }
     const externalTranscripts: ReadonlyMap<string, string> =
       runtimeScope.migration?.externalTranscripts ?? new Map();
     const referencedTranscriptPaths = new Set(
-      [bundledTranscripts, ...workerPlans.map((plan) => plan.bundledTranscripts ?? [])]
+      [originalBundledTranscripts, ...workerPlans.map((plan) => plan.bundledTranscripts ?? [])]
         .flat()
         .map((transcript) => transcript.path),
     );
+    for (const plan of workerPlans) if (workerHandoffOnly(plan)) plan.bundledTranscripts = [];
     for (const transcriptPath of externalTranscripts.keys()) {
       if (!referencedTranscriptPaths.has(transcriptPath))
         throw new XdtshareError('SHARE_FILE_INVALID', 'MIGRATION_INVALID_MANIFEST');
@@ -1174,16 +1190,6 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
             ? (piTranscriptTargets.get(portableId) ?? null)
             : null
           : portableId ? nativeContext.id(portableId) : null;
-    const activeSdkSessionId = resolveActiveSdkSessionId(
-      manifest.agentKind,
-      portableActiveSdkSessionId,
-    );
-    for (const plan of workerPlans) {
-      plan.activeSdkSessionId = resolveActiveSdkSessionId(
-        plan.manifest.agentKind,
-        plan.manifest.activeSdkSessionId,
-      );
-    }
     const shareOriginId = (kind: XdtshareAgentKind, id: string | null) =>
       !runtimeScope.migration && id && kind !== 'acp' ? `${kind}:${id}` : undefined;
     const conflictExisting: Array<{ id: string; status: 'active' | 'archived' }> = [];
@@ -1297,6 +1303,9 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
 
       if (opts.useWorktree && manifest.workspaceKind === 'project') {
         const detect = await guarded(() => ports.detectCwd(workingDir).catch(() => null));
+        if (detect?.dubiousOwnership) {
+          throw codedError('SHARE_WORKTREE_FAILED', UNTRUSTED_REPOSITORY_HINT);
+        }
         if (!detect?.isGitRepo || !detect.repoRoot) {
           throw codedError(
             'SHARE_WORKTREE_NOT_GIT',
@@ -1386,7 +1395,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         prefix: string;
         title: string;
         bundled: BundledTranscript[];
-        activeSdkSessionId: string | null;
+        portableActiveSdkSessionId: string | null;
         workingDir: string;
       }> = [
         {
@@ -1394,7 +1403,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           prefix: '',
           title: manifest.title,
           bundled: bundledTranscripts,
-          activeSdkSessionId,
+          portableActiveSdkSessionId,
           workingDir,
         },
         ...workerPlans.map((plan) => ({
@@ -1402,14 +1411,53 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           prefix: plan.prefix,
           title: plan.manifest.title,
           bundled: plan.bundledTranscripts ?? [],
-          activeSdkSessionId: plan.activeSdkSessionId,
+          portableActiveSdkSessionId: workerHandoffOnly(plan) ? null : plan.manifest.activeSdkSessionId,
           workingDir: plan.workingDir ?? workingDir,
         })),
       ];
 
+      const pathExists = (filePath: string): Promise<boolean> =>
+        fsp.lstat(filePath, { bigint: true }).then(
+          () => true,
+          (err: unknown) => {
+            if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+            throw err;
+          },
+        );
+      if (!runtimeScope.migration) {
+        let contextDirty = false;
+        for (const restore of restorePlans) {
+          if (restore.agentKind === 'cc' && restore.bundled.length && isClaudeProjectKeyExact(restore.workingDir)) {
+            const claudeTargetDir = path.join(projectsRoot, sanitizeClaudeProjectKey(restore.workingDir));
+            for (const t of restore.bundled) {
+              if (replacementIds.has(t.sdkSessionId) || !transcriptSource(t.path)) continue;
+              const candidate = path.join(claudeTargetDir, `${nativeContext.id(t.sdkSessionId)}.jsonl`);
+              if (await guarded(() => pathExists(candidate))) {
+                replacementIds.set(t.sdkSessionId, randomUUID());
+                contextDirty = true;
+              }
+            }
+          } else if (restore.agentKind === 'pi') {
+            for (const transcript of restore.bundled) {
+              if (replacementIds.has(transcript.sdkSessionId)) continue;
+              const target = piTranscriptTargets.get(transcript.sdkSessionId);
+              if (!target || !transcriptSource(transcript.path)) continue;
+              if (await guarded(() => pathExists(target))) {
+                const nextId = randomUUID();
+                replacementIds.set(transcript.sdkSessionId, nextId);
+                piTranscriptTargets.set(transcript.sdkSessionId, path.join(piSessionsRoot, `${nextId}.jsonl`));
+                contextDirty = true;
+              }
+            }
+          }
+        }
+        if (contextDirty) rebuildNativeContext();
+      }
+
       const restoredContexts = new Set<string>();
       let transcriptsWritten = 0;
       {
+        const claudeTargetsWritten = new Set<string>();
         for (const restore of restorePlans) {
           if (restore.agentKind !== 'cc' || !restore.bundled.length) continue;
           if (!isClaudeProjectKeyExact(restore.workingDir)) {
@@ -1424,16 +1472,34 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
           for (const t of restore.bundled) {
             const source = transcriptSource(t.path);
             if (!source) continue;
-            const target = path.join(claudeTargetDir, `${t.sdkSessionId}.jsonl`);
-            const rewrite = { context: nativeContext, agent: 'cc' as const };
+            const writeKey = `${claudeTargetDir}\0${t.sdkSessionId}`;
+            if (claudeTargetsWritten.has(writeKey)) {
+              if (t.sdkSessionId === restore.portableActiveSdkSessionId) restoredContexts.add(restore.prefix);
+              continue;
+            }
             if (runtimeScope.migration) {
+              const target = path.join(claudeTargetDir, `${nativeContext.id(t.sdkSessionId)}.jsonl`);
+              const rewrite = { context: nativeContext, agent: 'cc' as const };
               await writeMigratedTranscript(source(), target, rewrite, assertStillValid);
               rememberTranscript(target);
               assertStillValid();
             } else {
-              await writeIfMissing(target, { source, rewrite }, journal, assertStillValid);
+              let written = false;
+              for (let attempt = 0; attempt < MAX_TRANSCRIPT_ALLOCATION_ATTEMPTS; attempt++) {
+                const target = path.join(claudeTargetDir, `${nativeContext.id(t.sdkSessionId)}.jsonl`);
+                const rewrite = { context: nativeContext, agent: 'cc' as const };
+                if (await writeIfMissing(target, { source, rewrite }, journal, assertStillValid)) {
+                  written = true;
+                  break;
+                }
+                allocateReplacementId(t.sdkSessionId);
+              }
+              if (!written) {
+                throw codedError('SHARE_IMPORT_FAILED', 'failed to allocate unique Claude transcript path');
+              }
             }
-            if (t.sdkSessionId === restore.activeSdkSessionId) restoredContexts.add(restore.prefix);
+            claudeTargetsWritten.add(writeKey);
+            if (t.sdkSessionId === restore.portableActiveSdkSessionId) restoredContexts.add(restore.prefix);
             transcriptsWritten += 1;
           }
         }
@@ -1443,27 +1509,40 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       for (const restore of restorePlans) {
         if (restore.agentKind !== 'pi') continue;
         for (const transcript of restore.bundled) {
-          const target = piTranscriptTargets.get(transcript.sdkSessionId);
           const source = transcriptSource(transcript.path);
-          if (!target || !source || piTargetsWritten.has(target)) continue;
-          piTargetsWritten.add(target);
+          if (!piTranscriptTargets.has(transcript.sdkSessionId) || !source || piTargetsWritten.has(transcript.sdkSessionId)) continue;
           if (runtimeScope.migration) {
+            const target = piTranscriptTargets.get(transcript.sdkSessionId)!;
             await writeMigratedTranscript(source(), target, null, assertStillValid);
             rememberTranscript(target);
             assertStillValid();
           } else {
-            await writeIfMissing(target, {
-              source,
-              rewrite: { agent: 'pi', sessionId: nativeContext.id(transcript.sdkSessionId), cwd: restore.workingDir },
-            }, journal, assertStillValid);
+            let written = false;
+            for (let attempt = 0; attempt < MAX_TRANSCRIPT_ALLOCATION_ATTEMPTS; attempt++) {
+              const target = piTranscriptTargets.get(transcript.sdkSessionId)!;
+              const created = await writeIfMissing(target, {
+                source,
+                rewrite: { agent: 'pi', sessionId: nativeContext.id(transcript.sdkSessionId), cwd: restore.workingDir },
+              }, journal, assertStillValid);
+              if (created) {
+                written = true;
+                break;
+              }
+              const nextId = allocateReplacementId(transcript.sdkSessionId);
+              piTranscriptTargets.set(transcript.sdkSessionId, path.join(piSessionsRoot, `${nextId}.jsonl`));
+            }
+            if (!written) {
+              throw codedError('SHARE_IMPORT_FAILED', 'failed to allocate unique Pi transcript path');
+            }
           }
+          piTargetsWritten.add(transcript.sdkSessionId);
           transcriptsWritten += 1;
         }
       }
 
       for (const restore of restorePlans) {
-        if (restore.agentKind !== 'codex' || !restore.activeSdkSessionId) continue;
-        const threadId = restore.activeSdkSessionId;
+        if (restore.agentKind !== 'codex' || !restore.portableActiveSdkSessionId) continue;
+        const originalThreadId = restore.portableActiveSdkSessionId;
         const stateEntry = zip.file(`${restore.prefix}codex-state/thread.json`);
         const stateRows = stateEntry
           ? (JSON.parse(await guarded(() => stateEntry.async('string'))) as {
@@ -1472,50 +1551,73 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
               threadSpawnEdges: Array<Record<string, unknown>>;
             })
           : { threads: [], threadDynamicTools: [], threadSpawnEdges: [] };
-        const rolloutRef = restore.bundled.find((entry) => entry.sdkSessionId === threadId);
+        const rolloutRef = restore.bundled.find((entry) => entry.sdkSessionId === originalThreadId);
         const rolloutSource = rolloutRef ? transcriptSource(rolloutRef.path) : null;
         if (!runtimeScope.migration && (!rolloutSource || rolloutRef?.path.endsWith('.zst'))) continue;
-        const writeRollout =
-          runtimeScope.migration && rolloutSource
-            ? (target: string) =>
-                writeMigratedTranscript(
-                  rolloutSource(),
-                  target,
-                  { context: nativeContext, agent: 'codex' },
-                  assertStillValid,
-                )
-            : undefined;
-        const rolloutBuffer = !runtimeScope.migration && rolloutSource
-          ? await guarded(() => pipeline(rolloutSource(), new TranscriptLines({ context: nativeContext, agent: 'codex' }), collectBuffer))
-          : null;
-        assertStillValid();
-        if (rolloutBuffer && requiresCodexHistoryAncestor(rolloutBuffer)) continue;
-        const scopedRows = nativeContext.stateRows(stateRows);
-        if (!runtimeScope.migration) {
-          scopedRows.threads = scopedRows.threads.filter((row) => row.id === threadId);
-          scopedRows.threadDynamicTools = scopedRows.threadDynamicTools.filter((row) => row.thread_id === threadId);
-          scopedRows.threadSpawnEdges = scopedRows.threadSpawnEdges.filter((row) => row.parent_thread_id === threadId);
-        }
         const rolloutStamp = rolloutRef &&
           /^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-/.exec(path.posix.basename(rolloutRef.path))?.[1];
-        const written = await ports.importSharedCodexThread({
-          threadId,
-          migration: Boolean(runtimeScope.migration),
-          stateRows: scopedRows,
-          rolloutBuffer,
-          ...(writeRollout ? { writeRollout } : {}),
-          rolloutFilename: runtimeScope.migration && rolloutRef
-            ? path.posix.basename(rolloutRef.path).replace(
-                /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?=\.jsonl$)/i,
-                (nativeId) => nativeContext.id(nativeId),
-              )
-            : `rollout-${rolloutStamp ?? '1970-01-01T00-00-00'}-${threadId}.jsonl`,
-          newCwd: restore.workingDir,
-          title: restore.title,
-          updatedAt: now,
-        });
+        let written: ImportSharedCodexThreadResult | null = null;
+        let threadId = nativeContext.id(originalThreadId);
+        const maxAttempts = runtimeScope.migration ? 1 : MAX_TRANSCRIPT_ALLOCATION_ATTEMPTS;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          threadId = nativeContext.id(originalThreadId);
+          const writeRollout =
+            runtimeScope.migration && rolloutSource
+              ? (target: string) =>
+                  writeMigratedTranscript(
+                    rolloutSource(),
+                    target,
+                    { context: nativeContext, agent: 'codex' },
+                    assertStillValid,
+                  )
+              : undefined;
+          const rolloutBuffer = !runtimeScope.migration && rolloutSource
+            ? await guarded(() => pipeline(rolloutSource(), new TranscriptLines({ context: nativeContext, agent: 'codex' }), collectBuffer))
+            : null;
+          assertStillValid();
+          if (rolloutBuffer && requiresCodexHistoryAncestor(rolloutBuffer)) {
+            written = null;
+            break;
+          }
+          const scopedRows = nativeContext.stateRows(stateRows);
+          if (!runtimeScope.migration) {
+            scopedRows.threads = scopedRows.threads.filter((row) => row.id === threadId);
+            scopedRows.threadDynamicTools = scopedRows.threadDynamicTools.filter((row) => row.thread_id === threadId);
+            scopedRows.threadSpawnEdges = scopedRows.threadSpawnEdges.filter((row) => row.parent_thread_id === threadId);
+          }
+          try {
+            written = await ports.importSharedCodexThread({
+              threadId,
+              migration: Boolean(runtimeScope.migration),
+              stateRows: scopedRows,
+              rolloutBuffer,
+              ...(writeRollout ? { writeRollout } : {}),
+              rolloutFilename: runtimeScope.migration && rolloutRef
+                ? path.posix.basename(rolloutRef.path).replace(
+                    /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}(?=\.jsonl$)/i,
+                    (nativeId) => nativeContext.id(nativeId),
+                  )
+                : `rollout-${rolloutStamp ?? '1970-01-01T00-00-00'}-${threadId}.jsonl`,
+              newCwd: restore.workingDir,
+              title: restore.title,
+              updatedAt: now,
+            });
+            break;
+          } catch (err) {
+            if (runtimeScope.migration || (err as NodeJS.ErrnoException).code !== 'CODEX_THREAD_EXISTS') {
+              throw err;
+            }
+            if (attempt + 1 >= maxAttempts) {
+              throw codedError('SHARE_IMPORT_FAILED', 'failed to allocate unique Codex thread id');
+            }
+            allocateReplacementId(originalThreadId);
+          }
+        }
+        if (!written) continue;
+        const committedThreadId = threadId;
+        const committedWritten = written;
         journal.push(async () => {
-          await ports.removeSharedCodexThread(threadId, written);
+          await ports.removeSharedCodexThread(committedThreadId, committedWritten);
         });
         assertStillValid();
         if (written.rolloutPath) {
@@ -1585,7 +1687,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         newId,
         agentKind: manifest.agentKind,
         manifestProviderId: manifest.providerId ?? null,
-        normalizeMigratedAcpProvider: !!runtimeScope.migration,
+        migrated: !!runtimeScope.migration,
         title: manifest.title || 'Shared session',
         workspaceKind: manifest.workspaceKind,
         orcaRole: manifest.orca ? ('lead' as const) : null,
@@ -1595,11 +1697,11 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         fallbackRoute: fallbackRoutes.get(manifest.agentKind) ?? null,
         workingDir,
         worktreePath,
-        ...restoredIdentity(manifest, '', activeSdkSessionId),
+        ...restoredIdentity(manifest, '', resolveActiveSdkSessionId(manifest.agentKind, portableActiveSdkSessionId)),
         now,
       });
       const dbMessages =
-        manifest.agentKind === 'acp' || (manifest.activeSdkSessionId && !leadSessionRow.sdkSessionId)
+        manifest.agentKind === 'acp' || leadHandoffOnly || (manifest.activeSdkSessionId && !leadSessionRow.sdkSessionId)
           ? appendSharedHandoffMarker(rawLeadDbMessages, {
               agentKind: manifest.agentKind,
               sessionId: newId,
@@ -1628,7 +1730,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                 newId: plan.newId,
                 agentKind: plan.manifest.agentKind,
                 manifestProviderId: plan.manifest.providerId ?? null,
-                normalizeMigratedAcpProvider: !!runtimeScope.migration,
+                migrated: !!runtimeScope.migration,
                 title:
                   (typeof plan.snapshot.title === 'string' && plan.snapshot.title) ||
                   plan.manifest.title ||
@@ -1656,12 +1758,20 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
                     : 'active',
                 workingDir: plan.workingDir ?? workingDir,
                 worktreePath,
-                ...restoredIdentity(plan.manifest, plan.prefix, plan.activeSdkSessionId),
+                ...restoredIdentity(
+                  plan.manifest,
+                  plan.prefix,
+                  resolveActiveSdkSessionId(
+                    plan.manifest.agentKind,
+                    workerHandoffOnly(plan) ? null : plan.manifest.activeSdkSessionId,
+                  ),
+                ),
                 now,
               });
               const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind);
               const workerMessages =
-                plan.manifest.agentKind === 'acp' || (plan.manifest.activeSdkSessionId && !workerSessionRow.sdkSessionId)
+                plan.manifest.agentKind === 'acp' || workerHandoffOnly(plan) ||
+                (plan.manifest.activeSdkSessionId && !workerSessionRow.sdkSessionId)
                   ? appendSharedHandoffMarker(rawWorkerMessages, {
                       agentKind: plan.manifest.agentKind,
                       sessionId: plan.newId,
@@ -1689,11 +1799,15 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
             }),
           }
         : undefined;
-      const hasAcpMember = members.some((member) => member.agentKind === 'acp');
-      const hasBuiltinMember = members.some((member) => member.agentKind !== 'acp');
-      const expectedMigrationFidelity: XdtshareFidelity = !hasAcpMember
+      const withoutTranscript = [
+        { member: manifest, handoffOnly: leadHandoffOnly },
+        ...workerPlans.map((plan) => ({ member: plan.manifest, handoffOnly: workerHandoffOnly(plan) })),
+      ].filter(({ member, handoffOnly }) =>
+        member.agentKind === 'acp' ||
+        (handoffOnly && !member.transcripts.length && !member.activeSdkSessionId));
+      const expectedMigrationFidelity: XdtshareFidelity = !withoutTranscript.length
         ? 'full'
-        : hasBuiltinMember
+        : withoutTranscript.length < members.length
           ? 'partial'
           : 'db-only';
       const hasMissingBuiltinTranscript = members.some(

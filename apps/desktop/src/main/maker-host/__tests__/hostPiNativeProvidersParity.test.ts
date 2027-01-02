@@ -78,7 +78,7 @@ vi.mock('../../local-model-runtime/preflight.js', () => ({
 import { desktopClaudeAuthAdapter } from '../auth-adapters.js';
 import { resolvePiNativeProviders, resolvePiCindyGatewayModelApi, resolvePiCindyGatewayModelSpec } from '../pi-host.js';
 import { getActiveCatalog, getBaseOfficialCatalog, setActiveCatalog, setCustomProviderConfigs, setLocalCatalogOverrides } from '../active-catalog.js';
-import { EMPTY_MODEL_CATALOG_OVERRIDES } from '../model-plane/localCatalogOverrides.js';
+import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../session-model-interface.js';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp.js';
@@ -167,7 +167,7 @@ beforeAll(async () => {
   const graph = createHostAgentGraph({
     userDataDir: h.userDataDir, harnessRoot,
     gateway: { endpoint: 'https://gateway.test', get credential() { return h.gatewayKey; } },
-    binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: h.piBinary,
+    binaryPath: () => path.join(root, 'claude'), codexBinaryPath: () => path.join(root, 'codex'), piBinaryPath: h.piBinary,
     mcpRuntime: createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null }), mcpProviders: [], storage: {},
     claudeProxy: {
       endpoint: () => 'http://127.0.0.1:18765', isReady: () => h.proxyReady, inboundSecret: () => 'fixture-inbound',
@@ -274,6 +274,90 @@ describe('Host and desktop Pi native providers', () => {
     if (fakePiRuns) expect(probes().filter(line => line === '--list-models')).toHaveLength(2);
   });
 
+  it.each([undefined, 'vllm'])('applies a fixed thinking budget per custom chat model (preset %s)', async catalogPresetId => {
+    const cfg = {
+      id: 'local-reasoner', name: 'Local', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId, wireProtocol: 'openai-chat' as const, baseUrl: 'http://127.0.0.1/v1',
+        models: [
+          ...['qwen/test', 'sibling', 'responses', 'omit'].map(id => ({
+            id, name: id, ...(id === 'responses' ? { piApi: 'openai-responses' as const } : {}),
+            reasoning: true, reasoningEfforts: ['low' as const, 'medium' as const, 'high' as const],
+          })),
+          { id: 'disabled', name: 'disabled', reasoning: false },
+          { id: 'unknown', name: 'unknown' },
+          { id: 'no-levels', name: 'no-levels', reasoning: true },
+        ],
+      } },
+    };
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    const resolve = async (resumeSessionId?: string) => {
+      const ctx = { workingDir: workingDir(), providerId: cfg.id, model: 'qwen/test', resumeSessionId };
+      const desktop = (await resolvePiNativeProviders(ctx)).providers.find(p => p.id === cfg.id)!;
+      const remote = await host.resolvePiNativeProviders!(ctx);
+      expect(remote?.providers.find(p => p.id === cfg.id)).toEqual(desktop);
+      return desktop;
+    };
+    const request = async (provider: Awaited<ReturnType<typeof resolve>>, reasoning?: 'low' | 'medium' | 'high', id = 'qwen/test') => {
+      const spec = provider.models.find(model => model.id === id)!;
+      expect(spec.api ?? provider.api).toBe('openai-completions');
+      const model: Model<'openai-completions'> = {
+        ...spec, api: 'openai-completions', provider: provider.id, name: spec.id, baseUrl: provider.baseUrl,
+        reasoning: spec.reasoning!, contextWindow: spec.contextWindow!, input: ['text'], maxTokens: 32768,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      };
+      const requests: Request[] = [];
+      const reply = await streamSimple(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+        reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+          requests.push(new Request(input, init));
+          return new Response('data: {"choices":[{"index":0,"delta":{"content":"answer"}}]}\n\ndata: [DONE]\n\n',
+            { headers: { 'Content-Type': 'text/event-stream' } });
+        },
+      }).result();
+      expect(reply.content).toMatchObject([{ type: 'text', text: 'answer' }]);
+      expect(requests).toHaveLength(1);
+      expect(new URL(requests[0]!.url).pathname).toBe('/v1/chat/completions');
+      const body = await requests[0]!.json();
+      expect(body.reasoning_effort).toBe(reasoning);
+      return body;
+    };
+    try {
+      h.customs = [cfg];
+      setCustomProviderConfigs([cfg]);
+      const patch = { perAgent: { pi: { thinkingTokenBudget: 512 } } };
+      setLocalCatalogOverrides(sanitizeModelCatalogOverrides({ version: 1, patches: {
+        'local-reasoner:qwen/test': patch, 'local-reasoner:disabled': patch, 'local-reasoner:responses': patch,
+        'local-reasoner:unknown': patch, 'local-reasoner:no-levels': patch,
+        'local-reasoner:omit': { perAgent: { pi: { thinkingTokenBudget: 512, reasoningOverride: 'omit' } } },
+      } }).overrides);
+      const provider = await resolve();
+      for (const reasoning of ['low', 'medium', 'high'] as const) {
+        expect(await request(provider, reasoning)).toHaveProperty('thinking_token_budget', 512);
+      }
+      for (const id of ['sibling', 'disabled', 'responses']) {
+        const other = provider.models.find(model => model.id === id)!;
+        expect(other.samplingParams ?? {}).not.toHaveProperty('thinking_token_budget');
+      }
+      for (const id of ['unknown', 'no-levels', 'omit']) {
+        expect.soft(await request(provider, undefined, id), id).toHaveProperty('thinking_token_budget', 512);
+      }
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      const resumed = await resolve('native-resume');
+      const reset = await request(resumed, 'medium');
+      if (catalogPresetId) expect(reset.thinking_token_budget).toBe(8192);
+      else expect(reset).not.toHaveProperty('thinking_token_budget');
+      for (const id of ['unknown', 'no-levels']) {
+        expect(await request(resumed, undefined, id)).not.toHaveProperty('thinking_token_budget');
+      }
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
+  });
+
   it('applies current reasoning settings to new and resumed Pi sessions on both launchers', async () => {
     const model = 'fixture-unknown';
     const cfg = {
@@ -353,7 +437,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned supportsReasoning=false once discovery clears it and manual efforts are set', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+    const model = 'unlisted-bailian-reasoning-model';
     const initialCfg = {
       id: 'token-plan-stale-pin', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
@@ -463,7 +547,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned reasoning metadata without reasoningOverride on discovery refresh and user config edits', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+    const model = 'unlisted-bailian-reasoning-model';
     const baseCfg = {
       id: 'token-plan-stale-auto', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {

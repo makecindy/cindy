@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
@@ -34,8 +34,12 @@ pub struct InputOrder {
     move_channel: bool,
     last_interaction: Option<Instant>,
     refresh_after: Option<Instant>,
+    auto_rate: Option<(Arc<AtomicU32>, u32)>,
+    detail_after: Option<(Instant, u32)>,
     burst_probe: Option<Instant>,
     pub interaction_started: Arc<Notify>,
+    #[cfg(target_os = "windows")]
+    pub capture_wait: Option<Arc<crate::windows_capture_wait::CaptureWait>>,
 }
 
 fn sequence(value: &Value) -> Option<i64> {
@@ -52,6 +56,10 @@ fn pointer_move(value: &Value) -> bool {
 }
 
 impl InputOrder {
+    pub fn track_auto_rate(&mut self, rate: Arc<AtomicU32>, initial: u32) {
+        self.auto_rate = Some((rate, initial));
+    }
+
     fn movement(&mut self, lease: &str, msg: Value, now: Instant) -> Result<Option<HostEvent>, ()> {
         let seq = sequence(&msg["sequence"]).ok_or(())?;
         let after = match msg.get("after") {
@@ -90,9 +98,14 @@ impl InputOrder {
     fn record_interaction(&mut self, now: Instant) {
         if !self.interacting(now) {
             self.interaction_started.notify_one();
+            #[cfg(target_os = "windows")]
+            if let Some(wait) = &self.capture_wait {
+                wait.wake();
+            }
         }
         self.last_interaction = Some(now);
         self.refresh_after = None;
+        self.detail_after = None;
         self.burst_probe = None;
     }
 
@@ -114,11 +127,40 @@ impl InputOrder {
         } else {
             self.take_burst_probe(now, frame, suspended || draining) && flight.burst_protection(now)
         };
+        let detail = self.take_detail_refresh(now, suspended, draining);
         CaptureActivity {
             interacting: self.interacting(now),
             draining,
-            refresh,
+            refresh: refresh || detail,
         }
+    }
+
+    fn take_detail_refresh(&mut self, now: Instant, suspended: bool, draining: bool) -> bool {
+        let Some((end, low)) = self.detail_after else {
+            return false;
+        };
+        let age = now.saturating_duration_since(end);
+        if suspended || age > Duration::from_secs(8) {
+            self.detail_after = None;
+            return false;
+        }
+        let Some((rate, initial)) = &self.auto_rate else {
+            return false;
+        };
+        let current = rate.load(Ordering::Relaxed);
+        if current < low {
+            self.detail_after = Some((end, current));
+        }
+        if draining
+            || low >= *initial
+            || age < Duration::from_millis(350)
+            || current <= low
+            || current < (*initial).min(low + low / 2)
+        {
+            return false;
+        }
+        self.detail_after = None;
+        true
     }
 
     fn take_burst_probe(&mut self, now: Instant, frame: Option<Instant>, blocked: bool) -> bool {
@@ -193,6 +235,11 @@ impl InputOrder {
                 _ => false,
             };
             self.refresh_after = closing.then_some(now);
+            if closing {
+                if let Some((rate, initial)) = &self.auto_rate {
+                    self.detail_after = Some((now, rate.load(Ordering::Relaxed).min(*initial)));
+                }
+            }
         }
         let pending = self.pending.as_ref()?;
         if pending.after > seq {
@@ -366,6 +413,37 @@ mod tests {
             assert!(order.take_tail_refresh(at(290), Some(at(215)), false));
             assert!(!order.take_tail_refresh(at(390), Some(at(300)), false));
         }
+    }
+
+    #[test]
+    fn a_settled_desktop_gets_one_detail_frame_when_capacity_returns() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let rate = Arc::new(AtomicU32::new(1_200_000));
+        let mut order = InputOrder::default();
+        order.track_auto_rate(rate.clone(), 4_000_000);
+        let scroll = serde_json::json!({"kind": "scroll", "dx": 0, "dy": 40});
+        order.reliable(1, std::slice::from_ref(&scroll), now);
+        assert!(!order.take_detail_refresh(at(500), false, false));
+        rate.store(1_600_000, Ordering::Relaxed);
+        assert!(!order.take_detail_refresh(at(1500), false, false));
+        rate.store(2_000_000, Ordering::Relaxed);
+        assert!(!order.take_detail_refresh(at(2000), false, true));
+        assert!(order.take_detail_refresh(at(2200), false, false));
+        assert!(!order.take_detail_refresh(at(2300), false, false));
+        order.reliable(2, std::slice::from_ref(&scroll), at(2600));
+        rate.store(4_000_000, Ordering::Relaxed);
+        assert!(!order.take_detail_refresh(at(2850), false, false));
+        assert!(!order.take_detail_refresh(at(3200), true, false));
+        assert!(!order.take_detail_refresh(at(3300), false, false));
+        order.reliable(3, std::slice::from_ref(&scroll), at(3500));
+        rate.store(6_000_000, Ordering::Relaxed);
+        assert!(!order.take_detail_refresh(at(3900), false, false));
+        rate.store(1_000_000, Ordering::Relaxed);
+        order.reliable(4, &[scroll], at(4000));
+        order.record_interaction(at(4400));
+        rate.store(3_000_000, Ordering::Relaxed);
+        assert!(!order.take_detail_refresh(at(4500), false, false));
     }
 
     #[test]

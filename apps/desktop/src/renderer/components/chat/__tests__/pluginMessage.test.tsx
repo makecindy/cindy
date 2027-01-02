@@ -28,9 +28,9 @@ function entry(messageAccess: 'read' | 'append' | 'transform' = 'append'): Plugi
 }
 
 const text = 'A **term** and a term.\n\n- One\n- Two\n\n| State | Count |\n|---|---|\n| Active | 3 |';
-const mounted = (surface: PluginMessageSurface) => render(
+const mounted = (surface: PluginMessageSurface, content = text) => render(
   <MessageActionContext.Provider value={surface}><PluginMessageBody surface={surface}>
-    <MarkdownRenderer workingDir="" renderRichAnswers content={text} />
+    <MarkdownRenderer workingDir="" renderRichAnswers content={content} />
   </PluginMessageBody></MessageActionContext.Provider>,
 );
 
@@ -76,6 +76,28 @@ it('renders separate batches in the right list and cell, never parses the additi
   await act(() => surface.publish(action, { version, items: [] }, signal));
   expect(container.querySelector('[data-cindy-message-addition]')).toBeNull();
   expect(container.querySelector('td')?.textContent).toBe('Active');
+});
+
+it('emphasizes only trailing plain text from append actions in the same reply', async () => {
+  const surface = new PluginMessageSurface('s', 'm', text, () => readMessageBlocks(text, true), true);
+  const { container } = mounted(surface);
+  const action = entry(), other = { ...entry('transform'), instanceId: 'local__other' };
+  const { version, blocks } = await surface.prepare(action);
+  const signal = new AbortController().signal;
+  const cell = { block: blocks[5].id, position: 'after' as const, text: 'Cell note' };
+  await act(() => surface.publish(action, { version, items: [cell,
+    { block: blocks[0].id, position: 'after', text: 'Paragraph note' },
+    { block: blocks[0].id, position: 'before', text: 'Prefix' },
+    { block: blocks[0].id, position: 17, text: 'Inline' },
+  ] }, signal));
+  const second = await surface.prepare(other);
+  await act(() => surface.publish(other, { version: second.version, items: [{ ...cell, text: 'Other note' }] }, signal));
+  expect(screen.getByText('Cell note').className).toContain('mt-0.5 text-[var(--text-secondary-mid)]');
+  expect(screen.getByText('Paragraph note').className).toBe(screen.getByText('Cell note').className);
+  expect(screen.getByText('Prefix').className).toContain('mt-1 text-[var(--text-secondary)]');
+  expect(screen.getByText('Other note').className).toBe(screen.getByText('Prefix').className);
+  expect(screen.getByText('Inline').className).toContain('align-super');
+  expect(tableToTsv(container)).toBe('State\tCount\nActive\t3');
 });
 
 it('keeps existing reply controls mounted when streaming ends or an extension is disabled', () => {
@@ -248,6 +270,69 @@ it('keeps independent notes around a transformed paragraph and cell until the au
   expect(tableToTsv(container)).toBe('State\tCount\nActive\t3');
   fireEvent.click(screen.getByText('pluginUi.restoreOriginal'));
   expect(container.querySelector('td')?.textContent).toBe('Before Active After');
+});
+
+it('keeps tabs inside Markdown cells from adding TSV columns across plugin changes', async () => {
+  const content = '| Code | Label |\n| --- | --- |\n| `a\tb` | left&#9;right |';
+  const surface = new PluginMessageSurface('s', 'm', content, () => readMessageBlocks(content, true), true);
+  const { container } = await act(async () => mounted(surface, content));
+  const copy = () => tableToTsv(container)?.split('\n').map(row => row.split('\t'));
+  const original = [['Code', 'Label'], ['a b', 'left right']];
+  const before = copy();
+
+  const action = entry('transform');
+  const { version, blocks } = await surface.prepare(action);
+  const cells = blocks.filter(block => block.kind === 'tableCell' && block.row === 1);
+  expect(cells.map(cell => cell.text)).toEqual(['a\tb', 'left\tright']);
+  const signal = new AbortController().signal;
+  await act(() => surface.publish(action, {
+    version, items: cells.map(({ id }) => ({ block: id, position: 'after', text: 'Note' })),
+  }, signal));
+  expect(screen.getAllByText('Note')).toHaveLength(2);
+  const appended = copy();
+
+  await act(() => surface.publish(action, {
+    version, items: cells.map(({ id }) => ({ block: id, position: 'replace', text: 'Edited' })),
+  }, signal));
+  expect(screen.getAllByText('Edited')).toHaveLength(2);
+  const replaced = copy();
+
+  fireEvent.click(screen.getByText('pluginUi.restoreOriginal'));
+  expect(screen.queryByText('Edited')).toBeNull();
+  expect({ before, appended, replaced, restored: copy() }).toEqual({
+    before: original, appended: original, replaced: original, restored: original,
+  });
+});
+
+it('copies bare paths from replaced cells while keeping them out of the plugin body', async () => {
+  const posixPath = '/fixture/report.txt';
+  const windowsPath = 'C:\\fixture\\report.txt';
+  const content = '| Path | Notes |\n| --- | --- |\n' +
+    '| ' + posixPath + ' | Open **' + windowsPath + '** with [docs](https://example.org/private). |\n' +
+    '| Plain | Normal |';
+  const surface = new PluginMessageSurface('s', 'm', content, () => readMessageBlocks(content, true), true);
+  const { container } = await act(async () => mounted(surface, content));
+  const originalTsv = 'Path\tNotes\n' + posixPath + '\tOpen ' + windowsPath + ' with docs.\nPlain\tNormal';
+  expect(tableToTsv(container)).toBe(originalTsv);
+
+  const action = entry('transform');
+  const { version, blocks } = await surface.prepare(action);
+  const cells = blocks.filter(block => block.kind === 'tableCell' && block.row === 1);
+  expect(cells.map(cell => cell.text)).toEqual(['', 'Open  with docs.']);
+  expect(cells[0].spans).toEqual([{ kind: 'link', start: 0, end: 0 }]);
+
+  await act(() => surface.publish(action, {
+    version,
+    items: cells.map(({ id }) => ({ block: id, position: 'replace', text: 'Replaced' })),
+  }, new AbortController().signal));
+  expect(screen.getAllByText('Replaced')).toHaveLength(2);
+  expect(tableToTsv(container)).toBe(originalTsv);
+
+  await act(async () => {
+    fireEvent.click(screen.getByText('pluginUi.restoreOriginal'));
+  });
+  expect(screen.queryByText('Replaced')).toBeNull();
+  expect(tableToTsv(container)).toBe(originalTsv);
 });
 
 it('replays only an approved display for the same owner, action, session, reply and revision without rereading its body', async () => {

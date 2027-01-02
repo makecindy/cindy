@@ -11,7 +11,7 @@ import type {
   AgentKind,
   CustomProviderConfig,
   OAuthProviderDescriptor,
-  PiReasoningEffort,
+  Effort,
   ProviderRuntimeModelConfig,
   ProviderView,
   ProviderPreset,
@@ -29,6 +29,7 @@ import {
 import {
   adaptCustomProviderModelEfforts,
   configuredPresetAgents,
+  isReasoningEffortForAgent,
 } from '../../shared/piRuntimeInitialization.js';
 import { presetConnectionRuntime } from '../../shared/presetConnectionRuntime.js';
 import type {
@@ -58,14 +59,6 @@ const PROTOCOLS: readonly ProviderWireProtocol[] = [
   'openai-responses',
   'openai-chat',
   'google-generative-ai',
-];
-const PI_EFFORTS: readonly PiReasoningEffort[] = [
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
 ];
 function normalizeOAuthParamKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -241,7 +234,7 @@ function parseHttpHeaders(value: unknown, label: string): Record<string, string>
   return headers;
 }
 
-function parseModel(value: unknown, label: string): ProviderRuntimeModelConfig {
+function parseModel(value: unknown, label: string, allowCodexEfforts = false): ProviderRuntimeModelConfig {
   if (typeof value === 'string') {
     const id = boundedString(value, label, 256);
     return { id, name: id };
@@ -298,19 +291,19 @@ function parseModel(value: unknown, label: string): ProviderRuntimeModelConfig {
       fail(`${label}.reasoningEfforts is required when reasoning is enabled`);
     }
     const efforts = model.reasoningEfforts?.map((effort) => {
-      if (typeof effort !== 'string' || !PI_EFFORTS.includes(effort as PiReasoningEffort)) {
+      if (!isReasoningEffortForAgent('pi', effort) && !(allowCodexEfforts && isReasoningEffortForAgent('codex', effort))) {
         fail(`${label}.reasoningEfforts contains an unsupported value`);
       }
-      return effort as PiReasoningEffort;
+      return effort;
     });
     if (efforts && new Set(efforts).size !== efforts.length)
       fail(`${label}.reasoningEfforts contains duplicates`);
     result.reasoning = true;
     if (efforts) result.reasoningEfforts = efforts;
     if (model.reasoningDefaultEffort !== undefined) {
-      if (!efforts?.includes(model.reasoningDefaultEffort as PiReasoningEffort))
+      if (!efforts?.includes(model.reasoningDefaultEffort as Effort))
         fail(`${label}.reasoningDefaultEffort is unsupported`);
-      result.reasoningDefaultEffort = model.reasoningDefaultEffort as PiReasoningEffort;
+      result.reasoningDefaultEffort = model.reasoningDefaultEffort as Effort;
     }
   } else if (model.reasoningEfforts !== undefined || model.reasoningDefaultEffort !== undefined) {
     fail(`${label}.reasoningEfforts requires reasoning=true`);
@@ -375,8 +368,9 @@ function parseEndpoint(value: unknown, index: number, maxModels: number): Parsed
   if (!Array.isArray(modelsRaw) || modelsRaw.length > maxModels) {
     fail(`${label}.models must be a bounded array`);
   }
+  const allowCodexEfforts = targets === undefined || targets.includes('codex');
   const models = modelsRaw.map((model, modelIndex) =>
-    parseModel(model, `${label}.models[${modelIndex}]`),
+    parseModel(model, `${label}.models[${modelIndex}]`, allowCodexEfforts),
   );
   if (new Set(models.map((model) => model.id)).size !== models.length)
     fail(`${label}.models contains duplicate ids`);

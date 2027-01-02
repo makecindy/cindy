@@ -423,7 +423,7 @@ function Fixture({ scenario }: { scenario: string }) {
   const [open, setOpen] = useState(scenario !== 'team-enable');
   const [enableFirst] = useState(createOrcaEnableRequest);
   const viewId = 'fixture-lead-view';
-  const { run } = useOrcaTeamEnableRun('fixture-lead', viewId);
+  const { blockingRun } = useOrcaTeamEnableRun('fixture-lead', viewId);
   const addWorker = scenario === 'add-worker';
   const newTaskTeam = scenario === 'new-task-worker-project';
   const remote = scenario === 'remote' || scenario === 'permission-remote-window-unavailable';
@@ -458,7 +458,7 @@ function Fixture({ scenario }: { scenario: string }) {
   };
   return (
     <>
-    <button type="button" data-ui-page-control onClick={() => run ? orcaTeamEnableRuns.view(run, viewId) : setOpen(true)}>
+    <button type="button" data-ui-page-control onClick={() => blockingRun ? orcaTeamEnableRuns.view(blockingRun, viewId) : setOpen(true)}>
       Reopen
     </button>
     {scenario === 'team-enable' && <TeamChat viewId={viewId} />}
@@ -521,6 +521,7 @@ void mountPage({
         ? { ...member, worktreeBranch: 'cindy/fixture-researcher' }
         : member);
     const pausedAppend = Promise.withResolvers<void>();
+    let rollbackAt: string | undefined;
     let rejectReviewer = teamEntry && (ctx.case === 'partial' || ctx.case.startsWith('append-partial'));
     let rejectDeveloper = ctx.case === 'append-permission-retry';
     const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
@@ -589,7 +590,12 @@ void mountPage({
         send: forbid('maker.send'),
         enableOrca: teamEntry
           ? async (_lead: string, options: { label: string }) => {
+              if (ctx.case === 'first-rollback') throw new Error('[ORCA_ENABLE_ROLLED_BACK] First Worker rolled back');
               await firstReceipt.promise;
+              if (ctx.case === 'local-rollback' && !rollbackAt) {
+                rollbackAt = new Date().toISOString();
+                throw new Error('[INTERNAL] Failed to create first member');
+              }
               return addTeamWorker(options.label);
             }
           : forbid('maker.enableOrca'),
@@ -644,7 +650,12 @@ void mountPage({
         },
       },
       localDb: {
-        ...(teamEntry ? { sessions: { list: async () => [] } } : {}),
+        ...(teamEntry ? { sessions: {
+          list: async () => [],
+          ...(ctx.case === 'local-rollback' ? {
+            get: async () => ({ id: 'fixture-lead', status: 'active', orcaRole: null }),
+          } : {}),
+        } } : {}),
         ...(ctx.case === 'buddies' ? {
           bots: { list: async () => buddies },
         } : {}),
@@ -652,7 +663,10 @@ void mountPage({
           ...(teamEntry || draftProjects ? {
             listWorkersByLeads: async () => ({ 'fixture-lead': appendEntry ? appendWorkers : teamWorkers }),
             getCollaborationSettings: async () => appendEntry ? { workerHardLimit: ['append-composer-limit', 'append-composer-archive'].includes(ctx.case) ? 2 : ctx.case === 'append-hard-limit' ? 3 : 6, workerSoftLimit: 4 } : { workerHardLimit: 5, workerSoftLimit: 3 },
-            getByLeadSession: async () => null,
+            getByLeadSession: async () => rollbackAt ? {
+              id: 'rolled-back', leadSessionId: 'fixture-lead', status: 'failed', createdAt: rollbackAt, completedAt: rollbackAt,
+              localWorkerCleanupConfirmed: true,
+            } : null,
             archiveWorker: async (_leadSessionId: string, workerId: string) => {
               const index = appendWorkers.findIndex(member => member.id === workerId);
               if (index === -1) throw new Error('Fixture worker not found');

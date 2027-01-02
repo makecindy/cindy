@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Image } from "react-native";
 import { File } from "expo-file-system";
 import { useConversationShareImages } from "@/session/useConversationShareImages";
+import { buildConversationShareSvgLayout } from "@/session/conversationShareSvgLayout";
 import type { ConversationShareMessage } from "@/session/conversationShareWebViewHtml";
 import type { ResolveRemoteMediaFn } from "@/session/remoteMedia";
 import { withDownloadedRemoteMediaFile } from "@/session/remoteMediaDiskCacheExpo";
 import { createRemoteMediaResolveQueue } from "@/session/remoteMediaResolveQueue";
+import { lightColors } from "@/theme/tokens";
 
 vi.mock("react-native", () => ({
   Image: { getSize: vi.fn() },
@@ -94,12 +96,15 @@ function Probe({
   messages,
   resolve,
   sessionId = "session",
+  contentWidth,
 }: {
   messages: ConversationShareMessage[];
   resolve: ResolveRemoteMediaFn;
   sessionId?: string;
+  contentWidth?: number;
 }) {
   current = useConversationShareImages(messages, resolve, {
+    contentWidth,
     sessionId,
   });
   return null;
@@ -785,5 +790,79 @@ describe("share image readiness", () => {
     await startShare();
     expect((await ready)[0]?.body).toBe("later streamed text");
     expect(thumbs.reads).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the preparation contentWidth through SVG capture if the viewport resizes mid-export", async () => {
+    const narrow = { op: "lt", args: [{ ref: "$width" }, 600] };
+    const wide = { op: "if", args: [narrow, false, true] };
+    const narrowImage = "cindy-media://blobs/narrow.png";
+    const wideImage = "cindy-media://blobs/wide.png";
+    const body =
+      "```cindy-ui\n" +
+      [
+        { version: 1, seq: 1, op: "create", id: "narrowImg", kind: "image", props: { src: narrowImage, alt: "窄屏图", hidden: wide } },
+        { seq: 2, op: "create", id: "wideImg", kind: "image", props: { src: wideImage, alt: "宽屏图", hidden: narrow } },
+      ]
+        .map((node) => JSON.stringify(node))
+        .join("\n") +
+      "\n```";
+    const message: ConversationShareMessage = {
+      clientId: "rotate-share",
+      kind: "assistant",
+      body,
+    };
+    let finish!: (value: typeof media) => void;
+    const resolve = vi.fn<ResolveRemoteMediaFn>(
+      () =>
+        new Promise((done) => {
+          finish = done;
+        }),
+    );
+    await act(async () =>
+      root.render(
+        createElement(Probe, {
+          messages: [message],
+          resolve,
+          contentWidth: 390,
+        }),
+      ),
+    );
+    await startShare();
+    const pendingReady = ready;
+    await act(async () =>
+      root.render(
+        createElement(Probe, {
+          messages: [message],
+          resolve,
+          contentWidth: 760,
+        }),
+      ),
+    );
+    await act(async () => finish(media));
+    const prepared = await pendingReady;
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve.mock.calls[0]?.[0].url).toBe(narrowImage);
+    expect(current.contentWidth).toBe(390);
+    const svg = buildConversationShareSvgLayout({
+      allShareableIds: ["rotate-share"],
+      colors: {
+        background: lightColors.surface,
+        border: lightColors.border,
+        codeSurface: lightColors.chatCodeSurface,
+        inlineCode: lightColors.chatInlineCodeText,
+        surfaceChip: lightColors.surfaceChip,
+        surfaceElevated: lightColors.surfaceElevated,
+        textPrimary: lightColors.textPrimary,
+        textSecondary: lightColors.textSecondary,
+        textTertiary: lightColors.textTertiary,
+        syntax: {},
+      },
+      messages: prepared,
+      width: current.contentWidth ?? 760,
+    });
+    expect(svg.images).toHaveLength(1);
+    expect(svg.images[0]?.uri).toBe(media.url);
+    await act(async () => current.cancel());
+    expect(current.contentWidth).toBeUndefined();
   });
 });

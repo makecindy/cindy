@@ -196,7 +196,10 @@ export function connectPluginImBinding(input: BotImPluginBindInput, name: string
   }, assertCurrent);
 }
 
-export function disconnectPluginImBindings(filter: (binding: PluginImBinding) => boolean): Promise<string[]> {
+export function disconnectPluginImBindings(
+  filter: (binding: PluginImBinding) => boolean,
+  assertCurrent?: () => void,
+): Promise<string[]> {
   return updateBindings((bindings) => {
     const pluginIds = new Set<string>();
     for (const [index, binding] of bindings.entries()) {
@@ -205,7 +208,7 @@ export function disconnectPluginImBindings(filter: (binding: PluginImBinding) =>
       pluginIds.add(binding.pluginId);
     }
     return [...pluginIds];
-  });
+  }, assertCurrent);
 }
 
 async function revokeBindings(

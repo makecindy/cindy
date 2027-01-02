@@ -263,7 +263,9 @@ it.each([
   act(() => { editorOf().dispatch({ changes: { from: 1, insert: ' draft' } }); });
   await act(async () => { pending.resolve(receipt); });
   expect(await saved).toBe(false);
-  expect(onSaved).not.toHaveBeenCalled();
+  expect(onSaved.mock.calls).toEqual(receipt.ok
+    ? [[{ content: 'A edited', size: 8, mtimeMs: 2, truncated: false, resolvedPath: 'a.txt' }]]
+    : []);
   expect(screen.queryByRole('alert')).toBeNull();
   expect(editorOf().state.doc.toString()).toBe('B draft');
   expect(ref.current!.isDirty()).toBe(true);

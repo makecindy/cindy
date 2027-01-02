@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   gnomeSession: false,
   gnomeReady: false,
   x11Clipboard: false,
+  clipboardCanClear: true,
   x11Capture: false,
   x11CaptureDisplay: vi.fn((_display: string): { output: string; scale: number } | null => ({
     output: 'x11:0,0,1920,1080',
@@ -447,6 +448,8 @@ vi.mock('../windowsHost', () => ({
 vi.mock('../clipboard', () => ({
   transferDesktopClipboard: vi.fn(),
   transferDesktopClipboardContent: vi.fn(),
+  desktopClipboardEmptyIsCleared: () => true,
+  desktopClipboardCanClear: () => h.clipboardCanClear,
 }));
 vi.mock('../linuxX11Clipboard', () => ({
   supportsX11Clipboard: async () => h.x11Clipboard,
@@ -2356,7 +2359,7 @@ it.each([
   { mode: 'portal-wayland', wayland: true, gnome: false, x11Clip: false, gnomeClip: true, expected: false },
 ])(
   'advertises Linux clipboard capabilities on $mode: $expected',
-  async ({ wayland, gnome, x11Clip, gnomeClip, expected }) => {
+  async ({ mode, wayland, gnome, x11Clip, gnomeClip, expected }) => {
     const platform = process.platform;
     Object.defineProperty(process, 'platform', { value: 'linux' });
     try {
@@ -2366,6 +2369,7 @@ it.each([
       h.gnomeReady = gnome;
       h.x11Clipboard = x11Clip;
       h.gnomeClipboard = gnomeClip;
+      h.clipboardCanClear = mode !== 'x11';
       const settings = await import('../../device-link/settings-store.desktop');
       const { screen } = await import('electron');
       vi.spyOn(screen, 'getAllDisplays').mockReturnValue([
@@ -2380,6 +2384,8 @@ it.each([
         clipboardContent: expected,
         clipboardSync: expected,
         clipboardInline: expected,
+        clipboardClear: expected && mode !== 'x11',
+        clipboardEmptyIsCleared: expected,
         clipboardText: expected,
       });
       config.remoteDesktopEnabled = false;
@@ -2387,6 +2393,8 @@ it.each([
         clipboardContent: false,
         clipboardSync: false,
         clipboardInline: false,
+        clipboardClear: false,
+        clipboardEmptyIsCleared: false,
         clipboardText: false,
       });
     } finally {
@@ -3260,6 +3268,10 @@ it('lets the stopping capture process drain in-flight reads during the close gra
   await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(retiring, 'lease', true)).resolves.toBeNull();
   await expect(h.handlers.get(DESKTOP_LOCAL.LIVE_SCREEN_FRAMES)(retiring, 'lease', true)).resolves.toBeNull();
   await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_AUDIO)(retiring, 'lease')).resolves.toEqual(new Uint8Array(0));
+  const gpu = h.handlers.get(DESKTOP_LOCAL.GPU_CAPTURE);
+  await expect(gpu(retiring, 'lease')).resolves.toBe(false);
+  await expect(gpu(retiring, 'lease', true)).resolves.toBeNull();
+  await expect(gpu(retiring, 'lease', 'stop', 'old-offer')).resolves.toBe(false);
   expect(h.handlers.get(DESKTOP_LOCAL.VIEW_HEARTBEAT)(retiring, 'lease')).toBeUndefined();
   expect(h.handlers.get(DESKTOP_LOCAL.DIAGNOSTIC)(retiring, 'lease', diagnostic)).toBeUndefined();
   expect(h.nativeFrame).not.toHaveBeenCalled();
@@ -3284,6 +3296,7 @@ it('lets the stopping capture process drain in-flight reads during the close gra
       DESKTOP_LOCAL.NATIVE_FRAME,
       DESKTOP_LOCAL.LIVE_SCREEN_FRAMES,
       DESKTOP_LOCAL.NATIVE_AUDIO,
+      DESKTOP_LOCAL.GPU_CAPTURE,
     ])
       await expect(h.handlers.get(key)(caller, 'lease', true)).rejects.toThrow('PERMISSION_DENIED');
     for (const key of [DESKTOP_LOCAL.VIEW_HEARTBEAT, DESKTOP_LOCAL.DIAGNOSTIC])
@@ -3298,6 +3311,7 @@ it('lets the stopping capture process drain in-flight reads during the close gra
     DESKTOP_LOCAL.NATIVE_FRAME,
     DESKTOP_LOCAL.LIVE_SCREEN_FRAMES,
     DESKTOP_LOCAL.NATIVE_AUDIO,
+    DESKTOP_LOCAL.GPU_CAPTURE,
   ])
     await expect(h.handlers.get(key)(retiring, 'lease', true)).rejects.toThrow('PERMISSION_DENIED');
   for (const key of [DESKTOP_LOCAL.VIEW_HEARTBEAT, DESKTOP_LOCAL.DIAGNOSTIC])
@@ -3502,6 +3516,19 @@ it('logs privacy-safe host ICE selection diagnostics and projects host route/sta
     errorCode: 701,
     serverKind: 'turn',
     transportKind: 'udp',
+  });
+  diagnostic(event(), 'lease', {
+    event: 'slow-heartbeat',
+    attemptId: 'attempt-1234567890',
+    elapsedMs: 6000,
+    skipped: 2,
+    detail: 'secret-password',
+  });
+  expect(h.logInfo).toHaveBeenCalledWith('remote-desktop host slow heartbeat', {
+    path: 'channel',
+    attempt: 'attempt-',
+    elapsedMs: 6000,
+    skipped: 2,
   });
   expect(JSON.stringify(h.logInfo.mock.calls)).not.toMatch(
     /198\.51\.100\.9|relay-b\.secret\.test|relay-a\.secret\.test|secret-password/,

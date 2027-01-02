@@ -61,6 +61,7 @@ export interface GhostAgentUserActions {
 }
 
 export interface GhostAgentSlotDeps {
+  onAccepted?(id: string, source: 'user' | 'automatic'): void;
   getGhost(id: string): InstalledGhost | null;
   userActions?: GhostAgentUserActions;
   runner?: GhostAgentTurnRunner | null;
@@ -304,6 +305,7 @@ export class GhostAgentSlot {
         ...(typeof payload.title === 'string' ? { title: payload.title.trim() } : {}),
       });
       if (!result.ok) return this.mapRunnerFailure(result);
+      try { this.deps.onAccepted?.(ghostId, trigger === 'user-action' ? 'user' : 'automatic'); } catch { }
       this.deps.log?.info('ghost agent turn accepted', {
         ghostId,
         sourceSessionId,
