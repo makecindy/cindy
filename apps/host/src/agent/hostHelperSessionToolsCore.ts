@@ -658,7 +658,9 @@ export function createHostHelperSessionTools(
           if (!target.baseRepo) return conflict;
           const result = await existing.run;
           return result.ok && path.relative(target.baseRepo, result.baseRepo) === '' ? result : conflict;
-        });
+        }).catch((error): Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>> => ({
+          ok: false, errorCode: errorCodeOf(error), message: msgOf(error),
+        }));
       }
       let entry: {
         request: TaskWorktreeRequestFingerprint;

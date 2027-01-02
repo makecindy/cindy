@@ -366,7 +366,7 @@ async function setupSessionToolsFixture(context: test.TestContext, options?: { w
     };
   };
 
-  return { sqlite, projectA, projectB, state, openRuntime };
+  return { sqlite, projectA, projectB, state, openRuntime, worktreeLifecycle };
 }
 
 test('cindy_helper session lifecycle tools rename, archive, complete, pin, snooze, delete, move, tag, and create worktree', async context => {
@@ -805,4 +805,23 @@ test('create_task_worktree reuses concurrent implicit and explicit requests targ
   assert.equal(unknownDir.errorCode, 'WORKTREE_UNAVAILABLE');
   assert.equal(sparseReq.ok, false, JSON.stringify(sparseReq));
   assert.equal(sparseReq.errorCode, 'WORKTREE_UNAVAILABLE');
+});
+
+test('create_task_worktree returns structured error when concurrent reuse detect throws', async t => {
+  const f = await setupSessionToolsFixture(t);
+  let detectCalls = 0;
+  const origDetect = f.worktreeLifecycle.detect.bind(f.worktreeLifecycle);
+  f.worktreeLifecycle.detect = async (cwd: string) => {
+    detectCalls += 1;
+    if (detectCalls === 2) throw new Error('network drive timeout');
+    return origDetect(cwd);
+  };
+  const call = f.openRuntime('idle-task');
+  const [first, second] = await Promise.all([
+    call('create_task_worktree', {}),
+    call('create_task_worktree', { repo_dir: f.projectA }),
+  ]);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(second.ok, false, JSON.stringify(second));
+  assert.equal(typeof second.errorCode, 'string');
 });
