@@ -81,6 +81,26 @@ export async function downloadAvatarBytes(address) {
   } finally { client.destroy(); }
 }
 
+export async function sessionKeys(prefix) {
+  const keys = [];
+  const limit = 64;
+  for (let offset = 0; ; offset += limit) {
+    let rows;
+    try {
+      rows = await asset.query(new Map([[asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES],
+        [asset.Tag.RETURN_LIMIT, limit], [asset.Tag.RETURN_OFFSET, offset]]));
+    } catch (error) {
+      if (error.code === asset.ErrorCode.NOT_FOUND) return keys;
+      throw new Error('无法读取安全存储');
+    }
+    for (const row of rows) {
+      const key = util.TextDecoder.create('utf-8').decodeWithStream(row.get(asset.Tag.ALIAS));
+      if (key.startsWith(prefix)) keys.push(key);
+    }
+    if (rows.length < limit) return keys;
+  }
+}
+
 export async function readSession(key = 'cn.session') {
   const alias = new util.TextEncoder().encodeInto(key);
   try {

@@ -26,4 +26,6 @@ for (const host of ['shared-task', 'relay']) {
 const fileOpen = entry?.skills?.some(skill => skill.actions?.includes('ohos.want.action.viewData') &&
   skill.uris?.some(uri => uri.scheme === 'file' && uri.linkFeature === 'FileOpen' && uri.utd === 'com.adobe.pdf'));
 assert.ok(fileOpen, 'The installed entry ability must accept file viewData with linkFeature FileOpen');
-console.log(`${manifest.app.bundleName} ${manifest.app.versionName}: verified ${files.length} packaged resources`);
+const resources = execFileSync('unzip', ['-p', hap, 'resources.index'], { maxBuffer: 32 * 1024 * 1024 });
+assert.ok(resources.includes(Buffer.from('沪ICP备11033765号-89A')), 'Missing Cindy App ICP filing number');
+console.log(`${manifest.app.bundleName} ${manifest.app.versionName}: verified ${files.length} packaged resources and App ICP filing number`);

@@ -338,7 +338,7 @@
     },
     {
       "name": "microphone_reason",
-      "value": "Transcreve a voz para um rascunho de tarefa editável"
+      "value": "Para ditar tarefas e fazer chamadas de voz com amigos de IA."
     },
     {
       "name": "operation_failed",
@@ -3424,8 +3424,8 @@
       "value": "Registo da app"
     },
     {
-      "name": "settings_filing_value",
-      "value": "Configurado antes do lançamento"
+      "name": "settings_filing_lookup",
+      "value": "Consultar registo no MIIT"
     },
     {
       "name": "account_delete_title",
