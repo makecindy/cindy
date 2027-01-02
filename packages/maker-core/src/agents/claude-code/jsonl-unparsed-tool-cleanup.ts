@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 
@@ -26,12 +27,17 @@ interface ToolUseCall {
   resultSignatures?: Set<string>;
 }
 
+interface FutureNonValidationEntry {
+  lineIndex: number;
+  sig: string;
+}
+
 interface PassOneIndex {
   unparsedIds: Set<string>;
   callsById: Map<string, ToolUseCall[]>;
   resultLinesByScopeId: Map<string, number[]>;
-  nonValidationLinesByScopeId: Map<string, number[]>;
-  nonValidationLinesByAssistantId: Map<string, number[]>;
+  nonValidationByScopeId: Map<string, FutureNonValidationEntry[]>;
+  nonValidationByAssistantId: Map<string, FutureNonValidationEntry[]>;
   seenResultReplays: Map<string, number>;
 }
 
@@ -127,8 +133,8 @@ function createPassOneIndex(): PassOneIndex {
     unparsedIds: new Set(),
     callsById: new Map(),
     resultLinesByScopeId: new Map(),
-    nonValidationLinesByScopeId: new Map(),
-    nonValidationLinesByAssistantId: new Map(),
+    nonValidationByScopeId: new Map(),
+    nonValidationByAssistantId: new Map(),
     seenResultReplays: new Map(),
   };
 }
@@ -173,15 +179,14 @@ function collectToolUseCalls(
     const parentUuid = nonEmptyString(entry.parentUuid);
     const scopeKey = nonEmptyString(entry.parent_tool_use_id) ?? '';
     const countById = new Map<string, number>();
-    const nonValidationCountById = new Map<string, number>();
+    const nonValidationSigsById = new Map<string, string[]>();
     for (const block of blocks) {
       if (isToolResultBlock(block)) {
         countById.set(block.tool_use_id, (countById.get(block.tool_use_id) ?? 0) + 1);
-        if (!isValidationErrorToolResult(block)) {
-          nonValidationCountById.set(
-            block.tool_use_id,
-            (nonValidationCountById.get(block.tool_use_id) ?? 0) + 1,
-          );
+        if (index.unparsedIds.has(block.tool_use_id) && !isValidationErrorToolResult(block)) {
+          const list = nonValidationSigsById.get(block.tool_use_id) ?? [];
+          list.push(toolResultSignature(block));
+          nonValidationSigsById.set(block.tool_use_id, list);
         }
       }
     }
@@ -196,8 +201,8 @@ function collectToolUseCalls(
       const lines = index.resultLinesByScopeId.get(scopeIdKey) ?? [];
       for (let i = 0; i < count; i += 1) lines.push(lineIndex);
       index.resultLinesByScopeId.set(scopeIdKey, lines);
-      const nonValidationCount = nonValidationCountById.get(toolUseId) ?? 0;
-      if (nonValidationCount > 0) {
+      const nonValidationSigs = nonValidationSigsById.get(toolUseId);
+      if (nonValidationSigs && nonValidationSigs.length > 0) {
         const calls = index.callsById.get(toolUseId);
         const directAssistantUuid = sourceAssistantUuid
           ?? (parentUuid !== undefined && calls?.some((call) => call.assistantUuid === parentUuid)
@@ -205,9 +210,9 @@ function collectToolUseCalls(
             : undefined);
         if (directAssistantUuid !== undefined) {
           const assistantIdKey = `${directAssistantUuid}\0${toolUseId}`;
-          const assistantLines = index.nonValidationLinesByAssistantId.get(assistantIdKey) ?? [];
-          for (let i = 0; i < nonValidationCount; i += 1) assistantLines.push(lineIndex);
-          index.nonValidationLinesByAssistantId.set(assistantIdKey, assistantLines);
+          const assistantEntries = index.nonValidationByAssistantId.get(assistantIdKey) ?? [];
+          for (const sig of nonValidationSigs) assistantEntries.push({ lineIndex, sig });
+          index.nonValidationByAssistantId.set(assistantIdKey, assistantEntries);
         }
         if (
           sourceAssistantUuid === undefined
@@ -216,9 +221,9 @@ function collectToolUseCalls(
               && (call.parentToolUseId ?? '') === scopeKey,
           )
         ) {
-          const scopeNonValLines = index.nonValidationLinesByScopeId.get(scopeIdKey) ?? [];
-          for (let i = 0; i < nonValidationCount; i += 1) scopeNonValLines.push(lineIndex);
-          index.nonValidationLinesByScopeId.set(scopeIdKey, scopeNonValLines);
+          const scopeEntries = index.nonValidationByScopeId.get(scopeIdKey) ?? [];
+          for (const sig of nonValidationSigs) scopeEntries.push({ lineIndex, sig });
+          index.nonValidationByScopeId.set(scopeIdKey, scopeEntries);
         }
       }
     }
@@ -232,22 +237,44 @@ interface LineResultEntry {
 }
 
 function toolResultSignature(block: JsonObject): string {
+  const hash = createHash('sha256');
+  hash.update(block.is_error === true ? '1\0' : '0\0');
   const content = block.content;
-  const encoded = typeof content === 'string' ? content : JSON.stringify(content ?? null);
-  return `${block.is_error === true ? '1' : '0'}\0${encoded}`;
+  if (typeof content === 'string') {
+    hash.update('s\0');
+    hash.update(content);
+  } else {
+    hash.update('j\0');
+    hash.update(JSON.stringify(content ?? null));
+  }
+  return hash.digest('hex');
 }
 
-function countFutureLinesInRange(
-  lines: readonly number[] | undefined,
+function countDistinctFutureNonValidation(
+  futureEntries: readonly FutureNonValidationEntry[] | undefined,
   afterLineIndex: number,
   beforeLineIndex: number,
+  remainingInLineSigs: readonly string[],
+  group: readonly ToolUseCall[],
+  consumedCalls: ReadonlySet<ToolUseCall>,
 ): number {
-  if (!lines || lines.length === 0) return 0;
-  let count = 0;
-  for (const line of lines) {
-    if (line > afterLineIndex && line < beforeLineIndex) count += 1;
+  const consumedSigs = new Set<string>();
+  for (const call of group) {
+    if (!consumedCalls.has(call) || !call.resultSignatures) continue;
+    for (const sig of call.resultSignatures) consumedSigs.add(sig);
   }
-  return count;
+  const distinct = new Set<string>();
+  for (const sig of remainingInLineSigs) {
+    if (!consumedSigs.has(sig)) distinct.add(sig);
+  }
+  if (futureEntries) {
+    for (const item of futureEntries) {
+      if (item.lineIndex > afterLineIndex && item.lineIndex < beforeLineIndex && !consumedSigs.has(item.sig)) {
+        distinct.add(item.sig);
+      }
+    }
+  }
+  return distinct.size;
 }
 
 function nextScopedCallLine(
@@ -538,7 +565,7 @@ function planEntryCleanup(
     const scopeKey = parentToolUseId ?? '';
     const entriesById = new Map<string, LineResultEntry[]>();
     blocks.forEach((block, blockIndex) => {
-      if (!isToolResultBlock(block)) return;
+      if (!isToolResultBlock(block) || !unparsedIds.has(block.tool_use_id)) return;
       const list = entriesById.get(block.tool_use_id) ?? [];
       list.push({
         blockIndex,
@@ -580,25 +607,33 @@ function planEntryCleanup(
           }
         });
       } else {
-        let remainingNonValidationInLine = items.reduce(
-          (count, item) => count + (item.isValidationError ? 0 : 1),
-          0,
-        );
-        const futureLinesNonValidation = directGroup
-          ? countFutureLinesInRange(
-            index.nonValidationLinesByAssistantId.get(`${directGroup.assistantUuid}\0${toolUseId}`),
-            lineIndex,
-            Number.POSITIVE_INFINITY,
-          )
-          : countFutureLinesInRange(
-            index.nonValidationLinesByScopeId.get(scopeIdKey),
-            lineIndex,
-            nextScopedCallLine(calls, parentToolUseId, lineIndex),
+        const futureEntries = directGroup
+          ? index.nonValidationByAssistantId.get(`${directGroup.assistantUuid}\0${toolUseId}`)
+          : index.nonValidationByScopeId.get(scopeIdKey);
+        const futureBeforeLine = directGroup
+          ? Number.POSITIVE_INFINITY
+          : nextScopedCallLine(calls, parentToolUseId, lineIndex);
+        const targetCalls = directGroup
+          ? directGroup.group
+          : (calls ?? []).filter(
+            (call) => call.lineIndex < lineIndex && call.parentToolUseId === parentToolUseId,
           );
-        for (const item of items) {
-          if (!item.isValidationError && remainingNonValidationInLine > 0) {
-            remainingNonValidationInLine -= 1;
+        for (let idx = 0; idx < items.length; idx += 1) {
+          const item = items[idx]!;
+          const remainingInLineSigs: string[] = [];
+          for (let j = idx + 1; j < items.length; j += 1) {
+            if (!items[j]!.isValidationError) remainingInLineSigs.push(items[j]!.resultSig);
           }
+          const futureNonValidationCount = item.isValidationError
+            ? countDistinctFutureNonValidation(
+              futureEntries,
+              lineIndex,
+              futureBeforeLine,
+              remainingInLineSigs,
+              targetCalls,
+              plan.consumedCalls,
+            )
+            : 0;
           const consumedOffset = plan.consumedResultCountByScopeId.get(scopeIdKey) ?? 0;
           const remainingResultsBeforeNextCall = countRemainingResultsBeforeNextCall(
             calls,
@@ -615,7 +650,7 @@ function planEntryCleanup(
             lineIndex,
             plan.consumedCalls,
             remainingResultsBeforeNextCall,
-            remainingNonValidationInLine + futureLinesNonValidation,
+            futureNonValidationCount,
             item.isValidationError,
             item.resultSig,
           );
