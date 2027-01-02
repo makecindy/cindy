@@ -757,6 +757,49 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     await edgeManager.applyConfig(renewed);
     expect(socket.replaceClient).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ certificate: renewed.certificate }));
     expect(credStore.stored).toMatchObject({ mode: 'agent-net', certificate: renewed.certificate });
+
+    const renewedWhileStandby = createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 5_000, identity: initial });
+    let releasePersist!: () => void;
+    const persistGate = new Promise<void>((resolve) => { releasePersist = resolve; });
+    credStore.store.write = async (cfg) => {
+      await persistGate;
+      await baseWrite(cfg);
+    };
+    const standbyRenewal = edgeManager.applyConfig(renewedWhileStandby);
+    await Promise.resolve();
+    edgeManager.setStandby(true);
+    releasePersist();
+    await standbyRenewal;
+    credStore.store.write = baseWrite;
+    edgeManager.setStandby(false);
+    await vi.waitFor(() => expect(edgeManager?.edge?.getActiveAgentNetSocket()).toBe(socket));
+    expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string } } }).activeConfig.certificate?.signature)
+      .toBe(renewedWhileStandby.certificate.signature);
+
+    const renewedWithTurn = {
+      ...createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 10_000, identity: initial }),
+      desktopTurn: { baseUrl: 'https://turn.example.test', grantId: 'A'.repeat(43), expiresAt: now + 60_000 },
+    };
+    let releaseTurnPersist!: () => void;
+    let blockedTurnWrite = false;
+    const turnPersistGate = new Promise<void>((resolve) => { releaseTurnPersist = resolve; });
+    credStore.store.write = async (cfg) => {
+      if (!blockedTurnWrite) {
+        blockedTurnWrite = true;
+        await turnPersistGate;
+      }
+      await baseWrite(cfg);
+    };
+    socket.replaceClient.mockRejectedValueOnce(new Error('relay reconnect failed'));
+    const turnRenewal = edgeManager.applyConfig(renewedWithTurn as never);
+    await Promise.resolve();
+    edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] });
+    releaseTurnPersist();
+    await turnRenewal;
+    credStore.store.write = baseWrite;
+    expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string }; desktopTurn?: unknown } }).activeConfig)
+      .toMatchObject({ certificate: renewedWithTurn.certificate, desktopTurn: undefined });
+    expect((credStore.stored as { desktopTurn?: unknown })?.desktopTurn).toBeUndefined();
   });
 
   it('requires complete authorization after daemon startup and keeps authorized remote desktop alive after bridge disconnects', async () => {
