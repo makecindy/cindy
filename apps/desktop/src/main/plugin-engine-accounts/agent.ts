@@ -31,6 +31,7 @@ import {
 
 interface SessionSelection extends Pick<StartSessionOptions, 'model'> {
   verifiedModel?: () => string | undefined;
+  nativeSessionId?: () => string | undefined;
 }
 
 function accountCapability(lease: PluginEngineAccountLease, selection: SessionSelection): NativeSubscriptionAccount {
@@ -38,7 +39,7 @@ function accountCapability(lease: PluginEngineAccountLease, selection: SessionSe
     id: `plugin-engine:${lease.accountId}`,
     configDir: lease.accountDir ?? '',
     defaultProfile: lease.accountDir === undefined,
-    assertCurrent: () => lease.assertDispatchable(selection.model, selection.verifiedModel?.()),
+    assertCurrent: () => lease.assertDispatchable(selection.model, selection.verifiedModel?.(), selection.nativeSessionId?.()),
     readState: async () => ({ authenticated: true }),
   };
 }
@@ -259,13 +260,14 @@ function wrapHandle(
   selection.verifiedModel = () => (
     selection.model && supportsLiveModel(selection.model) ? selection.model : undefined
   );
+  selection.nativeSessionId = () => handle.id || undefined;
   const guard = createLocalReserveGuard(options, ref, lease.accountId, () => selection.model);
   const untrack = trackSessionModel(options.sessionId, owner, handle, selection, () => {
     if (!closing) syncHandleModelSupport(currentCapabilities());
   });
   const prepareDispatch = () => {
     if (closing) throw new Error('Subscription account runtime is closing');
-    lease.assertDispatchable(selection.model, selection.verifiedModel?.());
+    lease.assertDispatchable(selection.model, selection.verifiedModel?.(), handle.id || undefined);
     lease.prepareQuotaDispatch();
   };
   syncHandleModelSupport(handle.negotiatedCapabilities);
@@ -505,8 +507,14 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               let stopped = false;
               if (handle) {
                 await handle.close();
-                if (modelMissing && current.pinned && keys.length) {
-                  await current.syncVerifiedModel(keys, undefined).catch(() => {});
+                if (modelMissing && current.pinned) {
+                  if (keys.length) await current.syncVerifiedModel(keys, undefined).catch(() => {});
+                  if (options.resumeSessionId && options.model) {
+                    current.recordResumeModelFailure(options.resumeSessionId, options.model);
+                    if (handle.id && handle.id !== options.resumeSessionId) {
+                      current.recordResumeModelFailure(handle.id, options.model);
+                    }
+                  }
                 }
                 current.release();
                 stopped = true;

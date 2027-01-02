@@ -3389,13 +3389,13 @@ describe('plugin engine account pool', () => {
       expect(switchRebuild).not.toHaveBeenCalled();
 
       const otherRow = {
-        status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-idle-no-handle',
+        status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon',
       };
       const otherRebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
       expect(await preparePluginEngineAccountForSend('idle-no-handle-neon', {
         readSession: async () => otherRow, isRunning: () => false, rebuild: otherRebuild,
       })).toBe(true);
-      expect(otherRebuild).toHaveBeenCalledTimes(1);
+      expect(otherRebuild).not.toHaveBeenCalled();
       expect(readPluginEngineBinding(ENGINE, 'task:idle-no-handle-neon')?.accountId).toBe(B);
 
       h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['hydrogen'] });
@@ -3697,6 +3697,151 @@ describe('plugin engine account pool', () => {
     expect(readPluginEngineBinding(ENGINE, 'task:cold-edit')?.verifiedModel).toBeUndefined();
     expect(readPluginEngineBinding(ENGINE, 'native:native-cold-edit')?.verifiedModel).toBeUndefined();
     expect(sent).toEqual(['cold-edit-krypton']);
+  });
+
+  it('defers automatic handoff for closed native sessions until strict native revalidation runs or fails', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    const seedA = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seedA!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    seedA!.release();
+    const seedB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+    seedB!.observeModels([
+      { id: 'neon', displayName: 'Neon' },
+      { id: 'krypton', displayName: 'Krypton' },
+    ]);
+    seedB!.release();
+
+    let caps: AgentSessionHandle['negotiatedCapabilities'] = {
+      availableModels: [
+        { id: 'neon', displayName: 'Neon' },
+        { id: 'krypton', displayName: 'Krypton' },
+      ],
+    } as never;
+    let handleModel = 'neon';
+    const resumedIds: string[] = [];
+    const sent: string[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        if (options.resumeSessionId) resumedIds.push(options.resumeSessionId);
+        return {
+          id: options.resumeSessionId ?? `native-${options.sessionId}`,
+          model: handleModel,
+          negotiatedCapabilities: caps,
+          send: async (input: { content: string }) => { sent.push(input.content); },
+          events: async function* () {},
+          close: async () => {},
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+
+    await writePluginEngineBindings(ENGINE, ['task:upgraded-closed', 'native:native-upgraded-closed'], A, PROVIDER);
+    const upgradedRow = {
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-upgraded-closed',
+    };
+    const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
+    expect(await preparePluginEngineAccountForSend('upgraded-closed', {
+      readSession: async () => upgradedRow, isRunning: () => false, rebuild,
+    })).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:upgraded-closed')?.accountId).toBe(A);
+    expect(await canSwitchPluginEngineTaskAccount('upgraded-closed', async () => upgradedRow)).toBe(false);
+
+    const remoteViewBefore = await readPluginEngineSessionAccount(PROVIDER, {
+      nativeSessionId: 'native-upgraded-closed', model: 'neon',
+    });
+    expect(remoteViewBefore).toMatchObject({ state: 'bound', account: { paused: false } });
+    expect(remoteViewBefore.state === 'bound' ? remoteViewBefore.account.blocked : undefined).toBeUndefined();
+    const snapshotViewBefore = readPluginEngineSessionAccountSnapshot(PROVIDER, {
+      sessionId: 'upgraded-closed', nativeSessionId: 'native-upgraded-closed', model: 'neon',
+    });
+    expect(snapshotViewBefore).toMatchObject({ state: 'bound', account: { paused: false } });
+    expect(snapshotViewBefore.state === 'bound' ? snapshotViewBefore.account.blocked : undefined).toBeUndefined();
+
+    const reopened = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'upgraded-closed', resumeSessionId: 'native-upgraded-closed', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await reopened.send({ type: 'user', content: 'reopened-on-a' } as never);
+    await reopened.close();
+    expect(resumedIds).toEqual(['native-upgraded-closed']);
+    expect(readPluginEngineBinding(ENGINE, 'task:upgraded-closed')?.verifiedModel).toBe('neon');
+
+    const replaceAfterReopen = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    replaceAfterReopen!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    replaceAfterReopen!.release();
+    const coldEditedRow = { ...upgradedRow, model: 'krypton' };
+    expect(await preparePluginEngineAccountForSend('upgraded-closed', {
+      readSession: async () => coldEditedRow, isRunning: () => false, rebuild,
+    })).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(await canSwitchPluginEngineTaskAccount('upgraded-closed', async () => coldEditedRow)).toBe(false);
+
+    handleModel = 'krypton';
+    const reopenedKrypton = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'upgraded-closed', resumeSessionId: 'native-upgraded-closed', model: 'krypton', workingDir: '/w',
+    } as StartSessionOptions);
+    await reopenedKrypton.send({ type: 'user', content: 'cold-edit-on-a' } as never);
+    await reopenedKrypton.close();
+    expect(readPluginEngineBinding(ENGINE, 'task:upgraded-closed')?.verifiedModel).toBe('krypton');
+
+    const replaceBeforeFail = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    replaceBeforeFail!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    replaceBeforeFail!.release();
+    caps = { availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }] } as never;
+    handleModel = 'hydrogen';
+    await writePluginEngineBindings(ENGINE, ['task:downgraded-closed', 'native:native-downgraded-closed'], A, PROVIDER);
+    const downgradedRow = {
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-downgraded-closed',
+    };
+    expect(await preparePluginEngineAccountForSend('downgraded-closed', {
+      readSession: async () => downgradedRow, isRunning: () => false, rebuild,
+    })).toBe(false);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'downgraded-closed', resumeSessionId: 'native-downgraded-closed', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+
+    expect(await canSwitchPluginEngineTaskAccount('downgraded-closed', async () => downgradedRow)).toBe(true);
+    const remoteViewAfterFail = await readPluginEngineSessionAccount(PROVIDER, {
+      nativeSessionId: 'native-downgraded-closed', model: 'neon',
+    });
+    expect(remoteViewAfterFail).toMatchObject({ state: 'bound', account: { blocked: true, switchAvailable: true } });
+    const snapshotViewAfterFail = readPluginEngineSessionAccountSnapshot(PROVIDER, {
+      sessionId: 'downgraded-closed', nativeSessionId: 'native-downgraded-closed', model: 'neon',
+    });
+    expect(snapshotViewAfterFail).toMatchObject({ state: 'bound', account: { blocked: true, switchAvailable: true } });
+    expect(await preparePluginEngineAccountForSend('downgraded-closed', {
+      readSession: async () => downgradedRow, isRunning: () => false, rebuild,
+    })).toBe(true);
+    expect(rebuild).toHaveBeenCalledTimes(1);
+    expect(readPluginEngineBinding(ENGINE, 'task:downgraded-closed')?.accountId).toBe(B);
+
+    await writePluginEngineBindings(ENGINE, ['task:stale-native-only'], A, PROVIDER);
+    await writePluginEngineBindings(ENGINE, ['native:native-stale-only'], A, PROVIDER, {
+      verified: { model: 'neon', catalogKey: `${ENGINE}|${A}|stale-identity` },
+    });
+    const staleNativeRow = {
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-stale-only',
+    };
+    expect(await preparePluginEngineAccountForSend('stale-native-only', {
+      readSession: async () => staleNativeRow, isRunning: () => false, rebuild,
+    })).toBe(true);
+    expect(rebuild).toHaveBeenCalledTimes(2);
+    expect(readPluginEngineBinding(ENGINE, 'task:stale-native-only')?.accountId).toBe(B);
+
+    await writePluginEngineBindings(ENGINE, ['task:explicit-drop', 'native:native-explicit-drop'], A, PROVIDER);
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['hydrogen'] });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    const explicitDropRow = {
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-explicit-drop',
+    };
+    expect(await preparePluginEngineAccountForSend('explicit-drop', {
+      readSession: async () => explicitDropRow, isRunning: () => false, rebuild,
+    })).toBe(true);
+    expect(rebuild).toHaveBeenCalledTimes(3);
+    expect(readPluginEngineBinding(ENGINE, 'task:explicit-drop')?.accountId).toBe(B);
+    expect(sent).toEqual(['reopened-on-a', 'cold-edit-on-a']);
   });
 
   it('hands off live handle on self-withdrawal via capabilities update', async () => {
