@@ -7526,6 +7526,105 @@ describe('shared startup lease budget', () => {
     } finally { await t.session.close(); }
   });
 
+  async function resumeAvailabilityWithSession(
+    onFetch: (attempt: number, generation: string) => Promise<Response>,
+    refresh: () => Promise<boolean> = async () => true,
+  ) {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
+    f.state.canCheckBeforeSend = false;
+    f.state.extraMethods = ['getContextUsage'];
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true, standbyOnline: true };
+    vi.spyOn(availability, 'lookupShareAvailability').mockResolvedValue(null);
+    const releases = vi.spyOn(availability, 'reportShareAvailabilityStatus').mockResolvedValue(undefined);
+    let attempts = 0;
+    const http = createServerApiClient({
+      auth: { getAccessToken: () => 'fixture', refresh, invalidateSession: vi.fn() },
+      log: historyLogger, locale: () => 'zh-CN',
+      fetch: async () => onFetch(++attempts, f.generation),
+    });
+    vi.spyOn(desktopApi, 'serverApiFetch').mockImplementation((path, options) => http(path, options));
+    historyOpenLink.mockRejectedValueOnce(Object.assign(new Error('owner link unavailable'), { code: 'DEVICE_OFFLINE' }));
+    const first = await f.open('history-renew');
+    await first.close({ reason: 'navigation' });
+    await vi.advanceTimersByTimeAsync(19 * 60_000);
+    const resumed = await f.open('history-renew', f.owner, 'm', 'native-only-on-m');
+    const warn = vi.spyOn(historyLogger, 'warn');
+    warn.mockClear();
+    const session = new Session({ id: 'history-renew', agentKind: 'codex', workDir: project,
+      handle: resumed, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    const run = () => [...f.runs.values()].at(-1)!;
+    const event = (value: Record<string, unknown>) => f.emit(run(), { t: 'event', event: { source: 'codex', data: {}, ...value } });
+    return { f, session, event, releases,
+      attempts: () => attempts,
+      warnings: () => warn.mock.calls.filter((call: unknown[]) => String(call[0]).includes('authorization renewal failed')) };
+  }
+
+  it.each(['ends', 'continues'] as const)('decides whether to renew through availability before the HTTP retry write: turn %s', async mode => {
+    const refreshing = deferred();
+    let refreshCalls = 0;
+    const t = await resumeAvailabilityWithSession(async (attempt, generation) => {
+      if (attempt === 2) return Response.json({ error: { code: 'TOKEN_EXPIRED' } }, { status: 401 });
+      return Response.json({
+        shareId: 'startup-budget', sessionId: 'history-renew', kind: 'codex', model: 'm',
+        executorDeviceId: 'executor-m', generation, expiresAt: Date.now() + 30 * 60_000,
+      });
+    }, async () => { refreshCalls += 1; await refreshing.promise; return true; });
+    try {
+      expect(t.attempts()).toBe(1);
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(t.attempts()).toBe(2);
+      expect(refreshCalls).toBe(1);
+      if (mode === 'ends') { t.event({ type: 'done' }); await flush(); }
+      refreshing.resolve();
+      await flush();
+      expect(t.attempts()).toBe(mode === 'ends' ? 2 : 3);
+      expect(t.f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+      expect(t.warnings()).toEqual([]);
+      if (mode === 'ends') {
+        expect(await t.session.send('next')).toMatchObject({ accepted: true });
+        await flush();
+        expect(t.attempts()).toBe(3);
+      }
+    } finally { refreshing.resolve(); await t.session.close(); }
+  });
+
+  it('keeps an availability allocation that was already written when the turn ends before the HTTP reply', async () => {
+    const replying = deferred();
+    const renewedGeneration = '22222222-2222-4222-8222-222222222222';
+    const t = await resumeAvailabilityWithSession(async (attempt, generation) => {
+      if (attempt === 2) {
+        await replying.promise;
+        return Response.json({
+          shareId: 'startup-budget', sessionId: 'history-renew', kind: 'codex', model: 'm',
+          executorDeviceId: 'executor-m', generation: renewedGeneration, expiresAt: Date.now() + 30 * 60_000,
+        });
+      }
+      return Response.json({
+        shareId: 'startup-budget', sessionId: 'history-renew', kind: 'codex', model: 'm',
+        executorDeviceId: 'executor-m', generation, expiresAt: Date.now() + 30 * 60_000,
+      });
+    });
+    try {
+      expect(t.attempts()).toBe(1);
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(t.attempts()).toBe(2);
+      t.event({ type: 'done' });
+      await flush();
+      replying.resolve();
+      await flush();
+      expect(t.warnings()).toEqual([]);
+      expect(t.releases.mock.calls.filter(call => call[2] === renewedGeneration && call[3] === false)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+    } finally {
+      replying.resolve();
+      await t.session.close();
+    }
+  });
+
   it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind =>
     (['error-reply', 'no-reply'] as const).map(outcome => ({ agentKind, outcome }))),
   )('closes the task instead of renewing it when a send has no known outcome: $agentKind $outcome', async ({ agentKind, outcome }) => {

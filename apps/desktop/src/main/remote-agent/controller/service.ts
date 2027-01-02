@@ -1350,7 +1350,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           onRequestWritten: () => { written = true; },
         } : undefined;
         const value = selectedDirectRoute?.availability
-          ? await allocateShareAvailability(shareId, sessionId, agentKind, model)
+          ? await (beforeWrite
+            ? allocateShareAvailability(shareId, sessionId, agentKind, model, { beforeWrite })
+            : allocateShareAvailability(shareId, sessionId, agentKind, model))
           : await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{
             op: 'allocate', agentKind: agentKind, model, sessionId,
             preferredExecutorDeviceId: targetDeviceId,

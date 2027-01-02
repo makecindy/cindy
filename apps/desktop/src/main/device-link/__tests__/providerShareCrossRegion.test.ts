@@ -1982,6 +1982,38 @@ describe('cross-region identity request owner boundary', () => {
     }
   });
 
+  it('runs beforeWrite before sending crossRegionAvailabilityRequest without rechecking after the reply', async () => {
+    state.responses.set('/session', {
+      credential: CREDENTIAL,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      shares: [share],
+    });
+    startProviderShareCrossRegion({ changed: vi.fn() }, { userDataDir: dir });
+    await refreshProviderShareCrossRegion('global');
+    state.responses.set('/availability/share-x/allocate', { ok: true });
+    const callsBefore = state.calls.length;
+    let active = false;
+    const check = vi.fn(() => {
+      if (!active) throw new DOMException('turn ended', 'AbortError');
+    });
+    await expect(
+      crossRegionAvailabilityRequest('share-x', 'allocate', {}, undefined, undefined, check),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(state.calls.length).toBe(callsBefore);
+
+    active = true;
+    const postSendCheck = vi.fn(() => {
+      if (!active) throw new DOMException('turn ended', 'AbortError');
+    });
+    state.responses.set('/availability/share-x/allocate', () => {
+      active = false;
+      return { ok: true };
+    });
+    await expect(
+      crossRegionAvailabilityRequest('share-x', 'allocate', {}, undefined, undefined, postSendCheck),
+    ).resolves.toEqual({ ok: true });
+  });
+
 });
 
 describe('cross-region list and marker parity with the shared Host core', () => {
