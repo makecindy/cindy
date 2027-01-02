@@ -798,16 +798,43 @@ export function analyze({ repo, base, head, root, coverage, coverageError, prepa
   if (netCounted > config.allowanceLines && growth.length) {
     result.violations.push({ check: 'a-impl', net: netCounted, files: growth, channels: result.aImpl.channels.filter((entry) => entry.delta > 0).slice(0, 6) });
   }
-  const servedGrowth = result.served.files.filter((file) => file.delta > 0 && !exempt(config, file.file, 'host-served'));
-  const servedNet = result.served.net - result.served.files.filter((file) => file.delta > 0 && exempt(config, file.file, 'host-served')).reduce((sum, file) => sum + file.delta, 0);
-  if (servedNet > config.allowanceLines && servedGrowth.length) {
-    const grown = result.served.channels.filter((entry) => entry.delta > 0);
-    const names = [...new Set(grown.flatMap((entry) => entry.channels.map((channel) => channel.slice(channel.indexOf(':') + 1))))];
+  const countServed = (measured) => {
+    const grown = measured.files.filter((file) => file.delta > 0);
+    const isExempt = (file) => exempt(config, file.file, 'host-served');
+    return {
+      net: measured.net - grown.filter(isExempt).reduce((sum, file) => sum + file.delta, 0),
+      files: grown.filter((file) => !isExempt(file)),
+      channels: measured.channels.filter((entry) => entry.delta > 0),
+    };
+  };
+  const served = countServed(result.served);
+  if (served.net > config.allowanceLines && served.files.length) {
+    const channelName = (channel) => channel.slice(channel.indexOf(':') + 1);
+    const names = [...new Set(served.channels.flatMap((entry) => entry.channels.map(channelName)))];
     const scope = hostImplementationFiles(repo, head, headSource, names);
-    result.served.hostChanges = changes.map((change) => change.to).filter((rel) => rel?.startsWith(HOST_SRC) && scope.has(rel) && !isTestPath(rel));
-    const entry = { check: 'host-served', net: servedNet, files: servedGrowth, channels: grown.slice(0, 6), hostFiles: [...scope].filter((rel) => rel.startsWith('apps/host/')).slice(0, 4), hostChanges: result.served.hostChanges };
-    if (result.served.hostChanges.length) result.notices.push(entry);
-    else result.violations.push(entry);
+    const hostEdits = changes.map((change) => change.to).filter((rel) => rel?.startsWith(HOST_SRC) && scope.has(rel) && !isTestPath(rel));
+    const editsOf = (name) => {
+      if (!hostEdits.length || names.length === 1) return hostEdits;
+      const own = hostImplementationFiles(repo, head, headSource, [name]);
+      return hostEdits.filter((rel) => own.has(rel));
+    };
+    const edits = new Map(names.map((name) => [name, editsOf(name)]));
+    const covered = names.filter((name) => edits.get(name).length);
+    const uncovered = names.filter((name) => !edits.get(name).length);
+    const part = (subset) => (subset.length === names.length ? served
+      : countServed(measureChannels(hostServedRows(coverage).filter((row) => subset.includes(row.channel)), [])));
+    result.served.hostChanges = [...new Set(covered.flatMap((name) => edits.get(name)))];
+    if (covered.length) {
+      const reviewed = part(covered);
+      result.notices.push({ check: 'host-served', net: reviewed.net, files: reviewed.files, channels: reviewed.channels.slice(0, 6), hostChanges: result.served.hostChanges });
+    }
+    if (uncovered.length || !covered.length) {
+      const missing = part(uncovered);
+      if (missing.net > config.allowanceLines && missing.files.length) {
+        const hostScope = covered.length ? hostImplementationFiles(repo, head, headSource, uncovered) : scope;
+        result.violations.push({ check: 'host-served', net: missing.net, files: missing.files, channels: missing.channels.slice(0, 6), hostFiles: [...hostScope].filter((rel) => rel.startsWith('apps/host/')).slice(0, 4), otherHostChanges: result.served.hostChanges });
+      }
+    }
   }
   for (const rel of touchedSet) {
     if (!desktopOnly(rel)) continue;
@@ -834,7 +861,7 @@ export function analyze({ repo, base, head, root, coverage, coverageError, prepa
   }
   const proposed = (file, check) => config.proposedExemptions.find((entry) => entry.file === file && (entry.check === check || entry.check === '*'));
   for (const violation of result.violations) {
-    for (const file of violation.check === 'a-impl' ? violation.files.map((item) => item.file) : [violation.file]) {
+    for (const file of violation.files ? violation.files.map((item) => item.file) : [violation.file]) {
       const entry = proposed(file, violation.check);
       if (entry && !result.proposedExemptions.includes(entry)) result.proposedExemptions.push(entry);
     }
@@ -869,6 +896,7 @@ export function renderReport(result) {
       lines.push('  这些通道在 Host 模式下由 Host 处理，只写在桌面这份里的新逻辑，Host 用户用不到。',
         '  怎么改：把新增逻辑写进 Host 也在用的共享模块（同目录新建或复用 `*Core.ts`，或 `packages/*`），桌面和 Host 的处理函数都调用它；',
         `  或者在同一张单里把 Host 那份一起补上${violation.hostFiles?.length ? `（Host 处理这些通道的代码在 ${violation.hostFiles.join('、')}）` : ''}。`,
+        ...(violation.otherHostChanges?.length ? [`  本 PR 改到的 Host 代码（${violation.otherHostChanges.slice(0, 3).join('、')}）只对应别的通道，不算这几条通道的 Host 那份已经跟着改。`] : []),
         '  只修几行的 bug 不会触发；只属于窗口的部分（窗口、对话框、托盘等）不计入；确属桌面独有的，在 docs/host/migration-direction-baseline.json 的 exemptions 写明文件、check: "host-served" 和原因。');
     } else {
       const label = violation.check === 'sqlite' ? 'SQLite 写入' : 'profile 目录文件写入';
@@ -884,7 +912,7 @@ export function renderReport(result) {
     }
   }
   for (const notice of result.notices) {
-    if (notice.check === 'host-served') lines.push('', `· Host 已接管的通道，桌面那份净增 ${notice.net} 行；本 PR 同时改了 Host 那份（${notice.hostChanges.slice(0, 3).join('、')}），请评审确认两边行为一致。`);
+    if (notice.check === 'host-served') lines.push('', `· Host 已接管的通道${notice.channels?.length ? `（${[...new Set(notice.channels.flatMap((entry) => entry.channels))].slice(0, 3).join('、')}）` : ''}，桌面那份净增 ${notice.net} 行；本 PR 同时改了 Host 那份（${notice.hostChanges.slice(0, 3).join('、')}），请评审确认两边行为一致。`);
     else lines.push('', `· 已豁免：${notice.file} 的 ${notice.check} 新增 ${notice.delta} 处。`);
   }
   for (const entry of result.proposedExemptions ?? []) {
