@@ -88,6 +88,7 @@ export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
   readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
+  readNativeAccount?(providerId: string, nativeSessionId: string): string | undefined;
   clearPreparedTaskAccount?(sessionId: string, providerId: string): Promise<boolean>;
   providerAccountSlot?(providerId: string): string | null;
   isAwaitingCodexAccount?: IsAwaitingCodexAccount;
@@ -411,7 +412,10 @@ export async function runModelGroupBeforeSend(
     }
     const recoveringScheduledBaseline = savedScheduledBaseline !== null;
     const liveAccountId = !row.agentDeviceId && row.providerId
-      ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId) : undefined;
+      ? row.sdkSessionId && ports.readNativeAccount
+        ? ports.readNativeAccount(row.providerId, row.sdkSessionId)
+        : ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId)
+      : undefined;
     const priorAccounts = savedScheduledBaseline?.priorTaskAccounts;
     const exactPrior = savedScheduledBaseline?.providerId ? priorAccounts?.[savedScheduledBaseline.providerId] : undefined;
     const baselineSlot = exactPrior === undefined && savedScheduledBaseline?.providerId

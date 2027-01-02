@@ -43,6 +43,7 @@ export interface ScheduledBindingRecoveryPorts {
       preserveAlignment?: ModelGroupPendingAlignment;
     },
   ) => boolean;
+  readBinding?: () => ModelGroupSessionBinding | null;
   captureOwner: () => string;
   ownerMatches: (owner: string) => boolean;
   logWarn: (message: string, detail: { sessionId: string; error: string }) => void;
@@ -97,14 +98,18 @@ export async function recoverScheduledCommittedBinding(
   ports.assertCurrent?.();
   if (!retired) throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
   if (!ports.ownerMatches(owner)) throw new Error('Account changed during scheduled model selection');
-  const alignment = binding.alignment;
+  const latest = ports.readBinding ? ports.readBinding() : binding;
+  if (!latest || latest.recoveryTargetKey !== marked || latest.pickedKey !== binding.pickedKey) {
+    throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
+  }
+  const alignment = latest.alignment;
   const completes = !!alignment && (alignment.targetKey === marked
     || (modelGroupCandidateAccountId(alignment.targetKey) === undefined
       && modelGroupCandidateBaseKey(marked) === alignment.targetKey));
-  const bound = ports.bind(sessionId, binding.selection, marked, Date.now(), {
+  const bound = ports.bind(sessionId, latest.selection, marked, Date.now(), {
     ...(completes ? { completeAlignment: alignment } : {}),
     ...(alignment && !completes ? { preserveAlignment: alignment } : {}),
-    ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+    ...(latest.taskEffort ? { taskEffort: true, taskEffortLevel: latest.taskEffortLevel } : {}),
   });
   if (!bound) throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
   return true;

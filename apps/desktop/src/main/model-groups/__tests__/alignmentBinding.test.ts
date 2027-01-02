@@ -2632,6 +2632,74 @@ describe('persisted alignment', () => {
     }, sessionId, { scheduled: true })).rejects.toMatchObject({ code: 'HARNESS_SWITCH_NOT_READY' });
   });
 
+  it('re-reads the current alignment after asynchronous retirement', async () => {
+    const sessionId = 'recover-alignment-refresh';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment }])).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const newerAlignment = {
+      id: 'c'.repeat(64), routeId: selection.id,
+      targetKey: modelGroupCandidateKey({ ...to, model: 'replacement-model' }),
+    };
+    const retire = vi.fn(async () => {
+      expect(clearModelGroupAlignments(selection.id, alignment.id, sessionId)).toBe(1);
+      const current = readModelGroupSessionBinding(sessionId)!;
+      expect(setModelGroupAlignment([{ sessionId, from: current, alignment: newerAlignment }])).toBe(true);
+      return true;
+    });
+    await expect(recoverScheduledCommittedBinding({
+      sessionId,
+      rawBaseline,
+      profile: { agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null },
+      binding: readModelGroupSessionBinding(sessionId),
+      readTaskAccount: () => undefined,
+      readBinding: () => readModelGroupSessionBinding(sessionId),
+      retire,
+      bind: bindModelGroupSession,
+      captureOwner: () => 'owner-a',
+      ownerMatches: () => true,
+      logWarn: vi.fn(),
+    })).resolves.toBe(true);
+    const next = readModelGroupSessionBinding(sessionId);
+    expect(next?.pickedKey).toBe(targetKey);
+    expect(next?.alignment).toEqual(newerAlignment);
+  });
+
+  it('does not complete a retained alignment from a task pin without native evidence', async () => {
+    const sessionId = 'recover-task-pin-retained';
+    const accountA = { ...from, accountId: 'acct-a' };
+    const accountB = { ...from, accountId: 'acct-b' };
+    const fromAccountKey = modelGroupCandidateKey(accountA);
+    const targetAccountKey = modelGroupCandidateKey(accountB);
+    expect(bindModelGroupSession(sessionId, selection, fromAccountKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    const pending = { id: 'c'.repeat(64), routeId: selection.id, targetKey: targetAccountKey };
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: pending }])).toBe(true);
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: from.providerId, model: from.model, sdkSessionId: 'sdk-a',
+        contextTokens: 0, contextWindow: 128_000, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-b',
+      readNativeAccount: () => undefined,
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(fromAccountKey);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toEqual(pending);
+  });
+
   it('records alignment completion when recovering a retained alignment', async () => {
     const sessionId = 'recover-retained-alignment';
     expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);

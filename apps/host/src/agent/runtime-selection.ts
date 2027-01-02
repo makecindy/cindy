@@ -1424,6 +1424,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
         retireScheduledBaseline,
         retargetScheduledBaseline,
+        readNativeAccount: (providerId, nativeSessionId) => readHostModelGroupNativeAccount(providerId, nativeSessionId),
         readTaskAccount: (sessionId, providerId, nativeSessionId) => pluginEngineKeyFromProviderId(providerId)
           ? (nativeSessionId
             ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
@@ -1566,6 +1567,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         readNativeAccount: (providerId, nativeSessionId) => readHostModelGroupNativeAccount(providerId, nativeSessionId),
         retire: retireScheduledBaseline,
         assertCurrent,
+        readBinding: () => peekModelGroupSessionBinding(sessionId),
         bind: bindModelGroupSession,
         captureOwner: captureSessionRuntimeControlOwnerEpoch,
         ownerMatches: sessionRuntimeControlOwnerEpochMatches,
