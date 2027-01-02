@@ -10,7 +10,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
@@ -45,7 +44,6 @@ export interface PendingQueueBubbleProps {
   localSend?: boolean;
   missingWorkdirClientId?: string;
   simplifiedBotConversation?: boolean;
-  editShortcut?: string;
   onEdit(entry: QueuedMessage): void;
   onSteer?(clientId: string): Promise<boolean>;
   onRemove(clientId: string): void;
@@ -139,7 +137,6 @@ export function PendingQueueBubble({
   localSend,
   missingWorkdirClientId,
   simplifiedBotConversation = false,
-  editShortcut,
   onEdit,
   onSteer,
   onRemove,
@@ -296,14 +293,12 @@ export function PendingQueueBubble({
             {canEdit && (
               <DropdownMenuItem
                 className="gap-2"
-                aria-keyshortcuts={editShortcut === '↑' ? 'ArrowUp' : undefined}
                 onSelect={() => {
                   if (!menuDisabled) onEdit(entry);
                 }}
               >
                 <Pencil size={16} className="shrink-0" />
                 {t('newChat.pendingQueue.editAction')}
-                {editShortcut && <DropdownMenuShortcut aria-hidden>{editShortcut}</DropdownMenuShortcut>}
               </DropdownMenuItem>
             )}
             {canMoveUp && (

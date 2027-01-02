@@ -17,7 +17,6 @@ import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayloa
 import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { findStopIndex } from '@/components/new-chat/pendingQueueHold';
-import { findLatestEditableQueuedMessage } from '@/components/new-chat/pendingQueueRowPresentation';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
 import { McpSetupPrompt, useMcpSetupRequest } from '@/components/new-chat/McpSetupPrompt';
@@ -2117,8 +2116,8 @@ function CCAgentSessionContent({
     ownsWindowRoute && !isCompactRail && !isOrcaMode,
   );
   const beginQueueComposerEdit = useCallback(
-    (entry: QueuedMessage): boolean => {
-      if (!sessionId || activeQueueComposerEdit) return false;
+    (entry: QueuedMessage) => {
+      if (!sessionId || activeQueueComposerEdit) return;
       const prepared = queueMessageToComposerEditDraft(sessionId, entry);
       const nextEdit: QueueComposerEditState = {
         sessionId,
@@ -2135,10 +2134,9 @@ function CCAgentSessionContent({
           queueComposerEditDeviceId,
         )
       ) {
-        return false;
+        return;
       }
       queueComposerEditRef.current = nextEdit;
-      return true;
     },
     [activeQueueComposerEdit, queueComposerEditDeviceId, sessionId, setQueueEditLock],
   );
@@ -7151,45 +7149,6 @@ function CCAgentSessionContent({
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
-  const canEditLatestQueuedMessageFromComposer =
-    Boolean(sessionId) &&
-    !activeQueueComposerEdit &&
-    !queueComposerEditSaving &&
-    !readOnly &&
-    !queueAbortPending &&
-    !sessionHandoffPreparing &&
-    !remoteHandoffPreparing &&
-    session?.source !== 'review' &&
-    !creationFailed &&
-    !deferredCreationSend &&
-    !pendingReplyQuote &&
-    !sessionBinding.attached &&
-    !(sessionBinding.unavailable && !remoteDeviceId);
-  const latestEditableQueuedMessage = useMemo(
-    () =>
-      canEditLatestQueuedMessageFromComposer
-        ? findLatestEditableQueuedMessage(visiblePendingQueue, {
-            steeringClientIds: steeringQueueClientIds,
-            editLocks: queueEditLocks,
-            interactionLocks: queueInteractionLocks,
-            readOnly: readOnly || queueAbortPending,
-            editingClientId: null,
-          })
-        : null,
-    [
-      canEditLatestQueuedMessageFromComposer,
-      queueAbortPending,
-      queueEditLocks,
-      queueInteractionLocks,
-      readOnly,
-      steeringQueueClientIds,
-      visiblePendingQueue,
-    ],
-  );
-  const editLatestQueuedMessage = useCallback(() => {
-    if (!latestEditableQueuedMessage) return false;
-    return beginQueueComposerEdit(latestEditableQueuedMessage);
-  }, [beginQueueComposerEdit, latestEditableQueuedMessage]);
   const missingWorkdirClientId = blockedQueueHeadClientId ?? (
     !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
       ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
@@ -7264,7 +7223,6 @@ function CCAgentSessionContent({
         (!!botChatIdentity && !retained && !remoteDeviceId && entry.remoteDelivery?.state === 'unconfirmed')}
       missingWorkdirClientId={retained ? undefined : missingWorkdirClientId}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)}
-      editShortcut={!retained && latestEditableQueuedMessage?.clientId === entry.clientId ? '↑' : undefined}
       onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {
@@ -8476,7 +8434,6 @@ function CCAgentSessionContent({
                   queueEditSaving={queueComposerEditSaving}
                   onQueueEditSubmit={submitQueueComposerEdit}
                   onQueueEditCancel={cancelQueueComposerEdit}
-                  onEditLatestQueuedMessage={takeoverPicker ? undefined : editLatestQueuedMessage}
                   onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
                   steeringQueueClientIds={steeringQueueClientIds}
                   completedReplyRevision={viewVisible && session?.id === sessionId && session?.lastTurnEndedAt
