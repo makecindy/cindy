@@ -24,7 +24,9 @@ import { getActiveControllers } from '../device-link/dispatch.desktop.js';
 import { deviceName } from '../device-link/deviceName.js';
 import { getSelfDeviceId } from '../device-link/index.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
+import { OverrideSettingsError } from '../maker-host/override-settings-file.js';
 import { createLogger } from '../logger.js';
+import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   pluginEngineKeyFromProviderId,
@@ -38,7 +40,7 @@ import { MENUBAR_HARNESS_LOGOS } from '../menubar/logos.js';
 import { buildMenubarActivities } from '../menubar/activity.js';
 import { menubarDeviceIconPrefs } from '../menubar/deviceIcons.js';
 import { buildMenubarDevices } from '../menubar/devices.js';
-import { buildMenubarView, isLowOnEverything, type MenubarBuildInput } from '../menubar/snapshot.js';
+import { buildMenubarView, isLowOnEverything, orderSources, type MenubarBuildInput } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild, type QuotaOverviewService } from './service.js';
@@ -82,6 +84,7 @@ export class QuotaPanelController {
   private openRefreshedAtMs = -Infinity;
   private releaseOverview: (() => void) | null = null;
   private viewOwnerId: string | null = null;
+  private cachedSources: { ownerId: string | null; sources: MenubarBuildInput['sources'] } | null = null;
 
   constructor(private readonly presenter: QuotaPanelPresenter, private readonly deps: QuotaPanelDeps) {
     this.overview = deps.overview ?? getQuotaOverviewService();
@@ -166,6 +169,7 @@ export class QuotaPanelController {
     this.overview.setInteractive(false);
     this.lastView = null;
     this.viewOwnerId = null;
+    this.cachedSources = null;
     if (this.lowNotification) dismissLocalDesktopNotification(this.lowNotification);
   }
 
@@ -222,7 +226,51 @@ export class QuotaPanelController {
       case 'settings':
         this.updateSettings(command.patch);
         return;
+      case 'source-visibility':
+      case 'source-move':
+        this.editSource(command);
+        return;
     }
+  }
+
+  private editSource(edit: Extract<QuotaPanelCommand, { type: 'source-visibility' | 'source-move' }>): void {
+    const view = this.lastView;
+    const ownerId = getActiveAppSession().dataOwnerId;
+    if (!view || view.gate || this.viewOwnerId !== ownerId) return;
+    const sources = this.overview.latest()?.input.sources
+      ?? (this.cachedSources?.ownerId === ownerId ? this.cachedSources.sources : null);
+    if (!sources) return;
+    const { settings } = this;
+    const { ordered, isHidden } = orderSources(sources, settings);
+    const ids = ordered.map(source => source.id);
+    const from = ids.indexOf(edit.id);
+    try {
+      if (from >= 0 && edit.type === 'source-visibility') {
+        if (edit.visible || ordered.some(source => source.id !== edit.id && !isHidden(source))) {
+          const hidden = settings.hidden.filter(id => id !== edit.id);
+          const shown = settings.shown.filter(id => id !== edit.id);
+          (edit.visible ? shown : hidden).push(edit.id);
+          this.updateSettings({ hidden, shown });
+        }
+      } else if (from >= 0 && edit.type === 'source-move') {
+        const to = from + edit.offset;
+        if (to >= 0 && to < ids.length) {
+          [ids[from], ids[to]] = [ids[to]!, ids[from]!];
+          this.updateSettings({ order: [...ids, ...settings.order.filter(id => !ids.includes(id))] });
+        }
+      }
+    } catch (error) {
+      log.warn('quota source setting was not saved', {
+        stage: 'source-settings-save',
+        code: sourceSettingErrorCode(error),
+      });
+    }
+    const current = orderSources(sources, this.settings);
+    const rows = new Map(view.manage.map(row => [row.id, row]));
+    this.show({ ...view, settings: this.settings, manage: current.ordered.flatMap(source => {
+      const row = rows.get(source.id);
+      return row ? [{ ...row, hidden: current.isHidden(source) }] : [];
+    }) });
   }
 
   private show(view: MenubarView): void {
@@ -233,6 +281,7 @@ export class QuotaPanelController {
   private publish(build: QuotaOverviewBuild): void {
     const gate = build.view.gate ?? undefined;
     this.viewOwnerId = build.ownerId;
+    this.cachedSources = build.view.gate ? null : { ownerId: build.ownerId, sources: build.input.sources };
     this.deviceDirectory = build.devices ?? null;
     this.show({ ...build.view, ...this.taskOverview(gate), ...this.controlState(gate) });
     if (gate) {
@@ -257,6 +306,7 @@ export class QuotaPanelController {
     });
     this.wasLow = null;
     this.viewOwnerId = getActiveAppSession().dataOwnerId;
+    this.cachedSources = null;
     this.deviceDirectory = null;
     this.show({ ...view, ...this.taskOverview('sign-in'), ...this.controlState('sign-in') });
   }
@@ -384,6 +434,10 @@ export class QuotaPanelController {
 
 function showMainWindow(): void {
   if (!focusMainWindow()) app.focus({ steal: true });
+}
+
+function sourceSettingErrorCode(error: unknown): string {
+  return error instanceof OverrideSettingsError ? error.code : workdirDiagnosticErrorCode(error);
 }
 
 function errorMessage(error: unknown): string {

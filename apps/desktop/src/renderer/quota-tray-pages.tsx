@@ -100,16 +100,7 @@ export function Manage({ view }: { view: MenubarView }) {
   const bridge = window.quotaTray;
   const [shaking, setShaking] = useState<{ id: string; at: number } | null>(null);
   const toggle = (id: string, visible: boolean) => !visible && view.manage.filter(row => !row.hidden).length <= 1
-    ? setShaking({ id, at: Date.now() }) : bridge.updateSettings({
-    hidden: visible ? view.settings.hidden.filter(item => item !== id) : [...view.settings.hidden, id],
-    shown: visible ? [...view.settings.shown, id] : view.settings.shown.filter(item => item !== id),
-  });
-  const move = (id: string, delta: number) => {
-    const order = view.manage.map(row => row.id);
-    const index = order.indexOf(id);
-    [order[index], order[index + delta]] = [order[index + delta], order[index]];
-    bridge.updateSettings({ order: [...order, ...view.settings.order.filter(item => !order.includes(item))] });
-  };
+    ? setShaking({ id, at: Date.now() }) : bridge.setSourceVisible(id, visible);
   return <div className="manage">
     <div className="section-caption"><b>{s.sources}</b><small>{text(view, 'sourcesShown', {
       a: view.manage.filter(row => !row.hidden).length, b: view.manage.length,
@@ -121,8 +112,8 @@ export function Manage({ view }: { view: MenubarView }) {
             key={shaking?.id === row.id ? shaking.at : undefined} data-shake={shaking?.id === row.id}
             onChange={event => toggle(row.id, event.target.checked)}/></label>
         <div className="reorder">
-          <button disabled={!index} aria-label={s.moveUp} onClick={() => move(row.id, -1)}><ArrowUp size={14}/></button>
-          <button disabled={index === view.manage.length - 1} aria-label={s.moveDown} onClick={() => move(row.id, 1)}><ArrowDown size={14}/></button>
+          <button disabled={!index} aria-label={s.moveUp} onClick={() => bridge.moveSource(row.id, -1)}><ArrowUp size={14}/></button>
+          <button disabled={index === view.manage.length - 1} aria-label={s.moveDown} onClick={() => bridge.moveSource(row.id, 1)}><ArrowDown size={14}/></button>
         </div>
       </div>)}</section>
     <h2>{s.other}</h2>

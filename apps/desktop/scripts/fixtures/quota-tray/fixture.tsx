@@ -89,6 +89,7 @@ mountPage({
     }
     let settings = { ...DEFAULT_MENUBAR_SETTINGS };
     let listener: ((view: MenubarView | null) => void) | undefined;
+    let lastView: MenubarView | undefined;
     let unread = true;
     let devicesListed = true;
     const used = ctx.case === 'crowded' ? [87, 35, 63, 100, 0, 13, 48, 28] : [95, 39, 60];
@@ -264,8 +265,10 @@ mountPage({
         companion: false, attention: unread, phase: 'needs-interaction', preview: 'Review the latest changes',
         status: strings.activityWaiting, startedAtMs: null, lastActivityAtMs: now - (i + 1) * 60000,
       }));
+      lastView = view;
       return view;
     };
+    const emit = () => listener?.(build());
     window.quotaTray = {
       ready: () => listener?.(build()),
       painted: () => {
@@ -296,7 +299,32 @@ mountPage({
       openSession: id => { document.documentElement.dataset.openedSession = id; }, detailAction: () => {},
       openProviderSettings: () => {}, openDeviceManagement: () => { document.documentElement.dataset.openedDeviceManagement = 'true'; },
       resize: height => { document.documentElement.dataset.quotaNaturalHeight = String(height); },
-      updateSettings: patch => { settings = { ...settings, ...patch }; listener?.(build()); },
+      updateSettings: patch => { settings = { ...settings, ...patch }; emit(); },
+      setSourceVisible: (id, visible) => {
+        const rows = lastView?.manage ?? [];
+        if (rows.some(row => row.id === id) && (visible || rows.some(row => row.id !== id && !row.hidden))) {
+          const hidden = settings.hidden.filter(item => item !== id);
+          const shown = settings.shown.filter(item => item !== id);
+          (visible ? shown : hidden).push(id);
+          settings = { ...settings, hidden, shown };
+        }
+        emit();
+      },
+      moveSource: (id, offset) => {
+        const ids = (lastView?.manage ?? []).map(row => row.id);
+        const from = ids.indexOf(id);
+        const to = from + offset;
+        if (from >= 0 && to >= 0 && to < ids.length) {
+          const fromId = ids[from];
+          const toId = ids[to];
+          if (fromId !== undefined && toId !== undefined) {
+            ids[from] = toId;
+            ids[to] = fromId;
+            settings = { ...settings, order: [...ids, ...settings.order.filter(item => !ids.includes(item))] };
+          }
+        }
+        emit();
+      },
     };
     return <QuotaTray/>;
   },

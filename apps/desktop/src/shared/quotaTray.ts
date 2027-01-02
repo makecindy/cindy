@@ -12,6 +12,8 @@ export interface QuotaTrayBridge {
   openSession(id: string): void;
   detailAction(id: string): void;
   updateSettings(patch: MenubarSettingsPatch): void;
+  setSourceVisible(id: string, visible: boolean): void;
+  moveSource(id: string, offset: -1 | 1): void;
   openProviderSettings(): void;
   openDeviceManagement(): void;
   resize(height: number): void;

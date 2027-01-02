@@ -378,7 +378,9 @@ export type MenubarHelperMessage =
   | { type: 'detail-action'; sourceId: string }
   | { type: 'open-provider-settings' }
   | { type: 'open-device-management' }
-  | { type: 'settings'; patch: MenubarSettingsPatch };
+  | { type: 'settings'; patch: MenubarSettingsPatch }
+  | { type: 'source-visibility'; id: string; visible: boolean }
+  | { type: 'source-move'; id: string; offset: -1 | 1 };
 
 export const MENUBAR_GET_STATE_CHANNEL = 'menubar:get-state';
 export const MENUBAR_SET_ENABLED_CHANNEL = 'menubar:set-enabled';
