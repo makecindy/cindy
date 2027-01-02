@@ -195,6 +195,35 @@ describe('retained directories', () => {
   });
 });
 
+describe('submodule decisions', () => {
+  const row = { id: 'resource', generation: 'g1', name: 'fixture', path: '/fixture', state: 'paused', reason: 'submodule-unpushed', failures: 1 };
+  const openDeleteDecision = async (confirmed: boolean) => {
+    confirmMock.mockResolvedValue(confirmed);
+    useOptionalConfirmDialogMock.mockReturnValue({ confirm: confirmMock });
+    const control = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: {
+      list: vi.fn().mockResolvedValue([row]), control,
+    } }, configurable: true });
+    render(<WorktreeRecycleCard />);
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
+    expect(screen.queryByRole('button', { name: 'settings.worktreeRecycle.retry' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.delete' }));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' })));
+    return control;
+  };
+
+  it('deletes the directory only after confirmation', async () => {
+    const control = await openDeleteDecision(true);
+    await waitFor(() => expect(control).toHaveBeenCalledWith({ id: 'resource', generation: 'g1', action: 'discard' }));
+  });
+
+  it('leaves the directory alone when the confirmation is cancelled', async () => {
+    const control = await openDeleteDecision(false);
+    await act(async () => {});
+    expect(control).not.toHaveBeenCalled();
+  });
+});
+
 describe('remote pending worktrees', () => {
   it('displays remote pending records, reports specific retry failure reasons, and unblocks after confirmation', async () => {
     let records: PendingRemotePrecreatedWorktree[] = [{

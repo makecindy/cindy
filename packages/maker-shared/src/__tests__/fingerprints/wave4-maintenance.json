@@ -11,7 +11,9 @@
   "maker:memory:tidy-status:v3": "9d3fc8c172b8fe62",
   "maker:turn-change-set:apply": "d265dfce2b76a132",
   "worktree-recycle:control": "02013f8c09605234",
+  "worktree-recycle:control:v2": "d440a38016b9dc2a",
   "worktree-recycle:list": "08be8de1e5c91c33",
+  "worktree-recycle:list:v2": "69e4b55b5fbd4e4f",
   "worktree:cleanup-idle": "ce67fa87bef064f4",
   "worktree:get-auto-cleanup-policy": "90aa608605102af4",
   "worktree:set-auto-cleanup-policy": "9b97400c82e6155c"

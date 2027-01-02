@@ -34,6 +34,7 @@ import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/com
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { confirmWorktreeSubmoduleDelete } from '@/lib/confirmWorktreeSubmoduleDelete';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
@@ -42,7 +43,11 @@ import {
 } from '@/lib/worktreeCleanupBatches';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { addReclaimedWorktreeBytes } from '../../../shared/worktreeWorkspaceClutter';
-import type { WorktreeRecycleStatus } from '../../../shared/worktreeRecycle';
+import {
+  isSubmoduleRecycleReason,
+  type WorktreeRecycleAction,
+  type WorktreeRecycleStatus,
+} from '../../../shared/worktreeRecycle';
 import {
   DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
@@ -371,8 +376,13 @@ export function WorktreeRecycleCard() {
     return changed;
   };
 
-  const control = async (row: WorktreeRecycleStatus, action: 'retry' | 'keep') => {
+  const control = async (row: WorktreeRecycleStatus, action: WorktreeRecycleAction['action']) => {
     if (controlBusy.current) return;
+    if (action === 'discard') {
+      const ownerAtStart = getDataOwnerGeneration();
+      const confirmed = await confirmWorktreeSubmoduleDelete(confirmDialog, t, row.name);
+      if (!confirmed || !isDataOwnerGenerationCurrent(ownerAtStart) || controlBusy.current) return;
+    }
     controlBusy.current = true;
     localControl.current = 'pending';
     setBusy(`local:${row.id}`);
@@ -478,6 +488,8 @@ export function WorktreeRecycleCard() {
     }
   };
 
+  const needsSubmoduleDecision = (row: WorktreeRecycleStatus) =>
+    row.state === 'paused' && isSubmoduleRecycleReason(row.reason);
   const isPassiveReferenceWait = (row: WorktreeRecycleStatus) =>
     row.state === 'waiting' &&
     (row.reason === 'in-use' || row.reason === 'pi-subagent-reference');
@@ -903,9 +915,13 @@ export function WorktreeRecycleCard() {
                                 size="sm"
                                 compact
                                 disabled={busy !== null}
-                                onClick={() => void control(row, 'retry')}
+                                onClick={() => void control(row, needsSubmoduleDecision(row) ? 'discard' : 'retry')}
                               >
-                                {t('settings.worktreeRecycle.retry')}
+                                {t(
+                                  needsSubmoduleDecision(row)
+                                    ? 'settings.worktreeRecycle.delete'
+                                    : 'settings.worktreeRecycle.retry',
+                                )}
                               </Button>
                               <Button
                                 data-settings-search-action="Retry recycling or keep the selected worktree"

@@ -21,6 +21,7 @@ import {
 import { useInboxUnread } from '../../../src/renderer/features/cc-agent/sidebar/useInboxUnread';
 import { TaskListModeToggle } from '../../../src/renderer/components/sidebar/TaskListModeToggle';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
+import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../../../src/shared/worktreeRecycle';
 import {
   projectSessionWithOfflineInboxIntent,
   type OfflineInboxIntent,
@@ -384,6 +385,29 @@ function PinnedInboxSpecimen() {
     </div>
   );
 }
+function WorktreeDecisionSpecimen() {
+  const health = useEnvironmentHealthAlerts({ enabled: true, localSessions: sessions });
+  return (
+    <div data-inbox-scroller="" className="min-h-screen bg-sidebar text-foreground p-2">
+      <TaskInbox
+        sessionVariant="text"
+        sessions={sessions}
+        priorityContext={priorityContext}
+        runningSessionIds={runningSessionIds}
+        attachedSessionIds={new Set()}
+        notifications={new Set(['ready'])}
+        onSessionClick={noop}
+        onAction={noop}
+        onRename={noop}
+        onTogglePin={noop}
+        onScheduleAction={noop}
+        healthAlerts={health.alerts}
+        onHealthAlertAction={health.onAction}
+        onDismissHealthAlert={health.onDismiss}
+      />
+    </div>
+  );
+}
 function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'worktree-locked' | 'automation-quota' }) {
   const { i18n } = useTranslation();
   const fixtureNow = 1_796_165_000_000;
@@ -528,7 +552,9 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'wor
               ? action.path
               : action.type === 'resolve-automations-with-ai'
                 ? `ai-resolve:${action.failures.length}`
-                : 'github:connect',
+                : action.type === 'control-worktree-recycle'
+                  ? `worktree:${action.control}`
+                  : 'github:connect',
           );
         }}
         onDismissHealthAlert={(fp) => setDismissed((prev) => new Set(prev).add(fp))}
@@ -547,13 +573,20 @@ const notifyFixtureOfflineIntents = () => {
   for (const listener of fixtureOfflineListeners) listener({ intents: snapshot });
 };
 
+let worktreeRecycles: WorktreeRecycleStatus[] = (ctx.case === 'health-worktree-submodule'
+  ? [['clever-turing', 'submodule-unpushed'] as const]
+  : [['cedar', 'submodule-dirty'] as const, ['maple', 'storage'] as const]
+).map(([id, reason]) => ({ id, generation: '1', name: id, path: id, state: 'paused', failures: 1, reason }));
+
 void mountPage({
   route: '/cc-agent',
   host: {
     worktreeRecycle: {
-      list: async () => ['cedar', 'maple'].map((id) => ({
-        id, generation: '1', name: id, path: id, state: 'paused', failures: 1, reason: 'storage',
-      })),
+      list: async () => worktreeRecycles,
+      control: async (input: WorktreeRecycleAction) => {
+        document.documentElement.dataset.recycleControl = `${input.id}:${input.action}`;
+        worktreeRecycles = worktreeRecycles.filter((row) => row.id !== input.id);
+      },
     },
     maker: {
       schedule: {
@@ -640,6 +673,8 @@ void mountPage({
                 ? <HealthSpecimen mode="single" />
                 : ctx.case === 'health-multi'
                   ? <HealthSpecimen mode="multi" />
+                  : ctx.case === 'health-worktree-submodule'
+                    ? <WorktreeDecisionSpecimen />
                   : ctx.case === 'health-worktree'
                     ? <HealthSpecimen mode="worktree" />
                     : ctx.case === 'health-worktree-missing'

@@ -3,6 +3,8 @@ import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
 
 const state = vi.hoisted(() => ({ record: null as WorktreeRecycleRecord | null, registeredGeneration: 'g1' }));
 const wake = vi.hoisted(() => vi.fn());
+const inspect = vi.hoisted(() => vi.fn());
+vi.mock('../worktree/submoduleRelease', () => ({ inspectWorktreeSubmodules: inspect }));
 vi.mock('../worktree/recycleJournal', () => ({
   listRecycleRecords: async () => state.record ? [state.record] : [],
   readRecycleRecord: async () => state.record,
@@ -22,6 +24,7 @@ const id = 'a'.repeat(64);
 describe('local worktree recycle controls', () => {
   beforeEach(() => {
     wake.mockClear(); state.registeredGeneration = 'g1';
+    inspect.mockReset().mockResolvedValue({ paths: ['child'], blocker: 'WORKTREE_SUBMODULE_DIRTY', evidence: 'e'.repeat(64) });
     state.record = { id, generation: 'g1', phase: 'snapshotted', attempts: 3, nextAttemptAt: 200,
       reason: 'archive-integrity', retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 100 },
       meta: { sessionId: 'owner', generation: 'g1', path: '/fixture/worktree', name: 'fixture' },
@@ -56,10 +59,35 @@ describe('local worktree recycle controls', () => {
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'conflict' }]);
     state.record!.reason = 'submodule-unsupported';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'submodule' }]);
+    for (const reason of ['submodule-dirty', 'submodule-unpushed']) {
+      state.record!.reason = reason;
+      expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason }]);
+    }
     state.record!.reason = 'git-metadata-missing';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'missing' }]);
     state.record!.reason = 'git-locked';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'locked' }]);
+  });
+  it.each(['submodule-unsupported', 'submodule-dirty', 'submodule-unpushed'])(
+    'records the confirmed submodule content and resumes a %s pause', async (reason) => {
+      state.record!.reason = reason;
+      await controlWorktreeRecycle({ id, generation: 'g1', action: 'discard' });
+      expect(inspect).toHaveBeenCalledExactlyOnceWith('/fixture/worktree');
+      expect(state.record).toMatchObject({ discardSubmodules: 'e'.repeat(64), attempts: 0, retryPolicy: { state: 'retrying' } });
+      expect(wake).toHaveBeenCalledOnce();
+      await controlWorktreeRecycle({ id, generation: 'g1', action: 'keep' });
+      expect(state.record!.discardSubmodules).toBeUndefined();
+    });
+  it.each([
+    ['another pause reason', 'archive-integrity', 'paused'],
+    ['a kept directory', 'submodule-dirty', 'kept'],
+  ] as const)('refuses to delete submodule content for %s', async (_case, reason, policy) => {
+    state.record!.reason = reason;
+    state.record!.retryPolicy!.state = policy;
+    await expect(controlWorktreeRecycle({ id, generation: 'g1', action: 'discard' })).rejects.toThrow();
+    expect(inspect).not.toHaveBeenCalled();
+    expect(state.record!.discardSubmodules).toBeUndefined();
+    expect(wake).not.toHaveBeenCalled();
   });
   it('does not modify a replacement generation or a completed recovery', async () => {
     state.registeredGeneration = 'g2';

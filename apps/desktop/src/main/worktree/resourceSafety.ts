@@ -111,11 +111,20 @@ export class WorktreeGitLockError extends Error {
   }
 }
 
+export type WorktreeSubmoduleErrorCode =
+  | 'WORKTREE_SUBMODULE_UNSUPPORTED'
+  | 'WORKTREE_SUBMODULE_DIRTY'
+  | 'WORKTREE_SUBMODULE_UNPUSHED';
+
 export class WorktreeSubmoduleError extends Error {
-  readonly code = 'WORKTREE_SUBMODULE_UNSUPPORTED';
-  constructor(message = 'submodule recovery is not supported; preserving worktree') {
+  readonly code: WorktreeSubmoduleErrorCode;
+  constructor(
+    message = 'submodule recovery is not supported; preserving worktree',
+    code: WorktreeSubmoduleErrorCode = 'WORKTREE_SUBMODULE_UNSUPPORTED',
+  ) {
     super(message);
     this.name = 'WorktreeSubmoduleError';
+    this.code = code;
   }
 }
 
@@ -331,7 +340,7 @@ export async function gitMetadataStatus(
   }
 }
 
-export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<void> {
+export async function assertWorktreeGitIdentity(meta: WorktreeMeta, options?: { allowSubmodules?: boolean }): Promise<void> {
   const link = await fs.lstat(path.join(meta.path, '.git'));
   if (!link.isFile() || link.isSymbolicLink()) throw new Error('missing worktree Git link');
   const { stdout: root } = await gitExec(['rev-parse', '--show-toplevel'], meta.path);
@@ -348,6 +357,7 @@ export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<voi
   if (path.dirname(await physicalWorktreeKey(gitDir.trim())) !== metadataRoot) throw new Error('Git worktree metadata mismatch');
   const lockName = await findWorktreeGitLockInDir(gitDir.trim());
   if (lockName) throw new WorktreeGitLockError(lockName);
+  if (options?.allowSubmodules) return;
   await assertNoSubmoduleMetadata(gitDir.trim());
   const { stdout: entries } = await gitExec(['ls-files', '--stage', '-z'], meta.path, {
     maxBuffer: GIT_LISTING_MAX_BUFFER,

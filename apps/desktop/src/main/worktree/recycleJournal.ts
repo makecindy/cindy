@@ -44,6 +44,7 @@ export interface WorktreeRecycleRecord {
   directoryIdentity?: string | null;
   discardRecovery?: true;
   discardUnmerged?: { head: string; headRef?: string | null; indexHash: string; tree: string };
+  discardSubmodules?: string;
   discardedSnapshot?: Pick<NonNullable<WorktreeRecycleRecord['snapshot']>, 'ref' | 'commit'>;
   snapshot?: {
     head: string;
@@ -64,6 +65,7 @@ export interface WorktreeRecycleRecord {
   largeListingRetry?: true;
   deviceIdDriftRetry?: true;
   sparseOrSubmoduleRetry?: true;
+  submoduleReleaseRetry?: true;
   asarRmRetry?: true;
   conflictSnapshotRetry?: true;
   emptiedTreeRetry?: true;
@@ -145,6 +147,9 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
       || typeof record.discardUnmerged.tree !== 'string' || !record.discardUnmerged.tree))
     || (record.deviceIdDriftRetry !== undefined && record.deviceIdDriftRetry !== true)
     || (record.sparseOrSubmoduleRetry !== undefined && record.sparseOrSubmoduleRetry !== true)
+    || (record.submoduleReleaseRetry !== undefined && record.submoduleReleaseRetry !== true)
+    || (record.discardSubmodules !== undefined
+      && (typeof record.discardSubmodules !== 'string' || !/^[a-f0-9]{64}$/.test(record.discardSubmodules)))
     || (record.asarRmRetry !== undefined && record.asarRmRetry !== true)
     || (record.conflictSnapshotRetry !== undefined && record.conflictSnapshotRetry !== true)
     || (record.emptiedTreeRetry !== undefined && record.emptiedTreeRetry !== true)

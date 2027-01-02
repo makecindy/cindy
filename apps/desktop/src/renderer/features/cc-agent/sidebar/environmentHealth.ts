@@ -15,7 +15,11 @@ import {
   auxiliaryModelHealthFingerprint,
   type AuxiliaryModelHealth,
 } from '../../../../shared/auxiliaryModelHealth';
-import type { WorktreeRecycleStatus } from '../../../../shared/worktreeRecycle';
+import {
+  isSubmoduleRecycleReason,
+  type WorktreeRecycleAction,
+  type WorktreeRecycleStatus,
+} from '../../../../shared/worktreeRecycle';
 
 export type EnvironmentHealthAlertKind =
   | 'provider-auth'
@@ -30,6 +34,11 @@ export type EnvironmentHealthSeverity = 'error' | 'warning';
 export type EnvironmentHealthAction =
   | { type: 'open-github-connect' }
   | { type: 'navigate'; path: string }
+  | {
+      type: 'control-worktree-recycle';
+      control: WorktreeRecycleAction['action'];
+      targets: readonly Pick<WorktreeRecycleStatus, 'id' | 'generation' | 'name'>[];
+    }
   | { type: 'resolve-automations-with-ai'; failures: readonly AutomationFailureContext[] };
 
 export interface EnvironmentHealthReasonSegment {
@@ -108,12 +117,44 @@ export const GITLAB_PLUGIN_SETTINGS_PATH = '/plugins?ghost=cindy-gitlab';
 export const AUTOMATIONS_PAGE_PATH = '/cc-agent/scheduled';
 export const STORAGE_SETTINGS_PATH = '/settings?tab=storage';
 
+function worktreeRecycleControl(
+  control: WorktreeRecycleAction['action'],
+  rows: readonly WorktreeRecycleStatus[],
+): EnvironmentHealthAction {
+  return {
+    type: 'control-worktree-recycle',
+    control,
+    targets: rows.map(({ id, generation, name }) => ({ id, generation, name })),
+  };
+}
+
+function singleWorktreeRecycleActions(
+  target: WorktreeRecycleStatus,
+): Pick<EnvironmentHealthAlert, 'actionLabelKey' | 'action' | 'secondaryActionLabelKey' | 'secondaryAction'> {
+  const keep = { labelKey: 'settings.worktreeRecycle.keep', action: worktreeRecycleControl('keep', [target]) };
+  const retry = { labelKey: 'settings.worktreeRecycle.retry', action: worktreeRecycleControl('retry', [target]) };
+  const discard = { labelKey: 'settings.worktreeRecycle.delete', action: worktreeRecycleControl('discard', [target]) };
+  const [primary, secondary] = isSubmoduleRecycleReason(target.reason)
+    ? [keep, discard]
+    : target.reason === 'missing' ? [keep, retry] : [retry, keep];
+  return {
+    actionLabelKey: primary.labelKey,
+    action: primary.action,
+    secondaryActionLabelKey: secondary.labelKey,
+    secondaryAction: secondary.action,
+  };
+}
+
 function worktreeRecycleDescriptionKey(reason: WorktreeRecycleStatus['reason']): string {
   switch (reason) {
     case 'conflict':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleConflictDesc';
     case 'submodule':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc';
+    case 'submodule-dirty':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDirtyDesc';
+    case 'submodule-unpushed':
+      return 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleUnpushedDesc';
     case 'missing':
       return 'ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc';
     case 'locked':
@@ -507,10 +548,12 @@ export function buildEnvironmentHealthAlerts(
       titleKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSingleTitle',
       titleParams: { name: target.name },
       descriptionKey: worktreeRecycleDescriptionKey(target.reason),
-      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
-      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+      ...singleWorktreeRecycleActions(target),
     });
   } else if (pausedRecycles.length > 1) {
+    const needsDecision = pausedRecycles.some((item) => isSubmoduleRecycleReason(item.reason));
+    const reasonCounts = new Map<WorktreeRecycleStatus['reason'], number>();
+    for (const item of pausedRecycles) reasonCounts.set(item.reason, (reasonCounts.get(item.reason) ?? 0) + 1);
     alerts.push({
       id: 'worktree-recycle',
       kind: 'worktree-recycle',
@@ -520,8 +563,16 @@ export function buildEnvironmentHealthAlerts(
       titleParams: { count: pausedRecycles.length },
       descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiDesc',
       descriptionParams: { names: formatNamePreview(pausedRecycles.map((item) => item.name)) },
-      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
-      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+      reasonSegments: [...reasonCounts].map(([reason, count]) => ({
+        labelKey: `settings.worktreeRecycle.reason.${reason}`,
+        count,
+      })),
+      actionLabelKey: needsDecision
+        ? 'ccAgent.sidebar.inbox.health.actions.keepAllWorktrees'
+        : 'settings.worktreeRecycle.retryAll',
+      action: worktreeRecycleControl(needsDecision ? 'keep' : 'retry', pausedRecycles),
+      secondaryActionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
+      secondaryAction: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
     });
   }
 

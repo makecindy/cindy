@@ -28,7 +28,7 @@ describe('worktree recycle retry budget', () => {
     deferRecycle(value, 'keep-sentinel', 100);
     expect(recyclePolicy(value).state).toBe('kept');
   });
-  it.each(['archive-integrity', 'unmerged-conflict', 'submodule-unsupported', 'ENOSPC', 'EACCES', 'directory-replaced'])('pauses %s without burning more attempts', (reason) => {
+  it.each(['archive-integrity', 'unmerged-conflict', 'submodule-unsupported', 'submodule-dirty', 'submodule-unpushed', 'ENOSPC', 'EACCES', 'directory-replaced'])('pauses %s without burning more attempts', (reason) => {
     const value = record(); deferRecycle(value, reason, 100);
     expect(recyclePolicy(value).state).toBe('paused');
   });
@@ -42,6 +42,8 @@ describe('worktree recycle retry budget', () => {
     expect(recycleFailureReason(new Error('archive content does not match worktree inventory'))).toBe('archive-integrity');
     expect(recycleFailureReason(new WorktreeUnmergedIndexError())).toBe('unmerged-conflict');
     expect(recycleFailureReason(new WorktreeSubmoduleError())).toBe('submodule-unsupported');
+    expect(recycleFailureReason(new WorktreeSubmoduleError('dirty', 'WORKTREE_SUBMODULE_DIRTY'))).toBe('submodule-dirty');
+    expect(recycleFailureReason(new WorktreeSubmoduleError('unpushed', 'WORKTREE_SUBMODULE_UNPUSHED'))).toBe('submodule-unpushed');
     expect(recycleFailureReason(new WorktreeGitLockError('index.lock'))).toBe('git-locked');
     expect(recycleFailureReason(new Error('temporary unavailable'))).toBe('recycle-failed');
     const overflow = Object.assign(new Error('git ls-files failed'), { cause: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' } });

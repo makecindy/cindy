@@ -19,7 +19,7 @@ const waitingReasons = new Set([
 const permanentReasons = new Set([
   'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path',
   'redirected-worktree-parent', 'recovery-evidence-missing', 'archive-integrity',
-  'unmerged-conflict', 'submodule-unsupported', 'ENOSPC', 'EACCES', 'EPERM',
+  'unmerged-conflict', 'submodule-unsupported', 'submodule-dirty', 'submodule-unpushed', 'ENOSPC', 'EACCES', 'EPERM',
 ]);
 const integrityMessages = new Set([
   'archive content does not match worktree inventory',
@@ -38,6 +38,8 @@ export function recycleFailureReason(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (code === 'WORKTREE_UNMERGED_INDEX') return 'unmerged-conflict';
   if (code === 'WORKTREE_SUBMODULE_UNSUPPORTED') return 'submodule-unsupported';
+  if (code === 'WORKTREE_SUBMODULE_DIRTY') return 'submodule-dirty';
+  if (code === 'WORKTREE_SUBMODULE_UNPUSHED') return 'submodule-unpushed';
   if (code === 'WORKTREE_GIT_LOCKED') return 'git-locked';
   if ((error as { cause?: { code?: unknown } } | null)?.cause?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
     return 'git-output-too-large';

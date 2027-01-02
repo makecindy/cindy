@@ -595,21 +595,39 @@ describe('buildEnvironmentHealthAlerts', () => {
       titleKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSingleTitle',
       titleParams: { name: 'clever-turing' },
       descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleConflictDesc',
-      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
-      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+      actionLabelKey: 'settings.worktreeRecycle.retry',
+      action: {
+        type: 'control-worktree-recycle', control: 'retry',
+        targets: [{ id: 'a1', generation: 'g1', name: 'clever-turing' }],
+      },
+      secondaryActionLabelKey: 'settings.worktreeRecycle.keep',
+      secondaryAction: { type: 'control-worktree-recycle', control: 'keep' },
     });
     expect(shouldDismissEnvironmentHealthAlertOnAction(singleConflict[0])).toBe(false);
 
-    const singleSubmodule = buildEnvironmentHealthAlerts({
-      worktreeRecycles: [
-        { id: 'a2', generation: 'g1', name: 'epic-turing', path: '/wt/a2', state: 'paused', failures: 1, reason: 'submodule' },
-      ],
-    });
-    expect(singleSubmodule).toHaveLength(1);
-    expect(singleSubmodule[0]).toMatchObject({
-      kind: 'worktree-recycle',
-      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc',
-    });
+    for (const [reason, description] of [
+      ['submodule', 'worktreeRecycleSubmoduleDesc'],
+      ['submodule-dirty', 'worktreeRecycleSubmoduleDirtyDesc'],
+      ['submodule-unpushed', 'worktreeRecycleSubmoduleUnpushedDesc'],
+    ] as const) {
+      const singleSubmodule = buildEnvironmentHealthAlerts({
+        worktreeRecycles: [
+          { id: 'a2', generation: 'g1', name: 'epic-turing', path: '/wt/a2', state: 'paused', failures: 1, reason },
+        ],
+      });
+      expect(singleSubmodule).toHaveLength(1);
+      expect(singleSubmodule[0]).toMatchObject({
+        kind: 'worktree-recycle',
+        descriptionKey: `ccAgent.sidebar.inbox.health.${description}`,
+        actionLabelKey: 'settings.worktreeRecycle.keep',
+        action: { type: 'control-worktree-recycle', control: 'keep' },
+        secondaryActionLabelKey: 'settings.worktreeRecycle.delete',
+        secondaryAction: {
+          type: 'control-worktree-recycle', control: 'discard',
+          targets: [{ id: 'a2', generation: 'g1', name: 'epic-turing' }],
+        },
+      });
+    }
 
     const singleMissing = buildEnvironmentHealthAlerts({
       worktreeRecycles: [
@@ -619,6 +637,8 @@ describe('buildEnvironmentHealthAlerts', () => {
     expect(singleMissing[0]).toMatchObject({
       kind: 'worktree-recycle',
       descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc',
+      action: { type: 'control-worktree-recycle', control: 'keep' },
+      secondaryAction: { type: 'control-worktree-recycle', control: 'retry' },
     });
 
     const singleLocked = buildEnvironmentHealthAlerts({
@@ -644,7 +664,29 @@ describe('buildEnvironmentHealthAlerts', () => {
       titleParams: { count: 2 },
       descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiDesc',
       descriptionParams: { names: 'clever-turing、brave-curie' },
-      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+      reasonSegments: [
+        { labelKey: 'settings.worktreeRecycle.reason.conflict', count: 1 },
+        { labelKey: 'settings.worktreeRecycle.reason.identity', count: 1 },
+      ],
+      actionLabelKey: 'settings.worktreeRecycle.retryAll',
+      action: {
+        type: 'control-worktree-recycle', control: 'retry',
+        targets: [{ id: 'a1', generation: 'g1' }, { id: 'b2', generation: 'g2' }],
+      },
+      secondaryAction: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+    });
+
+    const multiSubmodule = buildEnvironmentHealthAlerts({
+      worktreeRecycles: [
+        { id: 'a1', generation: 'g1', name: 'clever-turing', path: '/wt/a1', state: 'paused', failures: 1, reason: 'submodule-dirty' },
+        { id: 'b2', generation: 'g2', name: 'brave-curie', path: '/wt/b2', state: 'paused', failures: 1, reason: 'submodule-dirty' },
+      ],
+    });
+    expect(multiSubmodule[0]).toMatchObject({
+      reasonSegments: [{ labelKey: 'settings.worktreeRecycle.reason.submodule-dirty', count: 2 }],
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.keepAllWorktrees',
+      action: { type: 'control-worktree-recycle', control: 'keep' },
+      secondaryAction: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
     });
 
     const dismissed = new Set([singleConflict[0].fingerprint]);

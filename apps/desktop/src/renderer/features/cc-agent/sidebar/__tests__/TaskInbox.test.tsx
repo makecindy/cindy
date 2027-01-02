@@ -18,6 +18,11 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
 const owner = vi.hoisted(() => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => owner }));
 vi.mock('@/contexts/PrRefsContext', () => ({ useLocalPrAuthAlerts: () => ({}) }));
+const confirm = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
+vi.mock('@/components/ui/confirm-dialog-provider', async (original) => ({
+  ...await original<typeof import('@/components/ui/confirm-dialog-provider')>(),
+  useConfirmDialog: () => ({ confirm }),
+}));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
 vi.mock('@/features/cc-agent/GithubAccountCard', () => ({ GithubAccountCard: () => null }));
 vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
@@ -93,6 +98,31 @@ it('retains the dismissed worktree group until a successful snapshot changes it 
     expect(alerts()).toHaveLength(1);
   } finally {
     owner.dataOwnerGeneration = 1;
+    vi.unstubAllGlobals();
+  }
+});
+it('resolves a paused submodule cleanup from the alert and deletes only after confirmation', async () => {
+  let rows = [{
+    id: 'one', generation: '1', name: 'one', path: '/one', state: 'paused' as const, failures: 1, reason: 'submodule-dirty' as const,
+  }];
+  const control = vi.fn(async () => { rows = []; });
+  vi.stubGlobal('electronAPI', { worktreeRecycle: { list: vi.fn(async () => rows), control } });
+  try {
+    const hook = renderHook(() => useEnvironmentHealthAlerts({ enabled: true, localSessions: [] }));
+    await waitFor(() => expect(hook.result.current.alerts).toHaveLength(1));
+    const [alert] = hook.result.current.alerts;
+
+    confirm.mockResolvedValueOnce(false);
+    await act(async () => hook.result.current.onAction(alert.secondaryAction!, alert));
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ confirmVariant: 'destructive' }));
+    expect(control).not.toHaveBeenCalled();
+    expect(hook.result.current.alerts).toHaveLength(1);
+
+    confirm.mockResolvedValueOnce(true);
+    await act(async () => hook.result.current.onAction(alert.secondaryAction!, alert));
+    expect(control).toHaveBeenCalledExactlyOnceWith({ id: 'one', generation: '1', action: 'discard' });
+    await waitFor(() => expect(hook.result.current.alerts).toHaveLength(0));
+  } finally {
     vi.unstubAllGlobals();
   }
 });

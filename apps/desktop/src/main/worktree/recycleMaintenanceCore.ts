@@ -41,6 +41,7 @@ import {
   assertManagedResourcePath, assertWorktreeGitIdentity, isUnprovableLegacyDirectoryIdentity, WorktreeGitLockError,
   detectWorktreeGitLock, formatDirectoryIdentity, gitMetadataStatus, isSameDirectoryIdentity,
 } from './resourceSafety';
+import { assertSubmodulesReleasable } from './submoduleRelease';
 import { subscribeWorktreeRecycleEvents } from './recycleEvents';
 import { reapAbandonedWorktreeRuntimeLeases, retryPendingWorktreeRuntimeLeaseReleases } from './runtimeLeases';
 
@@ -64,7 +65,7 @@ export interface WorktreeMaintenanceOptions {
 
 const unsafeResourceReasons = new Set([
   'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
-  'unmerged-conflict', 'submodule-unsupported', 'git-locked',
+  'unmerged-conflict', 'submodule-unsupported', 'submodule-dirty', 'submodule-unpushed', 'git-locked',
 ]);
 
 function candidateForDeviceIdDriftRetry(record: WorktreeRecycleRecord): boolean {
@@ -81,6 +82,13 @@ function candidateForSparseOrSubmoduleRetry(record: WorktreeRecycleRecord): bool
     && !record.snapshot
     && recyclePolicy(record).state === 'paused'
     && record.reason === 'recycle-failed';
+}
+
+function candidateForSubmoduleReleaseRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.submoduleReleaseRetry
+    && ['pending', 'snapshotted', 'removing'].includes(record.phase)
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'submodule-unsupported';
 }
 
 function grantsAsarRemovalRetry(record: WorktreeRecycleRecord): boolean {
@@ -388,25 +396,30 @@ export class WorktreeRecycleMaintenance {
     return granted;
   }
 
-  private async unpauseAsarRemovalRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+  private async grantRetryOnce(
+    records: readonly WorktreeRecycleRecord[],
+    grants: (record: WorktreeRecycleRecord) => boolean,
+    marker: 'asarRmRetry' | 'submoduleReleaseRetry',
+    postponedMessage: string,
+  ): Promise<boolean> {
     let granted = false;
     for (const candidate of records) {
-      if (!grantsAsarRemovalRetry(candidate)) continue;
+      if (!grants(candidate)) continue;
       try {
         await withWorktreeResourceLock(candidate.meta.path, async () => {
           const record = await readRecycleRecord(candidate.meta.path);
           if (!record || record.id !== candidate.id || record.generation !== candidate.generation
-            || !grantsAsarRemovalRetry(record)) return;
+            || !grants(record)) return;
           record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
           record.reason = undefined;
           record.attempts = 0;
           record.nextAttemptAt = 0;
-          record.asarRmRetry = true;
+          record[marker] = true;
           await writeRecycleRecord(record);
           granted = true;
         });
       } catch (error) {
-        log.warn('worktree physical removal retry postponed', {
+        log.warn(postponedMessage, {
           resourceId: candidate.id,
           code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
         });
@@ -541,7 +554,12 @@ export class WorktreeRecycleMaintenance {
       if (await this.retireRecoveryArchives(records)) records = await listRecycleRecords();
       if (await this.unpauseDeviceIdDriftRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();
-      if (await this.unpauseAsarRemovalRecords(records)) records = await listRecycleRecords();
+      if (await this.grantRetryOnce(
+        records, candidateForSubmoduleReleaseRetry, 'submoduleReleaseRetry', 'worktree submodule release retry postponed',
+      )) records = await listRecycleRecords();
+      if (await this.grantRetryOnce(
+        records, grantsAsarRemovalRetry, 'asarRmRetry', 'worktree physical removal retry postponed',
+      )) records = await listRecycleRecords();
       if (await this.unpauseConflictSnapshotRecords(records)) records = await listRecycleRecords();
       if (await this.reconcileMissingGitPauses(records)) records = await listRecycleRecords();
     }
@@ -1200,6 +1218,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
           if (!current) record.directoryIdentity = (await directoryIdentity(meta.path)) ?? undefined;
           delete record.discardRecovery;
           delete record.discardUnmerged;
+          delete record.discardSubmodules;
           record.retryPolicy = { state: 'kept', failures: 0, failedWorkMs: 0 };
           record.reason = 'user-kept';
           record.attempts = 0;
@@ -1214,7 +1233,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
               || !(await isSameDirectoryIdentity(previous.directoryIdentity, currentIdentity, meta.baseRepo))) return;
             previous.directoryIdentity = currentIdentity;
             await assertManagedResourcePath(meta, store.getAllPaths());
-            await assertWorktreeGitIdentity(meta);
+            await assertWorktreeGitIdentity(meta, { allowSubmodules: true });
             const superseded = previous.snapshot;
             try {
               previous.snapshot = await captureWorktreeContent(
@@ -1282,6 +1301,10 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
         await save(record);
         return false;
       };
+      const assertRemovableGitState = async (): Promise<string[]> => {
+        await assertWorktreeGitIdentity(meta, { allowSubmodules: true });
+        return assertSubmodulesReleasable(meta.path, record.discardSubmodules);
+      };
       const ownerAllowsRemoval = async (): Promise<boolean> => {
         if (!legacyGuardHeld()) return false;
         if (!options.canRemove || !(await options.canRemove())) return false;
@@ -1341,7 +1364,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
         let discardingUnmerged = Boolean(record.discardRecovery && record.discardUnmerged && !record.snapshot);
         const resumingRemoval = record.phase === 'removing' && Boolean(record.snapshot || discardingUnmerged);
         if (!resumingRemoval) {
-          await assertWorktreeGitIdentity(meta);
+          await assertRemovableGitState();
           if (discardingUnmerged) {
             if (!(await unmergedDiscardBaselineMatches(meta.path, record.discardUnmerged!))) {
               delete record.discardRecovery;
@@ -1382,7 +1405,7 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
         const contentUnchanged = async (): Promise<boolean> => {
           if (record.phase === 'removing') return verifyResidualFiles();
           if (!(await hasGitLink(meta.path))) return false;
-          await assertWorktreeGitIdentity(meta);
+          await assertRemovableGitState();
           return verifyLiveContent();
         };
         const useMultiboxForRemove = meta.multibox
@@ -1400,16 +1423,17 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
           if (!(await canRemove())) return defer('referenced-before-removal');
           if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
           await assertManagedResourcePath(meta, store.getAllPaths());
-          await assertWorktreeGitIdentity(meta);
+          const submodules = (await assertRemovableGitState()).map((entry) => `${entry}/`);
           if (!(await verifyLiveContent())) return defer('git-baseline-changed-before-removal');
           if (assertWritable) {
             const ignored = await discardableWorktreePaths(meta.path, 'ignored');
             if (!ignored) return defer('ignored-path-limit');
-            record.removalIgnored = ignored;
+            record.removalIgnored = [...ignored, ...submodules];
             record.removalDiscardable = [];
           } else {
             delete record.removalIgnored;
-            record.removalDiscardable = (await discardableWorktreePaths(meta.path)) ?? undefined;
+            const discardable = await discardableWorktreePaths(meta.path);
+            record.removalDiscardable = discardable ? [...discardable, ...submodules] : undefined;
           }
           record.removingSince = since;
           record.phase = 'removing';
@@ -1561,6 +1585,7 @@ async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: bool
   }
   delete record.discardRecovery;
   delete record.discardUnmerged;
+  delete record.discardSubmodules;
   record.phase = 'removed';
   record.reason = undefined;
   await save(record);

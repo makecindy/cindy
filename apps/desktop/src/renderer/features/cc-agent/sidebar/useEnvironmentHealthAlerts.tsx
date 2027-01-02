@@ -4,8 +4,14 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import { Button } from '@/components/ui/button';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useAuth } from '@/contexts/AuthContext';
-import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+  isDataOwnerPushStampCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { useLocalPrAuthAlerts } from '@/contexts/PrRefsContext';
 import { useProviders } from '@/hooks/useProviders';
 import {
@@ -16,6 +22,8 @@ import { openAutomationAiResolve } from '@/features/scheduler/lib/automationAiRe
 import { scheduleFocusPath } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { GithubAccountCard } from '@/features/cc-agent/GithubAccountCard';
 import type { Session } from '@/lib/ccAgent.types';
+import { confirmWorktreeSubmoduleDelete } from '@/lib/confirmWorktreeSubmoduleDelete';
+import { toast } from '@/lib/toast';
 import {
   AUXILIARY_MODEL_HEALTH_SECTION,
   type AuxiliaryModelHealth,
@@ -59,6 +67,9 @@ export function useEnvironmentHealthAlerts({
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const navigate = useNavigate();
+  const confirmDialog = useConfirmDialog();
+  const recycleControlBusy = useRef(false);
+  const refreshWorktrees = useRef<(() => void) | null>(null);
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const { providers } = useProviders();
 
@@ -247,6 +258,7 @@ export function useEnvironmentHealthAlerts({
         });
     };
     refresh();
+    refreshWorktrees.current = refresh;
     const offWorktree = window.electronAPI?.onWorktreeChanged?.(() => {
       refresh();
     });
@@ -256,6 +268,7 @@ export function useEnvironmentHealthAlerts({
     window.addEventListener('focus', onFocus);
     return () => {
       disposed = true;
+      refreshWorktrees.current = null;
       offWorktree?.();
       window.removeEventListener('focus', onFocus);
     };
@@ -335,10 +348,41 @@ export function useEnvironmentHealthAlerts({
     });
   }, []);
 
+  const controlWorktreeRecycle = useCallback(
+    async ({ control, targets }: Extract<EnvironmentHealthAction, { type: 'control-worktree-recycle' }>) => {
+      if (recycleControlBusy.current) return;
+      const ownerAtStart = getDataOwnerGeneration();
+      const isCurrent = () => isDataOwnerGenerationCurrent(ownerAtStart);
+      recycleControlBusy.current = true;
+      try {
+        if (control === 'discard' && !await confirmWorktreeSubmoduleDelete(confirmDialog, t, targets[0].name)) return;
+        let failed = false;
+        for (const { id, generation } of targets) {
+          if (!isCurrent()) return;
+          try {
+            await window.electronAPI.worktreeRecycle.control({ id, generation, action: control });
+          } catch {
+            failed = true;
+          }
+        }
+        if (!isCurrent()) return;
+        if (failed) toast.error(t('settings.worktreeRecycle.actionFailed'));
+        refreshWorktrees.current?.();
+      } finally {
+        recycleControlBusy.current = false;
+      }
+    },
+    [confirmDialog, t],
+  );
+
   const onAction = useCallback(
     (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => {
       if (action.type === 'open-github-connect') {
         setGithubConnectOpen(true);
+        return;
+      }
+      if (action.type === 'control-worktree-recycle') {
+        void controlWorktreeRecycle(action);
         return;
       }
       if (action.type === 'resolve-automations-with-ai') {
@@ -358,7 +402,7 @@ export function useEnvironmentHealthAlerts({
       }
       navigate(action.path);
     },
-    [locale, navigate, onDismiss, t],
+    [controlWorktreeRecycle, locale, navigate, onDismiss, t],
   );
 
   const githubSetupDialog = githubConnectOpen ? (

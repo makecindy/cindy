@@ -143,19 +143,28 @@ const migrationStatus = { type: 'object', properties: {
   canSchedule: { ...flag, literal: false },
 } } as const;
 
+const recycleReasons = [
+  'in-use', 'pi-subagent-reference', 'changed', 'kept', 'integrity', 'storage',
+  'identity', 'conflict', 'submodule', 'missing', 'locked', 'failed', 'pending',
+] as const;
 const recycleStatus = { type: 'object', properties: {
   id: text, generation: text, name: text, path: text,
   state: { ...text, enum: ['retrying', 'waiting', 'paused', 'kept'] },
   failures: count,
-  reason: { ...text, enum: [
-    'in-use', 'pi-subagent-reference', 'changed', 'kept', 'integrity', 'storage',
-    'identity', 'conflict', 'submodule', 'missing', 'locked', 'failed', 'pending',
-  ] },
+  reason: { ...text, enum: recycleReasons },
+} } as const;
+const recycleStatusV2 = { type: 'object', properties: {
+  ...recycleStatus.properties,
+  reason: { ...text, enum: [...recycleReasons, 'submodule-dirty', 'submodule-unpushed'] },
 } } as const;
 const recycleControl = { type: 'object', properties: {
   id: { ...text, nonBlank: true, maxLength: 64 },
   generation: { ...text, nonBlank: true, maxLength: 512 },
   action: { ...text, enum: ['retry', 'keep'] },
+} } as const;
+const recycleControlV2 = { type: 'object', properties: {
+  ...recycleControl.properties,
+  action: { ...text, enum: ['retry', 'keep', 'discard'] },
 } } as const;
 
 export const WAVE4_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
@@ -172,7 +181,9 @@ export const WAVE4_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'maker:turn-change-set:apply', params: [id, id, action],
     result: { type: 'object', properties: { action, changed: flag, summary: changeSummary } } },
   { ...write, channel: 'worktree-recycle:control', params: [recycleControl], result: { type: 'void' } },
+  { ...write, channel: 'worktree-recycle:control:v2', params: [recycleControlV2], result: { type: 'void' } },
   { ...read, channel: 'worktree-recycle:list', params: [], result: { type: 'array', items: recycleStatus } },
+  { ...read, channel: 'worktree-recycle:list:v2', params: [], result: { type: 'array', items: recycleStatusV2 } },
   { ...write, channel: 'worktree:cleanup-idle', params: [cleanup], result: cleaned },
   { ...read, channel: 'worktree:get-auto-cleanup-policy', params: [], result: policy },
   { ...write, channel: 'worktree:set-auto-cleanup-policy', params: [policyPatch], result: policy },

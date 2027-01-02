@@ -196,6 +196,8 @@ const OPTIONAL_V2_CHANNELS = new Set([
   'maker:model-price-override:set',
   'maker:get-context-usage',
   'maker:usage:history',
+  'worktree-recycle:control',
+  'worktree-recycle:list',
 ]);
 
 const CONTEXT_LIMIT_V2_CHANNELS = new Set([
@@ -1082,6 +1084,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       } else if (entry.channel === 'maker:model-price-override:set') {
         const quote = args[1];
         if (quote && typeof quote === 'object' && 'timeOfUse' in quote && quote.timeOfUse !== undefined) {
+          throw unsupported(extended ?? entry);
+        }
+      } else if (entry.channel === 'worktree-recycle:control') {
+        const input = args[0];
+        if (input && typeof input === 'object' && 'action' in input && input.action === 'discard') {
           throw unsupported(extended ?? entry);
         }
       }

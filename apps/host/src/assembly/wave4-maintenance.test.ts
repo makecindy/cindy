@@ -65,6 +65,9 @@ const setPolicy = 'worktree:set-auto-cleanup-policy';
 const apply = 'maker:turn-change-set:apply';
 const recycleList = 'worktree-recycle:list';
 const recycleControl = 'worktree-recycle:control';
+const recycleListV2 = 'worktree-recycle:list:v2';
+const recycleControlV2 = 'worktree-recycle:control:v2';
+const upgraded = new Map([[status, statusWithChanges], [recycleList, recycleListV2], [recycleControl, recycleControlV2]]);
 const cleanupIdle = 'worktree:cleanup-idle';
 const lastResult = 'local-db:maintenance:last-result';
 const migrationStatus = 'local-db:bots:workspace-migration:status';
@@ -526,9 +529,9 @@ test('maintenance contracts enforce native-only local rules and reject missing s
   const entries = HOST_IPC_FAMILIES['wave4-maintenance'];
   const allChannels = [
     cadence, tidyRun, tidyRunDetail, tidyRunUndo, status, statusWithRuns, statusWithChanges, policy, setPolicy, apply,
-    recycleList, recycleControl, cleanupIdle, lastResult, migrationStatus, migrationCancel,
+    recycleList, recycleListV2, recycleControl, recycleControlV2, cleanupIdle, lastResult, migrationStatus, migrationCancel,
   ].sort();
-  const writeChannels = new Set([cadence, tidyRun, tidyRunUndo, setPolicy, apply, recycleControl, cleanupIdle, migrationCancel]);
+  const writeChannels = new Set([cadence, tidyRun, tidyRunUndo, setPolicy, apply, recycleControl, recycleControlV2, cleanupIdle, migrationCancel]);
   assert.deepEqual(entries.map(e => e.channel), allChannels);
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
@@ -540,7 +543,7 @@ test('maintenance contracts enforce native-only local rules and reject missing s
   }
   await a.send(status);
   for (const [key, args] of commands) {
-    f.state.dropStream = key === status ? statusWithChanges : key;
+    f.state.dropStream = upgraded.get(key) ?? key;
     f.state.deniedStatus = null;
     await assert.rejects(a.send(key, args), key);
     assert.equal(f.state.deniedStatus, 403, key);
