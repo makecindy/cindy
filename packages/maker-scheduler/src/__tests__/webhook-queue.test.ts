@@ -43,6 +43,73 @@ describe('ScheduleWebhookQueue', () => {
   beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
   afterEach(() => vi.useRealTimers());
 
+  it.each([0, 45_000])('uses the saved ordinary Webhook cooldown (%s ms) without skipping batching', async (cooldownMs) => {
+    const h = setup();
+    h.setSchedule({ id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1', cooldownMs } } as Schedule);
+    await h.queue.start();
+    await h.queue.accept('s1', event('first'));
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+
+    const second = event('second');
+    await h.queue.accept('s1', second);
+    const delay = Math.max(cooldownMs, LIMITS.debounceMs);
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+    expect(h.fire.mock.calls[1]![1].events).toEqual([second]);
+    h.queue.stop();
+  });
+
+  it.each([[undefined, 0], [0, 45_000]])('rearms a queued Webhook when cooldown changes from %s to %s', async (previous, cooldownMs) => {
+    const h = setup();
+    const schedule = { id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1', cooldownMs: previous } } as Schedule;
+    h.setSchedule(schedule);
+    await h.queue.start();
+    await h.queue.accept('s1', event('first'));
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+
+    const second = event('second');
+    await h.queue.accept('s1', second);
+    const elapsed = previous === undefined ? LIMITS.debounceMs + 1 : 1;
+    await vi.advanceTimersByTimeAsync(elapsed);
+    h.setSchedule({ ...schedule, webhookTrigger: { ...schedule.webhookTrigger!, cooldownMs } });
+    h.queue.rearm('s1');
+    const remaining = Math.max(cooldownMs, LIMITS.debounceMs) - elapsed;
+    if (remaining > 0) await vi.advanceTimersByTimeAsync(remaining - 1);
+    expect(h.fire).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+    expect(h.fire.mock.calls[1]![1].events).toEqual([second]);
+    h.queue.stop();
+  });
+
+  it('rechecks an increased cooldown before a prepared Webhook batch is dispatched', async () => {
+    const h = setup();
+    const schedule = { id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1', cooldownMs: 0 } } as Schedule;
+    h.setSchedule(schedule);
+    await h.queue.start();
+    await h.queue.accept('s1', event('first'));
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+
+    h.fire.mockImplementationOnce(async (_id, _batch, onRunCreated) => {
+      h.setSchedule({ ...schedule, webhookTrigger: { ...schedule.webhookTrigger!, cooldownMs: 45_000 } });
+      h.queue.rearm('s1');
+      await onRunCreated();
+      return {};
+    });
+    const second = event('second');
+    await h.queue.accept('s1', second);
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+    expect(h.saved().endpoints.s1?.pending).toEqual([second]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.queue.snapshot('s1').dispatched).toBe(2);
+    expect(h.fire.mock.lastCall?.[1].events).toEqual([second]);
+    h.queue.stop();
+  });
+
   it('admits selected GitHub App events once without authorizing unscoped omissions', async () => {
     const h = setup();
     const schedule = { id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1', events: ['issue_comment.created'],
@@ -909,6 +976,20 @@ describe('ScheduleWebhookQueue model', () => {
       await vi.advanceTimersByTimeAsync(0);
       return h.saved();
     };
+
+    it.each([0, 45_000])('recovers a lone dispatch once after the configured cooldown (%s ms)', async cooldownMs => {
+      const next = setup(await stoppedWhilePreparing(async () => false), undefined, async () => false);
+      next.setSchedule({ id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1', cooldownMs } } as Schedule);
+      await next.queue.start();
+      await vi.advanceTimersByTimeAsync(Math.max(LIMITS.debounceMs, cooldownMs) - 1);
+      expect(next.fire).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(next.fire).toHaveBeenCalledTimes(1);
+      expect(next.saved().endpoints.s1!.dispatching).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(LIMITS.minGapMs);
+      expect(next.fire).toHaveBeenCalledTimes(1);
+      next.queue.stop();
+    });
 
     it('gives its events back to the next receiver, which runs them once', async () => {
       const runStarted = vi.fn(async () => false);
