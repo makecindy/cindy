@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
   stub: (_name: string) => () => null,
   room: { status: 'ready', messages: [] as unknown[], before: null as string | null, loadingOlder: false, reload: vi.fn(), loadOlder: vi.fn(), media: vi.fn() },
   strips: [] as Array<{ messageId: string; align: string; names: string[]; resolve: unknown; previewServerImages: boolean }>,
-  roster: { items: [] as unknown[], online: false },
+  roster: { items: [] as unknown[], online: false, pending: false },
   openTeammate: vi.fn(),
   navState: undefined as undefined | { index: number; routes: Array<{ name: string; params?: unknown }> },
   focused: true,
@@ -145,7 +145,7 @@ vi.mock('@/session/CompanionSheet', () => ({
 }));
 vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({ openTeammate: h.openTeammate }) }));
 vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammates',
-  useTeammateRoster: () => ({ items: h.roster.items, refresh: vi.fn(), isOnline: () => h.roster.online }) }));
+  useTeammateRoster: () => ({ items: h.roster.items, refresh: vi.fn(), isOnline: () => h.roster.online, isHostPending: () => h.roster.pending }) }));
 vi.mock('@/session/BotGroupMessageAttachments', async () => {
   const { createElement: el } = await import('react');
   return { BotGroupMessageAttachments: (props: any) => {
@@ -171,7 +171,7 @@ beforeEach(() => {
   h.strips.length = 0; h.room.status = 'ready'; h.room.before = null;
   h.room.messages = [];
   h.timeline = undefined; h.scrollToEnd.mockClear(); h.room.loadOlder.mockClear();
-  h.roster = { items: [], online: false }; h.openTeammate.mockReset(); h.navState = undefined;
+  h.roster = { items: [], online: false, pending: false }; h.openTeammate.mockReset(); h.navState = undefined;
   h.focused = true; h.appState = 'active'; h.appStateListeners.clear();
   h.readNativeForegroundState.mockReset().mockResolvedValue(null);
   h.availabilityVersion = 0; h.readDeviceList.mockReset().mockResolvedValue({ devices: [] }); h.setHome.mockReset();
@@ -483,11 +483,11 @@ it('hands back to the live chat once the main computer answers, unless opened fr
   h.room.messages = [];
   const row = { key: 'k', host: { deviceId: 'mac', deviceName: 'Mac' },
     item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'mia' }, display: { title: 'Mia' }, links: [], revision: '1' } };
-  h.roster = { items: [row], online: false };
+  h.roster = { items: [row], online: false, pending: false };
   await render();
   expect(h.openTeammate).not.toHaveBeenCalled();
 
-  h.roster = { items: [row], online: true };
+  h.roster = { items: [row], online: true, pending: false };
   await render();
   expect(h.openTeammate).toHaveBeenCalledTimes(1);
   expect(h.openTeammate).toHaveBeenCalledWith(row, { replace: true });
@@ -606,4 +606,75 @@ it('counts the cloud conversation as seen on the computer the companion currentl
   h.actors = [{ id: id(1), name: 'Mia', avatar: null, homeDeviceId: 'mac-mini' }];
   await render();
   expect(h.conversationHomes.at(-1)).toBe('mac-mini');
+});
+
+it('shows a lightweight connecting state during the sync window instead of flashing offline switch chrome, then reveals offline actions or hands back seamlessly', async () => {
+  h.room.status = 'loading';
+  h.room.messages = [];
+  h.roster = { items: [], online: false, pending: true };
+  await render();
+  expect(byTestId('cloudCompanion.header.connecting')).not.toBeNull();
+  expect(byTestId('cloudCompanion.header.presence')).toBeNull();
+  expect(byTestId('cloudCompanion.banner')).toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).toBeNull();
+  expect(byTestId('cloudCompanion.connecting')).not.toBeNull();
+
+  h.room.status = 'error';
+  await render();
+  expect(byTestId('cloudCompanion.loadFailed')).toBeNull();
+  expect(byTestId('cloudCompanion.connecting')).not.toBeNull();
+
+  h.room.status = 'ready';
+  h.room.messages = [savedHistory];
+  await render();
+  expect(container.textContent).toContain('Saved conversation');
+  expect(byTestId('cloudCompanion.header.connecting')).not.toBeNull();
+  expect(byTestId('cloudCompanion.banner')).toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).toBeNull();
+
+  h.roster = { items: [], online: false, pending: false };
+  await render();
+  expect(byTestId('cloudCompanion.header.connecting')).toBeNull();
+  expect(byTestId('cloudCompanion.header.presence')).not.toBeNull();
+  expect(byTestId('cloudCompanion.banner')).not.toBeNull();
+  expect(byTestId('cloudCompanion.delete')).not.toBeNull();
+  expect(byTestId('cloudCompanion.switch')).not.toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).not.toBeNull();
+});
+
+it('keeps offline chrome hidden while handing back seamlessly when the host connects in the pending window', async () => {
+  const row = { key: 'k', host: { deviceId: 'mac', deviceName: 'Mac' },
+    item: { ref: { collectionId: 'teammates', kind: 'bot', id: 'mia' }, display: { title: 'Mia' }, links: [], revision: '1' } };
+  h.room.status = 'loading';
+  h.roster = { items: [], online: false, pending: true };
+  await render();
+  expect(byTestId('cloudCompanion.banner')).toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).toBeNull();
+
+  h.roster = { items: [row], online: true, pending: false };
+  await render();
+  expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(row, { replace: true });
+  expect(byTestId('cloudCompanion.banner')).toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).toBeNull();
+
+  await render();
+  expect(byTestId('cloudCompanion.banner')).toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).toBeNull();
+});
+
+it('shows offline switch controls immediately when opened explicitly from an existing companion chat', async () => {
+  h.navState = {
+    index: 1,
+    routes: [
+      { name: 'sessions/[sessionId]', params: { resourceId: 'mia', deviceId: 'mac' } },
+      { name: 'companions/cloud/[actorId]' },
+    ],
+  };
+  h.roster = { items: [], online: false, pending: true };
+  await render();
+  expect(byTestId('cloudCompanion.banner')).not.toBeNull();
+  expect(byTestId('cloudCompanion.switch')).not.toBeNull();
+  expect(byTestId('cloudCompanion.delete')).not.toBeNull();
+  expect(byTestId('cloudCompanion.composerHint')).not.toBeNull();
+  expect(h.openTeammate).not.toHaveBeenCalled();
 });

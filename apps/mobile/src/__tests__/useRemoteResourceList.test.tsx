@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/device-link/remoteResources';
-import { REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_RESOURCE_RECOVERY_PENDING_MS, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResourceAvailability';
 const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1 }, focused: true,
   link: { connectionEpoch: 1, status: 'online', presenceVersion: 1, getPresenceAvailability: vi.fn((_deviceId: string) => true as boolean | null),
@@ -662,4 +662,48 @@ it('reuses healthy online hosts across focus returns even when another host is o
     await render();
   }
   expect(h.list).toHaveBeenCalledTimes(1);
+});
+
+it('keeps hosts pending during bounded auto-recovery retries and expires when recovery keeps failing', async () => {
+  vi.useFakeTimers();
+  h.list.mockImplementation((_invoke, host) => host.deviceId === 'mac'
+    ? Promise.reject(new Error('[DEVICE_UNRESPONSIVE] fast fail'))
+    : Promise.resolve({ items: [item('pc-live')] }));
+  await render();
+  expect(result.isOnline(targets[0])).toBe(false);
+  expect(result.isHostPending(targets[0])).toBe(true);
+  expect(result.isOnline(targets[1])).toBe(true);
+  expect(result.isHostPending(targets[1])).toBe(false);
+
+  h.link.getPresenceAvailability.mockImplementation(id => id !== 'mac');
+  h.link.presenceVersion += 1;
+  await render();
+  expect(result.isHostPending(targets[0])).toBe(false);
+
+  h.link.getPresenceAvailability.mockReturnValue(true);
+  h.link.connectionEpoch += 1;
+  h.link.presenceVersion += 1;
+  await render();
+  expect(result.isHostPending(targets[0])).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS - 1));
+  expect(result.isHostPending(targets[0])).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(result.isHostPending(targets[0])).toBe(false);
+});
+
+it('marks newly added target hosts as pending before their first read settles in the same connection epoch', async () => {
+  let resolveMac!: (value: unknown) => void;
+  h.list.mockImplementation((_invoke, host) => host.deviceId === 'mac'
+    ? new Promise(resolve => { resolveMac = resolve; })
+    : Promise.resolve({ items: [item('pc-live')] }));
+
+  await render(true, 'teammates', []);
+  expect(result.error).toBe('devices.resources.noHosts');
+
+  await render(true, 'teammates', [targets[0]]);
+  expect(result.isHostPending(targets[0])).toBe(true);
+
+  await act(async () => resolveMac({ items: [item('mac-live')] }));
+  expect(result.isOnline(targets[0])).toBe(true);
+  expect(result.isHostPending(targets[0])).toBe(false);
 });

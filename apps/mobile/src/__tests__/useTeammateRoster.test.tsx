@@ -37,7 +37,7 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => h
 vi.mock('@/device-link/remoteStatus', async () => ({ ...await vi.importActual<typeof import('@/device-link/remoteStatus')>('@/device-link/remoteStatus'), formatRemoteError: String }));
 vi.mock('@/device-link/remoteResourceCache', () => ({ cacheRemoteResourceHome: vi.fn(), readRemoteResourceSnapshot: h.snapshot }));
 vi.mock('@/session/useRemoteResourceList', () => ({ useRemoteResourceList: () => h.list }));
-import { REMOTE_MANIFEST_REUSE_MS, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_MANIFEST_REUSE_MS, REMOTE_RESOURCE_RECOVERY_PENDING_MS, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS } from '@/device-link/remoteResourceAvailability';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -500,5 +500,64 @@ it('reports hosts as pending during discovery unless explicitly offline or alrea
 
   h.list.isOnline.mockReturnValue(true);
   await render();
+  expect(result.isHostPending(host)).toBe(false);
+});
+
+it('keeps hosts pending during bounded auto-recovery retries for transient directory or manifest failures', async () => {
+  vi.useFakeTimers();
+  const host = { deviceId: 'mac', deviceName: 'Mac' };
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockRejectedValue(new Error('[DEVICE_UNRESPONSIVE] fast fail'));
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+
+  h.list.connectionState.mockReturnValue(false);
+  await render();
+  expect(result.isHostPending(host)).toBe(false);
+
+  h.list.connectionState.mockReturnValue(null);
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS - 1));
+  expect(result.isHostPending(host)).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(result.isHostPending(host)).toBe(false);
+
+  h.link.connectionEpoch += 1;
+  h.link.readDeviceList.mockResolvedValue({ devices: [], stale: true });
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [{ device: { deviceId: 'mac', name: 'Mac' }, canOpen: true, state: 'online' }],
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(result.targets.map(target => target.deviceId)).toEqual(['mac']);
+  expect(result.isHostPending(host)).toBe(false);
+});
+
+it('keeps hosts pending across foreground return until the new discovery round settles', async () => {
+  const host = { deviceId: 'old', deviceName: 'Old' };
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  await render();
+  expect(result.isHostPending(host)).toBe(false);
+
+  let finishResumeRead!: (value: unknown) => void;
+  h.link.readDeviceList.mockImplementation(() => new Promise(resolve => { finishResumeRead = resolve; }));
+  await act(async () => {
+    h.app.state = 'background';
+    h.app.listeners.forEach(listener => listener('background'));
+  });
+  await act(async () => {
+    h.app.state = 'active';
+    h.app.listeners.forEach(listener => listener('active'));
+  });
+  expect(result.isHostPending(host)).toBe(true);
+
+  await act(async () => finishResumeRead({
+    devices: [{ device: { deviceId: 'old', name: 'Old' }, canOpen: true, state: 'online' }],
+  }));
   expect(result.isHostPending(host)).toBe(false);
 });

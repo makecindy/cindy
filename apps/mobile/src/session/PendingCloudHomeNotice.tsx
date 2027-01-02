@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useIsFocused } from 'expo-router';
 import type { RemoteResourceHostTarget } from '@/device-link/remoteResources';
-import { CloudHomeUnreachableNotice } from './CloudHomeUnreachableNotice';
+import { CloudHomeUnreachableNotice, useSustained } from './CloudHomeUnreachableNotice';
 import { useHomeRosterReader } from './HomeRosterContext';
+
+export const PENDING_CLOUD_HOME_NOTICE_DELAY_MS = 1_200;
 
 export function PendingCloudHomeNotice({ host, sessionReady, networkAvailable, sendUnreachable, onSwitch }: {
   host: RemoteResourceHostTarget; sessionReady: boolean; networkAvailable: boolean; sendUnreachable: boolean; onSwitch(): void;
@@ -15,7 +17,8 @@ export function PendingCloudHomeNotice({ host, sessionReady, networkAvailable, s
   useEffect(() => {
     if (sessionReady || online) setConnected(true);
   }, [online, sessionReady]);
-  const unreachable = observing && !online && shared?.roster.isHostPending(host) === false;
+  const rawUnreachable = observing && !online && shared?.roster.isHostPending(host) === false;
+  const unreachable = useSustained(rawUnreachable, PENDING_CLOUD_HOME_NOTICE_DELAY_MS);
   if (!unreachable && !sendUnreachable) return null;
   return <CloudHomeUnreachableNotice deviceName={host.deviceName} sendUnreachable={sendUnreachable} onSwitch={onSwitch} />;
 }

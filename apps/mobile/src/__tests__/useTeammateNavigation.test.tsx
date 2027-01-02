@@ -18,7 +18,7 @@ vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => h.push }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: h.get, setItem: h.set } }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessions: () => h.sessions, getSessionDeviceId: (id: string) => h.sessionDevices.get(id), upsertDeviceSession: h.upsert, rebindCompanionSessionDevice: h.rebind } }));
 import { useTeammateNavigation } from '@/session/useTeammateNavigation';
-import { peekRemoteCollectionReplies } from '@/device-link/remoteResourceAvailability';
+import { peekRemoteCollectionCache, peekRemoteCollectionReplies } from '@/device-link/remoteResourceAvailability';
 import { beginPendingOpen, cancelWaitingOpen, type RowOpen } from '@/session/pendingOpen';
 import { TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 import { homeNavigationOwner, useHomeMode, useHomeStartupSplashRelease } from '@/session/useHomeMode';
@@ -378,6 +378,29 @@ it('preserves earlier unrelated routes when removing multiple retired entries', 
   await act(async () => result.returnHome());
   expect(h.reset).toHaveBeenCalledExactlyOnceWith({ key: 'test-stack', routeKeySeq: 10, stale: false, type: 'stack', routeNames: ['resources/[collectionId]', 'sessions/[sessionId]', 'devices/index'], index: 1, routes: [prior, { name: 'devices/index' }] });
   expect(h.dismissTo).not.toHaveBeenCalled();
+});
+
+it('does not overwrite remote collection cache with synthetic cloud placeholder rows', async () => {
+  const placeholder = {
+    ...teammate,
+    item: {
+      ...teammate.item,
+      revision: 'cloud',
+      links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 'sess-1' } }],
+    },
+  };
+  await render();
+  await act(async () => result.openTeammate(placeholder, { watchForOffline: true }));
+  const owner = `${h.user.id}:${h.accountGeneration}`;
+  expect(peekRemoteCollectionCache(owner, 'teammates')).toEqual([]);
+  expect(h.push).toHaveBeenCalledWith(expect.objectContaining({
+    pathname: '/sessions/[sessionId]',
+    params: expect.objectContaining({
+      sessionId: 'sess-1',
+      deviceId: 'mac',
+      offlineWatchGeneration: String(h.accountGeneration),
+    }),
+  }));
 });
 it('opens a known conversation directly and seeds its first-frame identity', async () => {
   const { readRemoteCollectionCache } = await import('@/device-link/remoteResourceAvailability');

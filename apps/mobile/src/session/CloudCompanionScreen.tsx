@@ -254,18 +254,37 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   }, [botId, deviceId]);
   useEffect(() => { if (waiting) tick(); });
   const stackNavigation = useNavigation();
-  const handedBack = useRef<boolean | null>(null);
-  if (handedBack.current === null) {
+  const enteredFromCompanionChat = useRef<boolean | null>(null);
+  if (enteredFromCompanionChat.current === null) {
     const state = stackNavigation.getState();
-    handedBack.current = state ? staleCompanionChatCount(state.routes.slice(0, state.index + 1), botId, deviceId) > 0 : false;
+    enteredFromCompanionChat.current = state ? staleCompanionChatCount(state.routes.slice(0, state.index + 1), botId, deviceId) > 0 : false;
   }
+  const handedBack = useRef(false);
+  const currentHomeHost = useMemo(
+    () => currentHome ? { deviceId: currentHome, deviceName: homeName } : null,
+    [currentHome, homeName],
+  );
+  const arrivalRow = !enteredFromCompanionChat.current && switching.phase === 'idle' && currentHome
+    ? cloudSwitchArrival(roster.items, currentHome, botId, row => roster.isOnline(row.host))
+    : null;
   useEffect(() => {
-    if (handedBack.current || switching.phase !== 'idle' || !currentHome) return;
-    const back = cloudSwitchArrival(roster.items, currentHome, botId, row => roster.isOnline(row.host));
-    if (!back) return;
+    if (enteredFromCompanionChat.current || handedBack.current || switching.phase !== 'idle' || !arrivalRow) return;
     handedBack.current = true;
-    void openTeammate.current(back, { replace: true });
-  });
+    void openTeammate.current(arrivalRow, { replace: true });
+  }, [arrivalRow, switching.phase]);
+  const hostPending = Boolean(
+    !enteredFromCompanionChat.current
+    && switching.phase === 'idle'
+    && !picker
+    && !deleteOpen
+    && (
+      handedBack.current
+      || arrivalRow !== null
+      || (currentHomeHost && roster.isHostPending?.(currentHomeHost) === true)
+    ),
+  );
+  const connectingLabel = t('deviceLink.avatarConnection.connecting');
+  const headerSubtitleLabel = hostPending ? connectingLabel : homeOffline;
   useEffect(() => {
     if (!waiting) return;
     const timer = setInterval(() => { void rosterRef.current.refresh(); tick(); }, CLOUD_SWITCH_POLL_MS);
@@ -334,7 +353,12 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   })();
 
   let timeline;
-  if (room.status === 'loading') {
+  if (hostPending && (room.status !== 'ready' || messages.length === 0)) {
+    timeline = <View style={styles.center} testID="cloudCompanion.connecting">
+      <ActivityIndicator color={colors.textSecondary} />
+      <Text style={styles.centerText}>{connectingLabel}</Text>
+    </View>;
+  } else if (room.status === 'loading') {
     timeline = <View style={styles.center}><ActivityIndicator color={colors.textSecondary} /></View>;
   } else if (room.status === 'error') {
     timeline = <View style={styles.center} testID="cloudCompanion.loadFailed">
@@ -406,13 +430,15 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     <ChatIdentityHeader testIDPrefix="cloudCompanion" nativeHeader={nativeHeader}
       mark={avatar(CHAT_HEADER_MARK_SIZE)}
       title={name}
-      subtitle={<View style={styles.subtitleRow}>
+      subtitle={hostPending ? <View style={styles.subtitleRow} testID="cloudCompanion.header.connecting">
+        <ChatIdentitySubtitle>{connectingLabel}</ChatIdentitySubtitle>
+      </View> : <View style={styles.subtitleRow}>
         <View style={styles.presenceOff} testID="cloudCompanion.header.presence" />
         <ChatIdentitySubtitle>{homeOffline}</ChatIdentitySubtitle>
       </View>}
-      identityLabel={[name, homeOffline].join(', ')}
+      identityLabel={[name, headerSubtitleLabel].join(', ')}
       onBack={backToTaskList} />
-    <View style={styles.banner} testID="cloudCompanion.banner">
+    {hostPending ? null : <View style={styles.banner} testID="cloudCompanion.banner">
       <Text style={styles.bannerTitle}>{homeOffline}</Text>
       {status ?? <Text style={styles.bannerCopy}>{t('devices.cloudCompanion.readOnlyNote')}</Text>}
       {waiting ? null : <CompanionCardActions>
@@ -423,13 +449,13 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
         <CompanionCardButton primary busy={switching.phase === 'requesting'} disabled={deleting} label={t('devices.cloudCompanion.switchAction')} testID="cloudCompanion.switch"
           onPress={openPicker} />
       </CompanionCardActions>}
-    </View>
+    </View>}
     <ChatMediaTintColor.Provider value={colors.textPrimary}>{timeline}</ChatMediaTintColor.Provider>
     {openMedia ? <ImageLightbox images={gallery} initialUrl={openMedia.media.url}
       onClose={() => setOpenMedia(null)} onResolveRemoteMedia={noRemoteMedia} /> : null}
-    <View style={styles.footer} testID="cloudCompanion.composerHint">
+    {hostPending ? null : <View style={styles.footer} testID="cloudCompanion.composerHint">
       <Text style={styles.footerText}>{t('devices.cloudCompanion.composerHint')}</Text>
-    </View>
+    </View>}
     <CompanionSheet visible={picker} title={t('devices.cloudCompanion.switchAction')} testID="cloudCompanion.picker"
       onClose={() => { pendingChoice.current = null; setPickerRosterVersion(null); }}
       onClosed={() => { const choice = pendingChoice.current; pendingChoice.current = null;

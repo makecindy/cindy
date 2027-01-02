@@ -10,7 +10,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
 } }));
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { __testing, normalizeHomeNavigationPreferences, readHomeNavigationPreferences, saveHomeNavigationPreferences } from '@/session/homeViewPreferenceStore';
-import { comparePinnedTeammateRows, homeDismissCount, hostSupportsTeammatePin, hostTeammatePinState, orderedTeammates, shouldOpenCloudCompanionRoute, teammateIdentity, teammateResourceRoute } from '@/session/teammateNavigation';
+import { comparePinnedTeammateRows, homeDismissCount, hostSupportsTeammatePin, hostTeammatePinState, orderedTeammates, shouldOpenCloudCompanionRoute, teammateIdentity, teammateResourceRoute, withTeammateConversationSession } from '@/session/teammateNavigation';
 import {
   __testing as pinStoreTesting,
   botPinFallbackKey,
@@ -267,8 +267,20 @@ describe('shouldOpenCloudCompanionRoute', () => {
 
     const noConversation: HostedRemoteCollectionItem = { ...cached, item: { ...cached.item, links: [] } };
     expect(shouldOpenCloudCompanionRoute(noConversation, { cloudSupported: true, hasCloudActor: true, online: false, pending: true })).toBe(true);
+    expect(shouldOpenCloudCompanionRoute(noConversation, { cloudSupported: true, hasCloudActor: true, online: false, pending: true, hasCachedConversation: true })).toBe(false);
 
     const cloudPlaceholder: HostedRemoteCollectionItem = { ...cached, item: { ...cached.item, revision: 'cloud' } };
     expect(shouldOpenCloudCompanionRoute(cloudPlaceholder, { cloudSupported: true, hasCloudActor: true, online: true, pending: true })).toBe(true);
+    expect(shouldOpenCloudCompanionRoute(cloudPlaceholder, { cloudSupported: true, hasCloudActor: true, online: false, pending: true })).toBe(false);
+    expect(shouldOpenCloudCompanionRoute(cloudPlaceholder, { cloudSupported: true, hasCloudActor: true, online: false, pending: false })).toBe(true);
+
+    const cloudPlaceholderNoLink: HostedRemoteCollectionItem = { ...cached, item: { ...cached.item, revision: 'cloud', links: [] } };
+    expect(shouldOpenCloudCompanionRoute(cloudPlaceholderNoLink, { cloudSupported: true, hasCloudActor: true, online: false, pending: true })).toBe(true);
+    expect(shouldOpenCloudCompanionRoute(cloudPlaceholderNoLink, { cloudSupported: true, hasCloudActor: true, online: false, pending: true, hasCachedConversation: true })).toBe(false);
+    expect(shouldOpenCloudCompanionRoute(cloudPlaceholderNoLink, { cloudSupported: true, hasCloudActor: true, online: false, pending: false, hasCachedConversation: true })).toBe(true);
+
+    const hydrated = withTeammateConversationSession(cloudPlaceholderNoLink, 'sess-cached');
+    expect(hydrated.item.links).toEqual([{ rel: 'conversation', target: { kind: 'session', sessionId: 'sess-cached' } }]);
+    expect(withTeammateConversationSession(hydrated, 'sess-other')).toBe(hydrated);
   });
 });

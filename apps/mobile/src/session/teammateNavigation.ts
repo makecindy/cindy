@@ -62,6 +62,20 @@ export function hasTeammateConversation(row: HostedRemoteCollectionItem): boolea
   );
 }
 
+export function withTeammateConversationSession(
+  row: HostedRemoteCollectionItem,
+  sessionId: string,
+): HostedRemoteCollectionItem {
+  if (!sessionId || hasTeammateConversation(row)) return row;
+  return {
+    ...row,
+    item: {
+      ...row.item,
+      links: [...row.item.links, { rel: 'conversation', target: { kind: 'session', sessionId } }],
+    },
+  };
+}
+
 export function shouldOpenCloudCompanionRoute(
   row: HostedRemoteCollectionItem,
   options: {
@@ -69,12 +83,16 @@ export function shouldOpenCloudCompanionRoute(
     hasCloudActor: boolean;
     online: boolean;
     pending?: boolean;
+    hasCachedConversation?: boolean;
   },
 ): boolean {
   if (!options.cloudSupported || !options.hasCloudActor) return false;
-  if (row.item.revision === CLOUD_ROW_REVISION) return true;
+  const hasConversation = hasTeammateConversation(row) || options.hasCachedConversation === true;
+  if (row.item.revision === CLOUD_ROW_REVISION) {
+    return options.online || options.pending !== true || !hasConversation;
+  }
   if (options.online) return false;
-  if (!hasTeammateConversation(row)) return true;
+  if (!hasConversation) return true;
   return options.pending !== true;
 }
 
