@@ -303,7 +303,11 @@ export const chatMessageAttachments = (message: ChatMessage): BotGroupAttachment
 const mediaNames = (message: ChatMessage) => message.deleted ? '' : message.content
   .flatMap(block => block.type === 'media' ? [attachmentName(block)] : []).join(', ');
 
-function isStandaloneTopicRoot(message: ChatMessage): boolean {
+function isStandaloneTopicRoot(message: ChatMessage, room: Pick<ChatRoom, 'chat_mode_changed_seq'>): boolean {
+  const entryMode = message.entryMode ?? message.entry_mode;
+  if (entryMode === 'standard') return false;
+  const changedSeq = room.chat_mode_changed_seq;
+  if (entryMode !== 'topic' && changedSeq && /^\d+$/.test(changedSeq) && /^\d+$/.test(message.seq) && BigInt(message.seq) < BigInt(changedSeq)) return false;
   return !message.threadRootId
     && !message.deleted
     && message.origin !== 'system'
@@ -742,7 +746,7 @@ export function chatGroupView(
           list.push(message);
           repliesByRoot.set(message.threadRootId, list);
         }
-      } else if ((!message.deleted || retainedRoot(message)) && ((message.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(message)))) {
+      } else if ((!message.deleted || retainedRoot(message)) && ((message.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(message, room)))) {
         rootIds.add(message.id);
       }
     }
@@ -776,7 +780,7 @@ export function chatGroupView(
       const root = poolById.get(rootId);
       if (root?.deleted && !retainedRoot(root)) continue;
       const replies = (repliesByRoot.get(rootId) ?? []).sort(compareSeqDesc);
-      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0 && !(isTopicMode && isStandaloneTopicRoot(root))) continue;
+      if (root && (root.replyCount ?? 0) === 0 && replies.length === 0 && !(isTopicMode && isStandaloneTopicRoot(root, room))) continue;
       const latest = replies[0];
       const participated = (root ? isSelfActivity(root) : false) || replies.some(isSelfActivity);
       const mentions = [
@@ -2044,7 +2048,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const room = chatId(roomId);
       const isTopicMode = snapshot.room.chat_mode === 'topic';
       const keepBackfillMessage = (m: ChatMessage) =>
-        !!m.threadRootId || (!m.deleted && ((m.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(m))));
+        !!m.threadRootId || (!m.deleted && ((m.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(m, snapshot.room))));
       const stored = await cache();
       const byId = new Map<string, ChatMessage>();
       const put = (m: ChatMessage) => {
@@ -2103,7 +2107,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         if (m.threadRootId) {
           rootIds.add(m.threadRootId);
           noteSeq(m.threadRootId, m.seq);
-        } else if (!m.deleted && ((m.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(m)))) {
+        } else if (!m.deleted && ((m.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(m, snapshot.room)))) {
           rootIds.add(m.id);
           noteSeq(m.id, m.seq);
         }
@@ -2166,7 +2170,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           if (roots[id] === null || byId.get(id)?.deleted === true || retryRoots.has(id)) return false;
           const root = byId.get(id);
           const expected = root
-            ? Math.min(root.replyCount ?? (isTopicMode && isStandaloneTopicRoot(root) ? 0 : 1), THREAD_BACKFILL_PAGE_SIZE)
+            ? Math.min(root.replyCount ?? 1, THREAD_BACKFILL_PAGE_SIZE)
             : 1;
           return (replyCounts.get(id) ?? 0) < expected;
         })

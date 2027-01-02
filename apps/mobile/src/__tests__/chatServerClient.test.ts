@@ -2984,4 +2984,66 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(ids).toContain(olderRepliedRoot.id);
     expect(ids).toContain(olderReply.id);
   });
+
+  it('excludes pre-switch standard messages from topic backfill but keeps post-switch zero-reply topics', async () => {
+    const author = { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null };
+    const older = (idNo: number, seq: string, extra: Record<string, unknown> = {}) => ({
+      id: id(idNo), seq, authorId: id(11), author, origin: 'user', replyCount: 0,
+      content: [{ type: 'text', text: `历史消息 ${seq}` }], createdAt: '2026-12-01T00:00:00.000Z', ...extra,
+    });
+    const explicitStandard = older(101, '10', { entry_mode: 'standard' });
+    const implicitPreSwitch = older(102, '12');
+    const postSwitchTopic = older(103, '160');
+    const latestPage = Array.from({ length: 100 }, (_, index) => older(200 + index, String(200 + index)));
+    const room = { id: id(1), kind: 'group', name: 'Topic Group', chat_mode: 'topic', chat_mode_changed_seq: '150' } as never;
+    const request = async (path: string) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.includes('before=')) return [postSwitchTopic, implicitPreSwitch, explicitStandard];
+      return [];
+    };
+    const client = createChatServerClient(request as never, undefined, async () => ({} as never));
+    const snap = { room, members: [], messages: latestPage, reads: [], cursor: '299' } as never as Parameters<typeof client.backfillThreads>[1];
+    const result = await client.backfillThreads(id(1), snap, []);
+
+    const ids = result.messages.map(item => item.id);
+    expect(ids).toContain(postSwitchTopic.id);
+    expect(ids).not.toContain(explicitStandard.id);
+    expect(ids).not.toContain(implicitPreSwitch.id);
+    const view = chatGroupView({ snapshot: { ...snap, messages: [] }, messages: [], cachedMessages: [explicitStandard, implicitPreSwitch, postSwitchTopic] as never, before: null }, id(11));
+    expect(view.threads?.map(thread => thread.rootId)).toEqual([postSwitchTopic.id]);
+  });
+
+  it('still backfills replies of a followed topic root whose replyCount is unknown', async () => {
+    const author = { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null };
+    const root = {
+      id: id(101), seq: '10', authorId: id(11), author, origin: 'user',
+      content: [{ type: 'text', text: '未携带回复数的话题' }], createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    const reply = { ...root, id: id(102), seq: '11', threadRootId: root.id, content: [{ type: 'text', text: '历史回复' }] };
+    const latestPage = Array.from({ length: 100 }, (_, index) => ({
+      ...root, id: id(200 + index), seq: String(200 + index), replyCount: 0, content: [{ type: 'text', text: `话题 ${index}` }],
+    }));
+    const requestedPaths: string[] = [];
+    const request = async (path: string) => {
+      requestedPaths.push(path);
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.includes(`threadRootId=${root.id}`)) return [reply];
+      return [];
+    };
+    const client = createChatServerClient(request as never, undefined, async () => ({} as never));
+    const result = await client.backfillThreads(
+      id(1),
+      {
+        room: { id: id(1), kind: 'group', name: 'Topic Group', chat_mode: 'topic' } as never,
+        members: [],
+        messages: latestPage as never,
+        reads: [{ thread_key: root.id, read_seq: '10', following: true }],
+        cursor: '299',
+      } as never,
+      [root] as never,
+    );
+
+    expect(requestedPaths.some(path => path.includes(`threadRootId=${root.id}`))).toBe(true);
+    expect(result.messages.map(item => item.id)).toContain(reply.id);
+  });
 });
