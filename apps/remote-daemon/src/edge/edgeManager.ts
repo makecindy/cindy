@@ -560,6 +560,9 @@ export class RemoteDaemonEdgeManager {
           this.pendingLiveCertSignature === next.certificate.signature
         ) {
           await this.syncLiveAgentNetClient(activeEdge, next);
+          if (this.disposed || generation !== this.configGeneration || this.activeConfig !== next) {
+            return;
+          }
         }
         if (
           this.credentialStore &&
