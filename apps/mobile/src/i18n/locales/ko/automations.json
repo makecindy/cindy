@@ -144,6 +144,7 @@
       "session": "작업 {{id}}",
       "unknownTime": "시간 알 수 없음",
       "status": {
+        "missed": "놓침",
         "running": "실행 중",
         "success": "성공",
         "failed": "실패",

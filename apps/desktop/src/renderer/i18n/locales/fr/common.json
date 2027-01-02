@@ -21638,6 +21638,7 @@
       "waitingNetworkToast": "{{count}} tâche(s) interrompue(s) détectée(s) ; reprise automatique au retour du réseau"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "Exécution automatique manquée : {{time}}",
       "modelCatalogUnconfirmed": "Impossible de confirmer la liste des modèles. Votre modèle sélectionné a été conservé. Actualisez la liste des modèles et réessayez.",
       "actionScheduled": "L’autorisation pour cette action a expiré. La prochaine exécution reste programmée.",
       "actionExpired": "L’autorisation de la tâche pour cette action a expiré. Consultez la dernière exécution de l’automatisation.",
@@ -24801,6 +24802,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "« {{name}} » ne s’est pas exécutée à l’heure, généralement parce que Cindy n’était pas ouvert.",
+      "runNow": "Exécuter maintenant",
+      "reschedule": "Changer l’heure",
+      "drop": "Ne pas exécuter",
+      "busy": "La tâche est occupée, l’exécution n’a pas démarré. Réessayez quand elle sera disponible.",
+      "newTime": "Nouvelle heure d’exécution",
+      "save": "Enregistrer"
+    },
     "piModelSelection": {
       "smallerContextWindow": "La sélection du modèle Pi nécessite une confirmation en raison de sa fenêtre de contexte plus petite",
       "highContextUsage": "La sélection du modèle Pi a été bloquée car cette tâche utilise déjà l’essentiel de sa fenêtre de contexte. Compactez le contexte, puis réessayez.",
@@ -25091,6 +25101,7 @@
       }
     },
     "runs": {
+      "notRun": "Non exécutée",
       "boundPluginEngineRecovery": "L’automatisation n’a pas pu s’exécuter avec le moteur de plugin. Ouvrez les détails de l’erreur pour en connaître la cause.",
       "boundPluginEngineSshRecovery": "Les tâches SSH doivent conserver leur moteur actuel. Pour utiliser un moteur de plugin, liez l’automatisation à une tâche compatible hors SSH.",
       "boundPluginEngineSelectionLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin sélectionné. Dans les réglages du modèle de l’automatisation, choisissez un moteur sur un ordinateur pris en charge.",
@@ -25110,6 +25121,7 @@
         "attemptedDevice": "Ordinateur où l’exécution a été tentée : {{id}}"
       },
       "status": {
+        "missed": "Manquée",
         "running": "En cours",
         "success": "Réussie",
         "failed": "Échec",

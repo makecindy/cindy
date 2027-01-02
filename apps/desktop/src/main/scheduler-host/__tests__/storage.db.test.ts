@@ -26,6 +26,9 @@ import {
   DrizzleScheduleStorage as CoreDrizzleScheduleStorage,
   type ScheduleSidebarIndexRun,
 } from '../storage';
+import { isMissedOnceRunId } from '@cindy/maker-shared/schedule-model';
+import { buildOnceScheduleTiming } from '@cindy/maker-shared/schedule-form';
+import { projectScheduleSidebarIndex } from '../../../renderer/features/scheduler/lib/projectScheduleSidebarIndex';
 import { updateScheduleOnDevice } from '../../../renderer/features/scheduler/lib/schedulerTransport';
 import { createScheduleOperations, settleMovedSchedule } from '../../maker-ipc/scheduleOperationsCore';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
@@ -4919,6 +4922,7 @@ it('prunes only dormant expired user schedules and their runs, retaining the ori
     await expired('interrupted');
     await expired('recent-run');
     await expired('running');
+    await expired('missed', { recurring: false });
     const run = sqlite.prepare(`INSERT INTO schedule_runs
       (id, schedule_id, session_id, fired_at, finished_at, status, read_at)
       VALUES (?, ?, 'original', ?, ?, ?, ?)`);
@@ -4929,18 +4933,21 @@ it('prunes only dormant expired user schedules and their runs, retaining the ori
     run.run('restart', 'interrupted', cutoff - 1, cutoff, 'interrupted', 0);
     run.run('recent', 'recent-run', cutoff - 1, cutoff + 1, 'success', null);
     run.run('busy', 'running', cutoff - 1, null, 'running', null);
+    run.run('once-missed-missed-1', 'missed', cutoff - 9, cutoff - 8, 'failed', cutoff - 7);
     const prune = () => storage.pruneExpiredSchedules(cutoff, 2, ['inflight']);
     const first = await prune();
     expect(first).toHaveLength(2);
     expect([...first, ...await prune()].sort()).toEqual(['expired-once', 'passed-deadline', 'read-failure']);
     expect(await prune()).toEqual([]);
     expect(sqlite.prepare('SELECT id FROM schedule_runs ORDER BY id').pluck().all())
-      .toEqual(['busy', 'error', 'later', 'recent', 'restart']);
+      .toEqual(['busy', 'error', 'later', 'once-missed-missed-1', 'recent', 'restart']);
     expect(sqlite.prepare('SELECT id FROM sessions').pluck().all()).toEqual(['original']);
     await storage.update('inflight', { status: 'active' });
     expect(await storage.pruneExpiredSchedules(cutoff, 2, [])).toEqual([]);
     sqlite.exec("UPDATE schedule_runs SET read_at = 1 WHERE id = 'error'");
     expect(await prune()).toEqual(['failed']);
+    sqlite.exec("UPDATE schedule_runs SET status = 'skipped' WHERE id = 'once-missed-missed-1'");
+    expect(await prune()).toEqual(['missed']);
   } finally { close(); }
 });
 
@@ -5604,5 +5611,76 @@ it('slims listSidebarIndexRuns({ compact: true }) while preserving active badges
       .toBe('X'.repeat(COMPACT_SIDEBAR_INDEX_ERROR_MSG_MAX_CHARS));
   } finally {
     harness.close();
+  }
+});
+
+it('keeps a one-time run that an older version moved to next year waiting in its task until it is answered', async () => {
+  const h = createStorageHarness();
+  const cst = (iso: string) => Date.parse(`${iso}+08:00`);
+  const planned = cst('2026-12-29T15:05:00');
+  let now = cst('2027-01-02T12:00:00');
+  const fire = vi.fn(async () => ({ sessionId: 'task-run' }));
+  const scheduler = new Scheduler({
+    storage: h.storage, clock: { now: () => now }, suspendGapMs: 0, generateId: () => 'catch-up', runner: { fire },
+  });
+  const operations = createScheduleOperations({
+    withScheduler: (run) => run({ scheduler, storage: h.storage }),
+    isRemoteInvoke: () => false,
+    hookPathDeps: {
+      resolveSessionWorkDir: async () => undefined,
+      stabilizeCommand: async ({ command }) => command,
+    },
+    broadcast: vi.fn(),
+    warn: vi.fn(),
+  });
+  const failureIn = async (task: string) => {
+    return projectScheduleSidebarIndex(await h.storage.listSidebarIndexRuns()).get(task);
+  };
+  try {
+    for (const name of ['run', 'move', 'drop', 'future']) {
+      h.sqlite.prepare('INSERT INTO sessions (id, title) VALUES (?, ?)').run(`task-${name}`, name);
+      await h.storage.insert(baseSchedule({
+        id: name, name, recurring: false, targetSessionId: `task-${name}`,
+        cronExpr: name === 'future' ? '0 10 9 1 *' : '5 15 29 12 *',
+        createdAt: cst('2026-12-28T15:05:10'), updatedAt: cst('2026-12-28T15:05:10'),
+        nextFireAt: name === 'future' ? cst('2027-01-09T10:00:00') : cst('2027-12-29T15:05:00'),
+      }));
+    }
+    await scheduler.start();
+    await scheduler.tick();
+    expect(fire).not.toHaveBeenCalled();
+    expect(await h.storage.get('future')).toMatchObject({ status: 'active', nextFireAt: cst('2027-01-09T10:00:00') });
+    expect(await failureIn('task-future')).toBeUndefined();
+    for (const name of ['run', 'move', 'drop']) {
+      expect(await h.storage.get(name)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      const info = await failureIn(`task-${name}`);
+      expect(info).toMatchObject({
+        hasUnreadFailedRun: true,
+        latestFailedRun: { scheduleId: name, scheduleName: name, firedAt: planned },
+      });
+      expect(isMissedOnceRunId(info!.latestFailedRun!.runId)).toBe(true);
+    }
+
+    now += 60_000;
+    await operations['maker:schedule:run-now']('run');
+    expect(fire).toHaveBeenCalledOnce();
+    await operations['maker:schedule:update']('move', { ...buildOnceScheduleTiming(new Date(2027, 0, 4, 9, 30)) });
+    expect(await h.storage.get('move')).toMatchObject({
+      status: 'active', nextFireAt: new Date(2027, 0, 4, 9, 30).getTime(),
+    });
+    const [dropped] = await h.storage.listRuns('drop');
+    await operations['maker:schedule:delete-run'](dropped!.id);
+    expect(await h.storage.get('drop')).toMatchObject({ status: 'expired', nextFireAt: undefined });
+    for (const name of ['run', 'move', 'drop']) {
+      expect((await failureIn(`task-${name}`))?.latestFailedRun).toBeUndefined();
+    }
+
+    await scheduler.stop();
+    await scheduler.start();
+    expect(await h.storage.listRuns('drop')).toEqual([]);
+    expect((await h.storage.listRuns('run')).map((run) => run.status).sort()).toEqual(['skipped', 'success']);
+  } finally {
+    await scheduler.stop();
+    h.close();
   }
 });

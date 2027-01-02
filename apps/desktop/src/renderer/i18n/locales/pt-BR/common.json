@@ -21638,6 +21638,7 @@
       "waitingNetworkToast": "{{count}} tarefa(s) interrompida(s) encontrada(s); continuarão automaticamente quando a rede voltar"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "A execução automática de {{time}} não aconteceu",
       "modelCatalogUnconfirmed": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualize a lista de modelos e tente novamente.",
       "actionScheduled": "A autorização para esta ação expirou. A próxima execução continua agendada.",
       "actionExpired": "A autorização da tarefa para esta ação expirou. Confira a execução mais recente da automação.",
@@ -24801,6 +24802,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "“{{name}}” não foi executada no horário, normalmente porque o Cindy não estava aberto.",
+      "runNow": "Executar agora",
+      "reschedule": "Mudar horário",
+      "drop": "Não executar",
+      "busy": "A tarefa está ocupada e a execução não começou. Tente de novo quando ela terminar.",
+      "newTime": "Novo horário de execução",
+      "save": "Salvar"
+    },
     "piModelSelection": {
       "smallerContextWindow": "A seleção do modelo Pi precisa de confirmação por causa da janela de contexto menor",
       "highContextUsage": "A seleção do modelo Pi foi bloqueada porque esta tarefa já está usando a maior parte da janela de contexto. Compacte o contexto e tente novamente.",
@@ -25091,6 +25101,7 @@
       }
     },
     "runs": {
+      "notRun": "Não executada",
       "boundPluginEngineRecovery": "A automação não pôde ser executada com o mecanismo de plug-in. Abra os detalhes do erro para ver o motivo.",
       "boundPluginEngineSshRecovery": "As tarefas SSH precisam manter o mecanismo atual. Para usar um mecanismo de plug-in, vincule a automação a uma tarefa compatível fora do SSH.",
       "boundPluginEngineSelectionLocationRecovery": "A automação não pode ser executada no local do mecanismo de plug-in selecionado. Nas configurações de modelo da automação, escolha um mecanismo em um computador compatível.",
@@ -25110,6 +25121,7 @@
         "attemptedDevice": "Computador onde a execução foi tentada: {{id}}"
       },
       "status": {
+        "missed": "Perdido",
         "running": "Em execução",
         "success": "Sucesso",
         "failed": "Falhou",

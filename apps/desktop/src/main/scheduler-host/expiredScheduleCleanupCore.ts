@@ -21,6 +21,7 @@ export async function deleteExpiredScheduleBatch(
           r.status = 'running' OR r.finished_at IS NULL
           OR r.fired_at > ${cutoff} OR r.finished_at > ${cutoff}
           OR (r.status IN ('failed', 'interrupted', 'aborted') AND COALESCE(r.read_at, 0) <= 0)
+          OR (r.status = 'failed' AND r.id LIKE 'once-missed-%')
         )
       )
     LIMIT ${limit}

@@ -641,3 +641,21 @@ describe('RunHistoryCard 费用展示', () => {
     expect(vi.mocked(prefillErrorDiagnosisDraft).mock.calls[0][0]).toContain('scheduler.aiResolve.singlePrompt');
   });
 });
+
+it('shows a missed one-time run as not run, and asks only until it is answered', () => {
+  const missed = {
+    id: 'once-missed-once-100', scheduleId: 'once', status: 'failed', firedAt: 100, finishedAt: 900,
+    errorMsg: '[SCHEDULE_ONCE_MISSED] raw detail',
+  } as ScheduleRun;
+  const { unmount } = renderRun(missed);
+  expect(screen.getByText('scheduler.runs.status.missed')).toBeTruthy();
+  expect(screen.getByText('scheduler.runs.notRun')).toBeTruthy();
+  expect(screen.queryByText(/raw detail/)).toBeNull();
+  for (const answer of ['runNow', 'reschedule', 'drop']) {
+    expect(screen.getByRole('button', { name: `scheduler.missedOnce.${answer}` })).toBeTruthy();
+  }
+  unmount();
+  renderRun({ ...missed, status: 'skipped' });
+  expect(screen.getByText('scheduler.runs.status.missed')).toBeTruthy();
+  expect(screen.queryByText('scheduler.missedOnce.runNow')).toBeNull();
+});

@@ -1,0 +1,55 @@
+import type { Schedule } from '../types.js';
+import { nextCronOrMonthlyFire } from './monthlyClamp.js';
+
+export const SCHEDULE_ONCE_MISSED_CODE = 'SCHEDULE_ONCE_MISSED';
+
+export function scheduleOnceMissedError(plannedAt: number): string {
+  return `[${SCHEDULE_ONCE_MISSED_CODE}] This one-time run was planned for ${new Date(plannedAt).toISOString()} and did not start in time.`;
+}
+
+export function isOnceMissedRun(run: { errorMsg?: string }): boolean {
+  return run.errorMsg?.startsWith(`[${SCHEDULE_ONCE_MISSED_CODE}]`) === true;
+}
+
+export function onceMissedRunId(scheduleId: string, plannedAt: number): string {
+  return `once-missed-${scheduleId}-${plannedAt}`;
+}
+
+export function isDatedCron(expr: string): boolean {
+  const parts = expr.trim().split(/\s+/);
+  return parts.length === 5 && /^\d+$/.test(parts[2]!) && /^\d+$/.test(parts[3]!) && parts[4] === '*';
+}
+
+function dateSkippedBefore(schedule: Schedule, next: number): number | undefined {
+  const { cronExpr, timezone, createdAt, updatedAt } = schedule;
+  if (schedule.intervalMs !== undefined || !isDatedCron(cronExpr)) return undefined;
+  if (nextCronOrMonthlyFire(cronExpr, next - 1, timezone) !== next) return undefined;
+  let slot = nextCronOrMonthlyFire(cronExpr, createdAt, timezone);
+  if (slot >= next) return undefined;
+  for (;;) {
+    const following = nextCronOrMonthlyFire(cronExpr, slot, timezone);
+    if (following >= next) break;
+    slot = following;
+  }
+  return updatedAt <= slot || updatedAt - slot < next - updatedAt ? slot : undefined;
+}
+
+export function resolveOnceSlot(
+  schedule: Schedule,
+  now: number,
+  graceMs: number,
+): { at: number; missed: boolean } | undefined {
+  if (schedule.recurring || schedule.manual || schedule.lastFiredAt !== undefined) return undefined;
+  const { cronExpr, timezone, intervalMs, nextFireAt, updatedAt } = schedule;
+  nextCronOrMonthlyFire(cronExpr, now, timezone);
+  const firstAfterEdit = intervalMs !== undefined
+    ? updatedAt + intervalMs
+    : nextCronOrMonthlyFire(cronExpr, updatedAt, timezone);
+  const at = nextFireAt ?? firstAfterEdit;
+  if (at > now) {
+    const skipped = dateSkippedBefore(schedule, at);
+    return skipped === undefined ? { at, missed: false } : { at: skipped, missed: true };
+  }
+  if (now - at <= graceMs) return { at, missed: false };
+  return { at: Math.min(at, firstAfterEdit), missed: true };
+}

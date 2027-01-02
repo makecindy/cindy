@@ -222,7 +222,8 @@ export function summarizeRun(
 ): RunSummary {
   const fired = formatTimestamp(run.firedAt, localizer);
   const finished = run.finishedAt ? formatTimestamp(run.finishedAt, localizer) : null;
-  const subtitle = finished ? `${fired} - ${finished}` : fired;
+  const missedOnce = isMissedOnceRunId(run.id);
+  const subtitle = finished && !missedOnce ? `${fired} - ${finished}` : fired;
   const error = run.errorMsg?.trim();
   const result = run.resultText?.trim();
   const sessionDetail = run.sessionId?.trim()
@@ -237,7 +238,7 @@ export function summarizeRun(
   const canOpenSession = !!sessionDetail;
   const canRestart = !isLegacySessionRun
     && !sessionDetail
-    && (run.status === 'interrupted' || run.status === 'aborted');
+    && (run.status === 'interrupted' || run.status === 'aborted' || (missedOnce && run.status === 'failed'));
   return {
     canDelete,
     canMarkRead,
@@ -246,9 +247,13 @@ export function summarizeRun(
     deleteLabel: canDelete
       ? presentationText(localizer, 'devices.automations.presentation.run.delete', '删除')
       : null,
-    title: runStatusLabel(run.status, localizer),
+    title: missedOnce
+      ? presentationText(localizer, 'devices.automations.presentation.run.status.missed', '错过')
+      : runStatusLabel(run.status, localizer),
     subtitle,
-    detail: run.status === 'failed' && isScheduleActionExpired(error)
+    detail: missedOnce
+      ? presentationText(localizer, 'session.failedScheduleNotice.missedOnce', `错过了 ${fired} 的自动运行`, { time: fired })
+      : run.status === 'failed' && isScheduleActionExpired(error)
       ? run.failureRecovered
         ? presentationText(localizer, 'session.failedScheduleNotice.actionRecovered', '这次操作的授权已失效。同一自动化后来已成功运行。')
         : presentationText(localizer, 'session.failedScheduleNotice.actionExpired', '这次操作的任务授权已失效。请查看自动化最近一次运行的结果。')
@@ -263,7 +268,7 @@ export function summarizeRun(
       ? presentationText(localizer, 'devices.automations.presentation.run.markRead', '已读')
       : null,
     meta: [
-      describeRunTiming(run, now, localizer),
+      missedOnce ? null : describeRunTiming(run, now, localizer),
       sessionDetail ?? (canRestart
         ? presentationText(localizer, 'devices.automations.presentation.run.canRestart', '可重新执行')
         : presentationText(localizer, 'devices.automations.presentation.run.noSession', '未创建任务')),
@@ -617,6 +622,18 @@ function formatTimestamp(value: RemoteTimestamp, localizer?: PresentationLocaliz
   return `${month}-${day} ${hour}:${minute}`;
 }
 
+const MISSED_ONCE_RUN_ID_PREFIX = 'once-missed-';
+
+export function isMissedOnceRunId(runId: string | null | undefined): boolean {
+  return runId?.startsWith(MISSED_ONCE_RUN_ID_PREFIX) === true;
+}
+
+export function formatMissedOnceTime(plannedAt: number, locale?: string): string {
+  return new Date(plannedAt).toLocaleString(locale, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
 export function isFailedScheduleRun(run: { status: string }): boolean {
   return run.status === 'failed' || run.status === 'interrupted';
 }
@@ -729,6 +746,7 @@ export function readPrCheckDiagnosis(raw: unknown): PrCheckDiagnosis | undefined
 }
 
 export function scheduleFailureMessageParams(run: FailedScheduleRunSnapshot, locale?: string) {
+  if (isMissedOnceRunId(run.runId)) return { time: formatMissedOnceTime(run.firedAt, locale) };
   const d = run.prCheckDiagnosis;
   if (!d) return { name: run.missingPlugin?.name };
   return { device: d.device, host: d.host, failures: d.failures,
@@ -857,10 +875,10 @@ export interface ScheduleSessionProgress {
 }
 
 export function isScheduleFailureSupersededBySession(
-  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind' | 'preRunBlocked' | 'scheduleStatus'> | null | undefined,
+  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind' | 'preRunBlocked' | 'scheduleStatus'> & { runId?: string } | null | undefined,
   session: ScheduleSessionProgress | null | undefined,
 ): boolean {
-  if (!run?.finishedAt || !session) return false;
+  if (!run?.finishedAt || !session || isMissedOnceRunId(run.runId)) return false;
   const expired = run.scheduleStatus === 'expired';
   const raw = run.errorMsg ?? '';
   if (!expired) {
@@ -1006,6 +1024,7 @@ export function localizeScheduleSubscriptionError(
 }
 
 export function scheduleFailureMessageKey(run: FailedScheduleRunSnapshot): string {
+  if (isMissedOnceRunId(run.runId)) return 'missedOnce';
   if (isScheduleModelAccessDenied(run)) return 'modelAccessDenied';
   if ((!run.failureKind || run.failureKind === 'execution') && isOneTimeModelRebuildFailure(run.errorMsg)) {
     return 'modelRebuildRetry';
@@ -1119,6 +1138,16 @@ export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<
 export function compareFailedScheduleRuns(a: FailedScheduleRunSnapshot, b: FailedScheduleRunSnapshot): number {
   return a.firedAt - b.firedAt || (a.runId > b.runId ? 1 : a.runId < b.runId ? -1 : 0);
 }
+export function outranksFailedScheduleRun(
+  candidate: FailedScheduleRunSnapshot,
+  current: FailedScheduleRunSnapshot | undefined,
+): boolean {
+  if (!current) return true;
+  const missed = isMissedOnceRunId(candidate.runId);
+  return missed === isMissedOnceRunId(current.runId)
+    ? compareFailedScheduleRuns(candidate, current) > 0
+    : missed;
+}
 export function shouldShowFailedScheduleNotice(state: {
   latestFailedRun?: FailedScheduleRunSnapshot | null;
   userSendAt?: RemoteTimestamp;
@@ -1128,6 +1157,9 @@ export function shouldShowFailedScheduleNotice(state: {
   error: boolean; credentialWait: boolean; streaming: boolean; running: boolean;
 }): boolean {
   const run = state.latestFailedRun;
+  if (run && isMissedOnceRunId(run.runId)) {
+    return !state.readOnly && !state.continuationPending && !state.streaming && !state.running;
+  }
   if (isAutoResumeFailureSupersededBySession(run, {
     userSendAt: state.userSendAt,
     activeTurnStartedAt: state.activeTurnStartedAt,

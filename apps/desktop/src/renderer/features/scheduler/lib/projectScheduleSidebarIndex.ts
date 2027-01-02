@@ -1,8 +1,13 @@
 import type { AutomationScheduleSessionInfo } from '../../cc-agent/lib/automationSidebarGrouping';
 import type { ScheduleSidebarIndexRun } from './scheduleSidebarIndexRuns';
 import { isUnreadFailedScheduleRun, isUnreadScheduleRun } from './runUnread';
-import { compareFailedScheduleRuns } from './failedScheduleDismissal';
-import { activeScheduleFailures, readPrecheckContext, readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
+import {
+  activeScheduleFailures,
+  isMissedOnceRunId,
+  outranksFailedScheduleRun,
+  readPrecheckContext,
+  readPrCheckDiagnosis,
+} from '@cindy/maker-shared/schedule-model';
 
 export function projectScheduleSidebarIndex(
   runs: readonly ScheduleSidebarIndexRun[],
@@ -35,12 +40,12 @@ export function projectScheduleSidebarIndex(
           scheduleName: run.scheduleName,
           precheckContext: readPrecheckContext(run.precheckContext),
         } : {}),
+        ...(isMissedOnceRunId(run.runId) ? { scheduleName: run.scheduleName } : {}),
         errorMsg: run.status === 'failed' ? run.errorMsg : undefined,
         prCheckDiagnosis: run.status === 'failed' ? readPrCheckDiagnosis(run.prCheckDiagnosis) : undefined,
         missingPlugin: run.status === 'failed' ? run.missingPlugin : undefined,
       };
-      if (!latestFailedRun || compareFailedScheduleRuns(candidate, latestFailedRun) > 0)
-        latestFailedRun = candidate;
+      if (outranksFailedScheduleRun(candidate, latestFailedRun)) latestFailedRun = candidate;
     }
     let latestUnreadFailedRunId = existing?.latestUnreadFailedRunId;
     if (isUnreadFailure) {

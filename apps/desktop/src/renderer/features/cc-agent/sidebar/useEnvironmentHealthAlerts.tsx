@@ -341,6 +341,7 @@ export function useEnvironmentHealthAlerts({
         setGithubConnectOpen(true);
         return;
       }
+      if (action.type === 'answer-missed-run') return;
       if (action.type === 'resolve-automations-with-ai') {
         const opened = openAutomationAiResolve({
           failures: action.failures,

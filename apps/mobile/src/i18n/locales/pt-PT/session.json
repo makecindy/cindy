@@ -181,6 +181,12 @@
     "runAgain": "A última execução não foi confirmada. Voltar a executar pode duplicar a tarefa. Continuar?"
   },
   "failedScheduleNotice": {
+    "missedOnce": "A execução automática de {{time}} não aconteceu",
+    "missedOnceDetail": "«{{name}}» não foi executada à hora marcada, normalmente porque o Cindy não estava aberto.",
+    "missedOnceRun": "Executar agora",
+    "missedOnceReschedule": "Mudar hora",
+    "missedOnceDrop": "Não executar",
+    "missedOnceBusy": "A tarefa está ocupada e a execução não começou. Tente novamente quando terminar.",
     "modelCatalogUnconfirmed": "Não foi possível confirmar a lista de modelos. O modelo selecionado foi mantido. Atualiza a lista de modelos e tenta novamente.",
     "actionScheduled": "A autorização para esta ação expirou. A próxima execução continua agendada.",
     "actionExpired": "A autorização da tarefa para esta ação expirou. Consulte a execução mais recente da automatização.",

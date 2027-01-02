@@ -12,7 +12,7 @@ export function TaskSnoozeSheet(props: TaskSnoozeSheetProps) {
   const { t } = model;
   return <SessionActionSheetFrame visible={props.visible} onClose={props.onClose} onClosed={props.onClosed}>
     <View style={styles.card} testID="home.snoozeSheet">
-      <Text style={styles.title}>{t('devices.list.menu.inbox.snooze')}</Text>
+      <Text style={styles.title}>{model.title}</Text>
       {model.custom ? <>
         <TaskSnoozeDatePicker date={model.date} onChange={model.setDate} minimumDate={model.minimumDate} maximumDate={model.maximumDate} />
         <Pressable accessibilityRole="button" onPress={() => model.choose(model.date)} style={styles.row} testID="home.snoozeConfirm">
@@ -26,9 +26,9 @@ export function TaskSnoozeSheet(props: TaskSnoozeSheetProps) {
           onPress={() => model.choose(option.until)} style={({ pressed }) => [styles.row, pressed && styles.pressed]} testID={`home.snooze.${option.id}`}>
           <Text style={styles.label}>{option.label}</Text><Text style={styles.time}>{option.time}</Text>
         </Pressable>)}
-        <Pressable accessibilityRole="button" onPress={model.chooseIndefinite} style={styles.row} testID="home.snooze.indefinite">
+        {model.chooseIndefinite && <Pressable accessibilityRole="button" onPress={model.chooseIndefinite} style={styles.row} testID="home.snooze.indefinite">
           <Text style={styles.label}>{t('devices.list.menu.inbox.indefinite')}</Text>
-        </Pressable>
+        </Pressable>}
         <View style={styles.divider} />
         <Pressable accessibilityRole="button" onPress={() => model.setCustom(true)} style={styles.row} testID="home.snoozeCustom">
           <Text style={styles.label}>{t('devices.list.menu.inbox.custom')}</Text>

@@ -21292,6 +21292,7 @@
       "waitingNetworkToast": "發現 {{count}} 個上次中斷的任務，將於網路恢復後自動繼續"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "錯過了 {{time}} 的自動執行",
       "modelCatalogUnconfirmed": "暫時無法確認模型清單。已保留你選擇的模型，可重新整理模型清單後重試。",
       "actionScheduled": "這次操作的任務授權已失效。下一輪仍會按計畫執行。",
       "actionExpired": "這次操作的任務授權已失效。請查看自動化最近一次執行的結果。",
@@ -24313,6 +24314,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "「{{name}}」到時間沒有執行，通常是因為當時 Cindy 沒有開啟。",
+      "runNow": "現在補跑",
+      "reschedule": "改時間",
+      "drop": "不跑了",
+      "busy": "任務正忙，這次沒有補跑。等它空下來再試。",
+      "newTime": "新的執行時間",
+      "save": "儲存"
+    },
     "piModelSelection": {
       "smallerContextWindow": "Pi 模型選擇需要確認，因為目標上下文視窗更小",
       "highContextUsage": "Pi 模型選擇被攔下，因為目前任務已使用大部分上下文視窗。請壓縮上下文後重試。",
@@ -24603,6 +24613,7 @@
       }
     },
     "runs": {
+      "notRun": "沒有執行",
       "boundPluginEngineRecovery": "自動化未能使用插件引擎執行。展開錯誤詳情查看原因。",
       "boundPluginEngineSshRecovery": "SSH 任務必須沿用目前的引擎。若要使用插件引擎，請將自動化繫結到相容的非 SSH 任務。",
       "boundPluginEngineSelectionLocationRecovery": "所選插件引擎的位置不支援執行此自動化。請在自動化的模型設定中選擇受支援電腦上的引擎。",
@@ -24622,6 +24633,7 @@
         "attemptedDevice": "嘗試執行電腦：{{id}}"
       },
       "status": {
+        "missed": "錯過",
         "running": "執行中",
         "success": "成功",
         "failed": "失敗",

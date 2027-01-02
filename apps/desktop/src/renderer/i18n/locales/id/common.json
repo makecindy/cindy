@@ -21380,6 +21380,7 @@
       "waitingNetworkToast": "Ditemukan {{count}} tugas yang terputus; akan dilanjutkan otomatis saat jaringan pulih"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "Eksekusi otomatis {{time}} terlewat",
       "modelCatalogUnconfirmed": "Daftar model tidak dapat dikonfirmasi. Model pilihan kamu tetap disimpan. Muat ulang daftar model lalu coba lagi.",
       "actionScheduled": "Otorisasi tugas untuk operasi ini telah kedaluwarsa. Putaran berikutnya tetap berjalan sesuai jadwal.",
       "actionExpired": "Otorisasi tugas untuk operasi ini telah kedaluwarsa. Lihat hasil eksekusi terakhir otomatisasi.",
@@ -24415,6 +24416,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "“{{name}}” tidak berjalan tepat waktu, biasanya karena Cindy tidak sedang dibuka.",
+      "runNow": "Jalankan sekarang",
+      "reschedule": "Ubah waktu",
+      "drop": "Tidak perlu",
+      "busy": "Tugas sedang sibuk, jadi eksekusi belum dimulai. Coba lagi setelah selesai.",
+      "newTime": "Waktu eksekusi baru",
+      "save": "Simpan"
+    },
     "piModelSelection": {
       "smallerContextWindow": "Pemilihan model Pi perlu dikonfirmasi karena jendela konteksnya lebih kecil",
       "highContextUsage": "Pemilihan model Pi diblokir karena tugas ini sudah memakai sebagian besar jendela konteksnya. Ringkas konteks, lalu coba lagi.",
@@ -24709,6 +24719,7 @@
       }
     },
     "runs": {
+      "notRun": "Tidak berjalan",
       "boundPluginEngineRecovery": "Otomasi ini tidak berjalan. Otomasi yang tertaut ke tugas mesin plugin memakai model tugas itu sendiri dan berjalan di komputer ini. Jika otomasi memilih model, hapus pilihannya lalu jalankan lagi.",
       "boundPluginEngineSshRecovery": "Tugas SSH harus memakai mesinnya saat ini. Untuk memakai mesin plugin, hubungkan otomasi ke tugas yang kompatibel di luar SSH.",
       "boundPluginEngineSelectionLocationRecovery": "Lokasi mesin plugin yang dipilih tidak dapat menjalankan otomasi ini. Di pengaturan model otomasi, pilih mesin di komputer yang didukung.",
@@ -24728,6 +24739,7 @@
         "attemptedDevice": "Perangkat yang dicoba untuk eksekusi: {{id}}"
       },
       "status": {
+        "missed": "Terlewat",
         "running": "Berjalan",
         "success": "Berhasil",
         "failed": "Gagal",

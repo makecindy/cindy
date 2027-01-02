@@ -144,6 +144,7 @@
       "session": "差事 {{id}}",
       "unknownTime": "時辰未詳",
       "status": {
+        "missed": "已誤",
         "running": "方行",
         "success": "成矣",
         "failed": "失矣",

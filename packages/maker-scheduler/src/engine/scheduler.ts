@@ -51,6 +51,7 @@ import type {
 import type { Clock } from '../interfaces/clock.js';
 import type { Logger } from '../interfaces/logger.js';
 import { nextCronOrMonthlyFire } from './monthlyClamp.js';
+import { isDatedCron, isOnceMissedRun, onceMissedRunId, resolveOnceSlot, scheduleOnceMissedError } from './onceMisfire.js';
 import {
   DEFAULT_SCHEDULE_WEBHOOK_PRESET,
   GITHUB_APP_EVENTS,
@@ -898,8 +899,14 @@ export class Scheduler extends EventEmitter {
         this.activeSchedules.set(current.id, current);
         continue;
       }
+      let onceSlot: ReturnType<typeof resolveOnceSlot>;
       try {
-        next = unfinishedOnce ? undefined : computeNextFireAt(current, now, { preserveRecentMisfire: true });
+        onceSlot = unfinishedOnce ? undefined : resolveOnceSlot(current, now, STARTUP_MISFIRE_GRACE_MS);
+        next = unfinishedOnce
+          ? undefined
+          : onceSlot
+            ? beforeDeadline(current, onceSlot.at)
+            : computeNextFireAt(current, now, { preserveRecentMisfire: true });
         this.invalidScheduleIds.delete(current.id);
       } catch (err) {
         this.logger?.warn?.('scheduler: skipped invalid active schedule during startup', {
@@ -919,6 +926,10 @@ export class Scheduler extends EventEmitter {
         }
         this.activeSchedules.set(current.id, current);
         continue;
+      }
+      if (onceSlot?.missed) {
+        if (await this.settleMissedOnce(current, onceSlot.at, now)) continue;
+        next = current.nextFireAt;
       }
       if (next !== current.nextFireAt) {
         const updated = await this.storage.update(current.id, { nextFireAt: next });
@@ -1374,6 +1385,73 @@ export class Scheduler extends EventEmitter {
         cap: MAX_OUTSTANDING_STORAGE_REQUESTS,
       },
     );
+  }
+
+  private async settleMissedOnce(schedule: Schedule, plannedAt: number, now: number): Promise<boolean> {
+    const runId = onceMissedRunId(schedule.id, plannedAt);
+    try {
+      let recorded = await this.findRun(schedule.id, runId);
+      if (recorded && schedule.updatedAt > (recorded.finishedAt ?? recorded.firedAt)) return false;
+      const created = !recorded;
+      if (!recorded) {
+        try {
+          recorded = await this.storage.insertRun({
+            id: runId,
+            scheduleId: schedule.id,
+            ...(schedule.targetSessionId ? { sessionId: schedule.targetSessionId } : {}),
+            firedAt: plannedAt,
+            finishedAt: now,
+            status: 'failed',
+            errorMsg: scheduleOnceMissedError(plannedAt),
+            costAttribution: 'zero',
+          });
+        } catch (err) {
+          recorded = await this.findRun(schedule.id, runId);
+          if (!recorded) throw err;
+        }
+      }
+      const updated = await this.storage.update(
+        schedule.id,
+        { status: 'expired', nextFireAt: undefined, updatedAt: now },
+        schedule,
+      );
+      if (!updated) {
+        const fresh = await this.storage.get(schedule.id);
+        if (fresh?.status === 'active') {
+          if (created) await this.storage.deleteRun(runId);
+          this.activeSchedules.set(fresh.id, fresh);
+          return true;
+        }
+      }
+      this.activeSchedules.delete(schedule.id);
+      this.logger?.info?.('scheduler: one-time schedule missed its time', {
+        scheduleId: schedule.id,
+        plannedAt: new Date(plannedAt).toISOString(),
+      });
+      if (updated) this.emitScheduleChanged(schedule.id, updated);
+    } catch (err) {
+      this.logger?.warn?.('scheduler: could not record a missed one-time schedule', {
+        scheduleId: schedule.id,
+        error: String(err),
+      });
+    }
+    return true;
+  }
+
+  private async answerMissedOnce(schedule: Schedule): Promise<void> {
+    if (schedule.status !== 'expired' || schedule.recurring) return;
+    try {
+      const missed = (await this.storage.listRuns(schedule.id, Number.MAX_SAFE_INTEGER))
+        .filter((run) => run.status === 'failed' && isOnceMissedRun(run));
+      if (missed.length === 0) return;
+      for (const run of missed) await this.storage.updateRun(run.id, { status: 'skipped' });
+      this.emitEvent({ type: 'changed', scheduleId: schedule.id });
+    } catch (err) {
+      this.logger?.warn?.('scheduler: could not settle a missed one-time run', {
+        scheduleId: schedule.id,
+        error: String(err),
+      });
+    }
   }
 
   private async persistExpiry(
@@ -2697,13 +2775,18 @@ export class Scheduler extends EventEmitter {
     const expectedUpdatedAt = firedSnapshot?.updatedAt ?? schedule.updatedAt;
     const cached = this.activeSchedules.get(schedule.id);
     if (cached && !recovery) this.activeSchedules.set(schedule.id, { ...cached, lastFiredAt: firedAt });
-    return await this.executePreparedDispatch(schedule, runId, firedAt, {
+    const result = await this.executePreparedDispatch(schedule, runId, firedAt, {
       kind: 'requested', options, recovery, runner,
       persistedLastFiredAt: firedSnapshot?.lastFiredAt,
-      onTurnAccepted: () => { continuationAccepted = true; },
+      onTurnAccepted: () => {
+        continuationAccepted = true;
+        void this.answerMissedOnce(schedule);
+      },
       isTurnAccepted: () => continuationAccepted,
       expectedScheduleRevision, expectedUpdatedAt, hadInMemoryBackoffAtStart, persistentResetGenAtStart,
     }, assertFireContext, onDetached);
+    if (!result.deferred) await this.answerMissedOnce(schedule);
+    return result;
     } catch (error) {
       if (recovery && !continuationAccepted && this.inflightAttempts.has(runId) && !this.abandonedRuns.has(runId)) {
         await this.storage.updateRun(runId, {
@@ -2983,16 +3066,18 @@ export class Scheduler extends EventEmitter {
     }
     this.assertScheduleAvailable?.(candidate, 'update', existing);
     await this.validateModelSelection?.(candidate, existing);
-    const shouldReactivateExpired =
-      existing.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
-      (candidate.recurring || (expiryChanged && existing.expireAt !== undefined && existing.lastFiredAt === undefined));
-    if (shouldReactivateExpired) {
-      updates.status = 'active';
-    }
-    const intervalKeyPresent = Object.prototype.hasOwnProperty.call(patch, 'intervalMs');
     const timingChanged = candidate.cronExpr !== existing.cronExpr || candidate.timezone !== existing.timezone ||
       (candidate.manual ?? false) !== (existing.manual ?? false) ||
       (candidate.intervalMs ?? undefined) !== (existing.intervalMs ?? undefined);
+    const shouldReactivateExpired =
+      existing.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
+      (candidate.recurring || timingChanged ||
+        (expiryChanged && existing.expireAt !== undefined && existing.lastFiredAt === undefined));
+    if (shouldReactivateExpired) {
+      updates.status = 'active';
+      if (!candidate.recurring && timingChanged) updates.lastFiredAt = undefined;
+    }
+    const intervalKeyPresent = Object.prototype.hasOwnProperty.call(patch, 'intervalMs');
     const needsArm = existing.status === 'active' && !candidate.manual && existing.nextFireAt === undefined &&
       ['cronExpr', 'timezone', 'manual', 'intervalMs'].some(key => Object.prototype.hasOwnProperty.call(patch, key));
     if (
@@ -3106,6 +3191,7 @@ export class Scheduler extends EventEmitter {
     }
     if (this.consecutiveDeferrals.delete(id)) this.emitRuntimeState();
     this.consecutivePermissionBlocks.delete(id);
+    if (updated.status === 'active') await this.answerMissedOnce(existing);
     this.emitScheduleChanged(id, existing, updated);
     return updated;
   }
@@ -3178,11 +3264,21 @@ export class Scheduler extends EventEmitter {
     if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing, 'resume');
     const now = this.clock.now();
     nextCronOrMonthlyFire(existing.cronExpr, now, existing.timezone);
+    const onceSlot = existing.intervalMs === undefined && isDatedCron(existing.cronExpr) && !hasExpired(existing, now)
+      ? resolveOnceSlot(existing, now, STARTUP_MISFIRE_GRACE_MS)
+      : undefined;
+    if (onceSlot?.missed && await this.settleMissedOnce(existing, onceSlot.at, now)) {
+      const settled = await this.get(id);
+      if (!settled) throw new Error(`Schedule not found: ${id}`);
+      return settled;
+    }
     const next = existing.manual
       ? undefined
-      : existing.intervalMs !== undefined
-        ? now + existing.intervalMs
-        : nextCronOrMonthlyFire(existing.cronExpr, now, existing.timezone);
+      : onceSlot && !onceSlot.missed
+        ? onceSlot.at
+        : existing.intervalMs !== undefined
+          ? now + existing.intervalMs
+          : nextCronOrMonthlyFire(existing.cronExpr, now, existing.timezone);
     const updated = await this.storage.update(id, {
       status: hasExpired(existing, now) ? 'expired' : 'active',
       updatedAt: now,
@@ -3197,6 +3293,7 @@ export class Scheduler extends EventEmitter {
     if (updated.status === 'active') this.activeSchedules.set(id, updated);
     else this.activeSchedules.delete(id);
     if (deferralCleared) this.emitRuntimeState();
+    if (updated.status === 'active') await this.answerMissedOnce(existing);
     this.emitScheduleChanged(id, updated);
     return updated;
   }
@@ -3611,7 +3708,12 @@ export class Scheduler extends EventEmitter {
       if (schedule.nextFireAt !== undefined) return;
       if (await this.storage.hasRunningRuns(scheduleId)) return;
       if (needsOnceClaimCheck(schedule) && await this.storage.hasUnfinishedRuns(schedule.id)) return;
-      const next = computeNextFireAt(schedule, now);
+      const onceSlot = resolveOnceSlot(schedule, now, STARTUP_MISFIRE_GRACE_MS);
+      if (onceSlot?.missed) {
+        await this.settleMissedOnce(schedule, onceSlot.at, now);
+        return;
+      }
+      const next = onceSlot ? beforeDeadline(schedule, onceSlot.at) : computeNextFireAt(schedule, now);
       if (next === undefined) return;
       const updated = await this.storage.update(scheduleId, { nextFireAt: next });
       if (updated && updated.status === 'active') {

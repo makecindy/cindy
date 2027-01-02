@@ -21396,6 +21396,7 @@
       "waitingNetworkToast": "{{count}} unterbrochene Aufgabe(n) gefunden; wird automatisch fortgesetzt, sobald das Netzwerk zurück ist"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "Automatischer Durchlauf verpasst: {{time}}",
       "modelCatalogUnconfirmed": "Die Modellliste konnte nicht bestätigt werden. Das ausgewählte Modell wurde beibehalten. Aktualisiere die Modellliste und versuche es erneut.",
       "actionScheduled": "Die Berechtigung für diese Aktion ist abgelaufen. Der nächste Lauf ist weiterhin geplant.",
       "actionExpired": "Die Aufgabenberechtigung für diese Aktion ist abgelaufen. Prüfe den letzten Lauf der Automatisierung.",
@@ -24493,6 +24494,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "„{{name}}“ wurde nicht rechtzeitig ausgeführt, meist weil Cindy nicht geöffnet war.",
+      "runNow": "Jetzt nachholen",
+      "reschedule": "Zeit ändern",
+      "drop": "Nicht ausführen",
+      "busy": "Die Aufgabe ist gerade beschäftigt, daher wurde der Durchlauf nicht gestartet. Versuche es später erneut.",
+      "newTime": "Neue Ausführungszeit",
+      "save": "Speichern"
+    },
     "piModelSelection": {
       "smallerContextWindow": "Die Pi-Modellauswahl muss wegen ihres kleineren Kontextfensters bestätigt werden",
       "highContextUsage": "Die Pi-Modellauswahl wurde blockiert, weil diese Aufgabe bereits den Großteil ihres Kontextfensters belegt. Verdichte den Kontext und versuche es dann erneut.",
@@ -24783,6 +24793,7 @@
       }
     },
     "runs": {
+      "notRun": "Nicht ausgeführt",
       "boundPluginEngineRecovery": "Die Automatisierung konnte nicht mit der Plug-in-Engine ausgeführt werden. Öffne die Fehlerdetails, um den Grund zu prüfen.",
       "boundPluginEngineSshRecovery": "SSH-Aufgaben müssen ihre aktuelle Engine beibehalten. Verknüpfe die Automatisierung mit einer kompatiblen Aufgabe ohne SSH, um eine Plug-in-Engine zu verwenden.",
       "boundPluginEngineSelectionLocationRecovery": "Die Automatisierung kann am gewählten Standort der Plug-in-Engine nicht ausgeführt werden. Wähle in den Modelleinstellungen der Automatisierung eine Engine auf einem unterstützten Computer.",
@@ -24802,6 +24813,7 @@
         "attemptedDevice": "Vorgesehener Ausführungsrechner: {{id}}"
       },
       "status": {
+        "missed": "Verpasst",
         "running": "Wird ausgeführt",
         "success": "Erfolgreich",
         "failed": "Fehlgeschlagen",

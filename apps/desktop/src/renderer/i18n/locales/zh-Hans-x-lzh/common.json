@@ -21284,6 +21284,7 @@
       "waitingNetworkToast": "查得前番中断之差事 {{count}} 件，将于网络复通后自续"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "{{time}} 之自运已误",
       "modelCatalogUnconfirmed": "模型清单暂未能核实。已保留所选模型，可刷新清单后重试。",
       "actionScheduled": "这次操作的任务授权已失效。下一轮仍会按计划运行。",
       "actionExpired": "这次操作的任务授权已失效。请查看自动化最近一次运行的结果。",
@@ -24313,6 +24314,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "「{{name}}」届时未行，多因彼时 Cindy 未启。",
+      "runNow": "即补行",
+      "reschedule": "易时",
+      "drop": "不复行",
+      "busy": "任务方忙，此番未补。俟其暇再试。",
+      "newTime": "新定之时",
+      "save": "存之"
+    },
     "piModelSelection": {
       "smallerContextWindow": "Pi 模型之擇須確認，以其目標上下文窗更小",
       "highContextUsage": "Pi 模型之擇受阻，因此務已用其上下文窗之大半。請壓縮上下文而後重試。",
@@ -24603,6 +24613,7 @@
       }
     },
     "runs": {
+      "notRun": "未行",
       "boundPluginEngineRecovery": "自运未能用法器引擎而行。展开错误详情，可察其故。",
       "boundPluginEngineSshRecovery": "SSH 差事须循其原用引擎。欲用法器引擎，宜系自运于相容之非 SSH 差事。",
       "boundPluginEngineSelectionLocationRecovery": "所选法器引擎之所在不可行此自运。宜于自运模型设定中择可用电脑之引擎。",
@@ -24622,6 +24633,7 @@
         "attemptedDevice": "拟行之机：{{id}}"
       },
       "status": {
+        "missed": "已误",
         "running": "方行",
         "success": "成",
         "failed": "未成",

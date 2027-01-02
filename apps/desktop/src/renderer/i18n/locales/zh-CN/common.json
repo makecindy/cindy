@@ -21293,6 +21293,7 @@
       "waitingNetworkToast": "发现 {{count}} 个上次中断的任务，将在网络恢复后自动继续"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "错过了 {{time}} 的自动运行",
       "modelCatalogUnconfirmed": "暂时无法确认模型列表。已保留你选择的模型，可刷新模型列表后重试。",
       "actionScheduled": "这次操作的任务授权已失效。下一轮仍会按计划运行。",
       "actionExpired": "这次操作的任务授权已失效。请查看自动化最近一次运行的结果。",
@@ -24313,6 +24314,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "「{{name}}」到时间没有运行，通常是因为当时 Cindy 没有打开。",
+      "runNow": "现在补跑",
+      "reschedule": "改时间",
+      "drop": "不跑了",
+      "busy": "任务正忙，这次没有补跑。等它空下来再试。",
+      "newTime": "新的运行时间",
+      "save": "保存"
+    },
     "piModelSelection": {
       "smallerContextWindow": "Pi 模型选择需要确认，因为目标上下文窗口更小",
       "highContextUsage": "Pi 模型选择被拦下，因为当前任务已使用大部分上下文窗口。请压缩上下文后重试。",
@@ -24603,6 +24613,7 @@
       }
     },
     "runs": {
+      "notRun": "没有运行",
       "boundPluginEngineRecovery": "自动化未能使用插件引擎运行。展开错误详情查看原因。",
       "boundPluginEngineSshRecovery": "SSH 任务必须沿用当前引擎。要使用插件引擎，请将自动化绑定到兼容的非 SSH 任务。",
       "boundPluginEngineSelectionLocationRecovery": "所选插件引擎的位置不支持运行此自动化。请在自动化的模型设置中选择受支持电脑上的引擎。",
@@ -24622,6 +24633,7 @@
         "attemptedDevice": "尝试执行电脑：{{id}}"
       },
       "status": {
+        "missed": "错过",
         "running": "运行中",
         "success": "成功",
         "failed": "失败",

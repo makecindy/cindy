@@ -21638,6 +21638,7 @@
       "waitingNetworkToast": "Se encontraron {{count}} tarea(s) interrumpida(s); continuarán automáticamente al volver la red"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "Se perdió la ejecución automática del {{time}}",
       "modelCatalogUnconfirmed": "No se ha podido confirmar la lista de modelos. Se ha conservado el modelo seleccionado. Actualiza la lista de modelos y vuelve a intentarlo.",
       "actionScheduled": "La autorización para esta acción caducó. La próxima ejecución sigue programada.",
       "actionExpired": "La autorización de la tarea para esta acción ha caducado. Consulta la última ejecución de la automatización.",
@@ -24801,6 +24802,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "«{{name}}» no se ejecutó a su hora, normalmente porque Cindy no estaba abierto.",
+      "runNow": "Ejecutar ahora",
+      "reschedule": "Cambiar hora",
+      "drop": "No ejecutar",
+      "busy": "La tarea está ocupada y la ejecución no ha empezado. Inténtalo de nuevo cuando termine.",
+      "newTime": "Nueva hora de ejecución",
+      "save": "Guardar"
+    },
     "piModelSelection": {
       "smallerContextWindow": "La selección del modelo de Pi requiere confirmación porque su ventana de contexto es más pequeña",
       "highContextUsage": "La selección del modelo de Pi se bloqueó porque esta tarea ya está usando la mayor parte de su ventana de contexto. Compacta el contexto y vuelve a intentarlo.",
@@ -25091,6 +25101,7 @@
       }
     },
     "runs": {
+      "notRun": "No se ejecutó",
       "boundPluginEngineRecovery": "La automatización no pudo ejecutarse con el motor de complemento. Abre los detalles del error para consultar el motivo.",
       "boundPluginEngineSshRecovery": "Las tareas SSH deben mantener su motor actual. Para usar un motor de complemento, vincula la automatización a una tarea compatible que no use SSH.",
       "boundPluginEngineSelectionLocationRecovery": "La automatización no puede ejecutarse en la ubicación del motor de complemento seleccionado. En los ajustes del modelo de la automatización, elige un motor en un equipo compatible.",
@@ -25110,6 +25121,7 @@
         "attemptedDevice": "Equipo donde se intentó ejecutar: {{id}}"
       },
       "status": {
+        "missed": "Perdida",
         "running": "En ejecución",
         "success": "Éxito",
         "failed": "Fallida",

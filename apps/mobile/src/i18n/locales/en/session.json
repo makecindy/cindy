@@ -178,6 +178,12 @@
     "runAgain": "The last run is unconfirmed. Running again could start a duplicate. Continue?"
   },
   "failedScheduleNotice": {
+    "missedOnce": "Missed the automatic run on {{time}}",
+    "missedOnceDetail": "“{{name}}” did not run on time, usually because Cindy was not open.",
+    "missedOnceRun": "Run it now",
+    "missedOnceReschedule": "Change time",
+    "missedOnceDrop": "Skip it",
+    "missedOnceBusy": "The session is busy, so this run did not start. Try again when it is free.",
     "modelCatalogUnconfirmed": "The model list could not be confirmed. Your selected model has been kept. Refresh the model list and try again.",
     "actionScheduled": "Authorization expired for this action. The next run is still scheduled.",
     "actionExpired": "Session authorization expired for this action. Check the latest automation run.",

@@ -144,6 +144,7 @@
       "session": "任务 {{id}}",
       "unknownTime": "未知时间",
       "status": {
+        "missed": "错过",
         "running": "运行中",
         "success": "成功",
         "failed": "失败",

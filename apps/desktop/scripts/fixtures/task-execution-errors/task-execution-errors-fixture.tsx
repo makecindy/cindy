@@ -147,6 +147,10 @@ function Fixture({ kind }: { kind: string }) {
         <ErrorMessageCard message={error} onDiagnose={onDiagnose} />
       ) : kind === 'subagent' ? (
         <SubagentErrorNotice rawError={error} onDiagnose={onDiagnose} />
+      ) : kind.startsWith('missed-once') ? (
+        <UnreadFailedScheduleBanner dataOwnerId="fixture-owner" sessionId="fixture-task"
+          latestFailedRun={{ runId: 'once-missed-fixture', scheduleId: 'fixture-once', scheduleName: '每周数据检查',
+            firedAt: new Date(2026, 11, 29, 15, 5).getTime(), errorMsg: '[SCHEDULE_ONCE_MISSED] raw detail' }} />
       ) : (
         <UnreadFailedScheduleBanner dataOwnerId="fixture-owner" sessionId="fixture-task"
           latestFailedRun={{ runId: 'fixture-run', firedAt: 1, errorMsg: kind === 'pr-dns' ? 'lookup api.github.com: no such host'
@@ -172,6 +176,12 @@ void mountPage({
       onChanged: subscription('ghostsChanged'),
     },
     maker: {
+      schedule: {
+        update: async (id: string, patch: { cronExpr: string }) => {
+          document.documentElement.dataset.missedAnswer = `${id} ${patch.cronExpr}`;
+          return { id, ...patch, status: 'active' };
+        },
+      },
       listPluginEngines: async () => [boundEngine],
       onPluginEnginesChanged: subscription('pluginEnginesChanged'),
       codexRuntimeRouteGet: async () => ({ authInjection: 'env-key' }),

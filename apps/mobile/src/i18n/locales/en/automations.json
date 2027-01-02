@@ -144,6 +144,7 @@
       "session": "Session {{id}}",
       "unknownTime": "Unknown time",
       "status": {
+        "missed": "Missed",
         "running": "Running",
         "success": "Succeeded",
         "failed": "Failed",

@@ -9,6 +9,7 @@ import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { cn } from '@/lib/utils';
 import {
   classifyScheduleFailureReason,
+  isMissedOnceRunId,
   localizeScheduleSubscriptionError,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
@@ -19,6 +20,7 @@ import {
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { usePluginInPlace } from '@/features/plugin/lib/pluginInPlace';
 import { openAutomationAiResolve } from '@/features/scheduler/lib/automationAiResolve';
+import { MissedOnceActions } from '@/features/scheduler/components/MissedOnceActions';
 import {
   compareFailedScheduleRuns,
   dismissScheduleFailure,
@@ -32,6 +34,7 @@ interface BannerProps {
   sessionId: string;
   latestFailedRun: FailedScheduleRunSnapshot;
   remote?: boolean;
+  deviceId?: string | null;
   allowAiResolve?: boolean;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   className?: string;
@@ -39,10 +42,30 @@ interface BannerProps {
 }
 
 export function UnreadFailedScheduleBanner(props: BannerProps) {
+  if (isMissedOnceRunId(props.latestFailedRun.runId)) return <MissedOnceNotice {...props} />;
   return (
     <FailedScheduleNotice
       key={JSON.stringify([props.dataOwnerId, props.sessionId, props.latestFailedRun])}
       {...props}
+    />
+  );
+}
+
+function MissedOnceNotice({ latestFailedRun: run, deviceId, className, style }: BannerProps) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n?.resolvedLanguage ?? i18n?.language;
+  return (
+    <ErrorNotice
+      key={run.runId}
+      className={cn('mx-auto', className)}
+      style={style}
+      tone="warning"
+      data-testid="missed-once-schedule-banner"
+      message={t('chat.unreadFailedScheduleBanner.missedOnce', scheduleFailureMessageParams(run, locale))}
+      description={run.scheduleName ? t('scheduler.missedOnce.detail', { name: run.scheduleName }) : undefined}
+      actions={run.scheduleId && (
+        <MissedOnceActions scheduleId={run.scheduleId} runId={run.runId} plannedAt={run.firedAt} deviceId={deviceId} />
+      )}
     />
   );
 }
