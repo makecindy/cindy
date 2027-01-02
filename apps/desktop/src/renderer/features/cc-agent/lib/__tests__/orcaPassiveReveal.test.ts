@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  shouldRequestPassiveWorkersOpen,
   shouldRevealOrcaWorkersAfterPaint,
   shouldRevealOrcaWorkersBeforeFirstPaint,
 } from '../orcaPassiveReveal';
@@ -75,4 +76,12 @@ describe('orca passive workers reveal decisions', () => {
       }),
     ).toBe(false);
   });
+});
+
+it.each([true, false])('requests a passive open for a detached sidebar without a record (first frame %s)', firstFrame => {
+  expect(shouldRequestPassiveWorkersOpen({ detached: true, firstFrame, collapsedRecord: null })).toBe(true);
+  expect(shouldRequestPassiveWorkersOpen({ detached: false, firstFrame, collapsedRecord: null })).toBe(!firstFrame);
+  for (const collapsedRecord of [true, false]) {
+    expect(shouldRequestPassiveWorkersOpen({ detached: true, firstFrame, collapsedRecord })).toBe(false);
+  }
 });

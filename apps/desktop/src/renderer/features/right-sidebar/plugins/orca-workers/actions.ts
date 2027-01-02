@@ -6,6 +6,7 @@ import {
   patchTabState,
   setActiveTab,
 } from '../../store';
+import { captureSidebarSelection, requestRevealSessionTab } from '../../globalTabs';
 import { requestRightSidebarVisibility } from '../../lib/sidebarCommands';
 import { routeSidebarCommand } from '../../lib/detachedSidebarRouting';
 import {
@@ -102,34 +103,48 @@ async function routeDetachedOrcaWorkersCommand(
 async function ensureOrcaWorkersTabLocal(
   leadSessionId: string,
   opts: OrcaWorkersTabOptions,
-): Promise<void> {
+  selectionCurrent: () => boolean,
+): Promise<boolean> {
+  if (opts.focusTab && !selectionCurrent()) return false;
   await ensureHydrated(leadSessionId);
+  if (opts.focusTab && !selectionCurrent()) return false;
+  const revealIfCurrent = (id: string) => {
+    if (!opts.focusTab) return true;
+    if (!selectionCurrent() || getBucket(leadSessionId).activeTabId !== id) return false;
+    requestRevealSessionTab(leadSessionId, id);
+    return true;
+  };
   const bucket = getBucket(leadSessionId);
   const existing = bucket.tabs.find((candidate) => candidate.kind === 'orca-workers');
   if (existing) {
     if (opts.focusWorkerSessionId !== undefined || opts.searchJump !== undefined) {
       await patchTabState(leadSessionId, existing.id, (state) => withWorkerOpenIntent(state, opts));
     }
+    if (opts.focusTab && !selectionCurrent()) return false;
     if (opts.focusTab && bucket.activeTabId !== existing.id) {
       await setActiveTab(leadSessionId, existing.id);
     }
-    return;
+    return revealIfCurrent(existing.id);
   }
 
-  await addTab(leadSessionId, 'orca-workers', withWorkerOpenIntent({}, opts));
+  const created = await addTab(leadSessionId, 'orca-workers', withWorkerOpenIntent({}, opts), {
+    activate: opts.focusTab === true || bucket.tabs.length === 0,
+  });
+  return revealIfCurrent(created.id);
 }
 
 export async function ensureOrcaWorkersTab(
   leadSessionId: string,
   opts: OrcaWorkersTabOptions = {},
 ): Promise<void> {
+  const selectionCurrent = captureSidebarSelection();
   const routeResult = await routeDetachedOrcaWorkersCommand(
     leadSessionId,
     opts,
     opts.focusTab === true,
   );
   if (routeResult !== 'attached') return;
-  await ensureOrcaWorkersTabLocal(leadSessionId, opts);
+  await ensureOrcaWorkersTabLocal(leadSessionId, opts, selectionCurrent);
 }
 
 export async function revealOrcaWorkersTab(
@@ -137,9 +152,10 @@ export async function revealOrcaWorkersTab(
   opts: OrcaWorkersTabOptions = {},
 ): Promise<RsbWindowCommandRouteResult> {
   const revealOpts = { ...opts, focusTab: true };
+  const selectionCurrent = captureSidebarSelection();
   const routeResult = await routeDetachedOrcaWorkersCommand(leadSessionId, revealOpts, true);
   if (routeResult === 'attached') {
-    await ensureOrcaWorkersTabLocal(leadSessionId, revealOpts);
+    if (!await ensureOrcaWorkersTabLocal(leadSessionId, revealOpts, selectionCurrent)) return routeResult;
   } else if (routeResult !== 'routed') {
     return routeResult;
   }

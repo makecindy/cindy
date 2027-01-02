@@ -273,6 +273,87 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(animated).toEqual([false, undefined]);
   });
 
+  it('routes reveal-session-tab to the detached sidebar when opening a companion DM or group topic', async () => {
+    mocks.detached = true;
+    const sendCommand = vi.fn(async () => 'queued' as const);
+    Object.assign(window.electronAPI, { rightSidebarWindow: { sendCommand } });
+
+    const dmTabId = await openDmThreadTab({
+      botId: 'bot-b',
+      rootSessionId: 'dm-b',
+      rootClientId: 'root-1',
+    });
+    expect(dmTabId).toBeTruthy();
+    expect(sendCommand).toHaveBeenCalledWith({
+      command: { type: 'reveal-session-tab', sessionId: 'dm-b', tabId: dmTabId },
+      allowOpen: true,
+      userInitiated: true,
+    });
+    expect(mocks.visibilityRequests).toEqual([]);
+
+    const groupTabId = await openGroupThreadTab({ groupId: 'g-1', rootId: 'r-1' });
+    expect(sendCommand).toHaveBeenLastCalledWith({
+      command: { type: 'reveal-session-tab', sessionId: botGroupSidebarSessionId('g-1'), tabId: groupTabId },
+      allowOpen: true,
+      userInitiated: true,
+    });
+  });
+
+  it('logs a sanitized diagnostic code and falls back when detached topic command routing fails', async () => {
+    mocks.detached = true;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const sendCommand = vi.fn()
+        .mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', 'secret-dm-topic-body'))
+        .mockRejectedValueOnce(new Error('raw-secret-group-detail'));
+      Object.assign(window.electronAPI, { rightSidebarWindow: { sendCommand } });
+
+      const globalTab = addGlobalPluginTab('inst-global');
+      expect(globalTab).toBeTruthy();
+      setActiveGlobalTabId(globalTab!.id);
+
+      await openDmThreadTab({
+        botId: 'bot-b',
+        rootSessionId: 'dm-timeout',
+        rootClientId: 'root-timeout',
+      });
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(mocks.visibilityRequests).toEqual([{ visibility: 'open', sessionId: 'dm-timeout' }]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[warn] [rightSidebar.openTopicTab]',
+        'topic open detached route failed',
+        {
+          operation: 'revealTopicTabInHost',
+          stage: 'route-command',
+          code: 'PRECONDITION_FAILED',
+        },
+      );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('secret-dm-topic-body');
+
+      warnSpy.mockClear();
+      mocks.visibilityRequests.length = 0;
+      setActiveGlobalTabId(globalTab!.id);
+
+      await openGroupThreadTab({ groupId: 'g-fail', rootId: 'r-fail' });
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(mocks.visibilityRequests).toEqual([
+        { visibility: 'open', sessionId: botGroupSidebarSessionId('g-fail') },
+      ]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[warn] [rightSidebar.openTopicTab]',
+        'topic open detached route failed',
+        {
+          operation: 'revealTopicTabInHost',
+          stage: 'route-command',
+          code: 'DETACHED_TOPIC_ROUTE_FAILED',
+        },
+      );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('raw-secret-group-detail');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('hands a simultaneous detached open to the winning window instead of hosting a second copy', async () => {
     mocks.inSidebarWindow = true;
     mocks.inSidebarTabWindow = true;

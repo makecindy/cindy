@@ -82,6 +82,12 @@ import {
 } from '../openBotGlanceTab';
 import * as rightSidebarStore from '../../store';
 import {
+  __resetGlobalTabsForTest,
+  addGlobalPluginTab,
+  getActiveGlobalTabId,
+  setActiveSidebarSessionId,
+} from '../../globalTabs';
+import {
   __resetTabGroupsForTest,
   DEFAULT_TAB_GROUP,
   getGroupActiveTabId,
@@ -99,8 +105,45 @@ describe('openBotGlanceTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.buckets.clear();
+    __resetGlobalTabsForTest();
     __resetSidebarTabWindowsStateForTest();
     __resetTabGroupsForTest();
+  });
+
+  it.each([true, false])('targets only the destination selection for a partner open (explicit=%s)', async userInitiated => {
+    const { setActiveGlobalTabId } = await vi.importActual<typeof import('../../globalTabs')>('../../globalTabs');
+    const activate = (id: string) => setActiveSidebarSessionId(id, { restoreSelection: true });
+    const previous = addGlobalPluginTab('calendar')!;
+    const destination = addGlobalPluginTab('mail')!;
+    activate('partner-b');
+    setActiveGlobalTabId(destination.id);
+    activate('partner-a');
+    setActiveGlobalTabId(previous.id);
+    const open = openBotGlanceTab({ sessionId: 'partner-b', bot, selectedTaskId: 'task-b', userInitiated });
+    expect(getActiveGlobalTabId()).toBe(previous.id);
+    activate('partner-b');
+    await open;
+    expect(getActiveGlobalTabId()).toBe(userInitiated ? null : destination.id);
+    expect(getOrCreateBucket('partner-b').tabs[0]?.state).toMatchObject({ selectedTaskId: 'task-b' });
+    activate('partner-a');
+    expect(getActiveGlobalTabId()).toBe(previous.id);
+  });
+
+  it.each([true, false])('only a targeted partner open supersedes a homepage selection (explicit=%s)', async userInitiated => {
+    const { setActiveGlobalTabId } = await vi.importActual<typeof import('../../globalTabs')>('../../globalTabs');
+    const activate = (id: string | null) => setActiveSidebarSessionId(id, { restoreSelection: true });
+    const previous = addGlobalPluginTab('notes')!;
+    const home = addGlobalPluginTab('home')!;
+    activate('other');
+    setActiveGlobalTabId(previous.id);
+    activate(null);
+    setActiveGlobalTabId(home.id);
+    await openBotGlanceTab({ sessionId: 'target', bot, selectedTaskId: 'nested', userInitiated });
+    activate('target');
+    expect(getActiveGlobalTabId()).toBe(userInitiated ? null : home.id);
+    expect(getOrCreateBucket('target').tabs[0]?.state).toMatchObject({ selectedTaskId: 'nested' });
+    activate('other');
+    expect(getActiveGlobalTabId()).toBe(previous.id);
   });
 
   it('keeps the latest partner visible when the previous overview finishes loading', async () => {

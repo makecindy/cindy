@@ -306,9 +306,23 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(sessionViewSource).toContain('passiveOrcaWorkersRevealSessionRef.current = sessionId;');
     expect(sessionViewSource).toContain('const focusWorkerSessionId = hasExplicitOrcaWorkersReveal');
     expect(sessionViewSource).toContain(': null;');
-    expect(sessionViewSource).toContain(
-      '...(shouldFirstFrameRevealOrcaWorkers ? { animate: false } : {}),',
-    );
+    expect(sessionViewSource).toContain(`if (!hasExplicitOrcaWorkersReveal) {
+        if (shouldRevealForMissingCollapsedRecord) {
+          const windowState = await ensureRsbWindowStateLoaded();
+          if (cancelled) return;
+          passiveOrcaWorkersRevealSessionRef.current = sessionId;
+          if (shouldRequestPassiveWorkersOpen({
+            detached: windowState.detached,
+            firstFrame: shouldFirstFrameRevealOrcaWorkers,
+            collapsedRecord: readPanelCollapsedRecord('right-tabs', { sessionId, partnerScope: isPartnerSidebar }),
+          })) {
+            requestRightSidebarVisibility('open', { sessionId, partnerScope: isPartnerSidebar, userInitiated: false });
+          }
+        }
+        await ensureOrcaWorkersTab(sessionId);
+        return;
+      }
+      const routeResult = await revealOrcaWorkersTab(sessionId,`);
     expect(sessionViewSource).not.toContain(
       '...(shouldRevealForMissingCollapsedRecord ? { animate: false } : {}),',
     );

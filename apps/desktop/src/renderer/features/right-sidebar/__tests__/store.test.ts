@@ -1422,6 +1422,63 @@ describe('cross-renderer sync for popped-out tabs', () => {
     await store.ensureHydrated(sessionId);
   }
 
+  it('falls back when a remembered session tab has disappeared', async () => {
+    ipc.list.mockResolvedValueOnce({
+      tabs: [{ id: 'files', kind: 'file-browser', state: {} }],
+      activeTabId: 'missing',
+    });
+    await store.ensureHydrated('s1');
+    expect(store.getBucket('s1').activeTabId).toBe('files');
+  });
+
+  it('restores missing rows without overwriting a tab opened during hydration', async () => {
+    let complete!: () => void;
+    ipc.list.mockReturnValueOnce(new Promise(resolve => {
+      complete = () => resolve({
+        tabs: [{ id: 'team', kind: 'orca-workers', state: {} }],
+        activeTabId: 'team',
+      });
+    }));
+    const pending = store.ensureHydrated('s1');
+    const files = await store.addTab('s1', 'file-browser', {});
+    complete();
+    await pending;
+    expect(store.getBucket('s1').tabs.map(tab => tab.id)).toEqual(['team', files.id]);
+    expect(store.getBucket('s1').activeTabId).toBe(files.id);
+  });
+
+  it('keeps a user selection made while a refresh is pending and ignores passive collaboration focus', async () => {
+    await hydrateTwoTabs();
+    const snapshot = {
+      tabs: [...store.getBucket('s1').tabs, { id: 'team', kind: 'orca-workers', state: {} }],
+      activeTabId: 'team',
+    };
+    let resolveList!: () => void;
+    ipc.list.mockReturnValueOnce(new Promise(resolve => { resolveList = () => resolve(snapshot); }));
+    const refresh = store.refreshSessionFromDb('s1');
+    await store.setActiveTab('s1', 'tab-web');
+    resolveList();
+    await refresh;
+    expect(store.getBucket('s1').activeTabId).toBe('tab-web');
+    ipc.list.mockResolvedValueOnce(snapshot);
+    await store.refreshSessionFromDb('s1');
+    expect(store.getBucket('s1').tabs).toHaveLength(3);
+    expect(store.getBucket('s1').activeTabId).toBe('tab-web');
+  });
+
+  it('does not persist an older optimistic selection after the user switched tabs', async () => {
+    await hydrateTwoTabs();
+    let finish!: () => void;
+    ipc.upsert.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    const creating = store.addTab('s1', 'orca-workers', {});
+    await store.setActiveTab('s1', 'tab-web');
+    finish();
+    await creating;
+    expect(store.getBucket('s1').activeTabId).toBe('tab-web');
+    expect(ipc.setActive).toHaveBeenCalledTimes(1);
+    expect(ipc.setActive).toHaveBeenCalledWith({ sessionId: 's1', id: 'tab-web' });
+  });
+
   it('merges a DB refresh: hosted tabs stay local, popped tabs take DB, foreign adds/removes apply', async () => {
     await hydrateTwoTabs();
     popped.__setSidebarTabWindowsStateForTest({ 'tab-web': { windowId: 'w1', sessionId: 's1', open: true } });

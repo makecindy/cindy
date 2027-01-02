@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: () => null }));
+vi.mock('../globalTabs', () => ({
+  captureSidebarSelection: vi.fn<() => () => boolean>(() => () => true),
+  requestRevealSessionTab: vi.fn(),
+}));
 vi.mock('../store', () => ({
   addOrFocusSingletonTab: vi.fn(),
   ensureHydrated: vi.fn(),
@@ -10,6 +14,7 @@ vi.mock('./detachedSidebarRouting', () => ({ routeSidebarCommand: vi.fn() }));
 vi.mock('./sidebarCommands', () => ({ requestRightSidebarVisibility: vi.fn() }));
 import { readMailPreview, openMailPreview, openMailCard } from './mailPreview';
 import { trackGhostCardFormDelivery, releaseGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
+import { captureSidebarSelection, requestRevealSessionTab } from '../globalTabs';
 import { addOrFocusSingletonTab, ensureHydrated, patchTabState } from '../store';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
@@ -89,7 +94,31 @@ it.each(['link', 'card'] as const)('keeps the %s entry in the same sidebar and w
   const state = kind === 'link' ? { url: 'https://mail.example.test/draft' } : { url: '', callId: 'saved-card' };
   expect(addOrFocusSingletonTab).toHaveBeenCalledWith(sessionId, 'mail-preview', state);
   expect(vi.mocked(patchTabState).mock.calls[0][1]).toBe('same-mail-tab');
+  expect(requestRevealSessionTab).toHaveBeenCalledExactlyOnceWith(sessionId, 'same-mail-tab');
   expect(requestRightSidebarVisibility).toHaveBeenCalledWith('open', { sessionId });
+});
+
+it.each(['link', 'card'] as const)('skips revealing %s when selection changes during async routing or target is stale', async kind => {
+  const sessionId = 'stale-mail-' + kind;
+  let current = true;
+  const route = Promise.withResolvers<'attached'>();
+  vi.mocked(captureSidebarSelection).mockReturnValueOnce(() => current);
+  vi.mocked(routeSidebarCommand).mockReturnValueOnce(route.promise);
+  vi.mocked(addOrFocusSingletonTab).mockResolvedValue({ id: 'mail-tab' } as never);
+
+  const pending = kind === 'link'
+    ? openMailPreview(sessionId, 'https://mail.example.test/late')
+    : openMailCard(sessionId, 'late-card');
+  current = false;
+  route.resolve('attached');
+  await pending;
+  expect(requestRevealSessionTab).not.toHaveBeenCalled();
+
+  vi.mocked(routeSidebarCommand).mockResolvedValueOnce('attached');
+  await (kind === 'link'
+    ? openMailPreview(sessionId, 'https://mail.example.test/other', { isTargetCurrent: () => false })
+    : openMailCard(sessionId, 'other-card', { isTargetCurrent: () => false }));
+  expect(requestRevealSessionTab).not.toHaveBeenCalled();
 });
 it('waits before a visible draft read, keeps background reads inert and retains failed edits', async () => {
   const sessionId = 'pending-read', invoke = remote({ supported: true, message: mail, draftCallId: 'saved-card' });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RsbWindowCommand } from '../../../shared/rightSidebarWindow';
 import { useTranslation } from 'react-i18next';
 import { PanelRight } from 'lucide-react';
 
@@ -50,6 +51,13 @@ interface SidebarWindowContext {
   available: boolean;
 }
 
+function waitsForSelection(command: RsbWindowCommand): boolean {
+  if (command.type === 'close-orca-workers-tab') return false;
+  if (command.type === 'ensure-orca-workers-tab') return command.focusTab === true;
+  if (command.type === 'open-subagents-tab') return command.focusTab !== false;
+  return true;
+}
+
 export function SidebarWindowLayout() {
   const { t } = useTranslation();
   const { setDisplayLocale } = useLocale();
@@ -77,7 +85,16 @@ export function SidebarWindowLayout() {
   const isMac = window.electronAPI?.platform === 'darwin';
   const [ctx, setContextState] = useState<SidebarWindowContext | null>(null);
   const contextRef = useRef<SidebarWindowContext | null>(null);
+  const restoredRevision = useRef<number | null>(null);
+  const hostRevision = useRef(0);
+  const [renderedHostRevision, setRenderedHostRevision] = useState(0);
   const setCtx = useCallback((next: SidebarWindowContext | null) => {
+    const previous = contextRef.current;
+    if ((previous?.available ? previous.sessionId : null) !== (next?.available ? next.sessionId : null)) {
+      hostRevision.current += 1;
+      setRenderedHostRevision(hostRevision.current);
+      restoredRevision.current = null;
+    }
     contextRef.current = next;
     setContextState(next);
   }, []);
@@ -92,7 +109,9 @@ export function SidebarWindowLayout() {
     setActiveNamedView(getGlobalTabs().some(tab => tab.id === id &&
       Boolean((tab.state as PluginViewTabState | null)?.resourceViewId)));
   }, []);
-  const [windowVisible, setWindowVisible] = useState(false);
+  const [visibleRevision, setVisibleRevision] = useState<number | null>(null);
+  const windowVisible = visibleRevision !== null;
+  const pendingViews = useRef<Array<{ command: RsbWindowCommand; run: () => void }>>([]);
   useDeviceLinkRemoteProjects(windowVisible, 'sidebar');
   const visibilityRevisionRef = useRef(0);
   const contextRevisionRef = useRef(0);
@@ -165,19 +184,19 @@ export function SidebarWindowLayout() {
         .then((next) => {
           if (cancelled || visibilityRevisionRef.current !== revision) return;
           if (contextRevisionRef.current === contextRevision) setCtx(next);
-          setWindowVisible(true);
+          setVisibleRevision(revision);
         })
         .catch((err) => {
           if (cancelled || visibilityRevisionRef.current !== revision) return;
           log.warn('refresh context on show failed', { err, attempt });
           if (contextRevisionRef.current !== contextRevision) {
-            setWindowVisible(true);
+            setVisibleRevision(revision);
             return;
           }
           const delay = SIDEBAR_CONTEXT_REFRESH_RETRY_DELAYS_MS[attempt];
           if (delay === undefined) {
             setCtx(null);
-            setWindowVisible(true);
+            setVisibleRevision(revision);
             return;
           }
           retryTimer = setTimeout(() => {
@@ -189,10 +208,11 @@ export function SidebarWindowLayout() {
 
     const offVisibility = window.electronAPI.rightSidebarWindow.onVisibilityChanged((payload) => {
       const revision = ++visibilityRevisionRef.current;
+      pendingViews.current = [];
       if (!payload.visible) {
         needsActiveTurnSyncOnShowRef.current = true;
         clearRetryTimer();
-        setWindowVisible(false);
+        setVisibleRevision(null);
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         setWindowChromeRevision((revision) => revision + 1);
       } else {
@@ -202,7 +222,7 @@ export function SidebarWindowLayout() {
           makerChatStore.syncActiveTurnsFromMain();
         }
         clearRetryTimer();
-        setWindowVisible(false);
+        setVisibleRevision(null);
         const contextRevision = contextRevisionRef.current;
         refreshForRevision(revision, contextRevision, 0);
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -220,8 +240,12 @@ export function SidebarWindowLayout() {
   const interactiveSessionId = windowVisible ? sessionId : null;
 
   useEffect(() => {
-    setActiveSidebarSessionId(interactiveSessionId);
-  }, [interactiveSessionId]);
+    if (visibleRevision !== null && (visibleRevision !== visibilityRevisionRef.current || renderedHostRevision !== hostRevision.current)) return;
+    setActiveSidebarSessionId(interactiveSessionId, { restoreSelection: true });
+    restoredRevision.current = visibleRevision;
+    if (visibleRevision === null) return;
+    for (const { run } of pendingViews.current.splice(0)) run();
+  }, [renderedHostRevision, interactiveSessionId, visibleRevision]);
   useEffect(() => () => setActiveSidebarSessionId(undefined), []);
 
   useEffect(() => {
@@ -238,15 +262,41 @@ export function SidebarWindowLayout() {
 
   useEffect(() => {
     let mounted = true;
-    const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
+    const runCommand = (cmd: RsbWindowCommand) => {
+      if (!mounted) return;
       const visibilityRevision = visibilityRevisionRef.current;
       void settleSidebarCommand(cmd, executeSidebarCommand(cmd, undefined, (targetSessionId) =>
         mounted && visibilityRevisionRef.current === visibilityRevision &&
         contextRef.current?.available === true && contextRef.current.sessionId === targetSessionId))
         .catch((err) => log.warn('sidebar command failed', err));
+    };
+    const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
+      if (!mounted) return;
+      if (cmd.type === 'close-orca-workers-tab') {
+        pendingViews.current = pendingViews.current.filter(({ command }) =>
+          command.type !== 'ensure-orca-workers-tab' || command.sessionId !== cmd.sessionId);
+      }
+      const revision = visibilityRevisionRef.current;
+      const target = cmd.type === 'open-plugin-view' ? null
+        : cmd.type === 'open-turn-review' ? cmd.hostSessionId ?? cmd.sessionId : cmd.sessionId;
+      const host = hostRevision.current;
+      const matchesHost = contextRef.current?.available && contextRef.current.sessionId === target;
+      if (waitsForSelection(cmd) && (revision !== 0 || !target) && restoredRevision.current !== revision) {
+        const run = () => {
+          if (revision !== visibilityRevisionRef.current) return;
+          if (target && (!contextRef.current?.available || contextRef.current.sessionId !== target)) return;
+          if (matchesHost && host !== hostRevision.current) return;
+          runCommand(cmd);
+        };
+        pendingViews.current.push({ command: cmd, run });
+        return;
+      }
+      if (revision && target && waitsForSelection(cmd) && !matchesHost) return;
+      runCommand(cmd);
     });
     return () => {
       mounted = false;
+      pendingViews.current = [];
       off();
     };
   }, []);

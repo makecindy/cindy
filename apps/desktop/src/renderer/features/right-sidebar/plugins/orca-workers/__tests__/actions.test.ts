@@ -16,6 +16,15 @@ import {
   _resetSidebarCommandsForTests,
   onRequestRightSidebarVisibility,
 } from '../../../lib/sidebarCommands';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import {
+  __resetGlobalTabsForTest,
+  addGlobalPluginTab,
+  getActiveGlobalTabId,
+  setActiveGlobalTabId,
+  setActiveSidebarSessionId,
+  subscribeRevealSessionTab,
+} from '../../../globalTabs';
 import { _resetStore, addTab, getBucket, setActiveTab } from '../../../store';
 import {
   clearOrcaWorkersSelectionIntent,
@@ -61,6 +70,27 @@ function installElectronApi(): void {
 }
 
 describe('orca-workers tab actions', () => {
+  it('registers missing workers in the background and restores different selections across sessions', async () => {
+    const requests: string[] = [];
+    const stop = onRequestRightSidebarVisibility(visibility => { requests.push(visibility); });
+    try {
+      const review = await addTab('a', 'review', {});
+      await ensureOrcaWorkersTab('a');
+      await ensureOrcaWorkersTab('b');
+      const workers = getBucket('b').tabs[0];
+      expect(workers?.kind).toBe('orca-workers');
+      await ensureOrcaWorkersTab('a');
+      expect(getBucket('a').activeTabId).toBe(review.id);
+      expect(getBucket('b').activeTabId).toBe(workers?.id);
+      expect(requests).toEqual([]);
+      await revealOrcaWorkersTab('a');
+      expect(getBucket('a').activeTabId).toBe(getBucket('a').tabs[1]?.id);
+      expect(requests).toEqual(['open']);
+    } finally {
+      stop();
+    }
+  });
+
   beforeEach(() => {
     _resetStore();
     _resetSidebarCommandsForTests();
@@ -92,6 +122,52 @@ describe('orca-workers tab actions', () => {
     expect(tabsIpc.setActive).not.toHaveBeenCalled();
     off();
   });
+
+  it.each(['unchanged', 'plugin', 'round trip', 'session', 'generation', 'created'])(
+    'respects newer selections during team activation (%s)', async scenario => {
+      __resetGlobalTabsForTest();
+      setDataOwnerGeneration('owner', 1);
+      const activate = (id: string) => setActiveSidebarSessionId(id, { restoreSelection: true });
+      const first = addGlobalPluginTab('first')!;
+      const latest = addGlobalPluginTab('latest')!;
+      activate('s1');
+      setActiveGlobalTabId(first.id);
+      await addTab('s1', 'review', {});
+      if (scenario !== 'created') await ensureOrcaWorkersTab('s1');
+      const started = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<{ ok: boolean }>();
+      const ipc = scenario === 'created' ? tabsIpc.upsert : tabsIpc.setActive;
+      ipc.mockImplementationOnce(() => { started.resolve(); return pending.promise; });
+      const reveal = vi.fn(() => setActiveGlobalTabId(null));
+      const stop = subscribeRevealSessionTab(reveal);
+      const visibility = vi.fn();
+      const off = onRequestRightSidebarVisibility(visibility);
+      try {
+        const opening = revealOrcaWorkersTab('s1');
+        await started.promise;
+        if (scenario === 'session') activate('s2');
+        if (scenario === 'generation') setDataOwnerGeneration('owner', 2);
+        if (scenario !== 'unchanged' && scenario !== 'generation') setActiveGlobalTabId(latest.id);
+        if (scenario === 'round trip') setActiveGlobalTabId(first.id);
+        pending.resolve({ ok: true });
+        await opening;
+        const expected = scenario === 'unchanged' ? null : scenario === 'round trip' || scenario === 'generation' ? first.id : latest.id;
+        expect(reveal).toHaveBeenCalledTimes(scenario === 'unchanged' ? 1 : 0);
+        expect(visibility).toHaveBeenCalledTimes(scenario === 'unchanged' ? 1 : 0);
+        expect(getActiveGlobalTabId()).toBe(expected);
+        activate('away');
+        activate(scenario === 'session' ? 's2' : 's1');
+        expect(getActiveGlobalTabId()).toBe(expected);
+      } finally {
+        stop();
+        off();
+        __resetGlobalTabsForTest();
+        window.sessionStorage.clear();
+        window.localStorage.clear();
+        setDataOwnerGeneration(null, 0);
+      }
+    },
+  );
 
   it('reveal focuses the singleton collaboration tab and opens the sidebar', async () => {
     const requests: unknown[] = [];

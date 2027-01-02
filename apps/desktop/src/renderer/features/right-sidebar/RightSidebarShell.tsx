@@ -63,8 +63,10 @@ import {
 } from '@/lib/sidebarTabWindowState';
 import { getHostedTabIds } from './lib/tabHosting';
 import {
+  captureSidebarSelection,
   isGlobalTabId,
   removeGlobalTab,
+  requestRevealSessionTab,
   setActiveGlobalTabId,
   subscribeRevealSessionTab,
   useActiveGlobalTabId,
@@ -376,6 +378,9 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   useEffect(() => {
     if (soloMode || !isPrimaryGroup || !subagentsEligibilityKnown) return;
     if (!bucket.hydrated || !sessionId || bucket.activeTabId === sessionActiveTabId) return;
+    if (getBucket(sessionId) !== bucket) return;
+    const pending = bucket.tabs.find(tab => tab.id === bucket.activeTabId);
+    if (deviceLinkDeviceId === undefined && (pending?.kind === 'plugin-task' || pending?.kind === 'plugin-view')) return;
     void setActiveTab(sessionId, sessionActiveTabId).catch((err) => {
       log.error('unavailable active-tab reconciliation failed', {
         sessionId,
@@ -385,8 +390,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     });
   }, [
     sessionActiveTabId,
-    bucket.activeTabId,
-    bucket.hydrated,
+    deviceLinkDeviceId,
+    bucket,
     isPrimaryGroup,
     sessionId,
     soloMode,
@@ -489,6 +494,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
           return;
         }
       }
+      const selectionCurrent = soloMode ? null : captureSidebarSelection();
       const addOpts = soloMode
         ? {
             onOptimisticAdd: (tabId: string) => {
@@ -502,7 +508,13 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       const action = isSingleton
         ? addOrFocusSingletonTab(sessionId, kind, initialState, addOpts)
         : addTab(sessionId, kind, initialState, addOpts);
-      void action.catch((err) => {
+      void action
+        .then((tab) => {
+          if (selectionCurrent?.() && getBucket(sessionId).activeTabId === tab.id) {
+            requestRevealSessionTab(sessionId, tab.id);
+          }
+        })
+        .catch((err) => {
         toast.error(
           t(
             mapIpcErrorToI18nKey(err, {

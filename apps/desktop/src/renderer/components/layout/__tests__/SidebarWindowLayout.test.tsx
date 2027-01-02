@@ -17,6 +17,7 @@ vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell
   return <div>Plugin page</div>;
 } }));
 vi.mock('@/features/right-sidebar/globalTabs', () => ({
+  captureSidebarSelection: () => () => true,
   getGlobalTabs: () => [
     { id: 'legacy-panel', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'panel' } },
     { id: 'legacy-main', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'main' } },
@@ -47,6 +48,9 @@ vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => 
 vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost: () => null }));
 vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSidebarCommand: vi.fn() }));
 import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
+import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
+import { setActiveSidebarSessionId } from '@/features/right-sidebar/globalTabs';
+import type { RsbWindowCommand } from '../../../../shared/rightSidebarWindow';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
 import { addTab, ensureHydrated, getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -58,6 +62,127 @@ import type { SidebarTabWindowAssignmentPayload } from '../../../../shared/sideb
 import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
 
 afterEach(cleanup);
+
+async function showWithPendingContext() {
+  const subscribe = () => () => {};
+  const context = { sessionId: 'host', available: true, workdir: null, remoteHostId: null };
+  let change!: (next: Omit<typeof context, 'workdir'> & { workdir: string | null }) => void;
+  const pending = Promise.withResolvers<typeof context>();
+  let command!: (value: RsbWindowCommand) => void;
+  const getContext = vi.fn(async () => context);
+  window.electronAPI = { platform: 'darwin', rightSidebarWindow: {
+    getContext, onContextChanged(listener: typeof change) { change = listener; return subscribe(); }, onTabHandoff: subscribe,
+    rendererReady: async () => {}, presentationReady: async () => {},
+    onCommand(listener: typeof command) { command = listener; return subscribe(); },
+    onVisibilityChanged(listener: typeof h.visibility) { h.visibility = listener; return subscribe(); },
+  } } as unknown as Window['electronAPI'];
+  const execute = vi.mocked(executeSidebarCommand);
+  const restore = vi.mocked(setActiveSidebarSessionId);
+  execute.mockResolvedValue(undefined);
+  await act(async () => { render(<SidebarWindowLayout />); });
+  await act(async () => { h.visibility?.({ visible: true }); });
+  await act(async () => { h.visibility?.({ visible: false }); });
+  getContext.mockReturnValueOnce(pending.promise);
+  execute.mockClear();
+  restore.mockClear();
+  return { command, context, pending, restore, execute, change };
+}
+
+it('restores a visible new host before team selection and ignores late commands from the previous host', async () => {
+  const { command, context, pending, restore, execute, change } = await showWithPendingContext();
+  await act(async () => { h.visibility?.({ visible: true }); pending.resolve(context); });
+  const next = { ...context, sessionId: 'next' };
+  const team = { type: 'ensure-orca-workers-tab', sessionId: 'next', focusTab: true } as const;
+  const stale = { ...team, sessionId: 'host' };
+  restore.mockClear();
+  await act(async () => {
+    change(next);
+    command(stale);
+    command(team);
+    expect(execute).not.toHaveBeenCalled();
+  });
+  expect(restore).toHaveBeenCalledWith('next', { restoreSelection: true });
+  expect(restore.mock.invocationCallOrder[0]).toBeLessThan(execute.mock.invocationCallOrder[0]);
+  expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([team]);
+  await act(async () => {
+    change({ ...next, workdir: '/other' });
+    command(stale);
+    command(team);
+    expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([team, team]);
+  });
+});
+
+it('drops a queued team reveal after a visible host round trip', async () => {
+  const { command, context, pending, execute, change } = await showWithPendingContext();
+  await act(async () => { h.visibility?.({ visible: true }); pending.resolve(context); });
+  await act(async () => {
+    change({ ...context, sessionId: 'next' });
+    command({ type: 'ensure-orca-workers-tab', sessionId: 'next', focusTab: true });
+    change(context);
+    change({ ...context, sessionId: 'next' });
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it.each(['show', 'hide', 'unmount'])('restores before opening a named view and discards stale commands on %s', async action => {
+  const { command, context, pending, restore, execute } = await showWithPendingContext();
+  const view = { type: 'open-plugin-view', instanceId: 'planner', resourceViewId: 'board' } as const;
+  await act(async () => { h.visibility?.({ visible: true }); command(view); });
+  expect(execute).not.toHaveBeenCalled();
+  if (action === 'unmount') {
+    cleanup();
+    await act(async () => { pending.resolve(context); command(view); });
+    expect(execute).not.toHaveBeenCalled();
+    return;
+  }
+  const hide = action === 'hide';
+  if (hide) await act(async () => { h.visibility?.({ visible: false }); });
+  await act(async () => { pending.resolve(context); });
+  if (hide) await act(async () => { h.visibility?.({ visible: true }); });
+  expect(restore).toHaveBeenCalledWith('host', { restoreSelection: true });
+  expect(execute).toHaveBeenCalledTimes(hide ? 0 : 1);
+  if (!hide) {
+    expect(execute.mock.calls[0][0]).toEqual(view);
+    expect(restore.mock.invocationCallOrder.at(-1)!).toBeLessThan(execute.mock.invocationCallOrder[0]);
+  }
+  await act(async () => { command(view); });
+  expect(execute).toHaveBeenCalledTimes(hide ? 1 : 2);
+});
+it.each(['show', 'hide', 'unmount', 'changed host', 'new revision', 'team ended'])('orders explicit team commands after selection restoration on %s', async action => {
+  const { command, context, pending, restore, execute } = await showWithPendingContext();
+  const team = { type: 'ensure-orca-workers-tab', sessionId: 'host', focusTab: true } as const;
+  const passive = { ...team, focusTab: false };
+  const terminal = { type: 'open-terminal', sessionId: 'host' } as const;
+  await act(async () => {
+    h.visibility?.({ visible: true });
+    command(passive);
+    command(team);
+    command(terminal);
+  });
+  expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([passive]);
+  execute.mockClear();
+  if (action === 'team ended') {
+    const close = { type: 'close-orca-workers-tab', sessionId: 'host' } as const;
+    await act(async () => { command(close); pending.resolve(context); });
+    expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([close, terminal]);
+    return;
+  }
+  if (action === 'unmount') cleanup();
+  if (action === 'hide') await act(async () => { h.visibility?.({ visible: false }); });
+  if (action === 'new revision') await act(async () => { h.visibility?.({ visible: true }); });
+  await act(async () => { pending.resolve(action === 'changed host' ? { ...context, sessionId: 'other' } : context); });
+  if (action === 'hide') await act(async () => { h.visibility?.({ visible: true }); });
+  if (action !== 'show') {
+    expect(execute).not.toHaveBeenCalled();
+    return;
+  }
+  expect(restore).toHaveBeenCalledWith('host', { restoreSelection: true });
+  expect(execute.mock.calls.map(([cmd]) => cmd)).toEqual([team, terminal]);
+  expect(restore.mock.invocationCallOrder.at(-1)!).toBeLessThan(execute.mock.invocationCallOrder[0]);
+  await act(async () => { command(team); });
+  expect(execute).toHaveBeenCalledTimes(3);
+});
+
 it('shows a global page without a task and retains the hidden-window placeholder', async () => {
   const subscribe = () => () => {};
   window.electronAPI = { platform: 'darwin', rightSidebarWindow: {
@@ -636,4 +761,24 @@ it('re-syncs active turns on data owner hydration only after SidebarTabWindowLay
   } finally {
     setDataOwnerGeneration(null, 0);
   }
+});
+
+it('waits for host selection restore before executing reveal-session-tab in SidebarWindowLayout', async () => {
+  const { command, context, pending, restore, execute, change } = await showWithPendingContext();
+  const next = { ...context, sessionId: 'bot-b' };
+  const revealCmd = { type: 'reveal-session-tab', sessionId: 'bot-b', tabId: 'dm-1' } as const;
+
+  await act(async () => {
+    h.visibility?.({ visible: true });
+    command(revealCmd);
+  });
+  expect(execute).not.toHaveBeenCalled();
+
+  await act(async () => {
+    change(next);
+    pending.resolve(next);
+  });
+  expect(restore).toHaveBeenLastCalledWith('bot-b', { restoreSelection: true });
+  expect(execute).toHaveBeenCalledWith(revealCmd, undefined, expect.any(Function));
+  expect(restore.mock.invocationCallOrder.at(-1)!).toBeLessThan(execute.mock.invocationCallOrder[0]);
 });

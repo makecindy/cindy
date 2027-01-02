@@ -71,6 +71,8 @@ function stringList(raw: unknown): string[] {
 let cache: GlobalTabsSnapshot | null = null;
 let cacheOwnerKey: string | null = null;
 let activeGlobalTabId: string | null = null;
+let selectionRevision = 0;
+let unscopedSelectionOwner: ReturnType<typeof getDataOwnerGeneration> | null = null;
 let activeSidebarSessionId: string | null | undefined = undefined;
 const subscribers = new Set<() => void>();
 let storageListenerWired = false;
@@ -271,7 +273,7 @@ export function removeGlobalTab(tabId: string): void {
   const dismissed = current.dismissedInstanceIds.includes(instanceId)
     ? current.dismissedInstanceIds
     : [...current.dismissedInstanceIds, instanceId];
-  if (activeGlobalTabId === tabId) activeGlobalTabId = null;
+  if (activeGlobalTabId === tabId) setActiveGlobalTabId(null);
   persist({
     ...current,
     tabs: current.tabs.filter((candidate) => candidate.id !== tabId),
@@ -486,25 +488,114 @@ export function getActiveGlobalTabId(): string | null {
   return activeGlobalTabId;
 }
 
-export function setActiveGlobalTabId(tabId: string | null): void {
-  const next = tabId && isGlobalTabId(tabId) ? tabId : null;
+const selectionWarnings = new Map<'read' | 'write', number>();
+
+function warnSelectionStorage(operation: 'read' | 'write', error: unknown): void {
+  const now = Date.now();
+  const previous = selectionWarnings.get(operation);
+  if (previous !== undefined && now - previous < 60_000) return;
+  selectionWarnings.set(operation, now);
+  const reason = error instanceof DOMException && error.name === 'QuotaExceededError'
+    ? 'quota'
+    : error instanceof DOMException && error.name === 'SecurityError' ? 'access' : 'unknown';
+  log.warn('sidebar selection storage unavailable', { operation, reason });
+}
+
+function persistGlobalSelection(sessionId: string, tabId: string | null): void {
+  try {
+    const key = globalSelectionKey(sessionId);
+    if (tabId) window.sessionStorage.setItem(key, tabId);
+    else window.sessionStorage.removeItem(key);
+  } catch (error) {
+    warnSelectionStorage('write', error);
+  }
+}
+
+export function captureSidebarSelection(): () => boolean {
+  const revision = selectionRevision;
+  const owner = getDataOwnerGeneration();
+  return () => revision === selectionRevision && owner === getDataOwnerGeneration();
+}
+
+function applyGlobalSelection(next: string | null, unscoped = false): void {
+  selectionRevision += 1;
+  unscopedSelectionOwner = next && unscoped ? getDataOwnerGeneration() : null;
   if (next === activeGlobalTabId) return;
   activeGlobalTabId = next;
   notify();
+}
+
+export function setActiveGlobalTabId(tabId: string | null): void {
+  const next = tabId && isGlobalTabId(tabId) ? tabId : null;
+  const nextUnscopedOwner = next && !activeSidebarSessionId ? getDataOwnerGeneration() : null;
+  if (next === activeGlobalTabId && unscopedSelectionOwner === nextUnscopedOwner) return;
+  if (activeSidebarSessionId) persistGlobalSelection(activeSidebarSessionId, next);
+  applyGlobalSelection(next, !activeSidebarSessionId);
+}
+
+function readRememberedGlobalSelection(sessionId: string): string | null {
+  try {
+    return window.sessionStorage.getItem(globalSelectionKey(sessionId));
+  } catch (error) {
+    warnSelectionStorage('read', error);
+    return null;
+  }
+}
+
+export function readGlobalSelectionForSession(sessionId: string): string | null {
+  if (activeSidebarSessionId === sessionId) return activeGlobalTabId;
+  const remembered = readRememberedGlobalSelection(sessionId);
+  return remembered && isGlobalTabId(remembered) ? remembered : null;
+}
+
+export function restoreGlobalSelectionForSession(sessionId: string, tabId: string): void {
+  if (!isGlobalTabId(tabId)) return;
+  if (activeSidebarSessionId === sessionId) {
+    if (activeGlobalTabId === null) setActiveGlobalTabId(tabId);
+    return;
+  }
+  if (readRememberedGlobalSelection(sessionId) === null) persistGlobalSelection(sessionId, tabId);
+}
+
+export function isGlobalSelectionUnscoped(): boolean {
+  return activeGlobalTabId !== null && unscopedSelectionOwner === getDataOwnerGeneration();
+}
+
+export function clearGlobalSelectionForSession(sessionId: string): void {
+  persistGlobalSelection(sessionId, null);
+  if (activeSidebarSessionId === sessionId || (!activeSidebarSessionId && unscopedSelectionOwner === getDataOwnerGeneration())) {
+    applyGlobalSelection(null);
+  }
 }
 
 export function getActiveSidebarSessionId(): string | null | undefined {
   return activeSidebarSessionId;
 }
 
-export function setActiveSidebarSessionId(sessionId: string | null | undefined): void {
+function globalSelectionKey(sessionId: string): string {
+  return JSON.stringify([ownerKey(), 'sidebar-selection', sessionId]);
+}
+
+export function setActiveSidebarSessionId(
+  sessionId: string | null | undefined,
+  options?: { restoreSelection: boolean },
+): void {
+  if (activeSidebarSessionId === sessionId) return;
+  selectionRevision += 1;
   const previous = activeSidebarSessionId;
   activeSidebarSessionId = sessionId;
-  if (!previous || previous === sessionId || sidebarSessionLeaveListeners.size === 0) return;
-  queueMicrotask(() => {
+  if (previous && sidebarSessionLeaveListeners.size > 0) queueMicrotask(() => {
     if (activeSidebarSessionId === previous) return;
     for (const listener of [...sidebarSessionLeaveListeners]) listener(previous);
   });
+  if (!options?.restoreSelection || !sessionId) return;
+  let remembered = readRememberedGlobalSelection(sessionId);
+  if (remembered && !isGlobalTabId(remembered)) {
+    persistGlobalSelection(sessionId, null);
+    remembered = null;
+  }
+  if (!remembered && unscopedSelectionOwner === getDataOwnerGeneration() && getActiveGlobalTabId()) return;
+  applyGlobalSelection(remembered);
 }
 
 type SidebarSessionLeaveListener = (sessionId: string) => void;
@@ -555,6 +646,8 @@ export function __resetGlobalTabsForTest(): void {
   cache = null;
   cacheOwnerKey = null;
   activeGlobalTabId = null;
+  unscopedSelectionOwner = null;
   activeSidebarSessionId = undefined;
+  selectionWarnings.clear();
   subscribers.clear();
 }

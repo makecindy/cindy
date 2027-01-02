@@ -19,6 +19,10 @@ vi.mock('../../store', async (importOriginal) => {
   const store = await importOriginal<typeof import('../../store')>();
   return { ...store, addTab: vi.fn(store.addTab), ensureHydrated: vi.fn(store.ensureHydrated) };
 });
+vi.mock('../../globalTabs', () => ({
+  captureSidebarSelection: vi.fn<() => () => boolean>(() => () => true),
+  requestRevealSessionTab: vi.fn(),
+}));
 vi.mock('../sidebarCommands', () => ({
   requestRightSidebarVisibility: vi.fn(),
 }));
@@ -26,6 +30,7 @@ vi.mock('../detachedSidebarRouting', () => ({
   routeSidebarCommand: vi.fn(async () => 'attached'),
 }));
 
+import { captureSidebarSelection, requestRevealSessionTab } from '../../globalTabs';
 import { _resetStore, addTab, ensureHydrated, getBucket, patchTabState, reorderTabs, setActiveTab } from '../../store';
 import { __setSidebarTabWindowsStateForTest } from '@/lib/sidebarTabWindowState';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -643,4 +648,27 @@ describe('openUrlInSidebarBrowser', () => {
       expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
     },
   );
+
+  it('reveals a newly opened browser tab in attached mode and skips late reveals after selection change', async () => {
+    vi.mocked(requestRevealSessionTab).mockClear();
+    await openUrlInSidebarBrowser('attached-browser', 'https://example.com/');
+    const tabId = getBucket('attached-browser').tabs[0]!.id;
+    expect(requestRevealSessionTab).toHaveBeenCalledExactlyOnceWith('attached-browser', tabId);
+
+    vi.mocked(requestRevealSessionTab).mockClear();
+    let current = true;
+    const route = Promise.withResolvers<'attached'>();
+    vi.mocked(captureSidebarSelection).mockReturnValueOnce(() => current);
+    vi.mocked(routeSidebarCommand).mockReturnValueOnce(route.promise);
+    const pending = openUrlInSidebarBrowser('attached-browser-late', 'https://example.com/late');
+    current = false;
+    route.resolve('attached');
+    await pending;
+    expect(requestRevealSessionTab).not.toHaveBeenCalled();
+
+    await openUrlInSidebarBrowser('attached-browser-stale', 'https://example.com/stale', {
+      isRevealCurrent: () => false,
+    });
+    expect(requestRevealSessionTab).not.toHaveBeenCalled();
+  });
 });

@@ -37,8 +37,8 @@ function RightSidebarSessionIdRegistration({
 }) {
   useLayoutEffect(() => {
     declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable, partnerScope });
-    return () => declare(null);
   }, [sessionId, subagentsAvailable, initialCollapsed, writeInitialCollapsedRecord, partnerScope, declare]);
+  useLayoutEffect(() => () => declare(null), [sessionId, declare]);
   return null;
 }
 

@@ -6,6 +6,13 @@ const mocks = vi.hoisted(() => ({
   patchTabState: vi.fn(),
   routeSidebarCommand: vi.fn(),
   requestRightSidebarVisibility: vi.fn(),
+  captureSidebarSelection: vi.fn<() => () => boolean>(() => () => true),
+  requestRevealSessionTab: vi.fn(),
+}));
+
+vi.mock('../../globalTabs', () => ({
+  captureSidebarSelection: mocks.captureSidebarSelection,
+  requestRevealSessionTab: mocks.requestRevealSessionTab,
 }));
 
 vi.mock('../../store', () => ({
@@ -30,6 +37,7 @@ describe('openTurnReview', () => {
     mocks.routeSidebarCommand.mockResolvedValue('attached');
     mocks.addOrFocusSingletonTab.mockResolvedValue({ id: 'review-tab' });
     mocks.ensureHydrated.mockResolvedValue(undefined);
+    mocks.captureSidebarSelection.mockReturnValue(() => true);
     mocks.patchTabState.mockImplementation(
       async (_sessionId: string, _tabId: string, update: (current: unknown) => unknown) =>
         update({
@@ -78,5 +86,39 @@ describe('openTurnReview', () => {
         nonce: 12,
       },
     });
+    expect(mocks.requestRevealSessionTab).toHaveBeenCalledExactlyOnceWith('lead-session', 'review-tab');
+  });
+
+  it('does not reveal locally when routed to the detached sidebar window', async () => {
+    mocks.routeSidebarCommand.mockResolvedValue('routed');
+    await openTurnReview('worker-session', ['set-1'], { hostSessionId: 'lead-session' });
+    expect(mocks.ensureHydrated).not.toHaveBeenCalled();
+    expect(mocks.requestRevealSessionTab).not.toHaveBeenCalled();
+    expect(mocks.requestRightSidebarVisibility).toHaveBeenCalledWith('open', {
+      sessionId: 'lead-session',
+    });
+  });
+
+  it('skips revealing when selection changes while tab writes are pending', async () => {
+    let current = true;
+    mocks.captureSidebarSelection.mockReturnValueOnce(() => current);
+    mocks.patchTabState.mockImplementationOnce(async () => {
+      current = false;
+    });
+    await openTurnReview('worker-session', ['set-1'], { hostSessionId: 'lead-session' });
+    expect(mocks.requestRevealSessionTab).not.toHaveBeenCalled();
+  });
+
+  it('skips revealing when the host target becomes stale', async () => {
+    let targetCurrent = true;
+    mocks.addOrFocusSingletonTab.mockImplementationOnce(async () => {
+      targetCurrent = false;
+      return { id: 'review-tab' };
+    });
+    await openTurnReview('worker-session', ['set-1'], {
+      hostSessionId: 'lead-session',
+      isTargetCurrent: (id) => id === 'lead-session' && targetCurrent,
+    });
+    expect(mocks.requestRevealSessionTab).not.toHaveBeenCalled();
   });
 });

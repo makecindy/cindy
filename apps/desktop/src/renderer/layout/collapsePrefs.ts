@@ -16,7 +16,6 @@ function scopeOf(kind: PanelKind): CollapseMemory {
 }
 
 function sessionStorageKeyFor(kind: PanelKind, ctx: CollapseCtx): string | null {
-  if (kind === 'right-tabs' && ctx.partnerScope) return PARTNER_RSB_COLLAPSED_KEY;
   const sessionId = ctx.sessionId ?? null;
   if (!sessionId) return null;
   if (kind === 'right-tabs') return `${RSB_COLLAPSED_KEY_PREFIX}${sessionId}`;
@@ -55,6 +54,12 @@ function writeGlobalToTree(kind: PanelKind, collapsed: boolean): void {
   }
 }
 
+function readSessionPreference(kind: PanelKind, ctx: CollapseCtx, key: string): string | null {
+  return localStorage.getItem(key) ?? (kind === 'right-tabs' && ctx.partnerScope
+    ? localStorage.getItem(PARTNER_RSB_COLLAPSED_KEY)
+    : null);
+}
+
 export function readPanelCollapsed(kind: PanelKind, ctx: CollapseCtx, fallback: boolean): boolean {
   const scope = scopeOf(kind);
   if (scope === 'global') return readGlobalFromTree(kind, fallback);
@@ -62,7 +67,7 @@ export function readPanelCollapsed(kind: PanelKind, ctx: CollapseCtx, fallback: 
     const key = sessionStorageKeyFor(kind, ctx);
     if (!key) return fallback;
     try {
-      const raw = localStorage.getItem(key);
+      const raw = readSessionPreference(kind, ctx, key);
       return raw === null ? fallback : raw !== 'false';
     } catch {
       return fallback;
@@ -78,7 +83,7 @@ export function readPanelCollapsedRecord(kind: PanelKind, ctx: CollapseCtx): boo
     const key = sessionStorageKeyFor(kind, ctx);
     if (!key) return null;
     try {
-      const raw = localStorage.getItem(key);
+      const raw = readSessionPreference(kind, ctx, key);
       return raw === null ? null : raw !== 'false';
     } catch {
       return null;

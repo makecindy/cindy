@@ -1,25 +1,30 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
+  captureSidebarSelection,
   defaultGroupForGhost,
   effectivePluginView,
   getActiveGlobalTabId,
+  isGlobalSelectionUnscoped,
+  setActiveSidebarSessionId,
   getGlobalTabs,
   getGlobalTabsSnapshot,
   hasPluginPlacementMemory,
   isPluginWindowPlacement,
   isPluginMaximizedPlacement,
+  readGlobalSelectionForSession,
   rememberPluginMaximized,
   rememberPluginWindowPlacement,
   removeGlobalTab,
   reconcileGlobalPluginTabs,
   reorderGlobalTabs,
   resetPluginPlacement,
+  restoreGlobalSelectionForSession,
   sanitizeGlobalTabsSnapshot,
   setActiveGlobalTabId,
   tabShowsPluginView,
@@ -45,6 +50,7 @@ it('clears omitted input when reopening a named global page', () => {
 });
 
 beforeEach(() => {
+  window.sessionStorage.clear();
   window.localStorage.clear();
   __resetGlobalTabsForTest();
   __resetTabGroupsForTest();
@@ -58,6 +64,114 @@ afterEach(() => {
 });
 
 describe('globalTabs', () => {
+  it('throttles sanitized read and write failures independently without losing the live selection', () => {
+    const tab = addGlobalPluginTab('private-plugin')!;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const storage = window.sessionStorage;
+    const secret = 'private-session';
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage) {
+      if (this === storage) throw new DOMException(secret, 'SecurityError');
+      return null;
+    });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException(secret, 'QuotaExceededError');
+    });
+    try {
+      for (const id of [secret, 'other']) {
+        setActiveSidebarSessionId(id, { restoreSelection: true });
+        expect(getActiveGlobalTabId()).toBeNull();
+        setActiveGlobalTabId(tab.id);
+        expect(getActiveGlobalTabId()).toBe(tab.id);
+      }
+      expect(warn.mock.calls).toEqual([
+        [expect.any(String), 'sidebar selection storage unavailable', { operation: 'read', reason: 'access' }],
+        [expect.any(String), 'sidebar selection storage unavailable', { operation: 'write', reason: 'quota' }],
+      ]);
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('reads and restores a non-active session selection without altering the active session', () => {
+    const tabA = addGlobalPluginTab('alpha')!;
+    const tabB = addGlobalPluginTab('beta')!;
+    setActiveSidebarSessionId('session-b', { restoreSelection: true });
+    setActiveGlobalTabId(tabB.id);
+    setActiveSidebarSessionId('session-a', { restoreSelection: true });
+    setActiveGlobalTabId(tabA.id);
+
+    expect(readGlobalSelectionForSession('session-b')).toBe(tabB.id);
+    expect(getActiveGlobalTabId()).toBe(tabA.id);
+
+    restoreGlobalSelectionForSession('session-b', tabA.id);
+    expect(readGlobalSelectionForSession('session-b')).toBe(tabB.id);
+    expect(getActiveGlobalTabId()).toBe(tabA.id);
+
+    setActiveSidebarSessionId('session-b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(tabB.id);
+  });
+
+  it('retains a plugin selected before session declaration until a session takes over', () => {
+    const tab = addGlobalPluginTab('board')!;
+    setActiveGlobalTabId(tab.id);
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(tab.id);
+    setActiveSidebarSessionId('b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(tab.id);
+    setActiveGlobalTabId(tab.id);
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+    setActiveSidebarSessionId('b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(tab.id);
+  });
+
+  it('prefers a remembered selection over an unscoped plugin and drops it on owner change', () => {
+    const first = addGlobalPluginTab('first')!;
+    const second = addGlobalPluginTab('second')!;
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    setActiveGlobalTabId(first.id);
+    setActiveSidebarSessionId(undefined);
+    setActiveGlobalTabId(second.id);
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(first.id);
+    setActiveSidebarSessionId(undefined);
+    setActiveGlobalTabId(second.id);
+    setDataOwnerGeneration('owner-a', 2);
+    setActiveSidebarSessionId('b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+  });
+
+  it('drops a missing global selection without reactivating a later installation', () => {
+    const tab = addGlobalPluginTab('alpha')!;
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    setActiveGlobalTabId(tab.id);
+    setActiveSidebarSessionId('b', { restoreSelection: true });
+    removeGlobalTab(tab.id);
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+    setActiveSidebarSessionId('b', { restoreSelection: true });
+    addGlobalPluginTab('alpha');
+    setActiveSidebarSessionId('a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+  });
+
+  it('keeps a pinned page selection local to its conversation across navigation and reload', () => {
+    const tab = addGlobalPluginTab('alpha')!;
+    setActiveSidebarSessionId('conversation-a', { restoreSelection: true });
+    setActiveGlobalTabId(tab.id);
+    setActiveSidebarSessionId('conversation-b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+    __resetGlobalTabsForTest();
+    setActiveSidebarSessionId('conversation-a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(tab.id);
+    setActiveGlobalTabId(null);
+    setActiveSidebarSessionId('conversation-b', { restoreSelection: true });
+    setActiveSidebarSessionId('conversation-a', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBeNull();
+  });
+
   it('adds one tab per plugin instance, persists per data owner and remembers dismissals', () => {
     const tab = addGlobalPluginTab('alpha')!;
     expect(addGlobalPluginTab('alpha')).toEqual(tab);
@@ -273,5 +387,32 @@ describe('globalTabs', () => {
     expect(hydrate({ instanceId: 'a', view: 'bogus' })).toEqual({
       instanceId: 'a',
     });
+  });
+
+  it('refreshes unscoped ownership when re-selecting the same global tab after leaving a session', () => {
+    const tab = addGlobalPluginTab('alpha')!;
+    setActiveSidebarSessionId('session-a', { restoreSelection: true });
+    setActiveGlobalTabId(tab.id);
+    expect(isGlobalSelectionUnscoped()).toBe(false);
+
+    setActiveSidebarSessionId(null, { restoreSelection: false });
+    expect(getActiveGlobalTabId()).toBe(tab.id);
+    expect(isGlobalSelectionUnscoped()).toBe(false);
+
+    const beforeReselect = captureSidebarSelection();
+    setActiveGlobalTabId(tab.id);
+    expect(beforeReselect()).toBe(false);
+    expect(isGlobalSelectionUnscoped()).toBe(true);
+
+    const afterReselect = captureSidebarSelection();
+    setActiveGlobalTabId(tab.id);
+    expect(afterReselect()).toBe(true);
+
+    setActiveSidebarSessionId('session-b', { restoreSelection: true });
+    expect(getActiveGlobalTabId()).toBe(tab.id);
+
+    setActiveSidebarSessionId('session-a', { restoreSelection: true });
+    setActiveGlobalTabId(tab.id);
+    expect(isGlobalSelectionUnscoped()).toBe(false);
   });
 });

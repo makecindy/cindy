@@ -66,6 +66,7 @@ export type RsbWindowCommand =
     }
   | { type: 'open-terminal'; sessionId: string }
   | { type: 'toggle-review-tab'; sessionId: string }
+  | { type: 'reveal-session-tab'; sessionId: string; tabId: string }
   | { type: 'open-web-browser'; sessionId: string; url: string; pluginPreview?: RsbPluginPreview }
   | { type: 'open-mail-preview'; sessionId: string; url: string }
   | { type: 'open-media-preview'; sessionId: string; preview: SidebarMediaPreview }

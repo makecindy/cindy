@@ -1,3 +1,4 @@
+import { requestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
@@ -595,6 +596,7 @@ import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import { createSessionRefreshSequence } from './lib/sessionRefreshSequence';
 import { hasInlineOverloadRetry } from './lib/inlineRetryError';
 import { createSessionSnapshotPatchBuffer } from './lib/sessionSnapshotPatchBuffer';
+import { ensureRsbWindowStateLoaded } from '@/lib/rightSidebarWindowState';
 import { readPanelCollapsedRecord } from '@/layout/collapsePrefs';
 import {
   normalizeOrcaDisplayAgentKind,
@@ -602,6 +604,7 @@ import {
   orcaVendorForAgentKind,
 } from './lib/orcaAgentDisplay';
 import {
+  shouldRequestPassiveWorkersOpen,
   shouldRevealOrcaWorkersAfterPaint,
   shouldRevealOrcaWorkersBeforeFirstPaint,
 } from './lib/orcaPassiveReveal';
@@ -3911,8 +3914,9 @@ function CCAgentSessionContent({
   );
   const hasExplicitOrcaWorkersReveal =
     routeWorkerHint.hasWorkerParam || !!orcaWorkersReveal || hasWorkerSearchJump;
+  const isPartnerSidebar = Boolean(botChatIdentity);
   const rightSidebarCollapsedRecord = sessionId
-    ? readPanelCollapsedRecord('right-tabs', { sessionId })
+    ? readPanelCollapsedRecord('right-tabs', { sessionId, partnerScope: isPartnerSidebar })
     : null;
   const shouldFirstFrameRevealOrcaWorkers = shouldRevealOrcaWorkersBeforeFirstPaint({
     collabEnabled,
@@ -3937,9 +3941,6 @@ function CCAgentSessionContent({
       });
     const shouldPassiveRevealWorkersTab =
       shouldFirstFrameRevealOrcaWorkers || shouldRevealForMissingCollapsedRecord;
-    if (shouldPassiveRevealWorkersTab) {
-      passiveOrcaWorkersRevealSessionRef.current = sessionId;
-    }
     const shouldRevealWorkersTab = hasExplicitOrcaWorkersReveal || shouldPassiveRevealWorkersTab;
     if (suppressPassiveOrcaWorkersReveal && !shouldRevealWorkersTab) return;
     const focusWorkerSessionId = hasExplicitOrcaWorkersReveal
@@ -3965,13 +3966,26 @@ function CCAgentSessionContent({
       });
     };
     const runAction = async (attempt = 0): Promise<void> => {
-      const routeResult = shouldRevealWorkersTab
-        ? await revealOrcaWorkersTab(sessionId, {
-            focusWorkerSessionId,
-            ...(workerSearchJump ? { searchJump: workerSearchJump } : {}),
-            ...(shouldFirstFrameRevealOrcaWorkers ? { animate: false } : {}),
-          })
-        : await ensureOrcaWorkersTab(sessionId).then(() => 'attached' as const);
+      if (!hasExplicitOrcaWorkersReveal) {
+        if (shouldRevealForMissingCollapsedRecord) {
+          const windowState = await ensureRsbWindowStateLoaded();
+          if (cancelled) return;
+          passiveOrcaWorkersRevealSessionRef.current = sessionId;
+          if (shouldRequestPassiveWorkersOpen({
+            detached: windowState.detached,
+            firstFrame: shouldFirstFrameRevealOrcaWorkers,
+            collapsedRecord: readPanelCollapsedRecord('right-tabs', { sessionId, partnerScope: isPartnerSidebar }),
+          })) {
+            requestRightSidebarVisibility('open', { sessionId, partnerScope: isPartnerSidebar, userInitiated: false });
+          }
+        }
+        await ensureOrcaWorkersTab(sessionId);
+        return;
+      }
+      const routeResult = await revealOrcaWorkersTab(sessionId, {
+        focusWorkerSessionId,
+        ...(workerSearchJump ? { searchJump: workerSearchJump } : {}),
+      });
       if (cancelled) return;
       if (routeResult === 'stale-context' && shouldRevealWorkersTab) {
         if (attempt >= 20) {
@@ -4000,6 +4014,7 @@ function CCAgentSessionContent({
     clearRouteIntent,
     collabEnabled,
     hasExplicitOrcaWorkersReveal,
+    isPartnerSidebar,
     hasWorkerSearchJump,
     isCompactRail,
     location.search,

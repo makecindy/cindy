@@ -4,6 +4,7 @@ import {
   MAX_BACKGROUND_TASK_FOCUS_TITLE_LENGTH,
   type BackgroundTaskFocusKind,
 } from '../../../../shared/rightSidebarWindow';
+import { captureSidebarSelection, requestRevealSessionTab } from '../globalTabs';
 import { addOrFocusSingletonTab, ensureHydrated, getBucket, patchTabState } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { routeSidebarCommand } from './detachedSidebarRouting';
@@ -13,6 +14,7 @@ export interface OpenBackgroundTasksTabOptions {
   focusTaskKind?: BackgroundTaskFocusKind;
   focusTaskTitle?: string;
   focusTaskCommand?: string;
+  isTargetCurrent?: (sessionId: string) => boolean;
 }
 
 export async function openBackgroundTasksTab(
@@ -33,6 +35,8 @@ export async function openBackgroundTasksTab(
           MAX_BACKGROUND_TASK_FOCUS_COMMAND_LENGTH,
         ) ?? null
       : null;
+  const selectionCurrent = captureSidebarSelection();
+  const canReveal = () => selectionCurrent() && (opts?.isTargetCurrent?.(sessionId) ?? true);
   const routeResult = await routeSidebarCommand({
     type: 'open-background-tasks-tab',
     sessionId,
@@ -64,5 +68,6 @@ export async function openBackgroundTasksTab(
       return { ...base, ...focusState };
     });
   }
+  if (canReveal()) requestRevealSessionTab(sessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId });
 }

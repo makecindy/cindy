@@ -49,6 +49,7 @@ import { GhostMediaLightboxHost } from '@/cindy-brain/GhostMediaLightboxHost';
 import {
   migrateLegacySidebarCollapsed,
   readPanelCollapsed,
+  readPanelCollapsedRecord,
   writePanelCollapsed,
 } from '@/layout/collapsePrefs';
 import { resolveRightTabsWidthScope } from '@/layout/rightTabsWidthPrefs';
@@ -124,6 +125,7 @@ import {
 } from '@/features/right-sidebar/lib/closeDisplayedSidebarTab';
 import { releaseBrowserTabHost, trackTabHandoff } from '@/features/right-sidebar/lib/tabHosting';
 import {
+  captureSidebarSelection,
   findGlobalTab,
   rememberPluginWindowPlacement,
   requestRevealSessionTab,
@@ -152,6 +154,7 @@ import {
   sessionIdForDetachedSidebarClose,
 } from '@/lib/rsbWindowTransitions';
 import { routeSidebarCommand } from '@/features/right-sidebar/lib/detachedSidebarRouting';
+import { isGlobalTabCoveringSessionTab } from '@/features/right-sidebar/lib/executeSidebarCommand';
 import { openTerminalFromShortcut } from '@/features/right-sidebar/lib/openTerminalShortcut';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
 import { settleSidebarCommand } from '@/features/right-sidebar/lib/sidebarTabLimit';
@@ -589,7 +592,11 @@ function MainLayoutContent() {
   const applyDeclaredRightSidebarState = useStableCallback(
     (sessionId: string, opts: RightSidebarSessionDeclarationOptions) => {
       const pendingReveal = pendingRevealSessionIdsRef.current.delete(sessionId);
-      const hasInitialCollapsed = typeof opts.initialCollapsed === 'boolean';
+      const hasInitialCollapsed = typeof opts.initialCollapsed === 'boolean' &&
+        (!opts.writeInitialCollapsedRecord || readPanelCollapsedRecord('right-tabs', {
+          sessionId,
+          partnerScope: opts.partnerScope ?? isCanonicalPartnerSession(sessionId),
+        }) === null);
       if (pendingReveal) {
         setIsRightSidebarCollapsed(false);
         writeCollapsedFor(sessionId, false, opts.partnerScope);
@@ -630,7 +637,7 @@ function MainLayoutContent() {
   const declareRightSidebarSessionId = useStableCallback(
     (sessionId: string | null, opts: RightSidebarSessionDeclarationOptions = {}) => {
       rightSidebarSessionIdRef.current = sessionId;
-      setActiveSidebarSessionId(sessionId);
+      setActiveSidebarSessionId(sessionId, { restoreSelection: true });
       detachedHostSessionIdRef.current = nextDetachedHostAfterFocus(
         detachedHostSessionIdRef.current,
         sessionId,
@@ -1642,6 +1649,7 @@ function MainLayoutContent() {
       }
       markPtyDetached(tabId);
       const owner = getDataOwnerGeneration();
+      const selectionCurrent = captureSidebarSelection();
       const refreshed = trackTabHandoff(tabId, async () => {
         if (!isDataOwnerGenerationCurrent(owner)) return;
         if (snapshot) {
@@ -1669,6 +1677,7 @@ function MainLayoutContent() {
               err,
             });
           });
+          if (selectionCurrent()) requestRevealSessionTab(sessionId, tabId);
           if (isRightSidebarCollapsedRef.current && !rsbDetachedRef.current) {
             writeCollapsedFor(sessionId, false);
             setIsRightSidebarCollapsed(false);
@@ -1791,20 +1800,22 @@ function MainLayoutContent() {
     const focusGeneration = terminalFocusGenerationRef.current;
     const focused = document.activeElement;
     const canRefocus = () => terminalFocusGenerationRef.current === focusGeneration && document.activeElement === focused;
+    const selectionCurrent = captureSidebarSelection();
     const isCurrentSession = () => rightSidebarSessionIdRef.current === sessionId;
+    const canReveal = () => !abortController.signal.aborted && isCurrentSession() && canRefocus() && selectionCurrent();
     void openTerminalFromShortcut({
       signal: abortController.signal,
       isCurrentSession,
       routeCommand: () => routeSidebarCommand({ type: 'open-terminal', sessionId }),
       openAttachedTerminal: async () => {
         await ensureHydrated(sessionId);
-        if (rightSidebarSessionIdRef.current !== sessionId) return;
+        if (abortController.signal.aborted || !isCurrentSession()) return;
         const refocus = !isRightSidebarCollapsedRef.current && getBucket(sessionId).tabs.some((tab) => tab.kind === 'terminal');
         requestRightSidebarVisibility('open', { sessionId });
         const tab = await addOrFocusSingletonTab(sessionId, 'terminal');
-        if (!refocus || abortController.signal.aborted || !isCurrentSession() || rightSidebarWorkdirInfo.remoteHostId || rightSidebarWorkdirInfo.deviceLinkDeviceId) return;
-        if (!canRefocus()) return;
+        if (!canReveal()) return;
         requestRevealSessionTab(sessionId, tab.id);
+        if (!refocus || rightSidebarWorkdirInfo.remoteHostId || rightSidebarWorkdirInfo.deviceLinkDeviceId) return;
         const frame = requestAnimationFrame(() => {
           if (abortController.signal.aborted || !isCurrentSession() || !canRefocus()) return;
           const terminal = xtermEntries.get(tab.id)?.terminal;
@@ -2144,24 +2155,36 @@ function MainLayoutContent() {
           ) {
             return false;
           }
+          const selectionCurrent = captureSidebarSelection();
+          const canReveal = () => rightSidebarSessionIdRef.current === sessionId && selectionCurrent();
           void (async () => {
             const routed = await routeSidebarCommand({ type: 'toggle-review-tab', sessionId });
             if (routed !== 'attached') return;
-            if (rightSidebarSessionIdRef.current !== sessionId) return;
+            if (!canReveal()) return;
             await ensureHydrated(sessionId);
-            if (rightSidebarSessionIdRef.current !== sessionId) return;
+            if (!canReveal()) return;
+            const workdirInfo = rightSidebarWorkdirInfoRef.current;
+            if (workdirInfo.deviceLinkDeviceId === undefined) return;
             const bucket = getBucket(sessionId);
             const reviewTab = bucket.tabs.find((tab) => tab.kind === 'review');
+            const globalCoversReview = Boolean(
+              reviewTab && isGlobalTabCoveringSessionTab(reviewTab.id, {
+                deviceLinkDeviceId: workdirInfo.deviceLinkDeviceId,
+                remoteHostId: workdirInfo.remoteHostId,
+              }),
+            );
             const reviewIsActive =
               !isRightSidebarCollapsedRef.current &&
               reviewTab != null &&
-              bucket.activeTabId === reviewTab.id;
+              bucket.activeTabId === reviewTab.id &&
+              !globalCoversReview;
             if (reviewIsActive && reviewTab) {
               await closeTab(sessionId, reviewTab.id);
               return;
             }
             requestRightSidebarVisibility('open', { sessionId });
-            await addOrFocusSingletonTab(sessionId, 'review', null);
+            const tab = await addOrFocusSingletonTab(sessionId, 'review', null);
+            if (canReveal()) requestRevealSessionTab(sessionId, tab.id);
           })().catch((error) => applicationMenuLog.warn('Codex Micro review action failed', error));
           return true;
         }
