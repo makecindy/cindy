@@ -1,4 +1,4 @@
-import type { MakerMemoryManager } from '@cindy/maker-core';
+import type { Maker, MakerMemoryManager } from '@cindy/maker-core';
 import { z } from 'zod';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AppSettingsSection, AppSettingsWriteGuard } from './service.js';
@@ -52,6 +52,34 @@ export async function updateMakerMemorySettings(enabled: boolean, nativePatch: N
       }
     },
   });
+}
+
+export async function updateNativeMemorySettings(
+  agentKind: 'claude-code' | 'codex',
+  enabled: boolean,
+  deps: {
+    maker: Pick<Maker, 'getAgentMemoryStatus' | 'setAgentMemory'>;
+    writeMemorySetting: typeof writeMemorySetting;
+    log: { warn(message: string, meta: Record<string, unknown>): void };
+  },
+  guard?: AppSettingsWriteGuard,
+) {
+  const { maker, log } = deps;
+  const { enabled: wasEnabled } = await maker.getAgentMemoryStatus(agentKind);
+  guard?.assertUnchanged();
+  const result = await maker.setAgentMemory(agentKind, enabled);
+  try {
+    guard?.assertUnchanged();
+    const { isCustomized, customizedKeys, defaults } =
+      deps.writeMemorySetting(agentKind === 'claude-code' ? 'claudeCode' : agentKind, enabled);
+    return { ...result, isCustomized, customizedKeys, defaults };
+  } catch (error) {
+    log.warn('memory:set was not saved; restoring the previous state', {
+      agentKind, enabled, wasEnabled, error: error instanceof Error ? error.message : String(error),
+    });
+    await maker.setAgentMemory(agentKind, wasEnabled).catch(() => {});
+    throw error;
+  }
 }
 
 interface MemorySectionDeps {
