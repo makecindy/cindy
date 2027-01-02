@@ -2203,8 +2203,10 @@ function installHostClientMode(): boolean {
     }),
     getFallbackWindow: () => {
       const focused = BrowserWindow.getFocusedWindow();
-      return isTrustedAppRendererWindow(focused) ? focused : mainWindowRef;
+      return isMainConfirmationHostWindow(focused) ? focused : null;
     },
+    getMainWindow: () => isMainConfirmationHostWindow(mainWindowRef) ? mainWindowRef : null,
+    isSecondaryWindow: isSecondaryAppWindow,
     isTrustedWindow: (win): win is BrowserWindow => isTrustedAppRendererWindow(win ?? null),
     isWindowDestroyed: (win) => win.isDestroyed(),
     matchesSender: (win, sender) => win.webContents === sender,
