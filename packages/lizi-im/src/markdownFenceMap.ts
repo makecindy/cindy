@@ -4,7 +4,6 @@ export interface MarkdownFenceInfo {
   lang: string;
   indent: string;
   closeLineIndex: number | null;
-  implicitEndLineIndex: number | null;
 }
 
 export interface MarkdownFenceMap {
@@ -16,9 +15,6 @@ export interface FenceState {
   fenceLang: string;
   fenceIndent: string;
   fenceCloseLineIndex: number | null;
-  fenceImplicitEndLineIndex: number | null;
-  closedExplicitly: boolean;
-  closedImplicitly: boolean;
 }
 
 export const INITIAL_FENCE_STATE: FenceState = {
@@ -26,9 +22,6 @@ export const INITIAL_FENCE_STATE: FenceState = {
   fenceLang: '',
   fenceIndent: '',
   fenceCloseLineIndex: null,
-  fenceImplicitEndLineIndex: null,
-  closedExplicitly: false,
-  closedImplicitly: false,
 };
 
 const BACKTICK_FENCE_OPEN_RE = /^([ \t]*)```([^`\r\n]*)\r?\n?$/;
@@ -102,42 +95,14 @@ export function buildMarkdownFenceMap(
         const line = tokens[active.openLine];
         const match = line?.match(BACKTICK_FENCE_OPEN_RE);
         if (match) {
-          const endOffset = Math.max(token.start.offset, token.end.offset - 1);
-          const implicitEndLineIndex =
-            active.closeLine === null && token.end.offset < text.length
-              ? lineIndexAt(endOffset)
-              : null;
           openByLine.set(active.openLine, {
             indent: match[1] ?? '',
             lang: match[2] ?? '',
             closeLineIndex: active.closeLine,
-            implicitEndLineIndex,
           });
         }
       }
       active = null;
-    }
-  }
-
-  for (const [openLine, info] of openByLine) {
-    if (info.closeLineIndex !== null || info.implicitEndLineIndex === null) continue;
-    let nextLine = info.implicitEndLineIndex + 1;
-    while (nextLine < tokens.length && /^[ \t]*\r?\n?$/.test(tokens[nextLine]!)) {
-      nextLine += 1;
-    }
-    if (nextLine >= tokens.length) continue;
-    const closing = tokens[nextLine]!.match(BACKTICK_FENCE_CLOSE_RE);
-    if (!closing) continue;
-    if (indentWidth(closing[1] ?? '') > Math.max(3, indentWidth(info.indent))) continue;
-    const nextBlock = openByLine.get(nextLine);
-    if (nextBlock && nextBlock.closeLineIndex !== null) continue;
-    openByLine.set(openLine, {
-      ...info,
-      closeLineIndex: nextLine,
-      implicitEndLineIndex: null,
-    });
-    if (nextBlock) {
-      openByLine.delete(nextLine);
     }
   }
 
@@ -146,57 +111,36 @@ export function buildMarkdownFenceMap(
 
 export function stateAfterFenceToken(
   token: string,
-  startLineIndex: number,
-  endLineIndex: number,
+  lineIndex: number,
   state: FenceState,
   fenceMap: MarkdownFenceMap,
 ): FenceState {
   if (state.inFence) {
-    if (startLineIndex >= 0) {
+    if (lineIndex >= 0) {
       const closesUnindented =
         state.fenceIndent.length === 0 && UNINDENTED_FENCE_LINE_RE.test(token);
       const closesExplicit =
-        state.fenceCloseLineIndex !== null && startLineIndex === state.fenceCloseLineIndex;
+        state.fenceCloseLineIndex !== null && lineIndex === state.fenceCloseLineIndex;
       const closingFallback =
-        state.fenceCloseLineIndex === null && state.fenceImplicitEndLineIndex === null
-          ? token.match(BACKTICK_FENCE_CLOSE_RE)
-          : null;
+        state.fenceCloseLineIndex === null ? token.match(BACKTICK_FENCE_CLOSE_RE) : null;
       const closesFallback =
         closingFallback !== null &&
         indentWidth(closingFallback[1] ?? '') <= Math.max(3, indentWidth(state.fenceIndent));
       if (closesUnindented || closesExplicit || closesFallback) {
-        return { ...INITIAL_FENCE_STATE, closedExplicitly: true };
+        return INITIAL_FENCE_STATE;
       }
     }
-    if (
-      endLineIndex >= 0 &&
-      state.fenceImplicitEndLineIndex !== null &&
-      endLineIndex >= state.fenceImplicitEndLineIndex
-    ) {
-      return { ...INITIAL_FENCE_STATE, closedImplicitly: true };
-    }
-    return { ...state, closedExplicitly: false, closedImplicitly: false };
+    return state;
   }
 
-  if (startLineIndex >= 0) {
-    const parsed = fenceMap.openByLine.get(startLineIndex);
+  if (lineIndex >= 0) {
+    const parsed = fenceMap.openByLine.get(lineIndex);
     if (parsed) {
-      if (
-        parsed.closeLineIndex === null &&
-        parsed.implicitEndLineIndex !== null &&
-        endLineIndex >= 0 &&
-        endLineIndex >= parsed.implicitEndLineIndex
-      ) {
-        return { ...INITIAL_FENCE_STATE };
-      }
       return {
         inFence: true,
         fenceLang: parsed.lang,
         fenceIndent: parsed.indent,
         fenceCloseLineIndex: parsed.closeLineIndex,
-        fenceImplicitEndLineIndex: parsed.implicitEndLineIndex,
-        closedExplicitly: false,
-        closedImplicitly: false,
       };
     }
     const fallback = token.match(BACKTICK_FENCE_OPEN_RE);
@@ -206,14 +150,11 @@ export function stateAfterFenceToken(
         fenceLang: fallback[2] ?? '',
         fenceIndent: fallback[1] ?? '',
         fenceCloseLineIndex: null,
-        fenceImplicitEndLineIndex: null,
-        closedExplicitly: false,
-        closedImplicitly: false,
       };
     }
   }
 
-  return { ...state, closedExplicitly: false, closedImplicitly: false };
+  return state;
 }
 
 export function normalizeFenceIndent(indent: string): string {

@@ -142,7 +142,7 @@ describe('chunkTelegramSource', () => {
     }
   });
 
-  it('keeps four-space root fences aligned with Telegram rendering and closes implicit list fences', () => {
+  it('keeps four-space root and unclosed list fences aligned with Telegram rendering', () => {
     const fourSpaceAtRoot = [
       '    ```ts',
       ...Array.from({ length: 130 }, (_, i) => `    const **value${i}** = "root-indented-code";`),
@@ -159,18 +159,18 @@ describe('chunkTelegramSource', () => {
       expect(html).not.toContain('<b>value');
     }
 
-    const implicitEndedByProse = [
-      '- item',
+    const unclosedListWithUnindentedCode = [
+      '- example',
       '  ```ts',
-      '  const a = 1;',
-      'plain prose after list ends',
-      ...Array.from({ length: 300 }, (_, i) => `普通正文段落第 ${i} 行`),
+      ...Array.from({ length: 130 }, (_, i) => `const **value${i}** = "unindented-code-line";`),
     ].join('\n');
-    const implicitChunks = chunkTelegramSource(implicitEndedByProse);
-    expect(implicitChunks.length).toBeGreaterThan(1);
-    for (const chunk of implicitChunks.slice(1)) {
-      expect(chunk.startsWith('```')).toBe(false);
-      expect(chunk.startsWith('  ```')).toBe(false);
+    const unclosedChunks = chunkTelegramSource(unclosedListWithUnindentedCode);
+    expect(unclosedChunks.length).toBeGreaterThan(1);
+    for (const chunk of unclosedChunks.slice(1)) {
+      expect(chunk.startsWith('  ```ts\n')).toBe(true);
+      const { html } = markdownToTelegramHtml(chunk);
+      expect(html).toContain('<pre><code class="language-ts">');
+      expect(html).not.toContain('<b>value');
     }
 
     const misalignedPlainClose = [

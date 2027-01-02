@@ -24,7 +24,6 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
   let current = '';
   let fenceState: FenceState = INITIAL_FENCE_STATE;
   let renderedFenceIndent = '';
-  let reopenedInCurrentChunk = false;
 
   const reopenFence = () => `${renderedFenceIndent}\`\`\`${fenceState.fenceLang}\n`;
   const closeFence = () =>
@@ -37,10 +36,8 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
     if (fenceState.inFence) {
       renderedFenceIndent = normalizeFenceIndent(fenceState.fenceIndent);
       current = reopenFence();
-      reopenedInCurrentChunk = true;
     } else {
       current = '';
-      reopenedInCurrentChunk = false;
     }
   };
 
@@ -49,18 +46,11 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
     let token = originalToken;
 
     while (token.length > 0) {
-      const startLineIndex = token.length === originalToken.length ? tokenIndex : -1;
-      const nextState = stateAfterFenceToken(
-        token,
-        startLineIndex,
-        tokenIndex,
-        fenceState,
-        fenceMap,
-      );
-      const renderedToken = nextState.closedExplicitly
-        ? normalizeClosingFence(token, renderedFenceIndent)
-        : nextState.closedImplicitly && reopenedInCurrentChunk
-          ? `${token}${token.endsWith('\n') ? '' : '\n'}${renderedFenceIndent}\`\`\`\n`
+      const lineIndex = token.length === originalToken.length ? tokenIndex : -1;
+      const nextState = stateAfterFenceToken(token, lineIndex, fenceState, fenceMap);
+      const renderedToken =
+        fenceState.inFence && !nextState.inFence
+          ? normalizeClosingFence(token, renderedFenceIndent)
           : token;
       const nextRenderedIndent = nextState.inFence
         ? fenceState.inFence
@@ -75,9 +65,6 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
         current += renderedToken;
         fenceState = nextState;
         renderedFenceIndent = nextRenderedIndent;
-        if (!nextState.inFence) {
-          reopenedInCurrentChunk = false;
-        }
         token = '';
         continue;
       }
@@ -87,27 +74,21 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
         continue;
       }
 
-      const reserve = fenceState.inFence
-        ? (nextState.closedImplicitly && reopenedInCurrentChunk ? 5 : 4) +
-          renderedFenceIndent.length
-        : 0;
+      const reserve = fenceState.inFence ? 4 + renderedFenceIndent.length : 0;
       let take = Math.max(0, limit - current.length - reserve);
-      if (nextState.closedImplicitly && reopenedInCurrentChunk && take >= token.length) {
-        take = Math.max(0, token.length - 1);
-      }
-      const whitespace = /\s+\S*$/u.exec(token.slice(0, take));
+      const whitespace = /\s+\S*$/u.exec(renderedToken.slice(0, take));
       if (whitespace && whitespace.index > 0) {
         take = whitespace.index + whitespace[0].length - whitespace[0].trimStart().length;
       }
       if (
-        take < token.length &&
-        /[\uD800-\uDBFF]/.test(token[take - 1] ?? '') &&
-        /[\uDC00-\uDFFF]/.test(token[take] ?? '')
+        take < renderedToken.length &&
+        /[\uD800-\uDBFF]/.test(renderedToken[take - 1] ?? '') &&
+        /[\uDC00-\uDFFF]/.test(renderedToken[take] ?? '')
       )
         take--;
       if (take === 0) throw new RangeError('chunk limit cannot fit a code point with its fence');
-      current += token.slice(0, take);
-      token = token.slice(take);
+      current += renderedToken.slice(0, take);
+      token = renderedToken.slice(take);
       flush();
     }
   }
