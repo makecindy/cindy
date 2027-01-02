@@ -7,7 +7,6 @@ import {
   writeSessionContextWindowBudget,
 } from '../maker-host/session-context-budget-store.js';
 import { getDbClient } from './client/current';
-import { notifyAgentIslandSessionPatch } from './agentIslandSessionPatch.js';
 import { persistableSessionEffort, projectSessionRuntimeFields, sessionPatchToRow } from './mapper';
 import { sessions } from './schema';
 
@@ -17,6 +16,11 @@ export interface SessionFieldPersistencePorts {
   captureOwnerScope: () => OwnerScope;
   isOwnerScopeCurrent: (scope: OwnerScope) => boolean;
   broadcastSessionPatched: (sessionId: string, patch: Record<string, unknown>, ownerScope?: OwnerScope) => void;
+  notifyLiveRoute?: (
+    sessionId: string,
+    route: { providerId?: string | null },
+    isCurrent?: () => boolean,
+  ) => void;
   applyContextWindowBudget: () => import('./ipc/sessions.js').RegisterSessionIpcOpts['applyContextWindowBudget'];
 }
 
@@ -150,9 +154,9 @@ export async function persistSessionFieldsWith(
   assertDelivery();
   if (isOwnerScopeCurrent(ownerScope)) {
     if (Object.prototype.hasOwnProperty.call(clean, 'providerId')) {
-      notifyAgentIslandSessionPatch(
+      ports.notifyLiveRoute?.(
         sessionId,
-        { providerId: clean.providerId ?? null },
+        { providerId: (clean.providerId as string | null | undefined) ?? null },
         () => isOwnerScopeCurrent(ownerScope),
       );
     }

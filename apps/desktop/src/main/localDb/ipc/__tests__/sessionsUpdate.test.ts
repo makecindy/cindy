@@ -5204,7 +5204,10 @@ describe('task snooze persistence', () => {
     const notifyIslandMock = vi.mocked(notifyAgentIslandSessionPatch);
     notifyIslandMock.mockClear();
 
-    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const projection = createSessionRuntimeProjection({
+      broadcastSessionPatched,
+      notifyLiveRoute: notifyAgentIslandSessionPatch,
+    });
     const updateScheduledPreference = createUpdateScheduledPreference({
       broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
     });
@@ -5285,7 +5288,10 @@ describe('task snooze persistence', () => {
     ).run(builtinSessionId);
 
     const notifyIslandMock = vi.mocked(notifyAgentIslandSessionPatch);
-    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const projection = createSessionRuntimeProjection({
+      broadcastSessionPatched,
+      notifyLiveRoute: notifyAgentIslandSessionPatch,
+    });
 
     notifyIslandMock.mockClear();
     broadcastSessionPatched(acpSessionId, {

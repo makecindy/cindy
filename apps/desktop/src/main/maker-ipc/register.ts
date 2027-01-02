@@ -9556,6 +9556,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const { broadcastSessionRuntimeProjection, projectScheduledPreferences } =
     createSessionRuntimeProjection({
       broadcastSessionPatched,
+      notifyLiveRoute: notifyAgentIslandSessionPatch,
       projectModelGroupBinding: projectTaskModelGroupBinding,
     });
   subscribeModelGroupSessionBindings((sessionId) => {
@@ -26101,6 +26102,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isDataOwnerBroadcastScopeCurrent: (...args) => isDataOwnerBroadcastScopeCurrent(...args),
       commitContextRebuild: (...args) => commitContextRebuild(...args),
       broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
+      notifyLiveRoute: (...args) => notifyAgentIslandSessionPatch(...args),
       createDbMessage: (...args) => createDbMessage(...args),
       createId: (...args) => createId(...args),
       log: { info: (...args) => log.info(...args), warn: (...args) => log.warn(...args) },
@@ -28036,7 +28038,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       applyPiPendingSelection(sessionId, target, resolved, isCurrent),
     broadcastToAllWindows, inputCoordinator, resolveLenientSessionRoute, getSessionDbAgentKind,
     getDesktopProviderService, resolveConfiguredContextWindow, agentInputCoordinatorHolder,
-    broadcastSessionPatched, log,
+    broadcastSessionPatched, notifyLiveRoute: notifyAgentIslandSessionPatch, log,
   });
   pendingCredentialSwitchHolder = pendingCredentialSwitchService;
   setPendingCredentialSwitchReader(createPendingCredentialSwitchRouteReader(pendingCredentialSwitchService));
@@ -30268,6 +30270,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     agentInputCoordinatorHolder,
     getSessionDbAgentKind,
     broadcastSessionPatched,
+    notifyLiveRoute: notifyAgentIslandSessionPatch,
     persistSessionFields,
     markRemoteSettingPersistedInsideHandler,
     getDesktopProviderService,
@@ -30761,6 +30764,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           isDataOwnerBroadcastScopeCurrent: (...args) => isDataOwnerBroadcastScopeCurrent(...args),
           commitContextRebuild: (...args) => commitContextRebuild(...args),
           broadcastSessionPatched: (...args) => broadcastSessionPatched(...args),
+          notifyLiveRoute: (...args) => notifyAgentIslandSessionPatch(...args),
           createDbMessage: (...args) => createDbMessage(...args),
           createId: (...args) => createId(...args),
           log: { info: (...args) => log.info(...args), warn: (...args) => log.warn(...args) },

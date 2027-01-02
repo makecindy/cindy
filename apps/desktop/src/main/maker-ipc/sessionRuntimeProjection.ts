@@ -7,7 +7,6 @@ import {
   type ScheduledModelBaseline,
 } from '../../shared/scheduledModelBaseline';
 import { getDbClient } from '../localDb/client/current.js';
-import { notifyAgentIslandSessionPatch } from '../localDb/agentIslandSessionPatch.js';
 import type { SessionRuntimeProjector } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
 import { clearModelGroupSessionState } from '../model-groups/sessionBindings.js';
@@ -25,6 +24,11 @@ import {
 
 export interface SessionRuntimeProjectionPorts {
   broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
+  notifyLiveRoute?: (
+    sessionId: string,
+    route: { agentKind?: string; providerId?: string | null },
+    isCurrent?: () => boolean,
+  ) => void;
   projectModelGroupBinding?: (
     sessionId: string,
     target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null; sdkSessionId?: string | null },
@@ -32,7 +36,7 @@ export interface SessionRuntimeProjectionPorts {
 }
 
 export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPorts) {
-  const { broadcastSessionPatched, projectModelGroupBinding } = ports;
+  const { broadcastSessionPatched, notifyLiveRoute, projectModelGroupBinding } = ports;
 
   const broadcastSessionRuntimeProjection = async (
     sessionId: string,
@@ -93,7 +97,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
           agentDeviceId: row.agentDeviceId ?? null,
         });
         if (opts?.publishRowRoute) {
-          notifyAgentIslandSessionPatch(
+          notifyLiveRoute?.(
             sessionId,
             { agentKind: 'acp', providerId: row.providerId?.trim() || null },
             isOwnerCurrent,
@@ -137,7 +141,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
       activeOverride && (activeOverride.agentDeviceId ?? null) === (agentDeviceId ?? null),
     );
     if (!baselineOverride && (opts?.publishRowRoute || hasActiveOverride)) {
-      notifyAgentIslandSessionPatch(
+      notifyLiveRoute?.(
         sessionId,
         { agentKind: effective.agentKind, providerId: effective.providerId ?? null },
         isOwnerCurrent,

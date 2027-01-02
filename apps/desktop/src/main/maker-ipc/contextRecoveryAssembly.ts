@@ -1,7 +1,6 @@
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { SHARED_TASK_REPLAY_AUTHOR } from './sharedTaskReplay.js';
 import { handoffPreviewText } from './agentHandoff.js';
-import { notifyAgentIslandSessionPatch } from '../localDb/agentIslandSessionPatch.js';
 import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './contextOverflowRollover.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { AgentMeta } from '../../renderer/lib/ccAgent.types';
@@ -77,6 +76,11 @@ export interface CommitContextRecoveryPorts {
   isDataOwnerBroadcastScopeCurrent: typeof import('../device-link/broadcast-tap.js').isDataOwnerBroadcastScopeCurrent;
   commitContextRebuild: typeof import('../localDb/ipc/messages.js').commitContextRebuild;
   broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
+  notifyLiveRoute?: (
+    sessionId: string,
+    route: { providerId?: string | null },
+    isCurrent?: () => boolean,
+  ) => void;
   createDbMessage: typeof import('../localDb/ipc/messages.js').createMessage;
   createId: typeof import('@paralleldrive/cuid2').createId;
   log: Pick<ReturnType<typeof import('../logger.js').createLogger>, 'info' | 'warn'>;
@@ -125,7 +129,7 @@ export async function commitContextRecoveryWithPorts(ports: CommitContextRecover
               ? 'acp'
               : 'cc';
       if (meta.replacementRoute) {
-        notifyAgentIslandSessionPatch(
+        ports.notifyLiveRoute?.(
           sessionId,
           { providerId: meta.replacementRoute.providerId },
           () => ports.isDataOwnerBroadcastScopeCurrent(ownerScope),
