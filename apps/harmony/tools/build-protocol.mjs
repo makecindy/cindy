@@ -56,7 +56,8 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de',
     JSON.parse(readFileSync(resolve(directory, 'providerShare.json'), 'utf8')).manage.link;
   const providerShare = { manage: { link: { unusedTitle, revoke, revoked, createdAt, expired, expiresIn, expiresInHours, expiresInHoursMinutes } } };
   const giftCard = JSON.parse(readFileSync(resolve(directory, 'giftCard.json'), 'utf8'));
-  managementMessages[locale] = { providerShare, copy: message.svg.copy, clearLocalLogs: settings.localLogs.clear, muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge, status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
+  const terminal = JSON.parse(readFileSync(resolve(directory, 'remoteTerminal.json'), 'utf8'));
+  managementMessages[locale] = { terminal, wol:devices.management.wol, screen:devices.management.control, providerShare, copy: message.svg.copy, clearLocalLogs: settings.localLogs.clear, muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge, status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
     mcp: connectionSettings.mcp, voice: connectionSettings.voice, callSettings: message.voiceCall.settings, relay,
@@ -182,7 +183,11 @@ const bundle = await build({
       export { FILE_INLINE_MAX_BYTES } from './packages/device-link/src/fileAccess.ts';
       export { RemoteDesktopViewerSession } from './packages/device-link/src/remoteDesktopViewerSession.ts';
       export { resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_PATH } from './packages/device-link/src/remoteDesktopIceConfig.ts';
-      export { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS, REMOTE_DESKTOP_MAX_FRAME_BYTES } from './packages/device-link/src/remoteDesktop.ts';
+      export { WOL_WAKE_CHANNEL, parseWolProbeReply, parseWolWakeReply, parseWolPowerReply, resolveSupportedWolPowerActions } from './packages/device-link/src/wol.ts';
+      export { DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, parseRemoteTerminalStatusReply, parseRemoteTerminalOpenReply,
+        parseRemoteTerminalReadReply, parseRemoteTerminalPushPayload } from './packages/device-link/src/remoteTerminal.ts';
+      export { AnsiTerminalBuffer } from './apps/mobile/src/remote-terminal/terminalBuffer.ts';
+      export { parseRemoteDesktopSessionsReply, parseRemoteDesktopStandaloneLockReply, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS, REMOTE_DESKTOP_MAX_FRAME_BYTES } from './packages/device-link/src/remoteDesktop.ts';
       export { USER_BUBBLE_PRESETS, bubbleHueColor, parseUserBubblePreference, resolveUserBubbleColors } from './packages/maker-shared/src/userBubbleAppearance.ts';
       export { isOwnUserBubble } from './apps/mobile/src/session/userBubbleOwnership.ts';
       export { sharedTaskAuthorName, sharedTaskAuthorAccountId } from './packages/maker-shared/src/sharedTask.ts';

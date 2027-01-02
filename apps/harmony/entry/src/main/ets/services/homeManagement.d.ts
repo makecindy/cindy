@@ -104,7 +104,9 @@ export interface PluginActionEffect {
   kind: string;
   value: string;
 }
+import { DeviceControls } from './deviceControls';
 export class ManagementView {
+  controls(id:string):DeviceControls;
   list(): Promise<ManageRow[]>;
   device(action: string, id: string, value?: string): Promise<void>;
   peerUpdateStatus(hostId: string, forceRefresh?: boolean): Promise<PeerUpdateStatus>;

@@ -135,7 +135,7 @@ export class SettingsService {
   confirmAccountDeletion(challengeId: string, receiptToken: string, code: string): Promise<{ status: string }>;
   previewGiftCard(code: string): Promise<GiftCardPreview>;
   redeemGiftCard(code: string): Promise<GiftCardRedeemOutcome>;
-  listProviderShares(): Promise<ProviderShareGroup[]>;
+  listProviderShares(hostId?:string): Promise<ProviderShareGroup[]>;
   listShareableProviders(deviceId: string): Promise<ShareableProvider[]>;
   createProviderSharePicker(): ProviderSharePicker;
   createProviderShareLink(deviceId: string, providerId: string): Promise<ShareLinkResult>;

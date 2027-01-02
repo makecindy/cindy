@@ -515,6 +515,7 @@ export struct VoiceSettingsSheet {
 
 @Component
 export struct ProviderSharesSheet {
+  hostId?: string;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   service?: SettingsService;
   @State private subpage: string = 'list';
@@ -600,7 +601,7 @@ export struct ProviderSharesSheet {
     this.loading = true;
     this.failure = '';
     try {
-      const groups: ProviderShareGroup[] = await this.service.listProviderShares();
+      const groups: ProviderShareGroup[] = await this.service.listProviderShares(this.hostId);
       this.groups = groups
         .map((g: ProviderShareGroup): ProviderShareGroup =>
           g.error ? (this.groups.find((old: ProviderShareGroup) => old.deviceId === g.deviceId) || g) : g)

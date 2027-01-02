@@ -6,6 +6,7 @@ import { ChoiceRow, OptionRow, PillAction } from './Controls';
 @Component
 export struct ComputerSettingsSheet {
   service?: SettingsService;
+  hostId?: string;
   @Prop mcp: boolean = false;
   @StorageProp('interfaceLocale') private locale: string = 'zh-CN';
   @StorageProp('uiTypeScale') private uiScale: number = 1;
@@ -49,7 +50,7 @@ export struct ComputerSettingsSheet {
 
   private async load(id: string, notice: string = ''): Promise<void> {
     const turn = ++this.generation;
-    this.hosts = this.api?.hosts() ?? [];
+    this.hosts = (this.api?.hosts() ?? []).filter((h:OnlineHostItem) => this.hostId === undefined || h.id === this.hostId);
     this.host = this.hosts.some(h => h.id === id) ? id : this.hosts[0]?.id ?? '';
     this.edit('');
     this.voice = undefined;
@@ -271,7 +272,7 @@ export struct ComputerSettingsSheet {
           PillAction({ label: managementText(this.locale, 'mcp.refresh'), onTap: () => this.load(this.host) })
         }
       }.width('100%').padding({ left: 8, right: 48 })
-      if (this.hosts.length && !this.editing) {
+      if (this.hostId === undefined && this.hosts.length && !this.editing) {
         Scroll() {
           Row({ space: 8 }) {
             ForEach(this.hosts, (h: OnlineHostItem) => {
