@@ -17,6 +17,7 @@ import {
 import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { playHaptic } from '@/platform/haptics';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
@@ -350,6 +351,8 @@ import {
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
   isNewSessionRuntimePending,
+  pluginEngineCatalogueReady,
+  resolveRecoveredPluginEngineState,
   normalizeRemoteDirectoryDrives,
   shouldRetryRemoteBrowseDrives,
   normalizeCreateSessionResult,
@@ -550,6 +553,10 @@ import {
   findPluginEngine,
   pluginEngineModelName,
   resolveNewSessionPluginEngineSelection,
+  pluginEngineModelRows,
+  pluginEnginePermissionMode,
+  hasSettledControlledPluginEngineCatalogue,
+  hasSettledPluginEngineCatalogue,
   resolvePluginEngineEffort,
   usePluginEngines,
   PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -985,9 +992,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [pluginEngineChoice, setPluginEngineChoice] = useState<NewSessionPluginEngineChoice>(null);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const pluginScreenFocused = useIsFocused();
-  const [pluginAppActive, setPluginAppActive] = useState(() => AppState.currentState === 'active');
+  const [pluginAppActive, setPluginAppActive] = useState(() => getEffectiveAppState() === 'active');
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (nextState) => {
+    const subscription = subscribeAppForegroundState((nextState) => {
       setPluginAppActive(nextState === 'active');
     });
     return () => { subscription.remove(); };
@@ -999,7 +1006,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     selectedDeviceId,
     pluginEngineDraftEligible,
     pluginPushRefreshActive,
-    connectionEpoch,
+    deviceConnectionEpoch,
   );
   const pluginEngineKeepDeviceIds = useMemo(
     () => (
@@ -1016,7 +1023,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     pushRefreshActive: pluginPushRefreshActive,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
-    connectionEpoch,
+    connectionEpoch: deviceConnectionEpoch,
   });
   const deviceProviders = useDeviceProviders(
     selectedDeviceId || undefined,
@@ -1080,8 +1087,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const modelGroupDraftEffort = effectiveModelGroupId && modelGroupChoice?.id === effectiveModelGroupId
     ? (modelGroupChoice.effort ?? null)
     : null;
+  const recoveredPluginEngineRoute = useMemo(() => {
+    if (!pluginEngineChoice || pluginEngineChoice.controlledDeviceId !== selectedDeviceId || effectiveModelGroupId || sourcePinned) return null;
+    const selection = pluginEngineChoice.selection;
+    return mobileSourceRouteForModel(hostModelGroupsPayload, {
+      agent: 'acp',
+      providerId: selection.providerId,
+      modelId: selection.modelId,
+      agentDeviceId: selection.deviceId ?? null,
+    }, attachedSourceRouteChoice?.controlledDeviceId === selectedDeviceId ? attachedSourceRouteChoice.id : null);
+  }, [pluginEngineChoice, selectedDeviceId, effectiveModelGroupId, sourcePinned, hostModelGroupsPayload, attachedSourceRouteChoice]);
+  const recoveredPluginEngineRouteAvailable = Boolean(recoveredPluginEngineRoute);
+  const recoveredPluginRouteId = pluginEnginePick || effectiveModelGroupId ? null : recoveredPluginEngineRoute?.id ?? null;
+  const recoveredPluginEffort = !pluginEnginePick && recoveredPluginEngineRoute
+    ? pluginEngineChoice?.selection.effort || null
+    : null;
+  const recoveredPluginPermissionMode = !pluginEnginePick && recoveredPluginEngineRoute
+    ? pluginEngineChoice?.permissionMode || null
+    : null;
   const activeDraftSourceRoute = useMemo(() => {
     if (effectiveModelGroupId || sourcePinned) return null;
+    if (!pluginEnginePick && recoveredPluginEngineRoute) return recoveredPluginEngineRoute;
     const builtIn = remoteAgentPick ?? draft;
     const selected = pluginEnginePick ?? builtIn;
     if (!selected.providerId) return null;
@@ -1092,7 +1118,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       agentDeviceId: pluginEnginePick ? pluginEnginePick.agentDeviceId ?? null : remoteAgentPick?.deviceId ?? null,
     }, attachedSourceRouteChoice?.controlledDeviceId === selectedDeviceId ? attachedSourceRouteChoice.id : null);
   }, [effectiveModelGroupId, sourcePinned, remoteAgentPick, draft.agentKind, draft.providerId, draft.model,
-    pluginEnginePick, hostModelGroupsPayload, attachedSourceRouteChoice, selectedDeviceId]);
+    pluginEnginePick, recoveredPluginEngineRoute, hostModelGroupsPayload, attachedSourceRouteChoice, selectedDeviceId]);
   const activeDraftSourceRouteId = activeDraftSourceRoute?.id ?? null;
   const collabLeadModel = useMemo<OrcaWorkerLeadModelDefault | null>(() => {
     if (effectiveModelGroupId) {
@@ -1947,10 +1973,39 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     catalogFailed: deviceProviders.error !== null,
     modelRowCount: modelRows.length,
   });
-  const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true
-    && pluginEngineChoice.controlledDeviceId === selectedDeviceId
-    && !activePluginEngineRaw;
-  const creationPending = runtimePending || recoveredPluginEnginePending || startingPermissionPending;
+  const recoveredPluginEngineCatalogueSettled = pluginEngineCatalogueReady({
+    controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
+    selectedDeviceId,
+    selection: pluginEngineChoice?.selection,
+    providerCatalogueReady: deviceProviders.ready,
+    catalogueSettled: pluginEngineChoice?.selection.deviceId
+      ? hasSettledControlledPluginEngineCatalogue(pluginEngineChoice.controlledDeviceId, pluginEngineChoice.selection.deviceId)
+      : hasSettledPluginEngineCatalogue(selectedDeviceId),
+  });
+  const recoveredPluginEngineState = resolveRecoveredPluginEngineState({
+    recoveryPending: pluginEngineChoice
+      ? (!recoveredPluginEngineCatalogueSettled || !activePluginEngineRaw)
+      : undefined,
+    controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
+    selectedDeviceId,
+    engineAvailable: !!activePluginEngineRaw,
+    routeAvailable: recoveredPluginEngineRouteAvailable,
+    catalogueSettled: recoveredPluginEngineCatalogueSettled,
+  });
+  const recoveredPluginEngineOfflineQueueable = selectedDeviceOfflineOrUnreachable && !!activePluginEngineRaw;
+  const recoveredPluginEnginePending =
+    recoveredPluginEngineState === 'pending' && !recoveredPluginEngineOfflineQueueable;
+  const recoveredPluginEngineUnavailable = recoveredPluginEngineState === 'unavailable';
+  const creationPending = runtimePending || recoveredPluginEnginePending || recoveredPluginEngineUnavailable || startingPermissionPending;
+  const pendingModelLabel = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailable')
+    : t('session.new.modelLoading');
+  const pendingModelHint = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailableHint')
+    : pendingModelLabel;
+  const goalPendingHint = recoveredPluginEngineUnavailable
+    ? t('session.new.pluginEngineUnavailableGoal')
+    : t('session.new.modelLoading');
   const hasResolvedDraftModel = !creationPending && !!draft.model.trim();
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;
@@ -2002,15 +2057,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           : null,
       ].filter(Boolean).join(' · ')
     : null;
-  const basePillModelSummary = pluginEnginePillSummary
-    ?? (boundByokNeedsReselection ? pluginEngineChoice?.selection.modelId : null)
-    ?? (remoteAgentPick
+  const recoveredPluginEngineBlocking = recoveredPluginEnginePending || recoveredPluginEngineUnavailable;
+  const basePillModelSummary = recoveredPluginEngineBlocking
+    ? pendingModelLabel
+    : pluginEnginePillSummary
+      ?? (boundByokNeedsReselection ? pluginEngineChoice?.selection.modelId : null)
+      ?? (remoteAgentPick
     ? [
         composerModelLabel(remoteAgentPick.model, remoteAgentModelName),
         effortLabelFromRuntime({ currentModel: null, effortOptions: runtimeOptions.effortOptions }, remoteAgentPick.effort),
       ].filter(Boolean).join(' · ')
     : creationPending
-      ? t('session.new.modelLoading')
+      ? pendingModelLabel
       : draft.model.trim()
         ? runtimeSummary.modelSummary
         : t('session.new.noModelSelected'));
@@ -2051,7 +2109,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ? prePlanPermissionModeRef.current
       : (runtimeOptions.permissionOptions.find((option) => option.id !== 'plan')?.id ?? 'ask')
     : draft.permissionMode;
-  const displayPermissionMode = activePluginEngine ? activePluginEngine.permissionMode : builtinDisplayPermissionMode;
+  const displayPermissionMode = activePluginEngine ? activePluginEngine.permissionMode : recoveredPluginPermissionMode ?? builtinDisplayPermissionMode;
   const composerPermissionOptions = pluginEnginePermissionOptions ?? runtimeOptions.permissionOptions;
   const displayPermissionLabel = composerPermissionOptions
     .find((option) => option.id === displayPermissionMode)?.label ?? runtimeSummary.permissionLabel;
@@ -2324,8 +2382,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   ]);
   const selectedDraft = useMemo(() => {
     const withPlugin = applyPluginEnginePick(draft, pluginEnginePick);
-    if (!effectiveModelGroupId) return withPlugin;
-    return {
+    if (effectiveModelGroupId) return {
       ...withPlugin,
       modelGroup: {
         id: effectiveModelGroupId,
@@ -2333,7 +2390,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ...(modelGroupDraftEffort ? { effort: modelGroupDraftEffort } : {}),
       },
     };
-  }, [draft, pluginEnginePick, effectiveModelGroupId, effectiveModelGroupName, modelGroupDraftEffort]);
+    if (!recoveredPluginRouteId) return withPlugin;
+    return {
+      ...withPlugin,
+      modelGroup: {
+        id: recoveredPluginRouteId,
+        ...(activeDraftSourceRoute?.name ? { name: activeDraftSourceRoute.name } : {}),
+      },
+    };
+  }, [draft, pluginEnginePick, effectiveModelGroupId, effectiveModelGroupName, modelGroupDraftEffort, recoveredPluginRouteId, activeDraftSourceRoute?.name]);
   const voiceStartPendingSeqRef = useRef(0);
   const voiceStartedOnPressInRef = useRef(false);
   const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS);
@@ -3241,9 +3306,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setPinnedSourceDeviceId(selectedDeviceId);
     if (!isSharedTaskPeer(selectedDeviceId)) writeHostModelGroupChoice(null);
     const carriedPermission = newSessionPreferences?.lastPermissionMode ?? draft.permissionMode;
+    const selectionCataloguePending = selection.deviceId
+      ? !hasSettledControlledPluginEngineCatalogue(selectedDeviceId, selection.deviceId)
+      : !hasSettledPluginEngineCatalogue(selectedDeviceId);
     setPluginEngineChoice((current) => ({
       controlledDeviceId: selectedDeviceId,
       selection,
+      ...(selectionCataloguePending ? { recoveryPending: true as const } : {}),
       permissionMode:
         (current?.controlledDeviceId === selectedDeviceId ? current.permissionMode : null)
         ?? carriedPermission,
@@ -3458,6 +3527,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [activePluginEngine, creating, persistModelPreferences, rememberDraftChoice, selectedDeviceId]);
   const composerEffortShortcut = useMemo<ComposerEffortShortcut | null>(() => {
     if (draftModelWarning) return null;
+    if (creationPending) return null;
     const labelOf = (level: string) => t(`models.options.effortLevels.${level}`, { defaultValue: level });
     const speedLabelOf = (value: boolean | 'ultrafast') =>
       value === 'ultrafast'
@@ -3495,6 +3565,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onEffortChange: changePluginEngineDraftEffort,
       };
     }
+    if (recoveredPluginEngineRoute) return null;
     if (remoteAgentPick) {
       const remoteModel = remoteAgentPillProvider
         ? getModel(remoteAgentPillProvider, remoteAgentPick.model, remoteAgentPick.agentKind)
@@ -3542,7 +3613,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           : null,
       };
     }
-    if (creationPending || !draft.model.trim()) return null;
+    if (!draft.model.trim()) return null;
     const efforts = catalogModel?.efforts?.length
       ? catalogModel.efforts
       : runtimeOptions.effortOptions.map((item) => item.id);
@@ -3574,6 +3645,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [
     activeHostModelGroup,
     activePluginEngine,
+    recoveredPluginEngineRoute,
     activeSourceProvider,
     capabilities?.hasFastMode,
     catalogModel?.efforts,
@@ -3617,7 +3689,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, []);
 
   const selectPermissionMode = useCallback((mode: string) => {
-    if (activePluginEngine) {
+    if (activePluginEngine || recoveredPluginEngineRoute) {
       permissionPreferenceOverrideRef.current = mode;
       setPluginEngineChoice((current) => (current ? { ...current, permissionMode: mode } : current));
       const builtinPermission = resolvePermissionModeForNewSessionAgent(draft.agentKind, mode);
@@ -3655,7 +3727,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         permissionModeForAgent: { agentKind: draft.agentKind, mode },
       });
     })();
-  }, [activePluginEngine, draft.agentKind, patchDraft]);
+  }, [activePluginEngine, recoveredPluginEngineRoute, draft.agentKind, patchDraft]);
 
   useEffect(() => {
     const cwd = draft.workspaceKind === 'project' ? draft.workingDir.trim() : '';
@@ -5192,6 +5264,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (!isCurrentOwner()) return;
       let effectiveDraft = applyPluginEnginePick(
         applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      if (recoveredPluginEffort) effectiveDraft = { ...effectiveDraft, effort: recoveredPluginEffort };
+      if (recoveredPluginPermissionMode && effectiveDraft.permissionMode !== 'plan') {
+        effectiveDraft = { ...effectiveDraft, permissionMode: recoveredPluginPermissionMode };
+      }
       effectiveDraft = { ...effectiveDraft, firstMessage: firstMessageRef.current };
       if (effectiveModelGroupId) {
         effectiveDraft = {
@@ -5241,7 +5317,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const sendAttachments = [...attachmentsRef.current];
       const uploadPreview = getUploadPreview();
       const legacyPlan = effectiveDraft.permissionMode === 'plan';
-      const validation = validateNewSessionDraft(effectiveDraft, {
+      const validationDraft = !effectiveModelGroupId && recoveredPluginRouteId
+        ? { ...effectiveDraft, modelGroup: { id: recoveredPluginRouteId, ...(activeDraftSourceRoute?.name ? { name: activeDraftSourceRoute.name } : {}) } }
+        : effectiveDraft;
+      const validation = validateNewSessionDraft(validationDraft, {
         attachmentCount: sendAttachments.length + uploadPreview.length,
         failedAttachmentName: uploadPreview.find(upload => upload.failed && !upload.retryableFailure)?.name,
       });
@@ -5281,7 +5360,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           : {}),
       });
       const explicitOrImplicitRouteId = effectiveModelGroupId ?? activeDraftSourceRouteId;
-      if (!legacyPlan && !editingRecovery) {
+      const requiresRouted = explicitOrImplicitRouteId !== null && explicitOrImplicitRouteId === recoveredPluginRouteId;
+      const hostSupportsRequiresRouted = capabilities?.supportsModelRouteRequiresRouted === true;
+      if (!legacyPlan && !editingRecovery && !(requiresRouted && !hostSupportsRequiresRouted)) {
         const fastSessionId = createNewSessionId();
         const fastClientId = clientId ?? createOutboxClientId();
         const wantsDeferredWorktree =
@@ -5314,6 +5395,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               isSourceRoute: isSourceRouteAtSend,
               ...(customRouteTaskEffortAtSend ? { taskEffort: customRouteTaskEffortAtSend } : {}),
               keptModelName: basePillModelSummary,
+              ...(requiresRouted ? { requiresRouted: true as const } : {}),
             }
           : undefined;
         const orcaEnable = collabDraft
@@ -5630,6 +5712,22 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 ...(isSourceRouteAtSend && !baseDraft.pluginEngine && baseDraft.fastMode ? { fastMode: baseDraft.fastMode } : {}),
               }, undefined, undefined, isSourceRouteAtSend ? undefined : { throwOnError: true });
               if (!isCurrentOwner() || !ensureDeviceAlive()) return 'cancelled';
+              if (requiresRouted && modelGroupResult?.outcome !== 'routed') {
+                throw new Error(
+                  hostModelGroupUnavailableText(
+                    modelGroupResult,
+                    activeDraftSourceRoute?.name ?? explicitOrImplicitRouteId,
+                    t,
+                    (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+                      remoteAgentCatalogs,
+                      remotePluginEngines: remotePluginEngines.engines,
+                      cachedShares: getCachedProviderShareCatalogs(deviceAtCreate),
+                      devices: deviceOptions,
+                    }, t),
+                    i18nInstance.resolvedLanguage ?? i18nInstance.language,
+                  ),
+                );
+              }
               if (!modelGroupResult) return null;
               const routedDraft = applyHostModelGroupRoute(baseDraft, modelGroupResult);
               if (isHostModelGroupFallbackBlocked(modelGroupResult, baseDraft, deviceProvidersRef.current.providers) || (modelGroupResult.outcome !== 'routed' && !routedDraft.pluginEngine && !routedDraft.model.trim())) {
@@ -6122,6 +6220,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     modelGroupDraftEffort,
     activeDraftSourceRouteId,
     activeDraftSourceRoute?.name,
+    recoveredPluginRouteId,
+    recoveredPluginEffort,
+    recoveredPluginPermissionMode,
+    capabilities,
     basePillModelSummary,
     remoteAgentCatalogs,
     remotePluginEngines.engines,
@@ -6179,7 +6281,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setModelSheetOpen(true);
       return;
     }
-    if (!effectiveModelGroupId && !(pluginEnginePick?.model ?? remoteAgentPick?.model ?? draft.model).trim()) {
+    if (!effectiveModelGroupId && !recoveredPluginRouteId && !(pluginEnginePick?.model ?? remoteAgentPick?.model ?? draft.model).trim()) {
       setGoalError(t('session.new.enterModel'));
       return;
     }
@@ -6245,9 +6347,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     try {
       if (!isCurrentOwner()) return;
       const goalRouteId = effectiveModelGroupId ?? activeDraftSourceRouteId;
+      const goalRequiresRouted = !effectiveModelGroupId && Boolean(goalRouteId) && goalRouteId === recoveredPluginRouteId;
       const goalIsSourceRoute = !effectiveModelGroupId && Boolean(goalRouteId);
       const goalCustomRouteTaskEffort = effectiveModelGroupId && modelGroupDraftEffort ? modelGroupDraftEffort : undefined;
-      const goalSourceEffort = pluginEnginePick?.effort || remoteAgentPick?.effort || draft.effort;
+      const goalSourceEffort = pluginEnginePick?.effort || recoveredPluginEffort || remoteAgentPick?.effort || draft.effort;
       const goalSourceFastMode = pluginEnginePick ? false : (remoteAgentPick?.fastMode ?? draft.fastMode);
       const goalKeptModelName = basePillModelSummary;
       const resolveGoalModelGroup = (routeId: string) => resolveHostModelGroup(maker, routeId, {
@@ -6271,8 +6374,26 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         setGoalError(t('session.screen.createFailedDefault'));
         return;
       }
+      if (goalRequiresRouted && goalModelGroupResult?.outcome !== 'routed') {
+        setGoalError(hostModelGroupUnavailableText(
+          goalModelGroupResult,
+          activeDraftSourceRoute?.name ?? goalRouteId ?? '',
+          t,
+          (agentDeviceId) => resolveHostModelGroupLocationName(agentDeviceId, {
+            remoteAgentCatalogs,
+            remotePluginEngines: remotePluginEngines.engines,
+            cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
+            devices: deviceOptions,
+          }, t),
+          i18nInstance.resolvedLanguage ?? i18nInstance.language,
+        ));
+        return;
+      }
       const goalModeRouted = goalModelGroupResult?.outcome === 'routed';
-      const goalBaseDraft = applyPluginEnginePick(applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      let goalBaseDraft = applyPluginEnginePick(applyRemoteAgentPick(draft, remoteAgentPick), pluginEnginePick);
+      if (recoveredPluginPermissionMode && goalBaseDraft.permissionMode !== 'plan') {
+        goalBaseDraft = { ...goalBaseDraft, permissionMode: recoveredPluginPermissionMode };
+      }
       if (goalModelGroupResult && isHostModelGroupFallbackBlocked(goalModelGroupResult, goalBaseDraft, deviceProvidersRef.current.providers)) {
         setGoalError(
           hostModelGroupUnavailableText(
@@ -6309,7 +6430,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         );
         return;
       }
-      if (agentAuthVerdict === 'unauthenticated') {
+      if (agentAuthVerdict === 'unauthenticated' && !(goalRequiresRouted && goalModeRouted)) {
         if ((await confirmAgentUnauthenticated(draft.agentKind, selectedDeviceId)).unauthenticated) {
           if (!isCurrentOwner()) return;
           if (!ensureDeviceAlive()) return;
@@ -6873,6 +6994,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     effectiveModelGroupName,
     modelGroupDraftEffort,
     activeDraftSourceRouteId,
+    activeDraftSourceRoute?.name,
+    recoveredPluginRouteId,
+    recoveredPluginEffort,
+    recoveredPluginPermissionMode,
+    capabilities,
     basePillModelSummary,
     remoteAgentCatalogs,
     remotePluginEngines.engines,
@@ -7441,6 +7567,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 selectedDraft={selectedDraft}
                 draftContent={draftContent}
                 creationPending={creationPending}
+                pendingModelHint={pendingModelHint}
                 incomingSharePending={incomingSharePending}
                 creating={creating}
                 showCreateProgress={creating && !(goalBusy && contextSheetOpen && contextSheetView === 'goal')}
@@ -7764,7 +7891,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             busy={goalBusy}
             disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}
             disabledHint={creationPending
-              ? t('session.new.modelLoading')
+              ? goalPendingHint
               : worktreeCreateBlocked && worktreeControlCaptionKey
                 ? t(worktreeControlCaptionKey)
                 : undefined}
@@ -8280,6 +8407,7 @@ interface NewSessionComposerInputProps {
   selectedDraft: NewSessionDraft;
   draftContent: { attachmentCount: number };
   creationPending: boolean;
+  pendingModelHint: string;
   incomingSharePending: boolean;
   creating: boolean;
   showCreateProgress: boolean;
@@ -8353,6 +8481,7 @@ function NewSessionComposerInput({
   selectedDraft,
   draftContent,
   creationPending,
+  pendingModelHint,
   incomingSharePending,
   creating,
   showCreateProgress,
@@ -8440,9 +8569,9 @@ function NewSessionComposerInput({
     [selectedDraft, firstMessage],
   );
   const createValidation = useMemo(() => {
-    if (creationPending) return t('session.new.modelLoading');
+    if (creationPending) return pendingModelHint;
     return validateNewSessionDraft(selectedDraftWithText, draftContent);
-  }, [selectedDraftWithText, draftContent, creationPending, t]);
+  }, [selectedDraftWithText, draftContent, creationPending, pendingModelHint, t]);
   const createValidationIsMissingPayload = useMemo(
     () => isNewSessionDraftMissingPayloadOnly(selectedDraftWithText, draftContent),
     [selectedDraftWithText, draftContent],

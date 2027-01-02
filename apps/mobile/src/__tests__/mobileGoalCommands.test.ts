@@ -86,6 +86,8 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     getMobileAuthOwner, isMobileAuthOwnerCurrent, captureNewSessionOwner,
     agentAuthVerdict: 'ready', applyRemoteAgentPick: (value: unknown) => value,
     pluginEnginePick: null, applyPluginEnginePick: (value: unknown) => value,
+    pluginEngineChoice: null, recoveredPluginEngineRoute: null, recoveredPluginRouteId: null, recoveredPluginEffort: null, recoveredPluginPermissionMode: null,
+    activeDraftSourceRoute: null,
     createNewSessionId: () => 'new-goal-task', saveNewSessionPreferences: noop,
     beginSessionStart: noop, cancelSessionStart: noop, goalStartId: (id: string) => `goal:${id}`,
     getDeviceProvidersGen: () => 1, reconcileNewSessionSubmitDraft, targetAgentHasFast: () => false,
@@ -113,7 +115,9 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: false, fresh: null })),
   };
   overrides(bindings);
-  bindings.activeDraftSourceRouteId = draftRoute(bindings)()?.id ?? null;
+  const activeDraftSourceRoute = draftRoute(bindings)();
+  bindings.activeDraftSourceRoute = activeDraftSourceRoute;
+  bindings.activeDraftSourceRouteId = activeDraftSourceRoute?.id ?? null;
   const submitGoal = vi.fn(goalCreate(bindings) as (input: { objective: string }) => Promise<void>);
   bindings.createGoalSession = submitGoal;
   return { bindings, run: newCreate(bindings) as () => Promise<void>, submitGoal };
@@ -236,6 +240,44 @@ describe('new task /goal page callback', () => {
     expect(h.bindings.router.replace).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: 'new-goal-task' }) }));
     expect(h.bindings.createMessageSession).not.toHaveBeenCalled();
   });
+  it('carries the recovered plugin route permission and skips built-in sign-in checks for Goal creation', async () => {
+    const pluginRoute = {
+      id: 'src:plugin:M', name: 'Plugin', parent: { id: 'plugin', name: 'Plugin' },
+      candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:demo', model: 'M', agentDeviceId: 'agent-device' }],
+    };
+    const h = newHarness('/goal target', (bindings) => {
+      Object.assign(bindings, {
+        draft: { agentKind: 'codex', model: 'old-model', providerId: 'openai', workspaceKind: 'dialogue', workingDir: '', firstMessage: '/goal target', agentDeviceId: null, permissionMode: 'bypassPermissions' },
+        pluginEnginePick: null,
+        pluginEngineChoice: { controlledDeviceId: 'host', permissionMode: 'ask', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'agent-device', effort: 'high' } },
+        recoveredPluginEngineRoute: pluginRoute,
+        recoveredPluginRouteId: pluginRoute.id,
+        recoveredPluginEffort: 'high',
+        recoveredPluginPermissionMode: 'ask',
+        hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [pluginRoute] },
+        agentAuthVerdict: 'unauthenticated',
+        confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: true, fresh: null })),
+        resolveHostModelGroup: vi.fn(async () => ({ outcome: 'routed', groupName: 'Plugin', decisionId: 'd1', modelName: 'M', sourceName: 'Plugin',
+          route: { agentKind: 'acp', providerId: 'acp-plugin:demo', model: 'M', agentDeviceId: 'agent-device', effort: 'high' }, why: 'order', exceptions: [], trace: [] })),
+        resolveHostModelGroupLocationName: (deviceId: string) => deviceId,
+        remotePluginEngines: { engines: [] },
+        deviceOptions: [],
+        getCachedProviderShareCatalogs: () => undefined,
+      });
+      Object.assign(bindings.maker as object, {
+        commitModelGroupDecision: vi.fn(async () => {}), bindModelGroupSession: vi.fn(async () => {}),
+        writeModelGroupRouteNote: vi.fn(async () => {}),
+      });
+    });
+    await h.run();
+    expect(h.bindings.setGoalError).toHaveBeenLastCalledWith(null);
+    expect(h.bindings.maker.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      permissionMode: 'ask',
+      pluginEngine: expect.objectContaining({ providerId: 'acp-plugin:demo', model: 'M', permissionMode: 'ask', effort: 'high', agentDeviceId: 'agent-device' }),
+    }));
+    expect(h.bindings.confirmAgentUnauthenticated).not.toHaveBeenCalled();
+  });
+
   it('preserves the diagnostic source when handing off a Goal task', async () => {
     const dispatch = vi.fn();
     const h = newHarness('/goal target', (bindings) => {

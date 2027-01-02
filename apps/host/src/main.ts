@@ -5926,6 +5926,7 @@ const serverDeps = {
       supportsOrcaWorkerPermissionMode: orca !== null,
       supportsOrcaWorkerUpdate: orca !== null,
       supportsOrcaWorkerModelGroup: orca !== null,
+      supportsModelRouteRequiresRouted: true,
       ...hostScheduler.capabilities(),
     };
   },

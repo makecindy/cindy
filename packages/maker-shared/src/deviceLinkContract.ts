@@ -382,6 +382,7 @@ export interface CreateSessionAndEnqueueModelRoute {
   taskEffort?: string;
   hasImages?: boolean;
   keptModelName?: string;
+  requiresRouted?: boolean;
 }
 
 export interface CreateSessionAndEnqueueWorktree {

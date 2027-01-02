@@ -20,7 +20,14 @@ import {
   subscribeHomeSessionPrInvalidation,
 } from '@/session/homeSessionPrStore';
 import { remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import {
+  hasSettledControlledPluginEngineCatalogue,
+  hasSettledPluginEngineCatalogue,
+  setCachedControlledPluginEngines,
+  setCachedPluginEngines,
+} from '@/session/pluginEngines';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 
 const auth = vi.hoisted(() => ({
   isAuthenticated: true,
@@ -73,14 +80,25 @@ const transport = vi.hoisted(() => {
     connectNow = vi.fn();
     notifyNetworkChanged = vi.fn();
     getStatus = () => 'online';
+    getConnectionEpoch = () => 1;
+    getPeerLinkGeneration = () => 0;
+    getSelfDeviceId = () => 'mobile';
+    needsLinkRecovery = () => false;
+    getReliableSendQueueDepth = () => 0;
+    getPeerLinkSnapshots = () => [];
+    onPeerRouteStateChanged = () => () => {};
+    onPeerSendProgress = () => () => {};
+    onPeerStreamAccepted = () => () => {};
+    onInboundPeerReleased = () => () => {};
+    waitUntilOnline = vi.fn(async () => {});
     hasOnlineConnection = () => true;
     connectionFor() { return this; }
     hasServerCapability = () => false;
     isOutboundExplicitlyClosed = () => false;
-    needsLinkRecovery = () => false;
     hasPendingRequestsTo = () => false;
+    presenceChanged: (snapshot: unknown) => void = () => {};
     onStatusChange = () => () => {};
-    onPresenceChanged = () => () => {};
+    onPresenceChanged(listener: (snapshot: unknown) => void) { this.presenceChanged = listener; return () => {}; }
     onPeerTransportReset = () => () => {};
     onPeerPathChanged = () => () => {};
     hasOfflineDirectPath = () => false;
@@ -88,7 +106,8 @@ const transport = vi.hoisted(() => {
     onConnectionIssue = () => () => {};
     frame: (envelope: Envelope) => void = () => {};
     onFrame(listener: Client['frame']) { this.frame = listener; return () => {}; }
-    onReliableFrameBeforeLink = () => () => {};
+    beforeLink: (deviceId: string) => boolean = () => false;
+    onReliableFrameBeforeLink(listener: (deviceId: string) => boolean) { this.beforeLink = listener; return () => {}; }
     onSeparateCrossAccountStatus = () => () => {};
     onSeparateCrossAccountIssue = () => () => {};
     onScopedConnectionStatus = () => () => {};
@@ -201,6 +220,80 @@ describe('project aliases follow the Provider sessions subscription lifetime', (
     expect(currentAlias()).toBe('回到前台后的项目名');
     expect(transport.clients[0].stop).not.toHaveBeenCalled();
   });
+});
+
+it('asks the plugin-engine catalogue for a re-read after an iOS background → inactive → active resume', async () => {
+  act(() => { setCachedPluginEngines('resume-device', [], true); });
+  expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(true);
+  await act(async () => {
+    appState.state = 'background'; appState.change('background');
+    appState.state = 'inactive'; appState.change('inactive');
+    appState.state = 'active'; appState.change('active');
+  });
+  expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(false);
+});
+
+it('asks local and controlled plugin-engine catalogues for a re-read when the unresponsive breaker closes', async () => {
+  act(() => {
+    setCachedPluginEngines('breaker-device', [], true);
+    setCachedControlledPluginEngines('breaker-device', 'breaker-source', [], true);
+  });
+  expect(hasSettledPluginEngineCatalogue('breaker-device')).toBe(true);
+  expect(hasSettledControlledPluginEngineCatalogue('breaker-device', 'breaker-source')).toBe(true);
+  await act(async () => {
+    unresponsiveDevicesStore.markUnresponsive('breaker-device');
+    unresponsiveDevicesStore.clearUnresponsive('breaker-device');
+  });
+  expect(hasSettledPluginEngineCatalogue('breaker-device')).toBe(false);
+  expect(hasSettledControlledPluginEngineCatalogue('breaker-device', 'breaker-source')).toBe(false);
+});
+
+it('invalidates local and controlled plugin-engine catalogues when task-host presence recovers', async () => {
+  const client = transport.clients[0]!;
+  act(() => {
+    setCachedPluginEngines('presence-device', [], true);
+    setCachedControlledPluginEngines('presence-device', 'presence-source', [], true);
+  });
+  expect(hasSettledPluginEngineCatalogue('presence-device')).toBe(true);
+  expect(hasSettledControlledPluginEngineCatalogue('presence-device', 'presence-source')).toBe(true);
+  await act(async () => {
+    client.presenceChanged({ deviceId: 'presence-device', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: false, remoteControlEnabled: true, busy: false, lastSeenAt: 1 });
+    client.presenceChanged({ deviceId: 'presence-device', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 2 });
+  });
+  expect(hasSettledPluginEngineCatalogue('presence-device')).toBe(false);
+  expect(hasSettledControlledPluginEngineCatalogue('presence-device', 'presence-source')).toBe(false);
+});
+
+it('invalidates plugin-engine catalogues when an inbound frame restores presence', async () => {
+  const client = transport.clients[0]!;
+  act(() => {
+    setCachedPluginEngines('frame-device', [], true);
+    setCachedControlledPluginEngines('frame-device', 'frame-source', [], true);
+  });
+  await act(async () => {
+    client.presenceChanged({ deviceId: 'frame-device', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: false, remoteControlEnabled: true, busy: false, lastSeenAt: 1 });
+  });
+  expect(hasSettledPluginEngineCatalogue('frame-device')).toBe(true);
+  expect(hasSettledControlledPluginEngineCatalogue('frame-device', 'frame-source')).toBe(true);
+  await act(async () => { client.beforeLink('frame-device'); });
+  expect(hasSettledPluginEngineCatalogue('frame-device')).toBe(false);
+  expect(hasSettledControlledPluginEngineCatalogue('frame-device', 'frame-source')).toBe(false);
+});
+
+it('invalidates controlled plugin-engine catalogues when a model-catalog push reports share recovery', async () => {
+  const client = transport.clients[0]!;
+  act(() => {
+    setCachedControlledPluginEngines('catalog-device', 'share:catalog-share', [], true);
+  });
+  expect(hasSettledControlledPluginEngineCatalogue('catalog-device', 'share:catalog-share')).toBe(true);
+  await act(async () => client.frame({
+    kind: 'push', src: 'catalog-device', dst: 'controller',
+    payload: { channel: 'maker:model-catalog:changed', payload: {} },
+  } as Envelope));
+  expect(hasSettledControlledPluginEngineCatalogue('catalog-device', 'share:catalog-share')).toBe(false);
 });
 
 it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {

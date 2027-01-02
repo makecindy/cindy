@@ -591,6 +591,22 @@ describe('createMobileOutboxCreationHandlers', () => {
     }
   });
 
+  it('fails closed instead of using the draft model when a retained plugin route is unavailable', async () => {
+    const harness = makeMockHarness(makeRecord({
+      draft: makeDraft({ agentKind: 'codex', model: 'gpt-5', providerId: 'openai' }),
+      modelRoute: {
+        routeId: 'route-plugin', isSourceRoute: true, keptModelName: 'Plugin', resolved: false, requiresRouted: true,
+      },
+    }));
+    harness.resolveModelGroup.mockResolvedValueOnce({ outcome: 'unavailable', groupName: 'Plugin', skipped: [] });
+
+    await expect(
+      harness.handlers.createMissingSession(harness.stored, harness.updateRecord),
+    ).rejects.toSatisfy((error: unknown) => error instanceof OutboxCreationError && error.failureKind === 'model');
+    expect(harness.host.createSession).not.toHaveBeenCalled();
+    expect(harness.stored.creation?.modelRoute?.resolved).toBe(false);
+  });
+
   it.each([
     ['belowReserve', { modelName: 'Claude Opus', sourceName: 'Main', why: 'belowReserve' as const, reservePercent: 10 }],
     ['zero-quota reserved', { modelName: 'Claude Opus', sourceName: 'Main', why: 'limited' as const, reservePercent: 10 }],

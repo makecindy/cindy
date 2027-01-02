@@ -26,7 +26,7 @@ import { hasUncreatedHostSession, type DurableOutboxRecord } from '@/session/dur
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { mobileSourceRouteForModel } from '@/session/sourceRouteProviders';
-import { applyPluginEnginePick, applyRemoteAgentPick, buildRemoteCreateSessionOptions, resolveSubmitGuardCatalog } from '@/session/newSession';
+import { applyPluginEnginePick, applyRemoteAgentPick, buildRemoteCreateSessionOptions, resolveSubmitGuardCatalog, validateNewSessionDraft } from '@/session/newSession';
 import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeReconciliation';
 import type { NewSessionCreationParams } from '@/session/newSessionCreation';
 import { newSessionDraft } from './fixtures/newSession';
@@ -63,7 +63,7 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
     }).outputText);
   }
   if (ts.isVariableDeclaration(node) && (node.name.getText(sourceFile) === 'handleHoldToTalkAction'
-    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession', 'activeDraftSourceRoute'].includes(node.name.getText(sourceFile)))
+    || ['dismissComposerKeyboard', 'handleHoldToTalkActiveChange', 'retryFailedVoiceRecording', 'restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession', 'activeDraftSourceRoute', 'recoveredPluginEngineRoute', 'selectedDraft'].includes(node.name.getText(sourceFile)))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     const callbackName = node.name.getText(sourceFile);
@@ -1536,6 +1536,11 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
     selectedDeviceRef: { current: 'd1' },
     runtimePendingRef: { current: false },
     pluginEnginePick: null,
+    pluginEngineChoice: null,
+    recoveredPluginRouteId: null,
+    recoveredPluginEffort: null,
+    recoveredPluginPermissionMode: null,
+    capabilities: {},
     remoteAgentPick: null,
     effectiveModelGroupId: null,
     activeDraftSourceRouteId: null,
@@ -1590,7 +1595,9 @@ function newMessageHarness(overrides: Record<string, unknown> = {}) {
     voicePermissionRequestInFlightRef: ref(false), voiceStartupInFlightRef: ref(false), voiceStopInFlightRef: ref(false),
     voiceRecordingActiveRef: ref(false), voiceIsProcessing: false, voiceState: 'idle',
     selectedDeviceId: 'd1', selectedDeviceName: 'Mac', selectedDeviceRef: ref('d1'), runtimePendingRef: ref(false),
-    pluginEnginePick: null, remoteAgentPick: null, effectiveModelGroupId: null, effectiveModelGroupName: null,
+    pluginEnginePick: null, pluginEngineChoice: null, recoveredPluginRouteId: null, remoteAgentPick: null,
+    capabilities: { supportsModelRouteRequiresRouted: true },
+    effectiveModelGroupId: null, effectiveModelGroupName: null,
     mobileSourceRouteForModel, attachedSourceRouteChoice: null, hostModelGroupsPayload: null, sourcePinned: false,
     basePillModelSummary: 'B', catalogModelName: null, remoteAgentModelName: null,
     planModeCapability: false, planModeDraftOn: false, collabDraft: null, deviceProvidersRef: ref({ ready: false }),
@@ -1616,9 +1623,18 @@ function newMessageHarness(overrides: Record<string, unknown> = {}) {
     voiceDictionaryLearningTrackerRef: ref(null), composerAnnotationsRef: ref(null), mobileDebugLog: noop,
     ...overrides,
   };
-  const activeDraftSourceRoute = pageCallback('activeDraftSourceRoute', bindings)();
+  const recoveredPluginEngineRoute = pageCallback('recoveredPluginEngineRoute', bindings)();
+  const activeDraftSourceRoute = pageCallback('activeDraftSourceRoute', { ...bindings, recoveredPluginEngineRoute })();
+  const recoveredPluginEffort = !bindings.pluginEnginePick && recoveredPluginEngineRoute
+    ? (bindings.pluginEngineChoice as { selection?: { effort?: string | null } } | null)?.selection?.effort || null
+    : null;
+  const recoveredPluginPermissionMode = !bindings.pluginEnginePick && recoveredPluginEngineRoute
+    ? (bindings.pluginEngineChoice as { permissionMode?: string | null } | null)?.permissionMode || null
+    : null;
   const createMessageSession = pageCallback('createMessageSession', {
-    ...bindings, activeDraftSourceRoute, activeDraftSourceRouteId: activeDraftSourceRoute?.id ?? null,
+    ...bindings, activeDraftSourceRoute, activeDraftSourceRouteId: activeDraftSourceRoute?.id ?? null, recoveredPluginEffort, recoveredPluginPermissionMode,
+    recoveredPluginRouteId: !bindings.pluginEnginePick && !bindings.effectiveModelGroupId
+      ? recoveredPluginEngineRoute?.id ?? null : null,
     startNewSessionCreation, worktreeCanDefer: false, isWorktreeCreateIntentCurrent: () => true, runtimeOptions: {}, prePlanPermissionModeRef: ref(null),
     t: (key: string) => key, setDraft: noop, resolveWorktreeCreateErrorKey: noop, getDeviceProvidersGen: () => 0,
     resolveSubmitGuardCatalog, reconcileNewSessionSubmitDraft, targetAgentHasFast: () => false, agentAuthGateHint: noop,
@@ -1678,6 +1694,94 @@ it.each([
   const creation = h.persistNewSessionCreationDraft.mock.calls[0]![0].record.creation!;
   expect(creation.modelRoute?.routeId).toBe(routeId);
   expect(buildRemoteCreateSessionOptions(creation.draft).model).toBe(model);
+});
+
+it('carries a retained recovered plugin route into submission', async () => {
+  const pluginRoute = {
+    id: 'src:plugin:M', name: 'Plugin', parent: { id: 'plugin', name: 'Plugin' },
+    candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:demo', model: 'M', agentDeviceId: 'peer-1' }],
+  };
+  const h = routedMessage({
+    draft: newSessionDraft({ agentKind: 'codex', providerId: 'openai', model: 'old-model', permissionMode: 'bypassPermissions' }),
+    pluginEnginePick: null,
+    pluginEngineChoice: { controlledDeviceId: 'd1', permissionMode: 'ask', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
+    hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [pluginRoute] },
+  });
+  await h.createMessageSession();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith(null);
+  const creation = h.persistNewSessionCreationDraft.mock.calls[0]![0].record.creation!;
+  expect(creation.modelRoute).toMatchObject({ routeId: pluginRoute.id, isSourceRoute: true, requiresRouted: true });
+  expect(creation.draft.effort).toBe('high');
+  expect(creation.draft.permissionMode).toBe('ask');
+});
+
+it('keeps the legacy Plan intent on a recovered plugin route instead of restoring its old permission', async () => {
+  const pluginRoute = {
+    id: 'src:plugin:M', name: 'Plugin', parent: { id: 'plugin', name: 'Plugin' },
+    candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:demo', model: 'M', agentDeviceId: 'peer-1' }],
+  };
+  const h = routedMessage({
+    draft: newSessionDraft({ agentKind: 'codex', providerId: 'openai', model: 'old-model', permissionMode: 'plan' }),
+    pluginEnginePick: null,
+    pluginEngineChoice: { controlledDeviceId: 'd1', permissionMode: 'bypassPermissions', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
+    hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [pluginRoute] },
+    capabilities: {},
+  });
+  await h.createMessageSession();
+  expect(h.persistNewSessionCreationDraft).not.toHaveBeenCalled();
+  expect(h.startNewSessionCreation).toHaveBeenCalledOnce();
+  expect(h.startNewSessionCreation.mock.calls[0]![0].draft.permissionMode).toBe('plan');
+});
+
+it('accepts create validation for a recovered plugin route without a built-in model', async () => {
+  const pluginRoute = {
+    id: 'src:plugin:M', name: 'Plugin', parent: { id: 'plugin', name: 'Plugin' },
+    candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:demo', model: 'M', agentDeviceId: 'peer-1' }],
+  };
+  const draft = newSessionDraft({ agentKind: 'codex', providerId: 'openai', model: '', workspaceKind: 'dialogue' });
+  const routeBindings = {
+    draft,
+    pluginEnginePick: null,
+    effectiveModelGroupId: null,
+    effectiveModelGroupName: null,
+    modelGroupDraftEffort: null,
+    recoveredPluginRouteId: pluginRoute.id,
+    activeDraftSourceRoute: pluginRoute,
+    applyPluginEnginePick,
+  };
+  const selectedDraft = pageCallback('selectedDraft', routeBindings)();
+  expect(validateNewSessionDraft({ ...selectedDraft, firstMessage: 'run' }, {})).toBeNull();
+  const h = routedMessage({
+    draft,
+    pluginEnginePick: null,
+    pluginEngineChoice: { controlledDeviceId: 'd1', permissionMode: 'ask', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
+    hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [pluginRoute] },
+    validateNewSessionDraft,
+  });
+  await h.createMessageSession();
+  expect(h.setError).toHaveBeenCalledExactlyOnceWith(null);
+  expect(h.persistNewSessionCreationDraft).toHaveBeenCalledOnce();
+  const creation = h.persistNewSessionCreationDraft.mock.calls[0]![0].record.creation!;
+  expect(creation.modelRoute).toMatchObject({ routeId: pluginRoute.id, isSourceRoute: true, requiresRouted: true });
+});
+
+it('resolves a recovered plugin route locally when the host does not enforce requiresRouted', async () => {
+  const pluginRoute = {
+    id: 'src:plugin:M', name: 'Plugin', parent: { id: 'plugin', name: 'Plugin' },
+    candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:demo', model: 'M', agentDeviceId: 'peer-1' }],
+  };
+  const h = routedMessage({
+    draft: newSessionDraft({ agentKind: 'codex', providerId: 'openai', model: 'old-model' }),
+    pluginEnginePick: null,
+    pluginEngineChoice: { controlledDeviceId: 'd1', permissionMode: 'ask', selection: { providerId: 'acp-plugin:demo', modelId: 'M', deviceId: 'peer-1', effort: 'high' } },
+    hostModelGroupsPayload: { sourceRoutes: [], expandedRoutes: [pluginRoute] },
+    capabilities: {},
+  });
+  await h.createMessageSession();
+  expect(h.persistNewSessionCreationDraft).not.toHaveBeenCalled();
+  expect(h.startNewSessionCreation).toHaveBeenCalledOnce();
+  expect(h.startNewSessionCreation.mock.calls[0]![0].draft.effort).toBe('high');
+  expect(h.startNewSessionCreation.mock.calls[0]![0].draft.permissionMode).toBe('ask');
 });
 
 it('keeps the polished words and the bubble already on screen when a new task is saved', async () => {

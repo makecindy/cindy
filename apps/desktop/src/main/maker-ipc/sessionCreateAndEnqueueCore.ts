@@ -843,6 +843,15 @@ export async function runSessionCreateAndEnqueue(
     if (request.modelRoute && ports.resolveModelGroup) {
       resolvedModelRoute = await ports.resolveModelGroup(request.modelRoute, request);
       ports.assertOwnerCurrent();
+      if (request.modelRoute.requiresRouted && resolvedModelRoute?.outcome !== 'routed') {
+        throwIpcError(
+          'MODEL_SELECTION_UNAVAILABLE',
+          formatUnavailableModelGroup(
+            asNonEmptyString(resolvedModelRoute?.groupName) ?? request.modelRoute.keptModelName ?? '',
+            [],
+          ),
+        );
+      }
       if (resolvedModelRoute && isBelowReserveUnavailable(resolvedModelRoute)) {
         throwIpcError(
           'MODEL_SELECTION_UNAVAILABLE',

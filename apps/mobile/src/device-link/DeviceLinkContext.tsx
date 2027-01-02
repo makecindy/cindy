@@ -2541,6 +2541,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         }
         clearRemoteProviderAutoRefreshUnsupported(snap.deviceId);
         resetControlledPluginEnginesBackoff(snap.deviceId);
+        invalidatePluginEnginesCache(snap.deviceId);
+        invalidateControlledPluginEnginesCache(snap.deviceId);
         if (!getCachedDeviceProviders(snap.deviceId)
           && getCachedDeviceProviders(snap.deviceId, { allowRetainedDisplay: true })) {
           catalogRefresh.notify(snap.deviceId);
@@ -2674,7 +2676,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (reason === 'transport-timeout') {
           const shouldRecover = requestForcedPeerRecovery(client, deviceId);
           markRemoteResponseEvidence(deviceId);
-          publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
+          const restored = publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
             reconcileAvailabilityAfterInboundFrame(
               availabilityByDevice,
               presencePendingRecoveryDeviceIdsRef.current,
@@ -2682,6 +2684,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
               deviceId,
             )
           ));
+          if (restored) {
+            resetControlledPluginEnginesBackoff(deviceId);
+            invalidatePluginEnginesCache(deviceId);
+            invalidateControlledPluginEnginesCache(deviceId);
+          }
           clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
           if (shouldRecover) void rehydrate(deviceId);
           else catalogRefresh.wake(deviceId);
@@ -2702,6 +2709,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         notifyProviderGroupsChanged(deviceId);
       },
       onProviderShareCatalogChanged: (deviceId) => {
+        invalidateControlledPluginEnginesCache(deviceId);
         setProviderShareCatalogVersions((versions) => ({
           ...versions,
           [deviceId]: (versions[deviceId] ?? 0) + 1,
@@ -2728,7 +2736,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       const shouldRecover = requestForcedPeerRecovery(client, deviceId);
       markRemoteResponseEvidence(deviceId);
       sharedTaskOfflinePeersRef.current.delete(deviceId);
-      publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
+      const restored = publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => (
         reconcileAvailabilityAfterInboundFrame(
           availabilityByDevice,
           presencePendingRecoveryDeviceIdsRef.current,
@@ -2736,6 +2744,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           deviceId,
         )
       ));
+      if (restored) {
+        resetControlledPluginEnginesBackoff(deviceId);
+        invalidatePluginEnginesCache(deviceId);
+        invalidateControlledPluginEnginesCache(deviceId);
+      }
       if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
       clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
       if (shouldRecover) void rehydrate(deviceId);
@@ -2768,6 +2781,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
 
       clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
+      resetControlledPluginEnginesBackoff(deviceId);
+      invalidatePluginEnginesCache(deviceId);
+      invalidateControlledPluginEnginesCache(deviceId);
       void rehydrate(deviceId);
     });
 
@@ -2791,14 +2807,23 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const offUnresponsive = unresponsiveDevicesStore.subscribe(() => {
       const next = unresponsiveDevicesStore.getSnapshot();
       const changedDeviceIds = new Set<string>();
+      const recoveredDeviceIds = new Set<string>();
       for (const deviceId of next) {
         if (!lastUnresponsiveSnapshot.has(deviceId)) changedDeviceIds.add(deviceId);
       }
       for (const deviceId of lastUnresponsiveSnapshot) {
-        if (!next.has(deviceId)) changedDeviceIds.add(deviceId);
+        if (!next.has(deviceId)) {
+          changedDeviceIds.add(deviceId);
+          recoveredDeviceIds.add(deviceId);
+        }
       }
       lastUnresponsiveSnapshot = next;
       for (const deviceId of changedDeviceIds) {
+        if (recoveredDeviceIds.has(deviceId)) {
+          resetControlledPluginEnginesBackoff(deviceId);
+          invalidatePluginEnginesCache(deviceId);
+          invalidateControlledPluginEnginesCache(deviceId);
+        }
         void rehydrate(deviceId);
       }
     });
@@ -2853,10 +2878,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       noteAppLifecycleState(initialAppState);
       setMobileAppForegroundForPluginEngines(initialAppState === 'active');
     }
+    let wasBackground = AppState.currentState === 'background';
     let refreshNetworkState: () => number | null = () => null;
     const sub = subscribeAppForegroundState((next) => {
       noteAppLifecycleState(next);
-      setMobileAppForegroundForPluginEngines(next === 'active');
+      if (next === 'background') wasBackground = true;
+      setMobileAppForegroundForPluginEngines(next === 'active', {
+        resumedFromBackground: next === 'active' && wasBackground,
+      });
+      if (next === 'active') wasBackground = false;
       if (next === 'active') {
         wasActiveBeforeBackground = true;
         if (cellularConnected) protectCellularRecovery();

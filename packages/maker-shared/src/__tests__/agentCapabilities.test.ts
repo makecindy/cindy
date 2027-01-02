@@ -98,6 +98,11 @@ describe('agent capabilities shared model', () => {
     })?.supportsModelWindowSwitchGuard).toBe(true);
   });
 
+  it.each([undefined, false, true, 'true', 1])('requires a real true for recovered route support: %s', capability => {
+    expect(normalizeMobileAgentCapabilities({ ...desktopCapabilitiesPayload, supportsModelRouteRequiresRouted: capability })
+      ?.supportsModelRouteRequiresRouted).toBe(capability === true);
+  });
+
   it.each([undefined, false, true, 'true', 1])('requires a real true for Worker project support: %s', capability => {
     expect(normalizeMobileAgentCapabilities({ ...desktopCapabilitiesPayload, supportsOrcaWorkerProject: capability })
       ?.supportsOrcaWorkerProject).toBe(capability === true);

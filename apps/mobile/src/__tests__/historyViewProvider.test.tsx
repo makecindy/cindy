@@ -5541,3 +5541,18 @@ describe('recovery while the reads of an earlier round are still unanswered', ()
     } finally { unmount(); }
   });
 });
+
+it('invalidates local plugin catalogues when peer presence recovers', async () => {
+  const { clearPluginEngineCache, hasSettledPluginEngineCatalogue, setCachedPluginEngines } =
+    await import('../session/pluginEngines');
+  const deviceId = 'presence-recovery-host';
+  setCachedPluginEngines(deviceId, [], true);
+  expect(hasSettledPluginEngineCatalogue(deviceId)).toBe(true);
+  const online = { deviceId, deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+    online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1 } as const;
+  const client = transport.clients[0];
+  await act(async () => { client.presenceChanged({ ...online, online: false, remoteControlEnabled: false }); });
+  await act(async () => { client.presenceChanged(online); });
+  expect(hasSettledPluginEngineCatalogue(deviceId)).toBe(false);
+  clearPluginEngineCache();
+});

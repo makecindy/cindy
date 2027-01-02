@@ -202,6 +202,18 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+      if (modelRoute.requiresRouted && resolvedResult?.outcome !== 'routed') {
+        throw new OutboxCreationError(
+          'model',
+          hostModelGroupUnavailableText(
+            resolvedResult,
+            resolvedResult?.groupName ?? modelRoute.keptModelName,
+            i18n.t,
+            locationNameFor(currentRecord.deviceId),
+            i18n.resolvedLanguage ?? i18n.language,
+          ),
+        );
+      }
       if (resolvedResult && isHostModelGroupFallbackBlocked(
         resolvedResult, effectiveDraft, effectiveDraft.providerId ? undefined : getCachedDeviceProviders(currentRecord.deviceId)?.providers,
       )) {
@@ -713,6 +725,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
               ...(modelRoute.taskEffort ? { taskEffort: modelRoute.taskEffort } : {}),
               hasImages,
               keptModelName: modelRoute.keptModelName,
+              ...(modelRoute.requiresRouted ? { requiresRouted: true } : {}),
             },
           }
         : {}),
