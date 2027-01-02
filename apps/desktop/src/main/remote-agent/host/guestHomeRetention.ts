@@ -325,18 +325,19 @@ async function pruneSubtreeFiles(
   if (!resolved.dir) return;
   const subtreeRoot = resolved.dir;
 
-  const visit = async (dir: string, isRoot: boolean): Promise<void> => {
-    if (!shouldContinue() || readScopes() === null) return;
+  const visit = async (dir: string, isRoot: boolean, dirMtimeMs = Infinity): Promise<boolean> => {
+    if (!shouldContinue() || readScopes() === null) return false;
     let entries;
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch (error) {
       if (!isTransientFsError(error)) counters.errors += 1;
-      return;
+      return false;
     }
 
+    let removedInside = false;
     for (const entry of entries) {
-      if (!shouldContinue() || readScopes() === null) return;
+      if (!shouldContinue() || readScopes() === null) return removedInside;
       if (!isSafeChildName(entry.name)) continue;
       const target = path.resolve(dir, entry.name);
       if (!isInside(subtreeRoot, target)) continue;
@@ -349,30 +350,35 @@ async function pruneSubtreeFiles(
       }
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) {
-        await visit(target, false);
+        if (await visit(target, false, stat.mtimeMs)) removedInside = true;
         continue;
       }
       if (!stat.isFile()) continue;
       if (stat.mtimeMs >= cutoffMs) continue;
       const liveScopes = readScopes();
-      if (!liveScopes || !shouldContinue()) return;
+      if (!liveScopes || !shouldContinue()) return removedInside;
       if (matchesActiveNativeId(target, entry.name, liveScopes.nativeIds)) continue;
       try {
         await removeFile(target);
         counters.removedFiles += 1;
         counters.removedBytes += stat.size;
+        removedInside = true;
       } catch (error) {
         if (!isTransientFsError(error)) counters.errors += 1;
       }
     }
 
-    if (!isRoot && shouldContinue() && readScopes() !== null) {
+    if (!isRoot && (removedInside || dirMtimeMs < cutoffMs) && shouldContinue() && readScopes() !== null) {
       try {
         const remaining = await fsp.readdir(dir);
-        if (remaining.length === 0) await fsp.rmdir(dir);
+        if (remaining.length === 0) {
+          await fsp.rmdir(dir);
+          return true;
+        }
       } catch {
       }
     }
+    return removedInside;
   };
 
   await visit(subtreeRoot, true);

@@ -406,4 +406,29 @@ describe('guest-homes time-based retention', () => {
     expect(resumedResult.errors).toBe(0);
     expect(await exists(guestDir)).toBe(false);
   });
+
+  it('preserves fresh empty subdirectories while removing expired empty ones during subtree pruning', async () => {
+    const guestDir = path.join(runsRoot, 'guest-homes', 'guest-empty-dirs');
+    const freshEmptyDir = path.join(guestDir, 'codex', 'sessions', '2026', '05');
+    const expiredEmptyDir = path.join(guestDir, 'codex', 'sessions', '2025', '01');
+    const freshFile = path.join(guestDir, 'codex', 'sessions', '2026', '05-keep', 'live.jsonl');
+    await writeAgedFile(freshFile, 'live', 0);
+    await fs.mkdir(freshEmptyDir, { recursive: true });
+    await fs.mkdir(expiredEmptyDir, { recursive: true });
+    const freshMtime = new Date(NOW);
+    const expiredMtime = new Date(NOW - 30 * 24 * 60 * 60 * 1000);
+    await fs.utimes(freshEmptyDir, freshMtime, freshMtime);
+    await fs.utimes(expiredEmptyDir, expiredMtime, expiredMtime);
+
+    const result = await pruneExpiredGuestHomes({
+      runsRoot,
+      limits: { guestHomeRetentionEnabled: true, guestHomeRetentionDays: 7 },
+      now: NOW,
+    });
+
+    expect(result.errors).toBe(0);
+    expect(await exists(freshEmptyDir)).toBe(true);
+    expect(await exists(expiredEmptyDir)).toBe(false);
+    expect(await exists(freshFile)).toBe(true);
+  });
 });
