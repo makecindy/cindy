@@ -9,6 +9,7 @@ import {
   writeInvalidatedSystemCodexAuthMarker,
 } from '../codex-auth-invalidation.js';
 import { getPreferredSharedCodexAuthPath } from '../codex-shared-auth.js';
+import * as bindings from '../nativeProviderAuthBinding.js';
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
@@ -186,6 +187,99 @@ afterEach(() => {
   h.generation = 1;
   h.appDataDir = '';
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('Codex 实例独立授权对账', () => {
+  function isolatedFixture() {
+    const { codexHome, localAuth, systemAuth } = fixture();
+    h.isPackaged = true;
+    h.dataOwnerId = 'owner-a';
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.writeFileSync(systemAuth, '{}');
+    fs.writeFileSync(localAuth, '{}');
+    bindings.bindNativeProviderAuth('openai', { instanceIsolated: true });
+    const bindingFile = path.join(h.userDataDir, 'native-provider-auth.json');
+    return { codexHome, localAuth, systemAuth, bindingFile, adapter: new DesktopCodexAuthAdapter() };
+  }
+
+  const isolatedLogs = (scope = 'auth-adapters') => h.logEntries.filter(entry =>
+    entry.scope === scope && entry.msg === 'keeping explicitly authorized instance-isolated Codex auth',
+  ).map(entry => entry.meta);
+
+  async function createHostReconcile(codexHome: string, systemAuthPath: string) {
+    const { createHostCodexSystemLogin } = await vi.importActual<{
+      createHostCodexSystemLogin(options: {
+        codexHome: string; systemAuthPath: string; loginActive(): boolean;
+      }): { reconcile(): Promise<void> };
+    }>('../../../../../host/src/agent/codex-system-login.ts');
+    return createHostCodexSystemLogin({ codexHome, systemAuthPath, loginActive: () => false }).reconcile;
+  }
+
+  it.each(['auth-adapters', 'host-codex-system-login'])('%s 合并并发读取，每轮解析一次，稳态只记录一次', async (scope) => {
+    const { adapter, bindingFile, codexHome, systemAuth } = isolatedFixture();
+    const reconcile = scope === 'auth-adapters'
+      ? () => adapter.warmUp()
+      : await createHostReconcile(codexHome, systemAuth);
+    const raw = fs.readFileSync(bindingFile, 'utf8');
+    vi.spyOn(bindings, 'isNativeProviderAuthRevoked').mockReturnValue(false);
+    const claims = vi.spyOn(bindings, 'claimDetectedNativeProviderAuth').mockReturnValue(false);
+    const reads = vi.spyOn(fs, 'readFileSync');
+    const parses = vi.spyOn(JSON, 'parse');
+
+    const rounds = 3;
+    for (let round = 0; round < rounds; round++) {
+      await Promise.all(Array.from({ length: 16 }, () => reconcile()));
+    }
+
+    expect({
+      reconciles: claims.mock.calls.length,
+      reads: reads.mock.calls.filter(([file]) => file === bindingFile).length,
+      parses: parses.mock.calls.filter(([value]) => value === raw).length,
+      logs: isolatedLogs(scope).length,
+    }).toEqual({ reconciles: rounds, reads: rounds, parses: rounds, logs: 1 });
+  });
+
+  it('同一实例实时检查切换与撤销，只在归属匹配变化或重新进入隔离状态时记录', async () => {
+    const { adapter, localAuth } = isolatedFixture();
+    fs.writeFileSync(localAuth, JSON.stringify({ tokens: { access_token: 'isolated' } }));
+    await expect(adapter.getAccessToken()).resolves.toBe('isolated');
+    h.dataOwnerId = 'owner-b';
+    h.generation++;
+    await expect(adapter.getAccessToken()).resolves.toBeNull();
+    await expect(adapter.getAccessToken()).resolves.toBeNull();
+    h.dataOwnerId = 'owner-a';
+    h.generation++;
+    await expect(adapter.getAccessToken()).resolves.toBe('isolated');
+    bindings.unbindNativeProviderAuth('openai', { revoked: true });
+    await expect(adapter.getAccessToken()).resolves.toBeNull();
+    bindings.bindNativeProviderAuth('openai', { instanceIsolated: true });
+    await expect(adapter.getAccessToken()).resolves.toBe('isolated');
+    await expect(new DesktopCodexAuthAdapter().getAccessToken()).resolves.toBe('isolated');
+
+    expect(isolatedLogs()).toEqual([
+      { ownerMatchesActive: true },
+      { ownerMatchesActive: false },
+      { ownerMatchesActive: true },
+      { ownerMatchesActive: true },
+      { ownerMatchesActive: true },
+    ]);
+  });
+
+  it('绑定损坏或系统文件消失后，再次进入独立授权时重新记录', async () => {
+    const { adapter, bindingFile, systemAuth } = isolatedFixture();
+    const raw = fs.readFileSync(bindingFile);
+    await adapter.warmUp();
+    fs.writeFileSync(bindingFile, '{broken');
+    await adapter.warmUp();
+    expect(fs.readFileSync(bindingFile, 'utf8')).toBe('{broken');
+    fs.writeFileSync(bindingFile, raw);
+    await adapter.warmUp();
+    fs.unlinkSync(systemAuth);
+    await adapter.warmUp();
+    fs.writeFileSync(systemAuth, '{}');
+    await adapter.warmUp();
+    expect(isolatedLogs()).toHaveLength(3);
+  });
 });
 
 describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {

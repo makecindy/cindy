@@ -24,8 +24,7 @@ import {
   isNativeProviderAuthSharedSystemCredential,
   markNativeProviderAuthSharedSystemCredential,
   migrateLegacyExplicitNativeProviderAuthToInstanceIsolated,
-  readExplicitNativeProviderAuthOwner,
-  readLegacyExplicitNativeProviderAuthOwner,
+  readNativeProviderCredentialProvenance,
   restoreNativeProviderAuthForRecovery,
 } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
@@ -92,6 +91,7 @@ export function createHostCodexSystemLogin(options: {
   const myAuth = path.join(options.codexHome, 'auth.json');
   let pending: Promise<void> | null = null;
   let pendingIgnoresBackoff = false;
+  let lastLoggedIsolatedOwnerMatch: boolean | undefined;
   let sharedAuthLinkUnavailable = false;
   let linkBackoff: CodexAuthLinkBackoff | undefined;
 
@@ -103,6 +103,8 @@ export function createHostCodexSystemLogin(options: {
   ): Promise<void> {
     const previous = linkBackoff;
     linkBackoff = undefined;
+    const previousOwnerMatch = lastLoggedIsolatedOwnerMatch;
+    lastLoggedIsolatedOwnerMatch = undefined;
     sharedAuthLinkUnavailable = false;
     if (restoreInvalidationStateOnStartup(options.codexHome, systemAuth, myAuth).suppressReconcile) {
       if (!options.loginActive() && profileAllowsWrite()) {
@@ -122,16 +124,16 @@ export function createHostCodexSystemLogin(options: {
     }
     if (topology.healthy && topology.linkType === 'symlink') return;
     const hasLocalEntry = topology.linkType !== 'missing';
-    const wasSharedLegacyCredential = topology.linkType === 'file' && isNativeProviderAuthSharedSystemCredential('openai');
-    const explicitIsolatedOwner = topology.linkType === 'file' && !wasSharedLegacyCredential
-      ? readExplicitNativeProviderAuthOwner('openai') : null;
-    const legacyExplicitOwner = topology.linkType === 'file' && !wasSharedLegacyCredential && !explicitIsolatedOwner
-      ? readLegacyExplicitNativeProviderAuthOwner('openai') : null;
-    if (explicitIsolatedOwner) {
-      log.info('keeping explicitly authorized instance-isolated Codex auth',
-        { ownerMatchesActive: explicitIsolatedOwner === getActiveAppSession().dataOwnerId });
+    const provenance = topology.linkType === 'file' ? readNativeProviderCredentialProvenance('openai') : null;
+    if (provenance?.kind === 'instance-isolated') {
+      const ownerMatchesActive = provenance.owner === getActiveAppSession().dataOwnerId;
+      if (ownerMatchesActive !== previousOwnerMatch) {
+        log.info('keeping explicitly authorized instance-isolated Codex auth', { ownerMatchesActive });
+      }
+      lastLoggedIsolatedOwnerMatch = ownerMatchesActive;
       return;
     }
+    const legacyExplicitOwner = provenance?.kind === 'legacy-explicit' ? provenance.owner : null;
     const sysAccount = await readCodexAccountId(systemAuth);
     if (!sysAccount && topology.linkType !== 'hardlink') return;
     const myAccount = hasLocalEntry ? await readCodexAccountId(myAuth) : null;
