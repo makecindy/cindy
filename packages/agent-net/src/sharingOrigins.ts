@@ -6,6 +6,7 @@ interface OriginClient {
   clockOffsetMs?(): number;
   request<T>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; retryClockSkew?: boolean }): Promise<T>;
 }
+const lastPublishedIssuedAt = new WeakMap<OriginClient, number>();
 export async function syncAgentNetSharingOrigins(options: {
   client: OriginClient; signer: AgentNetSigner; origins: SharingOrigin[]; assertCurrent(): void;
   verifyCertificate(root: string, value: unknown, now?: number): value is DeviceCertificate;
@@ -23,14 +24,15 @@ export async function syncAgentNetSharingOrigins(options: {
   }
   const published = [...deduped.values()];
   if (published.length > 128) throw new Error('AGENT_NET_ORIGIN_LIMIT');
-  const computeIssuedAt = () => {
+  const computeIssuedAt = (minFloor = 0) => {
     const localNow = Date.now();
     const calibrated = client.proofNow ? Math.min(client.proofNow(), localNow) : localNow;
-    return Math.max(certificate.issuedAt, calibrated);
+    const floor = Math.min(localNow, Math.max(minFloor, lastPublishedIssuedAt.get(client) ?? 0));
+    return Math.max(certificate.issuedAt, calibrated, floor);
   };
-  const buildSigned = async () => {
+  const buildSigned = async (minFloor = 0) => {
     const signedOffset = client.clockOffsetMs?.() ?? 0;
-    const issuedAt = computeIssuedAt();
+    const issuedAt = computeIssuedAt(minFloor);
     const plain = { v: 2 as const, networkId: certificate.networkId, certificate, issuedAt, origins: published };
     const signature = await signer.sign(sharingOriginsPayload(plain));
     assertCurrent();
@@ -39,6 +41,7 @@ export async function syncAgentNetSharingOrigins(options: {
   const initial = await buildSigned();
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 5000);
   try {
+    let publishedIssuedAt = initial.issuedAt;
     try {
       await client.request('POST', '/sharing-origins', initial.payload, { signal: controller.signal, retryClockSkew: false });
     } catch (error) {
@@ -49,13 +52,19 @@ export async function syncAgentNetSharingOrigins(options: {
       const retryIssuedAtSkew = err?.status === 400 && err.code === 'INVALID_SHARING_ORIGINS'
         && Boolean(client.clockOffsetMs && client.proofNow)
         && Math.abs(computeIssuedAt() - initial.issuedAt) > AGENT_NET_CLOCK_OFFSET_CLEAR_MS;
-      if (!retryAuthSkew && !retryIssuedAtSkew) {
+      const staleFloor = Math.min(Date.now(), initial.issuedAt + 1_000);
+      const retryStale = err?.status === 409 && err.code === 'STALE_SHARING_ORIGINS'
+        && Boolean(client.proofNow)
+        && staleFloor > initial.issuedAt;
+      if (!retryAuthSkew && !retryIssuedAtSkew && !retryStale) {
         throw error;
       }
       assertCurrent();
-      const retried = await buildSigned();
+      const retried = await buildSigned(retryStale ? staleFloor : 0);
       await client.request('POST', '/sharing-origins', retried.payload, { signal: controller.signal, retryClockSkew: false });
+      publishedIssuedAt = retried.issuedAt;
     }
+    lastPublishedIssuedAt.set(client, Math.max(lastPublishedIssuedAt.get(client) ?? 0, publishedIssuedAt));
     assertCurrent();
     const result = await client.request<{ origins: SharingOrigins[] }>('GET', '/sharing-origins', undefined, { signal: controller.signal }); assertCurrent();
     if (!Array.isArray(result.origins) || result.origins.length > 256) throw new Error('INVALID_AGENT_NET_ORIGINS');
