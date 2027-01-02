@@ -892,24 +892,18 @@ export function resolvePendingCustomMcpTokens(
       : backup && backup.binding === binding ? backup : null;
     if (!chosen) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
     if (!applyCustomMcpTokenPayload(scopedKey, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
-    const override = customMcpTokenReadOverrides.get(scopedKey);
-    if (override) {
-      override.committed = true;
-      override.committedValue = chosen.action === 'write' ? chosen.token : null;
-    }
-    let pendingRemoved = false;
-    try {
-      removePendingCustomMcpToken(pendingScopedKey);
-      pendingRemoved = true;
-    } catch {
-      logCustomMcpTokenMutationFailure('write', 'pending-cleanup', 'remove_failed');
-    }
-    if (pendingRemoved && backupScopedKey && backupExists) {
+    removePendingCustomMcpToken(pendingScopedKey);
+    if (backupScopedKey && backupExists) {
       try {
         removePendingCustomMcpToken(backupScopedKey);
       } catch {
         logCustomMcpTokenMutationFailure('write', 'backup-cleanup', 'remove_failed');
       }
+    }
+    const override = customMcpTokenReadOverrides.get(scopedKey);
+    if (override) {
+      override.committed = true;
+      override.committedValue = chosen.action === 'write' ? chosen.token : null;
     }
   }
 }

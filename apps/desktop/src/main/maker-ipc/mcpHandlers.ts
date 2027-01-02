@@ -17,6 +17,7 @@ import {
   listCustomMcpServers,
   updateCustomMcpServer,
   validateCustomMcpConfig,
+  normalizeCustomMcpConfig,
   type CustomMcpConfig,
 } from '../maker-host/custom-mcp-store.desktop.js';
 import { MAKER_INVOKE } from './channels.js';
@@ -254,7 +255,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
         throwIpcError('PRECONDITION_FAILED', 'MCP credential promotion is pending');
       }
       const tokenMutation = changesToken
-        ? deps.captureMcpTokenMutation?.(config.id, customMcpConnectionBinding(config)) ?? null
+        ? deps.captureMcpTokenMutation?.(config.id, customMcpConnectionBinding(normalizeCustomMcpConfig(config))) ?? null
         : null;
       if (changesToken && !tokenMutation) {
         throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
@@ -284,8 +285,14 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
         throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
       }
       tokenState.result?.commit();
-      deps.forgetMcpOAuth?.(config.id, updated);
+      let forgetError: unknown;
+      try {
+        deps.forgetMcpOAuth?.(config.id, updated);
+      } catch (error) {
+        forgetError = error;
+      }
       await afterChange();
+      if (forgetError) throw forgetError;
       return { ok: true };
     });
   });

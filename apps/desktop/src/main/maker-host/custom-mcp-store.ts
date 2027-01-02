@@ -123,7 +123,7 @@ export function validateCustomMcpConfig(
   return { ok: true };
 }
 
-function normalizeConfig(config: CustomMcpConfig): CustomMcpConfig {
+export function normalizeCustomMcpConfig(config: CustomMcpConfig): CustomMcpConfig {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(config.headers ?? {})) {
     const key = k.trim();
@@ -437,7 +437,7 @@ async function createCustomMcpServer(
   if (config.headersUnreadable) {
     throw new Error('Cannot create custom MCP server with unreadable headers');
   }
-  const c = normalizeConfig(config);
+  const c = normalizeCustomMcpConfig(config);
   const db = getDbClient().drizzle;
   const agg = await db
     .select({ maxOrder: sql<number | null>`MAX(${customMcpServers.sortOrder})` })
@@ -467,7 +467,7 @@ async function updateCustomMcpServer(
   beforeCommit?: () => void | Promise<void>,
 ): Promise<CustomMcpConfig | null> {
   assertWritable?.();
-  const c = normalizeConfig({ ...config, id });
+  const c = normalizeCustomMcpConfig({ ...config, id });
   const db = getDbClient().drizzle;
   const existing = await db
     .select()

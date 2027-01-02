@@ -26,7 +26,7 @@ import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionSta
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { buildBotMcpCatalog } from '../../../desktop/src/main/maker-host/botMcpCatalog.js';
-import { CUSTOM_MCP_ID_RE, validateCustomMcpConfig } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
+import { CUSTOM_MCP_ID_RE, normalizeCustomMcpConfig, validateCustomMcpConfig } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
 import { getSessionEffort, getSessionFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { getSessionProvider, hasSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createBotModelRouteReconciler } from '../../../desktop/src/main/maker-ipc/botModelRouteReconciler.js';
@@ -580,7 +580,7 @@ export function makerMcpIpcBindings(
       throwIpcError('INVALID_PARAMS', 'MCP token cannot be set for local stdio configuration');
     }
     const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
-    const binding = customMcpConnectionBinding(config);
+    const binding = customMcpConnectionBinding(normalizeCustomMcpConfig(config));
     return withUpdateLock(config.id, async () => {
       if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
       if (!changesToken && customMcp.hasPendingCustomMcpToken?.(config.id)) {

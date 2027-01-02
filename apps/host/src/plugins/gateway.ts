@@ -361,13 +361,12 @@ export function createHostPluginGateway(options: GatewayOptions) {
         : backup && backup.binding === binding ? backup : null;
       if (!chosen) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       if (!applyCustomMcpTokenPayload(key, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      if (!dropPendingRecord(customMcpTokenPendingKey(config.id))) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      if (backupExists) dropPendingRecord(customMcpTokenBackupKey(config.id));
       const override = customMcpTokenReadOverrides.get(key);
       if (override) {
         override.committed = true;
         override.committedValue = chosen.action === 'write' ? chosen.token : null;
-      }
-      if (dropPendingRecord(customMcpTokenPendingKey(config.id)) && backupExists) {
-        dropPendingRecord(customMcpTokenBackupKey(config.id));
       }
     }
   };
