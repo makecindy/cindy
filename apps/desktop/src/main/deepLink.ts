@@ -355,6 +355,16 @@ export function focusAppWindow(
   return true;
 }
 
+export function focusWindowIfNeeded(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  const alreadyFrontAndFocused =
+    win.isFocused() &&
+    (typeof win.isVisible !== 'function' || win.isVisible()) &&
+    (typeof win.isMinimized !== 'function' || !win.isMinimized());
+  if (alreadyFrontAndFocused) return;
+  focusAppWindow(win);
+}
+
 export function focusMainWindow(platform: NodeJS.Platform = process.platform): boolean {
   return focusAppWindow(mainWindowRef, platform);
 }

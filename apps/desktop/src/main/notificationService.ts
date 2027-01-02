@@ -10,6 +10,7 @@ import { notificationPreview } from './notificationPreview';
 import { companionAvatarThumbnail } from './agent-island/companionIdentity';
 import { focusAppWindow, getDeepLinkMainWindow, openMainWindowChatMessage, openMainWindowSession, sendWindowDeepLink } from './deepLink';
 import { findSecondaryWindowForSession, getSecondaryWindowSessionDeviceId } from './secondaryWindowRegistry';
+import { routeGroupChatToSecondaryWindow } from './secondaryWindowRouting';
 import { isSessionNotificationsMutedSync } from './localDb/sessionFlagRegistry';
 import type { ChatMessageNotification } from './maker-ipc/chatMessageNotifications';
 import { readSessionNotificationPreview, type SessionNotificationPreview } from './localDb/sessionNotificationPreview';
@@ -73,10 +74,15 @@ export async function showDesktopChatMessage(payload: ChatMessageNotification, c
     ...(icon && !icon.isEmpty() ? { icon } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
   });
   notification.on('click', () => {
-    if (current()) {
-      if (payload.conversationKind === 'direct') openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId, 'direct');
-      else openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId);
-    }
+    if (!current()) return;
+    if (routeGroupChatToSecondaryWindow(
+      payload.groupId,
+      payload.messageId,
+      payload.threadRootId,
+      payload.conversationKind === 'direct' ? 'direct' : undefined,
+    )) return;
+    if (payload.conversationKind === 'direct') openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId, 'direct');
+    else openMainWindowChatMessage(payload.groupId, payload.messageId, payload.threadRootId);
   });
   showLocalDesktopNotification(notification);
 }

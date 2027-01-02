@@ -45,7 +45,7 @@ import {
 } from '../appBadgeService.js';
 import {
   buildSessionDeepLink,
-  focusAppWindow,
+  focusWindowIfNeeded,
   openMainWindowChatMessage,
   openMainWindowSession,
   sendWindowDeepLink,
@@ -55,9 +55,9 @@ import {
   findSecondaryWindowForSession,
   isPrewarmedSecondaryWindow,
   isSecondaryAppWindow,
-  queueSecondaryWindowBootGroupNavigation,
   updateSecondaryWindowVisibleSessions,
 } from '../secondaryWindowRegistry.js';
+import { routeGroupChatToSecondaryWindow } from '../secondaryWindowRouting.js';
 import { groupChatIslandId, type AgentIslandGroupChatInput } from './groupChat.js';
 import { getAgentIslandService, setAgentIslandService } from './current.js';
 import {
@@ -4034,26 +4034,8 @@ export class AgentIslandService {
     if (group) {
       requestAgentIslandManualCollapse(this.state, Date.now());
       this.publish();
-      const secondaryGroup = findSecondaryWindowForGroupChat({ groupId: group.input.groupId });
-      if (secondaryGroup) {
-        this.raiseWindowIfNeeded(secondaryGroup.window);
-        const payload = {
-          type: 'chat-message' as const,
-          groupId: group.input.groupId,
-          messageId: group.input.messageId,
-          ...(group.input.threadRootId ? { threadRootId: group.input.threadRootId } : {}),
-        };
-        if (secondaryGroup.isBooting) {
-          queueSecondaryWindowBootGroupNavigation(
-            secondaryGroup.window,
-            { groupId: group.input.groupId },
-            (win) => {
-              sendWindowDeepLink(win, payload);
-            },
-          );
-        } else {
-          sendWindowDeepLink(secondaryGroup.window, payload);
-        }
+      if (findSecondaryWindowForGroupChat({ groupId: group.input.groupId })) {
+        routeGroupChatToSecondaryWindow(group.input.groupId, group.input.messageId, group.input.threadRootId);
         return;
       }
       openMainWindowChatMessage(group.input.groupId, group.input.messageId, group.input.threadRootId);
@@ -4076,7 +4058,7 @@ export class AgentIslandService {
       this.playConfiguredSound('select', now);
       const focusChanged = requestAgentIslandSessionFocus(this.state, nextSessionId, now);
       if (focusChanged) this.publish();
-      this.raiseWindowIfNeeded(secondarySession.window);
+      focusWindowIfNeeded(secondarySession.window);
       if (secondarySession.matchKind === 'navigate') {
         sendWindowDeepLink(secondarySession.window, {
           type: 'session',
@@ -4104,16 +4086,6 @@ export class AgentIslandService {
     const focusChanged = requestAgentIslandSessionFocus(this.state, nextSessionId, now);
     if (focusChanged) this.publish();
     openMainWindowSession(nextSessionId, Object.keys(target).length ? target : undefined);
-  }
-
-  private raiseWindowIfNeeded(win: BrowserWindow): void {
-    if (win.isDestroyed()) return;
-    const alreadyFrontAndFocused =
-      win.isFocused() &&
-      (typeof win.isVisible !== 'function' || win.isVisible()) &&
-      (typeof win.isMinimized !== 'function' || !win.isMinimized());
-    if (alreadyFrontAndFocused) return;
-    focusAppWindow(win);
   }
 
   private readonly completionActionsPending = new Set<string>();
