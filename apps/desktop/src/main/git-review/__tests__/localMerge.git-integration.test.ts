@@ -34,6 +34,7 @@ beforeEach(async () => {
   await git(main, 'config', 'user.name', 'Test');
   await git(main, 'config', 'user.email', 'test@example.invalid');
   await git(main, 'config', 'commit.gpgsign', 'false');
+  await git(main, 'config', 'core.hooksPath', join(main, '.git', 'hooks'));
   await edit(main, 'base');
   await git(main, 'add', 'file');
   await git(main, 'commit', '-m', 'seed');

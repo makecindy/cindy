@@ -18,6 +18,7 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import { isSqliteLockContention } from '@cindy/maker-core/runtime-owner-lock';
 import { createServer } from 'node:http';
 import {
   CLIENT_REGISTRY_DIRECTORY, cutoverScope, cutoverSocket, cutoverProof, proofMatches, hasCutoverWitness, recordedCutoverScope,
@@ -31,6 +32,8 @@ import { buildPlatformServiceSpec } from '../../../remote-daemon/src/service/pla
 import { hostPackagedReleaseIdentity } from '../runtime-layout.mjs';
 import { knownHostLeaseFileState, type HostRuntimeLease } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
+import { profileLoss, type ProfileLossPlace } from './profile-loss.js';
+import { keepWatching, type WatchRecovery } from './lasting-watch.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 
 async function acquireClientBarrier(profile: string): Promise<StartupBarrier | undefined> {
@@ -52,48 +55,54 @@ function registrationStamp(profile: string) {
   }).join('|');
 }
 
-export function monitorOriginalRegistration(profile: string) {
+export function monitorOriginalRegistration(profile: string, recovery?: WatchRecovery) {
   const names = registrationNames;
   const scope = cutoverScope(profile);
   const lifetime = new AbortController();
-  const lose = () => lifetime.abort(new AdmissionError('WRITER_STILL_RUNNING'));
-  const watcher = watch(profile, { persistent: false }, (_, name) => {
-    if (name == null || names.includes(name.split(/[\\/]/, 1)[0])) lose();
-  });
-  watcher.on('error', lose);
-  const watches = [watcher];
+  const lose = (place: ProfileLossPlace, detail?: unknown) => lifetime.abort(profileLoss('WRITER_STILL_RUNNING', place, detail));
   const stamp = () => registrationStamp(profile);
-  try {
-    const initial = stamp();
-    for (const name of names) {
-      const file = join(profile, name);
-      if (lstatSync(file, { bigint: true, throwIfNoEntry: false })) {
-        const tracked = watch(file, { persistent: false }, lose);
-        tracked.on('error', lose);
-        watches.push(tracked);
+  const initial = stamp();
+  const intact = () => {
+    try { if (scope !== cutoverScope(profile) || initial !== stamp()) lose('registration-stamp'); }
+    catch (error) { lose('registration-stamp', error); }
+    return !lifetime.signal.aborted;
+  };
+  const watches = keepWatching({
+    open(track) {
+      track(watch(profile, { persistent: false }, (_, name) => {
+        if (name == null && watches.recovering()) intact();
+        else if (name == null || names.includes(name.split(/[\\/]/, 1)[0])) lose('registration-change', name ?? 'unnamed');
+      }));
+      for (const name of names) {
+        const file = join(profile, name);
+        if (lstatSync(file, { bigint: true, throwIfNoEntry: false }))
+          track(watch(file, { persistent: false }, () => lose('registration-change', name)));
       }
-    }
+    },
+    intact,
+    giveUp: error => lose('registration-watch', error),
+  }, recovery);
+  try {
     if (initial !== stamp()) throw new AdmissionError('WRITER_STILL_RUNNING');
     return {
       signal: lifetime.signal,
       initial,
       assertCurrent() {
-        try { if (scope !== cutoverScope(profile) || initial !== stamp()) lose(); }
-        catch { lose(); }
+        intact();
         lifetime.signal.throwIfAborted();
       },
-      close() { for (const tracked of watches) tracked.close(); },
+      close: watches.close,
     };
-  } catch (error) { for (const tracked of watches) tracked.close(); throw error; }
+  } catch (error) { watches.close(); throw error; }
 }
 
 export async function listenForCutoverClient(lease: AdmissionLease, endpoint: CutoverEndpoint, token: string,
-  acquireBarrier = acquireClientBarrier, onLost?: () => void) {
+  acquireBarrier = acquireClientBarrier, onLost?: (reason: unknown) => void) {
   return listenForProfileClient(lease, endpoint, token, acquireBarrier, onLost);
 }
 
 export function listenForServiceClient(profile: string, service: HostRuntimeLease, endpoint: CutoverEndpoint,
-  token: string, onLost: () => void) {
+  token: string, onLost: (reason: unknown) => void) {
   if (!parseCutoverReleaseIdentity(endpoint)?.region || service.lockPath !== join(profile, 'cindy-host-service.lock.db'))
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   const assertCurrent = () => {
@@ -104,7 +113,7 @@ export function listenForServiceClient(profile: string, service: HostRuntimeLeas
 }
 
 async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'assertCurrent'>,
-  endpoint: CutoverEndpoint, token: string, acquireBarrier: typeof acquireClientBarrier, onLost?: () => void) {
+  endpoint: CutoverEndpoint, token: string, acquireBarrier: typeof acquireClientBarrier, onLost?: (reason: unknown) => void) {
   lease.assertCurrent();
   const scope = cutoverScope(lease.profile);
   const socket = cutoverSocket(scope, endpoint.instanceId);
@@ -168,7 +177,7 @@ async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'a
   };
   const lost = () => {
     void release().catch(() => {});
-    onLost?.();
+    onLost?.(signal?.reason);
   };
   signal?.addEventListener('abort', lost, { once: true });
   try {
@@ -182,13 +191,25 @@ async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'a
   } catch (error) { await release(); throw error; }
 }
 
-function readDesktopRetirement(profile: string) {
+const HANDOVER_SQLITE_BUSY_TIMEOUT_MS = 2_000;
+const SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS = 300;
+
+function runCutoverSqlite<T>(action: () => T): T {
+  try { return action(); }
+  catch (error) {
+    if (isSqliteLockContention(error)) throw new AdmissionError('WRITER_STILL_RUNNING');
+    throw error;
+  }
+}
+
+function readDesktopRetirement(profile: string, busyTimeoutMs = HANDOVER_SQLITE_BUSY_TIMEOUT_MS) {
   const file = join(profile, 'handover-reboot.sqlite');
   const links = lstatSync(file, { bigint: true }).nlink;
   if (links !== 1n && links !== 2n) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const identity = retirementFileIdentity(file, links);
-  const db = new DatabaseSync(file, { readOnly: true });
+  let db: DatabaseSync | undefined;
   try {
+    db = new DatabaseSync(file, { readOnly: true, timeout: busyTimeoutMs });
     db.exec('PRAGMA trusted_schema=OFF');
     const rows = db.prepare('SELECT * FROM transport_close').all();
     const row = rows[0];
@@ -199,7 +220,10 @@ function readDesktopRetirement(profile: string) {
     const unpublished = links === 2n ? join(profile, '.handover-' + row.id) : undefined;
     if (unpublished && retirementFileIdentity(unpublished, 2n) !== identity) throw new AdmissionError('HANDOVER_UNVERIFIED');
     return { unpublished, id: row.id, boot: row.boot, identity, owner: row.owner, generation: Number(row.generation), shared: row.shared };
-  } catch { throw new AdmissionError('HANDOVER_UNVERIFIED'); } finally { db.close(); }
+  } catch (error) {
+    if (isSqliteLockContention(error)) throw new AdmissionError('WRITER_STILL_RUNNING');
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  } finally { db?.close(); }
 }
 
 const execFile = promisify(run);
@@ -327,7 +351,7 @@ export async function captureCutoverStartup(profile: string, requested = false, 
       return;
     }
     try { return { windows: await captureWindowsStartup(profile, windows.ports) }; }
-    catch { throw new AdmissionError('HANDOVER_UNVERIFIED'); }
+    catch (error) { throw error instanceof AdmissionError ? error : new AdmissionError('HANDOVER_UNVERIFIED'); }
   }
   return captureDefaultStartup(profile, requested);
 }
@@ -452,9 +476,9 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       if (snapshot.registered !== guard.initial) throw new AdmissionError('WRITER_RESTART_REQUIRED', 'registration-changed');
       await awaitQuiet(known);
     };
-    const verifyReceipt = () => {
+    const verifyReceipt = (busyTimeoutMs = HANDOVER_SQLITE_BUSY_TIMEOUT_MS) => {
       assertCurrent();
-      const receipt = readDesktopRetirement(profile);
+      const receipt = readDesktopRetirement(profile, busyTimeoutMs);
       if (receipt.id !== snapshot.retired.id || receipt.identity !== snapshot.retired.identity ||
           receipt.boot !== snapshot.retired.boot || receipt.owner !== snapshot.retired.owner ||
           receipt.generation !== snapshot.retired.generation || receipt.shared !== snapshot.retired.shared) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -467,10 +491,10 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       verifyReceipt();
     }
     witness = openRebootWitness(profile);
-    const db = store = new DatabaseSync(join(profile, 'handover-reboot.sqlite'));
-    db.exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=PERSIST; CREATE TABLE IF NOT EXISTS clean_exit(id INTEGER PRIMARY KEY CHECK(id=1), boot TEXT, receipt TEXT, ledger TEXT, fingerprint TEXT, cohort TEXT, close_id TEXT, revision TEXT)');
+    const db = store = runCutoverSqlite(() => new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { timeout: HANDOVER_SQLITE_BUSY_TIMEOUT_MS }));
+    runCutoverSqlite(() => db.exec('PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=PERSIST; CREATE TABLE IF NOT EXISTS clean_exit(id INTEGER PRIMARY KEY CHECK(id=1), boot TEXT, receipt TEXT, ledger TEXT, fingerprint TEXT, cohort TEXT, close_id TEXT, revision TEXT)'));
     verifyReceipt();
-    const clean = db.prepare('SELECT * FROM clean_exit WHERE id=1').get();
+    const clean = runCutoverSqlite(() => db.prepare('SELECT * FROM clean_exit WHERE id=1').get());
     const ledgerId = () => {
       const entry = lstatSync(join(profile, 'writer-admission.sqlite'), { bigint: true });
       if (!entry.isFile() || entry.nlink !== 1n || !entry.ino) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -530,29 +554,31 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
           verifyReceipt();
           await proof.rememberRestartWitness?.(hostOwned);
           verifyReceipt();
-          db.exec('DELETE FROM clean_exit');
+          runCutoverSqlite(() => db.exec('DELETE FROM clean_exit'));
         },
         sealRetirement() {
           verifyReceipt();
-          db.exec('DELETE FROM clean_exit');
+          runCutoverSqlite(() => db.exec('DELETE FROM clean_exit'));
           proof.sealRetirement?.();
           admitted = true;
         },
       }, signal,
       clientBarrier: { ...barrier, async release() {} },
       async checkpoint(assertCanPublish?: () => void) {
-        verifyReceipt();
+        db.exec(`PRAGMA busy_timeout=${SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS}`);
+        witness?.setBusyTimeout(SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS);
+        verifyReceipt(SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS);
         assertCanPublish?.();
         const processes = sample({ known: withTrustedRemote(snapshot.before), skipStableServices: true });
         processes.catch(() => {});
         const fingerprint = await proof.rememberShutdown(processes);
         const cohort = await processes;
-        verifyReceipt();
+        verifyReceipt(SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS);
         assertCanPublish?.();
         const id = randomUUID();
-        db.prepare('INSERT OR REPLACE INTO clean_exit VALUES(1,?,?,?,?,?,?,NULL)')
+        runCutoverSqlite(() => db.prepare('INSERT OR REPLACE INTO clean_exit VALUES(1,?,?,?,?,?,?,NULL)')
           .run(snapshot.boot.boot, snapshot.retired.id, ledgerId(), fingerprint,
-            JSON.stringify([...cohort, [REGISTRATION_ROW, { identity: guard.initial }]]), id);
+            JSON.stringify([...cohort, [REGISTRATION_ROW, { identity: guard.initial }]]), id));
         checkpoint = { id, cohort };
       },
       async finishClean(
@@ -562,7 +588,8 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
       ) {
         const exit = checkpoint;
         if (!exit) throw new AdmissionError('HANDOVER_UNVERIFIED');
-        verifyReceipt();
+        db.exec(`PRAGMA busy_timeout=${SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS}`);
+        verifyReceipt(SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS);
         assertCanPublish?.();
         onIntentionalBarrierRelease?.();
         await barrier.release();
@@ -580,7 +607,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
         check();
         assertCanPublish?.();
         if (revision !== String(lstatSync(profile, { bigint: true }).ctimeNs)) return;
-        db.prepare('UPDATE clean_exit SET revision=? WHERE id=1 AND close_id=?').run(revision, exit.id);
+        runCutoverSqlite(() => db.prepare('UPDATE clean_exit SET revision=? WHERE id=1 AND close_id=?').run(revision, exit.id));
       },
       release() {
         if (!released) {
@@ -592,6 +619,7 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
     };
   } catch (error) {
     try { registration?.close(); store?.close(); witness?.close(); } finally { await barrier.release(); }
+    if (isSqliteLockContention(error)) throw new AdmissionError('WRITER_STILL_RUNNING');
     throw error;
   }
 }
@@ -627,7 +655,7 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
     bindSharedTaskRetirement: bind && lease ? (current: Parameters<typeof bind>[1]) => bind(lease, current) : undefined,
     signal: cutover?.signal,
     clientRegistry(directory: string) { return occupancy.admission || serviceClient ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
-    listen(endpoint: CutoverEndpoint, token: string, lost: () => void) {
+    listen(endpoint: CutoverEndpoint, token: string, lost: (reason: unknown) => void) {
       const packaged = endpoint.version === undefined && endpoint.commit === undefined
         ? hostPackagedReleaseIdentity() : null;
       const boundEndpoint: CutoverEndpoint = packaged ? { ...endpoint, ...packaged } : endpoint;

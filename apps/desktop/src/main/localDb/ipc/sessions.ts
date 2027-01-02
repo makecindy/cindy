@@ -2074,9 +2074,10 @@ export interface SessionStatusChangeRow {
 export async function setSessionsStatusInDb(
   sessionIds: string[],
   status: 'active' | 'archived',
-  { isBusyForArchive, beforeMutation }: {
+  { isBusyForArchive, beforeMutation, requireNoWorktree }: {
     isBusyForArchive: (sessionId: string) => boolean;
     beforeMutation?: () => Promise<void>;
+    requireNoWorktree?: boolean;
   },
 ): Promise<SessionStatusChangeRow[]> {
   if (sessionIds.length === 0) return [];
@@ -2105,6 +2106,9 @@ export async function setSessionsStatusInDb(
         const busyId = sessionIds.find(isBusyForArchive);
         if (busyId !== undefined) {
           throwIpcError('PRECONDITION_FAILED', `Task ${busyId} is still running or preparing to run. No tasks were archived.`);
+        }
+        if (requireNoWorktree && resources.length > 0) {
+          throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
         }
         for (const id of sessionIds) {
           await requestWorktreeRecycle(id, perSession.get(id));
