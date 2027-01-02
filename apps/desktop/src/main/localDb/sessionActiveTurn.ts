@@ -195,15 +195,26 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
   const db = captureMarkerDb();
   retireContinuationMarker(sessionId);
   const sequence = ++_notificationTurnSequence;
+  const previousInProcess = _inProcessActiveTurns.get(sessionId);
   _notificationTurns.set(sessionId, { startedAt, sequence });
   if (!deferUntilDispatch) {
     _inProcessActiveTurns.set(sessionId, { startedAt, sequence });
   } else {
     _inProcessActiveTurns.delete(sessionId);
   }
+  const rollbackInProcessTurn = () => {
+    if (deferUntilDispatch) return;
+    if (_inProcessActiveTurns.get(sessionId)?.sequence !== sequence) return;
+    if (previousInProcess) {
+      _inProcessActiveTurns.set(sessionId, previousInProcess);
+    } else {
+      _inProcessActiveTurns.delete(sessionId);
+    }
+  };
   return chainWrite(sessionId, async () => {
     try {
       if (!db) {
+        rollbackInProcessTurn();
         if (durable) throw new Error('DbClient not ready');
         return;
       }
@@ -226,6 +237,7 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
         await update;
       }
     } catch (err) {
+      rollbackInProcessTurn();
       log.warn('markSessionTurnStarted failed', {
         sessionId,
         error: err instanceof Error ? err.message : String(err),
@@ -622,6 +634,11 @@ export async function ackSessionTurnEndedIfUnchanged(
 ): Promise<boolean> {
   if (_quitFrozen) return false;
   const endedAt = Date.now();
+  const capturedInProcess = _inProcessActiveTurns.get(sessionId);
+  const expectedSequence =
+    capturedInProcess && capturedInProcess.startedAt === expectedStartedAt
+      ? capturedInProcess.sequence
+      : undefined;
   const notifyContext = captureTurnEndedPersistedContext();
   const db = scope ? drizzleForWrite(scope.client, scope.assertCommit) : captureMarkerDb();
   let landed = false;
@@ -639,7 +656,14 @@ export async function ackSessionTurnEndedIfUnchanged(
         row?.activeTurnStartedAt === expectedStartedAt &&
         row.lastTurnEndedAt != null &&
         row.lastTurnEndedAt >= expectedStartedAt;
-      if (landed && row?.lastTurnEndedAt != null) clearInProcessActiveTurnIfEnded(sessionId, row.lastTurnEndedAt);
+      if (
+        landed &&
+        row?.lastTurnEndedAt != null &&
+        expectedSequence !== undefined &&
+        _inProcessActiveTurns.get(sessionId)?.sequence === expectedSequence
+      ) {
+        clearInProcessActiveTurnIfEnded(sessionId, row.lastTurnEndedAt);
+      }
       if (landed && scope) scope.publish(sessionId, row);
       else if (landed) notifyTurnEndedPersisted(sessionId, row, notifyContext);
     } catch (err) {

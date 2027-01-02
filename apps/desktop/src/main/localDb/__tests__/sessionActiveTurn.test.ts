@@ -775,6 +775,82 @@ describe('sessionActiveTurn', () => {
     expect(afterAck).toBe(true);
   });
 
+  it('rolls back the in-process active turn mark when start admission throws so the previous turn delivery still persists', async () => {
+    const {
+      markSessionTurnStartedDurable,
+      recordSessionTurnDeliveredElsewhere,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-admission-rollback');
+    const t1 = Date.now() - 2_000;
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'initial', ?),
+              (?, ?, ?, 'assistant', 'reply', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-admission-rollback', t1,
+        'm-main', 'cid-main', 's-admission-rollback', t1 + 5,
+      ],
+    );
+    await client.exec(
+      'UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ?, last_turn_inbox_policy = NULL, inbox_handled_at = NULL WHERE id = ?',
+      [t1, t1 + 20, 's-admission-rollback'],
+    );
+
+    await expect(
+      markSessionTurnStartedDurable('s-admission-rollback', () => {
+        throw new Error('ADMISSION_REJECTED');
+      }),
+    ).rejects.toThrow('ADMISSION_REJECTED');
+
+    const persisted = await recordSessionTurnDeliveredElsewhere('s-admission-rollback', t1 + 40, {
+      clientIds: ['cid-u1'],
+      resultMessageClientId: 'cid-main',
+      settledAt: t1 + 20,
+    });
+    expect(persisted).toBe(true);
+  });
+
+  it('keeps a newer same-millisecond turn active when an older in-flight ackSessionTurnEndedIfUnchanged lands', async () => {
+    const {
+      markSessionTurnStarted,
+      ackSessionTurnEndedIfUnchanged,
+      drainSessionActiveTurnWrites,
+      recordSessionTurnDeliveredElsewhere,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-ack-interleave');
+    const sameMs = Date.now();
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'turn-1', ?),
+              (?, ?, ?, 'assistant', 'reply-1', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-ack-interleave', sameMs - 10,
+        'm-main', 'cid-main', 's-ack-interleave', sameMs - 5,
+      ],
+    );
+    vi.spyOn(Date, 'now').mockReturnValue(sameMs);
+    try {
+      markSessionTurnStarted('s-ack-interleave');
+      await drainSessionActiveTurnWrites('s-ack-interleave');
+
+      const oldAck = ackSessionTurnEndedIfUnchanged('s-ack-interleave', sameMs);
+      markSessionTurnStarted('s-ack-interleave');
+      expect(await oldAck).toBe(true);
+      await drainSessionActiveTurnWrites('s-ack-interleave');
+
+      const miswritten = await recordSessionTurnDeliveredElsewhere('s-ack-interleave', sameMs, {
+        clientIds: ['cid-u1'],
+        resultMessageClientId: 'cid-main',
+        settledAt: sameMs,
+      });
+      expect(miswritten).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('freezes the notify context before an async barrier settles', async () => {
     const { markSessionTurnEndedAfterBarrier, setOnSessionTurnEndedPersisted } =
       await import('../sessionActiveTurn.js');
