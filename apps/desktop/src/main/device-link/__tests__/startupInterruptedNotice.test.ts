@@ -247,7 +247,7 @@ it('does not persist a notice or close the boot window when sending to phones re
 it('retains a pending notice when persisting fails after send, retries save on recovery, and still retires it', () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);
-  const send = vi.fn(() => true);
+  const send = vi.fn((_id: string, _tasks: readonly StartupInterruptedTask[]) => true);
   const retire = vi.fn();
   let stored: ReturnType<NonNullable<Parameters<typeof createStartupInterruptedNotice>[2]>> = [];
   let failSave = true;
@@ -283,7 +283,7 @@ it('retains a pending notice when persisting fails after send, retries save on r
   restarted.update(activity([]), allowed);
   expect(retire).toHaveBeenCalledExactlyOnceWith(sentId);
 
-  const send2 = vi.fn(() => true);
+  const send2 = vi.fn((_id: string, _tasks: readonly StartupInterruptedTask[]) => true);
   const retire2 = vi.fn();
   let stored2: ReturnType<NonNullable<Parameters<typeof createStartupInterruptedNotice>[2]>> = [];
   let failSave2 = true;
