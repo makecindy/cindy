@@ -39,6 +39,7 @@ import { createSessionRuntimeCleanup } from '../sessionRuntimeProjection.js';
 import { createWorkingDirectoryRecovery } from '../workingDirectoryRecovery.js';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
+import { restoreArchivedSessionForSend } from '../../localDb/ipc/sessions.js';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -638,6 +639,34 @@ describe('Desktop archive post-execution prevention', () => {
     expect(f.coordinator.getProjection('desktop-user-wake').pendingQueue.map(i => ({ id: i.clientId, held: i.held }))).toEqual([
       { id: 'q-old-retry', held: true },
     ]);
+  });
+
+  it('leaves the old copy archived when its buddy moves while the task is being restored', async () => {
+    const f = activeFixture = await createDesktopArchiveFixture({});
+    await f.seedTask('moved-routine');
+    await f.archiveViaDesktopPath('moved-routine');
+    let shadowed = false;
+    const harness = createInputEnqueueHarness(f.coordinator, {
+      remote: true,
+      getInputSessionRow: async () => {
+        const row = await f.readRow('moved-routine');
+        return { ...row!, clearedAt: null, source: 'bot', companion: { id: 'bot-1', role: 'routine' } };
+      },
+      isCompanionShadowed: () => shadowed,
+      restoreArchivedSessionForSend: (sid, opts) => {
+        shadowed = true;
+        return restoreArchivedSessionForSend(sid, opts);
+      },
+      withSendToSessionLock,
+    });
+
+    const outcome = await harness.enqueue({}, 'moved-routine', f.makeQueuedItem('u-moved', 'Hello'))
+      .then(() => 'accepted', (error: Error) => error.message);
+
+    expect({ outcome, status: (await f.readRow('moved-routine'))?.status })
+      .toEqual({ outcome: 'Session is not active', status: 'archived' });
+    expect(f.coordinator.getProjection('moved-routine').pendingQueue).toEqual([]);
+    expect(f.probeCalls).toHaveLength(0);
   });
 
   it('delivers #24766 and #26093 child task replies to archived dispatchers without replaying held pre-archive items', async () => {

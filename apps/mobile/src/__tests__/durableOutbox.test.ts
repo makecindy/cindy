@@ -619,6 +619,44 @@ it('keeps an earlier uncertain write even when the next attempt is refused', asy
   expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed', enqueueStarted: true });
 });
 
+const movedCompanionRefusal = () => new Error('[PRECONDITION_FAILED] Session is not active');
+
+it.each([undefined, 1] as const)(
+  'keeps refused input for the user and never resends it, even after that computer accepts again (receipts: %s)',
+  async inputDeliveryVersion => {
+    const { store, deps } = await setup();
+    const record = message();
+    await store.add(record);
+    deps.projection.mockResolvedValue({ ...projection(), sessionId: 'session-a', inputDeliveryVersion } as never);
+    deps.enqueue.mockRejectedValueOnce(movedCompanionRefusal());
+    const runner = createDurableOutboxDelivery({ ...deps,
+      isEnqueueRefusal: error => !!describeOutboxEnqueueRefusal(error) });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    for (let round = 0; round < 10; round += 1) {
+      await runner.run();
+      now += 60_000;
+      runner.wake();
+    }
+    clock.mockRestore();
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    expect(store.getSnapshot()).toEqual([
+      expect.objectContaining({ state: 'failed', enqueueStarted: false, item: record.item, deviceId: record.deviceId }),
+    ]);
+    expect(store.getSnapshot()[0]?.historyConfirmation).toBeUndefined();
+  },
+);
+
+it('does not treat that refusal as proof that an earlier uncertain write never arrived', async () => {
+  const { store, deps } = await setup();
+  await store.add({ ...message(), state: 'confirming', enqueueStarted: true, retrySafe: true,
+    prepared: { clientId: 'id-1', durableDelivery: true } as QueuedRemoteMessage });
+  deps.enqueue.mockRejectedValueOnce(movedCompanionRefusal());
+  await createDurableOutboxDelivery({ ...deps,
+    isEnqueueRefusal: error => !!describeOutboxEnqueueRefusal(error) }).run();
+  expect(store.getSnapshot()[0]).toMatchObject({ historyConfirmation: 'unconfirmed', enqueueStarted: true });
+});
+
 it('restores a waiting confirmation without replaying an interrupted recheck', async () => {
   const { store, storage, deps } = await setup();
   const record = message();

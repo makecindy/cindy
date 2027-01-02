@@ -1,4 +1,6 @@
 import { compactInputOptions } from '../sessionControlCore.js';
+import { isShadowedCompanionSession } from '../botSessionInputGuard.js';
+import type { InputDeliveryReceipt } from '@cindy/device-link';
 import { readFileSync } from 'node:fs';
 import { createSourceFile, isObjectLiteralExpression, isVariableStatement, ScriptTarget, transpileModule } from 'typescript';
 import { isScopedPeer } from '@cindy/device-link';
@@ -79,6 +81,31 @@ const compiledGroupFallback = transpileModule(
   `${source.slice(groupFallbackStart, groupFallbackEnd)}\nreturn waitForUsageLimitAfterGroup;`,
   { compilerOptions: { target: ScriptTarget.ES2022 } },
 ).outputText;
+
+const shadowedRowStart = source.indexOf('  const isShadowedRemoteCopyRow = (');
+const shadowedRowEnd = source.indexOf('\n\n', shadowedRowStart);
+if (shadowedRowStart < 0 || shadowedRowEnd < shadowedRowStart) throw new Error('Shadowed copy check not found');
+const compiledShadowedRowCheck = transpileModule(
+  `${source.slice(shadowedRowStart, shadowedRowEnd)}\nreturn isShadowedRemoteCopyRow;`,
+  { compilerOptions: { target: ScriptTarget.ES2022 } },
+).outputText;
+
+function createShadowedRowCheck(isCompanionShadowed: (botId: string) => boolean = () => false) {
+  return new Function('isShadowedCompanionSession', 'isCompanionShadowed', compiledShadowedRowCheck)(
+    isShadowedCompanionSession, isCompanionShadowed,
+  ) as (remote: boolean, row: unknown) => boolean;
+}
+
+const receiptReportStart = source.indexOf('  let shadowedReceiptReadWarnedAt');
+if (receiptReportStart < 0) throw new Error('Receipt failure report not found');
+const compiledReceiptReport = transpileModule(
+  `${source.slice(receiptReportStart, shadowedRowStart)}\nreturn reportShadowedReceiptReadFailure;`,
+  { compilerOptions: { target: ScriptTarget.ES2022 } },
+).outputText;
+
+function createReceiptReadReport(warn: (...args: unknown[]) => void = () => undefined) {
+  return new Function('log', compiledReceiptReport)({ warn }) as () => void;
+}
 
 export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?: (id: string, atMs?: number) => void) {
   const segment = (start: string, end: string) => {
@@ -431,6 +458,8 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
   codexImageRoute?: CodexImageRoute;
   holdStartupImageCheck?: (sid: string) => (() => void) | undefined;
   noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
+  isCompanionShadowed?: (botId: string) => boolean;
+  getInputSessionRow?: () => Promise<Partial<SessionRowSnapshot> & { clearedAt: number | null }>;
   assertReviewExternalInputAllowed?: (sid: string) => void | Promise<void>;
   assertBotDmThreadInputAllowed?: (sid: string, owner: unknown) => void | Promise<void>;
   observeLocalInputClearBoundary?: (sid: string) => void | Promise<void>;
@@ -459,7 +488,8 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     readClaimedClassicalStyle: noop,
     getResolvedMainLocale: () => 'zh-CN',
     getMainClassicalStyle: () => 'prose',
-    getInputSessionRow: async () => ({ clearedAt: null }),
+    getInputSessionRow: options.getInputSessionRow ?? (async () => ({ clearedAt: null })),
+    isShadowedRemoteCopyRow: createShadowedRowCheck(options.isCompanionShadowed),
     getMakerIfReady: () => null,
     remoteInputClientIdWasPersisted: () => false,
     materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
@@ -511,6 +541,12 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   holdStartupImageCheck?: (sid: string) => (() => void) | undefined;
   noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
   wasPersisted?: (sid: string, clientId: string) => boolean;
+  isCompanionShadowed?: (botId: string) => boolean;
+  readDeliveryReceiptState?: (sid: string, clientId: string) => InputDeliveryReceipt['state'];
+  warnReceiptReadFailure?: (...args: unknown[]) => void;
+  materializeAttachments?: (item: AgentInputQueuedMessage) => Promise<{
+    item: AgentInputQueuedMessage; cleanupBeforeAcceptance?: () => Promise<void>;
+  }>;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
   getInputSessionRow?: () => Promise<Partial<SessionRowSnapshot> & { clearedAt: number | null }>;
   observeLocalInputClearBoundary?: (sid: string) => Promise<(Partial<SessionRowSnapshot> & { clearedAt?: number | null }) | null | undefined>;
@@ -582,7 +618,13 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     remoteInputClientIdWasPersisted: options.wasPersisted ?? (() => false),
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
-    materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
+    materializeQueuedOssAttachmentsDeferred: async (_sid: string, item: AgentInputQueuedMessage) =>
+      options.materializeAttachments?.(item) ?? { item },
+    isShadowedRemoteCopyRow: createShadowedRowCheck(options.isCompanionShadowed),
+    reportShadowedReceiptReadFailure: createReceiptReadReport(options.warnReceiptReadFailure),
+    readInputDeliveryReceipts: async (sid: string, clientIds: string[]) => clientIds.map(clientId => ({
+      clientId, state: options.readDeliveryReceiptState?.(sid, clientId) ?? 'unknown',
+    })),
     hydrateQueuedAgentReferences: options.hydrateAgentReferences ?? sameItem,
     readMessageLinkDevice: () => options.messageLinkDevice ?? { own: [] },
     stampTurnUiLanguage: sameItem,

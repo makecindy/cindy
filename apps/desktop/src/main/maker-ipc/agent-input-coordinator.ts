@@ -1314,6 +1314,7 @@ interface SteerOptions {
   removeFromQueue?: boolean;
   touchUserSend?: boolean;
   fallbackToTurn?: boolean;
+  canStartFallbackTurn?: () => boolean;
   expectedTurnSession?: object;
   expectedTurnGeneration?: number;
   controlInput?: { fromQueue: boolean; touchUserSend?: boolean };
@@ -1329,6 +1330,10 @@ function isSafetyRefusalTurnFailure(
     || signals?.codexErrorInfo === 'cyberPolicy'
     || signals?.codexErrorInfo === 'misalignmentPolicyViolation'
     || isProviderSafetyRefusalError(message ?? '', signals?.reason);
+}
+
+function isTurnFallbackRefused(opts: SteerOptions | undefined): boolean {
+  return opts?.fallbackToTurn === false || opts?.canStartFallbackTurn?.() === false;
 }
 
 function isNoActiveTurnError(err: unknown): boolean {
@@ -4639,7 +4644,7 @@ export class AgentInputCoordinator {
     if (opts?.touchUserSend) state.orcaReportsStopped = false;
 
     if (!this.isTurnSteerable(sessionId, state)) {
-      if (opts?.fallbackToTurn === false) {
+      if (isTurnFallbackRefused(opts)) {
         notifyEarlyPeerSteerBailout();
         return false;
       }
@@ -4649,7 +4654,7 @@ export class AgentInputCoordinator {
     }
 
     if (this.deps.supportsSameTurnSteer?.(sessionId) === false) {
-      if (opts?.fallbackToTurn === false) {
+      if (isTurnFallbackRefused(opts)) {
         notifyEarlyPeerSteerBailout();
         return false;
       }
@@ -5175,7 +5180,7 @@ export class AgentInputCoordinator {
           sessionId,
           clientId: item.clientId,
         });
-        if (opts?.fallbackToTurn === false || latest.recovery?.kind === 'active-turn') {
+        if (isTurnFallbackRefused(opts) || latest.recovery?.kind === 'active-turn') {
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
           return finishSteerRequest(false);
@@ -12969,7 +12974,7 @@ export class AgentInputCoordinator {
     if (
       steersStoredQueueItem ||
       opts?.controlInput !== undefined ||
-      opts?.fallbackToTurn === false ||
+      isTurnFallbackRefused(opts) ||
       isHostGeneratedSteerItem(item)
     ) {
       return false;

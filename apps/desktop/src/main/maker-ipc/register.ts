@@ -28394,6 +28394,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   };
 
+  let shadowedReceiptReadWarnedAt: number | undefined;
+  const reportShadowedReceiptReadFailure = (): void => {
+    const at = Date.now();
+    if (shadowedReceiptReadWarnedAt !== undefined && at >= shadowedReceiptReadWarnedAt
+      && at - shadowedReceiptReadWarnedAt < 30_000) return;
+    shadowedReceiptReadWarnedAt = at;
+    try {
+      log.warn('shadowed companion input receipt read failed', {
+        stage: 'read-delivery-receipt', code: 'RECEIPT_READ_FAILED',
+      });
+    } catch {
+      return;
+    }
+  };
+
+  const isShadowedRemoteCopyRow = (
+    remote: boolean,
+    row: Awaited<ReturnType<typeof getInputSessionRow>> | undefined,
+  ): boolean => remote && row?.source === 'bot'
+    && isShadowedCompanionSession({ role: row.companion?.role, botId: row.companion?.id }, isCompanionShadowed);
+
   const readRemoteInputClearBoundaryPrecondition = (
     opts: unknown,
   ): { present: false } | { present: true; expected: number | null } => {
@@ -28698,6 +28719,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true }
           : inputCoordinator.getProjection(sid);
       }
+      const isShadowedRemoteCopy = (): boolean => isShadowedRemoteCopyRow(deviceLinkInvoke, inputSessionRow);
+      const settleShadowedRemoteInput = async () => {
+        const [receipt] = await readInputDeliveryReceipts(sid, [parsed.clientId]).catch(() => {
+          reportShadowedReceiptReadFailure();
+          return throwIpcError(
+            'INTERNAL',
+            'REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input dedupe state unavailable',
+          );
+        });
+        assertCurrentInputGeneration();
+        if (inputCoordinator.hasKnownClientId(sid, parsed.clientId)
+          || receipt.state === 'pending' || receipt.state === 'accepted') {
+          return { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true };
+        }
+        if (receipt.state === 'removed' || hasInputDeliveryCancellation(sid, parsed.clientId)) {
+          return inputCoordinator.getProjection(sid);
+        }
+        throwIpcError('PRECONDITION_FAILED', 'Session is not active');
+      };
+      if (isShadowedRemoteCopy()) return settleShadowedRemoteInput();
       const userInput = !isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind);
       const checkImage = !deviceLinkInvoke && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
           Array.isArray(parsed.files) && parsed.files.some(file => file?.category === 'image' &&
@@ -28822,6 +28863,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             }
           : queued;
         let duplicate = false;
+        let acknowledgeDuplicate = true;
         const enqueueInput = async (input: AgentInputQueuedMessage) => {
           await assertBotDmThreadInputAllowed(sid, inputOwner);
           if (deviceLinkInvoke && parsed.origin?.kind === 'orca' &&
@@ -28834,21 +28876,43 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
-          const doEnqueue = () => inputCoordinator.enqueue(sid, input, {
-            ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
-            resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
-            manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
-            ...(deviceLinkInvoke && parsed.durableDelivery === true ? { deferDrain: true } : {}),
-            onDuplicate: () => {
-              duplicate = true;
-            },
-          });
+          const doEnqueue = () => {
+            if (isShadowedRemoteCopy()) {
+              return settleShadowedRemoteInput().then((projection) => {
+                duplicate = true;
+                acknowledgeDuplicate = 'accepted' in projection;
+                return projection;
+              });
+            }
+            return inputCoordinator.enqueue(sid, input, {
+              ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
+              resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
+              manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
+              ...(deviceLinkInvoke && parsed.durableDelivery === true ? { deferDrain: true } : {}),
+              onDuplicate: () => {
+                duplicate = true;
+              },
+            });
+          };
           if (userInput && inputSessionRow?.status === 'archived') {
             return withSendToSessionLock(sid, async () => {
               assertCurrentInputGeneration();
               if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
               assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
-              await restoreArchivedSessionForSend(sid, { routeLockHeld: true });
+              if (isShadowedRemoteCopy()) return doEnqueue();
+              try {
+                await restoreArchivedSessionForSend(sid, {
+                  routeLockHeld: true,
+                  ...(deviceLinkInvoke ? {
+                    beforeWrite: () => {
+                      if (isShadowedRemoteCopy()) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
+                    },
+                  } : {}),
+                });
+              } catch (error) {
+                if (isShadowedRemoteCopy()) return doEnqueue();
+                throw error;
+              }
               assertCurrentInputGeneration();
               if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
               assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
@@ -28926,7 +28990,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
           sendTrace?.finish('duplicate');
-          return deviceLinkInvoke ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
+          return deviceLinkInvoke && acknowledgeDuplicate
+            ? { ...projection, inputDeliveryVersion: 1, accepted: true }
+            : projection;
         }
         acceptedByCoordinator = true;
         sendTrace?.stage('coordinator');
@@ -29248,7 +29314,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             attachmentOwnerId,
           );
         }
-        const runSteer = () => inputCoordinator.steer(sid, queued, steerOpts);
+        const runSteer = () => inputCoordinator.steer(sid, queued,
+          !steersStoredQueueRequest && deviceLinkInvoke
+            ? { ...steerOpts, canStartFallbackTurn: () => !isShadowedRemoteCopyRow(deviceLinkInvoke, inputSessionRow) }
+            : steerOpts);
         const accepted = await (deviceLinkInvoke
           ? runSteer()
           : trustedDesktopSteerText.run(queued.text, runSteer));
