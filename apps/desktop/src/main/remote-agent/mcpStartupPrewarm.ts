@@ -179,15 +179,18 @@ function reply(request: HttpRequest, message: Record<string, unknown>, sessionId
 }
 
 export function createMcpPrewarmReplay(prewarm: McpPrewarm) {
-  return (request: HttpRequest, startup: boolean): HttpResponse | null => {
+  const nativeHandshakes = new Set<string>();
+  const postStartupClosed = new Set<string>();
+  return (request: HttpRequest, startup: boolean, allowPostStartupHandshake = false): HttpResponse | null => {
     const match = /^\/mcp\/([^/?#]+)$/.exec(request.path.split('?')[0]);
-    const entry = match ? prewarm[match[1]] : undefined;
-    if (!entry) return null;
+    const server = match?.[1];
+    const entry = server ? prewarm[server] : undefined;
+    if (!server || !entry || nativeHandshakes.has(server)) return null;
     const session = header(request.headers, 'mcp-session-id');
     const sameSession = entry.sessionId ? session === entry.sessionId : session === undefined;
     const method = request.method.toUpperCase();
     if (method === 'DELETE') return entry.sessionId && session === entry.sessionId ? { status: 200, headers: [] } : null;
-    if (!startup) return null;
+    if (!startup && (!allowPostStartupHandshake || postStartupClosed.has(server))) return null;
     if (method === 'GET') return sameSession ? { status: 405, headers: [['allow', 'POST, DELETE']] } : null;
     if (method !== 'POST' || !request.body || request.body.length > 64 * 1024) return null;
     let message: unknown;
@@ -218,6 +221,10 @@ export function createMcpPrewarmReplay(prewarm: McpPrewarm) {
       if (typeof name !== 'string') return null;
       const clientMatches = entry.anyClientExcept ? name !== entry.anyClientExcept : name === entry.clientName;
       if (!clientMatches) return null;
+      if (entry.anyClientExcept && (!isRecord(params.capabilities) || Object.keys(params.capabilities).length > 0)) {
+        nativeHandshakes.add(server);
+        return null;
+      }
       const requested = params.protocolVersion;
       const protocolVersion = typeof requested === 'string' && entry.supportedVersions.includes(requested)
         ? requested
@@ -226,8 +233,10 @@ export function createMcpPrewarmReplay(prewarm: McpPrewarm) {
     }
     if (message.method === 'tools/list') {
       if (!sameSession || !entry.tools || params.cursor !== undefined) return null;
+      if (!startup) postStartupClosed.add(server);
       return reply(request, { jsonrpc: '2.0', id, result: entry.tools });
     }
+    if (!startup) postStartupClosed.add(server);
     return null;
   };
 }

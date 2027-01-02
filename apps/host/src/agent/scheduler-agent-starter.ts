@@ -124,7 +124,7 @@ export function createHostScheduleAgentStarter(deps: {
           noteOpaqueWrite: () => noteOpaqueTurnChange(capture),
         };
       },
-      collectProjectFiles: collectProjectInstructionFiles,
+      collectProjectFiles: workingDir => collectProjectInstructionFiles(workingDir, { kind: agentKind }),
       ...(agentKind === 'codex' ? { collectAncestorMarkers } : { collectAncestorFiles: collectAncestorInstructionFiles }),
       collectImports: collectInstructionImports,
       collectPersonal: async (kind, projectFiles, agent) => {

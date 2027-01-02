@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { RemoteAgentKind } from '@cindy/device-link';
+import type { RemoteAgentEngineKind, RemoteAgentKind } from '@cindy/device-link';
 
 import { isSkillDisabled } from '@cindy/maker-core';
 
@@ -41,6 +41,7 @@ const MAX_CANDIDATES = 8 * MAX_FILES;
 const MAX_IMPORT_HOPS = 5;
 
 export interface CollectOptions {
+  kind?: RemoteAgentEngineKind;
   skipCredentials?: boolean;
   disabledSkillPaths?: readonly string[];
 }
@@ -138,12 +139,26 @@ async function repoAncestorSkillDirs(workingDir: string): Promise<{ gitRootReal:
   }
 }
 
+
+const PROJECT_DIRECTORIES_BY_KIND: Record<RemoteAgentEngineKind, readonly string[]> = {
+  'claude-code': ['.claude/skills', '.claude/agents', '.claude/commands', '.claude/rules'],
+  codex: ['.agents/skills', '.codex/skills'],
+  pi: ['.agents/skills', '.pi/skills', '.pi/prompts'],
+  acp: ['.agents/skills', '.pi/skills', '.claude/skills', '.codex/skills'],
+};
+
+function isSkillMetadataFile(parts: readonly string[]): boolean {
+  return (parts.length === 3 && parts[1] === 'agents' && parts[2] === 'openai.yaml')
+    || (parts.length === 4 && parts[2] === 'agents' && parts[3] === 'openai.yaml');
+}
+
 function isEntry(skills: boolean, within: string): boolean {
   const parts = within.split('/');
   if (!skills) return /\.md$/i.test(parts[parts.length - 1]);
   return (parts.length === 2 && /^skill\.md$/i.test(parts[1]))
     || (parts.length === 3 && /^skill\.md$/i.test(parts[2]))
-    || (parts.length === 1 && /\.md$/i.test(parts[0]));
+    || (parts.length === 1 && /\.md$/i.test(parts[0]))
+    || isSkillMetadataFile(parts);
 }
 
 function scanRoot(local: string, wire: string): ScanRoot {
@@ -175,6 +190,7 @@ async function scan(
   }
   if (ancestors.has(realDir) || isTooBroad(realDir)) return;
   if (options.containWithinReal && !isInsideReal(realDir, options.containWithinReal)) return;
+  const directSkill = root.skills && depth === 1 ? await hasSkillEntryFile(dir) : false;
   const inside = new Set(ancestors).add(realDir);
   for (const entry of entries) {
     if (out.length >= MAX_CANDIDATES) return;
@@ -196,8 +212,15 @@ async function scan(
       if (isDir && isSkillDisabled(local, options.disabledSkillPaths)) continue;
       if (isFile && depth === 0 && /\.md$/i.test(entry.name) && isSkillDisabled(local, options.disabledSkillPaths)) continue;
     }
-    if (isDir) await scan(root, child, depth + 1, out, inside, options);
-    else if (isFile) {
+    if (isDir) {
+      if (root.skills) {
+        if (depth >= 3) continue;
+        if (depth === 1 && directSkill && entry.name !== 'agents') continue;
+        if (depth === 2 && entry.name !== 'agents') continue;
+      }
+      await scan(root, child, depth + 1, out, inside, options);
+    } else if (isFile) {
+      if (!isEntry(root.skills, child)) continue;
       if (options.containWithinReal) {
         try {
           if (!isInsideReal(await fs.realpath(local), options.containWithinReal)) continue;
@@ -206,18 +229,18 @@ async function scan(
         }
       }
       const wirePath = `${root.wire}/${child}`;
-      if (isSafeProjectFilePath(wirePath)) out.push({ path: wirePath, local, entry: isEntry(root.skills, child) });
+      if (isSafeProjectFilePath(wirePath)) out.push({ path: wirePath, local, entry: true });
     }
   }
 }
 
 async function readCandidates(candidates: readonly Candidate[], budget: Budget, out: RemoteAgentWireFile[]): Promise<void> {
-  for (const entry of [true, false]) {
-    for (const candidate of candidates) {
-      if (candidate.entry !== entry) continue;
-      const data = await readLimited(candidate.local, budget);
-      if (data) out.push({ path: candidate.path, data: data.toString('base64') });
-    }
+  const ordered = [...candidates].sort((a, b) =>
+    Number(a.path.endsWith('/agents/openai.yaml')) - Number(b.path.endsWith('/agents/openai.yaml')));
+  for (const candidate of ordered) {
+    if (!candidate.entry) continue;
+    const data = await readLimited(candidate.local, budget);
+    if (data) out.push({ path: candidate.path, data: data.toString('base64') });
   }
 }
 
@@ -242,17 +265,32 @@ export async function collectProjectInstructionFiles(
     const data = await readLimited(path.join(workingDir, ...name.split('/')), budget);
     if (data) out.push({ path: name, data: data.toString('base64') });
   }
-  for (const name of SETTINGS_FILES) {
-    const data = await readLimited(path.join(workingDir, ...name.split('/')), budget, true);
-    const sanitized = data ? sanitizeClaudeSettings(data) : null;
-    if (sanitized) out.push({ path: name, data: sanitized.toString('base64') });
+  if (options.kind === undefined || options.kind === 'claude-code') {
+    for (const name of SETTINGS_FILES) {
+      const data = await readLimited(path.join(workingDir, ...name.split('/')), budget, true);
+      const sanitized = data ? sanitizeClaudeSettings(data) : null;
+      if (sanitized) out.push({ path: name, data: sanitized.toString('base64') });
+    }
   }
   const candidates: Candidate[] = [];
   const scanOptions: ScanOptions = options.disabledSkillPaths?.length
     ? { disabledSkillPaths: options.disabledSkillPaths }
     : {};
-  for (const dir of DIRECTORIES) {
-    await scan(scanRoot(path.join(workingDir, ...dir.split('/')), dir), '', 0, candidates, new Set(), scanOptions);
+  const directories = options.kind ? PROJECT_DIRECTORIES_BY_KIND[options.kind] : DIRECTORIES;
+  const seenSkillRootReals = new Set<string>();
+  for (const dir of directories) {
+    const root = scanRoot(path.join(workingDir, ...dir.split('/')), dir);
+    if (options.kind && root.skills) {
+      let realRoot: string;
+      try {
+        realRoot = await fs.realpath(root.local);
+      } catch {
+        continue;
+      }
+      if (seenSkillRootReals.has(realRoot)) continue;
+      seenSkillRootReals.add(realRoot);
+    }
+    await scan(root, '', 0, candidates, new Set(), scanOptions);
   }
   await readCandidates(candidates, budget, out);
   return out;
@@ -373,11 +411,21 @@ export async function collectPersonalConfig(
   const home = options.home ?? os.homedir();
   const budget = newBudget(options);
   const personal: RemoteAgentWirePersonal = { files: [] };
-  const projectEntries = new Set(projectFiles.map((file) => file.path.split('/').slice(0, 3).join('/')));
+  const occupiedPaths = projectFiles.map(file => file.path);
+  if (kind === 'codex' && options.workingDir && occupiedPaths.some(file => file.startsWith('.agents/skills/'))) {
+    const [agents, codex] = await Promise.all(['.agents', '.codex'].map(dir =>
+      fs.realpath(path.join(options.workingDir!, dir, 'skills')).catch(() => undefined)));
+    if (agents && agents === codex) {
+      for (const file of projectFiles) {
+        if (file.path.startsWith('.agents/skills/')) occupiedPaths.push('.codex' + file.path.slice('.agents'.length));
+      }
+    }
+  }
+  const projectEntries = new Set(occupiedPaths.map(file => file.split('/').slice(0, 3).join('/')));
   const seenDirectSkills = new Set<string>();
   const seenSubEntries = new Set<string>();
-  for (const file of projectFiles) {
-    const parts = file.path.split('/');
+  for (const file of occupiedPaths) {
+    const parts = file.split('/');
     if (parts.length < 3 || parts[1] !== 'skills') continue;
     if ((parts.length === 3 && /\.md$/i.test(parts[2])) || (parts.length === 4 && /^skill\.md$/i.test(parts[3]))) {
       seenDirectSkills.add(parts.slice(0, 3).join('/'));
@@ -385,6 +433,7 @@ export async function collectPersonalConfig(
       seenSubEntries.add(parts.slice(0, 4).join('/'));
     }
   }
+  const lazyAliases = new Set<string>();
   const seenTopEntries = new Set<string>(projectEntries);
   const candidates: Candidate[] = [];
   const entries: Array<{ relative: string; local: string }> = [];
@@ -444,7 +493,9 @@ export async function collectPersonalConfig(
           }
           if (containWithinReal) {
             try {
-              if (!isInsideReal(await fs.realpath(nestedLocal), containWithinReal)) continue;
+              const real = await fs.realpath(nestedLocal);
+              if (!isInsideReal(real, containWithinReal)) continue;
+              if (budget.skipCredentials && (isShareCredentialPath(nestedLocal) || isShareCredentialPath(real))) continue;
             } catch {
               continue;
             }
@@ -453,7 +504,13 @@ export async function collectPersonalConfig(
           if (nestedStat.isDirectory()) {
             await scan(root, `${item.name}/${nested.name}`, 2, candidates, new Set(), scanOptions);
           } else if (nestedStat.isFile()) {
-            candidates.push({ path: nestedRelative, local: nestedLocal, entry: isEntry(root.skills, `${item.name}/${nested.name}`) });
+            if (isEntry(root.skills, `${item.name}/${nested.name}`)) {
+              candidates.push({ path: nestedRelative, local: nestedLocal, entry: true });
+            } else if (containWithinReal && lazyAliases.size < MAX_FILES) {
+              lazyAliases.add(nestedRelative);
+            } else {
+              continue;
+            }
           } else {
             continue;
           }
@@ -466,8 +523,10 @@ export async function collectPersonalConfig(
         && isSkillDisabled(local, options.disabledSkillPaths)) continue;
       const beforeCount = candidates.length;
       if (stat.isDirectory()) await scan(root, item.name, 1, candidates, new Set(), scanOptions);
-      else if (stat.isFile()) candidates.push({ path: relative, local, entry: isEntry(root.skills, item.name) });
-      else continue;
+      else if (stat.isFile()) {
+        if (!isEntry(root.skills, item.name)) continue;
+        candidates.push({ path: relative, local, entry: true });
+      } else continue;
       seenTopEntries.add(relative);
       if (root.skills) {
         if (!stat.isDirectory() || await hasSkillEntryFile(local)) {
@@ -522,7 +581,7 @@ export async function collectPersonalConfig(
   }
   await readCandidates(candidates, budget, personal.files);
   const synced = new Set(personal.files.map((file) => file.path));
-  const roots: CollectedPersonalConfig['roots'] = entries.filter(({ relative }) => synced.has(relative)
+  const roots: CollectedPersonalConfig['roots'] = entries.filter(({ relative }) => lazyAliases.has(relative) || synced.has(relative)
     || personal.files.some((file) => file.path.startsWith(`${relative}/`)));
   if (options.managedSkills) {
     personal.managedSkills = [];
