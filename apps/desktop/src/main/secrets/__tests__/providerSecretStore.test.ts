@@ -900,6 +900,77 @@ describe('custom MCP token replacement', () => {
     }
   });
 
+  it('restores the previous pending generation after a rollback restore failure', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-backup-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const pendingTarget = path.join(directory, `${resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey('test-mcp'))}.enc`);
+      const configA = { id: 'test-mcp', transport: 'http' as const, url: 'https://a.example', headers: {} };
+      const configB = { ...configA, url: 'https://b.example' };
+      const mutationA = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(configA))!;
+      const txA = mutationA.write('token-a')!;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      expect(() => txA.commit()).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      renameSpy.mockRestore();
+      const mutationB = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(configB))!;
+      const txB = mutationB.write('token-b')!;
+      const realRename = fs.renameSync;
+      const restoreSpy = vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+        if (destination === pendingTarget) throw new Error('disk full');
+        return realRename(source, destination);
+      });
+      txB.rollback();
+      restoreSpy.mockRestore();
+      resolvePendingCustomMcpTokens([configA]);
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('token-a').toString('base64'));
+      expect(fs.readdirSync(directory).filter(name => name.includes('mcp_pending_') || name.includes('mcp_txbackup_'))).toEqual([]);
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe('token-a');
+    } finally {
+      releaseCommittedCustomMcpTokenOverrides();
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects committed export when a persisted pending record remains after restart', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-persisted-'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const pendingScoped = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey('restart-mcp'))!;
+      const payload = JSON.stringify({
+        binding: customMcpConnectionBinding({ transport: 'http', url: 'https://new.example', headers: {} }),
+        action: 'write',
+        token: 'staged-token',
+      });
+      fs.writeFileSync(path.join(directory, `${pendingScoped}.enc`), Buffer.from(payload).toString('base64'));
+      expect(() => readCustomMcpTokenCommitted('restart-mcp')).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      fs.rmSync(path.join(directory, `${pendingScoped}.enc`));
+      expect(readCustomMcpTokenCommitted('restart-mcp')).toBe(null);
+    } finally {
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('blocks recovery when an existing pending record cannot be read', () => {
     const previousSession = { ...sessionState };
     const previousElectron = { ...electronState };

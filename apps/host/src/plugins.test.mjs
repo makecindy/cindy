@@ -46,7 +46,7 @@ import { extractIpcError } from '../../desktop/src/shared/ipcError.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
-import { customMcpPendingStorageKey, customMcpSecretStorageKey } from '../../desktop/src/shared/providerSecrets.ts';
+import { customMcpPendingBackupStorageKey, customMcpPendingStorageKey, customMcpSecretStorageKey } from '../../desktop/src/shared/providerSecrets.ts';
 import { customMcpConnectionBinding } from '../../desktop/src/shared/customMcp.ts';
 import { removeCustomMcpToken, writeCustomMcpToken } from './plugins/customMcpTokenMutation.ts';
 import { listInstalledPlugins } from './plugins.mjs';
@@ -526,6 +526,7 @@ test('Host gateway token overrides keep retry baselines and release committed re
     dataOwnerStorageKey: value => value,
     customMcpSecretStorageKey,
     customMcpPendingStorageKey,
+    customMcpPendingBackupStorageKey,
     customMcpConnectionBinding,
     writeCustomMcpToken,
     removeCustomMcpToken,

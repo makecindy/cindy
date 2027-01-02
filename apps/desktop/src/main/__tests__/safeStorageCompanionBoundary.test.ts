@@ -11,7 +11,7 @@ import { companionEnvironmentKey } from '../bot-import/environment.js';
 import * as mcp from '../../renderer/lib/customMcpServers.js';
 import { readCustomProviderKey } from '../../renderer/lib/customProviders.js';
 import { isRendererSafeStorageOperationAllowed, isCustomProviderRuntimeKeyStorageKey,
-  customProviderHeaderStorageKey, customProviderSecretStorageKey, customMcpPendingStorageKey, customMcpSecretStorageKey,
+  customProviderHeaderStorageKey, customProviderSecretStorageKey, customMcpPendingBackupStorageKey, customMcpPendingStorageKey, customMcpSecretStorageKey,
   providerOAuthStorageKey, ghostSecretStorageKey, ghostSecretHintStorageKey, providerSecretStorageKey,
   DYNAMIC_SECRET_PREFIXES, GHOST_QUARANTINED_OAUTH_PREFIX, PROVIDER_SECRET_IDS,
   MCP_APP_REVISION_KEY_STORAGE_KEY, PI_PROXY_DERIVATION_KEY_STORAGE_KEY,
@@ -109,6 +109,7 @@ describe('generic safeStorage companion boundary', () => {
     byok_cache_: { sample: `byok_cache_${'a'.repeat(64)}`, access: MAIN_ONLY },
     mcp_token_: { sample: customMcpSecretStorageKey('fixture-mcp'), access: { read: true, store: true, remove: true } },
     mcp_pending_: { sample: customMcpPendingStorageKey('fixture-mcp'), access: MAIN_ONLY },
+    mcp_txbackup_: { sample: customMcpPendingBackupStorageKey('fixture-mcp'), access: MAIN_ONLY },
     provider_headers_: { sample: customProviderHeaderStorageKey('fixture-provider', 'pi'), access: MAIN_ONLY },
     provider_key_: { sample: customProviderSecretStorageKey('fixture-provider', 'codex'), access: { read: true, store: false, remove: false } },
     provider_oauth_: { sample: providerOAuthStorageKey('fixture-oauth'), access: MAIN_ONLY },
