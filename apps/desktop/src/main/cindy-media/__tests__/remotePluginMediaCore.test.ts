@@ -219,6 +219,8 @@ describe('on-demand remote plugin originals', () => {
       [f => { f.download.mockRejectedValueOnce(fail('ENOSPC')); }, 'download', 'local-storage', 'ENOSPC', 'REMOTE_MEDIA_STORAGE_FAILED'],
       [f => { f.ingest.mockRejectedValueOnce(fail()); }, 'store', 'local-storage', 'UNKNOWN', 'REMOTE_MEDIA_STORAGE_FAILED'],
       [f => { f.download.mockRejectedValueOnce(fail('ECONNRESET')); }, 'download', 'remote', 'ECONNRESET', 'REMOTE_MEDIA_UNAVAILABLE'],
+      [f => { f.input.source = () => { throw fail(); }; }, 'source', 'remote', 'UNKNOWN', 'REMOTE_MEDIA_UNAVAILABLE'],
+      [f => { f.input.ports.captureTransfer = () => { throw fail(); }; }, 'source', 'remote', 'UNKNOWN', 'REMOTE_MEDIA_UNAVAILABLE'],
       [f => { f.fetch.mockRejectedValueOnce(fail(secret)); }, 'metadata', 'remote', 'UNKNOWN', 'REMOTE_MEDIA_UNAVAILABLE'],
     ];
     for (const [arrange, stage, category, code, errorCode] of cases) {

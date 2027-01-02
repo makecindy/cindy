@@ -18,7 +18,7 @@ const TTL = 30 * 60_000;
 const MAX_HANDLES = 512;
 const REMOTE_HINT = '原件在来源电脑。按需用 media.resolve_local_path 原样传入 cindy-plugin-media:// 地址，授权后取回本机。';
 const LOCAL_STAGES = new Set(['local-lookup', 'staging', 'verify', 'store', 'open', 'cleanup']);
-const REMOTE_STAGES = new Set(['metadata', 'fetch', 'download']);
+const REMOTE_STAGES = new Set(['source', 'metadata', 'fetch', 'download']);
 const LOCAL_ERRNO = /^(ENOSPC|EDQUOT|EACCES|EPERM|EROFS|EIO|EMFILE|ENFILE|ENOENT|EEXIST|ENOTDIR)$/;
 type Receipt = { scope: string; device: string; original: string; expires: number };
 
@@ -140,6 +140,7 @@ export async function receivePluginMedia(input: {
       return { ...local, sourceDeviceId: receipt.device, transfer: 'local' };
     }
     if (local.errorCode !== 'MEDIA_FILE_NOT_FOUND') return local;
+    stage = 'source';
     const transfer = ports.captureTransfer();
     if (!transfer) return failure('REMOTE_MEDIA_UNAVAILABLE', '设备互联未就绪，请连接来源电脑后重试。');
     const source = input.source();
