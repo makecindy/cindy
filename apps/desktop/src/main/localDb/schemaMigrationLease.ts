@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile';
-import { readSchemaMigrationBootIdentity } from './schemaMigrationBootIdentity';
+import {
+  isProvenDifferentBoot,
+  isWindowsBootIdentityV2,
+  readSchemaMigrationBootIdentity,
+} from './schemaMigrationBootIdentity';
 
 export type SchemaLeaseFailureReason =
   'writer-active' | 'readers-active' | 'lock-corrupt' | 'lock-unreadable' | 'recovery-busy';
@@ -198,12 +202,17 @@ async function clearInactiveRecord(filePath: string): Promise<SchemaLeaseFailure
   const record = readRecord(filePath);
   if (record.state === 'missing') return null;
   if (record.state !== 'readable') return 'lock-unreadable';
-  const observationPath = sidecarPath(filePath, '.recovery-observation');
+  const legacyObservationPath = sidecarPath(filePath, '.recovery-observation');
+  const v2ObservationPath = sidecarPath(filePath, '.recovery-observation.v2');
+  let observationPath = legacyObservationPath;
   if (record.owner) {
     if (isProcessAlive(record.owner.pid)) return 'writer-active';
   } else {
     const boot = await readSchemaMigrationBootIdentity();
     if (!boot) return 'lock-corrupt';
+    if (isWindowsBootIdentityV2(boot)) {
+      observationPath = v2ObservationPath;
+    }
     let previous: { boot?: string; fingerprint?: string } | null = null;
     try {
       const bytes = readBoundedFileNoFollowSync(observationPath, 4096);
@@ -213,7 +222,7 @@ async function clearInactiveRecord(filePath: string): Promise<SchemaLeaseFailure
     if (
       !previous ||
       typeof previous.boot !== 'string' ||
-      previous.boot === boot ||
+      !isProvenDifferentBoot(previous.boot, boot) ||
       previous.fingerprint !== record.fingerprint
     ) {
       const candidate = `${observationPath}.${crypto.randomUUID()}.tmp`;
@@ -259,7 +268,11 @@ async function clearInactiveRecord(filePath: string): Promise<SchemaLeaseFailure
       return 'recovery-busy';
     }
     try {
-      fs.unlinkSync(observationPath);
+      fs.unlinkSync(legacyObservationPath);
+    } catch {
+    }
+    try {
+      fs.unlinkSync(v2ObservationPath);
     } catch {
     }
     return null;
@@ -275,7 +288,11 @@ async function withLeaseTransition(
   const gate = `${dbFilePath}.schema-transition`;
   const boot = await readSchemaMigrationBootIdentity();
   const bootTag = boot ? crypto.createHash('sha256').update(boot).digest('hex') : null;
-  const marker = `owner-${process.pid}-${crypto.randomUUID()}${bootTag ? `-boot-${bootTag}` : ''}`;
+  const bootTagVersion = boot && isWindowsBootIdentityV2(boot) ? 'v2' : '';
+  const bootTagSegment = bootTag
+    ? `-boot-${bootTagVersion ? `${bootTagVersion}-` : ''}${bootTag}`
+    : '';
+  const marker = `owner-${process.pid}-${crypto.randomUUID()}${bootTagSegment}`;
   const candidate = `${gate}.${marker}.candidate`;
   let held = false;
   try {
@@ -301,9 +318,13 @@ async function withLeaseTransition(
         if (entries.length > 0) {
           const owner =
             entries.length === 1 &&
-            /^owner-([1-9]\d*)-[a-f0-9-]{36}(?:-boot-([a-f0-9]{64}))?$/.exec(entries[0]);
+            /^owner-([1-9]\d*)-[a-f0-9-]{36}(?:-boot-(?:(v2)-)?([a-f0-9]{64}))?$/.exec(entries[0]);
           if (!owner) return { acquired: false, reason: 'lock-unreadable' };
-          const fromPreviousBoot = Boolean(bootTag && owner[2] && owner[2] !== bootTag);
+          const ownerVersion = owner[2] ?? '';
+          const ownerBootTag = owner[3];
+          const fromPreviousBoot = Boolean(
+            bootTag && ownerBootTag && ownerVersion === bootTagVersion && ownerBootTag !== bootTag,
+          );
           if (!fromPreviousBoot && isProcessAlive(Number(owner[1]))) {
             return { acquired: false, reason: 'recovery-busy' };
           }

@@ -87,7 +87,7 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
     rmSync(appData, { recursive: true, force: true });
   });
   if (platform === 'linux') mkdirSync(target, { recursive: true, mode: 0o700 });
-  const boot1 = `${platform}:${randomUUID()}`;
+  const boot1 = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
   const machine = 'c'.repeat(64);
   if (platform === 'win32') {
     publishWindowsTransportClose(source, boot1, 'owner-win', 5, () => {});
@@ -291,7 +291,7 @@ it('G1 Windows: adopted abnormal exit with fresh witness returns REBOOT, passes 
 
   expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
 
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
   f.state.started = Date.now() - 1_000;
   const ep1 = { instanceId: randomUUID(), pid: process.pid + 42001, baseUrl: 'http://127.0.0.1:42001' };
@@ -326,7 +326,7 @@ it('G1 Windows: adopted abnormal exit with fresh witness returns REBOOT, passes 
   expect(routeErr).toBeInstanceOf(AdmissionError);
   expect(recoveryMessage(routeErr, k => k)).toContain('[PH-REBOOT]');
 
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   f.state.started = Date.now() - 1_000;
   f.state.bootType = 1;
@@ -346,7 +346,7 @@ it('G1 Windows: adopted abnormal exit with fresh witness returns REBOOT, passes 
   const routeErrFast = await managedRoute(f.context(), 'REBOOT').catch(e => e);
   expect(recoveryMessage(routeErrFast, k => k)).toContain('[PH-REBOOT]');
 
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   f.state.started = Date.now() - 1_000;
   f.state.bootType = 0;
@@ -476,7 +476,7 @@ it('G1 negative controls: never enters REBOOT on bare exit 75, forged witness, c
   const binding = managedBinding(f.context());
 
   expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
   f.state.started = Date.now() - 1_000;
   const ep1 = { instanceId: randomUUID(), pid: process.pid + 42021, baseUrl: 'http://127.0.0.1:42021' };
@@ -539,7 +539,7 @@ it('G2 Windows Fast Startup BootType=1 allows safe REBOOT repeat and full BootTy
 
   expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
 
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
   f.state.started = Date.now() - 1_000;
   f.state.bootType = 1;
@@ -563,7 +563,7 @@ it('G2 Windows Fast Startup BootType=1 allows safe REBOOT repeat and full BootTy
     expect(recoveryMessage(routeErr, k => k)).toContain('[PH-REBOOT]');
   }
 
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   f.state.started = Date.now() - 1_000;
   f.state.bootType = 0;
@@ -621,7 +621,7 @@ const spawnFailureRollsBack = async (platform: 'win32' | 'darwin' | 'linux') => 
   const binding = managedBinding(f.context());
 
   expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
-  f.state.boot = `${platform}:${randomUUID()}`;
+  f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
   if (platform === 'win32') {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
     f.state.started = Date.now() - 1_000;
@@ -668,7 +668,7 @@ const refusedStartRollsBack = async (platform: 'win32' | 'darwin') => {
   const retired = await exitedChild(0);
   const binding = managedBinding(f.context());
   expect(await f.runPreflight(binding, retired.pid!)).toBe('REBOOT');
-  f.state.boot = `${platform}:${randomUUID()}`;
+  f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
   if (platform === 'win32') {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
     f.state.started = Date.now() - 1_000;
@@ -959,7 +959,7 @@ async function slowHost(platform: 'win32' | 'darwin', port: number) {
     }
     return { result: await run, seconds: Math.round((elapsed - from) / 1_000) };
   };
-  const restart = () => { f.state.boot = `${platform}:${randomUUID()}`; f.state.started = Date.now() - 1_000; };
+  const restart = () => { f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`; f.state.started = Date.now() - 1_000; };
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'], now: Date.now() + 60_000 });
   return {
     ...f, endpoint, open, restart, starts: () => starts,
@@ -1162,14 +1162,14 @@ slowly('a record rewritten after the restart never lets the Host start without a
     rewrite(boot);
     expect((await f.open(unexpectedStart).catch(() => ({ result: 'VERIFY' }))).result).toBe('VERIFY');
   }
-  rewrite(`${platform}:${randomUUID()}`);
+  rewrite(`${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`);
   for (const _ of [1, 2]) expect((await f.open(unexpectedStart)).result).toBe('REBOOT');
   expect(f.starts()).toBe(0);
   f.restart();
   let release!: () => void;
   expect((await f.open(() => { release = holdService(f.target); return running(f.endpoint.pid); })).result).toBe('BUSY');
   f.after(20, () => {
-    rewrite(`${platform}:${randomUUID()}`);
+    rewrite(`${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`);
     release();
   });
   expect(await f.open(unexpectedStart)).toEqual({ result: 'REBOOT', seconds: 20 });
@@ -1287,7 +1287,7 @@ it('G2 negative matrix on win32: endpoint in flight, partial takeover, fingerpri
   const fEndpoint = await createCutoverFixture('win32');
   const bindEp = managedBinding(fEndpoint.context());
   expect(await fEndpoint.runPreflight(bindEp, retired.pid!)).toBe('REBOOT');
-  fEndpoint.state.boot = 'win32:' + randomUUID();
+  fEndpoint.state.boot = 'win32:v2:' + randomUUID();
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
   fEndpoint.state.started = Date.now() - 1_000;
   let epStarts = 0;
@@ -1310,7 +1310,7 @@ it('G2 negative matrix on win32: endpoint in flight, partial takeover, fingerpri
   const fPartial = await createCutoverFixture('win32');
   const bindPartial = managedBinding(fPartial.context());
   expect(await fPartial.runPreflight(bindPartial, retired.pid!)).toBe('REBOOT');
-  fPartial.state.boot = 'win32:' + randomUUID();
+  fPartial.state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   fPartial.state.started = Date.now() - 1_000;
   let partialStarts = 0;
@@ -1344,7 +1344,7 @@ it('G2 negative matrix on win32: endpoint in flight, partial takeover, fingerpri
     expect(recoveryMessage(route, k => k)).toContain('[PH-REBOOT]');
   }
   expect(partialStarts).toBe(2);
-  fPartial.state.boot = 'win32:' + randomUUID();
+  fPartial.state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   fPartial.state.started = Date.now() - 1_000;
   expect(await continuePartial()).toBe('CLIENT');
@@ -1352,7 +1352,7 @@ it('G2 negative matrix on win32: endpoint in flight, partial takeover, fingerpri
   const fDrift = await createCutoverFixture('win32');
   const bindDrift = managedBinding(fDrift.context());
   expect(await fDrift.runPreflight(bindDrift, retired.pid!)).toBe('REBOOT');
-  fDrift.state.boot = 'win32:' + randomUUID();
+  fDrift.state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   fDrift.state.started = Date.now() - 1_000;
   writeFileSync(join(fDrift.source, 'mutated.json'), '{}');
@@ -1377,7 +1377,7 @@ it('G2 negative matrix on win32: endpoint in flight, partial takeover, fingerpri
   const fWriter = await createCutoverFixture('win32');
   const bindWriter = managedBinding(fWriter.context());
   expect(await fWriter.runPreflight(bindWriter, retired.pid!)).toBe('REBOOT');
-  fWriter.state.boot = 'win32:' + randomUUID();
+  fWriter.state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   fWriter.state.started = Date.now() - 1_000;
   fWriter.state.writers = [99999];
@@ -1422,7 +1422,7 @@ it('G2 negative matrix on win32: endpoint in flight, partial takeover, fingerpri
 });
 
 const rebootedAfterPreflight = (f: Awaited<ReturnType<typeof createCutoverFixture>>, platform: 'win32' | 'darwin') => {
-  f.state.boot = `${platform}:${randomUUID()}`;
+  f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
   if (platform === 'win32') {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
     f.state.started = Date.now() - 1_000;
@@ -1526,7 +1526,7 @@ async function changesVersion(platform: 'win32' | 'darwin' | 'linux', stop: Vers
       async start() { starts++; return run(); },
     });
   const restart = (counts = true) => {
-    f.state.boot = `${platform}:${randomUUID()}`;
+    f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
     vi.setSystemTime(Date.now() + 60_000);
     f.state.started = Date.now() - 1_000;
     f.state.bootType = counts ? 0 : 1;
@@ -1618,7 +1618,7 @@ const otherComputerNeverStarts = async (platform: 'win32' | 'darwin' | 'linux') 
   const f = await createCutoverFixture(platform);
   const retired = await exitedChild(0);
   expect(await f.runPreflight(managedBinding(f.context()), retired.pid!)).toBe('REBOOT');
-  f.state.boot = `${platform}:${randomUUID()}`;
+  f.state.boot = `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
   let starts = 0;
   for (const version of ['1.2.3', '1.2.4', '1.2.2']) {
     f.state.version = version;

@@ -99,11 +99,11 @@ it('verifyAdoptedRebootRoute strictly allows only absent/stale and fails closed 
   const machine = 'a'.repeat(64);
   const transport = {
     id: randomBytes(24).toString('hex'),
-    boot: 'win32:' + randomUUID(),
+    boot: 'win32:v2:' + randomUUID(),
     owner: 'owner-desktop',
     generation: 1,
   };
-  const recoveryBoot = 'win32:' + randomUUID();
+  const recoveryBoot = 'win32:v2:' + randomUUID();
   const base = {
     platform: 'win32' as const,
     endpointStatus: 'absent' as const,
@@ -164,7 +164,7 @@ it('managedRoute(REBOOT) binds expectedReleaseFor(input) and blocks incompatible
   const { source } = paths;
   mkdirSync(join(source, '.dev-instances'), { recursive: true, mode: 0o700 });
 
-  const boot1 = 'win32:' + randomUUID();
+  const boot1 = 'win32:v2:' + randomUUID();
   const machine = 'b'.repeat(64);
   publishWindowsTransportClose(source, boot1, 'owner-win-route', 2, () => {});
   const state = {
@@ -222,7 +222,7 @@ it('managedRoute(REBOOT) binds expectedReleaseFor(input) and blocks incompatible
     async start() { throw new Error('unexpected start'); },
   })).toBe('REBOOT');
 
-  state.boot = 'win32:' + randomUUID();
+  state.boot = 'win32:v2:' + randomUUID();
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
   state.started = Date.now() - 1_000;
   const token = randomUUID();
@@ -321,7 +321,7 @@ it('managedRoute(REBOOT) binds expectedReleaseFor(input) and blocks incompatible
     lockDb.close();
   }
 
-  state.boot = 'win32:' + randomUUID();
+  state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   state.started = Date.now() - 1_000;
   state.bootType = 1;
@@ -341,7 +341,7 @@ it('managedRoute(REBOOT) binds expectedReleaseFor(input) and blocks incompatible
   const fastRouteErr = await managedRoute(context(), 'REBOOT').catch(e => e);
   expect(recoveryMessage(fastRouteErr, k => k)).toContain('[PH-REBOOT]');
 
-  state.boot = 'win32:' + randomUUID();
+  state.boot = 'win32:v2:' + randomUUID();
   vi.setSystemTime(Date.now() + 60_000);
   state.started = Date.now() - 1_000;
   state.bootType = 0;

@@ -60,8 +60,9 @@ async function fixture(platform: 'darwin' | 'win32' | 'linux' = 'darwin') {
     if (platform === 'linux') chmodSync(registry, 0o700);
     await rm(appData, { recursive: true, force: true });
   });
+  const bootPrefix = platform === 'win32' ? 'win32:v2:' : platform + ':';
   const boot = process.platform === 'darwin' && platform === 'darwin'
-    ? (await readSchemaMigrationBootIdentity())! : platform + ':' + randomUUID();
+    ? (await readSchemaMigrationBootIdentity())! : bootPrefix + randomUUID();
   const owner = { dataOwnerId: 'test-owner' as string | null, generation: 9 };
   const context = { windowsEnabled: platform === 'win32', appData, packaged: true, managed: true, platform: platform as NodeJS.Platform,
     version: '1.2.3', region, source, boot, machine: 'a'.repeat(64) } as const;
@@ -70,7 +71,7 @@ async function fixture(platform: 'darwin' | 'win32' | 'linux' = 'darwin') {
   const endpoint = { instanceId: randomUUID(), pid: process.pid, baseUrl: 'http://127.0.0.1:3456' };
   const events: string[] = [];
   const checkpoint = join(appData, 'supervisor');
-  const reboot = () => { state.boot = platform + ':' + randomUUID(); };
+  const reboot = () => { state.boot = bootPrefix + randomUUID(); };
   const readMacReceipt = (path: string) => readManagedReceipt(path, platform === 'win32');
   async function proof() {
     if (platform === 'win32') {

@@ -10,6 +10,11 @@ import { promisify } from 'node:util';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, type AdmissionRestartReason } from '@cindy/maker-core/handover-gate';
 import { isSqliteLockContention } from '@cindy/maker-core/runtime-owner-lock';
 import { cutoverScope, recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import {
+  isProvenDifferentBoot,
+  isValidStoredWindowsBootIdentity,
+  isWindowsBootIdentityV2,
+} from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import {
@@ -28,7 +33,6 @@ function reboot(reason: AdmissionRestartReason): never { throw new AdmissionErro
 const filename = 'handover-reboot.sqlite';
 const HANDOVER_SQLITE_BUSY_TIMEOUT_MS = 2_000;
 const SHUTDOWN_SQLITE_BUSY_TIMEOUT_MS = 300;
-const uuid = /^win32:(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function runWindowsSqlite<T>(action: () => T): T {
   try { return action(); }
@@ -140,7 +144,7 @@ function receipt(db: DatabaseSync, profile: string, file: string) {
   const rows = db.prepare('SELECT id,boot,scope,identity,owner,generation FROM transport_close LIMIT 2').all();
   const row = rows[0];
   if (rows.length !== 1 || row.scope !== recordedCutoverScope(profile) || row.identity !== restartStableIdentity(regularFile(file)) ||
-      typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) || typeof row.boot !== 'string' || !uuid.test(row.boot) ||
+      typeof row.id !== 'string' || !/^[a-f0-9]{48}$/.test(row.id) || typeof row.boot !== 'string' || !isValidStoredWindowsBootIdentity(row.boot) ||
       typeof row.owner !== 'string' || !row.owner.trim() || !Number.isSafeInteger(row.generation) || Number(row.generation) < 0) return refuse();
   return { boot: row.boot, owner: row.owner, digest: createHash('sha256').update(JSON.stringify(row)).digest('hex') };
 }
@@ -179,7 +183,7 @@ export async function captureWindowsStartup(profile: string, ports = native) {
     const accounts = files(canonical);
     const key = identity(file);
     const boot = await ports.boot();
-    if (!uuid.test(boot.boot) || !/^[a-f0-9]{64}$/.test(boot.machine)) refuse();
+    if (!isWindowsBootIdentityV2(boot.boot) || !/^[a-f0-9]{64}$/.test(boot.machine)) refuse();
     let db: DatabaseSync | undefined;
     try {
       db = new DatabaseSync(file, { readOnly: true, timeout: HANDOVER_SQLITE_BUSY_TIMEOUT_MS });
@@ -272,7 +276,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       if (!row) return null;
       const { receipt, scope, machine, boot, fingerprint, clean } = row;
       if (receipt !== retired.digest || typeof scope !== 'string' || typeof machine !== 'string' ||
-          typeof boot !== 'string' || !uuid.test(boot) || typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint) ||
+          typeof boot !== 'string' || !isValidStoredWindowsBootIdentity(boot) || typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint) ||
           (clean !== null && typeof clean !== 'string')) return refuse();
       return { scope, machine, boot, fingerprint, clean };
     }
@@ -293,7 +297,7 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
       },
     };
     const previous = read();
-    if (previous && previous.boot !== boot.boot && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot('windows-modified-since-boot');
+    if (previous && isProvenDifferentBoot(previous.boot, boot.boot) && snapshot.modified >= BigInt(initial.started) * 1_000_000n) reboot('windows-modified-since-boot');
     const scan = createDesktopScanner(canonical, undefined, undefined, { requireAdmissionClient: true, readOnly: true });
     let verifications = 0;
     const proof = await prepareRetirementCutover({
@@ -312,7 +316,12 @@ export async function openWindowsCutover(profile: string, snapshot: Awaited<Retu
           return { complete: true, pids };
         },
         assertRebootWindowCovered() {
-          if (!previous || previous.boot === boot.boot || retired.boot === boot.boot || initial.bootType !== 0) reboot('windows-reboot-window');
+          if (
+            !previous ||
+            !isProvenDifferentBoot(previous.boot, boot.boot) ||
+            (isWindowsBootIdentityV2(retired.boot) && !isProvenDifferentBoot(retired.boot, boot.boot)) ||
+            initial.bootType !== 0
+          ) reboot('windows-reboot-window');
         },
         async transports() {
           verify();

@@ -35,7 +35,7 @@ import { openRebootWitness } from './reboot-witness.js';
 import { prepareRetirementCutover, sharedProfileFingerprint } from './retirement-coordinator.js';
 
 const MACHINE = 'a'.repeat(64);
-const bootId = (platform: NodeJS.Platform) => `${platform}:${randomUUID()}`;
+const bootId = (platform: NodeJS.Platform) => `${platform === 'win32' ? 'win32:v2' : platform}:${randomUUID()}`;
 
 function createFixture(t: test.TestContext, platform: NodeJS.Platform = process.platform) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), `cindy-custom-cutover-${platform}-`)));

@@ -43,7 +43,7 @@ import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 const reboot = { code: 'WRITER_RESTART_REQUIRED' };
 const busy = { code: 'WRITER_STILL_RUNNING' };
 const denied = { code: 'HANDOVER_UNVERIFIED' };
-const bootId = () => 'win32:' + randomUUID();
+const bootId = () => 'win32:v2:' + randomUUID();
 const inPlace = { skip: process.platform === 'linux' && 'Linux admission permits dedicated imports only' };
 
 function cleanChildEnv(extra: Record<string, string>): NodeJS.ProcessEnv {

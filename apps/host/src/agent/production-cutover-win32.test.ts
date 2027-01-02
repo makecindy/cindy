@@ -112,7 +112,7 @@ async function windowsReceipt(t: TestContext) {
   prepareMigrationRuntimeManifest(account, drizzle, 0);
   const bytes = readFileSync(account);
   const file = join(profile, 'handover-reboot.sqlite');
-  const boot = { boot: 'win32:' + randomUUID(), machine: 'a'.repeat(64) };
+  const boot = { boot: 'win32:v2:' + randomUUID(), machine: 'a'.repeat(64) };
   const store = new DatabaseSync(file);
   try {
     store.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
@@ -199,7 +199,7 @@ test('T1 Windows binds the first reboot witness to the receipt and seals the led
   await assert.rejects(f.launch(), reboot);
   assert.deepEqual(witness(), first);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
-  f.boot.boot = 'win32:' + randomUUID();
+  f.boot.boot = 'win32:v2:' + randomUUID();
   f.state.started = Date.now() - 1000;
   f.state.busyAt = 3;
   await assert.rejects(f.launch(), busy);

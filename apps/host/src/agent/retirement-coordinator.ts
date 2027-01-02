@@ -9,7 +9,10 @@ import {
 } from '@cindy/maker-core/handover-gate';
 import { grantPath, removedScopePath, stopRequestPath } from '../../../remote-daemon/src/credentials/recovery.js';
 import { buildRemoteDaemonPaths, isSafeVersionString } from '../../../remote-daemon/src/paths.js';
-import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
+import {
+  isProvenDifferentBoot,
+  readSchemaMigrationBootIdentity,
+} from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
 import { rememberRefusedPath } from '../../../desktop/src/main/managedProfileCheckCore.js';
 import { restartStableLocation } from '../../../desktop/src/main/restartStableIdentityCore.js';
@@ -533,7 +536,7 @@ export async function prepareRetirementCutover(input: {
   if (previous && (previous.scope !== scope || previous.machine !== boot.machine)) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const openedBeforeRestart = () => {
     const opened = witness.opened?.();
-    return opened?.scope === scope && opened.machine === boot.machine && opened.boot !== boot.boot;
+    return opened?.scope === scope && opened.machine === boot.machine && isProvenDifferentBoot(opened.boot, boot.boot);
   };
   let sealed = false;
   let finalScanDue = false;
@@ -551,7 +554,10 @@ export async function prepareRetirementCutover(input: {
       const observed = await barrier.observedTreeExited();
       const inventory = await barrier.writers(source || root);
       const record = witness.read();
-      const newBoot = record?.scope === scope && record.machine === boot.machine && record.boot !== boot.boot;
+      const newBoot =
+        record?.scope === scope &&
+        record.machine === boot.machine &&
+        isProvenDifferentBoot(record.boot, boot.boot);
       const original = lockedWalIndex && verified.get(lockedWalIndex);
       const scan = () => scanSharedProfile(root, hostOwned, undefined, original?.shm, lockedWalIndex);
       const shared = source ? undefined : hostOwned && original ? original : await scan();

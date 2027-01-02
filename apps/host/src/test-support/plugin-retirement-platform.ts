@@ -10,14 +10,15 @@ const [root, system, fault] = process.argv.slice(2);
 const paths = linuxCutoverPaths(root, 'global');
 const win = system === 'win32';
 const destination = win ? join(paths.source, 'handover-reboot.sqlite') : paths.receipt;
-const boot = system + ':' + randomUUID();
+const boot = (win ? 'win32:v2:' : system + ':') + randomUUID();
+const bootModuleUrl = new URL('../../../desktop/src/main/localDb/schemaMigrationBootIdentity.ts', import.meta.url).href;
 const physical = new URL('../../../desktop/src/main/windowsPhysicalPathCore.ts', import.meta.url).href;
 const hook = registerHooks({ resolve(specifier, context, next) {
   function module(source: string) {
     return { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true };
   }
   if (specifier.endsWith('/schemaMigrationBootIdentity.js'))
-    return module('export async function readSchemaMigrationBootIdentity(){return ' + JSON.stringify(boot) + '}');
+    return module('export * from ' + JSON.stringify(bootModuleUrl) + ';export async function readSchemaMigrationBootIdentity(){return ' + JSON.stringify(boot) + '}');
   if (win && process.platform !== 'win32' && specifier === './windowsPhysicalPathCore.js')
     return module('import {resolveVerifiedWindowsPhysicalPath as resolve} from ' + JSON.stringify(physical) +
       ';export function resolveVerifiedWindowsPhysicalPath(io,path,opts){return resolve(io,path,{...opts,hostPlatform:"darwin"})}');

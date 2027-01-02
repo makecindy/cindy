@@ -232,7 +232,7 @@ function createWindowsCutoverEnv(t: TestContext) {
   prepareMigrationRuntimeManifest(account, drizzle, 0);
 
   const state = {
-    boot: 'win32:' + randomUUID(), machine: 'c'.repeat(64), started: Date.now() - 60_000,
+    boot: 'win32:v2:' + randomUUID(), machine: 'c'.repeat(64), started: Date.now() - 60_000,
     bootType: 0, singleton: '910001', writers: [] as number[], lock: new AbortController(),
   };
   publishWindowsTransportClose(profile, state.boot, 'owner-sd', 1, () => {});
@@ -289,7 +289,7 @@ function createWindowsCutoverEnv(t: TestContext) {
   };
 
   const advanceBoot = (bootType: number, initTimers = false) => {
-    state.boot = 'win32:' + randomUUID();
+    state.boot = 'win32:v2:' + randomUUID();
     if (initTimers) t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
     else t.mock.timers.tick(60_000);
     state.started = Date.now() - 1_000;

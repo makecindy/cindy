@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +19,7 @@ import { verifyWindowsProfileName, type WindowsCutoverPorts } from './windows-pr
 const denied = { code: 'HANDOVER_UNVERIFIED' };
 const reboot = { code: 'WRITER_RESTART_REQUIRED' };
 const busy = { code: 'WRITER_STILL_RUNNING' };
-const bootId = () => 'win32:' + randomUUID();
+const bootId = () => 'win32:v2:' + randomUUID();
 
 function fixture(t: TestContext, journal: 'delete' | 'wal' = 'delete') {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'windows-cutover-')));
@@ -364,3 +364,69 @@ test('only a finished clean shutdown lets Windows replace the installed files, n
     } finally { await lost.closeAfterShutdown(lost.release); }
     assert.equal(recorded(), false);
   });
+
+test('legacy win32 boot witness never counts as rebooted under win32:v2; it re-records v2 and requires one cold restart', inPlace, async t => {
+  const f = fixture(t);
+  const legacyBoot = 'win32:d0cd612f-ecf6-11f1-bddc-b08027d179ae';
+  const db = new DatabaseSync(f.file);
+  db.prepare('UPDATE transport_close SET boot=?').run(legacyBoot);
+  const row = db.prepare('SELECT id,boot,scope,identity,owner,generation FROM transport_close').get();
+  const receiptDigest = createHash('sha256').update(JSON.stringify(row)).digest('hex');
+  db.exec('CREATE TABLE IF NOT EXISTS windows_reboot(id INTEGER PRIMARY KEY CHECK(id=1), receipt TEXT, scope TEXT, machine TEXT, boot TEXT, fingerprint TEXT, clean TEXT)');
+  db.prepare('INSERT OR REPLACE INTO windows_reboot VALUES(1,?,?,?,?,?,?)')
+    .run(receiptDigest, 'stale-placeholder', f.state.machine, legacyBoot, '0'.repeat(64), 'legacy-clean-token');
+  db.close();
+
+  const firstV2 = bootId();
+  f.state.boot = firstV2;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
+  f.state.sample.started = Date.now() - 1000;
+
+  await assert.rejects(f.launch(), denied);
+
+  const db2 = new DatabaseSync(f.file);
+  db2.exec('DELETE FROM windows_reboot');
+  db2.close();
+  await assert.rejects(f.launch(), reboot);
+
+  const db3 = new DatabaseSync(f.file);
+  const upgradedWitness = db3.prepare('SELECT scope, machine, boot, fingerprint, clean FROM windows_reboot WHERE id=1').get() as {
+    scope: string; machine: string; boot: string; fingerprint: string; clean: string | null;
+  };
+  assert.equal(upgradedWitness.boot, firstV2);
+  assert.equal(upgradedWitness.clean, null);
+  db3.prepare('UPDATE windows_reboot SET boot=?, clean=? WHERE id=1').run(legacyBoot, 'legacy-clean-token');
+  db3.close();
+
+  await assert.rejects(f.launch(), reboot);
+  f.unchanged();
+
+  const db4 = new DatabaseSync(f.file, { readOnly: true });
+  const rewritten = db4.prepare('SELECT boot, clean FROM windows_reboot WHERE id=1').get() as {
+    boot: string; clean: string | null;
+  };
+  db4.close();
+  assert.equal(rewritten.boot, firstV2);
+  assert.equal(rewritten.clean, null);
+
+  f.state.boot = bootId();
+  t.mock.timers.setTime(Date.now() + 60000);
+  f.state.sample.started = Date.now() - 1000;
+  const admitted = await f.launch();
+  try {
+    admitted.admission!.assertCurrent();
+    await admitted.finishCleanShutdown();
+  } finally {
+    await admitted.closeAfterShutdown(admitted.release);
+  }
+  assert.equal(handoverState(f.ledger), 'host');
+});
+
+test('current Windows boot identity rejects legacy v1 format and unavailable boot fail-closed', inPlace, async t => {
+  const f = fixture(t);
+  f.state.boot = 'win32:d0cd612f-ecf6-11f1-bddc-b08027d179ae';
+  await assert.rejects(f.capture(), denied);
+  f.state.boot = '';
+  await assert.rejects(f.capture(), denied);
+  f.unchanged();
+});

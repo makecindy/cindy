@@ -14,6 +14,7 @@ import {
   prepareCustomVersionForHandoverWithRollback,
 } from './profileHandoverCustomVersion.js';
 import { recoveryFailure, recoveryStage, unavailableHost } from './profileHandoverRecovery.js';
+import { isWindowsBootIdentityV2 } from './localDb/schemaMigrationBootIdentity.js';
 import {
   evaluateAdoptedReboot, evaluateFirstStartRollback, exitRebootError, exitUnadoptedError, isBootIdentity, isManagedStartFailure, profileWitnessScope,
   sameCheckpointRecord, spawnNotStartedError, startAbandonedError, verifyAdoptedRebootRoute,
@@ -371,7 +372,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
           if (platform !== 'linux') {
             stage = 'witness';
             const previous = 'exited' in ports && ports.readMacReceipt(join(source, 'handover-reboot.sqlite')).reboot;
-            if (previous) {
+            if (previous && (platform !== 'win32' || isWindowsBootIdentityV2(previous.boot))) {
               witnessBoot = previous.boot;
               fingerprint = previous.fingerprint;
             } else {
@@ -393,7 +394,7 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
         }
         const stored = saved ?? ports.load(source);
         requireMatch(stored);
-        let checkpoint = Object.freeze({ ...stored });
+        let checkpoint: Readonly<Checkpoint> = Object.freeze({ ...stored });
         requireMatch(targetScope && checkpoint.binding === binding() && typeof checkpoint.started === 'boolean' &&
           (platform !== 'linux' ? typeof checkpoint.fingerprint === 'string' && hash.test(checkpoint.fingerprint)
             : checkpoint.fingerprint === null));
@@ -403,6 +404,50 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
           requireMatch(row.id === checkpoint.id && row.boot === checkpoint.boot && row.owner === checkpoint.owner &&
             row.generation === checkpoint.generation && row.owner && Number.isSafeInteger(row.generation));
         };
+        if (
+          platform === 'win32' &&
+          !isWindowsBootIdentityV2(checkpoint.witnessBoot ?? checkpoint.boot) &&
+          !checkpoint.started &&
+          ports.hostState(plan) === 'absent'
+        ) {
+          stage = 'witness';
+          verify(false);
+          const existingWitness = ports.readMacReceipt(join(source, 'handover-reboot.sqlite')).reboot;
+          const alreadyUpgraded = existingWitness !== null &&
+            isWindowsBootIdentityV2(existingWitness.boot) &&
+            existingWitness.machine === machine &&
+            existingWitness.scope === profileWitnessScope(source, 'win32') &&
+            hash.test(existingWitness.fingerprint) &&
+            (existingWitness.clean ?? null) === null;
+          let nextWitnessBoot: string;
+          let nextFingerprint: string;
+          if (alreadyUpgraded) {
+            nextWitnessBoot = existingWitness.boot;
+            nextFingerprint = existingWitness.fingerprint;
+          } else {
+            verify(true);
+            const result = await bounded(signal => ports.preflight(plan, signal));
+            requireMatch(result.code === 'WRITER_RESTART_REQUIRED' && result.receipt === checkpoint.id && hash.test(result.fingerprint));
+            nextWitnessBoot = boot;
+            nextFingerprint = result.fingerprint;
+          }
+          const upgraded: Checkpoint = {
+            ...checkpoint,
+            witnessBoot: nextWitnessBoot,
+            fingerprint: nextFingerprint,
+            started: false,
+          };
+          const reverify = () => {
+            guard();
+            const row = receipt(ports, plan, nextFingerprint, nextWitnessBoot);
+            requireMatch(row.id === checkpoint.id && row.owner === checkpoint.owner && row.generation === checkpoint.generation && row.boot === checkpoint.boot);
+          };
+          reverify();
+          stage = 'checkpoint';
+          await publish(upgraded);
+          reverify();
+          checkpoint = Object.freeze(upgraded);
+        }
         const rollbackFor = (failure: ManagedStartFailure, expected = checkpoint) => evaluateFirstStartRollback({
           failure,
           platform,
@@ -419,7 +464,8 @@ export function createProfileHandoverLauncher(ports: ProfileHandoverPorts | Resu
         });
         const followNewRecord = async () => {
           const record = platform === 'linux' ? null : ports.readMacReceipt(join(source, 'handover-reboot.sqlite')).reboot;
-          if (!record || record.boot === (checkpoint.witnessBoot ?? checkpoint.boot)) return false;
+          if (!record || record.boot === (checkpoint.witnessBoot ?? checkpoint.boot) ||
+              (platform === 'win32' && !isWindowsBootIdentityV2(record.boot))) return false;
           const next = Object.freeze({ ...checkpoint, witnessBoot: record.boot, followedBoot: boot, fingerprint: record.fingerprint, started: false });
           if (rollbackFor(startAbandonedError(), next) !== 'retry') return false;
           verify(false);
@@ -544,11 +590,12 @@ export function readManagedReceipt(raw: string, windows: boolean): TransportSnap
     requireMatch(rows.length === 1 && transport.identity === recordedFileIdentity(file, 1n, windows) && transport.scope === recorded(dirname(file)) &&
       typeof transport.owner === 'string' && transport.owner.trim() && Number.isSafeInteger(transport.generation) &&
       Number(transport.generation) >= 0 && typeof transport.id === 'string' && /^[a-f0-9]{48}$/.test(transport.id) &&
-      typeof transport.boot === 'string' && transport.boot.startsWith(windows ? 'win32:' : 'darwin:'));
+      typeof transport.boot === 'string' &&
+      (windows ? isBootIdentity(transport.boot, 'win32', true) : transport.boot.startsWith('darwin:')));
     const reboot = db.prepare(readTable).get(windows ? 'windows_reboot' : 'reboot')
       ? db.prepare(windows ? readWindows : readMac).get() ?? null : null;
     if (reboot) {
-      requireMatch(isBootIdentity(reboot.boot, windows ? 'win32' : 'darwin') &&
+      requireMatch(isBootIdentity(reboot.boot, windows ? 'win32' : 'darwin', true) &&
         typeof reboot.fingerprint === 'string' && hash.test(reboot.fingerprint) && typeof reboot.machine === 'string' &&
         typeof reboot.scope === 'string' && (!windows ||
           (reboot.receipt === createHash('sha256').update(JSON.stringify(transport)).digest('hex') &&
@@ -880,8 +927,14 @@ export function validateManagedServe(input: Installation, target: string, packag
     env.CINDY_HOST_APP_DATA_DIR === input.appData && env.CINDY_HOST_DATA_DIR === target && locations(input).target === target &&
     command === 'serve' && handover === '--handover-to-host' && binding === '--profile-binding=' + phaseBinding(input, phase));
   if (phase === 'coordinate') requireMatch(/^--retiring-pid=[1-9]\d{0,9}$/.test(retiring));
-  if (phase === 'preflight') requireMatch(input.platform !== 'linux' && !isHostProfileAdopted(target) &&
-    !readManagedReceipt(locations(input).file, input.platform === 'win32').reboot);
+  if (phase === 'preflight') {
+    const existingReboot = readManagedReceipt(locations(input).file, input.platform === 'win32').reboot;
+    requireMatch(
+      input.platform !== 'linux' &&
+      !isHostProfileAdopted(target) &&
+      (!existingReboot || (input.platform === 'win32' && !isWindowsBootIdentityV2(existingReboot.boot))),
+    );
+  }
   if (phase === 'start' && !isHostProfileAdopted(target)) requireMatch(loadCheckpoint(input)?.started === true);
   return { phase, pid: Number(retiring?.slice('--retiring-pid='.length)), binding: binding.slice('--profile-binding='.length) };
 }
@@ -1001,7 +1054,10 @@ export async function runManagedCoordinator(input: Context, pid: number, binding
       async preflight(_, signal) {
         check();
         while (hostStarting()) await delay(100, undefined, { signal });
-        if (!readManagedReceipt(file, windows).reboot) requireMatch(await processes.preflight(signal) === 75);
+        const existingReboot = readManagedReceipt(file, windows).reboot;
+        if (!existingReboot || (windows && !isWindowsBootIdentityV2(existingReboot.boot))) {
+          requireMatch(await processes.preflight(signal) === 75);
+        }
         check();
         const { transport, reboot } = readManagedReceipt(file, windows);
         requireMatch(reboot && reboot.boot === input.boot);

@@ -72,7 +72,7 @@ function createWindowsHostCutoverFixture(t: TestContext) {
   writeFileSync(join(drizzle, '0000_init.sql'), 'SELECT 1');
   prepareMigrationRuntimeManifest(account, drizzle, 0);
 
-  const boot1 = 'win32:' + randomUUID();
+  const boot1 = 'win32:v2:' + randomUUID();
   const machine = 'd'.repeat(64);
   publishWindowsTransportClose(profile, boot1, 'owner-host', 2, () => {});
   const state = {
@@ -158,7 +158,7 @@ test('H2: finishHostShutdown + finishCleanShutdown only record clean exit after 
 }, async t => {
   const f = createWindowsHostCutoverFixture(t);
   await assert.rejects(f.launchHost(), { code: 'WRITER_RESTART_REQUIRED' });
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
   f.state.started = Date.now() - 1_000;
 
@@ -187,7 +187,7 @@ test('H2: finishHostShutdown + finishCleanShutdown only record clean exit after 
   } finally { dbAfterFail.close(); }
 
   await assert.rejects(f.launchHost(), { code: 'WRITER_RESTART_REQUIRED' });
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   t.mock.timers.tick(60_000);
   f.state.started = Date.now() - 1_000;
 
@@ -205,7 +205,7 @@ test('H2: finishHostShutdown + finishCleanShutdown only record clean exit after 
   } finally { dbAfterAbort.close(); }
 
   await assert.rejects(f.launchHost(), { code: 'WRITER_RESTART_REQUIRED' });
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   t.mock.timers.tick(60_000);
   f.state.started = Date.now() - 1_000;
 
@@ -249,7 +249,7 @@ test('a proxy helper that writes at every Host start neither repeats the restart
   };
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   await assert.rejects(startWithHelper(), { code: 'WRITER_RESTART_REQUIRED' });
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   t.mock.timers.tick(60_000);
   f.state.started = Date.now() - 1_000;
 
@@ -356,7 +356,7 @@ test('H4: end-to-end real Host cutover + coordinator G2 Fast Startup recovery, s
   });
   assert.equal(pre, 'REBOOT');
 
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
   f.state.started = Date.now() - 1_000;
   f.state.bootType = 1;
@@ -377,7 +377,7 @@ test('H4: end-to-end real Host cutover + coordinator G2 Fast Startup recovery, s
   const fastRoute = await managedRoute(f.context(), 'REBOOT').catch(e => e);
   assert.match(recoveryMessage(fastRoute as AdmissionError, k => k), /\[PH-REBOOT\]/);
 
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   t.mock.timers.tick(60_000);
   f.state.started = Date.now() - 1_000;
   f.state.bootType = 0;
@@ -431,7 +431,7 @@ test('H4: end-to-end real Host cutover + coordinator G2 Fast Startup recovery, s
   const adoptedRebootErr = await managedRoute(f.context(), 'REBOOT').catch(e => e);
   assert.match(recoveryMessage(adoptedRebootErr as AdmissionError, k => k), /\[PH-REBOOT\]/);
 
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   t.mock.timers.tick(60_000);
   f.state.started = Date.now() - 1_000;
   f.state.bootType = 0;
@@ -486,7 +486,7 @@ test('H5: after adopted clean exit, external client write allows clean restart w
   });
   assert.equal(pre, 'REBOOT');
 
-  f.state.boot = 'win32:' + randomUUID();
+  f.state.boot = 'win32:v2:' + randomUUID();
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
   f.state.started = Date.now() - 1_000;
 
@@ -558,13 +558,13 @@ test('H5: after adopted clean exit, external client write allows clean restart w
       await assert.rejects(f.launchHost(), { code: 'WRITER_RESTART_REQUIRED' }, 'same-boot revert must not bypass invalidated clean marker');
     }
 
-    f.state.boot = 'win32:' + randomUUID();
+    f.state.boot = 'win32:v2:' + randomUUID();
     t.mock.timers.tick(60_000);
     f.state.started = Date.now() - 1_000;
     if (!kind.includes('client')) {
       writeFileSync(join(f.profile, 'owners', 'owner-host', 'settings.json'), '{"theme":"light"}');
       await assert.rejects(f.launchHost(), { code: 'WRITER_RESTART_REQUIRED' }, 'post-reboot business write must still fail closed');
-      f.state.boot = 'win32:' + randomUUID();
+      f.state.boot = 'win32:v2:' + randomUUID();
       t.mock.timers.tick(60_000);
       f.state.started = Date.now() - 1_000;
     }
@@ -1036,5 +1036,154 @@ test('H13: Windows cutover receipt readers and openWindowsCutover tolerate trans
     );
   } finally {
     await stuckWriter.release();
+  }
+});
+
+test('H14: managed coordinator upgrades a legacy win32 witness via preflight to win32:v2 and admits after one real cold reboot', {
+  skip: linuxDedicatedTargetOnly,
+}, async t => {
+  const f = createWindowsHostCutoverFixture(t);
+  const legacyBoot = 'win32:d0cd612f-ecf6-11f1-bddc-b08027d179ae';
+  const receiptFile = join(f.profile, 'handover-reboot.sqlite');
+  const db = new DatabaseSync(receiptFile);
+  try {
+    db.prepare('UPDATE transport_close SET boot=?').run(legacyBoot);
+  } finally { db.close(); }
+
+  const retired = await exitedChild(0);
+  const binding = managedBinding(f.context());
+  let preflights = 0;
+  const firstUpgrade = await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() {
+      preflights++;
+      try { await f.launchHost(); return 1; }
+      catch (err) { return err instanceof AdmissionError && err.code === 'WRITER_RESTART_REQUIRED' ? 75 : 1; }
+    },
+    async start() { throw new Error('unexpected start on legacy upgrade boot'); },
+  });
+  assert.equal(firstUpgrade, 'REBOOT');
+  assert.equal(preflights, 1);
+  assert.equal(isHostProfileAdopted(f.profile), false);
+
+  const db2 = new DatabaseSync(receiptFile);
+  try {
+    const row = db2.prepare('SELECT boot FROM windows_reboot WHERE id=1').get() as { boot: string };
+    assert.equal(row.boot, f.state.boot);
+    db2.prepare('UPDATE windows_reboot SET boot=? WHERE id=1').run(legacyBoot);
+  } finally { db2.close(); }
+
+  const checkpointFiles = readdirSync(f.root).filter(name => name.startsWith('.cindy-handover-') && name.endsWith('.json'));
+  assert.equal(checkpointFiles.length, 1);
+  const checkpointPath = join(f.root, checkpointFiles[0]);
+  const savedCheckpoint = JSON.parse(readFileSync(checkpointPath, 'utf8'));
+  savedCheckpoint.witnessBoot = legacyBoot;
+  writeFileSync(checkpointPath, JSON.stringify(savedCheckpoint));
+
+  const secondUpgrade = await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() {
+      preflights++;
+      try { await f.launchHost(); return 1; }
+      catch (err) { return err instanceof AdmissionError && err.code === 'WRITER_RESTART_REQUIRED' ? 75 : 1; }
+    },
+    async start() { throw new Error('unexpected start while upgrading legacy checkpoint'); },
+  });
+  assert.equal(secondUpgrade, 'REBOOT');
+  assert.equal(preflights, 2);
+  assert.equal(JSON.parse(readFileSync(checkpointPath, 'utf8')).witnessBoot, f.state.boot);
+  assert.equal(isHostProfileAdopted(f.profile), false);
+
+  f.state.boot = 'win32:v2:' + randomUUID();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
+  f.state.started = Date.now() - 1_000;
+  f.state.bootType = 0;
+
+  const endpoint = { instanceId: randomUUID(), pid: process.pid + 43010, baseUrl: 'http://127.0.0.1:43010' };
+  let hostLive: Awaited<ReturnType<typeof f.launchHost>> | undefined;
+  let serverClose: (() => Promise<void>) | undefined;
+  const admitted = await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight after v2 cold reboot'); },
+    async start() {
+      hostLive = await f.launchHost();
+      t.after(() => hostLive?.closeAfterShutdown(hostLive.release));
+      serverClose = await f.startServer(endpoint);
+      return { pid: endpoint.pid, exitCode: null, signalCode: null };
+    },
+  });
+  try {
+    assert.equal(admitted, 'CLIENT');
+    assert.equal(isHostProfileAdopted(f.profile), true);
+  } finally {
+    await serverClose?.();
+    if (hostLive) {
+      await hostLive.closeAfterShutdown(hostLive.release);
+      hostLive = undefined;
+    }
+  }
+});
+
+test('H14b: managed coordinator reconciles a legacy win32 checkpoint when interrupted after preflight already wrote a win32:v2 witness', {
+  skip: linuxDedicatedTargetOnly,
+}, async t => {
+  const f = createWindowsHostCutoverFixture(t);
+  const legacyBoot = 'win32:d0cd612f-ecf6-11f1-bddc-b08027d179ae';
+  const receiptFile = join(f.profile, 'handover-reboot.sqlite');
+  const db = new DatabaseSync(receiptFile);
+  try {
+    db.prepare('UPDATE transport_close SET boot=?').run(legacyBoot);
+  } finally { db.close(); }
+
+  const retired = await exitedChild(0);
+  const binding = managedBinding(f.context());
+  const seeded = await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() {
+      try { await f.launchHost(); return 1; }
+      catch (err) { return err instanceof AdmissionError && err.code === 'WRITER_RESTART_REQUIRED' ? 75 : 1; }
+    },
+    async start() { throw new Error('unexpected start during seed'); },
+  });
+  assert.equal(seeded, 'REBOOT');
+
+  const checkpointFiles = readdirSync(f.root).filter(name => name.startsWith('.cindy-handover-') && name.endsWith('.json'));
+  assert.equal(checkpointFiles.length, 1);
+  const checkpointPath = join(f.root, checkpointFiles[0]);
+  const staleCheckpoint = JSON.parse(readFileSync(checkpointPath, 'utf8'));
+  staleCheckpoint.witnessBoot = legacyBoot;
+  writeFileSync(checkpointPath, JSON.stringify(staleCheckpoint));
+
+  const sameBoot = await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight when v2 witness already persisted'); },
+    async start() { throw new Error('unexpected start on same v2 boot'); },
+  });
+  assert.equal(sameBoot, 'REBOOT');
+  assert.equal(JSON.parse(readFileSync(checkpointPath, 'utf8')).witnessBoot, f.state.boot);
+  assert.equal(isHostProfileAdopted(f.profile), false);
+
+  writeFileSync(checkpointPath, JSON.stringify(staleCheckpoint));
+  f.state.boot = 'win32:v2:' + randomUUID();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
+  f.state.started = Date.now() - 1_000;
+  f.state.bootType = 0;
+
+  const endpoint = { instanceId: randomUUID(), pid: process.pid + 43011, baseUrl: 'http://127.0.0.1:43011' };
+  let hostLive: Awaited<ReturnType<typeof f.launchHost>> | undefined;
+  let serverClose: (() => Promise<void>) | undefined;
+  const postReboot = await runManagedCoordinator(f.context(), retired.pid!, binding, {
+    async preflight() { throw new Error('unexpected preflight after v2 cold reboot'); },
+    async start() {
+      hostLive = await f.launchHost();
+      t.after(() => hostLive?.closeAfterShutdown(hostLive.release));
+      serverClose = await f.startServer(endpoint);
+      return { pid: endpoint.pid, exitCode: null, signalCode: null };
+    },
+  });
+  try {
+    assert.equal(postReboot, 'CLIENT');
+    assert.equal(isHostProfileAdopted(f.profile), true);
+  } finally {
+    await serverClose?.();
+    if (hostLive) {
+      await hostLive.closeAfterShutdown(hostLive.release);
+      hostLive = undefined;
+    }
   }
 });

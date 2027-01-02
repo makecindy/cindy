@@ -277,7 +277,7 @@ test('G5 multi-process headless real path replacement, symlink, hardlink and man
   business.exec("CREATE TABLE migration_meta(key,value); INSERT INTO migration_meta VALUES('schema_version','0')");
   business.close();
   prepareMigrationRuntimeManifest(accountDb, drizzleDir, 0);
-  const boot = 'win32:' + randomUUID();
+  const boot = 'win32:v2:' + randomUUID();
   const machine = '2'.repeat(64);
   const receiptDb = new DatabaseSync(receiptFile);
   const receiptStat = fs.lstatSync(receiptFile, { bigint: true });
@@ -380,7 +380,7 @@ test('G5 multi-process headless real path replacement, symlink, hardlink and man
     db.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
     db.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)').run(
       randomBytes(24).toString('hex'),
-      (process.platform === 'win32' ? 'win32:' : 'darwin:') + randomUUID(),
+      (process.platform === 'win32' ? 'win32:v2:' : 'darwin:') + randomUUID(),
       recordedCutoverScope(paths.source),
       [st.ino, st.birthtimeNs].join('/'),
       'owner-g5',

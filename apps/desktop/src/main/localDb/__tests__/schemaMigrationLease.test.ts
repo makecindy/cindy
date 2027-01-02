@@ -7,9 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const boot = vi.hoisted(() => ({
   id: 'test:11111111-1111-1111-1111-111111111111' as string | null,
 }));
-vi.mock('../schemaMigrationBootIdentity', () => ({
-  readSchemaMigrationBootIdentity: async () => boot.id,
-}));
+vi.mock('../schemaMigrationBootIdentity', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../schemaMigrationBootIdentity')>();
+  return {
+    ...actual,
+    readSchemaMigrationBootIdentity: async () => boot.id,
+  };
+});
 
 import {
   acquireSchemaMigrationReaderLease,
@@ -115,6 +119,93 @@ describe('schema migration lease', () => {
       expect(fs.readFileSync(filePath, 'utf8')).toBe('account data sentinel');
     },
   );
+
+  it('isolates win32:v2 observations from legacy .recovery-observation so upgrades and downgrades require a real reboot', async () => {
+    const filePath = dbPath();
+    fs.writeFileSync(filePath, 'account data sentinel');
+    const lock = `${filePath}.schema-writer.lock`;
+    const legacyObservation = `${filePath}.schema-writer.lock.recovery-observation`;
+    const v2Observation = `${filePath}.schema-writer.lock.recovery-observation.v2`;
+    fs.writeFileSync(lock, '{');
+
+    boot.id = 'win32:d0cd612f-ecf6-11f1-bddc-b08027d179ae';
+    expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+      acquired: false,
+      reason: 'lock-corrupt',
+    });
+    expect(JSON.parse(fs.readFileSync(legacyObservation, 'utf8')).boot).toBe(
+      'win32:d0cd612f-ecf6-11f1-bddc-b08027d179ae',
+    );
+    expect(fs.existsSync(v2Observation)).toBe(false);
+
+    boot.id = 'win32:v2:11111111-1111-5111-8111-111111111111';
+    expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+      acquired: false,
+      reason: 'lock-corrupt',
+    });
+    expect(JSON.parse(fs.readFileSync(legacyObservation, 'utf8')).boot).toBe(
+      'win32:d0cd612f-ecf6-11f1-bddc-b08027d179ae',
+    );
+    expect(JSON.parse(fs.readFileSync(v2Observation, 'utf8')).boot).toBe(
+      'win32:v2:11111111-1111-5111-8111-111111111111',
+    );
+    expect(fs.readFileSync(lock, 'utf8')).toBe('{');
+
+    boot.id = 'win32:d0cd612f-ecf6-11f1-bddc-b08027d179ae';
+    expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+      acquired: false,
+      reason: 'lock-corrupt',
+    });
+    expect(fs.readFileSync(lock, 'utf8')).toBe('{');
+
+    boot.id = 'win32:v2:22222222-2222-5222-8222-222222222222';
+    hold(await acquireSchemaMigrationWriterLease(filePath));
+    expect(fs.existsSync(legacyObservation)).toBe(false);
+    expect(fs.existsSync(v2Observation)).toBe(false);
+    expect(fs.readFileSync(filePath, 'utf8')).toBe('account data sentinel');
+  });
+
+  it('does not treat a legacy win32 transition gate as a previous boot under win32:v2', async () => {
+    const filePath = dbPath();
+    const gate = `${filePath}.schema-transition`;
+    const rename = fs.renameSync;
+
+    boot.id = 'win32:d0cd612f-ecf6-11f1-bddc-b08027d179ae';
+    const interruptedLegacy = vi.spyOn(fs, 'renameSync').mockImplementationOnce((from, to) => {
+      rename(from, to);
+      throw Object.assign(new Error('interrupted after legacy gate publication'), { code: 'EIO' });
+    });
+    expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+      acquired: false,
+      reason: 'recovery-busy',
+    });
+    interruptedLegacy.mockRestore();
+    const legacyMarker = fs.readdirSync(gate);
+
+    boot.id = 'win32:v2:11111111-1111-5111-8111-111111111111';
+    expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+      acquired: false,
+      reason: 'recovery-busy',
+    });
+    expect(fs.readdirSync(gate)).toEqual(legacyMarker);
+
+    fs.unlinkSync(path.join(gate, legacyMarker[0]));
+    fs.rmdirSync(gate);
+
+    const interruptedV2 = vi.spyOn(fs, 'renameSync').mockImplementationOnce((from, to) => {
+      rename(from, to);
+      throw Object.assign(new Error('interrupted after v2 gate publication'), { code: 'EIO' });
+    });
+    expect(await acquireSchemaMigrationWriterLease(filePath)).toEqual({
+      acquired: false,
+      reason: 'recovery-busy',
+    });
+    interruptedV2.mockRestore();
+
+    boot.id = 'win32:v2:22222222-2222-5222-8222-222222222222';
+    hold(await acquireSchemaMigrationWriterLease(filePath));
+    expect(fs.existsSync(gate)).toBe(false);
+  });
 
   it('does not reuse reboot evidence after a lock changes or when boot identity is unavailable', async () => {
     const filePath = dbPath();

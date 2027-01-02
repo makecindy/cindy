@@ -157,7 +157,7 @@ async function mac(t: TestContext): Promise<Computer> {
 async function windows(t: TestContext): Promise<Computer> {
   const { profile, drizzle } = newProfile(t);
   const file = join(profile, 'handover-reboot.sqlite');
-  const boot = { boot: 'win32:' + randomUUID(), machine: 'a'.repeat(64) };
+  const boot = { boot: 'win32:v2:' + randomUUID(), machine: 'a'.repeat(64) };
   const store = new DatabaseSync(file);
   try {
     store.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
@@ -179,7 +179,7 @@ async function windows(t: TestContext): Promise<Computer> {
     profile,
     restart() {
       t.mock.timers.setTime(Date.now() + 600_000);
-      boot.boot = 'win32:' + randomUUID();
+      boot.boot = 'win32:v2:' + randomUUID();
       started = Date.now() - 1000;
     },
     async openCindy(meanwhile, beforeQuit, options) {

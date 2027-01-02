@@ -4,7 +4,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { isSqliteLockContention } from '@cindy/maker-core/runtime-owner-lock';
 import { readLinuxCutover, type LinuxPaths } from './linuxCutoverBinding.js';
-import { readSchemaMigrationBootIdentity } from './localDb/schemaMigrationBootIdentity.js';
+import {
+  isProvenDifferentBoot,
+  readSchemaMigrationBootIdentity,
+} from './localDb/schemaMigrationBootIdentity.js';
 import { recoveryFailure } from './handoverFailureCore.js';
 
 export { recoveryFailure, recoveryStage, recoveryMessage } from './handoverFailureCore.js';
@@ -53,7 +56,7 @@ export async function resolveRestart(error: AdmissionError, paths?: LinuxPaths):
   try {
     const boot = await readSchemaMigrationBootIdentity();
     const receipt = readLinuxCutover(paths);
-    if (boot) return boot === receipt.boot ? error : unavailableHost(paths.target);
+    if (boot) return isProvenDifferentBoot(receipt.boot, boot) ? unavailableHost(paths.target) : error;
   } catch {}
   return recoveryFailure('VERIFY');
 }

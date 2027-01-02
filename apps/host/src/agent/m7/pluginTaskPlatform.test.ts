@@ -75,7 +75,7 @@ function fixture(t: TestContext, system: 'win32' | 'linux') {
     syncBuiltinESMExports();
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
   }
-  const win = { boot: 'win32:' + randomUUID(), started: Date.now() - 1000, lock: new AbortController() };
+  const win = { boot: 'win32:v2:' + randomUUID(), started: Date.now() - 1000, lock: new AbortController() };
   const ports: WindowsCutoverPorts = {
     async boot() { return { boot: win.boot, machine: 'a'.repeat(64) }; },
     async inspect() { return { bootType: 0, started: win.started, singleton: '1234', writers: [] }; },
@@ -95,7 +95,7 @@ function fixture(t: TestContext, system: 'win32' | 'linux') {
     }
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     await assert.rejects(windowsBoot(), { code: 'WRITER_RESTART_REQUIRED' });
-    win.boot = 'win32:' + randomUUID();
+    win.boot = 'win32:v2:' + randomUUID();
     t.mock.timers.tick(60_000);
     win.started = Date.now() - 1000;
     return windowsBoot();
@@ -133,7 +133,7 @@ for (const system of [...windows ? ['win32' as const] : [], ...linux ? ['linux' 
     assert.throws(old);
     if (system === 'win32') {
       await assert.rejects(f.reopen(), { code: 'WRITER_RESTART_REQUIRED' });
-      f.win.boot = 'win32:' + randomUUID();
+      f.win.boot = 'win32:v2:' + randomUUID();
       t.mock.timers.tick(60_000);
       f.win.started = Date.now() - 1000;
     }
@@ -205,7 +205,7 @@ for (const system of [...windows ? ['win32' as const] : [], ...linux ? ['linux' 
 
   test(system + ' legacy transport receipt admits the profile without plugin privileges', async t => {
     const f = fixture(t, system);
-    const boot = system + ':' + randomUUID();
+    const boot = (system === 'win32' ? 'win32:v2:' : system + ':') + randomUUID();
     if (system === 'win32') publishWindowsTransportClose(f.paths.source, boot, 'A', 7, () => {});
     else publishLinuxRetirement(f.paths, f.paths.source, boot, 'A', 7);
     const live = await f.admit();
@@ -252,7 +252,7 @@ if (windows) test('win32 legacy admission isolates delayed registration setup fr
     return result;
   });
   const f = fixture(t, 'win32');
-  publishWindowsTransportClose(f.paths.source, 'win32:' + randomUUID(), 'A', 7, () => {});
+  publishWindowsTransportClose(f.paths.source, 'win32:v2:' + randomUUID(), 'A', 7, () => {});
   const watch = fs.watch;
   let profileWatcher: fs.FSWatcher | undefined;
   t.mock.method(fs, 'watch', (path: string, options: fs.WatchOptions, listener: fs.WatchListener<string | Buffer>) => {
