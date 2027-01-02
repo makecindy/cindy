@@ -209,6 +209,7 @@ import {
   remoteAgentFailureLogReason,
   terminalErrorNotice,
   terminalErrorText,
+  personalImTerminalErrorText,
   turnRetryNotice,
   type QuotaFailureNoticeOptions,
 } from './turnRetryNotice';
@@ -801,7 +802,10 @@ export function createTurnRunner(
   const rebuildingRuntimeCloses = new WeakSet<MakerSession>();
   const observedCloses = new WeakMap<MakerSession, MakerSessionCloseReason>();
   const runtimeReplacements = new WeakMap<MakerSession, { next: MakerSession; account: number; reason: MakerSessionCloseReason }>();
-  const latestClosedSessions = new Map<string, MakerSession>();
+  const latestClosedSessions = new Map<string, WeakRef<MakerSession>>();
+  const releasedClosedSessions = new FinalizationRegistry<string>(sessionId => {
+    if (!latestClosedSessions.get(sessionId)?.deref()) latestClosedSessions.delete(sessionId);
+  });
   const sessionsWithUnpersistedInput = new Set<string>();
   const liveUnpersistedMakerSessions = new WeakSet<MakerSession>();
   const coldWiringVendorOptions = new Map<string, Record<string, unknown>>();
@@ -820,7 +824,8 @@ export function createTurnRunner(
     unsubscribeMakerEvents = maker.on((event) => {
       if (event.type !== 'session:closed') return;
       const state = sessionStates.get(event.sessionId);
-      latestClosedSessions.set(event.sessionId, event.session);
+      latestClosedSessions.set(event.sessionId, new WeakRef(event.session));
+      releasedClosedSessions.register(event.session, event.sessionId);
       observedCloses.set(event.session, event.reason);
       if (runtime.claimQueuedInput && state?.makerSession === event.session && event.reason === 'requested') {
         forgetClosedSession(event.sessionId, 'maker session retired');
@@ -3330,7 +3335,7 @@ export function createTurnRunner(
 
     const account = captureImAccountGeneration();
     const reason = observedCloses.get(previous);
-    if (runtime.claimQueuedInput && latestClosedSessions.get(sessionId) === previous && account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current &&
+    if (runtime.claimQueuedInput && latestClosedSessions.get(sessionId)?.deref() === previous && account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current &&
         (reason === 'agent-switch' || reason === 'runtime-refresh') && maker.getSessionCloseReason(previous) === reason) {
       runtimeReplacements.set(previous, { next: current, account, reason });
     }
@@ -6536,7 +6541,7 @@ export function createTurnRunner(
       ? await readLocalSignInEngineAsync(state, failedSession)
       : readLocalSignInEngineForSession(state, failedSession);
     const actionRequired = isActionRequired ? actionRequiredNotice(errData, engine) : null;
-    const msg = options?.displayMessage ?? actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
+    const msg = options?.displayMessage ?? actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? personalImTerminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData) ? {
         ...(await resolveSessionErrorContext(state.makerSession.id)),
@@ -7194,7 +7199,7 @@ export function createTurnRunner(
       active.permissionWait?.abort();
       const waitingOverloadRetry = active.overloadRetryPending || active.overloadRetryTimer !== null;
       clearOverloadRetryTimer(active);
-      await stopSessionTurnExplicitly(state.makerSession.id);
+      await stopSessionTurnExplicitly(state.makerSession.id, { trigger: 'chat-command' });
       if (waitingOverloadRetry) await settleAbortedOverloadRetryTurn(state, active);
       return { stopped: true, droppedQueued: removed.length };
     }
@@ -7212,7 +7217,7 @@ export function createTurnRunner(
       waitingOverloadRetry = activeTurn.overloadRetryPending || activeTurn.overloadRetryTimer !== null;
       clearOverloadRetryTimer(activeTurn);
     }
-    await stopSessionTurnExplicitly(state.makerSession.id);
+    await stopSessionTurnExplicitly(state.makerSession.id, { trigger: 'chat-command' });
     if (activeTurn && waitingOverloadRetry) {
       await settleAbortedOverloadRetryTurn(state, activeTurn);
     }

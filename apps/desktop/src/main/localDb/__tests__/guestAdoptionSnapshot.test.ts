@@ -575,6 +575,104 @@ describe('guest adoption snapshot', () => {
     }
   });
 
+  it.runIf(process.platform !== 'win32').each([
+    ['direct', './.cindy/hooks/probe.sh', 'ok'],
+    ['quoted', `'./.cindy/hooks/probe.sh' --label 'two words'`, 'ok'],
+    ['bare-relative', '.cindy/hooks/probe.sh --label "two words"', 'ok'],
+    ['interpreter', 'sh ./.cindy/hooks/probe.sh', 'ok'],
+    ['absolute', null, 'blocked'],
+    ['compound', './.cindy/hooks/probe.sh && true', 'blocked'],
+    ['expansion', './.cindy/hooks/probe.sh "$HOME"', 'blocked'],
+    ['parent-relative', '../app/.cindy/hooks/probe.sh', 'ok'],
+    ['relative-into-guest', null, 'blocked'],
+    ['symlink', './.cindy/hooks/probe.sh', 'blocked'],
+    ['missing', './.cindy/hooks/absent.sh', 'blocked'],
+    ['non-executable', './.cindy/hooks/probe.sh', 'blocked'],
+    ['legacy-module', './.cindy/hooks/probe.mjs', 'ok'],
+    ['legacy-command', './.cindy/hooks/probe.cmd', 'ok'],
+    ['bash', 'bash ./.cindy/hooks/probe.sh', 'ok'],
+    ['collision', './.cindy/hooks/probe.sh', 'blocked'],
+    ['bash-collision', 'bash ./.cindy/hooks/probe.sh', 'blocked'],
+  ] as const)('validates a project pre-run hook before publishing (%s)', async (scenario, command, expected) => {
+    const userData = path.join(dir, 'project-relative-hook-' + scenario);
+    const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace', 'app');
+    const owner = ownerScopedPath(userData, 'owner-a', 'bots', 'bot-1', 'workspace', 'app');
+    const config = path.join(guest, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    const scriptName = scenario === 'legacy-module' ? 'probe.mjs' : scenario === 'legacy-command' ? 'probe.cmd' : 'probe.sh';
+    const relative = path.join('.cindy', 'hooks', scriptName);
+    const script = path.join(guest, relative);
+    const hook = command ?? (scenario === 'absolute' ? shellQuotePath(script) : shellQuotePath(
+      '../'.repeat(5) + path.relative(path.dirname(ownerScopedPath(userData, 'local-v1')), script),
+    ));
+    const raw = JSON.stringify({ version: 1, schedules: [{
+      id: 'project-hook', name: 'Fixture', prompt: 'Fixture', cronExpr: '0 9 * * *', preRunHook: { command: hook },
+    }] });
+    mkdirSync(path.dirname(config), { recursive: true });
+    mkdirSync(path.dirname(script), { recursive: true });
+    writeFileSync(config, raw);
+    const body = '#!/bin/sh\necho "guest:$2"\n';
+    if (scenario === 'symlink') {
+      const external = path.join(userData, 'external.sh');
+      writeFileSync(external, body, { mode: 0o700 });
+      symlinkSync(external, script);
+    } else {
+      const executable = !['non-executable', 'legacy-module', 'legacy-command', 'bash'].includes(scenario);
+      writeFileSync(script, body, { mode: executable ? 0o700 : 0o644 });
+    }
+    if (scenario === 'collision' || scenario === 'bash-collision') {
+      mkdirSync(path.dirname(path.join(owner, relative)), { recursive: true });
+      writeFileSync(path.join(owner, relative), '#!/bin/sh\necho existing\n', { mode: 0o700 });
+    }
+    const target = freshDb();
+    const db = createBetterSqliteDatabase(target);
+    try {
+      db.prepare(`INSERT INTO schedules
+        (id, name, prompt, cron_expr, timezone, agent_kind, status, source, project_config_id, working_dir, pre_run_hook_command, created_at, updated_at)
+        VALUES ('sch-project', 'Fixture', 'Fixture', '0 9 * * *', 'UTC', 'codex', 'active', 'project', 'project-hook', ?, ?, 1, 1)`)
+        .run(guest, hook);
+    } finally {
+      db.close();
+    }
+    const workspaces = await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', {
+      projects: false, memory: false, partners: true,
+    });
+    const guestPartnerRoot = ownerScopedPath(userData, 'local-v1', 'bots');
+    const outcome = async (publish: () => unknown) => {
+      try {
+        await publish();
+        return 'ok';
+      } catch (error) {
+        if (error instanceof Error && /cannot publish/i.test(error.message)) return 'blocked';
+        throw error;
+      }
+    };
+    const partnersOnly = freshDb();
+    copyFileSync(target, partnersOnly);
+    await pruneGuestAdoptionSnapshot(partnersOnly, { ...NONE, partners: true }, undefined, workspaces, guestPartnerRoot);
+    expect(ids(partnersOnly, 'SELECT id FROM schedules')).toEqual([]);
+    expect({
+      config: await outcome(() => assertCopiedProjectScheduleBindings(workspaces, guestPartnerRoot)),
+      retained: await outcome(() => pruneGuestAdoptionSnapshot(
+        target, { ...NONE, partners: true, schedules: true, tasks: true }, undefined, workspaces, guestPartnerRoot,
+      )),
+    }).toEqual({ config: expected, retained: expected });
+    expect(readFileSync(config, 'utf8')).toBe(raw);
+    if (expected !== 'ok') return;
+    expect(readFileSync(path.join(owner, ...PROJECT_AUTOMATION_REL_SEGMENTS), 'utf8')).toBe(raw);
+    expect([
+      read(target, 'SELECT working_dir FROM schedules'),
+      read(target, 'SELECT project_config_id FROM schedules'),
+      read(target, 'SELECT pre_run_hook_command FROM schedules'),
+    ]).toEqual([owner, 'project-hook', hook]);
+    if (scenario === 'legacy-module' || scenario === 'legacy-command') return;
+    writeFileSync(path.join(owner, relative), '#!/bin/sh\necho "account:$2"\n');
+    const output = await executePreRunHook({
+      command: hook, cwd: owner,
+      stdinPayload: { event: 'schedule-pre-run', scheduleId: 'sch-project', scheduleName: 'Fixture', runId: 'fixture', firedAt: 1 },
+    });
+    expect(output.stdout.trim()).toMatch(/^account:/);
+  });
+
   it('rebinds only the script operand of retained local user and bot hooks', async () => {
     const userData = path.join(dir, 'hook-accounts');
     const guest = ownerScopedPath(userData, 'local-v1', 'bots', 'bot-1', 'workspace');

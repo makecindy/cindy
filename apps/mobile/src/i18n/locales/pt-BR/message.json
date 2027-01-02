@@ -470,6 +470,8 @@
     "taskMove": {
       "moved": "Movida de {{from}} para {{to}}",
       "modelChanged": "{{from}} não está disponível aqui, então continua com {{to}}",
+      "modelHost": "O modelo continua em {{host}}. Mantenha esse computador ligado e online.",
+      "needsModel": "Não há modelo para esta tarefa aqui. Escolha um modelo para continuar.",
       "anotherComputer": "outro computador"
     },
     "pluginModelRoute": {

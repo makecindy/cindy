@@ -471,7 +471,7 @@ export function ErrorBanner({
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(error) : null;
   const showSavedInterruptedReply = savedInterruptedReply && !isRecoverable && !isProviderSafetyRefusal;
   const continueSavedReply = showSavedInterruptedReply && retryAsContinuation;
-  const reasonKey = resolveErrorReasonI18nKey(errorReason, error);
+  const reasonKey = resolveErrorReasonI18nKey(errorReason, error, sessionSource);
   const toolModelChanged = useToolFailureModelChanged(
     reasonKey === 'chat.errorBanner.modelToolsUnsupported' ? failureId : undefined,
     modelId,
