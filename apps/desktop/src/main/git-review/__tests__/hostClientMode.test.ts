@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../../scheduler-host/pre-run-hook-windows.desktop.js', () => ({}));
+
 type Listener = (...args: unknown[]) => unknown;
 const ipc = vi.hoisted(() => {
   const handlers = new Map<string, Listener>();
@@ -12,9 +14,10 @@ const ipc = vi.hoisted(() => {
   return { handlers, handle, ipcMain };
 });
 vi.mock('electron', () => ({
-  app: { getPath: () => '/nonexistent-cindy-test-profile', isPackaged: true, getVersion: () => '0.0.0' },
+  app: { getPath: () => '/nonexistent-cindy-test-profile', getAppPath: () => '/nonexistent-cindy-test-app', isPackaged: false, getVersion: () => '0.0.0' },
   ipcMain: ipc.ipcMain,
   shell: { openPath: vi.fn() },
+  nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
   BrowserWindow: { fromWebContents: vi.fn() },
 }));
 const trust = vi.hoisted(() => ({ senders: new WeakSet<object>(), checked: [] as object[] }));

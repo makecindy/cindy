@@ -91,6 +91,12 @@ export function hostRuntimeLayout() {
     openclawCronWorker: release ? path.join(root, 'bin', 'openclaw-cron-worker.mjs')
       : path.join(desktop, 'src', 'main', 'bot-import', 'openclawCronWorker.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    windowsProcessJobAddon: process.platform !== 'win32' ? null : release
+      ? resource('windows-process-job', 'cindy-windows-process-job.node')
+      : path.join(desktop, 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node'),
+    posixScopeLauncher: process.platform === 'win32' ? null : release
+      ? resource('posix-scope-launcher', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher')
+      : path.join(desktop, 'native', 'posix-scope-launcher', 'dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'),
     dbSlimmingWorker: release ? path.join(root, 'bin', 'db-slimming-worker.mjs')
       : path.join(root, 'apps', 'host', 'src', 'agent', 'wave4', 'databaseSlimmingWorkerEntry.ts'),
     directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')

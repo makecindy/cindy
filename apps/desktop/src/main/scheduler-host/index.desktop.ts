@@ -9,6 +9,7 @@ import { hasModelGroup } from '../model-groups/store.js';
 import { app, net } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
+import './pre-run-hook-windows.desktop.js';
 import type { BrowserWindow } from 'electron';
 import { eq } from 'drizzle-orm';
 

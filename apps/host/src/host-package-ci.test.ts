@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
@@ -62,6 +63,13 @@ async function fixture(t: TestContext, strayRegion = false, observerArch: string
     const version = '1.2.3';
     const release = JSON.stringify({ region, version, platform: process.platform, arch: process.arch });
     const sums: Record<string, string> = { 'release.json': digest(release) };
+    if (process.platform === 'win32') {
+      const addon = 'resources/windows-process-job/cindy-windows-process-job.node';
+      const bytes = `synthetic addon for ${region}`;
+      await mkdir(path.dirname(path.join(dir, addon)), { recursive: true });
+      await writeFile(path.join(dir, addon), bytes);
+      sums[addon] = digest(bytes);
+    }
     if (observer) {
       await mkdir(path.join(dir, 'resources', 'native'), { recursive: true });
       await copyFile(observer.file, path.join(dir, ...observerRel.split('/')));
@@ -84,7 +92,14 @@ async function fixture(t: TestContext, strayRegion = false, observerArch: string
   const sumFile = path.join(output, 'SHA256SUMS');
   await writeFile(path.join(output, 'host-package-index.json'), JSON.stringify({ commit, target, label: 'unversioned', archives }));
   await writeFile(sumFile, sums);
-  return { temporary, sumFile, sums, unpack: () => unpackVerifiedHostPackages(output, temporary, commit) };
+  const probes: string[] = [];
+  const unpack = () => unpackVerifiedHostPackages(output, temporary, commit, (addon, dir) => {
+    const region = path.basename(dir).split('-').at(-1)!;
+    assert.equal(addon, path.join(dir, 'resources', 'windows-process-job', 'cindy-windows-process-job.node'));
+    assert.equal(readFileSync(addon, 'utf8'), `synthetic addon for ${region}`);
+    probes.push(region);
+  });
+  return { temporary, sumFile, sums, unpack, probes };
 }
 
 test('macOS sqlite-vec architecture verification passes the input file before the lipo action', () => {
@@ -93,8 +108,9 @@ test('macOS sqlite-vec architecture verification passes the input file before th
 });
 
 test('the CI consumer returns separate archive roots for CN and Global', async t => {
-  const { unpack } = await fixture(t);
+  const { unpack, probes } = await fixture(t);
   const dirs = await unpack();
+  assert.deepEqual(probes, process.platform === 'win32' ? ['cn', 'global'] : []);
   assert.notEqual(path.dirname(dirs.get('cn')!), path.dirname(dirs.get('global')!));
   for (const [region, dir] of dirs) {
     assert.deepEqual(await readdir(path.dirname(dir)), [name(region)]);
