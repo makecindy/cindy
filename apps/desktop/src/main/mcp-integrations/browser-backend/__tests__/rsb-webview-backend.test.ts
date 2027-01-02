@@ -3063,25 +3063,29 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
 
       activeSession = 's1';
       registry.report({ sessionId: 's1', tabId: 't1', webContentsId: wc.id });
-      let releaseOldShot!: () => void;
-      let oldShotEntered!: () => void;
-      const oldShotStarted = new Promise<void>((resolve) => { oldShotEntered = resolve; });
-      const origCapturePage = wc.capturePage;
-      wc.capturePage = vi.fn(async () => {
-        oldShotEntered();
-        await new Promise<void>((resolve) => { releaseOldShot = resolve; });
-        return { toPNG: () => Buffer.from('png'), toJPEG: () => Buffer.from('jpg') };
-      }) as never;
+      let releaseOldSnapshot!: () => void;
+      let oldSnapshotEntered!: () => void;
+      const oldSnapshotStarted = new Promise<void>((resolve) => { oldSnapshotEntered = resolve; });
+      let pauseNextAxTree = true;
+      const baseSendCommand = sendCommand.getMockImplementation()!;
+      sendCommand.mockImplementation(async (method: string, params?: { expression?: string }) => {
+        if (method === 'Accessibility.getFullAXTree' && pauseNextAxTree) {
+          pauseNextAxTree = false;
+          oldSnapshotEntered();
+          await new Promise<void>((resolve) => { releaseOldSnapshot = resolve; });
+          return { nodes: [] };
+        }
+        return baseSendCommand(method, params);
+      });
 
-      const oldGenShot = backend.call({
-        action: 'screenshot',
+      const oldGenSnapshot = backend.call({
+        action: 'snapshot',
         __mcpSessionId: 's1',
         targetId: 't1',
       } as never);
-      await oldShotStarted;
+      await oldSnapshotStarted;
 
       backend.clearSessionMarks('s1');
-      wc.capturePage = origCapturePage;
 
       const newGenEval = await backend.call({
         action: 'act',
@@ -3095,10 +3099,18 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       newGenItem.finish();
       await Promise.resolve();
 
-      releaseOldShot();
-      const oldGenShotRes = await oldGenShot;
-      expect(oldGenShotRes.ok).toBe(true);
-      expect((oldGenShotRes.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
+      releaseOldSnapshot();
+      const oldGenSnapshotRes = await oldGenSnapshot;
+      expect(oldGenSnapshotRes.ok).toBe(true);
+      expect((oldGenSnapshotRes.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
+
+      const midShot = await backend.call({
+        action: 'screenshot',
+        __mcpSessionId: 's1',
+        targetId: 't1',
+      } as never);
+      expect(midShot.ok).toBe(true);
+      expect((midShot.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
 
       const freshNext = await backend.call({
         action: 'console',

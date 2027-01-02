@@ -1034,11 +1034,15 @@ export class RsbWebviewBackend implements BrowserBackend {
         return actionFailed(req.action, 'saveResource.url must be an http(s) URL from snapshot(urls:true)');
       }
       this.automation.assertResource(tabId, inner.url);
-      const sessionId = this.requestSessionStamp.get(req)?.sessionId ?? this.resolveSessionId(requestWithInnerTarget);
-      if (!sessionId) return actionFailed(req.action, 'no active RSB session');
+      const pinnedSessionId = this.requestSessionStamp.get(req)?.sessionId
+        ?? (this.requestOpContext.has(req) ? null : this.resolveSessionId(requestWithInnerTarget));
+      if (!pinnedSessionId) return actionFailed(req.action, 'no active RSB session');
       const opCtx = this.resolveRequestOpContext(req);
       return this.withControlledTabPin(req, tabId, wc, async () => {
         await this.tryObservePageSignals(wc, tabId);
+        if (this.isArtifactSessionInvalidated(opCtx)) {
+          return actionFailed(req.action, 'browser session was cleared');
+        }
         const captured = await this.artifacts!.capture(
           wc,
           { sessionId: opCtx.sessionId, timeoutMs: inner.timeoutMs ?? req.timeoutMs, opToken: opCtx.opToken },
@@ -1812,7 +1816,14 @@ export class RsbWebviewBackend implements BrowserBackend {
       });
       this.assertActive();
       const res = result && typeof result === 'object' ? (result as unknown as BackendResult) : null;
-      if (req && res?.ok && res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
+      if (
+        req
+        && req.action !== 'screenshot'
+        && res?.ok
+        && res.data
+        && typeof res.data === 'object'
+        && !Array.isArray(res.data)
+      ) {
         const opCtx = this.resolveRequestOpContext(req);
         if (!this.isArtifactSessionInvalidated(opCtx)) {
           const lateDownloads = this.artifacts?.takeLateDownloads(wc, opCtx.sessionId, opCtx.opToken);

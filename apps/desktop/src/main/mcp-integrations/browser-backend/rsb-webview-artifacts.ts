@@ -235,9 +235,29 @@ export class RsbWebviewArtifacts {
     }
     if (prep.cancelled) {
       await this.removeDirectory(directory);
-      const value = await action();
-      this.assertActive();
-      return { value, downloads: [] };
+      for (const bg of this.backgroundCaptures) {
+        if (bg.capture.webContents === wc && bg.capture.accepting) bg.closeWindow();
+      }
+      const guardCapture: ArtifactCapture = {
+        id: `${Date.now().toString(36)}-${captureSequence.toString(36)}`,
+        sessionId: context.sessionId,
+        webContents: wc,
+        directory,
+        accepting: false,
+        backgroundBlocked: true,
+        opToken: context.opToken,
+        pending: [],
+        usedNames: new Set(),
+        reservedBytes: 0,
+      };
+      this.captures.set(wc, guardCapture);
+      try {
+        const value = await action();
+        this.assertActive();
+        return { value, downloads: [] };
+      } finally {
+        this.captures.delete(wc);
+      }
     }
     const capture: ArtifactCapture = {
       id: `${Date.now().toString(36)}-${captureSequence.toString(36)}`,
