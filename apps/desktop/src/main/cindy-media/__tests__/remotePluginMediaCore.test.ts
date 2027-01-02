@@ -1,8 +1,21 @@
 import { createHash } from 'node:crypto';
-import { access, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, writeFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginMediaReceipts, receivePluginMedia } from '../remotePluginMediaCore.js';
 
+const fsHooks = vi.hoisted(() => ({ beforeRemove: undefined as undefined | (() => void | Promise<void>) }));
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    mkdtemp: vi.fn(actual.mkdtemp),
+    rm: async (...args: Parameters<typeof actual.rm>) => {
+      await fsHooks.beforeRemove?.();
+      return actual.rm(...args);
+    },
+  };
+});
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {} }) }));
 vi.mock('../ledger.js', () => ({
   hasRef: async () => false,
@@ -44,6 +57,7 @@ function setup() {
     },
     assertCurrent() {},
     confirm,
+    warn: vi.fn(),
     resolve: async () => saved ? local : { ok: false, errorCode: 'MEDIA_FILE_NOT_FOUND' },
     source: () => ({ assertCurrent() {}, fetch }),
   };
@@ -149,5 +163,71 @@ describe('on-demand remote plugin originals', () => {
     expect(f.ingest).toHaveBeenCalledWith(
       expect.objectContaining({ buffer: movie, mimeType: 'video/quicktime' }), expect.anything(),
     );
+  });
+
+  it('returns no local path when the task loses access or is cancelled while temporary files are removed', async () => {
+    for (const change of ['approval', 'generation', 'source', 'cancel']) {
+      const f = setup();
+      let current = true;
+      let sourceCurrent = true;
+      f.input.confirm = async () => ({ ok: true as const, isCurrent: () => change !== 'approval' || current });
+      f.input.assertCurrent = () => { if (change === 'generation' && !current) throw new Error('STALE'); };
+      f.input.source = () => ({
+        assertCurrent() { if (!sourceCurrent) throw new Error('REVOKED'); },
+        fetch: f.fetch,
+      });
+      let release!: () => void;
+      let entered!: () => void;
+      const blocked = new Promise<void>(resolve => { entered = resolve; });
+      fsHooks.beforeRemove = () => new Promise<void>(resolve => { release = resolve; entered(); });
+      const pending = receivePluginMedia(f.input);
+      await blocked;
+      current = false;
+      if (change === 'source') sourceCurrent = false;
+      if (change === 'cancel') f.abort.abort();
+      release();
+      const result = await pending;
+      fsHooks.beforeRemove = undefined;
+      expect(result).toMatchObject({ ok: false });
+      expect(result).not.toHaveProperty('local_path');
+    }
+  });
+
+  it('only issues references that stay resolvable, and asks for smaller batches beyond the limit', () => {
+    for (const count of [512, 513]) {
+      const registry = createPluginMediaReceipts();
+      registry.issue(['cindy-media://blobs/' + 'f'.repeat(64) + '.png'], 'task', 'source');
+      const values = Array.from({ length: count }, (_, index) =>
+        'cindy-media://blobs/' + index.toString(16).padStart(64, '0') + '.png');
+      const issued = registry.issue([...values, values[0], values[count - 1]], 'task', 'source');
+      const result = issued.result as string[];
+      const handles = result.filter(value => value.startsWith('cindy-plugin-media://'));
+      expect(new Set(handles).size).toBe(512);
+      expect(handles.every(value => registry.lookup(value, 'task'))).toBe(true);
+      expect(result[count]).toBe(result[0]);
+      expect(result[count + 1]).toBe(result[count - 1]);
+      expect(issued.remoteMedia!.hint.includes('分批查询')).toBe(count > 512);
+      if (count > 512) expect(result[count - 1]).toBe(values[count - 1]);
+    }
+  });
+
+  it('separates local storage failures from an unavailable source, and logs only controlled fields', async () => {
+    const secret = '/Users/someone/private/' + hash;
+    const fail = (code?: string) => Object.assign(new Error('failed at ' + secret), code ? { code } : {});
+    const cases: Array<[(f: ReturnType<typeof setup>) => void, string, string, string, string]> = [
+      [() => { vi.mocked(mkdtemp).mockRejectedValueOnce(fail('EACCES')); }, 'staging', 'local-storage', 'EACCES', 'REMOTE_MEDIA_STORAGE_FAILED'],
+      [f => { f.download.mockRejectedValueOnce(fail('ENOSPC')); }, 'download', 'local-storage', 'ENOSPC', 'REMOTE_MEDIA_STORAGE_FAILED'],
+      [f => { f.ingest.mockRejectedValueOnce(fail()); }, 'store', 'local-storage', 'UNKNOWN', 'REMOTE_MEDIA_STORAGE_FAILED'],
+      [f => { f.download.mockRejectedValueOnce(fail('ECONNRESET')); }, 'download', 'remote', 'ECONNRESET', 'REMOTE_MEDIA_UNAVAILABLE'],
+      [f => { f.fetch.mockRejectedValueOnce(fail(secret)); }, 'metadata', 'remote', 'UNKNOWN', 'REMOTE_MEDIA_UNAVAILABLE'],
+    ];
+    for (const [arrange, stage, category, code, errorCode] of cases) {
+      const f = setup();
+      arrange(f);
+      expect(await receivePluginMedia(f.input)).toMatchObject({ ok: false, errorCode });
+      expect(vi.mocked(f.input.warn).mock.calls).toEqual([
+        ['remote plugin media retrieval failed', { stage, category, code }],
+      ]);
+    }
   });
 });

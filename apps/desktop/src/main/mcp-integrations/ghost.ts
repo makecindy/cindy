@@ -2906,6 +2906,7 @@ function getCindyGhostsMcpDeps(
         return receivePluginMedia({
           receipt, ownerId, sessionId: caller.sessionId, store: blobStore, ports: ports.pluginMedia,
           signal: transfer?.signal, progress: transfer?.progress,
+          warn: (message, fields) => log.warn(message, fields),
           assertCurrent: () => {
             caller.assertCurrent();
             if (scope !== receiptScope(caller.sessionId, caller.sessionInstanceId) ||
