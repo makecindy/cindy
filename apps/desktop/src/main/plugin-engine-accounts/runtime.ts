@@ -88,7 +88,9 @@ import {
   type RouteWeightStep,
   type SchedulableMember,
 } from '../provider-group/scheduler.js';
-import { PROVIDER_GROUP_USAGE_MAX_AGE_MS, quotaWindowsScheduleState } from '../provider-group/usage.js';
+import { PROVIDER_GROUP_USAGE_MAX_AGE_MS, quotaWindowsScheduleState, scheduleAfterReserve } from '../provider-group/usage.js';
+import { accountReserveOf, accountReserveView, grantedReserve } from '../subscription-accounts/accountReserve.js';
+import { accountReservePatch, reservedWindow, type QuotaReserve, type ReserveWindow } from '../../shared/accountReserve.js';
 import { poolReserveHoldError, type PoolReserveHold } from '../subscription-accounts/poolSchedulingCore.js';
 import {
   concurrencyLimitPatch,
@@ -354,6 +356,7 @@ export interface LocalPluginEngineAccountSource {
   supportedModelIds?: ReadonlySet<string>;
   coolingScopes?: Record<string, number>;
   usage?: GhostHarnessUsage | null;
+  reserve?: QuotaReserve;
 }
 
 export function listPluginEnginePoolSources(providerId: string, model?: string): LocalPluginEngineAccountSource[] | null {
@@ -380,6 +383,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
     const scopes = currentCooling(state.cooling.get(key), now);
     const coolingScopes = Object.keys(scopes).length > 0 ? scopes : undefined;
     const usage = state.usage.get(key)?.usage ?? null;
+    const reserve = pluginAccountReserve(ref.engineKey, account.id);
     return {
       id: account.id,
       label,
@@ -391,6 +395,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
       ...(models ? { supportedModelIds: models } : {}),
       ...(coolingScopes ? { coolingScopes } : {}),
       ...(usage ? { usage } : {}),
+      ...(reserve.percent > 0 ? { reserve } : {}),
     };
   });
 }
@@ -1257,18 +1262,30 @@ function modelQuotaUsage(
     || !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, labelModel)) };
 }
 
-export function pluginUsageState(
-  usage: GhostHarnessUsage | null | undefined,
-  model: string | undefined,
-  now: number,
-  engineKey?: string,
+function livePluginWindows(
+  usage: GhostHarnessUsage | null | undefined, model: string | undefined, now: number, engineKey?: string,
 ) {
   const routable = routableHarnessUsage(usage);
   const allWindows = (engineKey ? modelQuotaUsage(routable, model, engineKey) : routable)?.windows ?? [];
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
   const windows = allWindows.filter(window => !window.models
     || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)));
-  const live = windows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
+  return windows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
+}
+
+function pluginReserveWindows(...args: Parameters<typeof livePluginWindows>): ReserveWindow[] {
+  return livePluginWindows(...args).map(window => ({
+    usedPercent: 100 - window.remainingPercent, resetAtMs: window.resetsAt ?? null, windowMs: (window.windowMinutes ?? 0) * 60_000,
+  }));
+}
+
+export function pluginUsageState(
+  usage: GhostHarnessUsage | null | undefined,
+  model: string | undefined,
+  now: number,
+  engineKey?: string,
+) {
+  const live = livePluginWindows(usage, model, now, engineKey);
   const full = live.filter(window => window.remainingPercent <= 0);
   const timed = live.filter(window => window.windowMinutes !== undefined).map(window => ({
     usedPercent: 100 - window.remainingPercent,
@@ -1306,23 +1323,30 @@ function pluginQuotaUnreadable(state: RuntimeState, engineKey: string, accountId
     .some(account => !!lastPluginQuota(state.usage.get(accountKey(engineKey, account.id))));
 }
 
-function pluginReserveUsageState(state: RuntimeState, engineKey: string, accountId: string, model: string | undefined, now: number) {
+function pluginReserveUsage(state: RuntimeState, engineKey: string, accountId: string) {
   const entry = state.usage.get(accountKey(engineKey, accountId));
-  return pluginUsageState(entry?.usage ?? entry?.lastQuota?.usage, model, now, engineKey);
+  return entry?.usage ?? entry?.lastQuota?.usage;
+}
+
+function pluginAccountReserve(engineKey: string, accountId: string, requested = 0, taskId?: string | null): QuotaReserve {
+  const pool = effectivePluginEnginePool(engineKey);
+  return accountReserveOf(pool.accounts.find(account => account.id === accountId),
+    pluginEngineProviderId(engineKey, accountSuffix(pool, accountId)), requested, taskId);
 }
 
 function pluginReserveHold(
-  state: RuntimeState, engineKey: string, accountId: string, model: string | undefined, reservePercent: number, now: number,
+  state: RuntimeState, engineKey: string, accountId: string, model: string | undefined, reserve: QuotaReserve, now: number,
 ): PoolReserveHold | null {
-  if (reservePercent <= 0) return null;
+  if (reserve.percent <= 0) return null;
   if (pluginQuotaUnreadable(state, engineKey, accountId, now)) return 'quotaUnreadable';
-  const usage = pluginReserveUsageState(state, engineKey, accountId, model, now);
-  return usage.limited || (usage.minWindowLeft != null && usage.minWindowLeft <= reservePercent) ? 'belowReserve' : null;
+  const usage = pluginReserveUsage(state, engineKey, accountId);
+  return pluginUsageState(usage, model, now, engineKey).limited
+    || reservedWindow(pluginReserveWindows(usage, model, now, engineKey), reserve, now) ? 'belowReserve' : null;
 }
 
-async function readReserveUsage(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string, reservePercent: number): Promise<void> {
+async function readReserveUsage(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string, reserve: QuotaReserve): Promise<void> {
   await readUsage(state, ref, accountId);
-  if (reservePercent > 0 && runtime === state && pluginQuotaUnreadable(state, ref.engineKey, accountId, Date.now()))
+  if (reserve.percent > 0 && runtime === state && pluginQuotaUnreadable(state, ref.engineKey, accountId, Date.now()))
     await readUsage(state, ref, accountId, true);
 }
 
@@ -1627,6 +1651,7 @@ interface AcquireOptions {
   routedAccountId?: string;
   exclude?: ReadonlySet<string>;
   reservePercent?: number;
+  useReserve?: boolean;
   dryRun?: boolean;
 }
 
@@ -1696,8 +1721,9 @@ export async function acquirePluginEngineAccount(
   const selectionSuffix = binding ? accountSuffix(pool, binding.accountId) : ref.suffix;
   const selectionProvider = pluginEngineProviderId(engineKey, selectionSuffix);
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
-  const reservePercent = options.reservePercent ?? 0;
-  const canReserveRebind = options.resuming === false && !!binding && !routedAccountId && reservePercent > 0;
+  const reserveFor = (accountId: string): QuotaReserve => options.useReserve ? grantedReserve(options.reservePercent)
+    : pluginAccountReserve(engineKey, accountId, options.reservePercent);
+  const canReserveRebind = options.resuming === false && !!binding && !routedAccountId && reserveFor(binding.accountId).percent > 0;
   const rebind = options.resuming === false && !!binding
     && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
   const pinnedTarget = routedAccountId ?? (binding && !rebind ? binding.accountId : undefined);
@@ -1709,7 +1735,7 @@ export async function acquirePluginEngineAccount(
   const pending = new Set<Promise<unknown>>();
   for (const id of reads) {
     const read = readAccountStatusAndUsage(state, ref, id).then(async () => {
-      if (reservePercent > 0 && runtime === state && pluginQuotaUnreadable(state, ref.engineKey, id, Date.now())) {
+      if (reserveFor(id).percent > 0 && runtime === state && pluginQuotaUnreadable(state, ref.engineKey, id, Date.now())) {
         await readUsage(state, ref, id, true);
       }
     });
@@ -1741,7 +1767,7 @@ export async function acquirePluginEngineAccount(
     const reserved = pendingKey ? state.pendingStarts.get(pendingKey) : undefined;
     const now = Date.now();
     const boundHold = canReserveRebind && !rebind && binding
-      ? pluginReserveHold(state, engineKey, binding.accountId, model, reservePercent, now) : null;
+      ? pluginReserveHold(state, engineKey, binding.accountId, model, reserveFor(binding.accountId), now) : null;
     if (boundHold === 'quotaUnreadable' && pending.size) return null;
     const reserveRebind = boundHold !== null;
     const effectiveRebind = rebind || reserveRebind;
@@ -1760,7 +1786,8 @@ export async function acquirePluginEngineAccount(
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
       const cooling = !effectivePinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
       const admissible = admissibleFor(snapshot, account);
-      const hold = pluginReserveHold(state, engineKey, account.id, model, reservePercent, now);
+      const reserve = reserveFor(account.id);
+      const hold = pluginReserveHold(state, engineKey, account.id, model, reserve, now);
       const reserveHold = hold === 'quotaUnreadable' && !admissible ? null : hold;
       const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !reserveHold && !cooling;
       const modelSupported = offersModel(snapshot, model);
@@ -1800,6 +1827,7 @@ export async function acquirePluginEngineAccount(
         fiveHourLeft: usage.fiveHourLeft,
         ...(usage.minWindowLeft !== undefined ? { minWindowLeft: usage.minWindowLeft } : {}),
         headroom: usage.headroom,
+        ...scheduleAfterReserve(pluginReserveWindows(state.usage.get(key)?.usage, model, now, engineKey), reserve, now),
       };
     });
     const representatives = new Map<string, (typeof members)[number]>();
@@ -2101,15 +2129,16 @@ export async function canSwitchPluginEngineAccount(
 }
 
 export async function readPluginEngineAccountReserveHold(
-  engineKey: string, accountId: string, model: string | undefined, reservePercent: number,
+  engineKey: string, accountId: string, model: string | undefined, reservePercent: number, taskId?: string,
 ): Promise<PoolReserveHold | null> {
   const ref = parsePluginEngineProviderId(pluginEngineProviderId(engineKey));
-  if (reservePercent <= 0 || !ref) return null;
+  const reserve = pluginAccountReserve(engineKey, accountId, reservePercent, taskId);
+  if (reserve.percent <= 0 || !ref) return null;
   const state = currentRuntime();
   assertOwner(state);
-  await readReserveUsage(state, ref, accountId, reservePercent).catch(() => undefined);
+  await readReserveUsage(state, ref, accountId, reserve).catch(() => undefined);
   assertOwner(state);
-  return pluginReserveHold(state, engineKey, accountId, model, reservePercent, Date.now());
+  return pluginReserveHold(state, engineKey, accountId, model, reserve, Date.now());
 }
 
 export async function readBoundPluginEngineBelowReserve(
@@ -2126,20 +2155,20 @@ export async function readBoundPluginEngineReserveHold(
   reservePercent: number,
   nativeSessionId?: string | null,
 ): Promise<PoolReserveHold | false | undefined> {
-  if (reservePercent <= 0) return false;
   const ref = parsePluginEngineProviderId(providerId);
-  if (!ref || ref.hostProviderId) return undefined;
+  if (!ref || ref.hostProviderId) return reservePercent > 0 ? undefined : false;
   const state = currentRuntime();
   assertOwner(state);
   const accountId = pluginEngineHasAccountPool(ref.engineKey)
     ? (readPluginEngineTaskAccount(ref.engineKey, sessionId, nativeSessionId ?? undefined)?.accountId
       ?? (nativeSessionId ? 'default' : undefined))
     : 'default';
-  if (!accountId) return undefined;
-  const hold = await readPluginEngineAccountReserveHold(ref.engineKey, accountId, model, reservePercent);
+  if (!accountId) return reservePercent > 0 ? undefined : false;
+  if (pluginAccountReserve(ref.engineKey, accountId, reservePercent, sessionId).percent <= 0) return false;
+  const hold = await readPluginEngineAccountReserveHold(ref.engineKey, accountId, model, reservePercent, sessionId);
   if (hold) return hold;
-  const usage = pluginReserveUsageState(state, ref.engineKey, accountId, model, Date.now());
-  return usage.minWindowLeft != null ? false : undefined;
+  const windows = pluginReserveWindows(pluginReserveUsage(state, ref.engineKey, accountId), model, Date.now(), ref.engineKey);
+  return windows.length ? false : undefined;
 }
 
 export async function canSwitchHostedPluginEngineAccount(
@@ -2566,6 +2595,7 @@ function accountView(
     limit: account.limit,
     ...(account.limitSet ? { limitSet: true as const } : {}),
     weight: account.weight,
+    ...accountReserveView(account, pluginEngineProviderId(ref.engineKey, accountSuffix(effectivePluginEnginePool(ref.engineKey), account.id))),
     ...(viewAccountKey ? { accountKey: viewAccountKey } : {}),
     ...(account.label ? { label: account.label } : {}),
     ...(identity ? { identity } : {}),
@@ -2711,6 +2741,7 @@ function projectPluginEnginePool(
     providerId: ref.providerId,
     configured: true,
     strategy: providerStrategy(pool, ref.suffix),
+    ...(liveEngine(ref.engineKey)?.reportsUsage ? { accountReserve: true as const } : {}),
     ...(taskId !== undefined ? { boundAccountId: bound?.accountId ?? null } : {}),
     accounts: displayedPluginEngineAccounts(state, ref.engineKey, accounts, ref.suffix, bound?.accountId)
       .map(account => accountView(state, ref, account, !statusReadOnly)),
@@ -3111,7 +3142,7 @@ export async function runPluginEngineAccountCommand(
         ...(command.strategy && ref.suffix !== null
           ? { providers: { ...current.providers, [ref.suffix]: { strategy: command.strategy } } } : {}),
         accounts: current.accounts.map(entry => entry.id !== command.accountId ? entry : {
-          ...entry,
+          ...accountReservePatch(entry, command),
           ...(command.paused !== undefined ? { paused: command.paused } : {}),
           ...(command.limit !== undefined ? concurrencyLimitPatch(command.limit) : {}),
           ...(command.weight !== undefined ? { weight: command.weight } : {}),

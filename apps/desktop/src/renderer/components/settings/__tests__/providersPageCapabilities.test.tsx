@@ -389,6 +389,7 @@ describe('providers page capabilities', () => {
       const subscriptionAccounts: ProvidersPageSourceApi['subscriptionAccounts'] = {
         command: read as unknown as ProvidersPageSourceApi['subscriptionAccounts']['command'],
         onChanged: () => () => {},
+        useReserve: async () => ({ granted: true, untilMs: 0 }),
       };
       source.api = new Proxy(source.api, {
         get: (api, key) => key === 'subscriptionAccounts' ? subscriptionAccounts : Reflect.get(api, key),

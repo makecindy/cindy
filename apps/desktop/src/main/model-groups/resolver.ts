@@ -44,6 +44,7 @@ import {
   formatPluginEngineAccountLabel,
   formatProviderAccountLabel,
 } from '../../shared/subscriptionProviderName.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isPayAsYouGoRoute, isSameAccountRemoteOpenAiSubscription, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -52,6 +53,7 @@ import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/sc
 import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsageProfile.js';
 import {
   candidateReservePercent,
+  innerAfterReserve,
   modelGroupCandidateHasQuota,
   pickModelGroupCandidate,
   type ModelGroupCandidateFacts,
@@ -64,6 +66,7 @@ import { routeQualityPenalty } from './routeQuality.js';
 import { carryCooldownSource, routeSourceCooldownDetails, routeSourceCooldownUntil } from './sourceCooldown.js';
 import type { SameAccountFailoverExpansion } from './sourceRoutes.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
+import type { QuotaReserve } from '../../shared/accountReserve.js';
 import type { ModelGroupStatefulPick, ModelGroupStatefulPickInput } from './turnRouting.js';
 
 export interface ModelGroupLocalAccountFact {
@@ -74,6 +77,7 @@ export interface ModelGroupLocalAccountFact {
   payAsYouGo?: boolean;
   credits?: boolean;
   soleAccount?: true;
+  reserve?: QuotaReserve;
 }
 
 export interface LocalPluginEngineProbeResult {
@@ -108,6 +112,7 @@ export interface ModelGroupLocalSubscriptionQuota {
   soleAccount?: true;
   windows?: readonly ModelGroupTraceQuota[];
   available?: boolean;
+  reserve?: QuotaReserve;
 }
 
 export interface ModelGroupResolverDeps {
@@ -603,6 +608,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? (view?.subscriptionAccountKeys?.length ?? 0) < 2 && poolFact?.credits === true
         : !agentDeviceId && !sshHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true));
       const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null));
+      const innerWithReserve = effectiveInner ?? innerAfterReserve(effectiveWindows, subscriptionQuota?.reserve ?? accountFact?.reserve, now);
       return {
         available,
         ...(quotaLimit ? { quotaLimit } : {}),
@@ -624,7 +630,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         modelName,
         sourceName,
         windows: effectiveWindows,
-        ...(effectiveInner ? { inner: effectiveInner } : {}),
+        ...(innerWithReserve ? { inner: innerWithReserve } : {}),
         ...(ownRemoteSubscription ? { excludeLimitedFallback: true as const } : {}),
         ...(cooldown ? carryCooldownSource(
           { coolingUntilMs: cooldown.untilMs, cooldownKind: cooldown.kind, cooldownScope: cooldown.scope }, cooldown,
@@ -765,6 +771,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           const credits = !payAsYouGo && localOnlyAllowed
             && (subscriptionQuota?.credits === true || accountFact?.credits === true);
           const effectiveWindows = subscriptionQuota?.windows ?? (poolFact ? poolFact.windows : (hostWindows && hostWindows.length > 0 ? hostWindows : null));
+          const innerWithReserve = effectiveInner ?? innerAfterReserve(effectiveWindows, subscriptionQuota?.reserve ?? accountFact?.reserve, now);
           const supportedEfforts = available ? (resolved?.efforts ?? []) : [];
           const effort = available
             ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
@@ -778,7 +785,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             modelName,
             sourceName,
             windows: effectiveWindows,
-            ...(effectiveInner ? { inner: effectiveInner } : {}),
+            ...(innerWithReserve ? { inner: innerWithReserve } : {}),
             ...(cooldown ? carryCooldownSource(
               { coolingUntilMs: cooldown.untilMs, cooldownKind: cooldown.kind, cooldownScope: cooldown.scope }, cooldown,
             ) : {}),
@@ -861,6 +868,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           const effort = available
             ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
             : undefined;
+          const acpWindows = poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null);
+          const inner = poolFact?.inner ?? innerAfterReserve(acpWindows, effectiveAccountFact?.reserve, now);
           return {
             available,
             ...(!available && baseEligible && effectiveAccountFact?.quotaLimit
@@ -869,8 +878,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             ...(available && fastMode ? { fastMode } : {}),
             modelName,
             sourceName: finalSourceName,
-            windows: poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null),
-            ...(poolFact?.inner ? { inner: poolFact.inner } : {}),
+            windows: acpWindows,
+            ...(inner ? { inner } : {}),
             ...(cooldown ? carryCooldownSource(
               { coolingUntilMs: cooldown.untilMs, cooldownKind: cooldown.kind, cooldownScope: cooldown.scope }, cooldown,
             ) : {}),
@@ -1110,7 +1119,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       ...(picked.image ? [{ type: picked.image === 'applied' ? 'image' as const : 'imageFallback' as const }] : []),
     ];
     if (scope !== deps.scope()) return { outcome: 'unavailable', groupName, trace: [] };
-    if (picked.index === null) {
+    const heldIndex = picked.index === null && request.context?.askReserve && !request.dryRun && !request.passiveQuota
+      ? picked.trace.findIndex(entry => entry.state === 'skipped' && entry.why === 'belowReserve'
+        && entry.reservePercent === undefined && !isProviderShareAgentDeviceId(entry.agentDeviceId))
+      : -1;
+    const index = picked.index ?? (heldIndex >= 0 ? heldIndex : null);
+    if (index === null) {
       if (request.dryRun !== true && request.passiveQuota !== true) {
         const reasons = facts.flatMap((fact) => fact.remoteUnavailableReason ?? []);
         if (reasons.length > 0) deps.reportUnavailableRemoteSources?.(reasons);
@@ -1128,10 +1142,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ...(creditsExcludedSources ? { creditsExcludedSources } : {}),
       });
     }
-    const candidate = route.candidates[picked.index];
-    const entry = picked.trace[picked.index];
+    const candidate = route.candidates[index];
+    const entry = picked.trace[index];
     const chosen = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model };
-    const { effort, fastMode } = facts[picked.index];
+    const { effort, fastMode } = facts[index];
     return prepare(request, scope, {
       outcome: 'routed', groupName,
       route: {

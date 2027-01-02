@@ -78,6 +78,8 @@ import type {
 import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-model/auxiliaryRouteRefsCore.js';
 
 import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
+import { reservedWindow } from '../../../desktop/src/shared/accountReserve.js';
+import { subscriptionAccountReserve } from '../../../desktop/src/main/subscription-accounts/accountReserve.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -140,9 +142,12 @@ export async function readLocalSubscriptionQuota(
       credits: !account.apiKey && (credits?.unlimited === true
         || (credits?.hasCredits === true && (!Number.isFinite(balance) || balance > 0))),
     };
-    return { quota, state: quotaWindowsScheduleState(quota.windows ?? [], now) };
+    const reserve = subscriptionAccountReserve(ref.kind, account.id);
+    const state = quotaWindowsScheduleState(quota.windows ?? [], now);
+    return { quota: reserve.percent > 0 && !account.apiKey ? { ...quota, reserve } : quota, state,
+      held: !account.apiKey && reservedWindow(quota.windows ?? [], reserve, now) !== null };
   }));
-  const aboveReserve = choices.filter(({ state }) => reservePercent <= 0
+  const aboveReserve = choices.filter(({ held }) => !held).filter(({ state }) => reservePercent <= 0
     || (!state.limited && (state.minWindowLeft == null || state.minWindowLeft > reservePercent)));
   const quota = (aboveReserve.find(choice => !choice.state.limited)
     ?? aboveReserve.find(choice => choice.quota.credits)

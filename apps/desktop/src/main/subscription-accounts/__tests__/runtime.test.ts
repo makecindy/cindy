@@ -567,6 +567,7 @@ import { CLAUDE_SETUP_TOKEN_337_SCREEN, CLAUDE_SETUP_TOKEN_FIXTURE_VALUE } from 
 import { POOL_PARITY_MODELS, POOL_PARITY_SCENARIOS, normalizePoolParityScheduling, poolParityAccountId, poolParityCooling,
   poolParityIdentity, poolParityUsage, type PoolParityOutcome, type PoolParityScenario } from './poolSchedulingParity.js';
 import { POOL_PARITY_GOLDEN } from './poolSchedulingParityGolden.js';
+import { grantReserveForRequest, revokeReserveGrant } from '../reserveGrantCore.js';
 const account = (id: string) => ({ id, paused: false, limit: 1, weight: 1 });
 let generation = 0;
 beforeEach(() => {
@@ -9343,6 +9344,75 @@ describe('native account assignment on the executing computer', () => {
       await expect(readBoundSubscriptionReserveHold('anthropic', 'hosted', model, 5)).resolves.toBe('quotaUnreadable');
       await expect(readBoundSubscriptionBelowReserve('anthropic', 'hosted', model, 5)).resolves.toBe(true);
       await expect(readBoundSubscriptionBelowReserve('anthropic', 'unbound', model, 5)).resolves.toBeUndefined();
+    });
+
+    describe('set on the account itself', () => {
+      let resetInHours: number;
+      beforeEach(() => {
+        resetInHours = 72;
+        h.usage.mockImplementation(async (_provider: string, dir: string) => ({ claudeUsage: {
+          updatedAt: now, fiveHour: null, scoped: [],
+          sevenDay: { utilization: used[dir.endsWith('second') ? 'second' : 'default']!, resetsAt: now / 1000 + resetInHours * hour },
+        } }));
+        h.pools.anthropic = { strategy: 'order', accounts: [{ ...account('default'), limit: 4, reservePercent: 20 }, { ...account('second'), limit: 4 }] };
+      });
+      const acquire = (options: Parameters<typeof acquireSubscriptionAccount>[4] = {}) =>
+        acquireSubscriptionAccount('anthropic', model, [], false, options);
+
+      it('holds only that account, without any route or provider setting', async () => {
+        used = { default: 85, second: 85 };
+        await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 0)).resolves.toBe('belowReserve');
+        await expect(readSubscriptionAccountReserveHold('anthropic', 'second', model, 0)).resolves.toBeNull();
+        const lease = await acquire();
+        expect(lease?.accountId).toBe('second');
+        lease?.release();
+        await expect(acquire({ accountId: 'default' })).rejects.toThrow(/belowReserve/);
+      });
+
+      it('opens the reserve evenly over the last 24 hours, but not the limit set for sharing', async () => {
+        used = { default: 85, second: 85 };
+        resetInHours = 24;
+        await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 0)).resolves.toBe('belowReserve');
+        now += 12 * hour * 1000;
+        resetInHours = 12;
+        await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 0)).resolves.toBeNull();
+        await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 20)).resolves.toBe('belowReserve');
+        h.pools.anthropic!.accounts[0]!.reserveUntilReset = true;
+        await expect(readSubscriptionAccountReserveHold('anthropic', 'default', model, 0)).resolves.toBe('belowReserve');
+      });
+
+      it('compares accounts by what is left above the reserve', async () => {
+        h.pools.anthropic!.strategy = 'expiring';
+        used = { default: 55, second: 65 };
+        const first = await acquire();
+        expect(first?.accountId).toBe('second');
+        first?.release();
+        delete h.pools.anthropic!.accounts[0]!.reservePercent;
+        const second = await acquire();
+        expect(second?.accountId).toBe('default');
+        second?.release();
+      });
+
+      it('continues on the reserve only in the task the user allowed', async () => {
+        h.pools.anthropic = { strategy: 'order', accounts: [{ ...account('default'), limit: 4, reservePercent: 20 }] };
+        used.default = 85;
+        const send = vi.fn(async () => {});
+        const startSession = vi.fn(async () => ({ id: 'native', send, close: async () => {} }));
+        const agent = withSubscriptionAccounts({ kind: 'claude-code', startSession } as unknown as BaseAgent, {
+          getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+        });
+        const start = (sessionId: string) => agent.startSession({ sessionId, providerId: 'anthropic', model } as StartSessionOptions);
+        await expect(start('allowed-task')).rejects.toThrow(/belowReserve/);
+        grantReserveForRequest('allowed-task');
+        const handle = await start('allowed-task');
+        await handle.send({ type: 'user', content: 'continue' });
+        expect(send).toHaveBeenCalledTimes(1);
+        await expect(start('other-task')).rejects.toThrow(/belowReserve/);
+        revokeReserveGrant('allowed-task');
+        await expect(handle.send({ type: 'user', content: 'automation' })).rejects.toThrow(/belowReserve/);
+        expect(send).toHaveBeenCalledTimes(1);
+        await handle.close();
+      });
     });
 
     it('starts on an account with a readable balance and explains when none is readable', async () => {

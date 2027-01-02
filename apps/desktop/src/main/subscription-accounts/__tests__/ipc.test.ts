@@ -178,6 +178,7 @@ import {
   writeSubscriptionAccountName,
 } from '../placement.js';
 import { findUpgradeSplitRepair, recordUpgradeSplitRepairStarted, settleUpgradeSplitRepairs, type UpgradeSplitRepairDeps } from '../upgradeSplitRepair.js';
+import { isReserveGranted, revokeReserveGrant } from '../reserveGrantCore.js';
 registerSubscriptionAccountsIpc();
 const invoke = (command: unknown) => h.handlers.get(SUBSCRIPTION_ACCOUNTS_CHANNEL)!({}, command);
 
@@ -538,6 +539,20 @@ describe('subscription management boundary', () => {
     h.context = { controllerDeviceId: 'own-mac' };
     await invoke({ ...read, retryStatus: true });
     expect(h.execute).toHaveBeenLastCalledWith(read);
+  });
+
+  it('lets only the user’s own computers open the reserve for a task', async () => {
+    const request = { action: 'use-reserve', taskId: 'task-reserve' };
+    for (const context of [{ sharedTask: {} }, { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') }]) {
+      h.context = context;
+      await expect(invoke(request)).rejects.toThrow('PERMISSION_DENIED');
+    }
+    expect(isReserveGranted('task-reserve')).toBe(false);
+    h.context = { controllerDeviceId: 'own-mac' };
+    await expect(invoke(request)).resolves.toMatchObject({ granted: true });
+    expect(isReserveGranted('task-reserve')).toBe(true);
+    expect(h.execute).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'use-reserve' }));
+    revokeReserveGrant('task-reserve');
   });
 
   it('scopes anonymous scheduling to the owner and never accepts a path as a pool', async () => {

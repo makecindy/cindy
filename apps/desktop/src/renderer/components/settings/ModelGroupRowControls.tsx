@@ -473,8 +473,9 @@ function clampReservePercent(value: number): number {
   return Math.max(0, Math.min(MAX_MODEL_GROUP_RESERVE_PERCENT, Math.trunc(value)));
 }
 
-export function ReservePercentRow({ value, onChange }: {
+export function ReservePercentRow({ value, moved = false, onChange }: {
   value: number | undefined;
+  moved?: boolean;
   onChange(next: number | undefined): Promise<boolean> | void;
 }) {
   const { t } = useTranslation();
@@ -614,7 +615,7 @@ export function ReservePercentRow({ value, onChange }: {
       }
       hint={
         <span id={hintId} className="tabular-nums">
-          {hintText}
+          {moved ? `${hintText} · ${t('modelGroups.settings.reservePercent.moved')}` : hintText}
         </span>
       }
       action={

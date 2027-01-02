@@ -5399,6 +5399,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:subscription-accounts', command),
     sessionAccount: (query: import('../shared/subscriptionAccounts').SubscriptionSessionAccountQuery): Promise<unknown> =>
       ipcRenderer.invoke('maker:subscription-accounts', query),
+    useReserve: (request: import('../shared/subscriptionAccounts').ReserveGrantRequest): Promise<unknown> =>
+      ipcRenderer.invoke('maker:subscription-accounts', request),
   },
   providerGroup: {
     command: (command: ProviderGroupCommand): Promise<unknown> =>

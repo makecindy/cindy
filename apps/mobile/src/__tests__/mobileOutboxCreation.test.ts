@@ -607,6 +607,7 @@ describe('createMobileOutboxCreationHandlers', () => {
       await expect(creation).resolves.toBe(true);
       expect(harness.host.createSession).toHaveBeenCalledOnce();
     }
+    expect(harness.resolveModelGroup.mock.calls[0]?.[2]).toMatchObject({ askReserve: true });
   });
 
   it.each([

@@ -14,7 +14,8 @@ import {
   modelGroupWeight,
 } from '../../shared/modelGroups.js';
 import { fiveHourTightFor, pickRouteMember, type RouteWeightStep } from '../provider-group/scheduler.js';
-import { FIVE_HOURS_MS, quotaWindowsScheduleState } from '../provider-group/usage.js';
+import { reservedWindow, type QuotaReserve } from '../../shared/accountReserve.js';
+import { FIVE_HOURS_MS, quotaWindowsScheduleState, scheduleAfterReserve } from '../provider-group/usage.js';
 import {
   autoUsageCandidateWeight,
   effectiveRemainingTimeFactor,
@@ -31,6 +32,7 @@ export interface ModelGroupInnerQuota {
   fiveHourTight: boolean;
   headroom: number | null;
   minWindowLeft?: number | null;
+  reserveHeld?: true;
 }
 
 export interface ModelGroupCandidateFactsOptions {
@@ -136,6 +138,25 @@ export function modelGroupHeadroom(
   return tightest;
 }
 
+export function innerAfterReserve(
+  windows: readonly ModelGroupTraceQuota[] | null | undefined, reserve: QuotaReserve | undefined, now: number,
+): ModelGroupInnerQuota | null {
+  if (!windows?.length || !reserve || reserve.percent <= 0) return null;
+  const state = quotaWindowsScheduleState(windows, now);
+  const held = !state.limited && reservedWindow(windows, reserve, now) !== null;
+  const after = scheduleAfterReserve(windows, reserve, now);
+  if (!held && !after) return null;
+  return {
+    limited: state.limited,
+    ...(state.limited ? { limitedUntilMs: state.resetAtMs } : {}),
+    urgency: after?.urgency ?? null,
+    fiveHourTight: state.fiveHourTight,
+    headroom: after?.headroom ?? null,
+    ...(state.minWindowLeft !== undefined ? { minWindowLeft: state.minWindowLeft } : {}),
+    ...(held ? { reserveHeld: true as const } : {}),
+  };
+}
+
 export function candidateReservePercent(
   route: Pick<ModelGroupRoute, 'reservePercent'>,
   candidate: { reservePercent?: number; via?: { reservePercent?: number } },
@@ -149,13 +170,12 @@ export function quotaBelowReserve(
   reservePercent: number,
   now: number,
 ): { hit: boolean; quota: ModelGroupTraceQuota | null } {
+  if (inner?.reserveHeld) return { hit: true, quota: null };
   if (reservePercent <= 0) return { hit: false, quota: null };
   if (inner) {
     if (inner.limited) return { hit: true, quota: null };
     const tightestInnerLeft = typeof inner.minWindowLeft === 'number' && Number.isFinite(inner.minWindowLeft)
-      ? (typeof inner.headroom === 'number' && Number.isFinite(inner.headroom)
-          ? Math.min(inner.minWindowLeft, inner.headroom)
-          : inner.minWindowLeft)
+      ? inner.minWindowLeft
       : (typeof inner.headroom === 'number' && Number.isFinite(inner.headroom) ? inner.headroom : null);
     if (tightestInnerLeft !== null && tightestInnerLeft <= reservePercent) {
       return { hit: true, quota: null };
@@ -632,7 +652,7 @@ export function pickModelGroupCandidate(
         ...(row.belowReserve ? { reservePercent: row.reservePercent } : {}),
       };
     }
-    if (row.belowReserve) return { ...base, state: 'skipped', why: 'belowReserve', reservePercent: row.reservePercent };
+    if (row.belowReserve) return { ...base, state: 'skipped', why: 'belowReserve', ...(row.reservePercent > 0 ? { reservePercent: row.reservePercent } : {}) };
     const isBenchedMember = !!row.group && benched.has(row.index);
     const effectiveStrategy = isBenchedMember ? row.candidate.via!.strategy : route.strategy;
     const reserveRank = (reason: ModelGroupTraceWhy): number => (

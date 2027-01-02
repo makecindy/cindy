@@ -753,12 +753,12 @@
       "followsPool": "Cette connexion a été fusionnée dans « {{pool}} » : ses modèles à distance suivent « {{pool}} ». Modifiez-les là-bas. Les limites des membres ci-dessous restent réglables ici.",
       "shareReserve": {
         "title": "Réserve minimale de quota pour le partage et le distant",
-        "followRouting": "Suivre Routage intelligent",
-        "followRoutingValue": "Suivre Routage intelligent · {{percent}}%",
-        "hintFollowActive": "Suit par défaut Routage intelligent local (bloque immédiatement les appels distants et partagés à ≤ {{percent}}% restant, sans file d’attente ni nouvelle tentative). En sélection directe sur cet ordinateur, la réserve du Routage intelligent s’applique.",
-        "hintFollowOff": "Suit par défaut Routage intelligent local (actuellement 0% / désactivé ; entre 1 et 99%, bloque immédiatement au seuil sans mise en file). En sélection directe sur cet ordinateur, la réserve du Routage intelligent s’applique.",
-        "hintOff": "Réglé sur 0% (désactivé). Les appels distants et partagés ne sont pas bloqués et peuvent utiliser tout le quota.",
-        "hintCustom": "Bloque immédiatement les appels distants et partagés d’un compte à ≤ {{percent}}% restant (erreur immédiate sans file ni nouvelle tentative s’il n’y a aucune alternative). En sélection directe sur cet ordinateur, la réserve du Routage intelligent s’applique.",
+        "followRouting": "Suivre chaque compte",
+        "followRoutingValue": "Suivre chaque compte · {{percent}}%",
+        "hintFollowActive": "Utilise le quota que chaque compte réserve. Vous pouvez être plus strict ici, pas plus souple.",
+        "hintFollowOff": "Utilise le quota que chaque compte réserve. Vous pouvez être plus strict ici, pas plus souple.",
+        "hintOff": "Aucune réserve supplémentaire ici. Le quota réservé par chaque compte reste appliqué.",
+        "hintCustom": "Les appels distants et partagés cessent d’utiliser un compte à ≤ {{percent}}% restants. Si le compte réserve davantage, sa propre valeur s’applique.",
         "presetsAria": "Préréglages de réserve de quota partagée"
       }
     },
@@ -30804,6 +30804,22 @@
       "provenance": "Estimé localement d’après {{samples}} variations de quota ({{delta}}% au total) aux tarifs API publics. Le volume réel de tokens dépend des modèles et du cache.",
       "provenanceCache": "Estimé localement d’après {{samples}} variations de quota ({{delta}}% au total, {{cache}}% lus en cache) aux tarifs API publics. Le volume réel de tokens dépend des modèles et du cache.",
       "warmingDetail": "Les estimations apparaissent après {{target}}% de consommation de quota observée localement."
+    },
+    "reserve": {
+      "menu": "Réserve de quota",
+      "none": "Aucune réserve",
+      "custom": "Personnaliser…",
+      "customValue": "Personnalisée ({{percent}}%)",
+      "customTitle": "Quelle part de quota {{name}} doit-il garder en réserve ?",
+      "customHint": "Saisissez un nombre entier de 0 à 99. Seuls les quotas hebdomadaires et mensuels comptent, pas celui de 5 heures.",
+      "autoRelease": "Libérer progressivement pendant les 24 heures précédant la réinitialisation",
+      "applyAll": "Appliquer à tous les comptes de ce fournisseur",
+      "tag": "{{percent}}% réservés",
+      "tagHint": "Lorsque son quota hebdomadaire ou mensuel descend à {{percent}}%, l’attribution automatique, les travaux en arrière-plan et le partage n’utilisent plus ce compte. Pour les messages que vous envoyez vous-même, Cindy demande d’abord.",
+      "held": "Il ne reste à ce compte que le quota que vous avez réservé, et aucun autre compte n’est disponible.",
+      "unreadable": "Le quota restant de ce compte est illisible pour le moment. Rien n’a été envoyé afin de protéger votre réserve.",
+      "use": "Continuer avec le quota réservé",
+      "useFailed": "Impossible d’utiliser le quota réservé. Si cette tâche s’exécute sur un autre ordinateur, mettez-y Cindy à jour puis réessayez."
     }
   },
   "sessionNotify": {
@@ -31127,7 +31143,8 @@
         "increase": "Augmenter de 1%",
         "sliderAria": "Curseur de réserve minimale de quota",
         "presetsAria": "Préréglages de réserve de quota",
-        "scaleOff": "0% (Aucune)"
+        "scaleOff": "0% (Aucune)",
+        "moved": "Les réserves se règlent désormais sur chaque compte ; cette ancienne valeur s’applique tant que vous ne l’effacez pas"
       },
       "newRoute": "Nouvelle route",
       "newRouteName": "Nouvelle route",

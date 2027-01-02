@@ -802,7 +802,7 @@ export function applyHostModelGroupRoute(draft: NewSessionDraft, result: HostMod
 export async function resolveHostModelGroup(
   maker: Pick<MakerTransport, 'resolveModelGroup'>,
   id: string,
-  context?: { hasImages?: boolean; effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast' },
+  context?: { hasImages?: boolean; effort?: string; taskEffort?: true; askReserve?: true; fastMode?: boolean | 'ultrafast' },
   location?: { agentDeviceId: string | null; sshHostId?: string },
   existingSession?: true,
   options?: { throwOnError?: true },

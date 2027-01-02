@@ -746,12 +746,12 @@
       "followsPool": "This connection was merged into “{{pool}}”, so its remote models follow “{{pool}}”. Change them there. Member limits below can still be set here.",
       "shareReserve": {
         "title": "Minimum quota reserve for remote & sharing",
-        "followRouting": "Follow Smart routing",
-        "followRoutingValue": "Follow Smart routing · {{percent}}%",
-        "hintFollowActive": "Defaults to local Smart routing (blocks remote & shared calls immediately at ≤ {{percent}}% remaining; no queueing or retry). When a model is selected directly on this computer, it is checked against the Smart routing reserve.",
-        "hintFollowOff": "Defaults to local Smart routing (currently 0% / off; when set to 1–99%, calls are blocked immediately at the threshold with no queueing). When a model is selected directly on this computer, it is checked against the Smart routing reserve.",
-        "hintOff": "Set to 0% (off). Remote and shared calls are not blocked and can use the full quota.",
-        "hintCustom": "Blocks remote & shared calls on an account immediately at ≤ {{percent}}% remaining (errors when no fallback is available; no queueing or retry). When a model is selected directly on this computer, it is checked against the Smart routing reserve.",
+        "followRouting": "Follow each account",
+        "followRoutingValue": "Follow each account · {{percent}}%",
+        "hintFollowActive": "Uses the quota each account reserves for itself. You can be stricter here, not looser.",
+        "hintFollowOff": "Uses the quota each account reserves for itself. You can be stricter here, not looser.",
+        "hintOff": "No extra reserve here. The quota each account reserves for itself still applies.",
+        "hintCustom": "Remote and shared calls stop using an account at ≤ {{percent}}% remaining. If the account reserves more, its own value applies.",
         "presetsAria": "Share quota reserve presets"
       }
     },
@@ -30421,6 +30421,22 @@
       "provenance": "Estimated locally from {{samples}} quota deltas ({{delta}}% total) using public API reference prices. Actual token count varies with model and cache mix.",
       "provenanceCache": "Estimated locally from {{samples}} quota deltas ({{delta}}% total, {{cache}}% cache reads) using public API reference prices. Actual token count varies with model and cache mix.",
       "warmingDetail": "Estimates appear once {{target}}% cumulative local quota usage is observed on this computer."
+    },
+    "reserve": {
+      "menu": "Quota reserve",
+      "none": "No reserve",
+      "custom": "Custom…",
+      "customValue": "Custom ({{percent}}%)",
+      "customTitle": "How much quota should {{name}} keep in reserve?",
+      "customHint": "Enter a whole number from 0 to 99. Weekly and monthly quotas count; the 5-hour quota does not.",
+      "autoRelease": "Release gradually over the last 24 hours before reset",
+      "applyAll": "Apply to all accounts of this provider",
+      "tag": "{{percent}}% reserved",
+      "tagHint": "Once its weekly or monthly quota drops to {{percent}}%, automatic routing, background work and sharing stop using this account. For messages you send yourself, Cindy asks first.",
+      "held": "This account is down to the quota you reserved, and no other account is available.",
+      "unreadable": "This account's remaining quota can't be read right now. Nothing was sent, to protect your reserve.",
+      "use": "Continue with reserved quota",
+      "useFailed": "Could not use the reserved quota. If this session runs on another computer, update Cindy there and try again."
     }
   },
   "sessionNotify": {
@@ -30733,7 +30749,8 @@
         "increase": "Increase by 1%",
         "sliderAria": "Minimum quota reserve slider",
         "presetsAria": "Quick quota reserve presets",
-        "scaleOff": "0% (Off)"
+        "scaleOff": "0% (Off)",
+        "moved": "Reserves are now set on each account; this earlier value applies until you clear it"
       },
       "newRoute": "New route",
       "newRouteName": "New route",

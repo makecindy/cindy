@@ -252,5 +252,11 @@
     "defaultModel": "Standardmodell",
     "unavailable": "{{engine}} ist nicht verfügbar",
     "unavailableWithHint": "{{engine}} ist nicht verfügbar: {{hint}}"
+  },
+  "reserve": {
+    "held": "Dieses Konto hat nur noch das reservierte Kontingent, und kein anderes Konto ist verfügbar.",
+    "unreadable": "Das verbleibende Kontingent dieses Kontos ist derzeit nicht lesbar. Zum Schutz der Reserve wurde nichts gesendet.",
+    "use": "Mit reserviertem Kontingent fortfahren",
+    "useFailed": "Das reservierte Kontingent konnte nicht genutzt werden. Läuft diese Aufgabe auf einem anderen Computer, aktualisiere dort Cindy und versuche es erneut."
   }
 }

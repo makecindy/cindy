@@ -4,6 +4,7 @@ import { SubscriptionAccountsSection } from '../../../src/renderer/components/se
 import { SubscriptionSignInChoices } from '../../../src/renderer/components/settings/SubscriptionSignInChoices';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast';
 import { QuotaHoverCard } from '../../../src/renderer/components/status/QuotaHoverCard';
+import { accountReservePatch } from '../../../src/shared/accountReserve';
 import { buildClaudeUsageCard } from '../../../src/renderer/components/status/usageCardModel';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../src/shared/claudeSubscriptionUsage';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
@@ -147,6 +148,13 @@ void mountPage({
         ...view.accounts[0], plan: 'pro', planTier: 'pro', planDisplayName: 'Ultra',
         usage: usage({ ...defaultSnapshot, subscriptionType: 'pro', planTier: 'pro', planDisplayName: 'Ultra' }),
       };
+    }
+    if (ctx.case.startsWith('account-reserve')) {
+      view.accountReserve = true;
+      view.accounts[0].usage = usage({ ...claude(12, 46, 30, [3.6, 76]), planTier: 'max_20x' });
+      view.accounts[0].reservePercent = 20;
+      view.accounts[1].usage = usage(claude(16, 86, 40, [2.8, 12.2]));
+      view.accounts[1].reservePercent = 30;
     }
     if (ctx.case.startsWith('codex-no-usage')) view.accounts[1].usage = undefined;
     if (ctx.case === 'codex-login-unconfirmed') {
@@ -340,7 +348,7 @@ void mountPage({
               strategy: command.strategy ?? view.strategy,
               accounts: view.accounts.map((a) =>
                 a.id === command.accountId
-                  ? { ...a, ...(command.paused !== undefined ? { paused: command.paused } : {}) }
+                  ? accountReservePatch({ ...a, ...(command.paused !== undefined ? { paused: command.paused } : {}) }, command)
                   : a,
               ),
             };

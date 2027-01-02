@@ -4905,6 +4905,31 @@ describe('plugin engine account model snapshots', () => {
     expect(readPluginEnginePoolModels(PROVIDER)).toEqual(models);
   });
 
+  it('keeps back the quota set on one plugin account', async () => {
+    expect((await readPluginEnginePoolView(PROVIDER)).accountReserve).toBeUndefined();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const now = Date.now();
+    const weekly = (remainingPercent: number, resetsAt = now + 3 * 24 * 3_600_000) =>
+      ({ updatedAt: now, windows: [{ label: 'week', remainingPercent, windowMinutes: 10_080, resetsAt }] });
+    h.usage.set(A, weekly(15));
+    h.usage.set(B, weekly(15));
+    await runPluginEngineAccountCommand({ action: 'configure', providerId: PROVIDER, accountId: A, reservePercent: 20, reserveUntilReset: true });
+    const view = await readPluginEnginePoolView(PROVIDER);
+    expect(view.accountReserve).toBe(true);
+    expect(view.accounts.find(account => account.id === A)).toMatchObject({ reservePercent: 20, reserveUntilReset: true });
+    expect(view.accounts.find(account => account.id === B)?.reservePercent).toBeUndefined();
+
+    const free = await acquirePluginEngineAccount(PROVIDER, 'flash', []);
+    expect(free?.accountId).toBe(B);
+    free!.release();
+    await runPluginEngineAccountCommand({ action: 'configure', providerId: PROVIDER, accountId: B, paused: true });
+    await expect(acquirePluginEngineAccount(PROVIDER, 'flash', [])).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+    const allowed = await acquirePluginEngineAccount(PROVIDER, 'flash', [], { useReserve: true });
+    expect(allowed?.accountId).toBe(A);
+    allowed!.release();
+  });
+
   it('skips plugin engine accounts at or below reservePercent and detects bound below-reserve accounts', async () => {
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));

@@ -196,6 +196,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             ...(modelRoute.isSourceRoute && !effectiveDraft.pluginEngine && effectiveDraft.fastMode
               ? { fastMode: effectiveDraft.fastMode }
               : {}),
+            askReserve: true,
           },
           undefined,
           undefined,

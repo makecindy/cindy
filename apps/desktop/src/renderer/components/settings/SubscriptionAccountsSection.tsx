@@ -51,7 +51,8 @@ import {
   QuotaHoverCard,
   QuotaWindowSubgridContext,
 } from '../status/QuotaHoverCard';
-import { buildSubscriptionAccountUsageCard } from '../status/usageCardModel';
+import { buildSubscriptionAccountUsageCard, withReservedQuota } from '../status/usageCardModel';
+import { AccountReserveMenu } from './AccountReserveMenu';
 import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
 import {
@@ -373,14 +374,14 @@ export function SubscriptionAccountsSection({
   const signInFields = async (title: string): Promise<{ methodId?: string; secret?: string } | null> =>
     plugin ? pluginSignIn(pluginMethods, title) : {};
   const moveAccount = useMoveSubscriptionAccount(providerId, () => void refresh());
-  const run = async (command: SubscriptionAccountCommand) => {
+  const run = async (command: SubscriptionAccountCommand, ...more: SubscriptionAccountCommand[]) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     if (command.action === 'add' || command.action === 'login' || command.action === 'token-login')
       login.current = command.loginKey;
     try {
-      await pageApi.subscriptionAccounts.command(command);
+      for (const item of [command, ...more]) await pageApi.subscriptionAccounts.command(item);
       await refresh();
     } catch (error) {
       const key = subscriptionAccountErrorKey(error);
@@ -621,7 +622,8 @@ export function SubscriptionAccountsSection({
                   kind === 'openai'
                     ? formatCodexPlanLabel(account.planType ?? account.plan)
                     : formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName);
-                const usage = plugin
+                const reserve = view.accountReserve && !account.apiKey ? account.reservePercent ?? 0 : 0;
+                const usageCard = plugin
                   ? account.usage?.plugin
                     ? pluginEngineUsageAccount(account.usage.plugin, {
                       title: t('quotaCard.usageTitle'), now: Date.now(), language: locale ?? 'en', t,
@@ -633,6 +635,7 @@ export function SubscriptionAccountsSection({
                     Date.now(),
                     locale,
                   );
+                const usage = reserve > 0 ? withReservedQuota(usageCard, account, Date.now()) : usageCard;
                 const running = t('providerGroup.member.runningCount', { count: account.running });
                 const codexErrorKey = account.codexErrorReason && codexAccountErrorKeys.get(account.codexErrorReason);
                 const state = account.authIssue === 'account-mismatch' && account.signedInIdentity
@@ -779,7 +782,7 @@ export function SubscriptionAccountsSection({
                           <UserRound size={16} />
                         </span>
                         <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-center gap-2">
+                          <div className={cn('flex min-w-0 items-center gap-2', reserve > 0 && 'flex-wrap [@container(min-width:440px)]:flex-nowrap')}>
                             <span
                               title={name}
                               className="min-w-0 truncate text-13 font-medium text-[var(--text-primary)]"
@@ -793,6 +796,13 @@ export function SubscriptionAccountsSection({
                               </AccountTag>
                             )}
                             {token && <AccountTag>{t('subscriptionAccounts.longLivedToken.tag')}</AccountTag>}
+                            {reserve > 0 && (
+                              <Tip text={t('subscriptionAccounts.reserve.tagHint', { percent: reserve })}>
+                                <span className="inline-flex shrink-0" data-testid="subscription-account-reserve">
+                                  <AccountTag>{t('subscriptionAccounts.reserve.tag', { percent: reserve })}</AccountTag>
+                                </span>
+                              </Tip>
+                            )}
                           </div>
                           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-12 text-[var(--text-secondary)]">
                             {account.label && identity && identity !== name && (
@@ -1028,6 +1038,23 @@ export function SubscriptionAccountsSection({
                                 )}
                               </div>
                             </DropdownMenuItem>
+                            {view.accountReserve && (
+                              <AccountReserveMenu
+                                name={name}
+                                percent={reserve}
+                                untilReset={account.reserveUntilReset === true}
+                                disabled={busy}
+                                onChange={(change) => void run({ action: 'configure', providerId, accountId: account.id, ...change })}
+                                onApplyToAll={accounts.filter((item) => !item.apiKey).length > 1 ? () => {
+                                  const [first, ...rest] = accounts.filter((item) => !item.apiKey && item.id !== account.id)
+                                    .map((item): SubscriptionAccountCommand => ({
+                                      action: 'configure', providerId, accountId: item.id,
+                                      reservePercent: reserve, reserveUntilReset: account.reserveUntilReset === true,
+                                    }));
+                                  void run(first, ...rest);
+                                } : undefined}
+                              />
+                            )}
                             <MoveAccountMenu
                               targets={placementTargets}
                               canTakeOut={plugin ? !pluginInfo?.separate || accounts.length > 1 : providerId === kind || accounts.length > 1}

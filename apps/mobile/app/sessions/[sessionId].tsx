@@ -809,6 +809,7 @@ import {
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
+import { grantReservedQuota, reservedQuotaOffer } from '@/session/reservedQuotaOffer';
 import { SessionPrStrip, useSessionPrStrip } from '@/session/SessionPrStrip';
 import { ComposerPrButton } from '@/session/ComposerPrButton';
 import { prCapsuleKind, prCapsuleSummary } from '@/session/sessionPrStripModel';
@@ -11032,6 +11033,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       state.kind === 'interrupted' || state.continueKind === 'interrupted',
     );
   };
+  const continueWithReservedQuota = async (resume: () => void) => {
+    if (tailBannerBusy || isHistoryRecoveryPending()) return;
+    setTailBannerBusy(true);
+    try {
+      await grantReservedQuota(invoke, deviceId, sessionId);
+    } catch {
+      setError(t('models.reserve.useFailed'));
+      return;
+    } finally {
+      setTailBannerBusy(false);
+    }
+    resume();
+  };
   const applyPluginGroupSwitch = async () => {
     if (!pluginGroupSwitchOffer || tailBannerBusy || tailBannerState?.kind !== 'error-tail' || isHistoryRecoveryPending()) return;
     setTailBannerBusy(true);
@@ -16002,6 +16016,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                                   }
                                 : null
                             }
+                            reserveOffer={tailBannerState.kind === 'error-tail' ? reservedQuotaOffer(
+                              tailBannerState.rawError, { deviceId, agentDeviceId: currentSession?.agentDeviceId },
+                              () => void continueWithReservedQuota(() => void continueTailBanner()),
+                            ) : null}
                             onSwitchModelAndRetry={
                               canConfigureSessionModel
                                 ? () => openSafetySwitchModelPicker('tail')
@@ -16036,7 +16054,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                         ) : null}
                         <InlineQueueSection
                           boundByokLoginEngine={currentPluginEngine}
-                          busy={queueBusy || historyRecoveryBusy}
+                          busy={queueBusy || historyRecoveryBusy || tailBannerBusy}
                           isRunning={remoteSessionRunning || isSessionStreaming}
                           modelGroupSwitchOffer={
                             inputProjection.error && sessionModelGroupSwitchOffer
@@ -16046,6 +16064,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                                 }
                               : null
                           }
+                          reserveOffer={reservedQuotaOffer(
+                            inputProjection.error, { deviceId, agentDeviceId: currentSession?.agentDeviceId },
+                            () => void continueWithReservedQuota(inputProjection.errorRetryText || !canContinueError ? retryQueueError : continueQueueError),
+                          )}
                           onSwitchModelAndRetry={
                             canConfigureSessionModel
                               ? () => openSafetySwitchModelPicker('queue')

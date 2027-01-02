@@ -317,7 +317,8 @@ export async function readModelGroupReserveForDispatch(
   model: string,
   agentDeviceId?: string,
 ): Promise<number | undefined> {
-  return (await readModelGroupReservePolicyForDispatch(sessionId, providerId, model, agentDeviceId))?.percent;
+  const routed = await readRoutedReservePolicy(sessionId, providerId, model, agentDeviceId);
+  return routed && routed.percent > 0 ? routed.percent : undefined;
 }
 
 export async function isModelGroupSessionDetachedForDispatch(sessionId: string): Promise<boolean> {

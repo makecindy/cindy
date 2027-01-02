@@ -618,8 +618,11 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
     }
   }
   const expanded = [...byModel].filter(([, entry]) => entry.whole);
+  const providerReserve = route.auto ? route.reservePercent ?? 0 : 0;
+  const withProviderReserve = ({ candidate, view }: ExpandedItem): ModelGroupCandidate => (
+    providerReserve > 0 && !hasAccountReserve(candidate, view) ? { ...candidate, reservePercent: providerReserve } : candidate);
   const deduplicateCandidates = (items: readonly ExpandedItem[]): ModelGroupCandidate[] => {
-    if (!route.auto || items.length < 2) return items.map((item) => item.candidate);
+    if (!route.auto || items.length < 2) return items.map(withProviderReserve);
     const keysOf = items.map((item) => accountKeysFor(item.view, item.candidate.accountId, item.account));
     const singleCovers = (outerIndex: number, innerIndex: number) => {
       const outer = items[outerIndex];
@@ -646,7 +649,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
     return items
       .filter((_, index) => !coveredByActiveLocals(index)
         && !items.some((_, at) => at !== index && singleCovers(at, index) && (at < index || !singleCovers(index, at))))
-      .map((item) => item.candidate);
+      .map(withProviderReserve);
   };
   const routes = expanded.map(([key, entry]): ModelGroupRoute => ({
     id: expandedId(route.id, key),
@@ -655,7 +658,7 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
     candidates: deduplicateCandidates(entry.items),
     ...(route.effort ? { effort: route.effort } : {}),
     ...(route.autoSwitch === false ? { autoSwitch: false as const } : {}),
-    ...(route.reservePercent !== undefined ? { reservePercent: route.reservePercent } : {}),
+    ...(!route.auto && route.reservePercent !== undefined ? { reservePercent: route.reservePercent } : {}),
     ...(route.exceptions?.length ? { exceptions: route.exceptions } : {}),
     parent: { id: route.id, name: route.name, model: key },
     ...(route.hidden || route.modelShown?.[key] === false ? { hidden: true as const } : {}),
@@ -666,6 +669,10 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
     stopped: [...stopped].filter(([key]) => !byModel.get(key)?.whole)
       .map(([model, name]) => ({ model, name: name.slice(0, MODEL_GROUP_LIMITS.name) })),
   };
+}
+
+function hasAccountReserve(candidate: ModelGroupCandidate, view: ProviderView | undefined): boolean {
+  return !candidate.agentDeviceId && (candidate.agentKind === 'acp' || Boolean(view?.subscriptionAccountPool ?? view?.subscriptionPool));
 }
 
 export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceCatalog): ModelGroupRoute[] {
@@ -792,7 +799,8 @@ export function augmentRouteWithSameAccountRemoteFailovers(
       ?? candidate.via?.sourceRouteId
       ?? (candidate.via?.key ? modelGroupMergedSourceId(candidate.via.key) : undefined);
     const disabledForCandidate = disabledRemotesForOwner(ownerId);
-    const candidateReserve = Math.max(candidate.reservePercent ?? 0, candidate.via?.reservePercent ?? 0);
+    const owner = ownerId ? sourceRoutesById.get(ownerId) : undefined;
+    const candidateReserve = Math.max(candidate.reservePercent ?? 0, candidate.via?.reservePercent ?? 0, owner?.auto ? owner.reservePercent ?? 0 : 0);
     const targetModelKey = sourceModelKey(localView, localAgent, candidate.model);
     const localCandidateKey = modelGroupCandidateKey(candidate);
     for (const remoteEntry of remoteEntries) {

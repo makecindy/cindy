@@ -240,10 +240,9 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
         settingFailure = { error };
         effectiveReserve = UNKNOWN_RESERVE_HOLD_PERCENT;
       }
-      if (!effectiveReserve) return 'ok';
       const readReserveHold = pluginEngineKeyFromProviderId(providerId)
         ? ports.readBoundPluginEngineBelowReserve : ports.readBoundSubscriptionBelowReserve;
-      const hold = await readReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId);
+      const hold = await readReserveHold(providerId, hostSessionId, model, effectiveReserve ?? 0, nativeSessionId);
       if (!hold) return 'ok';
       if (settingFailure) throw settingFailure.error;
       return hold === 'quotaUnreadable' ? 'quota-unreadable' : 'below-reserve';

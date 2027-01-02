@@ -258,5 +258,11 @@
     "defaultModel": "Modelo padrão",
     "unavailable": "{{engine}} está indisponível",
     "unavailableWithHint": "{{engine}} está indisponível: {{hint}}"
+  },
+  "reserve": {
+    "held": "Só resta a esta conta a cota que você reservou, e nenhuma outra conta está disponível.",
+    "unreadable": "Não é possível ler agora a cota restante desta conta. Nada foi enviado, para proteger sua reserva.",
+    "use": "Continuar com a cota reservada",
+    "useFailed": "Não foi possível usar a cota reservada. Se esta tarefa roda em outro computador, atualize a Cindy nele e tente novamente."
   }
 }

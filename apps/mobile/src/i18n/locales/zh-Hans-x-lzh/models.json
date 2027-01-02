@@ -252,5 +252,11 @@
     "defaultModel": "预设模型",
     "unavailable": "{{engine}} 暂不可用",
     "unavailableWithHint": "{{engine}} 暂不可用：{{hint}}"
+  },
+  "reserve": {
+    "held": "此账号唯余君所留之限额，别无他账号可用。",
+    "unreadable": "暂不能读此账号所余限额。为护所留，讯未发出。",
+    "use": "以所留限额续行",
+    "useFailed": "未能用所留限额。若差事行于他机，请先更新彼机之 Cindy 而后再试。"
   }
 }

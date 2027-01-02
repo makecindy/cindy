@@ -1,3 +1,4 @@
+import type { AccountReserveSetting } from '../../shared/accountReserve.js';
 import type { AgentKind } from '@cindy/model-providers';
 import type { PROVIDER_QUOTA_REF } from '../../shared/providerAccountUsage.js';
 import { isClaudeQuotaShare } from '../../shared/providerShareInsights.js';
@@ -156,7 +157,7 @@ export interface MenubarRemoteDevice {
 
 export type QuotaRoutingPoolAccountStatus = 'ready' | 'limited' | 'signed-out' | 'unavailable';
 
-export interface QuotaRoutingPoolAccount {
+export interface QuotaRoutingPoolAccount extends AccountReserveSetting {
   id: string;
   paused: boolean;
   status: QuotaRoutingPoolAccountStatus;

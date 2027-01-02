@@ -79,6 +79,7 @@ import {
 import { apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import {
+  parseReserveGrant,
   parseSubscriptionAccountCommand,
   parseSubscriptionSessionAccountQuery,
 } from '../../desktop/src/main/subscription-accounts/commands.js';
@@ -98,7 +99,9 @@ import {
   readSubscriptionAccountName,
   resolveSubscriptionPoolProvider,
 } from '../../desktop/src/main/subscription-accounts/placement.js';
-import type { PoolReserveHold } from '../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { grantReserveForRequest } from '../../desktop/src/main/subscription-accounts/reserveGrantCore.js';
+import { accountReserveView, subscriptionAccountReserve } from '../../desktop/src/main/subscription-accounts/accountReserve.js';
+import { poolBoundReserveHold, type PoolReserveHold } from '../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { subscriptionUsageAccountFilter } from '../../desktop/src/main/subscription-accounts/usageAccountFilter.js';
 import { subscriptionUsageView } from '../../desktop/src/main/subscription-accounts/usageView.js';
 import {
@@ -481,6 +484,7 @@ export async function readDefaultSubscriptionPoolView(
       ? codexPreview.identity : storedSubscriptionDisplayIdentity(account, localView) ?? (localView ? info?.identity : undefined);
     return {
       ...baseAccount,
+      ...accountReserveView(account, accountProviderId(ref.kind, account.id)),
       ...(label ? { label } : {}),
       ...(identity ? { identity } : {}),
       directory,
@@ -513,6 +517,7 @@ export async function readDefaultSubscriptionPoolView(
   return {
     providerId: ref.providerId,
     kind: ref.kind,
+    accountReserve: true,
     configured: apiKeyMembers.length > 0 || Boolean(pool && !isBuiltInDisconnected && (providerMembers.length > 0 || boundNative)),
     ...(previewDefault ? { defaultAdded: defaultAdded || duplicateLogin } : {}),
     strategy: ref.providerId === ref.kind
@@ -881,8 +886,8 @@ export async function readHostBoundSubscriptionReserveHold(
   reservePercent: number,
   nativeSessionId?: string | null,
 ): Promise<PoolReserveHold | false | undefined> {
-  if (reservePercent <= 0) return false;
   const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref && reservePercent <= 0) return false;
   if (!ref) return await activeHostSubscriptionAccounts()?.readStandaloneReserveHold(providerId, model, reservePercent) ?? undefined;
   if (ref.apiKey) return false;
   const pool = readPool(ref.kind) ?? defaultPool();
@@ -899,19 +904,17 @@ export async function readHostBoundSubscriptionReserveHold(
   if (ref.kind === 'openai' && apiKeyPoolMember(accountId)) return false;
   const member = pool.accounts.find(account => account.id === accountId);
   if (!member) return undefined;
-  const live = await activeHostSubscriptionAccounts()?.boundReserveHold(ref.kind, accountId, model, reservePercent);
+  const reserve = subscriptionAccountReserve(ref.kind, accountId, reservePercent, sessionId);
+  if (reserve.percent <= 0) return false;
+  const live = await activeHostSubscriptionAccounts()?.boundReserveHold(ref.kind, accountId, model, reserve);
   if (live !== undefined) return live;
   const entries = await readPoolMemberUsageEntries(ref.kind, [member]);
   const entry = entries[0];
   if (!entry) return undefined;
   const now = Date.now();
-  const usage = ref.kind === 'openai'
-    ? providerGroupMemberUsageState({ codexUsage: entry.codexUsage }, model.replace(/^chatgpt\//, ''), now, 'codex')
-    : providerGroupMemberUsageState({ claudeUsage: providerGroupUsageSnapshot(entry.claudeUsage, now) }, model, now, 'claude-code');
-  const limited = usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
-  if (limited) return 'belowReserve';
-  if (usage.minWindowLeft == null) return undefined;
-  return usage.minWindowLeft <= reservePercent ? 'belowReserve' : false;
+  const hold = poolBoundReserveHold(ref.kind, ref.kind === 'openai' ? { codexUsage: entry.codexUsage }
+    : { claudeUsage: providerGroupUsageSnapshot(entry.claudeUsage, now) }, model, reserve, now);
+  return hold === 'quotaUnreadable' ? undefined : hold;
 }
 
 async function readSingleAccountProjectedUsage(
@@ -1075,6 +1078,11 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     const context = getDeviceLinkInvokeContext();
     if (context?.sharedTask) {
       throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
+    }
+    const grant = parseReserveGrant(raw);
+    if (grant) {
+      if (context && !isOwnComputerContext(context)) throwIpcError('PERMISSION_DENIED', 'Reserved quota requires the owner');
+      return grantReserveForRequest(grant.taskId, context?.controllerDeviceId);
     }
     const session = parseSubscriptionSessionAccountQuery(raw);
     if (session) {

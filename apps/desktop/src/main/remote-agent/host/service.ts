@@ -1259,19 +1259,18 @@ export function installRemoteAgentHost(options: {
         settingUnreadable = true;
         effectiveReserve = UNKNOWN_RESERVE_HOLD_PERCENT;
       }
-      if (!effectiveReserve) return 'ok';
       let stage = 'plugin-account';
       try {
         let hold: Awaited<ReturnType<typeof readBoundPluginEngineReserveHold>> | null;
         if (isPluginEngineProviderIdShape(providerId)) {
-          hold = await readBoundPluginEngineReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId);
+          hold = await readBoundPluginEngineReserveHold(providerId, hostSessionId, model, effectiveReserve ?? 0, nativeSessionId);
         } else {
           stage = 'account-pool-lookup';
           const pooled = resolveSubscriptionPoolProvider(providerId);
           stage = pooled ? 'pool-account' : 'separate-login';
           hold = await (pooled
-            ? readBoundSubscriptionReserveHold(providerId, hostSessionId, model, effectiveReserve, nativeSessionId)
-            : readStandaloneCodexReserveHold(providerId, model, effectiveReserve, reportReserveFailure));
+            ? readBoundSubscriptionReserveHold(providerId, hostSessionId, model, effectiveReserve ?? 0, nativeSessionId)
+            : readStandaloneCodexReserveHold(providerId, model, effectiveReserve ?? 0, reportReserveFailure));
         }
         if (!hold) return 'ok';
         if (settingUnreadable) return 'check-failed';

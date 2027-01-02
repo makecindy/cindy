@@ -1,3 +1,4 @@
+import { windowsAfterReserve, type QuotaReserve } from '../../shared/accountReserve.js';
 import {
   claudeModelFamily,
   matchScopedWindowForModel,
@@ -460,6 +461,36 @@ export function providerGroupMemberUsageState(
   return member.codexUsage
     ? codexUsageState(member.codexUsage, model, now, agentKind, member.codexResetCreditExpiries ?? [])
     : providerGroupUsageState(member.claudeUsage, model, now);
+}
+
+export function providerGroupMemberWindows(
+  member: Parameters<typeof providerGroupMemberUsageState>[0], model: string | null | undefined, now: number, agentKind?: string,
+): ProviderGroupMemberQuota[] {
+  if (member.codexUsage) {
+    const { bucket } = codexBucketFor(member.codexUsage, model, now, agentKind);
+    if (!bucket || !currentSnapshot(bucket.updatedAt, now)) return [];
+    return [bucket.primary, bucket.secondary].flatMap(window => !window || window.usedPercent === undefined ? [] : [{
+      usedPercent: window.usedPercent, resetAtMs: window.resetsAt ? window.resetsAt * 1000 : null, windowMs: (window.windowMinutes ?? 0) * 60_000,
+    }]);
+  }
+  const snapshot = providerGroupUsageSnapshot(member.claudeUsage, now);
+  const windowFor = (window: ClaudeUsageWindow | null | undefined, windowMs: number): ProviderGroupMemberQuota[] => window
+    ? [{ usedPercent: window.utilization, resetAtMs: window.resetsAt ? window.resetsAt * 1000 : null, windowMs }] : [];
+  return [
+    ...windowFor(snapshot?.fiveHour, FIVE_HOURS_MS),
+    ...windowFor(snapshot?.sevenDay, WEEK_MS),
+    ...windowFor(matchScopedWindowForModel(snapshot?.scoped, model), WEEK_MS),
+  ];
+}
+
+export function scheduleAfterReserve(
+  windows: readonly ProviderGroupMemberQuota[], reserve: QuotaReserve, now: number,
+): { urgency: number | null; headroom: number | null } | null {
+  if (reserve.percent <= 0) return null;
+  const left = windowsAfterReserve(windows, reserve, now);
+  if (left.every((window, index) => window === windows[index])) return null;
+  const { urgency, headroom } = quotaWindowsScheduleState(left, now);
+  return { urgency, headroom };
 }
 
 function windowOf(raw: unknown): ClaudeUsageWindow | null {

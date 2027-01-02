@@ -12,6 +12,7 @@ import { accountProviderId, createSubscriptionProvider, deleteCreatedSubscriptio
 import { poolProfileGroups } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { accountDirectory, accountOwnerPrefix, defaultPool, readBoundSubscriptionAccountIds, readLegacyCodexProviderId, readPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
+import { accountReservePatch } from '../../../desktop/src/shared/accountReserve.js';
 import { concurrencyLimitPatch } from '../../../desktop/src/shared/providerGroup.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT, MAX_SUBSCRIPTION_ACCOUNTS, type SubscriptionAccountCommand, type SubscriptionPoolConfig,
   type SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
@@ -125,7 +126,7 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
     if (strategy && providerId !== kind) await writeProviderStrategy(providerId, strategy, check);
     if (label !== undefined && managed.size > 0) await writeSubscriptionAccountName(kind, [...managed], label, check);
     await edit(kind, check, pool => ({ ...pool, ...(strategy && providerId === kind ? { strategy } : {}),
-      accounts: pool.accounts.map(account => !managed.has(account.id) ? account : { ...account,
+      accounts: pool.accounts.map(account => !managed.has(account.id) ? account : { ...accountReservePatch(account, command),
         ...(paused !== undefined ? { paused } : {}), ...(limit !== undefined ? concurrencyLimitPatch(limit) : {}), ...(weight !== undefined ? { weight } : {}) }) }));
     if (kind !== 'openai' || paused === undefined) return;
     if (paused) revokeOpenAiAccounts(activeOwnerScopeKey(), managed);

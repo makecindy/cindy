@@ -605,6 +605,7 @@ export interface ModelGroupResolveRequest {
     effort?: string;
     fastMode?: true | 'ultrafast';
     taskEffort?: true;
+    askReserve?: true;
   };
   location?: { agentDeviceId: string | null };
   remoteInvocableOnly?: boolean;

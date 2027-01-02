@@ -2367,15 +2367,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       const reserve = await readModelGroupReservePolicyForDispatch(
         sessionId, binding.providerId, row.model, source.ownerDeviceId ?? undefined,
       );
-      if (!canSwitch && !reserve) return;
       const routeForQuota = reserve ? source.routeOf(current, row.providerId) : undefined;
       const boundCheck = reserve && routeForQuota?.agentDeviceId && routeForQuota.providerId
         && !isProviderShareAgentDeviceId(routeForQuota.agentDeviceId)
         ? deps.remote?.boundReserve?.(routeForQuota.agentDeviceId, routeForQuota.providerId, sessionId, row.model, reserve.percent)
-        : reserve ? deps.readBoundQuotaBelowReserve?.(sessionId, row, reserve.percent) : undefined;
+        : deps.readBoundQuotaBelowReserve?.(sessionId, row, reserve?.percent ?? 0);
       const boundBelowReserve = boundCheck
         ? await withTimeout(boundCheck, PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS)
         : undefined;
+      if (!canSwitch && !reserve && !boundBelowReserve) return;
       const cached = boundBelowReserve
         ? { reason: 'below-reserve' }
         : await source.shouldMoveAway(binding.providerId, config, current.key, row.model, row.agentKind,

@@ -1,3 +1,4 @@
+import { isReserveGranted } from '../subscription-accounts/reserveGrantCore.js';
 import { isDeepStrictEqual } from 'node:util';
 import { scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import type { ModelDisableOverrides, ProviderView } from '@cindy/model-providers';
@@ -569,6 +570,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         augmentFailoverRoute,
         candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
         pickWithRouteState: (input) => resolver.pickWithRouteState(input),
+        reserveGranted: isReserveGranted,
         now,
       },
       sessionId,

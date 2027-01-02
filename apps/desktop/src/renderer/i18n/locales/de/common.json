@@ -746,12 +746,12 @@
       "followsPool": "Diese Verbindung wurde in „{{pool}}“ zusammengeführt; die remote nutzbaren Modelle folgen „{{pool}}“. Ändere sie dort. Die Mitgliederlimits unten lassen sich weiterhin hier festlegen.",
       "shareReserve": {
         "title": "Mindest-Kontingentreserve für Remote & Teilen",
-        "followRouting": "Smartes Routing folgen",
-        "followRoutingValue": "Smartes Routing folgen · {{percent}}%",
-        "hintFollowActive": "Folgt standardmäßig lokalem Smartes Routing (blockiert Remote- & geteilte Aufrufe sofort bei ≤ {{percent}}% Rest; keine Warteschlange, kein automatischer Neuversuch). Bei direkter lokaler Auswahl gilt die Mindest-Kontingentreserve aus „Smartes Routing“.",
-        "hintFollowOff": "Folgt standardmäßig lokalem Smartes Routing (aktuell 0% / aus; bei 1–99% wird bei Erreichen sofort ohne Warteschlange blockiert). Bei direkter lokaler Auswahl gilt die Mindest-Kontingentreserve aus „Smartes Routing“.",
-        "hintOff": "Auf 0% (aus) gesetzt. Remote- und geteilte Aufrufe werden nicht blockiert und können das gesamte Kontingent nutzen.",
-        "hintCustom": "Blockiert Remote- & geteilte Aufrufe für ein Konto sofort bei ≤ {{percent}}% Rest (Fehler statt Warteschlange, wenn kein Ersatz verfügbar ist). Bei direkter lokaler Auswahl gilt die Mindest-Kontingentreserve aus „Smartes Routing“.",
+        "followRouting": "Jedem Konto folgen",
+        "followRoutingValue": "Jedem Konto folgen · {{percent}}%",
+        "hintFollowActive": "Verwendet das Kontingent, das jedes Konto selbst reserviert. Hier kannst du strenger sein, nicht lockerer.",
+        "hintFollowOff": "Verwendet das Kontingent, das jedes Konto selbst reserviert. Hier kannst du strenger sein, nicht lockerer.",
+        "hintOff": "Hier keine zusätzliche Reserve. Das von jedem Konto reservierte Kontingent gilt weiterhin.",
+        "hintCustom": "Remote- und geteilte Aufrufe nutzen ein Konto ab ≤ {{percent}}% Rest nicht mehr. Reserviert das Konto mehr, gilt dessen Wert.",
         "presetsAria": "Voreinstellungen für die geteilte Kontingentreserve"
       }
     },
@@ -30423,6 +30423,22 @@
       "provenance": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt) anhand öffentlicher API-Referenzpreise. Die tatsächliche Token-Menge hängt von Modell und Cache ab.",
       "provenanceCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Die tatsächliche Token-Menge hängt von Modell und Cache ab.",
       "warmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung auf diesem Computer."
+    },
+    "reserve": {
+      "menu": "Kontingentreserve",
+      "none": "Keine Reserve",
+      "custom": "Benutzerdefiniert…",
+      "customValue": "Benutzerdefiniert ({{percent}}%)",
+      "customTitle": "Wie viel Kontingent soll {{name}} in Reserve halten?",
+      "customHint": "Gib eine ganze Zahl von 0 bis 99 ein. Es zählen Wochen- und Monatskontingente, nicht das 5-Stunden-Kontingent.",
+      "autoRelease": "In den letzten 24 Stunden vor dem Zurücksetzen schrittweise freigeben",
+      "applyAll": "Auf alle Konten dieses Anbieters anwenden",
+      "tag": "{{percent}}% reserviert",
+      "tagHint": "Sinkt das Wochen- oder Monatskontingent auf {{percent}}%, nutzen automatische Zuweisung, Hintergrundarbeit und Freigaben dieses Konto nicht mehr. Bei Nachrichten, die du selbst sendest, fragt Cindy zuerst.",
+      "held": "Dieses Konto hat nur noch das reservierte Kontingent, und kein anderes Konto ist verfügbar.",
+      "unreadable": "Das verbleibende Kontingent dieses Kontos ist derzeit nicht lesbar. Zum Schutz der Reserve wurde nichts gesendet.",
+      "use": "Mit reserviertem Kontingent fortfahren",
+      "useFailed": "Das reservierte Kontingent konnte nicht genutzt werden. Läuft diese Aufgabe auf einem anderen Computer, aktualisiere dort Cindy und versuche es erneut."
     }
   },
   "sessionNotify": {
@@ -30735,7 +30751,8 @@
         "increase": "Um 1% erhöhen",
         "sliderAria": "Schieberegler für Mindest-Kontingentreserve",
         "presetsAria": "Schnellauswahl für Kontingentreserve",
-        "scaleOff": "0% (Aus)"
+        "scaleOff": "0% (Aus)",
+        "moved": "Reserven werden jetzt pro Konto festgelegt; dieser frühere Wert gilt, bis du ihn löschst"
       },
       "newRoute": "Neue Route",
       "newRouteName": "Neue Route",

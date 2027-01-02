@@ -156,7 +156,7 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
     if (pool.accounts.filter(entry => (pool.placement?.[entry.id] ?? null) === placement).length < 2) return false;
     await refreshPluginEngineAccountForSend(task.engineKey, task.accountId);
     const reason = readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model) ? 'blocked'
-      : await readPluginEngineAccountReserveHold(task.engineKey, task.accountId, task.model, reservePercent);
+      : await readPluginEngineAccountReserveHold(task.engineKey, task.accountId, task.model, reservePercent, sessionId);
     assertOwner();
     if (!reason || deps.isRunning(sessionId)) return false;
     try {

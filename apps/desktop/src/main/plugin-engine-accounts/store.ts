@@ -3,11 +3,12 @@ import { taskAccountRestore, type TaskAccountBindingOptions } from '../model-gro
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
+import { accountReserveSetting, type AccountReserveSetting } from '../../shared/accountReserve.js';
 import { DEFAULT_ROUTE_STRATEGY, routeStrategyOf, type RouteStrategy } from '../../shared/routeStrategy.js';
 import { MAX_SUBSCRIPTION_ACCOUNTS } from '../../shared/subscriptionAccounts.js';
 import { isPluginEngineAccountId, removePluginEngineAccountsOfPlugin } from './paths.js';
 
-export interface PluginEngineAccountConfig {
+export interface PluginEngineAccountConfig extends AccountReserveSetting {
   id: string;
   paused: boolean;
   limit: number;
@@ -63,6 +64,7 @@ function normalizeAccount(raw: unknown): PluginEngineAccountConfig | null {
     limit: Number.isInteger(account.limit) && account.limit! >= 1 && account.limit! <= 16 ? account.limit! : 4,
     ...(account.limitSet === true ? { limitSet: true as const } : {}),
     weight: Number.isInteger(account.weight) && account.weight! >= 1 && account.weight! <= 100 ? account.weight! : 1,
+    ...accountReserveSetting(account),
     ...(label && label.length <= 64 && !/[\u0000-\u001F\u007F]/.test(label) ? { label } : {}),
     ...(identity && identity.length <= IDENTITY_MAX ? { lastConfirmedIdentity: identity } : {}),
     ...(relogin && relogin.length <= IDENTITY_MAX ? { reloginIdentity: relogin } : {}),

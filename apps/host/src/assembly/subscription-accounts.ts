@@ -1,3 +1,4 @@
+import { isReserveGranted } from '../../../desktop/src/main/subscription-accounts/reserveGrantCore.js';
 import type { AccountRateLimitsResponse, CodexAgent } from '@cindy/maker-core';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import { createRemoteModelAccessStore } from '../../../desktop/src/main/device-link/remoteModelAccessCore.js';
@@ -96,8 +97,9 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
   });
   const accounts = {
     ...createHostSubscriptionAccountsCore({ ...ports, facts, allocators, chatgpt,
-      readLegacySubscriptionBelowReserve: (provider, model, reservePercent) =>
-        readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent),
+      readLegacySubscriptionBelowReserve: (provider, model, reservePercent, taskId) =>
+        isReserveGranted(taskId) ? Promise.resolve(false)
+          : readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent),
       readStandaloneReserveHold: async (providerId, model, reservePercent) =>
         await standalone?.readStandaloneCodexReserveHold(providerId, model, reservePercent, reportReserveFailure) ?? null }),
     change: commands.run, signingIn: commands.signingIn,

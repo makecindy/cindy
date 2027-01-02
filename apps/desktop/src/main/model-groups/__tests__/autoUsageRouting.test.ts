@@ -462,6 +462,47 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
     expect(onCommitPick).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'sub-b', model: 'gpt-6' }));
   });
 
+  describe('when every source only has the quota its account keeps back', () => {
+    const view = (id: string) => ({
+      id, name: id, source: 'user', connected: true, access: { kind: 'subscription', product: 'Plus' },
+      agents: ['codex'], routing: { codex: { enabled: true } },
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', mode: 'chat' }] },
+    }) as unknown as ProviderView;
+    const make = (routeReserve?: number, free = false) => createModelGroupResolver({
+      config: () => ({ routes: [{
+        id: 'r-held', name: 'GPT-6', strategy: 'expiring',
+        candidates: ['sub-a', 'sub-b'].map(providerId => ({
+          agentKind: 'codex' as const, providerId, model: 'gpt-6', ...(routeReserve ? { reservePercent: routeReserve } : {}),
+        })),
+      }] }),
+      views: async () => [view('sub-a'), view('sub-b')],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map([['sub-a', [week(85, 5 * 24)]], ['sub-b', [week(free ? 10 : 90, 5 * 24)]]]),
+      innerQuota: async ({ providerId }) => routeReserve || (free && providerId === 'sub-b') ? null
+        : { limited: false, urgency: null, fiveHourTight: false, headroom: 0, reserveHeld: true },
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const selection = { type: 'route' as const, id: 'r-held' };
+
+    it('keeps the user task on a held source so that it can ask', async () => {
+      const resolver = make();
+      expect(await resolver.resolve({ selection, context: { askReserve: true } })).toMatchObject({
+        outcome: 'routed', route: { providerId: 'sub-a', model: 'gpt-6' }, why: 'belowReserve',
+      });
+      expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'unavailable' });
+      expect(await resolver.resolve({ selection, context: { askReserve: true }, dryRun: true })).toMatchObject({ outcome: 'unavailable' });
+    });
+
+    it('uses a free source first and never opens a limit set on the route', async () => {
+      expect(await make(undefined, true).resolve({ selection, context: { askReserve: true } })).toMatchObject({
+        outcome: 'routed', route: { providerId: 'sub-b' },
+      });
+      expect(await make(20).resolve({ selection, context: { askReserve: true } })).toMatchObject({ outcome: 'unavailable' });
+    });
+  });
+
   it('defaults subscription, BYOK and PAYG rows to primary and routes by manually assigned tiers', async () => {
     const subView = {
       id: 'openai',

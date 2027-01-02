@@ -74,6 +74,7 @@ import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerg
 import { migratedLocalAccountGroup } from '../subscription-accounts/apiKeyMembers.js';
 import { readRemotePluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
 import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } from '../plugin-engine-accounts/failover.js';
+import { revokeReserveGrantForAutomation } from '../subscription-accounts/reserveGrantCore.js';
 import {
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
@@ -25887,6 +25888,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       setSendToSessionLockStage(sessionId, next);
     };
     return await withSendToSessionLock(sessionId, async () => {
+      revokeReserveGrantForAutomation(sessionId, (args[3] as { origin?: AgentInputQueuedMessage['origin'] } | undefined)?.origin);
       setLockStage('reconcile-model-route');
       if (!ownsQuotaRoute()) await reconcileBotModelRoute(sessionId, true);
       setLockStage('read-session-bot-config');

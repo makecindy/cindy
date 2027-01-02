@@ -746,12 +746,12 @@
       "followsPool": "Koneksi ini telah digabungkan ke '{{pool}}'; model yang tersedia dari jarak jauh mengikuti '{{pool}}' — ubah di sana. Batasan model untuk setiap anggota di bawah tetap dapat diatur di sini.",
       "shareReserve": {
         "title": "Cadangan kuota minimum untuk jarak jauh & berbagi",
-        "followRouting": "Ikuti Grup model",
-        "followRoutingValue": "Ikuti Grup model · {{percent}}%",
-        "hintFollowActive": "Secara default mengikuti Grup model lokal (langsung memblokir panggilan jarak jauh & berbagi saat sisa ≤ {{percent}}%, tanpa antre atau coba ulang). Saat model dipilih langsung di komputer ini, cadangan Grup model yang berlaku.",
-        "hintFollowOff": "Secara default mengikuti Grup model lokal (saat ini 0% / nonaktif; jika diatur 1–99%, panggilan langsung diblokir saat mencapai batas tanpa antre). Saat model dipilih langsung di komputer ini, cadangan Grup model yang berlaku.",
-        "hintOff": "Diatur ke 0% (nonaktif). Panggilan jarak jauh dan berbagi tidak diblokir dan dapat memakai seluruh kuota.",
-        "hintCustom": "Langsung memblokir panggilan jarak jauh & berbagi pada akun saat sisa ≤ {{percent}}% (langsung gagal tanpa antre atau coba ulang jika tidak ada cadangan). Saat model dipilih langsung di komputer ini, cadangan Grup model yang berlaku.",
+        "followRouting": "Ikuti tiap akun",
+        "followRoutingValue": "Ikuti tiap akun · {{percent}}%",
+        "hintFollowActive": "Memakai kuota yang dicadangkan tiap akun. Di sini bisa lebih ketat, tidak bisa lebih longgar.",
+        "hintFollowOff": "Memakai kuota yang dicadangkan tiap akun. Di sini bisa lebih ketat, tidak bisa lebih longgar.",
+        "hintOff": "Tidak ada cadangan tambahan di sini. Kuota yang dicadangkan tiap akun tetap berlaku.",
+        "hintCustom": "Panggilan jarak jauh dan berbagi berhenti memakai akun saat tersisa ≤ {{percent}}%. Jika akun mencadangkan lebih banyak, nilai akun yang berlaku.",
         "presetsAria": "Preset cadangan kuota berbagi"
       }
     },
@@ -30340,6 +30340,22 @@
       "provenance": "Diperkirakan secara lokal dari {{samples}} perubahan kuota (total {{delta}}%) memakai harga referensi API publik. Jumlah token aktual bergantung pada model dan rasio cache.",
       "provenanceCache": "Diperkirakan secara lokal dari {{samples}} perubahan kuota (total {{delta}}%, cache read {{cache}}%) memakai harga referensi API publik. Jumlah token aktual bergantung pada model dan rasio cache.",
       "warmingDetail": "Estimasi tampil setelah {{target}}% penggunaan kuota lokal kumulatif teramati di komputer ini."
+    },
+    "reserve": {
+      "menu": "Cadangan kuota",
+      "none": "Tanpa cadangan",
+      "custom": "Khusus…",
+      "customValue": "Khusus ({{percent}}%)",
+      "customTitle": "Berapa kuota yang harus dicadangkan {{name}}?",
+      "customHint": "Masukkan bilangan bulat 0–99. Yang dihitung kuota mingguan dan bulanan, bukan kuota 5 jam.",
+      "autoRelease": "Lepas bertahap dalam 24 jam terakhir sebelum reset",
+      "applyAll": "Terapkan ke semua akun penyedia ini",
+      "tag": "{{percent}}% dicadangkan",
+      "tagHint": "Saat kuota mingguan atau bulanannya tersisa {{percent}}%, pembagian otomatis, pekerjaan latar belakang, dan berbagi berhenti memakai akun ini. Untuk pesan yang Anda kirim sendiri, Cindy bertanya dulu.",
+      "held": "Akun ini hanya menyisakan kuota yang Anda cadangkan, dan tidak ada akun lain yang tersedia.",
+      "unreadable": "Sisa kuota akun ini belum bisa dibaca. Tidak ada yang dikirim demi menjaga cadangan Anda.",
+      "use": "Lanjutkan dengan kuota cadangan",
+      "useFailed": "Kuota cadangan tidak bisa dipakai. Jika tugas ini berjalan di komputer lain, perbarui Cindy di sana lalu coba lagi."
     }
   },
   "sessionNotify": {
@@ -30644,7 +30660,8 @@
         "increase": "Tambah 1%",
         "sliderAria": "Penggeser cadangan kuota minimum",
         "presetsAria": "Prasetel cepat cadangan kuota",
-        "scaleOff": "0% (Nonaktif)"
+        "scaleOff": "0% (Nonaktif)",
+        "moved": "Cadangan kini diatur di tiap akun; nilai lama ini berlaku sampai Anda menghapusnya"
       },
       "newRoute": "Buat mode baru",
       "newRouteName": "Mode baru",

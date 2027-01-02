@@ -10,6 +10,7 @@ export interface QuotaBarProps {
   usedPercent: number;
   showRemaining?: boolean;
   cycleRemainingPercent?: number | null;
+  reservedPercent?: number | null;
   'aria-valuetext'?: string;
   size?: 'regular' | 'mini';
   severity?: QuotaSeverity;
@@ -45,6 +46,7 @@ export function QuotaBar({
   usedPercent,
   showRemaining = false,
   cycleRemainingPercent = null,
+  reservedPercent = null,
   'aria-valuetext': ariaValueText,
   size = 'regular',
   severity: severityOverride,
@@ -59,6 +61,7 @@ export function QuotaBar({
       ? Math.min(100, Math.max(0, cycleRemainingPercent))
       : null;
   const showCycleLayer = clampedCycle !== null && clampedCycle > displayedPercent + 0.5;
+  const reserveLine = showRemaining && reservedPercent !== null ? clampPercent(reservedPercent) : 0;
   const severity = severityOverride ?? quotaSeverity(clampedPercent);
   const isMini = size === 'mini';
 
@@ -98,9 +101,27 @@ export function QuotaBar({
           'relative h-full rounded-full transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none',
           displayedPercent > 0 && (isMini ? 'min-w-[4px]' : 'min-w-[7px]'),
           QUOTA_FILL_COLOR_CLASSES[severity],
+          reserveLine > 0 && 'opacity-35',
         )}
         style={{ width: `${displayedPercent}%` }}
       />
+      {reserveLine > 0 && (
+        <>
+          {displayedPercent > reserveLine && (
+            <div
+              aria-hidden="true"
+              className={cn('absolute inset-y-0 rounded-r-full', QUOTA_FILL_COLOR_CLASSES[severity])}
+              style={{ left: `${reserveLine}%`, width: `${displayedPercent - reserveLine}%` }}
+            />
+          )}
+          <div
+            data-quota-reserve-layer={reserveLine}
+            aria-hidden="true"
+            className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-[var(--text-primary)]"
+            style={{ left: `${reserveLine}%` }}
+          />
+        </>
+      )}
     </div>
   );
 }

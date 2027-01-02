@@ -71,6 +71,7 @@ export interface InlineQueueSectionProps {
   onChangeModel?(): void;
   onDiagnose?(error: ErrorDiagnosisSource): void;
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
+  reserveOffer?: { message: string; onPress(): void } | null;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
 }
@@ -98,6 +99,7 @@ export function InlineQueueSection({
   onChangeModel,
   onDiagnose,
   modelGroupSwitchOffer,
+  reserveOffer,
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal,
 }: InlineQueueSectionProps) {
@@ -197,7 +199,7 @@ export function InlineQueueSection({
     ? unclassifiedAgentErrorI18nKey(projection.error, sessionSource)
     : null;
   const projectionError = projection.error
-    ? localizedAgentError
+    ? reserveOffer?.message ?? localizedAgentError
       ?? (projectionErrorKey
         ? modelPair + t(projectionErrorKey) + (versions ? '\n' + t('message.queue.remoteModelVersions', versions) : '')
         : (describeAgentAuthError(projection.error) ?? t(
@@ -257,8 +259,17 @@ export function InlineQueueSection({
       onPress={onSwitchModelAndRetry}
       testID="queue.inline.switchModelAndRetryButton"
     /> : null}
+    {reserveOffer && retryable ? <ErrorNoticeAction
+      primary
+      disabled={!!retryDisabledReason}
+      busy={busy}
+      hint={retryDisabledReason ?? undefined}
+      label={t('models.reserve.use')}
+      onPress={reserveOffer.onPress}
+      testID="queue.inline.useReserveButton"
+    /> : null}
     {retryable ? <ErrorNoticeAction
-      primary={!autoContinue && !modelGroupSwitchOffer && !queueErrorChangeModel}
+      primary={!autoContinue && !modelGroupSwitchOffer && !queueErrorChangeModel && !reserveOffer}
       disabled={!!retryDisabledReason}
       busy={busy}
       hint={retryDisabledReason ?? undefined}

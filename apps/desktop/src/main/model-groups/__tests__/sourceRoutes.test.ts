@@ -1314,9 +1314,22 @@ it('propagates autoReservePercent and manual source route reservePercent onto ex
     }],
   }, views);
   expect(out.sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
-  expect(childrenOf(out, 'auto:openai').every((child) => child.reservePercent === 15)).toBe(true);
+  expect(childrenOf(out, 'auto:openai').every((child) => child.reservePercent === undefined
+    && child.candidates.every((candidate) => candidate.reservePercent === 15))).toBe(true);
   expect(childrenOf(out, 'sr-manual').every((child) => child.reservePercent === 20)).toBe(true);
   expect(modelGroupsConfigForRemote(out, { includeSourceRoutes: true }).sourceRoutes?.find((r) => r.id === 'auto:openai')?.reservePercent).toBe(15);
+});
+
+it('leaves the provider reserve saved earlier to accounts that have their own setting', () => {
+  const views = [
+    view('openai', 'OpenAI', 'codex', ['gpt-6.2'], { logoKind: 'openai', subscriptionAccountPool: true }),
+    view('openai-work', 'OpenAI Work', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+  ];
+  const out = effective({ routes: [], autoReservePercent: { 'auto:openai': 15 } }, views);
+  const reserveOf = (providerId: string) => childrenOf(out, 'auto:openai').flatMap((child) => child.candidates)
+    .filter((candidate) => candidate.providerId === providerId).map((candidate) => candidate.reservePercent);
+  expect(new Set(reserveOf('openai'))).toEqual(new Set([undefined]));
+  expect(new Set(reserveOf('openai-work'))).toEqual(new Set([15]));
 });
 
 it('applies autoEffort to an automatic provider route and its expanded models, and keeps explicit task effort above it', async () => {

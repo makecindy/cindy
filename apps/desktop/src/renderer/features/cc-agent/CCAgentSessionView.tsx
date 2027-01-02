@@ -77,6 +77,7 @@ import { MainChatDecisionReminder } from '@/features/bots/MainChatDecisionRemind
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
 import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
+import { canUseReservedQuota, grantReservedQuota } from './reservedQuotaGrant';
 import {
   findPluginEngine,
   requestPluginEnginesRefresh,
@@ -6225,6 +6226,10 @@ function CCAgentSessionContent({
     });
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, requestRecovery, retryLastError, t]);
 
+  const releaseReservedQuota = sessionId && session?.id === sessionId && !readOnly && !isSharedTaskPeer(remoteDeviceId)
+    && canUseReservedQuota({ remoteDeviceId, agentDeviceId: session.agentDeviceId })
+    ? () => grantReservedQuota(sessionId, { remoteDeviceId, agentDeviceId: session.agentDeviceId }) : undefined;
+
   const reroutedFailedTurn = activeTurnRecovery && session?.id === sessionId
     && isReroutedSwitch(storedAgentSwitchIntent, session);
 
@@ -7307,6 +7312,7 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <ErrorTailErrorBanner
+                  onUseReservedQuota={releaseReservedQuota}
                   failureId={toolFailureId}
                   pendingModelSwitch={pendingToolModel}
                   onReselectFailedModel={reselectFailedModel}
@@ -7403,6 +7409,7 @@ function CCAgentSessionContent({
 
             {showLiveErrorBanner && (
               <ErrorBanner
+                onUseReservedQuota={releaseReservedQuota}
                 onReselectFailedModel={reselectFailedModel}
                 onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleLiveSwitchModelAndRetry : undefined}
                 modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}

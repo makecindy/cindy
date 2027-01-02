@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { poolParityUsage } from '../../../../../desktop/src/main/subscription-accounts/__tests__/poolSchedulingParity.ts';
 import type { SubscriptionPoolConfig } from '../../../../../desktop/src/shared/subscriptionAccounts.ts';
+import { grantReserveForRequest, revokeReserveGrant } from '../../../../../desktop/src/main/subscription-accounts/reserveGrantCore.ts';
 import type { HostBoundReserveBinding } from './boundReserveCore.ts';
 import { createHostPoolSchedulingSources, type HostPoolAccountFacts } from './poolSchedulingSourcesCore.ts';
 
@@ -23,6 +24,7 @@ function harness() {
     onFacts: undefined as undefined | (() => void),
     failFacts: false,
     skipCheck: false,
+    weekly: false,
   };
   const sources = createHostPoolSchedulingSources({
     owner: () => state.owner,
@@ -45,6 +47,8 @@ function harness() {
       const used = state.used.get(accountId);
       if (used === undefined) return null;
       if (!state.authenticated) return { authenticated: false, usage: poolParityUsage(provider, { id: accountId, usedPercent: used, models: [] } as never, NOW) };
+      if (state.weekly) return { authenticated: true, accountKey: accountId, usage: { claudeUsage: { updatedAt: NOW, fiveHour: null, scoped: [],
+        sevenDay: { utilization: used ?? 0, resetsAt: NOW / 1000 + 72 * 3600 } } } as HostPoolAccountFacts['usage'] };
       return { authenticated: true, accountKey: accountId, usage: poolParityUsage(provider, { id: accountId, usedPercent: used, models: [] } as never, NOW) };
     },
     cooling: () => [],
@@ -67,11 +71,23 @@ test('the reserve verdict follows the bound account window and treats the reserv
   assert.equal(await read('anthropic', 'claude-sonnet-5', 9), false);
   assert.equal(await read('anthropic', 'claude-sonnet-5', 11), true);
   state.used.set('a', 100);
-  assert.equal(await read('anthropic', 'claude-sonnet-5', 0), true);
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 0), undefined, 'a used-up account without a reserve is not held by one');
   state.used.set('a', null);
   assert.equal(await read('anthropic', 'claude-sonnet-5', 10), true);
   assert.deepEqual([...new Set(state.reads)], ['anthropic:a']);
-  assert.deepEqual(state.seenReserves, [10, 9, 11, 0, 10]);
+  assert.deepEqual(state.seenReserves, [10, 9, 11, 10]);
+});
+
+test('the account reserve applies without any limit from the caller, and opens for the task the user allowed', async t => {
+  const { state, read } = harness();
+  state.pool = { ...state.pool, accounts: state.pool.accounts.map(account => ({ ...account, reservePercent: 20 })) } as SubscriptionPoolConfig;
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 0), false, 'the 5-hour window does not count');
+  state.weekly = true;
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 0), true);
+  t.after(() => revokeReserveGrant('t1'));
+  grantReserveForRequest('t1');
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 0), undefined);
+  assert.equal(await read('anthropic', 'claude-sonnet-5', 30), false);
 });
 
 test('the other pool member never decides the bound verdict', async () => {

@@ -31,7 +31,7 @@ const SUBSCRIPTION_ACTIONS = [
   'configure',
 ] as const;
 
-const SUBSCRIPTION_REQUEST: HostIpcSchema = {
+const SUBSCRIPTION_REQUEST = {
   type: 'object',
   properties: {
     action: { type: 'string', enum: SUBSCRIPTION_ACTIONS },
@@ -59,6 +59,16 @@ const SUBSCRIPTION_REQUEST: HostIpcSchema = {
     weight: { type: 'number', integer: true, optional: true },
     label: { type: 'string', maxLength: 64, nullable: true, optional: true },
     receipt: optionalString(36),
+  },
+} as const satisfies HostIpcSchema;
+
+const SUBSCRIPTION_REQUEST_V2: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    ...SUBSCRIPTION_REQUEST.properties,
+    action: { type: 'string', enum: [...SUBSCRIPTION_ACTIONS, 'use-reserve'] },
+    reservePercent: { type: 'number', integer: true, optional: true },
+    reserveUntilReset: { type: 'boolean', optional: true },
   },
 };
 
@@ -103,7 +113,7 @@ const USAGE_VIEW: HostIpcSchema = {
   },
 };
 
-const POOL_VIEW: HostIpcSchema = {
+const POOL_VIEW = {
   type: 'object',
   properties: {
     providerId: bounded(300),
@@ -124,6 +134,16 @@ const POOL_VIEW: HostIpcSchema = {
       },
     },
   },
+} as const satisfies HostIpcSchema;
+
+const POOL_VIEW_V2: HostIpcSchema = {
+  type: 'object',
+  properties: { ...POOL_VIEW.properties, accountReserve: { type: 'boolean', literal: true, optional: true } },
+};
+
+const RESERVE_GRANT: HostIpcSchema = {
+  type: 'object',
+  properties: { granted: { type: 'boolean', literal: true }, untilMs: { type: 'number' } },
 };
 
 export const MAKER_SUBSCRIPTION_ACCOUNTS_IPC: readonly HostIpcEntry[] = [
@@ -135,5 +155,14 @@ export const MAKER_SUBSCRIPTION_ACCOUNTS_IPC: readonly HostIpcEntry[] = [
     sender: 'trusted-app-renderer',
     params: [SUBSCRIPTION_REQUEST],
     result: { type: 'oneOf', variants: [SESSION_VIEW, USAGE_VIEW, POOL_VIEW] },
+  },
+  {
+    channel: 'maker:subscription-accounts:v2',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'read',
+    sender: 'trusted-app-renderer',
+    params: [SUBSCRIPTION_REQUEST_V2],
+    result: { type: 'oneOf', variants: [SESSION_VIEW, USAGE_VIEW, POOL_VIEW_V2, RESERVE_GRANT] },
   },
 ];
