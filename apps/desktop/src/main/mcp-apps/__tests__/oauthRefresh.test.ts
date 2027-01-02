@@ -84,12 +84,17 @@ it.each([
   }
 });
 
-type MovedTokenEndpoint = { newEndpointError?: { status: number; error: string }; advertiseMoved: boolean };
+type MovedTokenEndpoint = {
+  newEndpointError?: { status: number; error: string };
+  advertiseMoved: boolean;
+  equivalentSpelling?: (origin: string) => string;
+};
 
-async function startMovedTokenEndpointServer({ newEndpointError, advertiseMoved }: MovedTokenEndpoint) {
+async function startMovedTokenEndpointServer({ newEndpointError, advertiseMoved, equivalentSpelling }: MovedTokenEndpoint) {
   let origin = '';
   let tokenPath = '/token-old';
   let oldEndpointBroken = false;
+  let spellTokenEndpointEquivalently = false;
   const refreshCalls: string[] = [];
   const server = createServer(async (req, res) => {
     let body = '';
@@ -100,7 +105,8 @@ async function startMovedTokenEndpointServer({ newEndpointError, advertiseMoved 
     };
     if (req.url === '/metadata') return json({ resource: origin + '/mcp', authorization_servers: [origin] });
     if (req.url === '/.well-known/oauth-authorization-server') return json({
-      issuer: origin, authorization_endpoint: origin + '/authorize', token_endpoint: origin + tokenPath,
+      issuer: origin, authorization_endpoint: origin + '/authorize',
+      token_endpoint: spellTokenEndpointEquivalently && equivalentSpelling ? equivalentSpelling(origin) : origin + tokenPath,
       registration_endpoint: origin + '/register', response_types_supported: ['code'],
       code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'],
     });
@@ -152,6 +158,7 @@ async function startMovedTokenEndpointServer({ newEndpointError, advertiseMoved 
     async expireAfterProviderMovedTokenEndpoint() {
       now += 3601_000;
       oldEndpointBroken = true;
+      spellTokenEndpointEquivalently = true;
       if (advertiseMoved) tokenPath = '/token-new';
     },
     async close() {
@@ -177,6 +184,23 @@ it('rediscovers the authorization server metadata once and renews on the moved t
 
 it('keeps treating the failure as temporary and retries only once when rediscovery finds the same token endpoint', async () => {
   const fixture = await startMovedTokenEndpointServer({ advertiseMoved: false });
+  try {
+    await fixture.connection.authorize();
+    const before = fixture.saved();
+    await fixture.expireAfterProviderMovedTokenEndpoint();
+    await expect(fixture.connection.tools()).rejects.toThrow();
+    expect(fixture.refreshCalls).toEqual(['/token-old']);
+    expect(fixture.saved()).toBe(before);
+  } finally {
+    await fixture.close();
+  }
+});
+
+it.each([
+  { spelling: 'a shorthand IPv4 host', equivalentSpelling: (origin: string) => origin.replace('127.0.0.1', '127.1') + '/token-old' },
+  { spelling: 'dot segments in the path', equivalentSpelling: (origin: string) => origin + '/./token-old' },
+])('does not retry when rediscovery only changes the spelling of the token endpoint with $spelling', async ({ equivalentSpelling }) => {
+  const fixture = await startMovedTokenEndpointServer({ advertiseMoved: false, equivalentSpelling });
   try {
     await fixture.connection.authorize();
     const before = fixture.saved();

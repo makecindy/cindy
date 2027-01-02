@@ -211,12 +211,20 @@ function isTransientRefreshFailure(error: unknown): boolean {
 }
 
 const renewing = new WeakMap<object, { raw: string; promise: Promise<void> }>();
+function sameEndpoint(first: string, second: string): boolean {
+  try {
+    return new URL(first).href === new URL(second).href;
+  } catch {
+    return false;
+  }
+}
+
 async function rediscoverMovedTokenEndpoint(server: URL, grant: Grant, signal?: AbortSignal) {
   try {
     const issuer = grant.metadata.issuer;
     const metadata = await discoverAuthorizationServerMetadata(issuer, { fetchFn: guardedFetch(server, signal) });
     requireValidAuthorizationServerMetadata(server, issuer, metadata);
-    return metadata.token_endpoint === grant.metadata.token_endpoint ? undefined : metadata;
+    return sameEndpoint(metadata.token_endpoint, grant.metadata.token_endpoint) ? undefined : metadata;
   } catch (error) {
     if (isStoppedError(error, signal)) throw error;
     return undefined;
