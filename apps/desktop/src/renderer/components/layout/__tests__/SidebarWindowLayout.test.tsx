@@ -17,6 +17,7 @@ vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell
   return <div>Plugin page</div>;
 } }));
 vi.mock('@/features/right-sidebar/globalTabs', () => ({
+  captureSidebarSelection: () => () => true,
   getGlobalTabs: () => [
     { id: 'legacy-panel', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'panel' } },
     { id: 'legacy-main', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'main' } },

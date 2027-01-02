@@ -36,6 +36,7 @@ vi.mock('@/hooks/useLocale', () => ({ useLocale: () => ({ setDisplayLocale() {} 
 vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => null }));
 vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost: () => null }));
 vi.mock('@/features/right-sidebar/globalTabs', () => ({
+  captureSidebarSelection: () => () => true,
   getGlobalTabs: () => [],
   setActiveSidebarSessionId: vi.fn(),
   requestRevealSessionTab: vi.fn(),

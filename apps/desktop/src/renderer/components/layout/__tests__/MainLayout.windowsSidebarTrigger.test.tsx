@@ -1380,7 +1380,9 @@ it('preserves a newer global selection made while waiting for the attached toggl
     await act(async () => { setActiveGlobalTabId(secondPinnedId); });
     await act(async () => { route.resolve('attached'); });
     await waitFor(() => expect(api.rightSidebarWindow.sendCommand).toHaveBeenCalledOnce());
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
     expect(revealed).not.toHaveBeenCalled();
     expect(getBucket(sessionId).tabs.some((tab) => tab.id === reviewTab.id)).toBe(true);
     expect(getActiveGlobalTabId()).toBe(secondPinnedId);
@@ -1433,8 +1435,8 @@ it('reveals a merged-back session tab over a restored same-group global plugin t
       setActiveGlobalTabId(null);
       setActiveGlobalTabId(secondPinnedId);
       refreshDeferred.resolve();
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
     });
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
     expect(refreshSpy).toHaveBeenCalledWith(sessionId, { forceTabIds: [terminalId] });
     expect(revealed).not.toHaveBeenCalled();
     expect(getActiveGlobalTabId()).toBe(secondPinnedId);
