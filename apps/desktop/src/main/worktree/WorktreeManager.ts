@@ -2652,8 +2652,12 @@ export async function removeWorktreeForSession(
       } catch { return false; }
     } };
   }
+  options.assertWriteAllowed?.();
   const prepared = store.get(sessionId);
-  if (prepared && (!options.canRemove || await options.canRemove())) await removeWorktreeDependencyPrep(prepared.path);
+  if (prepared && (!options.canRemove || await options.canRemove())) {
+    options.assertWriteAllowed?.();
+    await removeWorktreeDependencyPrep(prepared.path);
+  }
   if (!options.preserveDirty && !store.get(sessionId)?.pendingCommit) {
     const meta = store.get(sessionId);
     if (!meta) return;
@@ -2670,8 +2674,9 @@ export async function removeWorktreeForSession(
   const run = previous
     .catch(() => undefined)
     .then(async () => {
-      const meta = store.get(sessionId);
-      if (meta) await withWorktreeResourceLock(meta.path, () => removeWorktreeForSessionInner(sessionId, options));
+      options.assertWriteAllowed?.();
+      const meta = readAfterWait(sessionId, options);
+      if (meta) await withWorktreeResourceLock(meta.path, () => removeWorktreeForSessionInner(sessionId, options), undefined, options.assertWriteAllowed);
     });
   removeWorktreeQueues.set(sessionId, run);
   try {
@@ -3029,6 +3034,7 @@ async function removeWorktreeForSessionInner(
     }
 
     try {
+      assertWrite?.();
       const removeArgs = useMultibox
         ? buildMultiboxRemoveArgs(removalPath)
         : useIncompleteCheckoutForce
@@ -3036,6 +3042,7 @@ async function removeWorktreeForSessionInner(
           : ['worktree', 'remove', removalPath];
       if (useMultibox) {
         await reapAbandonedWorktreeRuntimeLeases(removalPath, assertWrite);
+        assertWrite?.();
         await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
       } else {
         await gitExec(removeArgs, meta.baseRepo);
