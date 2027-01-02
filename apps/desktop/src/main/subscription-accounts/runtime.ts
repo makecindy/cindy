@@ -33,7 +33,7 @@ import {
 import { applyRouteWeightStep, pickRouteMember, routeMembersFull, routeSchedulingCandidates, type RouteWeightStep, type SchedulableMember } from '../provider-group/scheduler.js';
 import { accountReservePatch, type QuotaReserve } from '../../shared/accountReserve.js';
 import { concurrencyLimitPatch, effectiveConcurrencyLimit } from '../../shared/providerGroup.js';
-import { accountReserveView, subscriptionAccountReserve } from './accountReserve.js';
+import { accountReserveView, grantedReserve, subscriptionAccountReserve } from './accountReserve.js';
 import { DEFAULT_ROUTE_STRATEGY } from '../../shared/routeStrategy.js';
 import {
   FIVE_HOURS_MS,
@@ -4030,7 +4030,8 @@ export async function acquireSubscriptionAccount(
     throw new Error('No subscription account is available');
   const pool = readPool(provider);
   if (!pool) return null;
-  const reserveFor = (accountId: string): QuotaReserve => control || options.useReserve ? { percent: 0 }
+  const reserveFor = (accountId: string): QuotaReserve => control ? { percent: 0 }
+    : options.useReserve ? grantedReserve(options.reservePercent)
     : subscriptionAccountReserve(provider, accountId, options.reservePercent);
   const state = currentRuntime();
   const agent = options.agent ?? (model?.startsWith('chatgpt/') ? 'pi' : 'codex');

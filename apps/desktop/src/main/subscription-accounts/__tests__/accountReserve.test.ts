@@ -39,6 +39,16 @@ describe('reserve of one account', () => {
     expect(accountReserveOf({ reservePercent: 20 }, 'anthropic', 0, 'task-2').percent).toBe(20);
     expect(accountReserveOf({ reservePercent: 20 }, 'anthropic').percent).toBe(20);
   });
+
+  it('waives only the account reserve for the allowed task and keeps every explicit floor', () => {
+    h.inherited = 15;
+    grantReserveForRequest('task-1');
+    expect(accountReserveOf({ reservePercent: 20 }, 'anthropic', 0, 'task-1')).toEqual({ percent: 0 });
+    expect(accountReserveOf({}, 'anthropic', 0, 'task-1')).toEqual({ percent: 0 });
+    expect(accountReserveOf({ reservePercent: 20 }, 'anthropic', 30, 'task-1')).toEqual({ percent: 30, always: 30 });
+    expect(accountReserveOf({ reservePercent: 0 }, 'anthropic', 15, 'task-1')).toEqual({ percent: 15, always: 15 });
+    expect(accountReserveOf({ reservePercent: 20 }, 'anthropic', 30, 'task-2')).toEqual({ percent: 30, always: 30 });
+  });
 });
 
 describe('permission to use the reserve', () => {

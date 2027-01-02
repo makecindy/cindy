@@ -89,7 +89,7 @@ import {
   type SchedulableMember,
 } from '../provider-group/scheduler.js';
 import { PROVIDER_GROUP_USAGE_MAX_AGE_MS, quotaWindowsScheduleState, scheduleAfterReserve } from '../provider-group/usage.js';
-import { accountReserveOf, accountReserveView } from '../subscription-accounts/accountReserve.js';
+import { accountReserveOf, accountReserveView, grantedReserve } from '../subscription-accounts/accountReserve.js';
 import { accountReservePatch, reservedWindow, type QuotaReserve, type ReserveWindow } from '../../shared/accountReserve.js';
 import { poolReserveHoldError, type PoolReserveHold } from '../subscription-accounts/poolSchedulingCore.js';
 import {
@@ -1721,7 +1721,7 @@ export async function acquirePluginEngineAccount(
   const selectionSuffix = binding ? accountSuffix(pool, binding.accountId) : ref.suffix;
   const selectionProvider = pluginEngineProviderId(engineKey, selectionSuffix);
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
-  const reserveFor = (accountId: string): QuotaReserve => options.useReserve ? { percent: 0 }
+  const reserveFor = (accountId: string): QuotaReserve => options.useReserve ? grantedReserve(options.reservePercent)
     : pluginAccountReserve(engineKey, accountId, options.reservePercent);
   const canReserveRebind = options.resuming === false && !!binding && !routedAccountId && reserveFor(binding.accountId).percent > 0;
   const rebind = options.resuming === false && !!binding

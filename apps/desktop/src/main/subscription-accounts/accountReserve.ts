@@ -5,12 +5,14 @@ import { isReserveGranted } from './reserveGrantCore.js';
 import { accountProviderId } from './placement.js';
 import { readPool } from './store.js';
 
-const NO_RESERVE: QuotaReserve = { percent: 0 };
+export function grantedReserve(requested = 0): QuotaReserve {
+  return requested > 0 ? { percent: requested, always: requested } : { percent: 0 };
+}
 
 export function accountReserveOf(
   account: AccountReserveSetting | undefined, providerId: string, requested = 0, taskId?: string | null,
 ): QuotaReserve {
-  if (isReserveGranted(taskId)) return NO_RESERVE;
+  if (isReserveGranted(taskId)) return grantedReserve(requested);
   const own = account?.reservePercent !== undefined;
   const inherited = own ? 0 : readInheritedAutoReservePercent(providerId);
   return combineReserve(account, inherited, Math.max(requested, inherited));
