@@ -248,9 +248,12 @@ export function createHostThreadIndex(ports: {
     };
     const isTopicMode = s.room.chat_mode === 'topic';
     const isStandaloneTopicRoot = (m: Message) =>
-      !m.threadRootId && !m.deleted && m.origin !== 'system'
+      !m.threadRootId && !m.deleted && m.origin !== 'system' && m.origin !== 'integration'
       && !readBotGroupThreadShareCard(m)
-      && !m.content.some(block => block.type === 'card' && block.namespace === 'cindy.plan');
+      && !m.content.some(block =>
+        block.type === 'card'
+        && (block.namespace === 'cindy.plan' || block.namespace === 'cindy.group-notice' || block.namespace === 'cindy.local-history'),
+      );
     for (const m of known) {
       if (m.threadRootId) {
         if (m.deleted) {
@@ -316,7 +319,8 @@ export function createHostThreadIndex(ports: {
       const liveReplies = repliesByRoot.get(rootId);
       const liveCount = liveReplies?.size ?? 0;
       const cached = cachedEntries[rootId];
-      const hasReplyHint = root ? (readSeqByRoot.get(rootId) ?? 0n) > BigInt(root.seq) : priorityRootIds.has(rootId);
+      const hasReplyHint = followed.has(rootId)
+        || (root ? (readSeqByRoot.get(rootId) ?? 0n) > BigInt(root.seq) : priorityRootIds.has(rootId));
       if (root && (root.replyCount ?? 0) === 0 && liveCount === 0 && !hasReplyHint && (!cached || (!cached.dirty && cached.summary.replyCount === 0))) return false;
       if (cached?.dirty) return true;
       if (cached && cached.summary.replyCount > 0 && !cached.summary.lastReply) return true;
@@ -418,7 +422,7 @@ export function createHostThreadIndex(ports: {
           : replies.length;
       const summary: BotGroupThreadSummary = {
         rootId, rootAuthorName, rootAuthorBotId,
-        ...(root?.locked || (!root && cached?.summary.locked) ? { locked: true } : {}),
+        ...(root ? { locked: Boolean(root.locked) } : cached?.summary.locked !== undefined ? { locked: cached.summary.locked } : {}),
         rootText: root ? (rootPlainText || rootFallback?.text || '') : (cached?.summary.rootText ?? ''),
         ...(rootKind ? { rootKind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
