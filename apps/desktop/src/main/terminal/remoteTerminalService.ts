@@ -333,10 +333,13 @@ export class RemoteTerminalHostService {
     for (const s of this.sessions.values()) {
       if (s.controllerDeviceId === controllerDeviceId) controllerCount += 1;
     }
+    let pendingOnlyTotal = 0;
     for (const p of this.pendingOpens.values()) {
+      if (this.sessions.has(p.sessionId)) continue;
+      pendingOnlyTotal += 1;
       if (p.controllerDeviceId === controllerDeviceId) controllerCount += 1;
     }
-    const totalCount = this.sessions.size + this.pendingOpens.size;
+    const totalCount = this.sessions.size + pendingOnlyTotal;
     if (
       controllerCount >= this.maxSessionsPerController ||
       totalCount >= this.maxSessionsTotal

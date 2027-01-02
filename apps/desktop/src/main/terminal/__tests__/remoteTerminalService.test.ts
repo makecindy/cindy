@@ -682,4 +682,41 @@ describe('RemoteTerminalHostService', () => {
     await expect(reattachOpen).rejects.toThrow('REMOTE_TERMINAL_SPAWN_FAILED');
     expect(concurrentService.activeSessionCount()).toBe(0);
   });
+
+  it('counts PID-0 starting sessions only once toward controller and total session quotas', async () => {
+    vi.useRealTimers();
+    const harness = createFakePtyHarness();
+    const spawnedPtys: Array<ReturnType<typeof harness.spawn>> = [];
+    const spawn = vi.fn((command: string, args: string[], opts: { cols?: number; rows?: number }) => {
+      const pty = harness.spawn(command, args, opts);
+      (pty as { pid: number }).pid = 0;
+      spawnedPtys.push(pty);
+      return pty;
+    });
+    const service = new RemoteTerminalHostService({
+      terminalService: new HostTerminalService({ spawn }),
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+      maxSessionsPerController: 3,
+      maxSessionsTotal: 3,
+    });
+
+    const p1 = service.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-pid0-1' }, () => {});
+    const p2 = service.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-pid0-2' }, () => {});
+    await vi.waitFor(() => expect(spawnedPtys).toHaveLength(2));
+
+    const p3 = service.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-pid0-3' }, () => {});
+    await vi.waitFor(() => expect(spawnedPtys).toHaveLength(3));
+
+    await expect(
+      service.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-pid0-4' }, () => {}),
+    ).rejects.toThrow('REMOTE_TERMINAL_LIMIT');
+
+    spawnedPtys.forEach((pty, index) => {
+      (pty as { pid: number }).pid = 100 + index;
+    });
+    const replies = (await Promise.all([p1, p2, p3])) as RemoteTerminalOpenReply[];
+    expect(replies.map((r) => r.sessionId)).toEqual(['sess-pid0-1', 'sess-pid0-2', 'sess-pid0-3']);
+    service.closeAll('closed');
+  });
 });
