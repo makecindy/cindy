@@ -221,6 +221,7 @@ function setupHarness(
 
   return { caseDir, home: suiteHome, appData, profileDir, ownerOrigin, guestOrigin, invoke, reply,
     failWorktreeLookup: (message: string) => { worktreeFailure = message; },
+    setWorkingDir: (dir: string) => { sql.prepare('UPDATE sessions SET working_dir = ?, project_dir = ? WHERE id = ?').run(dir, dir, 'task'); },
     setWorktreePath: (dir: string) => { sql.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(dir, 'task'); } };
 }
 
@@ -1244,6 +1245,91 @@ test('guest replies keep fixed messages, the size limit and results as they are'
     { ok: false, message: '[NOT_FOUND] Git review could not be read' });
 });
 
+test('guest review hides a sensitive directory moved into the shared repo and replaced by a symlink while Host is running', async (t) => {
+  const MOVED_SSH_SECRET = 'MOVED_SSH_RUNTIME_SECRET_77';
+  const MOVED_SSH_STAGED = 'MOVED_SSH_STAGED_SECRET_78';
+  const VISIBLE_APP_CHANGE = 'VISIBLE_NORMAL_REPO_CHANGE_OK';
+  const VISIBLE_SIBLING_CHANGE = 'VISIBLE_SIBLING_README_OK';
+
+  let repoDir = '';
+  const f = setupHarness(t, ({ caseDir, home }) => {
+    const repo = path.join(caseDir, 'moved-sensitive-repo');
+    repoDir = repo;
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'export const v = 1;\n');
+    writeFile(path.join(repo, 'notes', 'ssh-readme.md'), 'seed\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+    writeFile(path.join(repo, 'app.ts'), `export const v = '${VISIBLE_APP_CHANGE}';\n`);
+    writeFile(path.join(repo, 'notes', 'ssh-readme.md'), `seed\n${VISIBLE_SIBLING_CHANGE}\n`);
+
+    writeFile(path.join(home, '.ssh', 'config'), `Host prod\n# ${MOVED_SSH_SECRET}\n`);
+    writeFile(path.join(home, '.ssh', 'id_ed25519'), `${MOVED_SSH_STAGED}\n`);
+    return { workingDir: repo, projectDir: repo };
+  });
+
+  const initialGuest = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.guestOrigin);
+  assert.deepEqual(initialGuest.status?.files.map(file => file.path).sort(), ['app.ts', 'notes/ssh-readme.md']);
+
+  const sshPath = path.join(f.home, '.ssh');
+  const movedSsh = path.join(repoDir, 'moved-ssh');
+  fs.renameSync(sshPath, movedSsh);
+  fs.symlinkSync(movedSsh, sshPath, 'junction');
+  t.after(() => {
+    fs.rmSync(sshPath, { recursive: true, force: true });
+    if (fs.existsSync(movedSsh)) fs.renameSync(movedSsh, sshPath);
+  });
+  git(repoDir, 'add', 'moved-ssh/id_ed25519');
+
+  const ownerData = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.ownerOrigin);
+  assert.ok(ownerData.status);
+  const ownerPaths = ownerData.status.files.map(file => file.path);
+  assert.ok(ownerPaths.includes('app.ts'));
+  assert.ok(ownerPaths.includes('notes/ssh-readme.md'));
+  assert.ok(ownerPaths.includes('moved-ssh/config'));
+  assert.ok(ownerPaths.includes('moved-ssh/id_ed25519'));
+
+  const guestData = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.guestOrigin);
+  assert.ok(guestData.status);
+  assert.deepEqual(guestData.status.files.map(file => file.path).sort(), ['app.ts', 'notes/ssh-readme.md']);
+  assert.equal(guestData.status.stagedCount, 0);
+  assert.equal(guestData.status.unstagedCount, 2);
+  assert.equal(guestData.status.untrackedCount, 0);
+  assert.equal(guestData.summary.totalFiles, 2);
+  const serialized = JSON.stringify(guestData);
+  assert.equal(serialized.includes(MOVED_SSH_SECRET), false, 'get leaked moved .ssh/config secret');
+  assert.equal(serialized.includes(MOVED_SSH_STAGED), false, 'get leaked moved .ssh/id_ed25519 secret');
+  assert.equal(serialized.includes(VISIBLE_APP_CHANGE), true);
+  assert.equal(serialized.includes(VISIBLE_SIBLING_CHANGE), true);
+
+  for (const request of [
+    { source: 'unstaged', path: 'moved-ssh/config' },
+    { source: 'staged', path: 'moved-ssh/id_ed25519' },
+  ] as const) {
+    const blocked = await f.invoke<ReviewFileDiffData>(
+      'file-diff',
+      { sessionId: 'task', ...request },
+      f.guestOrigin,
+    );
+    assert.equal(blocked.diff, null, `expected diff to be null for ${JSON.stringify(request)}`);
+    assert.equal(JSON.stringify(blocked).includes(MOVED_SSH_SECRET), false);
+    assert.equal(JSON.stringify(blocked).includes(MOVED_SSH_STAGED), false);
+  }
+
+  for (const [relPath, marker] of [
+    ['app.ts', VISIBLE_APP_CHANGE],
+    ['notes/ssh-readme.md', VISIBLE_SIBLING_CHANGE],
+  ] as const) {
+    const visibleDiff = await f.invoke<ReviewFileDiffData>(
+      'file-diff',
+      { sessionId: 'task', source: 'unstaged', path: relPath },
+      f.guestOrigin,
+    );
+    assert.ok(visibleDiff.diff);
+    assert.equal(visibleDiff.diff.rawPatch.includes(marker), true);
+  }
+});
+
 function fieldsContaining(value: unknown, needle: string, at = ''): string[] {
   if (typeof value === 'string') return value.includes(needle) ? [at] : [];
   if (Array.isArray(value)) return [...new Set(value.flatMap(item => fieldsContaining(item, needle, `${at}[]`)))];
@@ -1252,6 +1338,34 @@ function fieldsContaining(value: unknown, needle: string, at = ''): string[] {
 }
 
 const LOCAL_SCOPE_FIELDS = ['workdir', 'worktreePath', 'workingDir', 'repoRoot', 'resolutionChain[].path'];
+
+test('a guest who picks another repository of the folder is refused with the same general message', async (t) => {
+  let beta = '';
+  const f = setupHarness(t, ({ caseDir, home }) => {
+    const folder = path.join(caseDir, 'two-repositories');
+    beta = path.join(folder, 'beta');
+    for (const repo of [path.join(folder, 'alpha'), beta]) {
+      initRepo(repo);
+      writeFile(path.join(repo, 'readme.md'), 'one\n');
+    }
+    writeFile(path.join(beta, 'keys', 'config'), 'Host synthetic\n');
+    fs.symlinkSync(path.join(beta, 'keys'), path.join(home, '.ssh'), 'junction');
+    return { workingDir: folder, projectDir: folder };
+  });
+  const reads = [['get', {}], ['file-diff', { source: 'unstaged', path: 'keys/config' }], ['file-diff', { source: 'unstaged', path: 'readme.md' }]] as const;
+  for (const [op, more] of reads) {
+    const payload = { sessionId: 'task', ...more, repoPath: 'beta' };
+    await assert.rejects(f.reply(op, payload, f.guestOrigin), { message: '[PRECONDITION_FAILED] Git review could not be read' });
+    await assert.rejects(f.reply(op, payload, f.ownerOrigin),
+      { message: '[PRECONDITION_FAILED] Repository selection is unavailable for remote or shared task review' });
+  }
+
+  f.setWorkingDir(beta);
+  const listed = async (origin: DeviceLinkInvokeContext) =>
+    (await f.invoke<ReviewData>('get', { sessionId: 'task' }, origin)).status?.files.map(file => file.path).sort();
+  assert.deepEqual(await listed(f.ownerOrigin), ['keys/config', 'readme.md']);
+  assert.deepEqual(await listed(f.guestOrigin), ['readme.md']);
+});
 
 test('guest review results keep only the scope fields the guest page needs while owner results are unchanged', async (t) => {
   const f = setupHarness(t, ({ caseDir }) => {
