@@ -50,6 +50,12 @@ const state = vi.hoisted(() => ({
   importRejects: null as string | null,
   siblingRunning: false,
   noSpace: false,
+  noSpaceTimes: 0,
+  queueQuietMs: 60_000,
+  missingTranscript: false,
+  sentAsText: false,
+  arrivalNote: undefined as string | undefined,
+  packedFiles: vi.fn(),
   restoresFail: false,
   exportMedia: { mediaMissing: 0, mediaDropped: 0 },
   sharingLatest: [] as Array<{
@@ -77,6 +83,7 @@ const state = vi.hoisted(() => ({
   copyOnlyTarget: false,
   oldTargetNoAcp: false,
   noAnyModelTarget: false,
+  noPartialMoveTarget: false,
   providers: new Map<string, ProviderView[]>(),
   deviceReads: [] as string[],
   unreadableDevice: '' as string,
@@ -133,6 +140,10 @@ vi.mock('../resources', async (original) => {
     ...actual,
     assertDiskCapacity: async (allocations: Parameters<typeof actual.assertDiskCapacity>[0]) => {
       if (state.noSpace && device() === 'B') throw new Error('MIGRATION_NO_SPACE');
+      if (state.noSpaceTimes > 0 && device() === 'B') {
+        state.noSpaceTimes--;
+        throw new Error('MIGRATION_NO_SPACE');
+      }
       return actual.assertDiskCapacity(allocations);
     },
   };
@@ -145,7 +156,9 @@ function packagedFidelity() {
   const members = ['fork', ...state.workers]
     .map((id) => rows?.get(id))
     .filter((row): row is Record<string, unknown> => Boolean(row));
-  const withTranscript = members.filter((row) => row.agentKind !== 'acp' && !row.agentDeviceId);
+  const withTranscript = members.filter(
+    (row) => row.agentKind !== 'acp' && !row.agentDeviceId && !state.sentAsText,
+  );
   if (withTranscript.length === members.length) return 'full';
   return withTranscript.length ? 'partial' : 'db-only';
 }
@@ -211,7 +224,11 @@ vi.mock('../../device-link', () => ({
     if (state.oldTarget && args[0].action === 'caps') delete result.externalTranscripts;
     if (state.copyOnlyTarget && args[0].action === 'caps') delete result.taskMove;
     if (state.noGitMoveTarget && args[0].action === 'caps') delete result.gitMove;
-    if (state.noAnyModelTarget && args[0].action === 'caps') delete result.anyModel;
+    if (state.noAnyModelTarget && args[0].action === 'caps') {
+      delete result.anyModel;
+      delete result.partialMove;
+    }
+    if (state.noPartialMoveTarget && args[0].action === 'caps') delete result.partialMove;
     if (state.oldTargetNoAcp && args[0].action === 'caps' && Array.isArray(result.agents)) {
       result.agents = result.agents.filter((a) => a !== 'acp');
       delete result.acpProviders;
@@ -297,6 +314,9 @@ vi.mock('../../device-link/remoteAttachment', () => ({
 vi.mock('../moveRetryCore', async (original) => ({
   ...(await original<typeof import('../moveRetryCore')>()),
   MOVE_RETRY_DELAYS_MS: [1, 1, 1],
+  get QUEUE_QUIET_MS() {
+    return state.queueQuietMs;
+  },
 }));
 vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent() {} }));
 vi.mock('../../cindy-media/refCompensationJournal.desktop', () => ({
@@ -334,8 +354,10 @@ vi.mock('../../session-share/sessionShareExport', () => ({
   exportSessionShare: async (opts: {
     targetPath: string;
     externalTranscripts?: { dir: string; minBytes: number };
+    partialHistory?: { textOnly: ReadonlySet<string> };
   }) => {
     state.exported(opts);
+    state.sentAsText = opts.partialHistory?.textOnly.has('fork') === true;
     if (state.exportOversize) return { status: 'oversize', mediaBytes: 0, ...state.exportOversize };
     await fs.writeFile(opts.targetPath, 'conversation');
     const external = opts.externalTranscripts;
@@ -356,6 +378,7 @@ vi.mock('../../session-share/sessionShareExport', () => ({
       status: 'ok',
       fidelity: packagedFidelity(),
       missingTranscripts: [],
+      ...(state.missingTranscript && !state.sentAsText ? { membersWithoutTranscript: ['fork'] } : {}),
       ...state.exportMedia,
       ...(external ? { externalTranscripts: staged } : {}),
     };
@@ -401,12 +424,14 @@ vi.mock('../../session-share/sessionShareImport', () => ({
         workingDir: string;
         workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string }>;
         externalTranscripts?: ReadonlyMap<string, string>;
+        arrivalNote?: string;
         worktreePath?: string;
         beforeCommit?: () => void;
       };
     },
   ) => {
     state.imports();
+    state.arrivalNote = scope.migration.arrivalNote;
     state.importPrefs = new Map([[scope.migration.sessionId, opts.draftPrefs], ...(scope.migration.memberPrefs ?? [])]);
     scope.migration.beforeCommit?.();
     if (state.importRejects) {
@@ -474,13 +499,21 @@ vi.mock('../workspace', async (original) => ({
       skipped: state.skipped,
     };
   },
+  packWorkspace: async (source: string, directory: string, _id: string, exclude: string[]) => {
+    const draft = await fs.readFile(path.join(source, 'draft')).catch(() => null);
+    state.packedFiles(exclude, draft !== null);
+    await fs.writeFile(path.join(directory, 'a.tar.gz.enc'), draft ?? 'no files');
+    return { unpackedBytes: draft?.length ?? 0, archive: { file: 'a.tar.gz.enc', files: {} }, skipped: [] };
+  },
   restoreWorkspace: async (_manifest: unknown, directory: string, target: string) => {
+    if ((await fs.readFile(path.join(directory, 'a.tar.gz.enc'), 'utf8')) === 'no files') return;
     await fs.copyFile(path.join(directory, 'a.tar.gz.enc'), path.join(target, 'draft'));
     if (state.restoresFail) throw new Error('restore interrupted');
   },
 }));
 vi.mock('../gitMove', () => ({
   assertGitMove() {},
+  sourceRemote: async () => null,
   estimateGitMove: async () => (state.gitMove ? { fileCount: 2, bytes: 5, commits: 1 } : null),
   snapshotGitMove: async (source: string, directory: string) => {
     state.gitMoveSnapshot();
@@ -551,6 +584,7 @@ import {
 import { assertTaskAcceptsInput, readTaskMoveState } from '../moveFence';
 import { moveSessionProjectFromHost } from '../../mcp-integrations/moveSession';
 import { migrationScope } from '../journal';
+import { withCrossProcessLock } from '../../device-link/crossProcessLock';
 
 async function settled(sessionId = 'fork') {
   await vi.waitFor(
@@ -600,6 +634,12 @@ describe('resumable cross-computer copy', () => {
     state.importRejects = null;
     state.siblingRunning = false;
     state.noSpace = false;
+    state.noSpaceTimes = 0;
+    state.queueQuietMs = 60_000;
+    state.missingTranscript = false;
+    state.sentAsText = false;
+    state.arrivalNote = undefined;
+    state.packedFiles.mockClear();
     state.restoresFail = false;
     state.exportMedia = { mediaMissing: 0, mediaDropped: 0 };
     state.sharingLatest = [];
@@ -607,6 +647,7 @@ describe('resumable cross-computer copy', () => {
     state.estimateLimits = [];
     state.oldTargetNoAcp = false;
     state.noAnyModelTarget = false;
+    state.noPartialMoveTarget = false;
     state.providers.clear();
     state.deviceReads = [];
     state.unreadableDevice = '';
@@ -1098,7 +1139,7 @@ describe('resumable cross-computer copy', () => {
     await team();
     const result = await requestTaskMigration({ action: 'estimate', sessionId: 'fork' });
     expect(result.estimate).toEqual({ fileCount: 2, bytes: 16 });
-    expect(state.estimateLimits).toEqual([TASK_MIGRATION_MAX_FILES, TASK_MIGRATION_MAX_FILES - 1]);
+    expect(state.estimateLimits).toEqual([TASK_MIGRATION_MAX_FILES, TASK_MIGRATION_MAX_FILES]);
     expect(state.exported).not.toHaveBeenCalled();
     expect(state.files.size).toBe(0);
   });
@@ -1961,6 +2002,15 @@ describe('resumable cross-computer copy', () => {
     });
     const startMove = (move: { autoContinue: boolean; whenRunning?: 'wait' | 'stop' }) =>
       requestTaskMigration({ action: 'start', sessionId: 'fork', targetDeviceId: 'B', move });
+    const whileLocked = (run: () => Promise<unknown>) =>
+      withCrossProcessLock(
+        path.join(migrationScope().root, 'source-fork.lock'),
+        { label: 'test', waitMs: 0 },
+        async (lock) => {
+          expect(lock.held).toBe(true);
+          await run();
+        },
+      );
     async function moved() {
       await vi.waitFor(
         async () => {
@@ -2800,12 +2850,108 @@ describe('resumable cross-computer copy', () => {
       expect(await moved()).not.toHaveProperty('waitingFor');
     });
 
-    it('does not wait on queued messages that nothing will send', async () => {
+    it.each([true, false])('takes along queued messages that nothing will send (continue there=%s)', async (autoContinue) => {
       state.rows.get('A')!.get('fork')!.payload = queued;
-      await expect(startMove({ autoContinue: false })).rejects.toThrow('MIGRATION_TASK_QUEUED');
-      expect(
-        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
-      ).toMatchObject({ blocked: 'MIGRATION_TASK_QUEUED' });
+      const { moveInfo } = await requestTaskMigration({ action: 'move-info', sessionId: 'fork' });
+      expect(moveInfo).toMatchObject({ running: false, queued: true });
+      expect(moveInfo).not.toHaveProperty('blocked');
+      expect(await startMove({ autoContinue })).not.toHaveProperty('waitingForTurn');
+      const target = (await moved()).targetSessionId!;
+      if (autoContinue) {
+        await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalledOnce());
+        expect(host.continueTask.mock.calls[0][0]).toBe(target);
+        expect(host.continueTask.mock.calls[0][2]).toContain('1. pending');
+        expect(state.arrivalNote).toBeUndefined();
+      } else {
+        expect(state.arrivalNote).toContain('1. pending');
+        expect(host.continueTask).not.toHaveBeenCalled();
+      }
+    });
+
+    it('leaves queued messages alone when the other computer could not pass them on', async () => {
+      state.noAnyModelTarget = true;
+      state.rows.get('A')!.get('fork')!.payload = queued;
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_QUEUED');
+      expect(readTaskMoveState('fork')).toBeNull();
+    });
+
+    it('keeps the old queue rules for a computer that takes any model but cannot pass queued messages on', async () => {
+      state.noPartialMoveTarget = true;
+      state.rows.get('A')!.get('fork')!.payload = queued;
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_QUEUED');
+      state.rows.get('A')!.get('fork')!.payload = '{not json';
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_QUEUED');
+      expect(readTaskMoveState('fork')).toBeNull();
+    });
+
+    it('still rejects an unreadable queue when the other computer could not pass it on', async () => {
+      state.noAnyModelTarget = true;
+      state.rows.get('A')!.get('fork')!.payload = '{not json';
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_QUEUED');
+      expect(readTaskMoveState('fork')).toBeNull();
+    });
+
+    it('refuses a queue that became unreadable meanwhile when the other computer cannot pass it on', async () => {
+      state.noAnyModelTarget = true;
+      state.boundaryBusy = true;
+      await startMove({ autoContinue: false });
+      state.rows.get('A')!.get('fork')!.payload = '{not json';
+      state.boundaryBusy = false;
+      idle('fork');
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject({
+          stage: 'cancelled', error: 'MIGRATION_TASK_QUEUED',
+        }),
+      );
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
+    it('moves with its queued messages once a stopped queue stays quiet', async () => {
+      state.queueQuietMs = 20;
+      state.rows.get('A')!.get('fork')!.payload = queued;
+      state.boundaryBusy = true;
+      expect(await startMove({ autoContinue: true })).toMatchObject({ waitingFor: 'queue' });
+      state.boundaryBusy = false;
+      idle('fork');
+      await vi.waitFor(() => expect(migrationScope().read('fork')?.stage).toBe('complete'));
+      await moved();
+      await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalledOnce());
+      expect(host.continueTask.mock.calls[0][2]).toContain('1. pending');
+    });
+
+    it('sends the conversation as text when its history file is gone', async () => {
+      state.missingTranscript = true;
+      await startMove({ autoContinue: true });
+      const target = (await moved()).targetSessionId!;
+      expect(state.exported).toHaveBeenCalledTimes(2);
+      expect(state.importPrefs.get(target)).toMatchObject({ handoffOnly: true });
+    });
+
+    it('moves without the files when the other computer has no room for them', async () => {
+      state.noSpaceTimes = 2;
+      await startMove({ autoContinue: true });
+      const done = await moved();
+      expect(done.left).toEqual({ files: 'all' });
+      expect(state.packedFiles).toHaveBeenCalledExactlyOnceWith([], false);
+      const project = state.rows.get('B')!.get(done.targetSessionId!)!.workingDir as string;
+      expect(await fs.readdir(project)).toEqual([]);
+      await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalledOnce());
+      expect(host.continueTask.mock.calls[0][2].toLowerCase()).toContain(
+        `The files of ${path.join(state.root, 'shared')} did not come along`.toLowerCase(),
+      );
+      await vi.waitFor(() => expect(host.writeDivider).toHaveBeenCalledWith(
+        done.targetSessionId,
+        `task-move:${done.targetSessionId}:in`,
+        expect.objectContaining({ left: { files: 'all' } }),
+      ));
+    });
+
+    it('moves a task whose project folder no longer exists', async () => {
+      state.rows.get('A')!.get('fork')!.workingDir = path.join(state.root, 'deleted');
+      await startMove({ autoContinue: false });
+      expect((await moved()).left).toEqual({ files: 'all' });
+      expect(state.snapshot).not.toHaveBeenCalled();
+      expect(state.arrivalNote).toContain('did not come along');
     });
 
     it.each(['before', 'while'] as const)(
@@ -2833,7 +2979,9 @@ describe('resumable cross-computer copy', () => {
       await startMove({ autoContinue: false });
       state.siblingRunning = true;
       state.boundaryBusy = false;
+      host.patched.mockClear();
       idle('fork');
+      await vi.waitFor(() => expect(host.patched).toHaveBeenCalledWith('fork'));
       await vi.waitFor(async () =>
         expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject({
           stage: 'preparing', waitingForTurn: true, waitingFor: 'directory',
@@ -2855,9 +3003,19 @@ describe('resumable cross-computer copy', () => {
       const status = () => requestTaskMigration({ action: 'status', sessionId: 'fork' });
       expect(await status()).toMatchObject({ stage: 'preparing', running: false });
       expect(await status()).toMatchObject({ stage: 'preparing', running: false });
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11_000);
-      try {
+      const clock = vi.spyOn(Date, 'now');
+      const resumeAfter = async (ms: number) => {
+        clock.mockReturnValue(started + ms);
         expect((await status()).running).toBe(true);
+      };
+      const started = Date.now();
+      try {
+        await whileLocked(async () => {
+          await resumeAfter(11_000);
+          await vi.waitFor(async () => expect((await status()).running).toBe(false));
+          expect(await status()).toMatchObject({ stage: 'preparing', running: false });
+        });
+        await resumeAfter(22_000);
       } finally {
         clock.mockRestore();
       }
@@ -2901,10 +3059,11 @@ describe('resumable cross-computer copy', () => {
     });
 
     describe('when it is unclear whether the task arrived', () => {
-      const checkAfter = async (ms: number) => {
+      const checkAfter = async (ms: number, done: () => Promise<unknown> = async () => {}) => {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ms);
         try {
           await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+          await done();
         } finally {
           clock.mockRestore();
         }
@@ -2929,8 +3088,9 @@ describe('resumable cross-computer copy', () => {
         const sent = state.uploadSizes.length;
         expect(await checkAfter(31_000)).toMatchObject({ stage: 'transferring', confirming: true });
         expect(await checkAfter(61_000)).toMatchObject({ stage: 'transferring', confirming: true });
+        await whileLocked(() => checkAfter(121_000, settled));
         expect(state.uploadSizes).toHaveLength(sent);
-        await checkAfter(121_000);
+        await checkAfter(243_000);
         await moved();
         expect(state.uploadSizes).toHaveLength(sent * 2);
         expect(state.imports).toHaveBeenCalledOnce();
@@ -2974,7 +3134,7 @@ describe('resumable cross-computer copy', () => {
       state.noSpace = false;
       await startMove({ autoContinue: true });
       await moved();
-      expect(state.snapshot).toHaveBeenCalledTimes(2);
+      expect(state.snapshot).toHaveBeenCalledTimes(3);
     });
 
     it.each([false, true])('stays locked after a lost reply until the target confirms it has the task (old target=%s)', async (oldCancelTarget) => {
@@ -3108,16 +3268,20 @@ describe('resumable cross-computer copy', () => {
       expect(readTaskMoveState('fork')?.state).toBe('moving');
     });
 
-    it('refuses targets that would keep a second live copy, and Feishu tasks', async () => {
+    it('refuses targets that would keep a second live copy', async () => {
       state.copyOnlyTarget = true;
       await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_UNSUPPORTED');
-      state.copyOnlyTarget = false;
-      state.rows.get('A')!.get('fork')!.source = 'feishu';
-      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_FEISHU_TASK');
+      expect(state.snapshot).not.toHaveBeenCalled();
+    });
+
+    it.each(['feishu', 'slack', 'wechat', 'scheduler'])('moves a task that came from %s', async (source) => {
+      state.rows.get('A')!.get('fork')!.source = source;
       expect(
         (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
-      ).toMatchObject({ blocked: 'MIGRATION_FEISHU_TASK' });
-      expect(state.snapshot).not.toHaveBeenCalled();
+      ).not.toHaveProperty('blocked');
+      await startMove({ autoContinue: false });
+      await moved();
+      expect(readTaskMoveState('fork')?.state).toBe('moved');
     });
 
     describe('choosing the model a moved task continues with', () => {

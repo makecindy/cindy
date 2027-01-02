@@ -966,6 +966,34 @@ describe('sessionShareImport', () => {
       expect(handoffs(written().messages)).toHaveLength(1);
     });
 
+    it.each(['resumed', 'handed over'] as const)('gives the next message a note about what stayed behind (%s)', async (kind) => {
+      const arrivalNote = 'The files of /old/project did not come along.';
+      await commitShareImport(
+        { ...(await open({ agentKind: 'cc' })), ...(kind === 'resumed' ? {} : { draftPrefs }) },
+        { sessionId: migrationId, workingDir: newWorkdir, arrivalNote },
+      );
+      const markers = written().messages.filter((message) => message.role === 'context_rebuild');
+      expect(markers).toHaveLength(1);
+      expect(written().messages.at(-1)).toBe(markers[0]);
+      const marker = JSON.parse(markers[0].content);
+      expect(marker.consumed).toBe(false);
+      if (kind === 'resumed') expect(marker).toMatchObject({ handoff: arrivalNote, reason: 'task-move' });
+      else {
+        expect(marker.handoff.startsWith(`${arrivalNote}\n\n`)).toBe(true);
+        expect(marker.handoff).toContain('ok');
+      }
+    });
+
+    it('keeps messages before a clear out of the text it hands over', async () => {
+      await commitShareImport(
+        { ...(await open({ agentKind: 'cc', session: { clearedAt: 1700000000150 } })), draftPrefs },
+        { sessionId: migrationId, workingDir: newWorkdir },
+      );
+      const { handoff } = JSON.parse(handoffs(written().messages)[0].content);
+      expect(handoff).toContain('ok');
+      expect(handoff).not.toContain('文件');
+    });
+
     it('never lets an ordinary shared file choose another computer', async () => {
       await commitShareImport({ ...(await open({ agentKind: 'cc' })), draftPrefs: { ...draftPrefs, agentKind: 'codex' } });
       expect(written().session).not.toHaveProperty('agentDeviceId');

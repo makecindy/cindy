@@ -431,7 +431,10 @@
       "bindingsMove": "Ces éléments suivent la tâche et continuent de fonctionner là-bas :",
       "leavesBehind": "Non inclus : tout ce qui est hors du dossier du projet, les processus et serveurs en cours d'exécution, ainsi que les connexions et réglages de cet ordinateur.",
       "start": "Déplacer vers {{name}}",
-      "choose": "Choisir un ordinateur"
+      "choose": "Choisir un ordinateur",
+      "queuedAlong": "Les messages en attente partent avec la tâche.",
+      "leavesRebuildable": "Ce projet est trop volumineux pour être envoyé en entier. Les dépendances et les résultats de compilation restent ici, et l’Agent les réinstallera là-bas.",
+      "leavesFiles": "Les fichiers du projet ne peuvent pas être envoyés, seule la conversation est déplacée. L’Agent récupérera là-bas les fichiers nécessaires."
     },
     "bindings": {
       "schedule": "Automatisation",
@@ -473,17 +476,33 @@
       "skipped_other": "{{count}} éléments non déplacés",
       "skipped_many": "{{count}} éléments non déplacés",
       "failed": "Impossible de déplacer vers {{name}}. {{reason}} La tâche est toujours ici et fonctionne comme avant.",
-      "dismiss": "Fermer"
+      "dismiss": "Fermer",
+      "left": "Non emporté : {{list}}. L’Agent y récupérera ce dont il a besoin et vous dira ce qui manque encore."
     },
     "divider": {
       "moved": "Déplacée de {{from}} vers {{to}}",
       "modelChanged": "{{from}} n’est pas disponible ici, la suite se fait avec {{to}}",
       "modelHost": "Le modèle reste fourni par {{host}}. Gardez cet ordinateur allumé et connecté.",
       "needsModel": "Aucun modèle n’est disponible ici pour cette tâche. Choisissez-en un pour continuer.",
-      "anotherComputer": "un autre ordinateur"
+      "anotherComputer": "un autre ordinateur",
+      "left": "Non transféré : {{list}}. L’Agent récupérera ce dont il a besoin et vous dira ce qui manque encore."
     },
     "headerChip": {
       "waiting": "Vers {{name}}"
+    },
+    "left": {
+      "rebuildable": "dépendances et résultats de compilation",
+      "files": "fichiers du projet",
+      "history": "historique Git",
+      "entries_one": "{{count}} fichier ou dossier",
+      "entries_other": "{{count}} fichiers ou dossiers",
+      "entries_many": "{{count}} fichiers ou dossiers",
+      "images_one": "{{count}} image",
+      "images_other": "{{count}} images",
+      "images_many": "{{count}} images",
+      "queued_one": "{{count}} message en attente",
+      "queued_other": "{{count}} messages en attente",
+      "queued_many": "{{count}} messages en attente"
     }
   },
   "taskMigration": {
@@ -541,7 +560,9 @@
       "MIGRATION_EXTERNAL_LINK": "Le lien pointe hors du dossier du projet",
       "MIGRATION_NONPORTABLE_PATH": "Nom inutilisable sur d'autres systèmes",
       "MIGRATION_PATH_COLLISION": "Ne diffère d'un autre fichier que par la casse",
-      "MIGRATION_UNSUPPORTED_ENTRY": "Fichier spécial (socket ou pipe, par exemple) qui ne peut pas être déplacé"
+      "MIGRATION_UNSUPPORTED_ENTRY": "Fichier spécial (socket ou pipe, par exemple) qui ne peut pas être déplacé",
+      "MIGRATION_FILE_UNREADABLE": "Cindy n’est pas autorisé à le lire",
+      "MIGRATION_FILE_CHANGED": "N’a pas cessé de changer pendant le déplacement"
     },
     "estimating": "Comptage des fichiers et calcul de la taille…",
     "fileSummary": "Fichiers du projet : {{count}}, pour un total de {{size}}",
@@ -18864,7 +18885,7 @@
           "summaryFailedThread": "_(Impossible de charger le récapitulatif. Envoyez simplement un message dans ce fil pour continuer.)_",
           "summaryFailed": "_(Impossible de charger le récapitulatif. Envoyez simplement un message pour continuer.)_",
           "lastMessage": "Dernier message traité : {{text}}",
-          "movedAway": "📦 Cette tâche a été déplacée vers {{name}} et continue là-bas. Le contrôle depuis cette conversation est terminé ; les nouveaux messages ne lui parviennent plus.",
+          "movedAway": "📦 Cette tâche a été déplacée vers {{name}} et continue là-bas. Le contrôle depuis cette conversation est terminé ; les nouveaux messages ne lui parviennent plus. Envoyez /new pour commencer une nouvelle tâche ici.",
           "movingAway": "📦 Cette tâche est en cours de déplacement vers {{name}} et n’accepte aucun message avant la fin. Réessayez dans un instant.",
           "anotherComputer": "un autre ordinateur"
         },

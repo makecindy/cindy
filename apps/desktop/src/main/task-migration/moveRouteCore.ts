@@ -16,6 +16,7 @@ export interface MovedPrefs {
   fastMode: boolean | 'ultrafast';
   providerId: string | null;
   agentDeviceId?: string;
+  textOnly?: true;
 }
 
 export interface MovedModelNote {
@@ -80,7 +81,7 @@ export async function resolveMovedMember(input: {
 }): Promise<{ prefs: ShareImportDraftPrefs; note?: MovedModelNote }> {
   const { kept, fallback } = input;
   const acp = kept.agentKind === 'acp';
-  const handoffOnly = kept.agentDeviceId ? { handoffOnly: true as const } : {};
+  const handoffOnly = kept.agentDeviceId || kept.textOnly ? { handoffOnly: true as const } : {};
   const permission = kept.permissionMode ? { permissionMode: kept.permissionMode } : {};
   const original: ShareImportDraftPrefs = {
     ...(kept.model ? { model: kept.model } : {}),
@@ -143,9 +144,11 @@ export async function resolveMovedMember(input: {
 }
 
 export function transferredFidelity(
-  members: ReadonlyArray<{ agentKind: XdtshareAgentKind; agentDeviceId?: string | null }>,
+  members: ReadonlyArray<{ agentKind: XdtshareAgentKind; agentDeviceId?: string | null; textOnly?: true }>,
 ): XdtshareFidelity {
-  const withoutTranscript = members.filter((member) => member.agentKind === 'acp' || !!member.agentDeviceId);
+  const withoutTranscript = members.filter(
+    (member) => member.agentKind === 'acp' || !!member.agentDeviceId || !!member.textOnly,
+  );
   if (!withoutTranscript.length) return 'full';
   return withoutTranscript.length === members.length ? 'db-only' : 'partial';
 }

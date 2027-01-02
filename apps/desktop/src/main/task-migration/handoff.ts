@@ -1,4 +1,4 @@
-import type { TaskMoveBinding } from '@cindy/device-link';
+import type { TaskMoveBinding, TaskMoveLeft } from '@cindy/device-link';
 import type { SkippedEntry } from './portableEntries';
 import type { TaskMoveBindingBasis } from './moveBindingsBasisCore';
 
@@ -20,6 +20,15 @@ export interface MigrationHandoff {
   move?: true;
   autoContinue?: boolean;
   wholeFolder?: true;
+  noHistory?: true;
+  files?: 'essential' | 'none';
+  leaveChanging?: true;
+  textOnly?: true;
+  noImages?: true;
+  packed?: { changesOnly?: true; partial?: true };
+  mayCarryQueue?: true;
+  carriesQueue?: true;
+  left?: TaskMoveLeft;
   waitingForTurn?: number;
   waitingFor?: 'queue' | 'directory';
   targetDeviceName?: string;

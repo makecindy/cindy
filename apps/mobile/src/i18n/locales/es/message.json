@@ -542,7 +542,23 @@
       "modelChanged": "{{from}} no está disponible aquí, así que continúa con {{to}}",
       "modelHost": "El modelo sigue en {{host}}. Mantén esa computadora encendida y conectada.",
       "needsModel": "Aquí no hay ningún modelo para esta tarea. Elige un modelo para continuar.",
-      "anotherComputer": "otra computadora"
+      "anotherComputer": "otra computadora",
+      "left": "No vino con la tarea: {{list}}. El Agent recuperará lo que necesite y te dirá qué falta.",
+      "leftParts": {
+        "rebuildable": "dependencias y salida de compilación",
+        "files": "archivos del proyecto",
+        "history": "historial de Git",
+        "entries_one": "{{count}} archivo o carpeta",
+        "entries_other": "{{count}} archivos o carpetas",
+        "entries_many": "{{count}} archivos o carpetas",
+        "images_one": "{{count}} imagen",
+        "images_other": "{{count}} imágenes",
+        "images_many": "{{count}} imágenes",
+        "queued_one": "{{count}} mensaje en cola",
+        "queued_other": "{{count}} mensajes en cola",
+        "queued_many": "{{count}} mensajes en cola",
+        "separator": ", "
+      }
     }
   },
   "queuePresentation": {

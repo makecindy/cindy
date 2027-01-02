@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { createInstance } from 'i18next';
@@ -97,6 +97,31 @@ it.each(resources)('names the blocking project entry in %s', async (locale, reso
     fill(resource.taskMigration.errorPath, { path: 'apps/desktop/C:' }),
   );
   expect(alert.textContent).not.toMatch(/MIGRATION_|taskMove\./);
+});
+
+it.each(resources)('says what did not go along in %s', async (locale, resource) => {
+  status = move({
+    stage: 'complete',
+    left: { files: 'rebuildable', history: true, entries: 1, images: 2, queued: 2 },
+    skipped: { total: 1, entries: [{ path: 'secrets/key.pem', code: 'MIGRATION_FILE_UNREADABLE' }] },
+  });
+  await mount(locale, resource);
+  const banner = await screen.findByRole('status');
+  const parts = resource.taskMove.left as Record<string, string>;
+  const plural = new Intl.PluralRules(locale).select(2);
+  expect(banner.textContent).toContain(
+    fill(resource.taskMove.banner.left, {
+      list: [
+        parts.rebuildable,
+        parts.history,
+        parts[`images_${plural}`].replace('{{count}}', '2'),
+        parts[`queued_${plural}`].replace('{{count}}', '2'),
+      ].join(resource.taskMove.banner.listSeparator),
+    }),
+  );
+  fireEvent.click(banner.querySelector('[aria-expanded]')!);
+  expect(banner.textContent).toContain(resource.taskMigration.skippedReasons.MIGRATION_FILE_UNREADABLE);
+  expect(banner.textContent).not.toMatch(/MIGRATION_|taskMove\./);
 });
 
 it.each(resources)(

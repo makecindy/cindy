@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -23,28 +23,52 @@ function restorableMode(mode: number): number {
   return mode & (process.platform === 'win32' ? 0o666 : 0o777);
 }
 
-export async function inventoryWorktree(root: string, maxBytes?: number, excludePaths: readonly string[] = [], unsupported?: string[]): Promise<Record<string, FileEvidence>> {
+const UNREADABLE = new Set(['EACCES', 'EPERM', 'EIO', 'ELOOP']);
+const GONE = new Set(['ENOENT', 'ENOTDIR']);
+
+export async function inventoryWorktree(root: string, maxBytes?: number, excludePaths: readonly string[] = [], unsupported?: string[], unreadable?: string[]): Promise<Record<string, FileEvidence>> {
   const files: Record<string, FileEvidence> = Object.create(null);
+  const excluded = new Set(excludePaths);
   let bytes = 0;
+  const readable = async <T>(relative: string, read: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await read();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (!unreadable || !relative || !(UNREADABLE.has(code) || GONE.has(code))) throw error;
+      if (UNREADABLE.has(code)) unreadable.push(relative);
+    }
+  };
   const walk = async (directory: string): Promise<void> => {
-    for (const name of await fs.readdir(directory)) {
+    const names = await readable(path.relative(root, directory), () => fs.readdir(directory));
+    if (!names) {
+      delete files[path.relative(root, directory)];
+      return;
+    }
+    for (const name of names) {
       if (directory === root && name === '.git') continue;
       const absolute = path.join(directory, name);
-      const stat = await fs.lstat(absolute);
       const relative = path.relative(root, absolute);
-      if (stat.isDirectory() && excludePaths.includes(relative)) continue;
+      if (unreadable && excluded.has(relative)) continue;
+      const stat = await readable(relative, () => fs.lstat(absolute));
+      if (!stat) continue;
+      if (stat.isDirectory() && excluded.has(relative)) continue;
       const mode = restorableMode(stat.mode);
       if (stat.isSymbolicLink()) {
-        files[relative] = { kind: 'link', hash: await fs.readlink(absolute), mode };
+        const target = await readable(relative, () => fs.readlink(absolute));
+        if (target !== undefined) files[relative] = { kind: 'link', hash: target, mode };
       } else if (stat.isDirectory()) {
         files[relative] = { kind: 'directory', hash: '', mode };
         await walk(absolute);
       } else if (stat.isFile()) {
         bytes += stat.size;
         if (maxBytes !== undefined && bytes > maxBytes) throw new Error('MIGRATION_FILE_TOO_LARGE');
-        const hash = createHash('sha256');
-        for await (const chunk of createReadStream(absolute)) hash.update(chunk);
-        files[relative] = { kind: 'file', hash: hash.digest('hex'), mode };
+        const digest = await readable(relative, async () => {
+          const hash = createHash('sha256');
+          for await (const chunk of createReadStream(absolute)) hash.update(chunk);
+          return hash.digest('hex');
+        });
+        if (digest) files[relative] = { kind: 'file', hash: digest, mode };
       } else if (unsupported) {
         unsupported.push(relative);
       } else {
@@ -157,33 +181,79 @@ export interface ArchiveSelection {
   skipped: Array<{ path: string; code: string }>;
 }
 
-export async function createRecoveryArchive(root: string, resourceId: string, directory: string, key: Uint8Array, encryptedKey: string, iv: Uint8Array, maxBytes?: number, excludePaths: readonly string[] = [], select?: (files: Record<string, FileEvidence>, unsupported: string[]) => ArchiveSelection): Promise<WorktreeRecoveryArchive & { skipped?: ArchiveSelection['skipped'] }> {
-  const unsupported = select ? [] as string[] : undefined;
-  const inventory = await inventoryWorktree(root, maxBytes, excludePaths, unsupported);
-  const selection = select?.(inventory, unsupported!);
-  const files = selection?.files ?? inventory;
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  const file = `${resourceId}-${randomUUID()}.tar.gz.enc`;
-  await fs.mkdir(directory, { recursive: true });
-  const target = archivePath(directory, { file });
-  try {
-    const names = Object.keys(files);
-    const packOptions = { cwd: root, gzip: true, follow: false, noDirRecurse: true, strict: true };
-    const contents = tar.c(packOptions, names.length ? names : ['.']);
-    await pipeline(
-      contents,
-      cipher,
-      createWriteStream(target, { flags: 'wx', mode: 0o600 }),
-    );
-    const handle = await fs.open(target, 'r+');
-    try { await handle.sync(); } finally { await handle.close(); }
-    const archive = { file, encryptedKey, iv: Buffer.from(iv).toString('base64'), tag: cipher.getAuthTag().toString('base64'), files };
-    await verifyRecoveryArchive(archive, directory, key, maxBytes);
-    if (!sameWorktreeFiles(await inventoryWorktree(root, undefined, excludePaths, unsupported && []), inventory)) throw new Error('worktree changed during archive');
-    return selection ? { ...archive, skipped: selection.skipped } : archive;
-  } catch (error) {
-    await fs.rm(target, { force: true });
-    throw error;
+export type ArchiveLeniency = 'unreadable' | 'changing';
+const MAX_SETTLING_ATTEMPTS = 5;
+
+function unsettledEntries(
+  before: Record<string, FileEvidence>,
+  after: Record<string, FileEvidence>,
+  widen: boolean,
+): string[] {
+  const names = new Set<string>();
+  for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const was = before[name];
+    const is = after[name];
+    if (was && is) {
+      if (was.kind !== is.kind || was.hash !== is.hash || was.mode !== is.mode) names.add(name);
+      continue;
+    }
+    const parent = path.dirname(name);
+    names.add(widen && parent !== '.' ? parent : name);
+  }
+  return [...names];
+}
+
+export async function createRecoveryArchive(root: string, resourceId: string, directory: string, key: Uint8Array, encryptedKey: string, iv: Uint8Array, maxBytes?: number, excludePaths: readonly string[] = [], select?: (files: Record<string, FileEvidence>, unsupported: string[]) => ArchiveSelection, leniency?: ArchiveLeniency): Promise<WorktreeRecoveryArchive & { skipped?: ArchiveSelection['skipped'] }> {
+  const unsettled = new Set<string>();
+  const inventoryOf = (limit: number | undefined, unsupported?: string[], unreadable?: string[]) =>
+    inventoryWorktree(root, limit, [...excludePaths, ...unsettled], unsupported, unreadable);
+  for (let attempt = 1; ; attempt++) {
+    const unsupported = select ? [] as string[] : undefined;
+    const unreadable = leniency ? [] as string[] : undefined;
+    const inventory = await inventoryOf(maxBytes, unsupported, unreadable);
+    const selection = select?.(inventory, unsupported!);
+    const files = selection?.files ?? inventory;
+    const nonce = attempt === 1 ? iv : randomBytes(iv.length);
+    const cipher = createCipheriv('aes-256-gcm', key, nonce);
+    const file = `${resourceId}-${randomUUID()}.tar.gz.enc`;
+    await fs.mkdir(directory, { recursive: true });
+    const target = archivePath(directory, { file });
+    try {
+      const names = Object.keys(files);
+      const packOptions = { cwd: root, gzip: true, follow: false, noDirRecurse: true, strict: true };
+      const contents = tar.c(packOptions, names.length ? names : ['.']);
+      await pipeline(
+        contents,
+        cipher,
+        createWriteStream(target, { flags: 'wx', mode: 0o600 }),
+      );
+      const handle = await fs.open(target, 'r+');
+      try { await handle.sync(); } finally { await handle.close(); }
+      const archive = { file, encryptedKey, iv: Buffer.from(nonce).toString('base64'), tag: cipher.getAuthTag().toString('base64'), files };
+      await verifyRecoveryArchive(archive, directory, key, maxBytes);
+      const after = await inventoryOf(undefined, unsupported && [], unreadable && []);
+      const appeared = leniency === 'changing' ? Object.keys(after).filter((name) => !inventory[name]) : [];
+      for (const name of appeared) delete after[name];
+      if (!sameWorktreeFiles(after, inventory)) throw new Error('worktree changed during archive');
+      if (!selection) return archive;
+      const left = (names: Iterable<string>, code: string) =>
+        [...names].map((name) => ({ path: name.split(path.sep).join('/'), code }));
+      return {
+        ...archive,
+        skipped: [
+          ...selection.skipped,
+          ...left(unreadable ?? [], 'MIGRATION_FILE_UNREADABLE'),
+          ...left([...unsettled, ...appeared], 'MIGRATION_FILE_CHANGED'),
+        ],
+      };
+    } catch (error) {
+      await fs.rm(target, { force: true });
+      if (!leniency) throw error;
+      const moved = unsettledEntries(inventory, await inventoryOf(undefined, unsupported && [], []), attempt > 1);
+      if (!moved.length) throw error;
+      if (leniency !== 'changing' || attempt === MAX_SETTLING_ATTEMPTS) throw new Error('MIGRATION_WORKSPACE_CHANGED');
+      for (const name of moved) unsettled.add(name);
+    }
   }
 }
 

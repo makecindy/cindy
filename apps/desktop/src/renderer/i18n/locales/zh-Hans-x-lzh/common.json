@@ -428,7 +428,10 @@
       "bindingsMove": "下列随任务而徙，于彼机续行：",
       "leavesBehind": "不携者：案卷之外诸物、方行之进程与服务、此机之登录与设置。",
       "start": "移至 {{name}}",
-      "choose": "请择一机"
+      "choose": "请择一机",
+      "queuedAlong": "在列之讯，随任务同往。",
+      "leavesRebuildable": "案卷过巨，不可尽携。依赖与构建所出留于此，至彼处由 Agent 重装之。",
+      "leavesFiles": "案卷文件不可携，唯移对话。至彼处由 Agent 取其所需。"
     },
     "bindings": {
       "schedule": "自运",
@@ -467,17 +470,30 @@
       "skipped_one": "{{count}} 项未携",
       "skipped_other": "{{count}} 项未携",
       "failed": "未能移至 {{name}}。{{reason}}差事仍在此，可如常用之。",
-      "dismiss": "阖"
+      "dismiss": "阖",
+      "left": "未携往者：{{list}}。有所需，Agent 于彼处自补之，不能补者告君。"
     },
     "divider": {
       "moved": "已自 {{from}} 移至 {{to}}",
       "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
       "modelHost": "模型仍由 {{host}} 供之，请令其常启而连网。",
       "needsModel": "此处无此差事可用之模型，请先择模型而后续之。",
-      "anotherComputer": "他机"
+      "anotherComputer": "他机",
+      "left": "未携来者：{{list}}。有所需，Agent 自补之，不能补者告君。"
     },
     "headerChip": {
       "waiting": "待移至 {{name}}"
+    },
+    "left": {
+      "rebuildable": "依赖与构建所出",
+      "files": "案卷文件",
+      "history": "Git 史录",
+      "entries_one": "文件或夹 {{count}} 项",
+      "entries_other": "文件或夹 {{count}} 项",
+      "images_one": "图 {{count}} 张",
+      "images_other": "图 {{count}} 张",
+      "queued_one": "在列之讯 {{count}} 条",
+      "queued_other": "在列之讯 {{count}} 条"
     }
   },
   "taskMigration": {
@@ -535,7 +551,9 @@
       "MIGRATION_EXTERNAL_LINK": "链接指向案目录之外",
       "MIGRATION_NONPORTABLE_PATH": "文件名于他系统不可用",
       "MIGRATION_PATH_COLLISION": "与另一文件仅大小写相异",
-      "MIGRATION_UNSUPPORTED_ENTRY": "特殊之文件（如套接字、管道），不可移"
+      "MIGRATION_UNSUPPORTED_ENTRY": "特殊之文件（如套接字、管道），不可移",
+      "MIGRATION_FILE_UNREADABLE": "无权读之",
+      "MIGRATION_FILE_CHANGED": "移时屡变不止"
     },
     "estimating": "方计文件之数与大小…",
     "fileSummary": "案中文件：{{count}} 个，共 {{size}}",
@@ -18538,7 +18556,7 @@
           "summaryFailedThread": "_(回顾未成，于此 thread 径遣讯即可续谈)_",
           "summaryFailed": "_(回顾未成，径遣讯即可续谈)_",
           "lastMessage": "末所理之讯：{{text}}",
-          "movedAway": "📦 此任务已徙至「{{name}}」续行，此处接管已毕，后之讯息不复达之。",
+          "movedAway": "📦 此任务已徙至「{{name}}」续行，此处接管已毕，后之讯息不复达之。发 /new，可于此另启新任务。",
           "movingAway": "📦 此任务方徙往「{{name}}」，徙毕之前不受讯息，请稍后再试。",
           "anotherComputer": "他机"
         },

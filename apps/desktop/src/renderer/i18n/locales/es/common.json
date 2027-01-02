@@ -431,7 +431,10 @@
       "bindingsMove": "Esto se mueve con la tarea y sigue funcionando allí:",
       "leavesBehind": "No se incluye: nada fuera de la carpeta del proyecto, procesos y servidores en ejecución, ni los inicios de sesión y ajustes de esta computadora.",
       "start": "Mover a {{name}}",
-      "choose": "Elige una computadora"
+      "choose": "Elige una computadora",
+      "queuedAlong": "Los mensajes en cola se van con la tarea.",
+      "leavesRebuildable": "Este proyecto es demasiado grande para enviarlo entero. Las dependencias y la salida de compilación se quedan aquí, y el Agent las vuelve a instalar allí.",
+      "leavesFiles": "Los archivos del proyecto no se pueden enviar, así que solo se mueve la conversación. El Agent conseguirá allí los archivos que necesite."
     },
     "bindings": {
       "schedule": "Automatización",
@@ -473,17 +476,33 @@
       "skipped_other": "{{count}} elementos no se movieron",
       "skipped_many": "{{count}} elementos no se movieron",
       "failed": "No se pudo mover a {{name}}. {{reason}} La tarea sigue aquí y funciona como antes.",
-      "dismiss": "Cerrar"
+      "dismiss": "Cerrar",
+      "left": "No se llevó: {{list}}. El Agent recuperará allí lo que necesite y te dirá qué falta."
     },
     "divider": {
       "moved": "Movida de {{from}} a {{to}}",
       "modelChanged": "{{from}} no está disponible aquí, así que continúa con {{to}}",
       "modelHost": "El modelo sigue en {{host}}. Mantén esa computadora encendida y conectada.",
       "needsModel": "Aquí no hay ningún modelo para esta tarea. Elige un modelo para continuar.",
-      "anotherComputer": "otra computadora"
+      "anotherComputer": "otra computadora",
+      "left": "No vino con la tarea: {{list}}. El Agent recuperará lo que necesite y te dirá qué falta."
     },
     "headerChip": {
       "waiting": "Se moverá a {{name}}"
+    },
+    "left": {
+      "rebuildable": "dependencias y salida de compilación",
+      "files": "archivos del proyecto",
+      "history": "historial de Git",
+      "entries_one": "{{count}} archivo o carpeta",
+      "entries_other": "{{count}} archivos o carpetas",
+      "entries_many": "{{count}} archivos o carpetas",
+      "images_one": "{{count}} imagen",
+      "images_other": "{{count}} imágenes",
+      "images_many": "{{count}} imágenes",
+      "queued_one": "{{count}} mensaje en cola",
+      "queued_other": "{{count}} mensajes en cola",
+      "queued_many": "{{count}} mensajes en cola"
     }
   },
   "taskMigration": {
@@ -541,7 +560,9 @@
       "MIGRATION_EXTERNAL_LINK": "El enlace apunta fuera de la carpeta del proyecto",
       "MIGRATION_NONPORTABLE_PATH": "El nombre no se puede utilizar en otros sistemas.",
       "MIGRATION_PATH_COLLISION": "Se diferencia de otro archivo sólo en mayúsculas y minúsculas",
-      "MIGRATION_UNSUPPORTED_ENTRY": "Archivo especial (como un socket o una tubería) que no se puede mover"
+      "MIGRATION_UNSUPPORTED_ENTRY": "Archivo especial (como un socket o una tubería) que no se puede mover",
+      "MIGRATION_FILE_UNREADABLE": "Cindy no tiene permiso para leerlo",
+      "MIGRATION_FILE_CHANGED": "No dejó de cambiar durante el traslado"
     },
     "estimating": "Contando archivos y calculando el tamaño…",
     "fileSummary": "Archivos del proyecto: {{count}}, con un total de {{size}}",
@@ -18864,7 +18885,7 @@
           "summaryFailedThread": "_(No se pudo cargar el resumen. Envía un mensaje en este hilo para seguir.)_",
           "summaryFailed": "_(No se pudo cargar el resumen. Envía un mensaje para seguir.)_",
           "lastMessage": "Último mensaje procesado: {{text}}",
-          "movedAway": "📦 Esta tarea se movió a {{name}} y continúa allí. El control desde este chat terminó; los mensajes nuevos ya no le llegan.",
+          "movedAway": "📦 Esta tarea se movió a {{name}} y continúa allí. El control desde este chat terminó; los mensajes nuevos ya no le llegan. Envía /new para empezar una tarea nueva aquí.",
           "movingAway": "📦 Esta tarea se está moviendo a {{name}} y no acepta mensajes hasta que termine. Inténtalo de nuevo en un momento.",
           "anotherComputer": "otro ordenador"
         },

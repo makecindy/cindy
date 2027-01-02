@@ -395,7 +395,7 @@ it('keeps a computer picked in the Move menu chosen when it cannot take the task
 
 it('lets a computer without the model take the task, and says which computer keeps providing it', async () => {
   moveInfo = { running: false, bindings: [], anyModel: true };
-  caps.codexOnly = { taskMove: true, anyModel: true, agents: ['codex'] };
+  caps.codexOnly = { taskMove: true, anyModel: true, partialMove: true, agents: ['codex'] };
   mount(session, 'codexOnly');
   await waitFor(() => expect(radio('codexOnly').getAttribute('aria-checked')).toBe('true'));
   expect(screen.getByText('taskMove.dialog.borrowsModel:codexOnly:A')).toBeTruthy();
@@ -410,8 +410,8 @@ it('lets a computer without the model take the task, and says which computer kee
 it('treats a plugin-engine task the same way, by the plugin it needs', async () => {
   moveInfo = { running: false, bindings: [], anyModel: true };
   const plugin = 'acp-plugin:agy:agy';
-  caps.B = { taskMove: true, anyModel: true, agents: ['cc', 'acp'], acpProviders: ['acp-plugin:other:engine'] };
-  caps.local = { taskMove: true, anyModel: true, agents: ['cc', 'acp'], acpProviders: [plugin] };
+  caps.B = { taskMove: true, anyModel: true, partialMove: true, agents: ['cc', 'acp'], acpProviders: ['acp-plugin:other:engine'] };
+  caps.local = { taskMove: true, anyModel: true, partialMove: true, agents: ['cc', 'acp'], acpProviders: [plugin] };
   mount({ ...session, agentKind: 'acp', providerId: plugin } as unknown as Session, 'B');
   await waitFor(() => expect(radio('B').getAttribute('aria-checked')).toBe('true'));
   expect(screen.getByText('taskMove.dialog.borrowsModel:B:A')).toBeTruthy();
@@ -421,7 +421,7 @@ it('treats a plugin-engine task the same way, by the plugin it needs', async () 
 });
 
 it('names the source computer as the one to update when only the destination is new enough', async () => {
-  caps.codexOnly = { taskMove: true, anyModel: true, agents: ['codex'] };
+  caps.codexOnly = { taskMove: true, anyModel: true, partialMove: true, agents: ['codex'] };
   mount();
   await waitFor(() =>
     expect(radio('codexOnly').textContent).toContain('taskMove.dialog.unavailable.sourceUpgrade'),
@@ -437,7 +437,7 @@ it('names the source computer as the one to update when only the destination is 
 
 it('moves a task that already uses another computer’s model only to computers that understand it', async () => {
   moveInfo = { running: false, bindings: [], anyModel: true };
-  caps.local = { taskMove: true, anyModel: true, agents: ['cc'] };
+  caps.local = { taskMove: true, anyModel: true, partialMove: true, agents: ['cc'] };
   mount({ ...session, agentDeviceId: 'noControl' } as Session);
   await waitFor(() => expect(radio('local').getAttribute('aria-checked')).toBe('true'));
   expect(radio('B').textContent).toContain('taskMove.dialog.unavailable.upgrade');
@@ -457,7 +457,46 @@ it('shows offline computers at once when nothing else is there or one was picked
   expect(startButton().disabled).toBe(true);
 });
 
-it('stops a project over the file limit before the move starts', async () => {
+it.each([
+  ['rebuildable', 'taskMove.dialog.leavesRebuildable', true],
+  ['files', 'taskMove.dialog.leavesFiles', false],
+] as const)('moves a project that cannot go whole (%s) and says what stays', async (leaves, note, summary) => {
+  moveInfo = { running: false, bindings: [], anyModel: true };
+  caps.local = { taskMove: true, anyModel: true, partialMove: true, agents: ['cc'] };
+  const answer = h.request.getMockImplementation()!;
+  h.request.mockImplementation(async (deviceId: string | null, command: { action: string }) =>
+    command.action === 'estimate'
+      ? { supported: true, deviceId, estimate: { fileCount: 3, bytes: 2048, leaves } }
+      : answer(deviceId, command),
+  );
+  mount();
+  await screen.findByText(note);
+  await waitFor(() => expect(radio('local').getAttribute('aria-checked')).toBe('true'));
+  expect(!!screen.queryByText(/taskMigration\.fileSummary/)).toBe(summary);
+  expect(radio('B').textContent).toContain('taskMove.dialog.unavailable.upgrade');
+  expect(startButton().disabled).toBe(false);
+});
+
+it('takes waiting messages along when nothing is running, to computers that understand it', async () => {
+  moveInfo = { running: false, bindings: [], anyModel: true, queued: true };
+  caps.local = { taskMove: true, anyModel: true, partialMove: true, agents: ['cc'] };
+  mount();
+  await screen.findByText('taskMove.dialog.queuedAlong');
+  await waitFor(() => expect(radio('local').getAttribute('aria-checked')).toBe('true'));
+  expect(screen.queryByText('taskMove.dialog.queued')).toBeNull();
+  expect(radio('B').textContent).toContain('taskMove.dialog.unavailable.upgrade');
+  expect(startButton().disabled).toBe(false);
+});
+
+it('does not offer waiting messages to a computer that takes any model but cannot pass them on', async () => {
+  moveInfo = { running: false, bindings: [], anyModel: true, queued: true };
+  caps.local = { taskMove: true, anyModel: true, agents: ['cc'] };
+  mount();
+  await screen.findByText('taskMove.dialog.queuedAlong');
+  await waitFor(() => expect(radio('local').textContent).toContain('taskMove.dialog.unavailable.upgrade'));
+});
+
+it('stops a project over the file limit before an older source computer starts the move', async () => {
   const answer = h.request.getMockImplementation()!;
   h.request.mockImplementation(async (deviceId: string | null, command: { action: string }) => {
     if (command.action === 'estimate') throw new Error('[PRECONDITION_FAILED] MIGRATION_TOO_MANY_FILES');

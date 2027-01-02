@@ -428,7 +428,10 @@
       "bindingsMove": "Diese ziehen mit der Aufgabe um und laufen dort weiter:",
       "leavesBehind": "Nicht enthalten: alles außerhalb des Projektordners, laufende Prozesse und Server sowie Anmeldungen und Einstellungen dieses Computers.",
       "start": "Nach {{name}} verschieben",
-      "choose": "Computer auswählen"
+      "choose": "Computer auswählen",
+      "queuedAlong": "Wartende Nachrichten kommen mit der Aufgabe mit.",
+      "leavesRebuildable": "Dieses Projekt ist zu groß, um es ganz zu übertragen. Abhängigkeiten und Build-Ausgaben bleiben zurück, der Agent installiert sie dort neu.",
+      "leavesFiles": "Die Projektdateien können nicht mitkommen, daher wird nur die Unterhaltung verschoben. Der Agent holt dort die Dateien, die er braucht."
     },
     "bindings": {
       "schedule": "Automatisierung",
@@ -467,17 +470,30 @@
       "skipped_one": "{{count}} Element nicht übernommen",
       "skipped_other": "{{count}} Elemente nicht übernommen",
       "failed": "Verschieben nach {{name}} fehlgeschlagen. {{reason}} Die Aufgabe ist noch hier und funktioniert wie bisher.",
-      "dismiss": "Schließen"
+      "dismiss": "Schließen",
+      "left": "Nicht mitgenommen: {{list}}. Der Agent holt dort nach, was er braucht, und sagt dir, was noch fehlt."
     },
     "divider": {
       "moved": "Von {{from}} nach {{to}} verschoben",
       "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
       "modelHost": "Das Modell läuft weiterhin auf {{host}}. Lass diesen Computer eingeschaltet und online.",
       "needsModel": "Hier ist kein Modell für diese Aufgabe verfügbar. Wähle ein Modell, um fortzufahren.",
-      "anotherComputer": "einem anderen Computer"
+      "anotherComputer": "einem anderen Computer",
+      "left": "Nicht mitgekommen: {{list}}. Der Agent holt nach, was er braucht, und sagt dir, was noch fehlt."
     },
     "headerChip": {
       "waiting": "Verschiebt nach {{name}}"
+    },
+    "left": {
+      "rebuildable": "Abhängigkeiten und Build-Ausgaben",
+      "files": "Projektdateien",
+      "history": "Git-Verlauf",
+      "entries_one": "{{count}} Datei oder Ordner",
+      "entries_other": "{{count}} Dateien oder Ordner",
+      "images_one": "{{count}} Bild",
+      "images_other": "{{count}} Bilder",
+      "queued_one": "{{count}} wartende Nachricht",
+      "queued_other": "{{count}} wartende Nachrichten"
     }
   },
   "taskMigration": {
@@ -535,7 +551,9 @@
       "MIGRATION_EXTERNAL_LINK": "Link verweist auf ein Ziel außerhalb des Projektordners",
       "MIGRATION_NONPORTABLE_PATH": "Name auf anderen Systemen nicht verwendbar",
       "MIGRATION_PATH_COLLISION": "Unterscheidet sich von einer anderen Datei nur durch Groß- und Kleinschreibung",
-      "MIGRATION_UNSUPPORTED_ENTRY": "Sonderdatei (etwa Socket oder Pipe), die sich nicht verschieben lässt"
+      "MIGRATION_UNSUPPORTED_ENTRY": "Sonderdatei (etwa Socket oder Pipe), die sich nicht verschieben lässt",
+      "MIGRATION_FILE_UNREADABLE": "Cindy darf sie nicht lesen",
+      "MIGRATION_FILE_CHANGED": "Hat sich während des Verschiebens ständig geändert"
     },
     "estimating": "Dateien werden gezählt und Größe berechnet…",
     "fileSummary": "Projektdateien: {{count}}, insgesamt {{size}}",
@@ -18664,7 +18682,7 @@
           "summaryFailedThread": "_(Der Rückblick konnte nicht geladen werden. Schreib einfach in diesem Thread weiter.)_",
           "summaryFailed": "_(Der Rückblick konnte nicht geladen werden. Schreib einfach weiter.)_",
           "lastMessage": "Zuletzt bearbeitete Nachricht: {{text}}",
-          "movedAway": "📦 Diese Aufgabe ist auf {{name}} umgezogen und läuft dort weiter. Die Steuerung aus diesem Chat ist beendet; neue Nachrichten hier erreichen sie nicht mehr.",
+          "movedAway": "📦 Diese Aufgabe ist auf {{name}} umgezogen und läuft dort weiter. Die Steuerung aus diesem Chat ist beendet; neue Nachrichten hier erreichen sie nicht mehr. Sende /new, um hier eine neue Aufgabe zu beginnen.",
           "movingAway": "📦 Diese Aufgabe zieht gerade auf {{name}} um und nimmt bis zum Ende des Umzugs keine Nachrichten an. Versuche es gleich noch einmal.",
           "anotherComputer": "einen anderen Computer"
         },

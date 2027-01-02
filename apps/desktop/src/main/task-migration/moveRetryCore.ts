@@ -4,6 +4,7 @@ import { migrationErrorCode } from './windowCore.js';
 
 export const MOVE_RETRY_DELAYS_MS: readonly number[] = [2_000, 10_000, 30_000];
 export const RESUME_INTERRUPTED_AFTER_MS = 10_000;
+export const QUEUE_QUIET_MS = 20_000;
 const CONFIRM_INTERVAL_MS = 30_000;
 const CONFIRM_INTERVAL_MAX_MS = 10 * 60_000;
 const RESEND_AFTER_CHECKS = 2;

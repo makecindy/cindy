@@ -86,9 +86,10 @@ interface Candidate {
   gitMove: boolean;
   hasEngine: boolean;
   anyModel: boolean;
+  partialMove: boolean;
 }
 
-const noCaps = { projects: [], gitMove: false, hasEngine: false, anyModel: false };
+const noCaps = { projects: [], gitMove: false, hasEngine: false, anyModel: false, partialMove: false };
 
 function offersEngine(session: Session, caps: TaskMigrationView): boolean {
   if (session.agentKind && !caps.agents?.includes(session.agentKind)) return false;
@@ -157,6 +158,7 @@ async function inspectCandidate(session: Session, device: DeviceLinkDeviceView):
       gitMove: caps.gitMove === true,
       hasEngine: offersEngine(session, caps),
       anyModel: caps.anyModel === true,
+      partialMove: caps.partialMove === true,
     };
   } catch (error) {
     return { ...listed, unavailable: unavailableReason(error) };
@@ -306,16 +308,22 @@ export function TaskMoveDialog({
       unsubscribe?.();
     };
   }, [session.id, session.deviceLinkDeviceId]);
+  const queuedAlong = !!info?.queued && !info.running;
+  const blockOf = (candidate: Candidate): Unavailable | null => {
+    const sent = candidate.gitMove || !estimate?.changesOnly ? estimate : wholeEstimate;
+    return (
+      modelBlock(candidate, info, sourceIsHost, !!session.agentDeviceId) ??
+      (!candidate.partialMove && (queuedAlong || sent?.leaves) ? 'upgrade' : null)
+    );
+  };
   const candidates = useMemo(
     () =>
       found?.map((candidate): Candidate => {
         if (candidate.unavailable === 'offline' && wakeable.has(candidate.device.deviceId))
           return { ...candidate, unavailable: 'asleep' };
-        return candidate.unavailable === null
-          ? { ...candidate, unavailable: modelBlock(candidate, info, sourceIsHost, !!session.agentDeviceId) }
-          : candidate;
+        return candidate.unavailable === null ? { ...candidate, unavailable: blockOf(candidate) } : candidate;
       }) ?? null,
-    [found, wakeable, info, sourceIsHost, session.agentDeviceId],
+    [found, wakeable, info, sourceIsHost, session.agentDeviceId, estimate, wholeEstimate],
   );
   useEffect(() => {
     if (!candidates) return;
@@ -363,10 +371,7 @@ export function TaskMoveDialog({
       const next = await inspectCandidate(session, { ...(listed ?? device), online: true });
       if (!current()) return false;
       setFound((prev) => prev && prev.map((c) => (c.device.deviceId === device.deviceId ? next : c)));
-      return (
-        next.unavailable === null &&
-        modelBlock(next, info, sourceIsHost, !!session.agentDeviceId) === null
-      );
+      return next.unavailable === null && blockOf(next) === null;
     } finally {
       waking.current = null;
       if (current()) setWakingName('');
@@ -402,10 +407,15 @@ export function TaskMoveDialog({
   const shownEstimate = needsWholeEstimate ? wholeEstimate : estimate;
   const shownEstimateError = needsWholeEstimate ? wholeEstimateError : estimateError;
   const tooManyFiles = shownEstimateError === 'MIGRATION_TOO_MANY_FILES';
+  const leaves = shownEstimate?.leaves;
+  const notes = [
+    leaves === 'files' ? 'leavesFiles' : leaves ? 'leavesRebuildable' : null,
+    info?.queued ? (info.running ? 'queued' : 'queuedAlong') : null,
+  ].filter((note) => note !== null);
   const estimateText =
     shownEstimateError === 'MIGRATION_TIMEOUT'
       ? t('taskMigration.estimateTimeout')
-      : shownEstimateError
+      : shownEstimateError || leaves === 'files'
         ? ''
         : shownEstimate
           ? t(changesOnly ? 'taskMigration.changesSummary' : 'taskMigration.fileSummary', {
@@ -572,6 +582,13 @@ export function TaskMoveDialog({
                       </SettingsCard>
                     )}
                   </SettingsSection>
+                  {!!notes.length && (
+                    <div className="space-y-1 text-13 leading-[1.5] text-[var(--text-secondary)]">
+                      {notes.map((note) => (
+                        <p key={note}>{t(`taskMove.dialog.${note}`)}</p>
+                      ))}
+                    </div>
+                  )}
                   <SettingsCard>
                     <SettingsField
                       title={t('taskMigration.project')}
@@ -616,11 +633,6 @@ export function TaskMoveDialog({
                       }
                     />
                   </SettingsCard>
-                  {info?.running && info.queued && (
-                    <p className="text-13 leading-[1.5] text-[var(--text-secondary)]">
-                      {t('taskMove.dialog.queued')}
-                    </p>
-                  )}
                   {info?.running && !info.queued && (
                     <SettingsSection title={t('taskMove.dialog.running')}>
                       <SettingsCard role="radiogroup" aria-label={t('taskMove.dialog.running')}>

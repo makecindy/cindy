@@ -83,7 +83,7 @@ const lines = (text: string) =>
     .map((line) => line.trim())
     .filter(Boolean);
 
-async function sourceRemote(
+export async function sourceRemote(
   root: string,
 ): Promise<{ name: string; url: string; upstream?: string } | null> {
   const remotes = lines((await gitExec(['remote'], root)).stdout);

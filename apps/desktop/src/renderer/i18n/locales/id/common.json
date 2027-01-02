@@ -428,7 +428,10 @@
       "bindingsMove": "Ini ikut pindah bersama tugas dan tetap berjalan di sana:",
       "leavesBehind": "Tidak ikut dipindahkan: apa pun di luar folder proyek, proses dan server yang sedang berjalan, serta info masuk dan pengaturan komputer ini.",
       "start": "Pindahkan ke {{name}}",
-      "choose": "Pilih komputer"
+      "choose": "Pilih komputer",
+      "queuedAlong": "Pesan dalam antrean ikut dipindahkan bersama tugas.",
+      "leavesRebuildable": "Proyek ini terlalu besar untuk dikirim seluruhnya. Dependensi dan hasil build ditinggalkan, lalu Agent memasangnya lagi di sana.",
+      "leavesFiles": "Berkas proyek tidak bisa ikut, jadi hanya percakapan yang dipindahkan. Agent akan mengambil berkas yang diperlukan di sana."
     },
     "bindings": {
       "schedule": "Otomasi",
@@ -467,17 +470,30 @@
       "skipped_one": "{{count}} item tidak ikut dipindahkan",
       "skipped_other": "{{count}} item tidak ikut dipindahkan",
       "failed": "Tidak bisa memindahkan ke {{name}}. {{reason}} Tugas masih di sini dan bisa dipakai seperti biasa.",
-      "dismiss": "Tutup"
+      "dismiss": "Tutup",
+      "left": "Tidak ikut dibawa: {{list}}. Agent akan melengkapi yang diperlukan di sana dan memberi tahu Anda apa yang masih kurang."
     },
     "divider": {
       "moved": "Dipindahkan dari {{from}} ke {{to}}",
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
       "modelHost": "Model tetap disediakan oleh {{host}}. Pastikan komputer itu tetap menyala dan online.",
       "needsModel": "Tidak ada model untuk tugas ini di sini. Pilih model untuk melanjutkan.",
-      "anotherComputer": "komputer lain"
+      "anotherComputer": "komputer lain",
+      "left": "Tidak ikut terbawa: {{list}}. Agent akan melengkapi yang diperlukan dan memberi tahu Anda apa yang masih kurang."
     },
     "headerChip": {
       "waiting": "Akan pindah ke {{name}}"
+    },
+    "left": {
+      "rebuildable": "dependensi dan hasil build",
+      "files": "berkas proyek",
+      "history": "riwayat Git",
+      "entries_one": "{{count}} berkas atau folder",
+      "entries_other": "{{count}} berkas atau folder",
+      "images_one": "{{count}} gambar",
+      "images_other": "{{count}} gambar",
+      "queued_one": "{{count}} pesan dalam antrean",
+      "queued_other": "{{count}} pesan dalam antrean"
     }
   },
   "taskMigration": {
@@ -535,7 +551,9 @@
       "MIGRATION_EXTERNAL_LINK": "Tautan mengarah ke luar folder proyek",
       "MIGRATION_NONPORTABLE_PATH": "Nama berkas tidak bisa dipakai di sistem lain",
       "MIGRATION_PATH_COLLISION": "Hanya beda huruf besar-kecil dengan berkas lain",
-      "MIGRATION_UNSUPPORTED_ENTRY": "File khusus (seperti socket atau pipe) yang tidak bisa dipindahkan"
+      "MIGRATION_UNSUPPORTED_ENTRY": "File khusus (seperti socket atau pipe) yang tidak bisa dipindahkan",
+      "MIGRATION_FILE_UNREADABLE": "Cindy tidak diizinkan membacanya",
+      "MIGRATION_FILE_CHANGED": "Terus berubah selama pemindahan"
     },
     "estimating": "Menghitung jumlah dan ukuran berkas…",
     "fileSummary": "Berkas proyek: {{count}}, total {{size}}",
@@ -18608,7 +18626,7 @@
           "summaryFailedThread": "_(Gagal memuat ringkasan. Kirim saja pesan di topik ini untuk melanjutkan.)_",
           "summaryFailed": "_(Gagal memuat ringkasan. Kirim saja pesan untuk melanjutkan.)_",
           "lastMessage": "Pesan terakhir yang diproses: {{text}}",
-          "movedAway": "📦 Tugas ini sudah dipindah ke {{name}} dan berlanjut di sana. Kendali dari obrolan ini sudah berakhir; pesan baru di sini tidak lagi dikirim ke tugas itu.",
+          "movedAway": "📦 Tugas ini sudah dipindah ke {{name}} dan berlanjut di sana. Kendali dari obrolan ini sudah berakhir; pesan baru di sini tidak lagi dikirim ke tugas itu. Kirim /new untuk memulai tugas baru di sini.",
           "movingAway": "📦 Tugas ini sedang dipindah ke {{name}} dan tidak menerima pesan sampai selesai. Coba lagi sebentar lagi.",
           "anotherComputer": "komputer lain"
         },

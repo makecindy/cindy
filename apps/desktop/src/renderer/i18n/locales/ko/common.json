@@ -428,7 +428,10 @@
       "bindingsMove": "다음 항목은 작업과 함께 옮겨져 그 컴퓨터에서 계속 작동합니다:",
       "leavesBehind": "포함되지 않는 항목: 프로젝트 폴더 밖의 내용, 실행 중인 프로세스와 서버, 이 컴퓨터의 로그인 정보와 설정.",
       "start": "{{name}}에서 계속",
-      "choose": "컴퓨터 선택"
+      "choose": "컴퓨터 선택",
+      "queuedAlong": "대기 중인 메시지도 작업과 함께 옮겨집니다.",
+      "leavesRebuildable": "프로젝트가 너무 커서 전체를 보낼 수 없습니다. 의존성과 빌드 결과물은 남겨 두고, 그 컴퓨터에서 Agent가 다시 설치합니다.",
+      "leavesFiles": "프로젝트 파일은 보낼 수 없어 대화만 옮깁니다. 필요한 파일은 그 컴퓨터에서 Agent가 가져옵니다."
     },
     "bindings": {
       "schedule": "자동화",
@@ -467,17 +470,30 @@
       "skipped_one": "{{count}}개 항목이 옮겨지지 않음",
       "skipped_other": "{{count}}개 항목이 옮겨지지 않음",
       "failed": "{{name}}(으)로 옮기지 못했습니다. {{reason}} 작업은 여기에 그대로 있으며 계속 사용할 수 있습니다.",
-      "dismiss": "닫기"
+      "dismiss": "닫기",
+      "left": "가져가지 못한 항목: {{list}}. 필요한 것은 그 컴퓨터에서 Agent가 채우고, 채울 수 없는 것은 알려 줍니다."
     },
     "divider": {
       "moved": "{{from}}에서 {{to}}(으)로 옮김",
       "modelChanged": "여기서는 {{from}}을(를) 사용할 수 없어 {{to}}(으)로 계속합니다",
       "modelHost": "모델은 계속 {{host}}에서 제공합니다. 해당 컴퓨터를 켜 두고 온라인 상태로 유지하세요.",
       "needsModel": "여기에는 이 작업에 사용할 모델이 없습니다. 모델을 선택해 계속하세요.",
-      "anotherComputer": "다른 컴퓨터"
+      "anotherComputer": "다른 컴퓨터",
+      "left": "가져오지 못한 항목: {{list}}. 필요한 것은 Agent가 채우고, 채울 수 없는 것은 알려 줍니다."
     },
     "headerChip": {
       "waiting": "{{name}} 이동 대기"
+    },
+    "left": {
+      "rebuildable": "의존성과 빌드 결과물",
+      "files": "프로젝트 파일",
+      "history": "Git 기록",
+      "entries_one": "파일 또는 폴더 {{count}}개",
+      "entries_other": "파일 또는 폴더 {{count}}개",
+      "images_one": "이미지 {{count}}개",
+      "images_other": "이미지 {{count}}개",
+      "queued_one": "대기 중인 메시지 {{count}}개",
+      "queued_other": "대기 중인 메시지 {{count}}개"
     }
   },
   "taskMigration": {
@@ -535,7 +551,9 @@
       "MIGRATION_EXTERNAL_LINK": "프로젝트 폴더 외부를 가리키는 링크",
       "MIGRATION_NONPORTABLE_PATH": "다른 시스템에서 사용할 수 없는 이름",
       "MIGRATION_PATH_COLLISION": "다른 파일과 대소문자만 다름",
-      "MIGRATION_UNSUPPORTED_ENTRY": "옮길 수 없는 특수 파일(소켓, 파이프 등)"
+      "MIGRATION_UNSUPPORTED_ENTRY": "옮길 수 없는 특수 파일(소켓, 파이프 등)",
+      "MIGRATION_FILE_UNREADABLE": "읽을 권한이 없음",
+      "MIGRATION_FILE_CHANGED": "옮기는 동안 계속 변경됨"
     },
     "estimating": "파일 수와 크기 계산 중…",
     "fileSummary": "프로젝트 파일: {{count}}개, 총 {{size}}",
@@ -18538,7 +18556,7 @@
           "summaryFailedThread": "_(요약을 불러오지 못했습니다. 이 스레드에서 바로 메시지를 보내면 이어서 대화할 수 있어요)_",
           "summaryFailed": "_(요약을 불러오지 못했습니다. 바로 메시지를 보내면 이어서 대화할 수 있어요)_",
           "lastMessage": "마지막으로 처리한 메시지: {{text}}",
-          "movedAway": "📦 이 작업은 {{name}}(으)로 옮겨져 그곳에서 계속됩니다. 이 채팅에서의 제어는 끝났으며, 여기 보내는 메시지는 더 이상 전달되지 않습니다.",
+          "movedAway": "📦 이 작업은 {{name}}(으)로 옮겨져 그곳에서 계속됩니다. 이 채팅에서의 제어는 끝났으며, 여기 보내는 메시지는 더 이상 전달되지 않습니다. /new를 보내면 여기서 새 작업을 시작할 수 있습니다.",
           "movingAway": "📦 이 작업은 지금 {{name}}(으)로 옮겨지는 중이라 이동이 끝날 때까지 메시지를 받지 않습니다. 잠시 후 다시 시도하세요.",
           "anotherComputer": "다른 컴퓨터"
         },

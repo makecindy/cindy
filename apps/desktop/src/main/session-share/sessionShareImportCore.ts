@@ -214,6 +214,7 @@ export interface CommitShareImportRuntimeScope {
     agentPrefs?: Partial<Record<XdtshareAgentKind, ShareImportDraftPrefs>>;
     memberPrefs?: ReadonlyMap<string, ShareImportDraftPrefs>;
     availableAcpProviders?: ReadonlySet<string>;
+    arrivalNote?: string;
     beforeCommit?: () => void;
     peerCopy?: {
       dividerId?: string;
@@ -501,7 +502,8 @@ function appendSharedHandoffMarker(
       m.rewindAt === null &&
       m.role !== 'error' &&
       m.role !== 'context_rebuild' &&
-      m.role !== 'agent_switch',
+      m.role !== 'agent_switch' &&
+      (opts.clearedAt === null || m.createdAt > opts.clearedAt),
   );
   if (visibleRows.length === 0) return dbMessages;
   const handoffMessages: HandoffSourceMessage[] = visibleRows.map((m) => ({
@@ -547,6 +549,61 @@ function appendSharedHandoffMarker(
       agentKind: opts.agentKind,
       createdAt: markerCreatedAt,
       rewindAt: markerCreatedAt,
+    },
+  ];
+}
+
+function pendingHandoff(
+  boundary: SessionImportShareMessageRow,
+  after: readonly SessionImportShareMessageRow[],
+): { handoff: string } | null {
+  let marker: { handoff?: unknown; consumed?: unknown } | null;
+  try {
+    marker = JSON.parse(boundary.content) as typeof marker;
+  } catch {
+    return null;
+  }
+  if (!marker || typeof marker.handoff !== 'string' || !marker.handoff || marker.consumed === true) return null;
+  const delivered =
+    marker.consumed !== false &&
+    boundary.role === 'agent_switch' &&
+    after.some((m) => m.role === 'user' && m.rewindAt === null);
+  return delivered ? null : { ...marker, handoff: marker.handoff };
+}
+
+function withArrivalNote(
+  dbMessages: SessionImportShareMessageRow[],
+  note: string,
+  opts: { agentKind: XdtshareAgentKind; clearedAt: number | null; now: number },
+): SessionImportShareMessageRow[] {
+  const at = dbMessages.findLastIndex(
+    (m) =>
+      (m.role === 'context_rebuild' || (m.role === 'agent_switch' && m.rewindAt === null)) &&
+      (opts.clearedAt === null || m.createdAt > opts.clearedAt),
+  );
+  const pending = at < 0 ? null : pendingHandoff(dbMessages[at], dbMessages.slice(at + 1));
+  if (pending)
+    return dbMessages.with(at, {
+      ...dbMessages[at],
+      content: JSON.stringify({ ...pending, handoff: `${note}\n\n${pending.handoff}` }),
+    });
+  const createdAt = Math.max(
+    opts.now,
+    dbMessages.reduce((max, m) => Math.max(max, m.createdAt), 0) + 1,
+    (opts.clearedAt ?? 0) + 1,
+  );
+  return [
+    ...dbMessages,
+    {
+      id: randomUUID(),
+      clientId: `task-move-note:${randomUUID()}`,
+      role: 'context_rebuild',
+      content: JSON.stringify({ handoff: note, consumed: false, reason: 'task-move' }),
+      toolUseId: null,
+      agentMeta: null,
+      agentKind: opts.agentKind,
+      createdAt,
+      rewindAt: createdAt,
     },
   ];
 }
@@ -1700,7 +1757,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         ...restoredIdentity(manifest, '', resolveActiveSdkSessionId(manifest.agentKind, portableActiveSdkSessionId)),
         now,
       });
-      const dbMessages =
+      const restoredMessages =
         manifest.agentKind === 'acp' || leadHandoffOnly || (manifest.activeSdkSessionId && !leadSessionRow.sdkSessionId)
           ? appendSharedHandoffMarker(rawLeadDbMessages, {
               agentKind: manifest.agentKind,
@@ -1711,6 +1768,14 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
               now,
             })
           : rawLeadDbMessages;
+      const arrivalNote = runtimeScope.migration?.arrivalNote;
+      const dbMessages = arrivalNote
+        ? withArrivalNote(restoredMessages, arrivalNote, {
+            agentKind: manifest.agentKind,
+            clearedAt: leadSessionRow.clearedAt,
+            now,
+          })
+        : restoredMessages;
       const teamId = randomUUID();
       let focusedSeen = false;
       const orcaTxArgs = manifest.orca

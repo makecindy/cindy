@@ -203,25 +203,48 @@ function formatCompactCard(data: Record<string, unknown> | undefined): SystemCar
   return { title: parts.join(' · '), rows: [] };
 }
 
+function taskMoveLeftList(value: unknown): string {
+  if (!value || typeof value !== 'object') return '';
+  const left = value as Record<string, unknown>;
+  const part = (key: string, count?: number) => i18n.t(`message.systemCard.taskMove.leftParts.${key}`, { count });
+  const counted = (key: 'entries' | 'images' | 'queued') => {
+    const count = left[key];
+    return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? part(key, count) : '';
+  };
+  return [
+    left.files === 'all' ? part('files') : left.files === 'rebuildable' ? part('rebuildable') : '',
+    left.history === true && left.files !== 'all' ? part('history') : '',
+    counted('entries'),
+    counted('images'),
+    counted('queued'),
+  ].filter(Boolean).join(part('separator'));
+}
+
 function formatTaskMoveCard(data: Record<string, unknown> | undefined): MobileSystemCardPresentation {
   const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   const other = i18n.t('message.systemCard.taskMove.anotherComputer');
   const model = data?.model && typeof data.model === 'object'
     ? data.model as { from?: unknown; to?: unknown }
     : null;
+  const modelNote = model && text(model.from) && text(model.to)
+    ? i18n.t('message.systemCard.taskMove.modelChanged', { from: text(model.from), to: text(model.to) })
+    : typeof data?.modelHost === 'string'
+      ? i18n.t('message.systemCard.taskMove.modelHost', { host: text(data.modelHost) || other })
+      : data?.needsModel === true
+        ? i18n.t('message.systemCard.taskMove.needsModel')
+        : '';
+  const left = taskMoveLeftList(data?.left);
+  const handoffNotice = [
+    modelNote,
+    left ? i18n.t('message.systemCard.taskMove.left', { list: left }) : '',
+  ].filter(Boolean).join('\n');
   return {
     title: i18n.t('message.systemCard.taskMove.moved', {
       from: text(data?.from) || other,
       to: text(data?.to) || other,
     }),
     rows: [],
-    ...(model && text(model.from) && text(model.to)
-      ? { handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: text(model.from), to: text(model.to) }) }
-      : typeof data?.modelHost === 'string'
-        ? { handoffNotice: i18n.t('message.systemCard.taskMove.modelHost', { host: text(data.modelHost) || other }) }
-        : data?.needsModel === true
-          ? { handoffNotice: i18n.t('message.systemCard.taskMove.needsModel') }
-          : {}),
+    ...(handoffNotice ? { handoffNotice } : {}),
   };
 }
 

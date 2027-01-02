@@ -128,7 +128,7 @@ test('the preload bridge estimates a local SQLite task but never admits receiver
   const result = await window.invoke(null, estimate);
   assert.deepEqual(result.estimate, { bytes: 4, fileCount: 1 });
   db.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?)').run('task', '[{"text":"waiting"}]');
-  await assert.rejects(window.invoke('here', estimate), /MIGRATION_TASK_QUEUED/);
+  assert.deepEqual((await window.invoke('here', estimate)).estimate, result.estimate);
   const id = randomUUID();
   const integrity = { size: 2, sha256: createHash('sha256').update('{}').digest('hex') };
   const file = { ...integrity, ref: buildAttachmentOssRef({ ...integrity, ossKey: 'manifest' }) };

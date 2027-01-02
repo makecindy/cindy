@@ -470,7 +470,20 @@
       "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
       "modelHost": "モデルは引き続き {{host}} のものを使います。電源を入れたまま、オンラインにしておいてください。",
       "needsModel": "ここにはこのタスクに使えるモデルがありません。モデルを選んで続けてください。",
-      "anotherComputer": "別のコンピューター"
+      "anotherComputer": "別のコンピューター",
+      "left": "移動されていないもの：{{list}}。必要なものは Agent が補い、補えないものはお知らせします。",
+      "leftParts": {
+        "rebuildable": "依存関係とビルド成果物",
+        "files": "プロジェクトのファイル",
+        "history": "Git の履歴",
+        "entries_one": "{{count}} 件のファイルまたはフォルダー",
+        "entries_other": "{{count}} 件のファイルまたはフォルダー",
+        "images_one": "{{count}} 枚の画像",
+        "images_other": "{{count}} 枚の画像",
+        "queued_one": "{{count}} 件の待機中メッセージ",
+        "queued_other": "{{count}} 件の待機中メッセージ",
+        "separator": "、"
+      }
     },
     "pluginModelRoute": {
       "routed": "{{plugin}} がこのタスクに {{model}} を選びました",

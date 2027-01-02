@@ -428,7 +428,10 @@
       "bindingsMove": "以下内容会跟着任务移过去，在那台电脑上继续生效：",
       "leavesBehind": "不会带走：项目文件夹以外的内容、正在运行的进程和服务，以及这台电脑上的登录状态和设置。",
       "start": "移到 {{name}}",
-      "choose": "选择一台电脑"
+      "choose": "选择一台电脑",
+      "queuedAlong": "排队中的消息会跟着任务一起带过去。",
+      "leavesRebuildable": "项目太大，没法整个带走。依赖和构建产物会留下，到那边由 Agent 重新装好。",
+      "leavesFiles": "项目文件带不过去，只移动对话。到那边由 Agent 取回需要的文件。"
     },
     "bindings": {
       "schedule": "自动化",
@@ -467,17 +470,30 @@
       "skipped_one": "{{count}} 项未带走",
       "skipped_other": "{{count}} 项未带走",
       "failed": "未能移到 {{name}}。{{reason}}任务仍在这里，可照常使用。",
-      "dismiss": "关闭"
+      "dismiss": "关闭",
+      "left": "没带过去：{{list}}。Agent 会在那边按需补上，补不了的会告诉你。"
     },
     "divider": {
       "moved": "已从 {{from}} 移到 {{to}}",
       "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
       "modelHost": "模型仍由 {{host}} 提供，请让它保持开机并联网。",
       "needsModel": "这里没有可用于此任务的模型，请先选择模型再继续。",
-      "anotherComputer": "另一台电脑"
+      "anotherComputer": "另一台电脑",
+      "left": "没带过来：{{list}}。Agent 会按需补上，补不了的会告诉你。"
     },
     "headerChip": {
       "waiting": "待移至 {{name}}"
+    },
+    "left": {
+      "rebuildable": "依赖和构建产物",
+      "files": "项目文件",
+      "history": "Git 历史",
+      "entries_one": "{{count}} 个文件或文件夹",
+      "entries_other": "{{count}} 个文件或文件夹",
+      "images_one": "{{count}} 张图片",
+      "images_other": "{{count}} 张图片",
+      "queued_one": "{{count}} 条排队消息",
+      "queued_other": "{{count}} 条排队消息"
     }
   },
   "taskMigration": {
@@ -535,7 +551,9 @@
       "MIGRATION_EXTERNAL_LINK": "链接指向项目目录外部",
       "MIGRATION_NONPORTABLE_PATH": "文件名在其他系统上无法使用",
       "MIGRATION_PATH_COLLISION": "与另一个文件仅大小写不同",
-      "MIGRATION_UNSUPPORTED_ENTRY": "特殊文件（如套接字、管道），无法移动"
+      "MIGRATION_UNSUPPORTED_ENTRY": "特殊文件（如套接字、管道），无法移动",
+      "MIGRATION_FILE_UNREADABLE": "没有读取权限",
+      "MIGRATION_FILE_CHANGED": "移动期间一直在变化"
     },
     "estimating": "正在统计文件数量和大小…",
     "fileSummary": "项目文件：{{count}} 个，共 {{size}}",
@@ -18538,7 +18556,7 @@
           "summaryFailedThread": "_(回顾失败了，在这个话题里直接发消息接着聊就行)_",
           "summaryFailed": "_(回顾失败了，直接发消息接着聊就行)_",
           "lastMessage": "最后一条处理的消息为：{{text}}",
-          "movedAway": "📦 这个任务已移到「{{name}}」继续，这里的接管已结束，之后的消息不会再发给它。",
+          "movedAway": "📦 这个任务已移到「{{name}}」继续，这里的接管已结束，之后的消息不会再发给它。发送 /new 可以在这里开始新任务。",
           "movingAway": "📦 这个任务正在移到「{{name}}」，移动结束前不接收消息，请稍后再试。",
           "anotherComputer": "另一台电脑"
         },

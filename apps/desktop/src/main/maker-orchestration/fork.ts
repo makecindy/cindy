@@ -466,7 +466,7 @@ function parseContextRebuildBoundary(content: string): ParsedContextRebuildBound
   try {
     const parsed = JSON.parse(content) as Record<string, unknown>;
     const handoffOnly = parsed.reason === 'message-deletion' || parsed.reason === 'session-import'
-      || parsed.reason === 'canonical-rotation';
+      || parsed.reason === 'canonical-rotation' || parsed.reason === 'task-move';
     if (handoffOnly && (typeof parsed.handoff !== 'string' || typeof parsed.consumed !== 'boolean')) return null;
     const reason = handoffOnly || parsed.reason === 'message-rewind' ? 'native-session-recovery' : parsed.reason;
     if (

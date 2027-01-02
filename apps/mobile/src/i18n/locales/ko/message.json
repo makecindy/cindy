@@ -470,7 +470,20 @@
       "modelChanged": "여기서는 {{from}}을(를) 사용할 수 없어 {{to}}(으)로 계속합니다",
       "modelHost": "모델은 계속 {{host}}에서 제공합니다. 해당 컴퓨터를 켜 두고 온라인 상태로 유지하세요.",
       "needsModel": "여기에는 이 작업에 사용할 모델이 없습니다. 모델을 선택해 계속하세요.",
-      "anotherComputer": "다른 컴퓨터"
+      "anotherComputer": "다른 컴퓨터",
+      "left": "가져오지 못한 항목: {{list}}. 필요한 것은 Agent가 채우고, 채울 수 없는 것은 알려 줍니다.",
+      "leftParts": {
+        "rebuildable": "의존성과 빌드 결과물",
+        "files": "프로젝트 파일",
+        "history": "Git 기록",
+        "entries_one": "파일 또는 폴더 {{count}}개",
+        "entries_other": "파일 또는 폴더 {{count}}개",
+        "images_one": "이미지 {{count}}개",
+        "images_other": "이미지 {{count}}개",
+        "queued_one": "대기 중인 메시지 {{count}}개",
+        "queued_other": "대기 중인 메시지 {{count}}개",
+        "separator": ", "
+      }
     },
     "pluginModelRoute": {
       "routed": "{{plugin}}이(가) 이 작업에 {{model}}을(를) 선택했습니다",

@@ -80,6 +80,7 @@ export interface SessionShareExportOptions {
   excludeMedia?: boolean;
   sizeLimitBytes?: number;
   migration?: boolean;
+  partialHistory?: { textOnly: ReadonlySet<string> };
   externalTranscripts?: { dir: string; minBytes: number };
   pinTarget?: boolean;
 }
@@ -99,6 +100,7 @@ export type SessionShareExportOutcome =
       externalTranscripts?: ExternalTranscript[];
       fidelity: XdtshareFidelity;
       missingTranscripts: string[];
+      membersWithoutTranscript?: string[];
       mediaMissing: number;
       mediaDropped: number;
       orcaWorkers: number;
@@ -144,6 +146,7 @@ interface SessionRow {
   orcaRole: string | null;
   remoteHostId: string | null;
   agentDeviceId: string | null;
+  textOnly?: true;
   codexHistoryHasProductPrompt: number | null;
   clearedAt: number | null;
   userSendAt: number | null;
@@ -347,14 +350,14 @@ async function readSessionPhaseB(
       }
     }
   }
-  if (session.agentKind === 'pi' || session.agentKind === 'acp' || session.agentDeviceId) {
+  if (session.agentKind === 'pi' || session.agentKind === 'acp' || session.agentDeviceId || session.textOnly) {
     activeSdkSessionId =
       session.agentKind === 'pi' && session.sdkSessionId
         ? (piPortableIds.get(session.sdkSessionId) ?? null)
         : null;
     bundleMessages = a.messages.map((message) => ({
       ...message,
-      content: (session.agentDeviceId || session.agentKind === 'acp') && message.role === 'agent_switch'
+      content: (session.agentDeviceId || session.textOnly || session.agentKind === 'acp') && message.role === 'agent_switch'
         ? detachAgentSwitchSessionForExport(message.content)
         : message.content,
       agentMeta: rewriteAgentMetaForExport(message.agentMeta, piPortableIds),
@@ -374,7 +377,7 @@ function buildSessionSnapshot(
     effort: session.effort,
     permissionMode: session.permissionMode,
     sdkSessionId:
-      session.agentKind === 'pi' || session.agentKind === 'acp' || session.agentDeviceId
+      session.agentKind === 'pi' || session.agentKind === 'acp' || session.agentDeviceId || session.textOnly
         ? activeSdkSessionId
         : (activeSdkSessionId ?? session.sdkSessionId),
     totalTokenUsage: session.totalTokenUsage,
@@ -447,7 +450,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const refs: XdtshareTranscriptRef[] = [];
     let codexState: CodexThreadStateDump | null = null;
 
-    if (session.agentDeviceId || session.agentKind === 'acp') {
+    if (session.agentDeviceId || session.textOnly || session.agentKind === 'acp') {
       return {
         session, messages, zipPrefix, sdkSessionIds, activeSdkSessionId, candidates, refs, codexState,
       };
@@ -551,6 +554,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
   async function collectOrcaWorkerSources(
     leadSessionId: string,
     includeArchived = false,
+    skipDeleted = false,
   ): Promise<{ teamStatus: XdtshareOrcaManifest['teamStatus']; workers: OrcaWorkerSource[] } | null> {
     const team = await ports.getActiveTeamByLead(leadSessionId);
     if (!team) return null;
@@ -569,6 +573,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     for (const record of workerRows) {
       const workerSession = await readSessionRow(record.sessionId);
       if (!workerSession || workerSession.status === 'deleted') {
+        if (skipDeleted) continue;
         throw codedError(
           'SHARE_EXPORT_FAILED',
           `orca worker session is missing or deleted: ${record.sessionId}`,
@@ -677,15 +682,20 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
       throw codedError('PRECONDITION_FAILED', `unsupported agentKind: ${session.agentKind}`);
     }
 
-    const messages = await readMessageRows(opts.sessionId, session.clearedAt);
+    let messages = await readMessageRows(opts.sessionId, session.clearedAt);
+    if (messages.length === 0 && opts.migration && session.clearedAt !== null)
+      messages = await readMessageRows(opts.sessionId, null);
     if (messages.length === 0) {
       throw codedError('SHARE_EXPORT_FAILED', 'session has no messages to share');
     }
 
     const orcaSources =
-      session.orcaRole === 'lead' ? await collectOrcaWorkerSources(session.id, opts.migration) : null;
+      session.orcaRole === 'lead' ? await collectOrcaWorkerSources(session.id, opts.migration, !!opts.partialHistory) : null;
     const workerSources = orcaSources?.workers ?? [];
 
+    if (opts.migration)
+      for (const member of [session, ...workerSources.map((worker) => worker.session)])
+        if (opts.partialHistory?.textOnly.has(member.id)) member.textOnly = true;
     const leadA = await collectSessionPhaseA(session, messages, '');
     const workersA: SessionPhaseA[] = [];
     for (let i = 0; i < workerSources.length; i += 1) {
@@ -713,6 +723,11 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
       bytes: number;
     }> = [];
     let mediaDropped = 0;
+    if (opts.excludeMedia && opts.migration)
+      mediaDropped = new Set(
+        allA.flatMap((a) =>
+          a.messages.flatMap((message) => collectMediaUrls(message.content).map(({ url }) => url))),
+      ).size;
     if (!opts.excludeMedia) {
       const managedMediaRoots: string[] = [];
       for (const root of [
@@ -806,6 +821,13 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const workersB: SessionPhaseB[] = [];
     for (const a of workersA) workersB.push(await readSessionPhaseB(a, external));
     const allB = [leadB, ...workersB];
+    if (opts.migration && opts.partialHistory)
+      for (const b of allB) {
+        const present = new Set(b.refs.filter((ref) => ref.path !== null).map((ref) => ref.sdkSessionId));
+        if (!b.activeSdkSessionId || !present.has(b.activeSdkSessionId)) continue;
+        b.refs = b.refs.filter((ref) => present.has(ref.sdkSessionId));
+        b.sdkSessionIds = b.sdkSessionIds.filter((id) => present.has(id));
+      }
 
     const mediaFiles: Array<{ zipPath: string; buffer: Buffer }> = [];
     let mediaIndex = 0;
@@ -827,7 +849,9 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const allRefs = allB.flatMap((b) => b.refs);
     const foundCount = allRefs.filter((t) => t.path !== null).length;
     let fidelity: XdtshareFidelity;
-    const hasDbOnlyMember = allA.some((a) => a.session.agentDeviceId || a.session.agentKind === 'acp');
+    const hasDbOnlyMember = allA.some(
+      (a) => a.session.agentDeviceId || a.session.textOnly || a.session.agentKind === 'acp',
+    );
     if (allRefs.length === 0 || foundCount === 0) fidelity = 'db-only';
     else if (foundCount === allRefs.length && !hasDbOnlyMember) fidelity = 'full';
     else fidelity = 'partial';
@@ -1006,6 +1030,12 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     }
 
     const missingTranscripts = allRefs.filter((t) => t.path === null).map((t) => t.sdkSessionId);
+    const membersWithoutTranscript = allB
+      .map((b, index) => ({ session: allA[index].session, refs: b.refs }))
+      .filter(({ session: member, refs }) =>
+        member.agentKind !== 'acp' && !member.agentDeviceId && !member.textOnly &&
+        (!refs.length || refs.some((ref) => ref.path === null)))
+      .map(({ session: member }) => member.id);
     const mediaMissing = mediaMap.filter((m) => m.zipPath === null).length;
     log.info('session share exported', {
       sessionId: opts.sessionId,
@@ -1030,6 +1060,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
       ...(external ? { externalTranscripts: external.staged } : {}),
       fidelity,
       missingTranscripts,
+      ...(opts.migration ? { membersWithoutTranscript } : {}),
       mediaMissing,
       mediaDropped,
       orcaWorkers: workerSources.length,

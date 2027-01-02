@@ -428,7 +428,10 @@
       "bindingsMove": "以下はタスクと一緒に移動し、移動先でも引き続き動作します：",
       "leavesBehind": "含まれないもの：プロジェクトフォルダー外のもの、実行中のプロセスやサーバー、このコンピューターのサインイン情報と設定。",
       "start": "{{name}} に移動",
-      "choose": "コンピューターを選択"
+      "choose": "コンピューターを選択",
+      "queuedAlong": "待機中のメッセージもタスクと一緒に移動します。",
+      "leavesRebuildable": "プロジェクトが大きいため、すべては送れません。依存関係とビルド成果物は残し、移動先で Agent が入れ直します。",
+      "leavesFiles": "プロジェクトのファイルは送れないため、会話だけを移動します。必要なファイルは移動先で Agent が用意します。"
     },
     "bindings": {
       "schedule": "自動化",
@@ -467,17 +470,30 @@
       "skipped_one": "{{count}} 件は移動されていません",
       "skipped_other": "{{count}} 件は移動されていません",
       "failed": "{{name}} に移動できませんでした。{{reason}} タスクはここに残っており、これまでどおり使えます。",
-      "dismiss": "閉じる"
+      "dismiss": "閉じる",
+      "left": "移動していないもの：{{list}}。必要なものは移動先で Agent が補い、補えないものはお知らせします。"
     },
     "divider": {
       "moved": "{{from}} から {{to}} に移動しました",
       "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
       "modelHost": "モデルは引き続き {{host}} のものを使います。電源を入れたまま、オンラインにしておいてください。",
       "needsModel": "ここにはこのタスクに使えるモデルがありません。モデルを選んで続けてください。",
-      "anotherComputer": "別のコンピューター"
+      "anotherComputer": "別のコンピューター",
+      "left": "移動されていないもの：{{list}}。必要なものは Agent が補い、補えないものはお知らせします。"
     },
     "headerChip": {
       "waiting": "{{name}} へ移動待機"
+    },
+    "left": {
+      "rebuildable": "依存関係とビルド成果物",
+      "files": "プロジェクトのファイル",
+      "history": "Git の履歴",
+      "entries_one": "{{count}} 件のファイルまたはフォルダー",
+      "entries_other": "{{count}} 件のファイルまたはフォルダー",
+      "images_one": "{{count}} 枚の画像",
+      "images_other": "{{count}} 枚の画像",
+      "queued_one": "{{count}} 件の待機中メッセージ",
+      "queued_other": "{{count}} 件の待機中メッセージ"
     }
   },
   "taskMigration": {
@@ -535,7 +551,9 @@
       "MIGRATION_EXTERNAL_LINK": "プロジェクトフォルダー外を指すリンク",
       "MIGRATION_NONPORTABLE_PATH": "ほかのシステムで使用できない名前",
       "MIGRATION_PATH_COLLISION": "別のファイルと大文字・小文字だけが異なる",
-      "MIGRATION_UNSUPPORTED_ENTRY": "移動できない特殊ファイル（ソケットやパイプなど）"
+      "MIGRATION_UNSUPPORTED_ENTRY": "移動できない特殊ファイル（ソケットやパイプなど）",
+      "MIGRATION_FILE_UNREADABLE": "読み取る権限がありません",
+      "MIGRATION_FILE_CHANGED": "移動中に変更され続けました"
     },
     "estimating": "ファイル数とサイズを計算中…",
     "fileSummary": "プロジェクトファイル：{{count}} 個、合計 {{size}}",
@@ -18538,7 +18556,7 @@
           "summaryFailedThread": "_(振り返りを取得できませんでした。このスレッドでそのままメッセージを送れば続けられます)_",
           "summaryFailed": "_(振り返りを取得できませんでした。そのままメッセージを送れば続けられます)_",
           "lastMessage": "最後に処理したメッセージ: {{text}}",
-          "movedAway": "📦 このタスクは {{name}} に移動し、そちらで続行しています。このチャットからの操作は終了しました。ここで送ったメッセージはもう届きません。",
+          "movedAway": "📦 このタスクは {{name}} に移動し、そちらで続行しています。このチャットからの操作は終了しました。ここで送ったメッセージはもう届きません。/new を送ると、ここで新しいタスクを始められます。",
           "movingAway": "📦 このタスクは今 {{name}} へ移動中で、移動が終わるまでメッセージを受け付けません。少し待ってからもう一度お試しください。",
           "anotherComputer": "別のコンピューター"
         },

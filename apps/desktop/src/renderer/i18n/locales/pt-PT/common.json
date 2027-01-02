@@ -431,7 +431,10 @@
       "bindingsMove": "Estes itens seguem com a tarefa e continuam a funcionar lá:",
       "leavesBehind": "Não incluído: nada fora da pasta do projeto, processos e servidores em execução, nem sessões iniciadas e definições deste computador.",
       "start": "Mover para {{name}}",
-      "choose": "Escolha um computador"
+      "choose": "Escolha um computador",
+      "queuedAlong": "As mensagens em fila vão com a tarefa.",
+      "leavesRebuildable": "Este projeto é demasiado grande para ser enviado por inteiro. As dependências e os resultados de compilação ficam aqui e o Agent volta a instalá-los lá.",
+      "leavesFiles": "Os ficheiros do projeto não podem ir, por isso só a conversa é movida. O Agent obtém lá os ficheiros de que precisar."
     },
     "bindings": {
       "schedule": "Automatização",
@@ -473,17 +476,33 @@
       "skipped_other": "{{count}} itens ficaram para trás",
       "skipped_many": "{{count}} itens ficaram para trás",
       "failed": "Não foi possível mover para {{name}}. {{reason}} A tarefa continua aqui e funciona como antes.",
-      "dismiss": "Fechar"
+      "dismiss": "Fechar",
+      "left": "Não foi junto: {{list}}. O Agent recupera lá o que precisar e avisa o que ainda falta."
     },
     "divider": {
       "moved": "Movida de {{from}} para {{to}}",
       "modelChanged": "{{from}} não está disponível aqui, por isso continua com {{to}}",
       "modelHost": "O modelo continua em {{host}}. Mantenha esse computador ligado e online.",
       "needsModel": "Não há aqui um modelo para esta tarefa. Escolha um modelo para continuar.",
-      "anotherComputer": "outro computador"
+      "anotherComputer": "outro computador",
+      "left": "Não veio junto: {{list}}. O Agent recupera o que precisar e avisa o que ainda falta."
     },
     "headerChip": {
       "waiting": "A mover para {{name}}"
+    },
+    "left": {
+      "rebuildable": "dependências e resultados de compilação",
+      "files": "ficheiros do projeto",
+      "history": "histórico do Git",
+      "entries_one": "{{count}} ficheiro ou pasta",
+      "entries_other": "{{count}} ficheiros ou pastas",
+      "entries_many": "{{count}} ficheiros ou pastas",
+      "images_one": "{{count}} imagem",
+      "images_other": "{{count}} imagens",
+      "images_many": "{{count}} imagens",
+      "queued_one": "{{count}} mensagem em fila",
+      "queued_other": "{{count}} mensagens em fila",
+      "queued_many": "{{count}} mensagens em fila"
     }
   },
   "taskMigration": {
@@ -541,7 +560,9 @@
       "MIGRATION_EXTERNAL_LINK": "A ligação aponta para fora da pasta do projeto",
       "MIGRATION_NONPORTABLE_PATH": "O nome não pode ser utilizado noutros sistemas",
       "MIGRATION_PATH_COLLISION": "Difere de outro ficheiro apenas nas maiúsculas e minúsculas",
-      "MIGRATION_UNSUPPORTED_ENTRY": "Ficheiro especial (como um socket ou pipe) que não pode ser movido"
+      "MIGRATION_UNSUPPORTED_ENTRY": "Ficheiro especial (como um socket ou pipe) que não pode ser movido",
+      "MIGRATION_FILE_UNREADABLE": "O Cindy não tem permissão para o ler",
+      "MIGRATION_FILE_CHANGED": "Não parou de mudar durante a mudança"
     },
     "estimating": "A contar ficheiros e calcular o tamanho…",
     "fileSummary": "Ficheiros do projeto: {{count}}, num total de {{size}}",
@@ -18864,7 +18885,7 @@
           "summaryFailedThread": "_(Não foi possível carregar o resumo. Basta enviar uma mensagem neste tópico para continuar.)_",
           "summaryFailed": "_(Não foi possível carregar o resumo. Basta enviar uma mensagem para continuar.)_",
           "lastMessage": "Última mensagem processada: {{text}}",
-          "movedAway": "📦 Esta tarefa foi movida para {{name}} e continua lá. O controlo a partir desta conversa terminou; as novas mensagens já não lhe chegam.",
+          "movedAway": "📦 Esta tarefa foi movida para {{name}} e continua lá. O controlo a partir desta conversa terminou; as novas mensagens já não lhe chegam. Envie /new para começar uma nova tarefa aqui.",
           "movingAway": "📦 Esta tarefa está a ser movida para {{name}} e não aceita mensagens até a mudança terminar. Tente novamente daqui a pouco.",
           "anotherComputer": "outro computador"
         },

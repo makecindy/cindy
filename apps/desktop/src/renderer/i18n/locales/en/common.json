@@ -428,7 +428,10 @@
       "bindingsMove": "These go along with the session and keep working there:",
       "leavesBehind": "Not included: anything outside the project folder, running processes and servers, and this computer’s sign-ins and settings.",
       "start": "Move to {{name}}",
-      "choose": "Choose a computer"
+      "choose": "Choose a computer",
+      "queuedAlong": "Queued messages go along with the session.",
+      "leavesRebuildable": "This project is too large to send whole. Dependencies and build output stay behind, and the agent installs them again there.",
+      "leavesFiles": "The project files can’t go along, so only the conversation moves. The agent gets the files it needs there."
     },
     "bindings": {
       "schedule": "Automation",
@@ -467,17 +470,30 @@
       "skipped_one": "{{count}} item left behind",
       "skipped_other": "{{count}} items left behind",
       "failed": "Couldn’t move to {{name}}. {{reason}} The session is still here and works as before.",
-      "dismiss": "Dismiss"
+      "dismiss": "Dismiss",
+      "left": "Not taken along: {{list}}. The agent gets back what it needs there and tells you what’s still missing."
     },
     "divider": {
       "moved": "Moved from {{from}} to {{to}}",
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
       "modelHost": "The model still runs on {{host}}. Keep that computer on and online.",
       "needsModel": "No model for this session is available here. Choose a model to continue.",
-      "anotherComputer": "another computer"
+      "anotherComputer": "another computer",
+      "left": "Not brought along: {{list}}. The agent gets back what it needs and tells you what’s still missing."
     },
     "headerChip": {
       "waiting": "Moving to {{name}}"
+    },
+    "left": {
+      "rebuildable": "dependencies and build output",
+      "files": "project files",
+      "history": "Git history",
+      "entries_one": "{{count}} file or folder",
+      "entries_other": "{{count}} files or folders",
+      "images_one": "{{count}} image",
+      "images_other": "{{count}} images",
+      "queued_one": "{{count}} queued message",
+      "queued_other": "{{count}} queued messages"
     }
   },
   "taskMigration": {
@@ -535,7 +551,9 @@
       "MIGRATION_EXTERNAL_LINK": "Link points outside the project folder",
       "MIGRATION_NONPORTABLE_PATH": "Name is not usable on other systems",
       "MIGRATION_PATH_COLLISION": "Differs from another file only in letter case",
-      "MIGRATION_UNSUPPORTED_ENTRY": "Special file (such as a socket or pipe) that can’t move"
+      "MIGRATION_UNSUPPORTED_ENTRY": "Special file (such as a socket or pipe) that can’t move",
+      "MIGRATION_FILE_UNREADABLE": "Cindy isn’t allowed to read it",
+      "MIGRATION_FILE_CHANGED": "Kept changing during the move"
     },
     "estimating": "Counting files and calculating size…",
     "fileSummary": "Project files: {{count}}, totaling {{size}}",
@@ -18663,7 +18681,7 @@
           "summaryFailedThread": "_(Couldn't load the recap. Just send a message in this thread to keep going.)_",
           "summaryFailed": "_(Couldn't load the recap. Just send a message to keep going.)_",
           "lastMessage": "Last handled message: {{text}}",
-          "movedAway": "📦 This session moved to {{name}} and continues there. Control from this chat has ended; new messages here no longer go to it.",
+          "movedAway": "📦 This session moved to {{name}} and continues there. Control from this chat has ended; new messages here no longer go to it. Send /new to start a new session here.",
           "movingAway": "📦 This session is moving to {{name}} right now and takes no messages until the move ends. Try again in a moment.",
           "anotherComputer": "another computer"
         },

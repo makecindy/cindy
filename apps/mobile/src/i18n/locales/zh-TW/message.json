@@ -470,7 +470,20 @@
       "modelChanged": "這裡沒有 {{from}}，改用 {{to}} 繼續",
       "modelHost": "模型仍由 {{host}} 提供，請讓它保持開機並連線。",
       "needsModel": "這裡沒有可用於此任務的模型，請先選擇模型再繼續。",
-      "anotherComputer": "另一台電腦"
+      "anotherComputer": "另一台電腦",
+      "left": "沒帶過來：{{list}}。Agent 會視需要補上，補不了的會告訴你。",
+      "leftParts": {
+        "rebuildable": "相依套件和建置產物",
+        "files": "專案檔案",
+        "history": "Git 歷史",
+        "entries_one": "{{count}} 個檔案或資料夾",
+        "entries_other": "{{count}} 個檔案或資料夾",
+        "images_one": "{{count}} 張圖片",
+        "images_other": "{{count}} 張圖片",
+        "queued_one": "{{count}} 則排隊訊息",
+        "queued_other": "{{count}} 則排隊訊息",
+        "separator": "、"
+      }
     },
     "pluginModelRoute": {
       "routed": "{{plugin}} 為這個任務選了 {{model}}",

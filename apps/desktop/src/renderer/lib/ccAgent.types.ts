@@ -73,6 +73,7 @@ export interface TaskMoveDividerMeta {
   model?: { from: string; to: string };
   modelHost?: string;
   needsModel?: true;
+  left?: import('@cindy/device-link').TaskMoveLeft;
 }
 
 export interface CcMeta {

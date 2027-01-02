@@ -1,5 +1,10 @@
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 
+export const MOVABLE_SESSION_SOURCES: readonly string[] = [
+  'desktop', 'shared', 'scheduler', 'learn',
+  'feishu', 'slack', 'telegram', 'x', 'discord', 'wechat', 'dingtalk', 'wecom', 'imessage',
+  'discord-hook', 'wecom-hook', 'dingtalk-hook', 'taptap-hook',
+];
 export const SESSION_SOURCES = [
   'desktop',
   'feishu',

@@ -629,6 +629,59 @@ describe('exportSessionShare', () => {
     expect(`${manifestText}\n${sessionText}\n${messagesText}`).not.toContain(missingPiSessionFile);
   });
 
+  describe('a move that cannot take everything', () => {
+    const move = (name: string, extra: Partial<Parameters<typeof exportSessionShare>[0]> = {}) =>
+      exportSessionShare({
+        sessionId: 'xdt-session-1',
+        targetPath: path.join(tmpRoot, `move-${name}.xdtshare`),
+        migration: true,
+        partialHistory: { textOnly: new Set() },
+        ...extra,
+      });
+    const read = async (name: string, file: string) =>
+      JSON.parse(await (await unzipOf(path.join(tmpRoot, `move-${name}.xdtshare`))).file(file)!.async('string'));
+    const history = (id: string) =>
+      path.join(projectsRoot, workingDir.replace(/[^a-zA-Z0-9]/g, '-'), `${id}.jsonl`);
+
+    it('sends only the messages of a member that moves as text', async () => {
+      const outcome = await move('text', { partialHistory: { textOnly: new Set(['xdt-session-1']) } });
+      expect(outcome).toMatchObject({
+        status: 'ok', fidelity: 'db-only', missingTranscripts: [], membersWithoutTranscript: [],
+      });
+      const manifest = validateManifest(await read('text', 'manifest.json'));
+      expect(manifest).toMatchObject({ activeSdkSessionId: null, transcripts: [] });
+      expect(await read('text', 'session.json')).toMatchObject({ sdkSessionId: null });
+      const zip = await unzipOf(path.join(tmpRoot, 'move-text.xdtshare'));
+      expect((await zip.file('messages.jsonl')!.async('string')).split('\n')).toHaveLength(2);
+    });
+
+    it('goes on without an older history file, but names the member whose current one is gone', async () => {
+      await fsp.rm(history('sid-a'));
+      expect(await move('older')).toMatchObject({
+        fidelity: 'full', missingTranscripts: [], membersWithoutTranscript: [],
+      });
+      expect(validateManifest(await read('older', 'manifest.json')).transcripts).toEqual([
+        { sdkSessionId: 'sid-b', path: 'transcripts/claude/sid-b.jsonl' },
+      ]);
+      await fsp.rm(history('sid-b'));
+      expect(await move('current')).toMatchObject({ membersWithoutTranscript: ['xdt-session-1'] });
+    });
+
+    it('counts the images it leaves out', async () => {
+      expect(await move('no-images', { excludeMedia: true })).toMatchObject({ status: 'ok', mediaDropped: 1 });
+      expect(await move('images')).toMatchObject({ status: 'ok', mediaDropped: 0 });
+    });
+
+    it('moves a task right after its conversation was cleared', async () => {
+      sessionRowRef.row = { ...baseSession(), clearedAt: 1800000000000 };
+      expect(await move('cleared')).toMatchObject({ status: 'ok' });
+      expect(await read('cleared', 'session.json')).toMatchObject({ clearedAt: 1800000000000 });
+      await expect(exportSessionShare({
+        sessionId: 'xdt-session-1', targetPath: path.join(tmpRoot, 'share-cleared.xdtshare'),
+      })).rejects.toThrow('session has no messages to share');
+    });
+  });
+
   describe('external transcripts for a migration', () => {
     const rollout = `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-1' } })}\n${'x'.repeat(4096)}\n`;
     const exportExternal = (name: string, extra: Partial<Parameters<typeof exportSessionShare>[0]> = {}) => {

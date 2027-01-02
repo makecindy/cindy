@@ -428,7 +428,10 @@
       "bindingsMove": "以下內容會跟著任務移過去，在那台電腦上繼續生效：",
       "leavesBehind": "不會帶走：專案資料夾以外的內容、正在執行的程序和伺服器，以及這台電腦上的登入狀態和設定。",
       "start": "移到 {{name}}",
-      "choose": "選擇一台電腦"
+      "choose": "選擇一台電腦",
+      "queuedAlong": "排隊中的訊息會跟著任務一起帶過去。",
+      "leavesRebuildable": "專案太大，沒辦法整個帶走。相依套件和建置產物會留下，到那邊由 Agent 重新裝好。",
+      "leavesFiles": "專案檔案帶不過去，只移動對話。到那邊由 Agent 取回需要的檔案。"
     },
     "bindings": {
       "schedule": "自動化",
@@ -467,17 +470,30 @@
       "skipped_one": "{{count}} 項未帶走",
       "skipped_other": "{{count}} 項未帶走",
       "failed": "未能移到 {{name}}。{{reason}}任務仍在這裡，可照常使用。",
-      "dismiss": "關閉"
+      "dismiss": "關閉",
+      "left": "沒帶過去：{{list}}。Agent 會在那邊視需要補上，補不了的會告訴你。"
     },
     "divider": {
       "moved": "已從 {{from}} 移到 {{to}}",
       "modelChanged": "這裡沒有 {{from}}，改用 {{to}} 繼續",
       "modelHost": "模型仍由 {{host}} 提供，請讓它保持開機並連線。",
       "needsModel": "這裡沒有可用於此任務的模型，請先選擇模型再繼續。",
-      "anotherComputer": "另一台電腦"
+      "anotherComputer": "另一台電腦",
+      "left": "沒帶過來：{{list}}。Agent 會視需要補上，補不了的會告訴你。"
     },
     "headerChip": {
       "waiting": "待移至 {{name}}"
+    },
+    "left": {
+      "rebuildable": "相依套件和建置產物",
+      "files": "專案檔案",
+      "history": "Git 歷史",
+      "entries_one": "{{count}} 個檔案或資料夾",
+      "entries_other": "{{count}} 個檔案或資料夾",
+      "images_one": "{{count}} 張圖片",
+      "images_other": "{{count}} 張圖片",
+      "queued_one": "{{count}} 則排隊訊息",
+      "queued_other": "{{count}} 則排隊訊息"
     }
   },
   "taskMigration": {
@@ -535,7 +551,9 @@
       "MIGRATION_EXTERNAL_LINK": "連結指向專案目錄外部",
       "MIGRATION_NONPORTABLE_PATH": "檔案名稱在其他系統上無法使用",
       "MIGRATION_PATH_COLLISION": "與另一個檔案僅大小寫不同",
-      "MIGRATION_UNSUPPORTED_ENTRY": "特殊檔案（如通訊端、管道），無法移動"
+      "MIGRATION_UNSUPPORTED_ENTRY": "特殊檔案（如通訊端、管道），無法移動",
+      "MIGRATION_FILE_UNREADABLE": "沒有讀取權限",
+      "MIGRATION_FILE_CHANGED": "移動期間一直在變化"
     },
     "estimating": "正在統計檔案數量和大小…",
     "fileSummary": "專案檔案：{{count}} 個，共 {{size}}",
@@ -18538,7 +18556,7 @@
           "summaryFailedThread": "_(回顧失敗了，在這個話題裡直接傳訊息接著聊就行)_",
           "summaryFailed": "_(回顧失敗了，直接傳訊息接著聊就行)_",
           "lastMessage": "最後一則處理的訊息為：{{text}}",
-          "movedAway": "📦 這個任務已移到「{{name}}」繼續，這裡的接管已結束，之後的訊息不會再傳給它。",
+          "movedAway": "📦 這個任務已移到「{{name}}」繼續，這裡的接管已結束，之後的訊息不會再傳給它。傳送 /new 可以在這裡開始新任務。",
           "movingAway": "📦 這個任務正在移到「{{name}}」，移動結束前不接收訊息，請稍後再試。",
           "anotherComputer": "另一台電腦"
         },

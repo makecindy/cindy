@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { runRecoveryArchiveTask } from '../worktree/recoveryArchiveWorkerClient';
-import type { FileEvidence, WorktreeRecoveryArchive } from '../worktree/recoveryArchiveIO';
+import type { ArchiveLeniency, FileEvidence, WorktreeRecoveryArchive } from '../worktree/recoveryArchiveIO';
 import {
   captureWorktreeContent,
   worktreeStagedContentMatches,
@@ -90,10 +90,16 @@ async function unbornHeadRef(root: string): Promise<string | undefined> {
   return ref;
 }
 
+export interface PackingOptions {
+  exclude?: readonly string[];
+  leniency?: ArchiveLeniency;
+}
+
 export async function snapshotWorkspace(
   root: string,
   directory: string,
   id: string,
+  { exclude = [], leniency }: PackingOptions = {},
 ): Promise<PortableWorkspace & { skipped: SkippedEntry[] }> {
   if ((await fs.lstat(root)).isSymbolicLink()) root = await fs.realpath(root);
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -112,7 +118,9 @@ export async function snapshotWorkspace(
       throw new Error('MIGRATION_SUBMODULE_UNSUPPORTED');
     const branch = entries.stdout ? undefined : await unbornHeadRef(root);
     if (branch) {
-      const packed = await packWorkspace(root, directory, id, await managedWorktreeExclusions(root));
+      const packed = await packWorkspace(
+        root, directory, id, [...(await managedWorktreeExclusions(root)), ...exclude], leniency,
+      );
       if ((await gitExec(['ls-files', '--stage', '-z'], root)).stdout || await unbornHeadRef(root) !== branch)
         throw new Error('MIGRATION_WORKSPACE_CHANGED');
       return { version: 1, ...packed, unbornHeadRef: branch };
@@ -146,7 +154,9 @@ export async function snapshotWorkspace(
       if (failure.code !== 'ENOENT') throw failure;
     })) throw error;
   }
-  const packed = await packWorkspace(root, directory, id, await managedWorktreeExclusions(root));
+  const packed = await packWorkspace(
+    root, directory, id, [...(await managedWorktreeExclusions(root)), ...exclude], leniency,
+  );
   if (baseline && !(await worktreeStagedContentMatches(root, baseline)))
     throw new Error('MIGRATION_WORKSPACE_CHANGED');
   return { version: 1, ...packed, ...(git ? { git } : {}) };
@@ -157,6 +167,7 @@ export async function packWorkspace(
   directory: string,
   id: string,
   excludePaths: string[],
+  leniency?: ArchiveLeniency,
 ): Promise<Pick<PortableWorkspace, 'archive' | 'key' | 'unpackedBytes'> & { skipped: SkippedEntry[] }> {
   const key = randomBytes(32);
   try {
@@ -172,6 +183,7 @@ export async function packWorkspace(
       maxBytes: Math.floor((space.bavail * space.bsize) / 1.1),
       excludePaths,
       portable: true,
+      ...(leniency ? { leniency } : {}),
     });
     archive.files = Object.fromEntries(
       Object.entries(archive.files).map(([name, entry]) => [name.split(path.sep).join('/'), entry]),
@@ -179,7 +191,14 @@ export async function packWorkspace(
     validateWorkspaceEntries(archive.files);
     let unpackedBytes = 0;
     for (const [name, entry] of Object.entries(archive.files)) {
-      if (entry.kind === 'file') unpackedBytes += (await fs.lstat(path.join(root, name))).size;
+      if (entry.kind === 'file')
+        unpackedBytes += await fs.lstat(path.join(root, name)).then(
+          (stat) => stat.size,
+          (error: NodeJS.ErrnoException) => {
+            if (leniency && error.code === 'ENOENT') return 0;
+            throw error;
+          },
+        );
     }
     if (!Number.isSafeInteger(unpackedBytes)) throw new Error('MIGRATION_INVALID_MANIFEST');
     return {
@@ -303,23 +322,32 @@ export async function estimateWorkspace(
   root: string,
   check: () => void,
   maxFiles = Number.POSITIVE_INFINITY,
+  { exclude = [], leniency }: PackingOptions = {},
 ): Promise<{ fileCount: number; bytes: number }> {
   root = await fs.realpath(root);
-  const excluded = new Set(
-    (await managedWorktreeExclusions(root)).map((entry) => path.join(root, entry)),
-  );
+  const managed = await managedWorktreeExclusions(root).catch((error: unknown) => {
+    if (!leniency) throw error;
+    return [];
+  });
+  const excluded = new Set([...managed, ...exclude].map((entry) => path.join(root, entry)));
+  const skipUnreadable = (error: unknown) => {
+    if (!leniency) throw error;
+    return null;
+  };
   const result = { fileCount: 0, bytes: 0 };
   const pending = [root];
   const visit = async (directory: string): Promise<void> => {
     const files: string[] = [];
-    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+    const entries = await fs.readdir(directory, { withFileTypes: true }).catch(skipUnreadable);
+    for (const entry of entries ?? []) {
       check();
       if (directory === root && entry.name === '.git') continue;
       const file = path.join(directory, entry.name);
       const kind =
         entry.isDirectory() || entry.isFile() || entry.isSymbolicLink()
           ? entry
-          : await fs.lstat(file);
+          : await fs.lstat(file).catch(skipUnreadable);
+      if (!kind) continue;
       if (kind.isDirectory()) {
         if (!excluded.has(file)) pending.push(file);
       } else if (kind.isFile() || kind.isSymbolicLink()) {
@@ -330,9 +358,9 @@ export async function estimateWorkspace(
     for (let index = 0; index < files.length; index += STAT_BATCH) {
       check();
       const stats = await Promise.all(
-        files.slice(index, index + STAT_BATCH).map((file) => fs.lstat(file)),
+        files.slice(index, index + STAT_BATCH).map((file) => fs.lstat(file).catch(skipUnreadable)),
       );
-      for (const stat of stats) result.bytes += stat.size;
+      for (const stat of stats) result.bytes += stat?.size ?? 0;
     }
   };
   await new Promise<void>((resolve, reject) => {

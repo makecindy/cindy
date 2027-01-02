@@ -41,6 +41,13 @@ export type TaskMoveBindingReason =
   | "script"
   | "teammate"
   | "failed";
+export interface TaskMoveLeft {
+  files?: "rebuildable" | "all";
+  history?: true;
+  entries?: number;
+  images?: number;
+  queued?: number;
+}
 export interface TaskMoveBinding {
   kind: TaskMoveBindingKind;
   name?: string;
@@ -92,7 +99,12 @@ export interface TaskMigrationView {
     | "cancelled"
     | "receiving"
     | "active";
-  estimate?: { fileCount: number; bytes: number; changesOnly?: { commits: number } };
+  estimate?: {
+    fileCount: number;
+    bytes: number;
+    changesOnly?: { commits: number };
+    leaves?: "rebuildable" | "files";
+  };
   copyEstimate?: true;
   running?: boolean;
   cancellable?: true;
@@ -108,6 +120,7 @@ export interface TaskMigrationView {
   error?: string;
   errorPath?: string;
   skipped?: { total: number; entries: Array<{ path: string; code: string }> };
+  left?: TaskMoveLeft;
   projects?: string[];
   agents?: Array<"cc" | "codex" | "pi" | "acp">;
   acpProviders?: string[];
@@ -115,6 +128,7 @@ export interface TaskMigrationView {
   externalTranscripts?: true;
   gitMove?: true;
   anyModel?: true;
+  partialMove?: true;
   errorSize?: { needed: number; limit: number };
   taskMove?: true;
   moving?: true;

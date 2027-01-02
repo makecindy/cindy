@@ -470,7 +470,20 @@
       "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
       "modelHost": "模型仍由 {{host}} 供之，请令其常启而连网。",
       "needsModel": "此处无此差事可用之模型，请先择模型而后续之。",
-      "anotherComputer": "他机"
+      "anotherComputer": "他机",
+      "left": "未携来者：{{list}}。有所需，Agent 自补之，不能补者告君。",
+      "leftParts": {
+        "rebuildable": "依赖与构建所出",
+        "files": "案卷文件",
+        "history": "Git 史录",
+        "entries_one": "文件或夹 {{count}} 项",
+        "entries_other": "文件或夹 {{count}} 项",
+        "images_one": "图 {{count}} 张",
+        "images_other": "图 {{count}} 张",
+        "queued_one": "在列之讯 {{count}} 条",
+        "queued_other": "在列之讯 {{count}} 条",
+        "separator": "、"
+      }
     },
     "contextRebuild": {
       "labelOverflow": "已整上下文而续",

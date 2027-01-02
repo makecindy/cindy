@@ -43,10 +43,10 @@ const device = (deviceId: string, name: string, extra: Record<string, unknown> =
 });
 
 const caps: Record<string, Record<string, unknown>> = {
-  laptop: { taskMove: true, teamMigration: true, anyModel: true, agents: ['cc'] },
-  studio: { taskMove: true, teamMigration: true, anyModel: true, agents: ['cc'], projects: ['~/Code/cindy'] },
+  laptop: { taskMove: true, teamMigration: true, anyModel: true, partialMove: true, agents: ['cc'] },
+  studio: { taskMove: true, teamMigration: true, anyModel: true, partialMove: true, agents: ['cc'], projects: ['~/Code/cindy'] },
   old: { agents: ['cc'] },
-  codex: { taskMove: true, anyModel: true, agents: ['codex'] },
+  codex: { taskMove: true, anyModel: true, partialMove: true, agents: ['codex'] },
 };
 
 const base = { supported: true, deviceId: 'laptop', moving: true, targetDeviceId: 'studio', targetSessionId: 'moved', targetDeviceName: 'Studio' };
@@ -64,6 +64,18 @@ const statuses: Record<string, Record<string, unknown>> = {
   waiting: { ...base, stage: 'preparing', waitingForTurn: 1 },
   moving: { ...base, stage: 'transferring', running: true, cancellable: true, progress: { phase: 'sending', sentBytes: 37_000_000, totalBytes: 88_000_000, bytesPerSecond: 4_000_000 } },
   moved: { ...base, stage: 'complete', pausedBindings: [{ kind: 'schedule', name: 'Group report' }, { kind: 'share' }, { kind: 'im' }] },
+  partial: {
+    ...base,
+    stage: 'complete',
+    left: { files: 'rebuildable', entries: 2, queued: 1 },
+    skipped: {
+      total: 2,
+      entries: [
+        { path: 'data/locked.db', code: 'MIGRATION_FILE_UNREADABLE' },
+        { path: 'logs/server.log', code: 'MIGRATION_FILE_CHANGED' },
+      ],
+    },
+  },
   failed: { ...base, stage: 'cancelled', error: 'MIGRATION_NO_SPACE', errorSize: { needed: 3_200_000_000, limit: 2_000_000_000 } },
 };
 
@@ -312,8 +324,6 @@ mountPage({
               bindings: [{ kind: 'schedule', name: 'Nightly', moves: true }, { kind: 'goal' }, { kind: 'schedule', name: 'Group report' }, { kind: 'share' }, { kind: 'im' }],
             },
           };
-        if (command.action === 'estimate' && ctx.data.tooManyFiles)
-          throw new Error('[PRECONDITION_FAILED] MIGRATION_TOO_MANY_FILES');
         if (command.action === 'estimate')
           return {
             supported: true,
@@ -321,7 +331,7 @@ mountPage({
             estimate:
               gitMove && command.changesOnly
                 ? { fileCount: 5, bytes: 23_440, changesOnly: { commits: 1 } }
-                : { fileCount: 1284, bytes: 88_000_000 },
+                : { fileCount: 1284, bytes: 88_000_000, ...(ctx.data.leaves ? { leaves: ctx.data.leaves } : {}) },
           };
         if (ctx.data.view === 'cancel-refused') {
           if (command.action === 'status') return { ...base, stage: 'transferring', cancellable: true };
@@ -383,6 +393,7 @@ mountPage({
         <SystemCard cardType="task-move" data={{ direction: 'in', from: 'MacBook Pro', to: 'Studio', model: { from: 'Opus 5.5', to: 'Sonnet 5.5' } }} />
         <SystemCard cardType="task-move" data={{ direction: 'in', from: 'MacBook Pro', to: 'Studio', modelHost: 'MacBook Pro' }} />
         <SystemCard cardType="task-move" data={{ direction: 'in', from: 'MacBook Pro', to: 'Studio', needsModel: true }} />
+        <SystemCard cardType="task-move" data={{ direction: 'in', from: 'MacBook Pro', to: 'Studio', left: { files: 'rebuildable', entries: 2, queued: 1 } }} />
       </main>
     ) : (
       <>
