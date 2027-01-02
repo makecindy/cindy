@@ -604,7 +604,7 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
-  it('reuses unchanged cache inside atomic locks, skips no-op writes, and still reloads external updates', async () => {
+  it('reuses unchanged cache for sync and atomic writes, skips no-op writes, and still reloads external updates', async () => {
     const first = createTempStore();
     const second = createTempStore({ dir: first.dir, file: first.file });
     const listener = vi.fn();
@@ -623,6 +623,7 @@ describe('createOverrideSettingsFile', () => {
       expect(await first.store.updateAtomic(() => ({}))).toMatchObject({ limit: 8 });
       expect(await first.store.updateAtomic(() => ({ limit: 8 }))).toMatchObject({ limit: 8 });
       await first.store.writePatchAtomic({ limit: 8 });
+      first.store.writePatch({ limit: 8 });
       expect(readFile.mock.calls.filter(([target]) => target === first.file)).toEqual([]);
       expect(writeFile.mock.calls.filter(([target]) => target === `${first.file}.tmp`)).toEqual([]);
       expect(first.log.info).not.toHaveBeenCalled();
@@ -877,7 +878,7 @@ describe('a settings file that cannot be read right now', () => {
     setPreserveUnreadableSettingsFilesByDefault(false);
   });
 
-  type FailingCall = 'readFileSync' | 'statSync' | 'unlinkSync';
+  type FailingCall = 'readFileSync' | 'statSync' | 'accessSync' | 'openSync' | 'unlinkSync';
 
   interface ListSettings { order: string[]; limit: number; enabled: boolean }
 
@@ -934,6 +935,40 @@ describe('a settings file that cannot be read right now', () => {
       await expect(store.updateAtomic(() => ({ enabled: false }))).rejects.toThrow(/unreadable/);
       vi.restoreAllMocks();
       expect(fs.readFileSync(file, 'utf-8')).toBe(content);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['delete', { enabled: false }],
+    ['replace', { enabled: false, limit: 9 }],
+  ] as const)('does not %s a cached file after read permission is revoked, then retries on recovery', (_action, saved) => {
+    const { dir, file, store } = createTempStore();
+    const changed = vi.fn();
+    store.onChanged(changed);
+    try {
+      const original = JSON.stringify(saved);
+      fs.writeFileSync(file, original);
+      expect(store.read().enabled).toBe(false);
+      const probe = process.platform === 'win32' ? 'openSync' : 'accessSync';
+      const access = failCallOnFile(file, probe, 'EACCES');
+      const read = failCallOnFile(file, 'readFileSync', 'EACCES');
+      const unlink = vi.spyOn(fs, 'unlinkSync');
+      const rename = vi.spyOn(fs, 'renameSync');
+
+      expect(() => store.writePatch({ enabled: true })).toThrow(/unreadable/);
+      expect(unlink).not.toHaveBeenCalled();
+      expect(rename).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+      access.recover();
+      read.recover();
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+
+      store.writePatch({ enabled: true });
+      expect(changed).toHaveBeenCalledOnce();
+      if ('limit' in saved) expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+      else expect(fs.existsSync(file)).toBe(false);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
