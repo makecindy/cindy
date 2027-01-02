@@ -90,6 +90,7 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
   const compile = (listQueryScope: typeof firstScope) => {
     const bindings = {
       deviceId: 'mac', deviceName: 'Mac', listQueryScope, listQueryScopeRef,
+      scheduleRefreshRequestRef: { current: null },
       initialTaskPagesRef: { current: undefined },
       getMobileAuthOwner, isMobileAuthOwnerCurrent, readHomeSessionList, readTeammateTasks, firstRemoteTaskPage,
       requestedListFilter: listQueryScope.filter, automationScopeKey: null, includeScheduleHistory: false, statusFilter: listQueryScope.filter,
@@ -149,6 +150,7 @@ it.each(['same', 'refreshed', 'filter'])('keeps the expanded project only on ini
   const noop = () => undefined;
   const bindings = {
     deviceId: 'mac', deviceName: 'Mac', listQueryScope, listQueryScopeRef: { current: listQueryScope },
+    scheduleRefreshRequestRef: { current: null },
     initialTaskPagesRef: { current: pages }, requestedListFilter: listQueryScope.filter, LIST_LIMIT: 200,
     getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage, readHomeSessionList, invoke, subscribe,
     getSubscriptionIdentity: () => 1,

@@ -243,6 +243,10 @@ function DeviceDetailScreenContent() {
     listQueryScopeRef.current = listQueryScope;
     return () => { listQueryScopeRef.current = null; };
   }, [listQueryScope]);
+  const scheduleRefreshRequestRef = useRef<{
+    scope: typeof listQueryScope;
+    owner: ReturnType<typeof getMobileAuthOwner>;
+  } | null>(null);
   const [syncedListQueryScope, setSyncedListQueryScope] = useState<typeof listQueryScope | null>(null);
   const [searchOpen, setSearchOpen] = useState(() => readRouteString(params.search) === '1');
   const [searchFilterOpen, setSearchFilterOpen] = useState(false);
@@ -396,7 +400,12 @@ function DeviceDetailScreenContent() {
       if (list) remoteSessionStore.setDeviceSessions(deviceId, deviceName, list, { status: requestedListFilter, subscription }, pages);
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
       invalidateOfflineScheduleIndexFailureFor(deviceId);
-      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
+      const refreshRequest = scheduleRefreshRequestRef.current;
+      const explicitRefresh = refreshRequest?.scope === listQueryScope && isMobileAuthOwnerCurrent(refreshRequest.owner);
+      scheduleRefreshRequestRef.current = null;
+      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, {
+        includeHistory: includeScheduleHistory, explicitRefresh,
+      })
         .then((nextIndex) => {
           if (!isCurrentQuery() || !canLoadScheduleIndex()) return;
           if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeScheduleHistory)) return;
@@ -412,6 +421,14 @@ function DeviceDetailScreenContent() {
     }
   }, [canLoadScheduleIndex, deviceId, deviceName, getSubscriptionIdentity, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
   const loadSessions = useRemoteSyncTask(syncSessions);
+  const refreshSessions = useCallback(() => {
+    if (listQueryScopeRef.current !== listQueryScope) return Promise.resolve();
+    const request = { scope: listQueryScope, owner: getMobileAuthOwner() };
+    scheduleRefreshRequestRef.current = request;
+    return loadSessions().finally(() => {
+      if (scheduleRefreshRequestRef.current === request) scheduleRefreshRequestRef.current = null;
+    });
+  }, [listQueryScope, loadSessions]);
 
   useEffect(() => {
     const unregisterReseed = remoteSessionStore.registerReseedHandler(deviceId, () => void loadSessions());
@@ -630,7 +647,7 @@ function DeviceDetailScreenContent() {
             issue={connectionIssue}
             lastSyncedAt={lastSyncedAt}
             loading={loading}
-            onSync={() => void loadSessions()}
+            onSync={() => void refreshSessions()}
             status={status}
           />
         ) : (
@@ -640,7 +657,7 @@ function DeviceDetailScreenContent() {
           {...simpleScrollInsetProps}
           sections={runItems.length > 0 ? [{ key: 'automation-runs', title: '', data: runItems }] : []}
           keyExtractor={(item) => item.session.id}
-          refreshControl={<RefreshControl refreshing={loading} onRefresh={loadSessions} tintColor={colors.textSecondary} />}
+          refreshControl={<RefreshControl refreshing={loading} onRefresh={refreshSessions} tintColor={colors.textSecondary} />}
           stickySectionHeadersEnabled={false}
           renderSectionHeader={() => null}
           contentContainerStyle={[styles.listContent, { paddingBottom: spacing.xxl }]}
@@ -685,7 +702,7 @@ function DeviceDetailScreenContent() {
         issue={connectionIssue}
         lastSyncedAt={lastSyncedAt}
         loading={loading}
-        onSync={() => void loadSessions()}
+        onSync={() => void refreshSessions()}
         status={status}
       />
     ) : (
@@ -731,7 +748,7 @@ function DeviceDetailScreenContent() {
               <HomePullRefreshControl
                 refreshing={loading}
                 onOpenSearch={searchVisible || (effectiveError && !projectItems.length) ? undefined : () => setSearchOpen(true)}
-                onRefresh={loadSessions}
+                onRefresh={refreshSessions}
                 tintColor={colors.textSecondary}
               />
             }
