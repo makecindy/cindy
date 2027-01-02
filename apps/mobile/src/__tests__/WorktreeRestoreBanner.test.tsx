@@ -71,3 +71,73 @@ it('keeps a late Host error on the task that requested the restore', async () =>
     ['device', 'worktree:restore-for-session', ['second']],
   ]);
 });
+
+it('keeps the gone explanation but removes Restore after the host confirms it cannot recover the worktree', async () => {
+  invoke.mockResolvedValueOnce(archived).mockResolvedValueOnce({ ok: false, reason: 'gone' });
+  const view = render(<WorktreeRestoreBanner deviceId="device" sessionId="first" online hasWorktree />);
+  const button = { name: i18n.t('session.worktreeRestore.restoreAction') };
+  fireEvent.click(await screen.findByRole('button', button));
+  expect(await screen.findByText(i18n.t('session.worktreeRestore.failed', {
+    message: i18n.t('session.worktreeRestore.failures.gone'),
+  }))).toBeTruthy();
+  expect(screen.queryByRole('button', button)).toBeNull();
+  expect(invoke.mock.calls).toEqual([
+    ['device', 'worktree:restore-status', ['first']],
+    ['device', 'worktree:restore-for-session', ['first']],
+  ]);
+
+  invoke.mockResolvedValueOnce(archived).mockResolvedValueOnce({ ok: true });
+  const restored = vi.fn();
+  view.rerender(<WorktreeRestoreBanner deviceId="device" sessionId="second" online hasWorktree onRestored={restored} />);
+  fireEvent.click(await screen.findByRole('button', button));
+  await act(async () => {});
+  expect(restored).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('button', button)).toBeNull();
+});
+
+it('does not introduce a restore affordance for an initially gone worktree', async () => {
+  invoke.mockResolvedValueOnce({ state: 'gone', worktreePath: '/repo/archive' });
+  render(<WorktreeRestoreBanner deviceId="device" sessionId="gone" online hasWorktree />);
+  await act(async () => {});
+  expect(invoke.mock.calls).toEqual([['device', 'worktree:restore-status', ['gone']]]);
+  expect(screen.queryByRole('button', { name: i18n.t('session.worktreeRestore.restoreAction') })).toBeNull();
+});
+
+it.each(['status-first', 'manual-first'] as const)('keeps a manual Gone result when an overlapping status read settles %s', async order => {
+  const manual = deferred<{ ok: false; reason: 'gone' }>();
+  const overlappingStatus = deferred<typeof archived>();
+  invoke.mockResolvedValueOnce(archived)
+    .mockReturnValueOnce(manual.promise)
+    .mockReturnValueOnce(overlappingStatus.promise);
+  const banner = (key: string) => (
+    <WorktreeRestoreBanner deviceId="device" sessionId="archive" online hasWorktree recheckKey={key} />
+  );
+  const view = render(banner('missing-1'));
+  const button = { name: i18n.t('session.worktreeRestore.restoreAction') };
+  fireEvent.click(await screen.findByRole('button', button));
+  view.rerender(banner('missing-2'));
+  expect(invoke.mock.calls).toEqual([
+    ['device', 'worktree:restore-status', ['archive']],
+    ['device', 'worktree:restore-for-session', ['archive']],
+    ['device', 'worktree:restore-status', ['archive']],
+  ]);
+
+  const finishManual = () => act(async () => manual.resolve({ ok: false, reason: 'gone' }));
+  const finishStatus = () => act(async () => overlappingStatus.resolve(archived));
+  if (order === 'status-first') {
+    await finishStatus();
+    await finishManual();
+  } else {
+    await finishManual();
+    await finishStatus();
+  }
+  const gone = i18n.t('session.worktreeRestore.failed', { message: i18n.t('session.worktreeRestore.failures.gone') });
+  expect(await screen.findByText(gone)).toBeTruthy();
+  expect(screen.queryByRole('button', button)).toBeNull();
+
+  invoke.mockResolvedValueOnce(archived);
+  view.rerender(banner('missing-3'));
+  expect(await screen.findByRole('button', button)).toBeTruthy();
+  expect(screen.queryByText(gone)).toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(4);
+});

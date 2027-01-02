@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { FolderX, RefreshCw, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -32,7 +32,7 @@ import {
   type WorktreeRestoreBannerVariant,
 } from './worktreeRestoreBannerModel';
 
-type BannerPhase = 'hidden' | 'restorable' | 'restoring';
+type BannerPhase = 'hidden' | 'restorable' | 'restoring' | 'unavailable';
 
 export interface WorktreeRestoreBannerProps {
   deviceId: string;
@@ -62,18 +62,30 @@ export function WorktreeRestoreBanner({
   const [autoRestoreFailure, setAutoRestoreFailure] = useState<WorktreeAutoRestoreFailureReason | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [feedbackIsError, setFeedbackIsError] = useState(false);
-  const generationRef = useRef(0);
+  const scopeGenerationRef = useRef(0);
+  const restoreVersionRef = useRef(0);
   const restoringRef = useRef(false);
 
-  useEffect(() => {
-    const generation = ++generationRef.current;
+  useLayoutEffect(() => {
+    scopeGenerationRef.current += 1;
     restoringRef.current = false;
     setPhase('hidden');
     setFeedback(null);
     setFeedbackIsError(false);
-    if (!online || !hasWorktree || !deviceId || !sessionId) return;
+    return () => {
+      scopeGenerationRef.current += 1;
+      restoringRef.current = false;
+    };
+  }, [deviceId, hasWorktree, online, sessionId]);
 
+  useEffect(() => {
+    if (!online || !hasWorktree || !deviceId || !sessionId) return;
+    const generation = scopeGenerationRef.current;
+    const restoreVersion = restoreVersionRef.current;
+    const duringRestore = restoringRef.current;
     let cancelled = false;
+    const isCurrentStatus = () => !cancelled && generation === scopeGenerationRef.current
+      && !duringRestore && !restoringRef.current && restoreVersion === restoreVersionRef.current;
     void (async () => {
       try {
         const status = await invoke<MobileWorktreeRestoreStatus>(
@@ -81,18 +93,27 @@ export function WorktreeRestoreBanner({
           'worktree:restore-status',
           [sessionId],
         );
-        if (cancelled || generation !== generationRef.current) return;
+        if (!isCurrentStatus()) return;
         const resolved = resolveWorktreeRestoreBannerVariant(status);
         if (!resolved) {
           if (status?.state === 'present' && !status.hasSnapshot) {
+            setPhase('hidden');
             await clearWorktreeRestoreBannerDismissal(deviceId, sessionId);
+          } else if (status?.state) {
+            setPhase(current => current === 'unavailable' && status.state === 'gone' ? current : 'hidden');
           }
           return;
         }
         const signature = worktreeRestoreBannerSignature(resolved.variant, resolved.worktreePath);
         const dismissed = !resolved.autoRestoreFailed
           && await isWorktreeRestoreBannerDismissed(deviceId, sessionId, signature);
-        if (cancelled || generation !== generationRef.current || dismissed) return;
+        if (!isCurrentStatus()) return;
+        if (dismissed) {
+          setPhase('hidden');
+          return;
+        }
+        setFeedback(null);
+        setFeedbackIsError(false);
         setWorktreePath(resolved.worktreePath);
         setVariant(resolved.variant);
         setAutoRestoreFailure(resolved.autoRestoreFailed && status.state === 'restorable'
@@ -105,15 +126,14 @@ export function WorktreeRestoreBanner({
 
     return () => {
       cancelled = true;
-      generationRef.current += 1;
-      restoringRef.current = false;
     };
   }, [deviceId, hasWorktree, invoke, online, recheckKey, sessionId]);
 
   const handleRestore = useCallback(async () => {
-    if (restoringRef.current) return;
+    if (phase !== 'restorable' || restoringRef.current) return;
     restoringRef.current = true;
-    const generation = generationRef.current;
+    restoreVersionRef.current += 1;
+    const generation = scopeGenerationRef.current;
     setPhase('restoring');
     setFeedback(null);
     setFeedbackIsError(false);
@@ -123,7 +143,7 @@ export function WorktreeRestoreBanner({
         'worktree:restore-for-session',
         [sessionId],
       );
-      if (generation !== generationRef.current) return;
+      if (generation !== scopeGenerationRef.current) return;
       if (result?.ok) {
         if (result.snapshotApplied === false) {
           setVariant('pending');
@@ -134,7 +154,7 @@ export function WorktreeRestoreBanner({
         } else {
           setPhase('hidden');
           await clearWorktreeRestoreBannerDismissal(deviceId, sessionId);
-          if (generation === generationRef.current) {
+          if (generation === scopeGenerationRef.current) {
             onRestored?.();
           }
         }
@@ -142,12 +162,12 @@ export function WorktreeRestoreBanner({
         const message = t('session.worktreeRestore.failed', {
           message: t(worktreeRestoreFailureI18nKey(result?.reason)),
         });
-        setPhase('restorable');
+        setPhase(result?.reason === 'gone' ? 'unavailable' : 'restorable');
         setFeedback(message);
         setFeedbackIsError(true);
       }
     } catch (error) {
-      if (generation !== generationRef.current) return;
+      if (generation !== scopeGenerationRef.current) return;
       const message = t('session.worktreeRestore.failed', {
         message: t(worktreeRestoreFailureI18nKey(worktreeRestoreErrorReason(error))),
       });
@@ -155,11 +175,12 @@ export function WorktreeRestoreBanner({
       setFeedback(message);
       setFeedbackIsError(true);
     } finally {
-      if (generation === generationRef.current) {
+      if (generation === scopeGenerationRef.current) {
+        restoreVersionRef.current += 1;
         restoringRef.current = false;
       }
     }
-  }, [deviceId, invoke, onRestored, sessionId, t]);
+  }, [deviceId, invoke, onRestored, phase, sessionId, t]);
 
   const handleDismiss = useCallback(() => {
     setPhase('hidden');
@@ -234,7 +255,7 @@ export function WorktreeRestoreBanner({
           />
         </Pressable>
       </View>
-      <View style={styles.actions}>
+      {phase !== 'unavailable' ? <View style={styles.actions}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={
@@ -272,7 +293,7 @@ export function WorktreeRestoreBanner({
                 : t('session.worktreeRestore.restoreAction')}
           </Text>
         </Pressable>
-      </View>
+      </View> : null}
     </View>
   );
 }
