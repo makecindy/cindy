@@ -568,6 +568,68 @@ describe('resolveRemoteSessionContextWindowBounds', () => {
     expect(await svc.setSessionContextWindow({ targetSessionId: 't', window: 'max' }))
       .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
+
+  it('preserves stored budget when remote bounds are unavailable so resetting to default commits', async () => {
+    let savedBudget: number | null = 700_000;
+    const commit = vi.fn(async ({ budget, beforeMutation }: { sessionId: string; budget: number | null; beforeMutation: () => Promise<void> }) => {
+      await beforeMutation();
+      savedBudget = budget;
+    });
+    const { svc } = service({
+      readSessionContextWindow: async () => {
+        const remoteBounds = await resolveRemoteSessionContextWindowBounds({
+          agentDeviceId: 'share:sh-offline',
+          agent: 'claude-code',
+          providerId: 'remote-provider',
+          modelId: 'claude-1m',
+          budget: savedBudget,
+          budgetCustomized: savedBudget !== null,
+          readCatalog: async () => { throw new Error('offline'); },
+        });
+        expect(remoteBounds).toBeNull();
+        return {
+          agent: 'claude-code',
+          providerId: 'remote-provider',
+          modelId: 'claude-1m',
+          bounds: remoteBounds,
+          storedBudget: savedBudget,
+          storedBudgetCustomized: savedBudget !== null,
+          compactionPercent: null,
+        };
+      },
+      commitSessionContextWindowBudget: commit,
+      getLiveSession: (() => ({ getUsageSnapshot: () => ({ contextWindow: 512_000 }) })) as never,
+    });
+
+    const before = await svc.getSessionContextWindow({ targetSessionId: 't' });
+    expect(before).toMatchObject({
+      ok: true,
+      contextWindow: {
+        available: false,
+        currentWindow: 512_000,
+        budget: 700_000,
+        customized: true,
+      },
+    });
+
+    const reset = await svc.setSessionContextWindow({ targetSessionId: 't', window: 'default' });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 't', budget: null }));
+    expect(reset).toMatchObject({
+      ok: true,
+      changed: true,
+      contextWindow: {
+        available: false,
+        currentWindow: 512_000,
+        budget: null,
+        customized: false,
+      },
+    });
+
+    const secondReset = await svc.setSessionContextWindow({ targetSessionId: 't', window: 'default' });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(secondReset).toMatchObject({ ok: true, changed: false });
+  });
 });
 
 describe('resolveRequestedSessionContextWindowProviderId', () => {
