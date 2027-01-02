@@ -1605,7 +1605,7 @@ export interface PluginEngineAccountLease {
   accountId: string;
   accountDir: string | undefined;
   pinned: boolean;
-  verifyResumedModel?: true;
+  verifyResumedModel?: 'strict' | 'cached';
   recheckDispatch(model: string | undefined): Promise<unknown> | undefined;
   assertDispatchable(model?: string, verifiedModel?: string): void;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
@@ -1880,7 +1880,7 @@ export async function acquirePluginEngineAccount(
       }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     }
-    let verifyResumedModel = false;
+    let verifyResumedModel: 'strict' | 'cached' | undefined;
     if (pinned) {
       const account = group.find(entry => entry.id === choice)
         ?? latest.accounts.find(entry => entry.id === choice);
@@ -1914,7 +1914,9 @@ export async function acquirePluginEngineAccount(
         throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
           + (usage.resetAtMs && Number.isFinite(usage.resetAtMs) && usage.resetAtMs > now ? `\nresetAtMs=${usage.resetAtMs}` : ''));
       }
-      verifyResumedModel = !!options.resuming && requireReportedModel && !member.catalogModelSupported;
+      if (options.resuming && requireReportedModel) {
+        verifyResumedModel = member.catalogModelSupported ? 'cached' : 'strict';
+      }
     } else if (!member.usable || member.paused) {
       throw new Error('No subscription account is available');
     }
@@ -1983,7 +1985,7 @@ export async function acquirePluginEngineAccount(
     accountId: selected,
     accountDir,
     pinned,
-    ...(verifyResumedModel ? { verifyResumedModel: true as const } : {}),
+    ...(verifyResumedModel ? { verifyResumedModel } : {}),
     observeModels(models) {
       if (released || runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
       const snapshot = state.status.get(key);

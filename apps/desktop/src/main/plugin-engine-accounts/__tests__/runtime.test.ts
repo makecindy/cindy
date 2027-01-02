@@ -3140,6 +3140,81 @@ describe('plugin engine account pool', () => {
     expect(sent).toEqual(['first', 'resumed', 'after-restart', 'legacy-resumed']);
   });
 
+  it('rejects cached-model fallback resumes before persisting verifiedModel or clearing cache and keeps mid-session fallback recoverable', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    const seed = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seed!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seed!.release();
+    await writePluginEngineBindings(ENGINE, ['task:cached-resume-neon', 'native:native-cached-neon'], A, PROVIDER);
+
+    let nextModel = 'auto';
+    let nextCaps: AgentSessionHandle['negotiatedCapabilities'] = { availableModels: [] } as never;
+    let capsListener: ((capabilities: NonNullable<AgentSessionHandle['negotiatedCapabilities']>) => void) | undefined;
+    let closes = 0;
+    const sent: string[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        return {
+          id: options.resumeSessionId ?? 'native-cached-neon',
+          get model() { return nextModel; },
+          negotiatedCapabilities: nextCaps,
+          onCapabilitiesChange(listener: (capabilities: NonNullable<AgentSessionHandle['negotiatedCapabilities']>) => void) {
+            capsListener = listener;
+            return () => { capsListener = undefined; };
+          },
+          send: async (input: { content: string }) => { sent.push(input.content); },
+          events: async function* () {},
+          close: async () => { closes += 1; },
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+
+    const resumeOptions = {
+      providerId: PROVIDER, sessionId: 'cached-resume-neon', resumeSessionId: 'native-cached-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions;
+
+    await expect(agent.startSession(resumeOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(closes).toBe(1);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cached-neon')?.verifiedModel).toBeUndefined();
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toEqual(['neon']);
+
+    nextModel = 'hydrogen';
+    nextCaps = { availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }] } as never;
+    await expect(agent.startSession(resumeOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(closes).toBe(2);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cached-neon')?.verifiedModel).toBeUndefined();
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toEqual(['neon']);
+
+    nextModel = 'auto';
+    nextCaps = { availableModels: [], availableModelsOmitted: true } as never;
+    await expect(agent.startSession(resumeOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(closes).toBe(3);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cached-neon')?.verifiedModel).toBeUndefined();
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toEqual(['neon']);
+
+    nextModel = '';
+    nextCaps = { availableModels: [], availableModelsOmitted: true } as never;
+    const omitted = await agent.startSession(resumeOptions);
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toEqual(['neon']);
+    nextModel = 'auto';
+    capsListener?.({ availableModels: [] } as never);
+    await expect(omitted.send({ type: 'user', content: 'fallback-mid-session' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    await omitted.close();
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cached-neon')?.verifiedModel).toBeUndefined();
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+
+    nextModel = 'neon';
+    nextCaps = { availableModels: [] } as never;
+    const recovered = await agent.startSession(resumeOptions);
+    await recovered.send({ type: 'user', content: 'recovered-neon' } as never);
+    await recovered.close();
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cached-neon')?.verifiedModel).toBe('neon');
+    expect(sent).toEqual(['recovered-neon']);
+  });
+
   it('hands a task off before sending when its account is used up or paused, and fails when no account is left', async () => {
     const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
     const deps = {
