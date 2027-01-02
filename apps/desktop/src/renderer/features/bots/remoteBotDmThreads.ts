@@ -7,6 +7,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import type { Session } from '@/lib/ccAgent.types';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
+import { isDmThreadUnavailable } from './botDmThreads';
 import { readDmTopicPins } from './dmTopicPin';
 import { applyReadDmTopicTitles, followDmTopicTitles, onDmTopicDeviceRecovered } from './dmTopicTitle';
 import { remoteMessageCount } from './remoteBotRoster';
@@ -113,9 +114,15 @@ export function useRemoteBotDmThreadProfile(
       failedRef.current = false;
       pendingRecoveryRef.current = false;
       setState({ key, profile: parseRemoteBotDmThreadProfile(raw), failed: false });
-    }).catch(() => {
+    }).catch((error: unknown) => {
       if (cancelled || !isDataOwnerGenerationCurrent(currentOwner)) return;
       inFlightRef.current = false;
+      if (isDmThreadUnavailable(error)) {
+        pendingRecoveryRef.current = false;
+        failedRef.current = false;
+        setState({ key, profile: null, failed: false });
+        return;
+      }
       if (pendingRecoveryRef.current) {
         pendingRecoveryRef.current = false;
         failedRef.current = false;

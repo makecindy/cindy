@@ -2425,4 +2425,36 @@ describe('remote companion topic list', () => {
     expect(await screen.findByRole('button', { name: 'user-start-topic' })).toBeTruthy();
     expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(2);
   });
+
+  it('does not ask an old peer again after reconnect once it rejected the topic channel', async () => {
+    h.profilesByDevice = { home: new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely') };
+    render(<RemoteBotSessionView />);
+    await waitFor(() => expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1));
+    await act(async () => {});
+
+    act(() => h.relayStatus?.({ status: 'connecting' }));
+    act(() => h.relayStatus?.({ status: 'online' }));
+    await act(async () => {});
+
+    expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'user-start-topic' })).toBeNull();
+  });
+
+  it('does not ask an old peer again when reconnect fires while its rejection is still in flight', async () => {
+    let rejectFirst!: (error: Error) => void;
+    h.profilesByDevice = { home: () => new Promise((_, reject) => { rejectFirst = reject; }) };
+    render(<RemoteBotSessionView />);
+    await waitFor(() => expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1));
+
+    act(() => h.relayStatus?.({ status: 'connecting' }));
+    act(() => h.relayStatus?.({ status: 'online' }));
+    await act(async () => {
+      rejectFirst(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely'));
+      await Promise.resolve();
+    });
+    await act(async () => {});
+
+    expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'user-start-topic' })).toBeNull();
+  });
 });
