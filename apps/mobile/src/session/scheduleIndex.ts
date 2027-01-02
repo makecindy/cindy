@@ -1,4 +1,5 @@
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { timedLocalStallWork } from '@/debug/stallWork';
 import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
 import type { RemoteSession } from '@/session/types';
 import { isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
@@ -196,19 +197,27 @@ function overlayScheduleRowFacts(
   schedules: RemoteSchedule[],
   snapshot: LightweightScheduleSnapshot,
 ): RemoteSchedule[] {
-  const facts = new Map<string, Pick<RemoteSchedule, 'name' | 'status' | 'nextFireAt'>>();
+  const facts = new Map<string, Partial<Pick<RemoteSchedule, 'name' | 'status' | 'nextFireAt'>>>();
   for (const value of Array.isArray(snapshot?.runs) ? snapshot.runs : []) {
     if (!value || typeof value !== 'object') continue;
     const row = value as Record<string, unknown>;
-    if (typeof row.scheduleId !== 'string' || facts.has(row.scheduleId)) continue;
+    if (typeof row.scheduleId !== 'string') continue;
     const schedule = normalizeScheduleList([{
       id: row.scheduleId, name: row.scheduleName, status: row.scheduleStatus, nextFireAt: row.nextFireAt,
     }])[0];
-    if (schedule) facts.set(row.scheduleId, { name: schedule.name, status: schedule.status, nextFireAt: schedule.nextFireAt });
+    if (!schedule) continue;
+    const fact = facts.get(row.scheduleId) ?? { name: schedule.name, status: schedule.status };
+    if (row.nextFireAt != null) fact.nextFireAt = schedule.nextFireAt;
+    facts.set(row.scheduleId, fact);
   }
   return schedules.map(schedule => {
     const fact = facts.get(schedule.id);
-    return fact ? { ...schedule, ...fact } : schedule;
+    if (!fact) return schedule;
+    return {
+      ...schedule,
+      ...fact,
+      ...(fact.nextFireAt === undefined && fact.status !== 'active' ? { nextFireAt: undefined } : {}),
+    };
   });
 }
 
@@ -745,7 +754,10 @@ export async function loadLightweightSessionScheduleIndex(deviceId: string, invo
 
 type LightweightScheduleSnapshot = { runs?: unknown[]; inflightPolicies?: unknown[] };
 
-function buildLightweightSessionScheduleIndex(raw: LightweightScheduleSnapshot, authoritativeSchedules?: ReturnType<typeof normalizeScheduleList>): Map<string, RemoteSessionScheduleInfo> {
+const buildLightweightSessionScheduleIndex = timedLocalStallWork('schedule_index', function (
+  raw: LightweightScheduleSnapshot,
+  authoritativeSchedules?: ReturnType<typeof normalizeScheduleList>,
+): Map<string, RemoteSessionScheduleInfo> {
   if (!raw || !Array.isArray(raw.runs)) throw new Error('Invalid schedule index');
   const inflightSessions = new Map<string, string>();
   for (const value of raw.inflightPolicies ?? []) {
@@ -769,4 +781,4 @@ function buildLightweightSessionScheduleIndex(raw: LightweightScheduleSnapshot, 
     runs.set(schedule.id, [...(runs.get(schedule.id) ?? []), run]);
   }
   return buildSessionScheduleIndex(authoritativeSchedules ?? [...schedules.values()], runs);
-}
+});

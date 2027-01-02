@@ -5,12 +5,14 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { OrcaWorkerPanel } from '../OrcaWorkerPanel';
 import { requestNewWorkerFromShortcut, requestNewWorkerWhenPanelVisible } from '../lib/newWorkerShortcut';
 import { OrcaWorkersTabBody } from '../../right-sidebar/plugins/orca-workers/OrcaWorkersTabBody';
 
 const mocks = vi.hoisted(() => ({
   hardLimit: 2,
+  translate: null as ((key: string) => string) | null,
   refreshCreationState: vi.fn(),
   setCreateOpen: vi.fn(),
   toastError: vi.fn(),
@@ -44,7 +46,7 @@ vi.mock('react-router-dom', async (importOriginal) => ({
 }));
 vi.mock('react-i18next', async importOriginal => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => mocks.translate ? mocks.translate(key) : key }),
 }));
 vi.mock('@/hooks/useAgentIslandSettings', () => ({ isAgentIslandSupported: () => false }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => mocks.sidebarWindow }));
@@ -275,6 +277,7 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
       status: 'applied',
       workers: [],
       hardLimit: 2,
+  translate: null as ((key: string) => string) | null,
     });
     render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
 
@@ -663,9 +666,35 @@ describe('OrcaWorkerPanel embedded Worker completion attention', () => {
 
   afterEach(() => {
     cleanup();
+    setCurrentAuthDeviceId(null);
     mocks.selection = {};
     mocks.sessionViewProps = null;
     mocks.remotePaneProps = null;
+  });
+
+  it('clears local done attention for a Worker running on this computer under a remote Lead', () => {
+    setCurrentAuthDeviceId('this-device');
+    const release = vi.fn();
+    const selfWorker = {
+      ...localWorker,
+      sessionId: 'proxy-on-lead',
+      executionDevice: {
+        deviceId: 'this-device',
+        remoteSessionId: 'local-worker-session',
+        deviceName: 'This computer',
+        reachable: true,
+        workingDir: '/projects/demo',
+      },
+    };
+    mocks.getSessionAttentionKind.mockImplementation((sessionId: string) =>
+      sessionId === 'local-worker-session' ? 'done' : undefined);
+    mocks.registerActiveViewedSession.mockReturnValue(release);
+    select(selfWorker);
+    render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="lead-device" viewVisible />);
+
+    expect(mocks.registerActiveViewedSession).toHaveBeenCalledExactlyOnceWith('local-worker-session', undefined);
+    expect(mocks.getSessionAttentionKind).toHaveBeenCalledWith('local-worker-session');
+    expect(mocks.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('local-worker-session', { intent: 'passive' });
   });
 
   it('registers the shown local Worker, passively clears done attention, and releases on hide', () => {
@@ -753,6 +782,149 @@ describe('OrcaWorkerPanel embedded Worker completion attention', () => {
       intent: 'passive',
       deviceId: 'studio',
     });
+  });
+});
+
+describe('OrcaWorkerPanel split pane headers', () => {
+  beforeEach(() => {
+    mocks.sidebarWindow = false;
+    mocks.translate = (key: string) => {
+      if (key === 'orca.createWorker.templates.developer.name') return '开发';
+      if (key === 'orca.createWorker.templates.reviewer.name') return '审查';
+      return key;
+    };
+  });
+
+  afterEach(() => {
+    mocks.translate = null;
+    mocks.selection = {};
+    cleanup();
+  });
+
+  it('shows localized and disambiguated worker names in split pane headers', () => {
+    const first = {
+      workerId: 'w-1',
+      sessionId: 'worker-s1',
+      role: 'developer',
+      agent: 'codex',
+      model: 'gpt-5.5',
+      effort: null,
+      label: 'developer-2',
+      status: 'idle',
+      focused: true,
+      idleSince: null,
+    };
+    const second = {
+      workerId: 'w-2',
+      sessionId: 'proxy-2',
+      role: 'reviewer',
+      agent: 'claude',
+      model: 'claude-opus-5-5',
+      effort: null,
+      label: 'reviewer',
+      status: 'idle',
+      focused: false,
+      idleSince: null,
+      executionDevice: {
+        deviceId: 'studio',
+        remoteSessionId: 'remote-2',
+        deviceName: 'Mac Studio',
+        reachable: true,
+        workingDir: null,
+      },
+    };
+    mocks.selection = {
+      workers: [first, second],
+      focusedWorker: first,
+      selectedWorkerRecord: first,
+      selectedWorkerId: first.workerId,
+      workerSessionId: first.sessionId,
+    };
+    const view = render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible />);
+    fireEvent.click(view.getByRole('button', { name: 'orca.split.expandSplitWorkers' }));
+    expect(view.getByText('开发 2')).toBeTruthy();
+    expect(view.getByText('审查')).toBeTruthy();
+  });
+
+  it('shows custom built-in label and remote primary header consistently in split view', () => {
+    const first = {
+      workerId: 'w-1',
+      sessionId: 'proxy-1',
+      role: 'developer',
+      agent: 'codex',
+      model: 'gpt-5.5',
+      effort: null,
+      label: 'frontend',
+      status: 'idle',
+      focused: true,
+      idleSince: null,
+      executionDevice: {
+        deviceId: 'studio',
+        remoteSessionId: 'remote-1',
+        deviceName: 'Mac Studio',
+        reachable: true,
+        workingDir: null,
+      },
+    };
+    const second = {
+      workerId: 'w-2',
+      sessionId: 'worker-s2',
+      role: 'developer',
+      agent: 'codex',
+      model: 'gpt-5.5',
+      effort: null,
+      label: 'developer-2',
+      status: 'idle',
+      focused: false,
+      idleSince: null,
+    };
+    mocks.selection = {
+      workers: [first, second],
+      focusedWorker: first,
+      selectedWorkerRecord: first,
+      selectedWorkerId: first.workerId,
+      workerSessionId: first.sessionId,
+    };
+    const view = render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible />);
+    fireEvent.click(view.getByRole('button', { name: 'orca.split.expandSplitWorkers' }));
+    expect(view.getByText('开发 #frontend')).toBeTruthy();
+    expect(view.getByText('开发 2')).toBeTruthy();
+  });
+
+  it('distinguishes same-name Bots in split pane headers', () => {
+    const bot = { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' };
+    const first = {
+      workerId: 'w-1',
+      sessionId: 'worker-s1',
+      role: 'developer',
+      agent: 'codex',
+      model: 'gpt-5.5',
+      effort: null,
+      label: 'developer',
+      bot,
+      status: 'idle',
+      focused: true,
+      idleSince: null,
+    };
+    const second = {
+      ...first,
+      workerId: 'w-2',
+      sessionId: 'worker-s2',
+      role: 'reviewer',
+      label: 'reviewer',
+      focused: false,
+    };
+    mocks.selection = {
+      workers: [first, second],
+      focusedWorker: first,
+      selectedWorkerRecord: first,
+      selectedWorkerId: first.workerId,
+      workerSessionId: first.sessionId,
+    };
+    const view = render(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} viewVisible />);
+    fireEvent.click(view.getByRole('button', { name: 'orca.split.expandSplitWorkers' }));
+    expect(view.getByText('审阅伙伴 #developer')).toBeTruthy();
+    expect(view.getByText('审阅伙伴 #reviewer')).toBeTruthy();
   });
 });
 

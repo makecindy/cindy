@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { handleGitReviewRemoteOp, GIT_REVIEW_MAX_JSON_BYTES, encodeResult, type GitReviewRemoteOpArgs } from './reviewWriteCommandsCore.js';
 export type { GitReviewRemoteOpArgs, GitReviewRemoteOpResult } from './reviewWriteCommandsCore.js';
 import { ipcMain } from 'electron';
@@ -30,8 +31,30 @@ import {
   TURN_CHANGE_SET_DETAIL_ID_LIMIT,
 } from '../turn-change-set/store.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { isProfileWorkspaceDir, matchInsidePaths, resolveKnownProfileDirs, resolveRealTarget } from '../device-link/deviceProfileBoundary.js';
+import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
+import { createGuestReview, resolveGuestReviewScopeDir } from './guestReviewCore.js';
+import { assertNoSelectedRepoPath } from './multiRepoPath.js';
+
+const guestReview = createGuestReview({
+  openPlaces: async (scope) => {
+    const root = await resolveRealTarget(scope.repoRoot);
+    const reviewDir = await resolveGuestReviewScopeDir(scope, root, {
+      resolveRealPath: dir => realpath(dir),
+      resolveProfileDirs: () => resolveKnownProfileDirs(),
+      isProfileWorkspaceDir: (profile, dir) => isProfileWorkspaceDir(profile, dir),
+    });
+    const { hides } = await openSharedTaskPathScope(reviewDir);
+    return { repoRoot: root, hides };
+  },
+  resolveRealTarget, matchInsidePaths, showsGitOnlyChanges: true,
+});
+const guestReadDeps = guestReview.guardReads(panelReadDeps);
 
 async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> {
+  assertNoSelectedRepoPath(payload, 'PRECONDITION_FAILED', 'Repository selection is unavailable for remote or shared task review');
+  const guest = !!getDeviceLinkInvokeContext()?.sharedTask;
   switch (op) {
     case 'turn-list':
       return listTurnChangeSets(parseSessionId(payload));
@@ -49,7 +72,7 @@ async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> 
     }
     case 'get': {
       const { sessionId, options } = parseReviewDataPayload(payload);
-      return withSessionReviewExecution(sessionId, () => readReviewData(sessionId, options, panelReadDeps));
+      return withSessionReviewExecution(sessionId, () => readReviewData(sessionId, options, guest ? guestReadDeps : panelReadDeps));
     }
     case 'summary': {
       const sessionId = parseSessionId(payload);
@@ -69,7 +92,10 @@ async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> 
     }
     case 'file-diff': {
       const { sessionId, request } = parseFileDiffPayload(payload);
-      return withSessionReviewExecution(sessionId, () => readReviewFileDiff(sessionId, request));
+      return withSessionReviewExecution(sessionId, async () => {
+        const result = await readReviewFileDiff(sessionId, request);
+        return guest ? guestReview.filterFileDiff(result, request) : result;
+      });
     }
     case 'image-preview': {
       const { sessionId, request } = parseImagePreviewPayload(payload);

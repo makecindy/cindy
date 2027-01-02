@@ -1,3 +1,4 @@
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { findTextSearchHit, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 import { isSubagentInternalMessage } from '@cindy/maker-shared/message-render';
 import { createHistoryPreviewCache, createLongHistoryPreviewReader } from './sessionHistoryPreview';
@@ -6,6 +7,8 @@ import { mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 
 export function isSessionHistorySearchMessage(message: ChatMessage, botConversation?: boolean): message is ChatMessage & { role: 'user' | 'assistant' } {
   return (message.role === 'user' || message.role === 'assistant') && !isSubagentInternalMessage(message)
+    && !(message.isSyntheticTrigger && !message.systemCardType)
+    && !(message.role === 'assistant' && !message.systemCardType && message.content.trim().length === 0)
     && !(botConversation && message.role === 'assistant' && message.botPrivateReply && !message.systemCardType);
 }
 
@@ -120,7 +123,7 @@ async function* searchPages(
         continue;
       const projection = message.role === 'user'
         ? resolveUserDisplayText(message)
-        : previewText(message.content, projectLong);
+        : previewText(stripGoalVerdictBlock(message.content), projectLong);
       const text = typeof projection === 'string' ? projection : await projection;
       if (signal.aborted || text === null) return;
       const preview = keyword
@@ -129,7 +132,7 @@ async function* searchPages(
             keyword,
           )?.preview
         : text.trim().replace(/\s+/g, ' ').slice(0, 100);
-      if (preview === undefined) continue;
+      if (!preview) continue;
       hits.push({
         messageId: message.id,
         messageClientId: message.clientId,

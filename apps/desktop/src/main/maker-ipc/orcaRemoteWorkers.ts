@@ -769,6 +769,54 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         throw error;
       }
     },
+    async readRemotePluginEngineSupport(deviceId: string): Promise<{
+      supportsPluginEngines: boolean;
+      pluginEngines: NonNullable<OrcaRemoteWorkerModelsResult['pluginEngines']>;
+    } | null> {
+      const owner = ownerToken();
+      assertOwner(owner);
+      try {
+        const devices = await refreshDeviceNames();
+        assertOwner(owner);
+        if (!devices.some(device => device.deviceId === deviceId && isExecutionDeviceCandidate(device))) {
+          return null;
+        }
+        const caps = await probeSupported(deviceId);
+        assertOwner(owner);
+        if (!caps || caps.pluginEngines !== true) {
+          return { supportsPluginEngines: false, pluginEngines: [] };
+        }
+        const request: OrcaRemoteWorkerModelsRequest = {
+          agentDeviceId: null,
+          ...(caps.modelCatalogSnapshot === true ? { snapshotOnly: true, omitLocations: true } : {}),
+        };
+        const result = await invoke(deviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [request]) as OrcaRemoteWorkerModelsResult;
+        assertOwner(owner);
+        if (
+          !result
+          || typeof result !== 'object'
+          || Array.isArray(result)
+          || (result.agentDeviceId ?? null) !== null
+          || result.pluginEngineCatalogUnavailable
+        ) {
+          return { supportsPluginEngines: true, pluginEngines: [] };
+        }
+        const pluginEngines = Array.isArray(result.pluginEngines)
+          ? result.pluginEngines.filter((engine) =>
+              Boolean(engine)
+              && typeof engine === 'object'
+              && typeof engine.providerId === 'string'
+              && typeof engine.available === 'boolean'
+              && Array.isArray(engine.models))
+          : [];
+        return {
+          supportsPluginEngines: true,
+          pluginEngines,
+        };
+      } catch {
+        return null;
+      }
+    },
     async findPendingOwnedWorker(input: { teamId: string; label: string; required?: boolean }) {
       const entry = findPendingOwnedWorker(input, input.required);
       if (!entry) return undefined;
@@ -933,7 +981,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             ...(input.agentDeviceId !== undefined && supported.agentDevice === true
               ? { agentDeviceId: nonLocalAgent ? input.agentDeviceId : null } : {}),
             ...(input.effort ? { effort: input.effort } : {}),
-            ...(input.fast !== undefined ? { fastMode: input.fast } : {}),
+            ...(input.fast !== undefined ? { fastMode: input.fast }
+              : input.carriedFast ? { fastMode: input.carriedFast, fastModeCarried: true as const } : {}),
             permissionMode: input.permissionMode,
             ...(input.workingDir ? { workingDir: input.workingDir } : {}),
             title: input.title,
@@ -1099,7 +1148,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         return {
           ok: false,
           errorCode:
-            (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE' || code === 'LINK_NOT_OPEN')
+            (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE' || code === 'NOT_CONNECTED' || code === 'LINK_NOT_OPEN')
               ? 'REMOTE_AGENT_DEVICE_UNREACHABLE'
               : 'INTERNAL',
           message: `在 ${name} 上创建 Worker 失败：${err instanceof Error ? err.message : String(err)}`,
@@ -1315,6 +1364,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
   async function archive(
     proxySessionId: string,
     beforeMutation?: () => Promise<void>,
+    assertCurrent?: () => void,
   ): Promise<void> {
     const owner = ownerToken();
     assertOwner(owner);
@@ -1366,7 +1416,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     await archiveSingleWorkerSession(proxySessionId, async () => {
       await beforeMutation?.();
       assertOwner(owner);
-    });
+    }, ...(assertCurrent ? [assertCurrent] as const : []));
     assertOwner(owner);
     runtime.untrack(proxySessionId);
   }
@@ -1420,9 +1470,9 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         (await isRemoteWorker(sessionId))
           ? runtime.hasPendingReport(sessionId)
           : base.hasPendingWorkerInput(sessionId),
-      archiveWorkerSession: async (sessionId, beforeMutation) => {
-        if (!(await isRemoteWorker(sessionId))) return base.archiveWorkerSession(sessionId, beforeMutation);
-        await base.withSessionSendLock(sessionId, () => archive(sessionId, beforeMutation));
+      archiveWorkerSession: async (sessionId, beforeMutation, ...assertCurrent) => {
+        if (!(await isRemoteWorker(sessionId))) return base.archiveWorkerSession(sessionId, beforeMutation, ...assertCurrent);
+        await base.withSessionSendLock(sessionId, () => archive(sessionId, beforeMutation, ...assertCurrent));
       },
       dispatchWorkerMessage: async (params) => {
         if (!(await isRemoteWorker(params.targetSessionId))) return base.dispatchWorkerMessage(params);

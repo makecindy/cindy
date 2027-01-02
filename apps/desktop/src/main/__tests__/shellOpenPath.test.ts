@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 vi.mock('electron', () => ({
@@ -6,9 +8,9 @@ vi.mock('electron', () => ({
 }));
 
 const {
-  canRevealChatFile,
-  isLocalOriginalForPluginOpen,
+  isLocalOriginalFile,
   openTaskDirectoryInEditor,
+  resolveChatFileForReveal,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
@@ -131,74 +133,7 @@ describe('resolveShellOpenPathTarget', () => {
   });
 });
 
-describe('canRevealChatFile', () => {
-  const mac = '/Users/a/Library/Application Support/Cindy';
-  const win = 'C:\\Users\\a\\AppData\\Roaming\\Cindy';
-  const isolated = '/Volumes/External/profiles/isolated-dev';
-
-  it.each([
-    [mac, '/private/tmp/work/remote-file-cache/archive.zip', true],
-    [mac, '/private/tmp/work/chat-attachment-cache/archive.zip', true],
-    [mac, '/private/tmp/Cindy/Remote-File-Cache/chat-attachment-cache/archive.zip', true],
-    [mac, `${mac}/work/remote-file-cache/archive.zip`, true],
-    [mac, `${mac}/remote-file-cache-old/archive.zip`, true],
-    [mac, `${mac}/remote-file-cache/a.dmg`, false],
-    [mac, `${mac}/chat-attachment-cache/owner/abc.dmg`, false],
-    [mac, `${mac.toUpperCase()}/Remote-File-Cache/nested/archive.zip`, false],
-    [mac, `${mac}/work/../CHAT-ATTACHMENT-CACHE/owner/a.zip`, false],
-    [isolated, `${isolated}/remote-file-cache/nested/archive.zip`, false],
-    [isolated, `${isolated}/chat-attachment-cache/owner/a.zip`, false],
-    [isolated, `${isolated}/work/chat-attachment-cache/archive.zip`, true],
-  ] as const)('checks the macOS profile %s for %s', async (profile, filePath, expected) => {
-    const roots = [`${profile}/remote-file-cache`, `${profile}/chat-attachment-cache`];
-    await expect(canRevealChatFile(filePath, roots, {
-      platform: 'darwin', isPathAllowed: () => true, realpath: async (entry) => entry,
-    })).resolves.toBe(expected);
-  });
-
-  it.each([
-    ['C:\\Users\\a\\work\\Remote-File-Cache\\archive.zip', true],
-    ['C:\\Users\\a\\work\\chat-attachment-cache\\owner\\archive.zip', true],
-    [`${win}\\remote-file-cache-old\\启动台+.dmg`, true],
-    [`${win}\\Remote-File-Cache\\hash-启动台+.dmg`, false],
-    ['c:/users/a/appdata/roaming/cindy/chat-attachment-cache/owner/archive.zip', false],
-  ] as const)('checks Windows cache boundaries for %s', async (filePath, expected) => {
-    const roots = [`${win}\\remote-file-cache`, `${win}\\chat-attachment-cache`];
-    await expect(canRevealChatFile(filePath, roots, {
-      platform: 'win32', isPathAllowed: () => true, realpath: async (entry) => entry,
-    })).resolves.toBe(expected);
-  });
-
-  it('allows local files before the cache directories have been created', async () => {
-    const file = path.resolve('project', 'remote-file-cache', 'archive.zip');
-    const root = path.resolve('profile', 'remote-file-cache');
-    await expect(canRevealChatFile(file, [root], {
-      isPathAllowed: () => true,
-      realpath: async (entry) => {
-        if (entry === root) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
-        return entry;
-      },
-    })).resolves.toBe(true);
-  });
-
-  it('rejects a blocked path before reading the file system', async () => {
-    const realpath = vi.fn();
-    await expect(canRevealChatFile(path.resolve('blocked.zip'), [], {
-      isPathAllowed: () => false, realpath,
-    })).resolves.toBe(false);
-    expect(realpath).not.toHaveBeenCalled();
-  });
-
-  it('blocks an alias of a cache copy even when the profile itself is relocated', async () => {
-    const root = `${isolated}/remote-file-cache`;
-    await expect(canRevealChatFile('/work/link.zip', [root], {
-      platform: 'darwin', isPathAllowed: () => true,
-      realpath: async (entry) => entry === root ? '/data/cache' : '/data/cache/archive.zip',
-    })).resolves.toBe(false);
-  });
-});
-
-describe('isLocalOriginalForPluginOpen', () => {
+describe('isLocalOriginalFile', () => {
   const roots = [
     'C:\\Users\\a\\AppData\\Roaming\\Cindy\\remote-file-cache',
     'C:\\Users\\a\\AppData\\Roaming\\Cindy\\chat-attachment-cache',
@@ -213,8 +148,54 @@ describe('isLocalOriginalForPluginOpen', () => {
     ['a sibling folder sharing only a prefix', 'C:\\Users\\a\\AppData\\Roaming\\Cindy\\remote-file-cache-old\\a.docx',
       'C:\\Users\\a\\AppData\\Roaming\\Cindy\\remote-file-cache-old\\a.docx', true],
   ])('%s', (_label, input, resolved, expected) => {
-    expect(isLocalOriginalForPluginOpen(input, resolved, roots, 'win32')).toBe(expected);
+    expect(isLocalOriginalFile(input, resolved, roots, 'win32')).toBe(expected);
   });
+});
+
+it.each([
+  ['linux', '/custom/profile', '/project/remote-file-cache/archive.zip', true],
+  ['linux', '/custom/profile', '/custom/profile/chat-attachment-cache/owner/file.zip', false],
+  ['linux', '/custom/profile', '/custom/profile/Remote-File-Cache/file.zip', true],
+  ['darwin', '/Users/a/Library/Application Support/Cindy', '/Users/a/Library/Application Support/Cindy/remote-file-cache/a.dmg', false],
+  ['darwin', '/Users/a/Library/Application Support/Cindy', '/Users/a/Library/Application Support/Cindy/chat-attachment-cache/owner/abc.dmg', false],
+  ['win32', 'D:\\Custom Data', 'd:/CUSTOM DATA/Remote-file-cache/file.zip', false],
+  ['win32', 'D:\\Custom Data', '\\\\?\\D:\\Custom Data\\chat-attachment-cache\\owner\\file.zip', false],
+  ['win32', 'D:\\Custom Data', 'D:\\work\\Remote-file-cache\\file.zip', true],
+] as const)('checks %s profile boundaries for %s against %s', (platform, profile, file, allowed) => {
+  const roots = ['remote-file-cache', 'chat-attachment-cache'].map(dir => profile + '/' + dir);
+  expect(isLocalOriginalFile(file, file, roots, platform)).toBe(allowed);
+});
+
+it('reveals only allowed originals even with a custom profile, percent fallback and directory aliases', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'chat-reveal-'));
+  try {
+    const profile = path.join(dir, 'custom profile');
+    const roots = ['remote-file-cache', 'chat-attachment-cache'].map(name => path.join(profile, name));
+    const reveal = (file: string) => resolveChatFileForReveal(file, roots, () => true);
+    for (const root of roots) {
+      const local = path.join(dir, 'work', path.basename(root), 'archive 1.zip');
+      const cached = path.join(root, 'owner', 'archive 1.zip');
+      for (const file of [local, cached]) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, 'archive');
+      }
+      expect(await reveal(local)).toBe(local);
+      expect(await reveal(local.replace('archive 1', 'archive%201'))).toBe(local);
+      expect(await reveal(cached)).toBeNull();
+      expect(await reveal(cached.replace('-cache', '-%63ache'))).toBeNull();
+      expect(await resolveLocalOriginalForPluginOpen(local, local.replace('archive 1', 'archive%201'), roots, () => true)).toBeNull();
+      expect(await reveal(cached.replace('archive 1', 'archive%201'))).toBeNull();
+      expect(await resolveChatFileForReveal(local, roots, () => false)).toBeNull();
+      const alias = path.join(dir, 'alias-' + path.basename(root));
+      await fs.symlink(path.dirname(cached), alias, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(await reveal(path.join(alias, path.basename(cached)))).toBeNull();
+    }
+    expect(await reveal(dir)).toBeNull();
+    expect(await reveal(path.join(dir, 'missing.zip'))).toBeNull();
+    expect(await reveal('relative.zip')).toBeNull();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 it('rejects a file whose resolved target is inside a relocated cache root', async () => {

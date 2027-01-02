@@ -11,7 +11,7 @@ import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport,
   type AgentNetAppSocket, type SharingExecutorInput } from '@cindy/agent-net';
 import { identityFromSeed, signature, verifyCertificate, verifyDelegation, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { MAX_GRANT_LIFETIME_MS, agentNetMediaBinding, agentNetSharingSubject, delegationPayload,
+import { MAX_GRANT_LIFETIME_MS, agentNetMediaBinding, agentNetSharingSubject, certificatePolicyValid, delegationPayload,
   type Delegation, type DelegationRequest } from '@cindy/agent-net-protocol';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -29,6 +29,7 @@ import { agentNetRequiresEncryption, currentAgentNetClient, currentAgentNetExecu
   currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   supportsLinkedProviderShares } from './agentNetRuntime.js';
 import { officialAgentNetBase } from './agentNetOfficial.js';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { relayDataPath, secureStorageAvailable } from './selfHostedRelayConfig.js';
@@ -715,12 +716,22 @@ export async function grantLinkedProviderShareExecutor(input: SharingExecutorInp
         .filter(e => e.expiresAt > at && e.certificate.deviceId !== input.executorDeviceId);
       if (executors.length >= 32) throw new Error('AGENT_NET_EXECUTOR_LIMIT');
       executors.push({ certificate: executorCertificate, generation, expiresAt });
-      const plain = { ...delegation, issuedAt: Math.max(Date.now(), delegation.issuedAt), executors };
-      const updated = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
-      if (!verifyDelegation(api.rootPublicKey, updated)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+      const buildUpdated = () => {
+        s.guard();
+        const now = Date.now();
+        const calibrated = Math.max(Math.min(api.proofNow(), now), delegation.issuedAt);
+        const issuedAt = executors.every(e => certificatePolicyValid(e.certificate, calibrated))
+          ? calibrated : Math.max(now, delegation.issuedAt);
+        const plain = { ...delegation, issuedAt, executors };
+        const next = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
+        if (!verifyDelegation(api.rootPublicKey, next)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+        return next;
+      };
+      let updated = buildUpdated();
       try {
         const result = await api.request<{ delegation: Delegation }>('POST', '/grants',
-          { delegation: updated, previousSignature: delegation.signature }, { signal });
+          { delegation: updated, previousSignature: delegation.signature },
+          { signal, rebuildInput: () => { updated = buildUpdated(); return { delegation: updated, previousSignature: delegation.signature }; } });
         s.guard();
         if (result.delegation.signature !== updated.signature) throw new Error('UNCONFIRMED_AGENT_NET_EXECUTOR_GRANT');
         const stillValid = currentHostedGuest();
@@ -796,12 +807,18 @@ export async function revokeLinkedProviderShareExecutor(
       if (!delegation) return;
       const executors = (delegation.executors ?? []).filter(e => e.expiresAt > Date.now()
         && !(e.certificate.deviceId === input.executorDeviceId && e.generation === input.generation));
-      const plain = { ...delegation, issuedAt: Math.max(Date.now(), delegation.issuedAt), executors };
-      const updated = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
-      if (!verifyDelegation(api.rootPublicKey, updated)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+      const buildUpdated = () => {
+        s.guard();
+        const plain = { ...delegation, issuedAt: Math.max(Math.min(api.proofNow(), Date.now()), delegation.issuedAt), executors };
+        const next = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
+        if (!verifyDelegation(api.rootPublicKey, next)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
+        return next;
+      };
+      let updated = buildUpdated();
       try {
         const result = await api.request<{ delegation?: Delegation }>('POST', '/grants',
-          { delegation: updated, previousSignature: delegation.signature }, { signal });
+          { delegation: updated, previousSignature: delegation.signature },
+          { signal, rebuildInput: () => { updated = buildUpdated(); return { delegation: updated, previousSignature: delegation.signature }; } });
         s.guard();
         const confirmed = result?.delegation?.signature === updated.signature ? result.delegation : null;
         const currentHosted = s.vault.hosted.find(h => h.shareId === input.shareId);
@@ -1171,16 +1188,15 @@ function install(s: State, link: JoinedLink): void {
       live.api = api; live.socket = socket;
       resolveSocketWaiters(live, socket);
       emitSocketState({ kind: 'ready', shareId: link.shareId, hostPeer });
-      let renewal: ReturnType<typeof setTimeout> | undefined, ended = false, inRetryBackoff = false;
+      let renewal: (() => void) | undefined, ended = false, inRetryBackoff = false;
       const schedule = (retry = false) => {
         if (ended || !live.api?.delegation) return;
-        if (renewal) clearTimeout(renewal);
+        renewal?.();
         inRetryBackoff = retry;
         const delay = retry
           ? jitteredTransientBackoffMs(live.transientFailures, live.serverRetryUntil)
           : Math.max(1000, live.api.delegation.expiresAt - Date.now() - 60_000);
-        renewal = setTimeout(() => { renewal = undefined; inRetryBackoff = false; void renew(); }, delay);
-        renewal.unref();
+        renewal = scheduleUnrefTimeout(() => { renewal = undefined; inRetryBackoff = false; void renew(); }, delay);
       };
       const renew = async () => {
         let attemptedDelegation: Delegation | undefined;
@@ -1217,14 +1233,14 @@ function install(s: State, link: JoinedLink): void {
       };
       live.wakeRenew = () => {
         if (ended || live.socket !== socket || !inRetryBackoff || live.serverRetryUntil > Date.now()) return;
-        if (renewal) clearTimeout(renewal);
+        renewal?.();
         renewal = undefined;
         inRetryBackoff = false;
         void renew();
       };
       schedule(false);
       socket.once('close', () => {
-        ended = true; if (renewal) clearTimeout(renewal);
+        ended = true; renewal?.(); renewal = undefined;
         if (!relayAuthRejected && connectedAt > 0 && Date.now() - connectedAt >= STABLE_LINKED_CONNECTION_MS) {
           s.authRejectFailures.delete(linkedAuthRejectKey(link));
         }

@@ -146,12 +146,13 @@ async function startCrashableSession(opts?: {
 
   const stream = createControlledStream();
   const fakeQuery = createFakeQuery(stream);
+  const inputs: unknown[] = [];
   sdkMock.query.mockImplementation((options: unknown) => {
     const prompt = (options as { prompt?: AsyncIterable<unknown> } | undefined)?.prompt;
     if (prompt) {
       void (async () => {
         try {
-          for await (const _ of prompt) { }
+          for await (const input of prompt) inputs.push(input);
         } catch { }
       })();
     }
@@ -184,7 +185,7 @@ async function startCrashableSession(opts?: {
         }
       })();
 
-  return { agent, handle, stream, fakeQuery, events, collected, logError, workingDir };
+  return { agent, handle, stream, fakeQuery, events, collected, logError, workingDir, inputs };
 }
 
 async function withTimeout(p: Promise<void>, label: string): Promise<void> {
@@ -208,6 +209,113 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent forward loop crash teardown', () => {
+  async function withObservedChild(run: (ctx: Awaited<ReturnType<typeof startCrashableSession>>, child: SpawnedProcess, kills: () => unknown[]) => Promise<void>) {
+    const ctx = await startCrashableSession();
+    const { handle, stream, workingDir } = ctx;
+    await handle.send({ type: 'user', content: 'hello' });
+    const { options } = sdkMock.query.mock.lastCall![0] as {
+      options: { spawnClaudeCodeProcess: (options: SpawnOptions) => SpawnedProcess };
+    };
+    const child = options.spawnClaudeCodeProcess({
+      command: process.execPath, args: ['-e', 'process.stdin.resume()'], cwd: workingDir,
+      env: {}, signal: new AbortController().signal,
+    });
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+    const kill = vi.spyOn(child, 'kill').mockReturnValue(true);
+    vi.useFakeTimers();
+    try {
+      await run(ctx, child, () => kill.mock.calls.map(([signal]) => signal));
+    } finally {
+      kill.mockRestore();
+      child.kill('SIGTERM');
+      await exited;
+      vi.useRealTimers();
+      stream.end();
+      await handle.close();
+    }
+  }
+
+  it.each([false, true])('handles local stdout EOF with user stop pending: %s', async (stopping) => {
+    await withObservedChild(async ({ handle, fakeQuery }, child, kills) => {
+      const interrupt = Promise.withResolvers<void>();
+      fakeQuery.interrupt.mockReturnValueOnce(interrupt.promise);
+      child.stdout.emit('end');
+      const stopped = stopping ? handle.abort() : undefined;
+      await vi.advanceTimersByTimeAsync(250);
+      if (stopping) {
+        expect(fakeQuery.interrupt).toHaveBeenCalledOnce();
+        expect(kills()).toEqual([]);
+      } else {
+        expect(kills()).toEqual(['SIGTERM']);
+      }
+      interrupt.resolve();
+      await stopped;
+    });
+  });
+
+  it.each(['idle', 'preparing', 'steer'])('rejects %s input before enqueue on stdout EOF', async mode => {
+    await withObservedChild(async ({ handle, stream, inputs }, child, kills) => {
+      if (mode !== 'steer') {
+        stream.emit({ type: 'result', subtype: 'success', result: 'ok' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(handle.isTurnRunning?.()).toBe(false);
+      }
+      const message = { type: 'user' as const, content: 'second' };
+      const preparing = mode === 'preparing' ? handle.send(message) : null;
+      child.stdout.emit('end');
+      if (!preparing) await vi.advanceTimersByTimeAsync(60);
+      const send = preparing ?? (mode === 'steer' ? handle.steer!(message) : handle.send(message));
+      await expect(send).rejects.toMatchObject({ code: 'TURN_DISPATCH_REJECTED' });
+      expect(inputs).toHaveLength(1);
+      expect(kills()).toEqual([]);
+    });
+  });
+
+  it('keeps the process alive until its graceful stop and exit finish', async () => {
+    await withObservedChild(async ({ handle, fakeQuery }, child, kills) => {
+      const interrupt = Promise.withResolvers<void>();
+      fakeQuery.interrupt.mockReturnValueOnce(interrupt.promise);
+      const stop = handle.requestGracefulStop!();
+      await vi.advanceTimersByTimeAsync(0);
+      child.stdout.emit('end');
+      await vi.advanceTimersByTimeAsync(636);
+      const exitCode = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
+      child.stdin.end();
+      expect(await exitCode).toBe(0);
+      interrupt.resolve();
+      await stop;
+      expect(kills()).toEqual([]);
+    });
+  });
+
+  it.each([false, true])('rechecks EOF after the last stop times out, overlapping abort: %s', async overlap => {
+    await withObservedChild(async ({ handle, fakeQuery }, child, kills) => {
+      const controller = new AbortController();
+      const interrupt = Promise.withResolvers<void>();
+      fakeQuery.interrupt.mockReturnValueOnce(interrupt.promise);
+      const stop = handle.requestGracefulStop!({ signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(0);
+      child.stdout.emit('end');
+      if (overlap) await handle.abort();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(kills()).toEqual([]);
+      controller.abort();
+      await expect(stop).rejects.toMatchObject({ name: 'AbortError' });
+      expect(kills()).toEqual(['SIGTERM']);
+      interrupt.resolve();
+    });
+  });
+
+  it('leaves session close in charge before the SDK propagates its abort signal', async () => {
+    await withObservedChild(async ({ handle }, child, kills) => {
+      child.stdout.emit('end');
+      await vi.advanceTimersByTimeAsync(60);
+      await handle.close();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(kills()).toEqual([]);
+    });
+  });
+
   it('joins a silent exit of the observed child to the active protocol frame exactly once', async () => {
     const { handle, stream, events, collected, logError } = await startCrashableSession();
     await handle.send({ type: 'user', content: 'private prompt' });

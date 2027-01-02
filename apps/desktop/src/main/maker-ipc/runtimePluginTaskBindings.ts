@@ -126,6 +126,7 @@ export function createPrepareTaskRuntimePluginTurn({
     applyRoute,
     changed: (sessionId, pluginId, phase) => log.info('runtime plugin changed model request', { sessionId, pluginId, phase }),
     skipped: (sessionId, pluginId, reason) => log.info('runtime plugin skipped model request control', { sessionId, pluginId, reason }),
+    diagnose: (stage, reason) => log.info('model request plugin diagnostic', { stage, reason }),
   });
   return (sessionId, message, signal, onPreparation) => {
     const prepared = taskRuntimePlugins.prepare(sessionId, message, signal, onPreparation);

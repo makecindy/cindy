@@ -417,6 +417,7 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:sessions:patch-meta', [
       'rs',
       { title: 'New' },
+      { titleRepeatsInput: false },
     ]);
 
     remoteProjectsStore.clear();
@@ -783,6 +784,7 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
         id: 'img-only',
         preview: '',
         attachmentsOnly: 1,
+        attachmentKind: 'image',
         sender: { createdAt: new Date(2800).toISOString() },
         isOwn: true,
       },

@@ -1,19 +1,23 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { useSessionMessageNavigation } from './hooks/useSessionMessageNavigation';
 import { SessionHistorySearch } from './SessionHistorySearch';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { queueDispatchRow } from '../../../shared/agentInputQueue';
+import { sendReviewMessage, useReviewSender } from '../right-sidebar/plugins/review/reviewSender';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
-import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
+import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
+import { isReroutedSwitch } from './lib/reroutedFailedTurn';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { findStopIndex } from '@/components/new-chat/pendingQueueHold';
+import { findLatestEditableQueuedMessage } from '@/components/new-chat/pendingQueueRowPresentation';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
 import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt';
 import { McpSetupPrompt, useMcpSetupRequest } from '@/components/new-chat/McpSetupPrompt';
@@ -26,7 +30,10 @@ import { useMessageReadAloud } from '../bots/voice/useMessageReadAloud';
 import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudContext';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
+import { workingDirEquals } from '../../../shared/workingDir';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
+import { useQuestionDecisionInFlight } from '@/lib/questionDecisionsInFlight';
 import {
   hasBlockingQueueInteractionLock,
   isExecutionPausedLocks,
@@ -34,6 +41,7 @@ import {
   isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
 } from '@cindy/maker-shared/queue';
+import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 
 import {
@@ -54,6 +62,7 @@ import {
   subscribeProvisionalDraftTaskId,
 } from './lib/provisionalDraftTaskId';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from '@cindy/maker-shared';
 import {
   GOOGLE_GEMINI_MARK_DATA_URL,
@@ -65,6 +74,7 @@ import { PluginSessionContent } from './PluginSessionContent';
 import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
+import { MainChatDecisionReminder } from '@/features/bots/MainChatDecisionReminder';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
 import { isPluginEngineEffort, isPluginEngineKind, isPluginEngineSwitchSourceAllowed, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
@@ -82,7 +92,9 @@ import {
   isSamePluginEngineChoice,
   pluginEngineModelName,
   remotePluginEngineChoices,
+  resolvePluginEngineFastMode,
   resolvePluginEngineSessionSwitchEffort,
+  resolvePluginEngineSessionSwitchFastMode,
   type PluginEngineChoice,
   type PluginEngineSelection,
   type PluginEngineSource,
@@ -95,6 +107,7 @@ import {
 } from '@/components/new-chat/PluginEnginesSection';
 import { useTranslation } from 'react-i18next';
 import { buildSessionDeepLink } from '@/lib/deepLink';
+import { pluginContextUsage } from './lib/pluginContextUsage';
 import { makeEntryNewMakerRouteState } from './lib/newMakerRouteState';
 import { NEW_TASK_ROUTE } from './lib/newTaskEntry';
 import {
@@ -134,7 +147,7 @@ import {
 } from '@cindy/model-providers';
 import type { SubagentRunsListResponse } from '@cindy/maker-shared/subagent-workspace';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
-import { useSubagentRunStatusIndex } from '@/hooks/useSubagentRunStatusIndex';
+import { useSubagentRunStatusSnapshot } from '@/hooks/useSubagentRunStatusIndex';
 import {
   AlertCircle,
   ArrowDown,
@@ -206,7 +219,9 @@ import { CindyMakeEditingActions } from '@/components/cindy-make/CindyMakeEditin
 import { useCindyMakeEditing } from '@/components/cindy-make/useCindyMakeEditing';
 import { useCindyMakeState } from '@/lib/cindyMakeState';
 import { resolveLearnDesktopCommandFeedback } from '@/features/learn/desktopCommandFeedback';
-import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/features/right-sidebar/lib/openSideChatTab';
+import {
+  openSideChatTab, sideChatRestoreUnavailableKey, sideChatUnavailableKey, watchSideChatTabs,
+} from '@/features/right-sidebar/lib/openSideChatTab';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -285,7 +300,10 @@ import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/c
 import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
+import { SessionRecapCard } from '@/components/chat/SessionRecapCard';
+import { WorktreeBaseStaleBanner } from '@/components/chat/WorktreeBaseStaleBanner';
 import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
+import { WorktreeDependenciesBanner } from '@/components/chat/WorktreeDependenciesBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
@@ -305,7 +323,7 @@ import { DiffPanelContainer } from '@/components/diff-panel/DiffPanelShell';
 import { ChatDisplaySnapshotProvider } from '@/components/chat/ChatDisplaySnapshotContext';
 import { useCCAgentChat, useLiveChatHeavySnapshot, useLiveSessionTelemetry } from '@/hooks/useCCAgentChat';
 import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
-import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
+import { useAttachments } from '@/hooks/useAttachments';
 import { useCCSessionActions, useCCSessionById } from '@/hooks/useCCSessions';
 import { SessionContentHeaderRegistration } from './SessionContentHeader';
 import { LinkedSideChatOrigin } from './LinkedSideChatOrigin';
@@ -349,8 +367,9 @@ import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud
 import { RejectedCompanionSessionBanner } from '@/features/bots/CompanionShadowBanner';
 import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
-import { resolveFastSupported } from '@/lib/providerModels';
+import { resolveFastSupported, resolveProviderModelContextWindow } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
+import { getRemoteResourcePeerEpoch } from '@/features/device-link/remoteResourceCollectionCooldown';
 import {
   createSessionScopedRequestGuard,
   type SessionScopedRequestGuard,
@@ -393,10 +412,13 @@ import type { Session } from '@/lib/ccAgent.types';
 import { isSecondaryWindow, useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { useRemoteSubagentPoll } from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
 import { toast } from '@/lib/toast';
-import { watchQueuedSteer } from './lib/queuedSteerFeedback';
+import { RestoredQuestionsBar } from '@/components/chat/RestoredQuestionsBar';
+import { settleQueuedSteerWatch, watchQueuedSteer } from './lib/queuedSteerFeedback';
 import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
+  createRecoveredRemoteOptimisticFailureHandler,
+  getRemoteHistoryView,
   pluginEngineAgentSwitchIntent,
   remoteErrorMessageForBanner,
   makerChatStore,
@@ -417,6 +439,7 @@ import {
   isBotOpeningPending,
   resolveBotChatIdentity,
   type BotChatBinding,
+  isCompanionMainChat,
 } from '@/features/bots/botChatPresentation';
 import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';
 import { startSubagentTabDiscovery } from './subagentTabDiscovery';
@@ -427,6 +450,7 @@ import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuot
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import {
   mergeCloudPrependMessages,
+  resolveCompanionCloudScrollbackBotId,
   useCompanionCloudScrollback,
 } from '@/features/bots/useCompanionCloudScrollback';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
@@ -456,13 +480,22 @@ import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCallResult } from '@cindy/make
 import type { AttachedFile, ComposerBotMention, MentionedResource } from '@/lib/fileTypes';
 import { serializeAttachedFiles } from '@/lib/messageAttachmentPayload';
 import { startReviewOnDevice } from '@/lib/startReviewOnDevice';
-import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   isQueueComposerEditCurrent,
   queueMessageToComposerEditDraft,
   rebaseQueueComposerEditContentAfterSlashCommandRewrite,
   type QueueComposerEditState,
 } from '@/lib/queueComposerEdit';
+import {
+  beginQueueComposerEditSession,
+  completeQueueComposerEditSession,
+  discardQueueComposerEditSession,
+  getQueueComposerEdit,
+  getQueueComposerEditSaving,
+  isQueueComposerEditSaving,
+  setQueueComposerEditSaving,
+  subscribeQueueComposerEdit,
+} from '@/lib/queueComposerEditStore';
 import type { SerializedComposerContent } from '@/components/new-chat/composerContentSerialization';
 import { parseUserContent, type PastedTextRange, type SlashCommandRange } from '@/lib/imageRef';
 import { createLogger } from '@/lib/logger';
@@ -477,6 +510,7 @@ import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
 import { getModelById, getDefaultModelForVendor } from '@/lib/modelDefinitions';
 import { resolveContextWindowCatalogRoute, resolveDisplayContextWindow } from '@/lib/contextWindow';
 import { resolveSessionContextWindow } from '../../../shared/sessionContextWindow';
+import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import {
   formatRecentOutputTokenRate,
   formatRunningTokenCount,
@@ -485,7 +519,8 @@ import {
 import { RunningTokenRatePopover, useRunningTokenRateHistory } from './RunningTokenRatePopover';
 import type { TokenSpeedSnapshot } from './lib/runningTokenRateHistory';
 import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
-import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { modelSwitchErrorText } from '@/utils/modelSwitchError';
+import { extractIpcError } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
 import { getUserPrompt } from '@/lib/userPromptStore';
@@ -499,7 +534,7 @@ import {
 } from '@/state/pendingFirstMessage';
 import {
   clearDraftAndNotify as clearComposerDraftAndNotify,
-  discardDraft as discardComposerDraft,
+  flushDraft as flushComposerDraft,
   getDraft as getComposerDraft,
   saveDraft as saveComposerDraft,
   getDraftPresence as getComposerDraftPresence,
@@ -689,7 +724,10 @@ function parseOrcaWorkersRevealState(state: unknown): OrcaWorkersRevealState | n
 
 interface PluginEngineSwitchOptions {
   alreadyLocked?: boolean;
+  fastMode?: boolean | 'ultrafast';
   onFailure?: (reason: string) => void;
+  onSwitchStaged?: (revision: number) => void;
+  onSelectionApplied?: () => void;
 }
 
 interface CCAgentSessionViewProps {
@@ -718,7 +756,7 @@ interface CCAgentSessionViewProps {
   botIdentity?: BotChatBinding;
   botInvitationStage?: string;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, confirmShown?: () => boolean) => void;
   draftKeyProp?: string;
   awaitingSessionCreation?: boolean;
   creationFailed?: boolean;
@@ -968,6 +1006,7 @@ export function SessionMessageStream({
         wallpaperViewport
         prioritizeViewport={prioritizeViewport}
         messages={liveTimelineMessages}
+        includeCloudScrollback={!!prependMessages?.length || restProps.simplifiedBotConversation}
         taskUpdates={liveTaskUpdates}
       />
     );
@@ -1332,7 +1371,8 @@ function CCAgentSessionContent({
   const officialWorktree = useWorktreeForSession(sessionId);
   const registeredWorktree = useWorktreeForSession(sessionId, { includeInvalid: true });
   const readOnlySnapshot = Boolean(
-    registeredWorktree?.pendingCommit && session && session.workingDir === registeredWorktree.path &&
+    registeredWorktree?.pendingCommit && session &&
+    workingDirEquals(session.workingDir, registeredWorktree.path, { windows: window.electronAPI?.platform === 'win32' }) &&
     !session.deviceLinkDeviceId && !session.remoteHostId && !session.agentDeviceId && !session.orcaRole &&
     session.source !== 'bot' && session.source !== 'review' &&
     ['cc', 'codex', 'pi'].includes(session.agentKind ?? ''),
@@ -1409,15 +1449,16 @@ function CCAgentSessionContent({
     botMentions,
   );
   const sideChatUnavailable = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId);
+  const sideChatRestoreUnavailable = sideChatRestoreUnavailableKey(session, rightSidebarDeviceLinkDeviceId);
   const sideChatBlockedKey = sideChatUnavailable
     ?? (canNavigateSession ? null : 'chat.sideChat.mainTaskOnly');
   const canRestoreSideChats = canNavigateSession && !readOnly
-    && (sideChatUnavailable === null || sideChatUnavailable === 'chat.sideChat.archivedTask');
+    && (sideChatRestoreUnavailable === null || sideChatRestoreUnavailable === 'chat.sideChat.archivedTask');
   useEffect(() => {
     if (!sessionId || !canRestoreSideChats) return;
     return watchSideChatTabs(sessionId);
   }, [sessionId, canRestoreSideChats, rightSidebarDeviceLinkDeviceId, session?.deviceLinkConnectionStatus]);
-  const subagentRunStatuses = useSubagentRunStatusIndex({
+  const { index: subagentRunStatuses, complete: subagentRunsLoaded } = useSubagentRunStatusSnapshot({
     sessionId: confirmedSessionId,
     deviceId: rightSidebarDeviceLinkDeviceId,
     enabled: !awaitingCreation && rightSidebarDeviceLinkDeviceId !== undefined,
@@ -1597,7 +1638,7 @@ function CCAgentSessionContent({
   );
   const {
     focusedMessageTarget,
-    requestFocusMessage,
+    locateFocusMessage,
     readingLocation,
     resumeTimeline,
     loadFollowingMessages,
@@ -1663,18 +1704,34 @@ function CCAgentSessionContent({
   const projectInfo = useProjectInfo(session?.deviceLinkDeviceId ?? null);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
 
-  const [queueComposerEdit, setQueueComposerEdit] = useState<QueueComposerEditState | null>(null);
-  const activeQueueComposerEdit =
-    queueComposerEdit?.sessionId === sessionId ? queueComposerEdit : null;
-  const queueComposerEditRef = useRef(queueComposerEdit);
-  queueComposerEditRef.current = queueComposerEdit;
+  const queueComposerEditDeviceId = remoteDeviceId ?? null;
+  const subscribeCurrentQueueComposerEdit = useCallback(
+    (listener: () => void) => subscribeQueueComposerEdit(sessionId, listener),
+    [sessionId],
+  );
+  const getCurrentQueueComposerEdit = useCallback(
+    () => getQueueComposerEdit(sessionId, queueComposerEditDeviceId),
+    [queueComposerEditDeviceId, sessionId],
+  );
+  const activeQueueComposerEdit = useSyncExternalStore(
+    subscribeCurrentQueueComposerEdit,
+    getCurrentQueueComposerEdit,
+    getCurrentQueueComposerEdit,
+  );
+  const getCurrentQueueComposerEditSaving = useCallback(
+    () => getQueueComposerEditSaving(sessionId, queueComposerEditDeviceId),
+    [queueComposerEditDeviceId, sessionId],
+  );
+  const queueComposerEditSaving = useSyncExternalStore(
+    subscribeCurrentQueueComposerEdit,
+    getCurrentQueueComposerEditSaving,
+    getCurrentQueueComposerEditSaving,
+  );
+  const queueComposerEditRef = useRef(activeQueueComposerEdit);
+  queueComposerEditRef.current = activeQueueComposerEdit;
   const currentSessionIdRef = useRef(sessionId);
   currentSessionIdRef.current = sessionId;
   const queueComposerEditSavingRef = useRef(false);
-  const queueComposerEditCleanupRef = useRef<{
-    edit: QueueComposerEditState;
-    files: readonly AttachedFile[];
-  } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
   const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   useEffect(() => {
@@ -1682,8 +1739,6 @@ function CCAgentSessionContent({
     return watchRemoteComposerDraft(remoteDeviceId, sessionId);
   }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp, viewVisible, dataOwnerGeneration]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
-  const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
-  queueComposerEditAttachmentsRef.current = attachmentState.attachments;
   const isCurrentQueueComposerEdit = useCallback(
     (edit: QueueComposerEditState) =>
       isQueueComposerEditCurrent(queueComposerEditRef.current, currentSessionIdRef.current, edit),
@@ -1957,6 +2012,7 @@ function CCAgentSessionContent({
     retryLastError,
     continueAfterSilentStop,
     errorReason,
+    activeTurnRecovery,
     reconnectHandoff,
     toolLoop,
     outputLimit,
@@ -1980,6 +2036,7 @@ function CCAgentSessionContent({
     errorInstanceId,
     errorPersistId,
     liveErrorPersistedRow,
+    liveErrorPersistedRowPending,
     disposedErrorPersistId,
     credentialSwitchWait,
     continuationInFlightClientId,
@@ -2006,6 +2063,7 @@ function CCAgentSessionContent({
     askUserDraft,
     setAskUserDraft,
     pendingPlanReview,
+    setPlanReviewAnnotations,
     respondToPlanReview,
     cancelPlanReview,
     planViewerState,
@@ -2051,104 +2109,70 @@ function CCAgentSessionContent({
   useEffect(() => {
     if (rejectedByCompanionHome && !remoteDeviceId) refreshCompanionCloud();
   }, [rejectedByCompanionHome, remoteDeviceId, sessionId]);
+  const agentSwitchWithdrawalToken = storedAgentSwitchIntent?.withdrawalToken;
   const agentSwitchIntent = builtinAgentSwitchIntent(storedAgentSwitchIntent);
   const pluginEngineSwitchIntent = pluginEngineAgentSwitchIntent(storedAgentSwitchIntent);
   useBotIslandVisibleSession(
     viewVisible && session?.id === sessionId && historyLoaded ? sessionId ?? null : null,
     ownsWindowRoute && !isCompactRail && !isOrcaMode,
   );
-  const clearQueueComposerEditDraft = useCallback(
-    (edit: NonNullable<typeof queueComposerEdit>, files: readonly AttachedFile[]) => {
-      const originalIds = new Set(edit.originalAttachmentIds);
-      const addedFiles = files.filter((file) => !originalIds.has(file.id));
-      for (const file of addedFiles) cleanupRemovedCachedImage(file);
-      cleanupStagedChatAttachmentFiles(addedFiles);
-      discardComposerDraft(edit.draftKey);
-    },
-    [],
-  );
-  const clearQueueComposerEditDraftWithFiles = useCallback(
-    (edit: QueueComposerEditState, files: readonly AttachedFile[]) => {
-      const filesById = new Map(files.map((file) => [file.id, file]));
-      for (const file of getComposerDraft(edit.draftKey)?.attachments ?? []) {
-        filesById.set(file.id, file);
-      }
-      clearQueueComposerEditDraft(edit, [...filesById.values()]);
-    },
-    [clearQueueComposerEditDraft],
-  );
-
-  const queueEditLockOwnerRef = useRef<QueueEditLockOwner | null>(null);
   const beginQueueComposerEdit = useCallback(
-    (entry: QueuedMessage) => {
-      if (!sessionId || activeQueueComposerEdit) return;
-      queueEditLockOwnerRef.current = acquireQueueEditLock(queueEditLockOwnerRef.current, entry.clientId, setQueueEditLock);
+    (entry: QueuedMessage): boolean => {
+      if (!sessionId || activeQueueComposerEdit) return false;
       const prepared = queueMessageToComposerEditDraft(sessionId, entry);
-      const nextEdit = {
+      const nextEdit: QueueComposerEditState = {
         sessionId,
         clientId: entry.clientId,
         draftKey: prepared.draftKey,
         originalAttachmentIds: prepared.originalAttachmentIds,
       };
       saveComposerDraft(prepared.draftKey, prepared.draft);
+      if (
+        !beginQueueComposerEditSession(
+          nextEdit,
+          () => setQueueEditLock(entry.clientId, true),
+          () => setQueueEditLock(entry.clientId, false),
+          queueComposerEditDeviceId,
+        )
+      ) {
+        return false;
+      }
       queueComposerEditRef.current = nextEdit;
-      setQueueComposerEdit(nextEdit);
+      return true;
     },
-    [activeQueueComposerEdit, sessionId, setQueueEditLock],
+    [activeQueueComposerEdit, queueComposerEditDeviceId, sessionId, setQueueEditLock],
   );
 
   const cancelQueueComposerEdit = useCallback(() => {
-    if (queueComposerEditSavingRef.current) return;
     const edit = activeQueueComposerEdit;
     if (!edit || !isCurrentQueueComposerEdit(edit)) return;
-    clearQueueComposerEditDraft(edit, attachmentState.attachments);
+    if (queueComposerEditSavingRef.current || isQueueComposerEditSaving(edit)) return;
+    if (
+      !discardQueueComposerEditSession(edit.sessionId, {
+        expectedEdit: edit,
+        extraFiles: attachmentState.attachments,
+        releaseLock: true,
+      })
+    ) {
+      return;
+    }
     attachmentState.clearFiles();
     queueComposerEditRef.current = null;
-    setQueueComposerEdit(null);
   }, [
     activeQueueComposerEdit,
     attachmentState,
-    clearQueueComposerEditDraft,
     isCurrentQueueComposerEdit,
   ]);
 
   useEffect(() => {
-    return () => {
-      const edit = queueComposerEditRef.current;
-      if (!edit || edit.sessionId !== sessionId) return;
-      const files = [...queueComposerEditAttachmentsRef.current];
-      if (queueComposerEditSavingRef.current) {
-        queueComposerEditCleanupRef.current = { edit, files };
-        return;
-      }
-      clearQueueComposerEditDraftWithFiles(edit, files);
-      queueComposerEditRef.current = null;
-    };
-  }, [clearQueueComposerEditDraftWithFiles, sessionId]);
-
-  useEffect(() => {
-    if (queueComposerEdit && queueComposerEdit.sessionId !== sessionId) {
-      setQueueComposerEdit(null);
-    }
-  }, [queueComposerEdit, sessionId]);
-
-  useEffect(() => {
     if (
       activeQueueComposerEdit &&
+      confirmedSessionId === activeQueueComposerEdit.sessionId &&
       !pendingQueue.some((entry) => entry.clientId === activeQueueComposerEdit.clientId)
     ) {
       cancelQueueComposerEdit();
     }
-  }, [activeQueueComposerEdit, cancelQueueComposerEdit, pendingQueue]);
-
-  useEffect(() => {
-    const clientId = activeQueueComposerEdit?.clientId;
-    if (!clientId) return;
-    queueEditLockOwnerRef.current = acquireQueueEditLock(queueEditLockOwnerRef.current, clientId, setQueueEditLock);
-    return () => {
-      queueEditLockOwnerRef.current = releaseQueueEditLock(queueEditLockOwnerRef.current, clientId);
-    };
-  }, [activeQueueComposerEdit?.clientId, setQueueEditLock]);
+  }, [activeQueueComposerEdit, cancelQueueComposerEdit, confirmedSessionId, pendingQueue]);
 
   const remoteMakeCards = useSessionResourceCards({
     deviceId: session?.source === 'cindy-make' && session.status === 'active' && !session.clearedAt
@@ -2235,32 +2259,6 @@ function CCAgentSessionContent({
     return subscribeWorkLouderCodexAction((action) => {
       if (action.type !== 'command') return false;
       if (!sessionId || !ownsHardwareTaskActions) return false;
-      if (action.commandId === 'approval.approve' || action.commandId === 'composer.submit') {
-        if (pendingPermission) {
-          respondToPermission({ behavior: 'allow' });
-          return true;
-        }
-        if (pendingPlanReview) {
-          respondToPlanReview(pendingPlanReview.requestId, true);
-          return true;
-        }
-        return false;
-      }
-      if (action.commandId === 'approval.decline' || action.commandId === 'navigateBack') {
-        if (pendingPermission) {
-          respondToPermission({
-            behavior: 'deny',
-            message: 'User denied',
-            decisionClassification: 'user_reject',
-          });
-          return true;
-        }
-        if (pendingPlanReview) {
-          cancelPlanReview(pendingPlanReview.requestId);
-          return true;
-        }
-        return false;
-      }
       if (action.commandId === 'forkTask') {
         if (!canNavigateSession) return false;
         void forkCurrentTaskFromKeyboard(sessionId, {
@@ -2286,13 +2284,8 @@ function CCAgentSessionContent({
   }, [
     archive,
     canNavigateSession,
-    cancelPlanReview,
     ownsHardwareTaskActions,
     navigate,
-    pendingPermission,
-    pendingPlanReview,
-    respondToPermission,
-    respondToPlanReview,
     sessionId,
     t,
     togglePin,
@@ -2306,8 +2299,7 @@ function CCAgentSessionContent({
     && !session.remoteHostId;
   const scheduleSessionInfo = useAutomationScheduleSessionInfo(sessionId);
   const pluginEngineSwitchEligible = pluginEngineOnTaskComputer && !!sessionId && !readOnly
-    && isPluginEngineSwitchSourceAllowed(session.source)
-    && session.status !== 'archived';
+    && isPluginEngineSwitchSourceAllowed(session.source);
   const localPluginEngines = usePluginEngines(!pluginEngineDeviceId && (pluginEngineTask || pluginEngineSwitchEligible));
   const remotePluginCatalogue = useRemotePluginEngines(
     pluginEngineOnTaskComputer && !readOnly && (pluginEngineTask || pluginEngineSwitchEligible)
@@ -2679,6 +2671,9 @@ function CCAgentSessionContent({
         session?.remoteHostId, providers.find(provider => provider.id === usageChipProviderId),
         !agentSwitchIntent && session?.providerId == null, {
           modelId: session?.model,
+          probeLocalClaude: !!session?.sdkSessionId && session.providerId == null
+            && !agentSwitchIntent && !pluginEngineSwitchIntent && pendingAgentDeviceId === undefined
+            && !taskAccountDeviceId && !remoteDeviceId && !session.deviceLinkDeviceId,
           providers: taskAccountDeviceId ? taskAccountCatalog.providers : localProviders,
           catalogReady: taskAccountDeviceId
             ? !taskAccountCatalog.loading && !taskAccountCatalog.error
@@ -2806,21 +2801,31 @@ function CCAgentSessionContent({
     : null;
   const taskLocation = statusAgentLocation(session?.agentDeviceId, agentSwitchIntent?.agentDeviceId, false);
   const statusAgentDeviceId = statusAgentLocation(session?.agentDeviceId, pendingAgentDeviceId, agentStatus.isRunning);
+  const answeringQuestion = useQuestionDecisionInFlight(sessionId, pendingAskUser?.requestId);
+  const decisionSending = Boolean(pendingPlanReview ? pendingPlanReview.submitting
+    : pendingPermission ? pendingPermission.submitting
+    : pendingAskUser ? answeringQuestion
+    : !pendingPluginSetup && (pendingIssueConfirm ? pendingIssueConfirm.submitting
+      : !pendingRenameSessionsConfirm && pendingGhostGrantConfirm?.submitting));
+  const planReviewVisible = Boolean(pendingPlanReview) && !decisionSending;
   const startingInputClientId = sessionId ? getStartingInputClientId(sessionId) : undefined;
   const receivedRemoteResponse = useMemo(
     () => hasTurnResponse(messages, startingInputClientId), [messages, startingInputClientId],
   );
   const receivedTerminalStatus = Boolean(sessionId && hasStartingTerminal(sessionId));
+  const startReturnedToQueue = Boolean(error)
+    && pendingQueue.some((item) => item.clientId === startingInputClientId && !item.isPendingEnqueue);
   const executionPaused = isExecutionPausedLocks(queueInteractionLocks);
   const effectiveQueuePaused = isQueueEffectivelyPaused({ queuePaused, queueInteractionLocks });
   const hasBlockingQueueLock = hasBlockingQueueInteractionLock(queueInteractionLocks);
   const settledStartingSessions = useMemo(() => new Set(
-    statusAgentDeviceId && sessionId && (agentStatus.isRunning || receivedRemoteResponse || receivedTerminalStatus
-      || effectiveQueuePaused || credentialSwitchWait
-      || pendingPermission || pendingAskUser || pendingPluginSetup || pendingPlanReview)
+    sessionId && (agentStatus.isRunning || receivedRemoteResponse || receivedTerminalStatus
+      || startReturnedToQueue || effectiveQueuePaused || credentialSwitchWait
+      || (!decisionSending && (pendingPermission || pendingAskUser || pendingPlanReview))
+      || pendingPluginSetup)
       ? [sessionId] : [],
-  ), [statusAgentDeviceId, sessionId, agentStatus.isRunning, receivedRemoteResponse, receivedTerminalStatus,
-    effectiveQueuePaused, credentialSwitchWait,
+  ), [sessionId, agentStatus.isRunning, receivedRemoteResponse, receivedTerminalStatus,
+    startReturnedToQueue, effectiveQueuePaused, credentialSwitchWait, decisionSending,
     pendingPermission, pendingAskUser, pendingPluginSetup, pendingPlanReview]);
   const startingSessions = useStartingSessionIds(settledStartingSessions);
   const steerFeedback = useRef(new Map<string, () => void>());
@@ -2849,10 +2854,25 @@ function CCAgentSessionContent({
       },
     );
     active.set(clientId, cancel);
-    return sendQueuedSteer(clientId).catch(() => false);
+    return settleQueuedSteerWatch(active, clientId, cancel, sendQueuedSteer(clientId));
   }, [sendQueuedSteer, sessionId, viewVisible, t]);
-  const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
-    && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
+  const [recoveringSessionId, setRecoveringSessionId] = useState<string | null>(null);
+  const recoveryRequested = Boolean(sessionId) && recoveringSessionId === sessionId && !agentStatus.isRunning;
+  const requestRecovery = useCallback(async (run: () => Promise<unknown>): Promise<boolean> => {
+    if (!sessionId) return false;
+    setRecoveringSessionId(sessionId);
+    const recoveryWindow = makerChatStore.beginRecoveryWindow(sessionId);
+    try {
+      await run();
+      return !recoveryWindow.stopped();
+    } finally {
+      recoveryWindow.end();
+      setRecoveringSessionId((current) => current === sessionId ? null : current);
+    }
+  }, [sessionId]);
+  const isSendStarting = Boolean(sessionId
+    && (recoveryRequested || (startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId))));
+  const waitingRemoteStart = Boolean(statusAgentDeviceId) && isSendStarting;
   const visiblePendingQueue = useMemo(
     () => pendingQueue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId)),
     [pendingQueue],
@@ -2863,9 +2883,16 @@ function CCAgentSessionContent({
     if (activeQueueComposerEdit) locked.add(activeQueueComposerEdit.clientId);
     return manualQueueMergeRunLengths(pendingQueue, locked);
   }, [readOnly, remoteDeviceId, queueAbortPending, queueInteractionLocks, queueEditLocks, steeringQueueClientIds, activeQueueComposerEdit, pendingQueue]);
+  const compactedRemoteTurn = !agentStatus.isRunning && isPluginEngineKind(session?.agentKind)
+    && remoteConn === 'connected' && remoteSessionActivity?.phase === 'running'
+    && !pendingPermission && !pendingAskUser
+    && messages.findLast((message) =>
+      (message.role === 'user' && message.delivery !== 'steer') ||
+      (message.systemCardType === 'compact' && message.systemCardData?.trigger === 'auto'),
+    )?.systemCardType === 'compact';
   const { queuedWaiting, visible: composerRuntimeVisible } = resolveComposerRuntimeStatus({
-    pendingPlanReview: Boolean(pendingPlanReview),
-    isRunning: agentStatus.isRunning,
+    pendingPlanReview: planReviewVisible,
+    isRunning: agentStatus.isRunning || compactedRemoteTurn,
     reconnecting: activeReconnect !== null,
     waitingRemoteStart,
     backgroundTasksActive,
@@ -2882,7 +2909,11 @@ function CCAgentSessionContent({
       ? t('ccAgent.agentStatus.waitingWorkflowProgress', runningWorkflow)
       : t('ccAgent.agentStatus.waitingWorkflow')
     : waitingRemoteStart ? 'Waiting for remote response'
+    : decisionSending && agentStatus.isRunning ? 'Working...'
     : queuedWaiting ? t('newChat.pendingQueue.queued')
+    : compactedRemoteTurn && !backgroundTasksActive
+      ? remoteSessionActivity.workingPhase === 'thinking' ? 'Thinking...'
+        : remoteSessionActivity.workingPhase === 'replying' ? 'Generating...' : 'Working...'
     : remoteResponsePendingStatus(
         agentStatus.status, statusAgentDeviceId, agentStatus.isRunning,
         messages,
@@ -2910,11 +2941,25 @@ function CCAgentSessionContent({
   );
   const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
     && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
+  const liveRecoveryStop = error && errorPersistId
+    ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg.modelGroupRecoveryStop
+      : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.modelGroupRecoveryStop : undefined
+    : undefined;
   const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;
+  const livePersistedErrorProviderId = error && errorPersistId
+    ? errorTailMsg?.clientId === errorPersistId ? errorTailMsg.errorProviderId
+      : liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow.errorProviderId
+      : undefined
+    : undefined;
   const liveErrorSourceProviderId = liveErrorReason === 'acp-usage-limit'
-    ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null : legacyLiveErrorSourceProviderId;
+    ? errorSourceProviderId ?? boundAcpQuota?.errorProviderId ?? null
+    : livePersistedErrorProviderId ?? legacyLiveErrorSourceProviderId;
+  const liveErrorSourceProviderPending = Boolean(error && errorPersistId
+    && errorTailMsg?.clientId !== errorPersistId
+    && liveErrorPersistedRow?.clientId !== errorPersistId
+    && liveErrorPersistedRowPending);
   const boundAcpResetAt = boundAcpQuota?.errorUsageResetAt;
-  const liveUsageLimitRecovery = !usageLimitRecovery?.resetAtMs && boundAcpResetAt !== undefined
+  const liveUsageLimitRecovery = boundAcpResetAt !== undefined && usageLimitRecovery?.resetAtMs !== boundAcpResetAt
     ? { ...usageLimitRecovery, isAccountUsageLimit: true, resetAtMs: boundAcpResetAt } : usageLimitRecovery;
   const dismissedErrorTailMsg = useMemo(
     () => findDismissedErrorTailMessage(messages, disposedErrorPersistId),
@@ -2935,10 +2980,29 @@ function CCAgentSessionContent({
     if (!errorTailMsg || errorTailKind !== 'error') return '';
     return remoteErrorMessageForBanner(errorTailMsg.content);
   }, [errorTailKind, errorTailMsg]);
+  const piOllamaContextWindow = useMemo(() => {
+    const reported = agentStatus.contextWindow;
+    if (session?.agentKind !== 'pi' || !session.model) {
+      return reported;
+    }
+    const catalogWindow = resolveProviderModelContextWindow({
+      providers,
+      providerId: MANAGED_OLLAMA_PROVIDER_ID,
+      modelId: session.model,
+      agentKind: 'pi',
+    });
+    if (typeof catalogWindow !== 'number' || !Number.isFinite(catalogWindow) || catalogWindow <= 0) {
+      return reported;
+    }
+    return typeof reported === 'number' && Number.isFinite(reported) && reported > 0
+      ? Math.min(catalogWindow, reported)
+      : catalogWindow;
+  }, [agentStatus.contextWindow, providers, session?.agentKind, session?.model]);
   const sharedTaskRecovery = useSharedTaskRecovery({
     sessionId: sessionId ?? undefined,
     agentDeviceId: session?.agentDeviceId,
     error: error || errorTailText,
+    errorReason: error ? liveErrorReason : errorTailMsg?.errorReason,
     handledUsageLimit: usageLimitRecovery?.isAccountUsageLimit === true,
     agentKind: session?.agentKind,
     active: viewVisible && ownsHardwareTaskActions && !readOnly && !botChatIdentity
@@ -3131,6 +3195,7 @@ function CCAgentSessionContent({
           modelId: offer.model,
           ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
           ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
+          ...(offer.fastMode !== undefined ? { fastMode: offer.fastMode } : {}),
         }, { alreadyLocked: true });
       } else {
         const pick = sessionModelPickRef.current;
@@ -3200,6 +3265,18 @@ function CCAgentSessionContent({
   const effectiveManagedBinding = sessionManagedBinding && sessionManagedKey !== detachedBindingKey
     ? sessionManagedBinding
     : null;
+  const liveErrorClientId = getLiveErrorMessageClientId(
+    { error, errorPersistId, historyLoaded, messages, disposedErrorPersistId }, sessionId,
+  );
+  const liveToolFailureId = useMemo(() => sessionId && error
+    ? JSON.stringify([sessionId, 'live', errorInstanceId ?? crypto.randomUUID()])
+    : undefined, [sessionId, errorInstanceId, error]);
+  const savedFailureId = error ? liveErrorClientId : errorTailMsg?.clientId;
+  const toolFailureId = sessionId && savedFailureId
+    ? JSON.stringify([sessionId, 'saved', savedFailureId])
+    : liveToolFailureId;
+  const [pendingToolRoute, recordToolRoute] = usePendingToolRoute(toolFailureId, effectiveManagedBinding, liveToolFailureId);
+  const pendingToolModel = storedAgentSwitchIntent ?? pendingToolRoute;
   const usageSwitchPending = !!agentSwitchIntent || !!pluginEngineSwitchIntent;
   const allowManagedSourceSwitch =
     (effectiveManagedBinding?.autoSwitch === true || effectiveManagedBinding?.pendingSwitch === true) &&
@@ -3317,6 +3394,7 @@ function CCAgentSessionContent({
             : t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
         } else {
           setDetachedBindingKey(null);
+          recordToolRoute(selection, result.route.model);
           noteSafetyRefusalModelSwitched(result.route.model, {
             source: 'staged-model-group',
             selectionKey: `${selection.type}:${selection.id}`,
@@ -3338,11 +3416,12 @@ function CCAgentSessionContent({
           modelId: result.route.model,
           ...(result.route.agentDeviceId ? { deviceId: result.route.agentDeviceId } : {}),
           ...(isPluginEngineEffort(result.route.effort) ? { effort: result.route.effort } : {}),
+          ...(result.route.fastMode !== undefined ? { fastMode: result.route.fastMode } : {}),
         }, {
           alreadyLocked: true,
           onFailure: reason => { failureReason = reason; },
         }).catch((err: unknown) => {
-          failureReason = t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' }));
+          failureReason = modelSwitchErrorText(err, t, 'newChat.chatInput.agentSwitch.failed');
           return false;
         });
         if (!applied && current()) {
@@ -3384,7 +3463,7 @@ function CCAgentSessionContent({
     }
   }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId,
     session?.modelGroupBinding?.currentAccountId, session?.modelGroupCurrentBinding?.currentAccountId, modelGroupsConfig, t, uiLocale,
-    modelGroupSwitchLocationName, modelGroupsTaskDeviceId, noteSafetyRefusalModelSwitched]);
+    modelGroupSwitchLocationName, modelGroupsTaskDeviceId, noteSafetyRefusalModelSwitched, recordToolRoute]);
   const resetDeferredModelGroupEffort = useCallback(async (): Promise<boolean> => {
     if (!sessionId || !effectiveManagedBinding?.pendingSwitch || effectiveManagedBinding.isSourceRoute) return false;
     if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
@@ -3444,13 +3523,19 @@ function CCAgentSessionContent({
     invalidateHistoryRecoveryNavigation();
     setErrorTailBannerHiddenFor(row.clientId);
     try {
-      await rebuildClaudeSubscriptionSessionBeforeRetry(rowKind === 'error' ? row.errorReason : null);
-      await makerChatStore.sendUiTrigger(
-        sessionId,
-        rowKind === 'interrupted'
-          ? CONTINUE_AFTER_APP_EXIT_PROMPT
-          : CONTINUE_AFTER_ERROR_PROMPT,
-      );
+      const continued = await requestRecovery(async () => {
+        await rebuildClaudeSubscriptionSessionBeforeRetry(rowKind === 'error' ? row.errorReason : null);
+        await makerChatStore.sendUiTrigger(
+          sessionId,
+          rowKind === 'interrupted'
+            ? CONTINUE_AFTER_APP_EXIT_PROMPT
+            : CONTINUE_AFTER_ERROR_PROMPT,
+        );
+      });
+      if (!continued) {
+        setErrorTailBannerHiddenFor(null);
+        return;
+      }
       if (!remoteDeviceId) ackErrorAlertHandled(sessionId);
       await markCurrentUnreadFailedScheduleRun();
     } catch (err) {
@@ -3462,6 +3547,7 @@ function CCAgentSessionContent({
     isHistoryRecoveryPending,
     markCurrentUnreadFailedScheduleRun,
     rebuildClaudeSubscriptionSessionBeforeRetry,
+    requestRecovery,
     sessionId,
   ]);
   const handleErrorTailContinue = useCallback(async () => {
@@ -3483,44 +3569,38 @@ function CCAgentSessionContent({
     });
   }, [errorTailMsg, markCurrentUnreadFailedScheduleRun, remoteDeviceId, sessionId]);
   const [sessionInterruptAcked, setSessionInterruptAcked] = useState(false);
+  const turnActiveDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId ?? null;
   useEffect(() => {
     setSessionInterruptAcked(false);
-  }, [sessionId]);
+  }, [sessionId, turnActiveDeviceId, session?.interruptedTurnStartedAt]);
   useEffect(() => {
     if (syntheticContinuationPending && sessionInterruptAcked) {
       setSessionInterruptAcked(false);
     }
   }, [syntheticContinuationPending, sessionInterruptAcked]);
   const activeTurnStartedAt = session?.activeTurnStartedAt ?? null;
-  const turnActiveDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId ?? null;
   const mainTurnActiveForSession = useSessionTurnActiveTruth({
-    sessionId,
-    activeTurnStartedAt,
+    session,
     deviceId: turnActiveDeviceId,
     online: remoteConn === 'local' || remoteConn === 'connected',
   });
   useEffect(() => {
     if (agentStatus.isRunning || remoteTurnActive || mainTurnActiveForSession === true) setSessionInterruptAcked(true);
   }, [sessionId, agentStatus.isRunning, remoteTurnActive, mainTurnActiveForSession]);
-  const interruptedFromSession = useMemo(
-    () =>
-      resolveSessionInterruptCandidate({
-        acked: sessionInterruptAcked,
-        remoteTurnActive,
-        mainTurnActive: mainTurnActiveForSession,
-        activeTurnStartedAt,
-        lastTurnEndedAt: session?.lastTurnEndedAt ?? null,
-        clearedAtMs: session?.clearedAt ? Date.parse(session.clearedAt) : null,
-      }),
-    [
-      activeTurnStartedAt,
-      session?.lastTurnEndedAt,
-      session?.clearedAt,
-      sessionInterruptAcked,
-      remoteTurnActive,
-      mainTurnActiveForSession,
-    ],
-  );
+  const interruptedFromSession = resolveSessionInterruptCandidate({
+    acked: sessionInterruptAcked,
+    remoteTurnActive,
+    mainTurnActive: mainTurnActiveForSession,
+    session,
+  });
+  const settledSubagentTurn = useMemo(() => {
+    if (!subagentRunsLoaded || !historyLoaded || !session || session.id !== confirmedSessionId ||
+      agentStatus.isRunning || remoteTurnActive || session.autoContinuePending) return undefined;
+    if (interruptedFromSession && activeTurnStartedAt) return { interruptedSince: activeTurnStartedAt };
+    const endedAt = session.lastTurnEndedAt;
+    return endedAt && endedAt >= (activeTurnStartedAt ?? 0) ? { endedAt } : undefined;
+  }, [subagentRunsLoaded, historyLoaded, session?.id, confirmedSessionId, agentStatus.isRunning,
+    remoteTurnActive, session?.autoContinuePending, interruptedFromSession, activeTurnStartedAt, session?.lastTurnEndedAt]);
   const interruptedAwaitingAskClientId = useInterruptedAskClientId(
     interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
   );
@@ -3548,14 +3628,18 @@ function CCAgentSessionContent({
     if (!sessionId) return;
     setSessionInterruptAcked(true);
     try {
-      await makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_APP_EXIT_PROMPT);
+      const continued = await requestRecovery(() => makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_APP_EXIT_PROMPT));
+      if (!continued) {
+        setSessionInterruptAcked(false);
+        return;
+      }
       if (!remoteDeviceId) ackErrorAlertHandled(sessionId);
       await markCurrentUnreadFailedScheduleRun();
     } catch (err) {
       setSessionInterruptAcked(false);
       toast.error(err instanceof Error ? err.message : String(err));
     }
-  }, [markCurrentUnreadFailedScheduleRun, remoteDeviceId, sessionId]);
+  }, [markCurrentUnreadFailedScheduleRun, remoteDeviceId, requestRecovery, sessionId]);
   const handleSessionInterruptDismiss = useCallback(() => {
     if (!sessionId) return;
     void markCurrentUnreadFailedScheduleRun().then((marked) => {
@@ -3574,6 +3658,7 @@ function CCAgentSessionContent({
   const showRemoteConnectionNotice =
     remoteSync.suspectStall ||
     remoteSync.syncHalted ||
+    remoteSync.appNotRunning ||
     remoteConn === 'reconnecting' ||
     remoteConn === 'identity-untrusted' ||
     remoteConn === 'host-offline' ||
@@ -3588,6 +3673,21 @@ function CCAgentSessionContent({
     connectionNotice: showRemoteConnectionNotice,
     hasTaskHeader: ownsRoute && !!session && !botChatIdentity,
   });
+  const { contentState, contentConnection, recheckContent } = remoteSync;
+  const reportReadThrough = useCallback((at: number, savedAt: number, finishedAt: number, shown?: ChatMessage) => {
+    const confirmShown = () => {
+      if (!sessionId || !remoteDeviceId || !shown || contentState === 'syncing') return false;
+      if (contentConnection !== getRemoteResourcePeerEpoch(remoteDeviceId)) {
+        recheckContent();
+        return false;
+      }
+      const received = makerChatStore.getSnapshot(sessionId).messages.findLast((row) => row.clientId === shown.clientId);
+      const pageReadAt = getRemoteHistoryView(sessionId)?.latestReadOkStartedAt() ?? 0;
+      return !received || received.content === shown.content
+        || pageReadAt > (makerChatStore.getLastInboundEventAt(sessionId) ?? 0);
+    };
+    onBotReadThrough?.(at, savedAt, finishedAt, remoteDeviceId && savedAt > finishedAt ? confirmShown : undefined);
+  }, [contentConnection, contentState, onBotReadThrough, recheckContent, remoteDeviceId, sessionId]);
   useEffect(() => {
     if (!sessionId || !remoteDeviceId || !historyLoaded || !viewVisible) return undefined;
     setRemoteReceiptDisplayReady(sessionId, true);
@@ -3599,7 +3699,18 @@ function CCAgentSessionContent({
     worktreeCreation?.status === 'handing-off-first-input' ||
     (worktreeCreation?.status === 'failed' && worktreeCreation.canRetry === true);
 
-  const [remoteHandoffPreparing, setRemoteHandoffPreparing] = useState(false);
+  const [remoteHandoffPreparingSessionIds, setRemoteHandoffPreparingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const remoteHandoffPreparing = !!sessionId && remoteHandoffPreparingSessionIds.has(sessionId);
+  const setRemoteHandoffPreparing = useCallback((targetSessionId: string | null, preparing: boolean) => {
+    if (!targetSessionId) return;
+    setRemoteHandoffPreparingSessionIds((prev) => {
+      if (prev.has(targetSessionId) === preparing) return prev;
+      const next = new Set(prev);
+      if (preparing) next.add(targetSessionId);
+      else next.delete(targetSessionId);
+      return next;
+    });
+  }, []);
   const sessionHandoffPreparing = worktreePreparing || remoteHandoffPreparing || !!creationPreview;
 
   useEffect(() => {
@@ -4221,28 +4332,50 @@ function CCAgentSessionContent({
           expectedRevision,
           {
             effort: (effort || null) as Effort | null,
-            fastMode: false,
+            fastMode: options?.fastMode ?? resolvePluginEngineFastMode(pluginEngine, modelId, session.fastMode),
             ...(options?.taskChoice ? { taskChoice: true as const } : {}),
           },
         );
         if (result?.superseded) return false;
+        options?.onSelectionApplied?.();
         noteSafetyRefusalModelSwitched(modelId);
         if (!pluginEngineDeviceId) void refreshServerSession();
         return true;
       } catch (err) {
         log.warn('plugin engine set-model failed', err);
+        const message = modelSwitchErrorText(err, t, 'newChat.pluginEngines.modelChangeFailed');
         if (options?.onFailure) {
-          options.onFailure(t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.pluginEngines.modelChangeFailed' })));
+          options.onFailure(message);
         } else {
-          toast.error(t('newChat.pluginEngines.modelChangeFailed'));
+          toast.error(message);
         }
         return false;
       } finally {
         finish?.();
       }
     },
-    [sessionId, session?.providerId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
+    [sessionId, session?.providerId, session?.fastMode, pluginEngine, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked,
       pluginEngineDeviceId, refreshServerSession, noteSafetyRefusalModelSwitched, t],
+  );
+  const handlePluginEngineSpeedSelect = useCallback(
+    async (nextFastMode: FastMode): Promise<boolean> => {
+      if (!sessionId || !pluginEngineOnTaskComputer || readOnly || remoteWritesBlocked) return false;
+      if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
+      const finish = beginAgentSwitchOperation(sessionId);
+      try {
+        const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
+        await api.setFastMode(sessionId, nextFastMode);
+        if (!pluginEngineDeviceId) void refreshServerSession();
+        return true;
+      } catch (err) {
+        log.warn('plugin engine set-speed failed', err);
+        toast.error(modelSwitchErrorText(err, t, 'newChat.pluginEngines.speedChangeFailed'));
+        return false;
+      } finally {
+        finish();
+      }
+    },
+    [sessionId, pluginEngineOnTaskComputer, readOnly, remoteWritesBlocked, pluginEngineDeviceId, refreshServerSession, t],
   );
   const handlePluginEngineEffortSelect = useCallback(
     (effort: PluginEngineEffort): Promise<boolean> =>
@@ -4291,9 +4424,22 @@ function CCAgentSessionContent({
         ...(fallbackIconDataUrl ? { iconDataUrl: fallbackIconDataUrl } : {}),
         ...(sharedPluginEngineDisplay?.effort ? { resolvedEffort: sharedPluginEngineDisplay.effort } : {}),
         effort: session.effort,
+        fastMode: session.fastMode ?? false,
+        speedConfigurable: true,
         bindingRemoved: byokBindingRemoved,
-        onSelectModel: handlePluginEngineModelSelect,
+        onSelectModel: (modelId, effort, fastMode, options) => handlePluginEngineModelSelect(
+          modelId,
+          effort,
+          undefined,
+          fastMode === undefined && !options?.onSelectionApplied
+            ? undefined
+            : {
+                ...(fastMode === undefined ? {} : { fastMode }),
+                ...(options?.onSelectionApplied ? { onSelectionApplied: options.onSelectionApplied } : {}),
+              },
+        ),
         onSelectEffort: handlePluginEngineEffortSelect,
+        onSelectSpeed: handlePluginEngineSpeedSelect,
         readCatalogue: pluginEngineAgentDeviceId
           ? (pluginEngineAgentIsThisComputer ? undefined : refreshAgentPluginCatalogue)
           : refreshPluginEngineCatalogue,
@@ -4303,7 +4449,7 @@ function CCAgentSessionContent({
       };
     },
     [pluginEngineTask, session, pluginEngine, pluginEngineChoiceLabel, handlePluginEngineModelSelect, byokBindingRemoved,
-      handlePluginEngineEffortSelect, refreshPluginEngineCatalogue,
+      handlePluginEngineEffortSelect, handlePluginEngineSpeedSelect, refreshPluginEngineCatalogue,
       pluginEngineDeviceId, remotePluginCatalogue.engines, pluginEngineAgentDeviceId, pluginEngineAgentIsThisComputer,
       refreshAgentPluginCatalogue, agentDevicePluginEngines, sharedPluginEngineDisplay, t],
   );
@@ -4315,6 +4461,7 @@ function CCAgentSessionContent({
       ...(pluginEngineAgentDeviceId ? { deviceId: pluginEngineAgentDeviceId } : {}),
       modelId: session.model || PLUGIN_ENGINE_DEFAULT_MODEL,
       ...(isPluginEngineEffort(session.effort) ? { effort: session.effort } : {}),
+      ...(session.fastMode ? { fastMode: session.fastMode } : {}),
     };
   }, [session, pluginEngineTask, pluginEngineAgentDeviceId]);
 
@@ -4329,6 +4476,7 @@ function CCAgentSessionContent({
         ...(intentDeviceId ? { deviceId: intentDeviceId } : {}),
         modelId: pluginEngineSwitchIntent.model,
         ...(isPluginEngineEffort(pluginEngineSwitchIntent.effort) ? { effort: pluginEngineSwitchIntent.effort } : {}),
+        ...(pluginEngineSwitchIntent.fastMode ? { fastMode: pluginEngineSwitchIntent.fastMode } : {}),
       };
     }
     return agentSwitchIntent ? null : runningSessionPluginEngineChoice;
@@ -4339,8 +4487,7 @@ function CCAgentSessionContent({
     options?: PluginEngineSwitchOptions,
   ): Promise<boolean> => {
     if (!sessionId || !session || !pluginEngineSwitchEligible || remoteWritesBlocked) {
-      if (session?.status === 'archived') options?.onFailure?.(t('modelGroups.picker.taskGone'));
-      else if (remoteWritesBlocked) options?.onFailure?.(t('ccAgent.remoteSession.actionsUnavailable'));
+      if (remoteWritesBlocked) options?.onFailure?.(t('ccAgent.remoteSession.actionsUnavailable'));
       return false;
     }
     if (hasPendingAgentSendDispatch(sessionId) || (!options?.alreadyLocked && hasPendingAgentSwitchOperation(sessionId))) return false;
@@ -4352,10 +4499,16 @@ function CCAgentSessionContent({
       runningSessionPluginEngineChoice,
       activeSessionPluginEngineChoice,
     );
+    const resolvedFastMode = resolvePluginEngineSessionSwitchFastMode(
+      selection,
+      targetEngine,
+      runningSessionPluginEngineChoice,
+      activeSessionPluginEngineChoice,
+    );
     const switchTo = () => {
       const api = pluginEngineDeviceId ? makerApiForDevice(pluginEngineDeviceId) : makerApiFor(sessionId);
       return api.switchSessionAgent(
-        sessionId, 'acp', selection.modelId, selection.providerId, resolvedEffort ?? '', false,
+        sessionId, 'acp', selection.modelId, selection.providerId, resolvedEffort ?? '', resolvedFastMode,
         pluginEngineDeviceId && !selection.deviceId && !pluginEngineAgentDeviceId
           ? undefined : { agentDeviceId: selection.deviceId ?? null },
       );
@@ -4370,9 +4523,15 @@ function CCAgentSessionContent({
           revision = result.sameEngineRevision;
           if (!pluginEngineDeviceId) makerChatStore.clearAgentSwitchIntent(sessionId);
         }
-        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { ...options, alreadyLocked: true });
+        return await handlePluginEngineModelSelect(selection.modelId, resolvedEffort, revision, { ...options, fastMode: resolvedFastMode, alreadyLocked: true });
       }
-      if ((await switchTo()).sameEngineSuperseded) return false;
+      const switchResult = await switchTo();
+      if (switchResult.sameEngineSuperseded) return false;
+      if (switchResult.deferred && switchResult.pendingSwitchRevision !== undefined) {
+        options?.onSwitchStaged?.(switchResult.pendingSwitchRevision);
+      } else if (switchResult.switched && !switchResult.deferred) {
+        options?.onSelectionApplied?.();
+      }
       noteSafetyRefusalModelSwitched(selection.modelId);
       if (makerChatStore.getSnapshot(sessionId).agentStatus.isRunning) {
         toast.success(t('newChat.chatInput.agentSwitch.deferred', {
@@ -4384,7 +4543,7 @@ function CCAgentSessionContent({
       return true;
     } catch (err) {
       const reason = options?.onFailure || extractIpcError(err)
-        ? t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' }))
+        ? modelSwitchErrorText(err, t, 'newChat.chatInput.agentSwitch.failed')
         : err instanceof Error && err.message ? err.message : t('newChat.chatInput.agentSwitch.failed');
       (options?.onFailure ?? toast.error)(reason);
       return false;
@@ -4420,12 +4579,14 @@ function CCAgentSessionContent({
       engines: switchablePluginEngines,
       active: activeSessionPluginEngineChoice,
       running: runningSessionPluginEngineChoice,
+      speedConfigurable: true,
       onSelect: handlePluginEngineSwitchSelect,
+      onSelectSpeed: handlePluginEngineSpeedSelect,
       readCatalogue: readSessionPluginEngines,
     };
   }, [pluginEngineSwitchEligible, pluginEngineDeviceId, switchablePluginEngines, switchPluginEngineDevices.length,
     session, activeSessionPluginEngineChoice, runningSessionPluginEngineChoice, pluginEngineTask,
-    handlePluginEngineSwitchSelect, readSessionPluginEngines]);
+    handlePluginEngineSwitchSelect, handlePluginEngineSpeedSelect, readSessionPluginEngines]);
 
   const handleEffortDidChange = useCallback(
     (newEffort: Effort, sourceSessionId?: string, sourceRemoteDeviceId?: string) => {
@@ -4781,7 +4942,15 @@ function CCAgentSessionContent({
   const submitQueueComposerEdit = useCallback(
     async (clientId: string, content: SerializedComposerContent, files: AttachedFile[]) => {
       const edit = activeQueueComposerEdit;
-      if (!edit || edit.clientId !== clientId || queueComposerEditSavingRef.current) return false;
+      if (
+        !edit ||
+        edit.clientId !== clientId ||
+        queueComposerEditSavingRef.current ||
+        isQueueComposerEditSaving(edit)
+      ) {
+        return false;
+      }
+      setQueueComposerEditSaving(edit, true);
       queueComposerEditSavingRef.current = true;
       let rowDisappeared = false;
       let updateSucceeded = false;
@@ -4815,29 +4984,26 @@ function CCAgentSessionContent({
         }
         updateSucceeded = true;
         clearComposerDraftAndNotify(edit.draftKey, { reason: 'sent' });
+        completeQueueComposerEditSession(edit);
         if (!isCurrentQueueComposerEdit(edit)) return true;
         attachmentState.clearFiles();
         queueComposerEditRef.current = null;
-        setQueueComposerEdit(null);
         return true;
       } finally {
         queueComposerEditSavingRef.current = false;
-        const pendingCleanup =
-          queueComposerEditCleanupRef.current?.edit.draftKey === edit.draftKey
-            ? queueComposerEditCleanupRef.current
-            : null;
-        if (pendingCleanup) queueComposerEditCleanupRef.current = null;
-        if (!updateSucceeded && pendingCleanup) {
-          queueMicrotask(() =>
-            clearQueueComposerEditDraftWithFiles(edit, [...pendingCleanup.files, ...files]),
-          );
-        } else if (rowDisappeared && !pendingCleanup) {
+        setQueueComposerEditSaving(edit, false);
+        if (!updateSucceeded && rowDisappeared) {
           queueMicrotask(() => {
             if (isCurrentQueueComposerEdit(edit)) {
               cancelQueueComposerEdit();
               return;
             }
-            clearQueueComposerEditDraftWithFiles(edit, files);
+            discardQueueComposerEditSession(edit.sessionId, {
+              expectedEdit: edit,
+              extraFiles: files,
+              releaseLock: true,
+              ignoreSaving: true,
+            });
           });
         }
       }
@@ -4848,7 +5014,6 @@ function CCAgentSessionContent({
       activeQueueComposerEdit,
       attachmentState,
       cancelQueueComposerEdit,
-      clearQueueComposerEditDraftWithFiles,
       isCurrentQueueComposerEdit,
       maybeDispatchDesktopSlashCommand,
       updateQueueItemContent,
@@ -5029,26 +5194,14 @@ function CCAgentSessionContent({
         void makerApiFor(sessionId)
           .getContextUsage(sessionId, undefined)
           .then((usage) => {
-            updateSystemCardData(cardClientId, { usage });
+            updateSystemCardData(cardClientId, {
+              usage: pluginContextUsage(usage, snapshotTokens, snapshotWindow, session?.model ?? ''),
+            });
           })
           .catch(() => {
-            if (snapshotWindow > 0) {
-              updateSystemCardData(cardClientId, {
-                usage: {
-                  categories: [],
-                  totalTokens: snapshotTokens,
-                  maxTokens: snapshotWindow,
-                  rawMaxTokens: snapshotWindow,
-                  percentage: Math.min(100, (snapshotTokens / snapshotWindow) * 100),
-                  gridRows: [],
-                  model: session?.model ?? '',
-                  memoryFiles: [],
-                  mcpTools: [],
-                  agents: [],
-                  isAutoCompactEnabled: true,
-                  apiUsage: null,
-                },
-              });
+            const usage = pluginContextUsage(null, snapshotTokens, snapshotWindow, session?.model ?? '');
+            if (usage) {
+              updateSystemCardData(cardClientId, { usage });
               return;
             }
             updateSystemCardData(cardClientId, {
@@ -5087,9 +5240,10 @@ function CCAgentSessionContent({
         })
         .catch((err) => {
           const ipcError = extractIpcError(err);
+          const remoteAppNotRunning = remoteAppNotRunningI18nKey(err);
           updateSystemCardData(cardClientId, {
             usage: null,
-            error: ipcError?.message || (err instanceof Error ? err.message : String(err)),
+            error: remoteAppNotRunning ? t(remoteAppNotRunning) : ipcError?.message || (err instanceof Error ? err.message : String(err)),
           });
         });
       return true;
@@ -5188,6 +5342,9 @@ function CCAgentSessionContent({
         managedSourceRecovery?: boolean;
         literalText?: boolean;
         independent?: boolean;
+        onRemoteAccepted?: () => void;
+        onRemoteCleared?: (delivered: boolean) => void;
+        onRemoteInputRejected?: () => void;
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
@@ -5587,6 +5744,9 @@ function CCAgentSessionContent({
       const callerBeforeEnqueue = opts?.beforeEnqueue;
       const sendOptions = {
         ...(replyQuote ? { replyQuote } : {}),
+        ...(opts?.onRemoteAccepted ? { onRemoteAccepted: opts.onRemoteAccepted } : {}),
+        ...(opts?.onRemoteCleared ? { onRemoteCleared: opts.onRemoteCleared } : {}),
+        ...(opts?.onRemoteInputRejected ? { onRemoteInputRejected: opts.onRemoteInputRejected } : {}),
         beforeEnqueue: vendorAuthBeforeEnqueue || recordRebalance ? async () => {
           if (vendorAuthBeforeEnqueue && !(await vendorAuthBeforeEnqueue())) return false;
           if (callerBeforeEnqueue && !(await callerBeforeEnqueue())) return false;
@@ -5842,12 +6002,12 @@ function CCAgentSessionContent({
     });
   }, [sessionId, messageReadAloud.stopForVoiceMode, openVoiceSettings, t]);
 
-  const handleStopSession = useCallback(() => {
+  const handleStopSession = useCallback((trigger: TurnStopTrigger) => {
     if (remoteSessionUnavailable) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    stopSession();
+    stopSession(trigger);
   }, [remoteSessionUnavailable, stopSession, t]);
 
   useEffect(() => {
@@ -5878,6 +6038,8 @@ function CCAgentSessionContent({
     compactRequestGuardRef.current = createSessionScopedRequestGuard();
   }
   const compactRequestGuard = compactRequestGuardRef.current;
+  const [pendingContextCompactions, setPendingContextCompactions] = useState<ReadonlySet<string>>(() => new Set());
+  const contextCompactionPending = !!sessionId && pendingContextCompactions.has(sessionId);
   useLayoutEffect(() => {
     const committedSessionId = sessionId ?? null;
     compactRequestGuard.setCurrentSession(committedSessionId);
@@ -5889,7 +6051,7 @@ function CCAgentSessionContent({
   }, [compactRequestGuard, sessionId]);
   const handleCompactRequest = useCallback(async () => {
     const sourceSession = session;
-    if (!sourceSession) return;
+    if (!sourceSession || contextCompactionPending) return;
     const sourceSessionId = sourceSession.id;
     const sourceCompactChannel = compactChannel;
     if (sourceCompactChannel === null) return;
@@ -5924,6 +6086,7 @@ function CCAgentSessionContent({
       if (channelNow === 'compact-session' && isRunningRef.current) return;
       if (channelNow === 'compact-session') {
         const maker = makerApiForSticky(sourceSessionId);
+        setPendingContextCompactions((pending) => new Set(pending).add(sourceSessionId));
         try {
           const result = await maker.compactSession(sourceSessionId);
           if (!compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
@@ -5940,6 +6103,12 @@ function CCAgentSessionContent({
           toast.warning(t(extractIpcError(err)?.code === 'NOT_FOUND'
             ? 'ccAgent.sidebar.sessionMenu.compactResumeFirst'
             : 'ccAgent.sidebar.sessionMenu.compactFailed'));
+        } finally {
+          setPendingContextCompactions((pending) => {
+            const next = new Set(pending);
+            next.delete(sourceSessionId);
+            return next;
+          });
         }
         return;
       }
@@ -5962,6 +6131,7 @@ function CCAgentSessionContent({
     compactRequestGuard,
     compactSession,
     confirmDialog,
+    contextCompactionPending,
     providers,
     catalogDeviceId,
     session,
@@ -6000,7 +6170,17 @@ function CCAgentSessionContent({
     return proceed;
   }, [vendorAuthGate, cindyMakeInputLocked]);
 
-  const failedModelPickerRecoveryClientIdRef = useRef<string | null>(null);
+  const failedModelPickerRecoveryRef = useRef<{
+    nonce: number;
+    sessionId: string;
+    recoveryClientId: string;
+  } | null>(null);
+  useEffect(() => {
+    failedModelPickerRecoveryRef.current = null;
+    return () => {
+      failedModelPickerRecoveryRef.current = null;
+    };
+  }, [sessionId]);
   const getCurrentRecoveryClientId = useCallback((): string | null => {
     const rec = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
     const raw = rec?.kind === 'active-turn'
@@ -6012,9 +6192,23 @@ function CCAgentSessionContent({
   }, [sessionId]);
 
   const handleOpenFailedModelPicker = useCallback(() => {
-    failedModelPickerRecoveryClientIdRef.current = getCurrentRecoveryClientId();
-    sharedTaskRecovery.openModelPicker();
-  }, [getCurrentRecoveryClientId, sharedTaskRecovery]);
+    const recoveryClientId = getCurrentRecoveryClientId();
+    const nonce = sharedTaskRecovery.openModelPicker();
+    failedModelPickerRecoveryRef.current = sessionId && recoveryClientId
+      ? { nonce, sessionId, recoveryClientId }
+      : null;
+  }, [getCurrentRecoveryClientId, sessionId, sharedTaskRecovery]);
+
+  const clearFailedModelPickerRecoveryIfIdle = useCallback((info?: {
+    hasPendingSelection?: boolean;
+    requestNonce?: number;
+  }) => {
+    if (info?.hasPendingSelection || (sessionId && hasPendingAgentSwitchOperation(sessionId))) return;
+    const pending = failedModelPickerRecoveryRef.current;
+    if (!pending) return;
+    if (info?.requestNonce !== undefined && pending.nonce !== info.requestNonce) return;
+    failedModelPickerRecoveryRef.current = null;
+  }, [sessionId]);
 
   const handleRetry = useCallback((_retryText?: string, capturedRecoveryClientId?: string | null) => {
     if (isHistoryRecoveryPending()) return;
@@ -6022,28 +6216,45 @@ function CCAgentSessionContent({
       ? capturedRecoveryClientId
       : getCurrentRecoveryClientId()) ?? undefined;
     invalidateHistoryRecoveryNavigation();
-    void rebuildClaudeSubscriptionSessionBeforeRetry(errorReason)
-      .then(() => retryLastError(confirmedRecoveryClientId))
-      .catch((error) => {
-        log.warn('retryLastError failed', error);
-      });
-  }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
+    void requestRecovery(async () => {
+      await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
+      await retryLastError(confirmedRecoveryClientId);
+    }).catch((error) => {
+      log.warn('retryLastError failed', error);
+      toast.error(t('newChat.remoteOutbox.other'));
+    });
+  }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, requestRecovery, retryLastError, t]);
 
-  const handleModelPickerSelectionApplied = useCallback(async (options?: { expectedSwitchRevision?: number }) => {
-    const capturedRecoveryClientId = failedModelPickerRecoveryClientIdRef.current;
-    failedModelPickerRecoveryClientIdRef.current = null;
-    if (isSafetyRefusalOffer || isHistoryRecoveryPending() || !capturedRecoveryClientId
-      || options?.expectedSwitchRevision === undefined) return;
-    if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
+  const reroutedFailedTurn = activeTurnRecovery && session?.id === sessionId
+    && isReroutedSwitch(storedAgentSwitchIntent, session);
+
+  const handleModelPickerSelectionApplied = useCallback(async (options?: {
+    requestNonce?: number;
+    expectedSwitchRevision?: number;
+    directSelectionApplied?: boolean;
+  }) => {
+    const pending = failedModelPickerRecoveryRef.current;
+    if (!pending || options?.requestNonce === undefined || pending.nonce !== options.requestNonce) return;
+    failedModelPickerRecoveryRef.current = null;
+    const hasConfirmedSwitch =
+      options.expectedSwitchRevision !== undefined || options.directSelectionApplied === true;
+    if (!sessionId || pending.sessionId !== sessionId || isSafetyRefusalOffer || isHistoryRecoveryPending()
+      || !hasConfirmedSwitch) return;
+    if (getCurrentRecoveryClientId() !== pending.recoveryClientId) return;
     invalidateHistoryRecoveryNavigation();
     await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
-    if (getCurrentRecoveryClientId() !== capturedRecoveryClientId) return;
-    const recovery = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
-    if (recovery?.kind !== 'queue-head') return;
-    await retryLastError(capturedRecoveryClientId, {
-      expectedQueueHeadClientId: capturedRecoveryClientId,
-      expectedSwitchRevision: options.expectedSwitchRevision,
-    });
+    if (getCurrentRecoveryClientId() !== pending.recoveryClientId) return;
+    const recovery = makerChatStore.getSnapshot(sessionId).inputRecovery;
+    if (options.expectedSwitchRevision !== undefined) {
+      if (recovery?.kind !== 'queue-head') return;
+      await retryLastError(pending.recoveryClientId, {
+        expectedQueueHeadClientId: pending.recoveryClientId,
+        expectedSwitchRevision: options.expectedSwitchRevision,
+      });
+    } else {
+      if (recovery?.kind !== 'queue-head' && recovery?.kind !== 'active-turn') return;
+      await retryLastError(pending.recoveryClientId);
+    }
   }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, isSafetyRefusalOffer, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError, sessionId]);
 
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {
@@ -6108,25 +6319,32 @@ function CCAgentSessionContent({
   ]);
 
   const handleSilentStopContinue = useCallback(() => {
-    continueAfterSilentStop();
-  }, [continueAfterSilentStop]);
+    void requestRecovery(continueAfterSilentStop).catch(() => {
+      toast.error(t('newChat.remoteOutbox.other'));
+    });
+  }, [continueAfterSilentStop, requestRecovery, t]);
 
   const continueWithText = localTaskComposer && pluginEngineTask && session.source === 'desktop' &&
     !session.agentDeviceId && !window.electronAPI?.hostClientMode && !queueHeadRetry && !inputNotDispatched &&
     isAcpInlineMediaLimit(error, errorReason);
+  const continueAfterCompact = localTaskComposer && session?.agentKind === 'codex' && session.source === 'desktop'
+    && !session.agentDeviceId && !queueHeadRetry && !inputNotDispatched && !liveErrorReason
+    && !!error && !!codexCompactProxyLimit(error);
   const canContinueError = canContinueFailedTurn({
     error,
-    retryText: continueWithText ? null : errorRetryText,
+    retryText: continueWithText || continueAfterCompact ? null : errorRetryText,
     running: isAgentBusy || errorIsRecoverable || !!credentialSwitchWait || syntheticContinuationPending,
-    hostCanContinue: errorCanContinue === true || (continueWithText && Boolean(errorRetryText)),
+    hostCanContinue: errorCanContinue === true || ((continueWithText || continueAfterCompact) && Boolean(errorRetryText)),
   });
   const handleContinueAfterError = useCallback(async () => {
     if (!sessionId || !canContinueError || isHistoryRecoveryPending()) return;
     invalidateHistoryRecoveryNavigation();
-    await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
-    await makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_ERROR_PROMPT);
+    await requestRecovery(async () => {
+      await rebuildClaudeSubscriptionSessionBeforeRetry(errorReason);
+      await makerChatStore.sendUiTrigger(sessionId, CONTINUE_AFTER_ERROR_PROMPT);
+    });
   }, [canContinueError, errorReason, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending,
-    rebuildClaudeSubscriptionSessionBeforeRetry, sessionId]);
+    rebuildClaudeSubscriptionSessionBeforeRetry, requestRecovery, sessionId]);
 
   const handleDismissError = useCallback(() => {
     if (sessionId) ackErrorAlertHandled(sessionId);
@@ -6225,8 +6443,9 @@ function CCAgentSessionContent({
       handoffRestoredRef.current = restoreKey;
       clearComposerVoiceDictation(sessionId);
       saveComposerDraft(sessionId, {
-        text: plainTextToTiptapDoc(payload.text),
-        attachments: [],
+        text: payload.draft?.text ?? plainTextToTiptapDoc(payload.text),
+        attachments: payload.draft?.attachments ?? [],
+        ...(payload.draft?.browserComments?.length ? { browserComments: payload.draft.browserComments } : {}),
         builtInSkillIntent: payload.builtInSkillIntent,
       });
       toast.info(
@@ -6240,7 +6459,15 @@ function CCAgentSessionContent({
 
   const pendingConsumedRef = useRef(false);
   useEffect(() => {
-    if (awaitingCreation || creationPreview?.dispatching || !sessionId || !historyLoaded || !session) return;
+    if (
+      awaitingCreation ||
+      creationPreview?.dispatching ||
+      worktreeCreation?.status === 'creating' ||
+      worktreeCreation?.status === 'handing-off-first-input' ||
+      !sessionId ||
+      !historyLoaded ||
+      !session
+    ) return;
     const workingDir = session.workingDir;
     if (!workingDir) return;
     if (pendingConsumedRef.current) return;
@@ -6266,13 +6493,20 @@ function CCAgentSessionContent({
       let deferredUiAssignment = pending.deferredUiAssignment;
       const holdComposer = !!(pending.remoteCollab || newTaskTeam);
       const releaseLocalTeamHandoff = localTeamHandoff ? worktreeCreationStore.holdFirstInputHandoff(sessionId) : undefined;
-      if (holdComposer) setRemoteHandoffPreparing(true);
-      const restoreBuiltInHandoff = async () => {
-        if (!pending.builtInSkillIntent || !isDataOwnerGenerationCurrent(handoffOwner)) return;
+      if (holdComposer) setRemoteHandoffPreparing(sessionId, true);
+      const restorePendingHandoff = async (requireBuiltInSkillIntent: boolean) => {
+        if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
+        if (requireBuiltInSkillIntent && !pending.builtInSkillIntent) return;
+        const hasText = pending.text.trim().length > 0;
+        const hasFiles = (pending.files?.length ?? 0) > 0;
+        if (!pending.builtInSkillIntent && !hasText && !hasFiles) return;
+        flushComposerDraft(sessionId);
         restoreRemoteOptimisticDraft(sessionId, {
-          clientId: `pending-built-in:${pending.createdAt}`,
-          text: plainTextToTiptapDoc(pending.text),
-          builtInSkillIntent: pending.builtInSkillIntent,
+          clientId: pending.builtInSkillIntent
+            ? `pending-built-in:${pending.createdAt}`
+            : `pending-handoff:${pending.createdAt}`,
+          text: pending.builtInSkillIntent || hasText ? plainTextToTiptapDoc(pending.text) : null,
+          ...(pending.builtInSkillIntent ? { builtInSkillIntent: pending.builtInSkillIntent } : {}),
           attachments: pending.files ?? [],
           browserComments: [],
         });
@@ -6321,14 +6555,14 @@ function CCAgentSessionContent({
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
         pendingText = slashDispatch.message;
         if (slashDispatch.handled) {
-          if (newTaskTeam) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
+          if (newTaskTeam || pending.teamLeadInputPending) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
           if (!slashDispatch.accepted) {
             restoreRemoteOptimisticDraft(sessionId, {
               clientId: `pending-review:${pending.createdAt}`,
-              text: plainTextToTiptapDoc(pending.text),
+              text: pending.recoveryDraftDoc ?? plainTextToTiptapDoc(pending.text),
               builtInSkillIntent: pending.builtInSkillIntent,
               attachments: pending.files ?? [],
-              browserComments: [],
+              browserComments: pending.browserComments ?? [],
             });
           }
           await deliverRecoverableHandoff(sessionId, () => true);
@@ -6372,6 +6606,32 @@ function CCAgentSessionContent({
         const rejectTeamLeadInput = newTaskTeam
           ? orcaTeamEnableRuns.captureLeadInputRejection(sessionId)
           : undefined;
+        const dispatchRemoteDeferredUiAssignment =
+          !newTaskTeam && remoteDeviceId && deferredUiAssignment
+            ? () => {
+                if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
+                void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch((err) => {
+                  log.error('deferred Worker assignment after first message failed', err);
+                  toast.error(t('newChat.collaboration.assignmentFailed'));
+                });
+              }
+            : undefined;
+        const onRemoteAccepted =
+          remoteDeviceId ? (acceptTeamLeadInput ?? dispatchRemoteDeferredUiAssignment) : undefined;
+        const onRemoteFirstMessageFailure = remoteDeviceId
+          ? createRecoveredRemoteOptimisticFailureHandler(
+              sessionId,
+              pending.text,
+              pending.files,
+              () => {
+                remoteProjectsStore.clearPendingTitlePreview(sessionId);
+                remoteProjectsStore.clearPendingFirstSend(sessionId);
+              },
+              pending.builtInSkillIntent
+                ? { builtInSkillIntent: pending.builtInSkillIntent }
+                : undefined,
+            )
+          : undefined;
         const delivered = await deliverRecoverableHandoff(sessionId, () =>
           sendMessage(
             pendingText,
@@ -6381,16 +6641,17 @@ function CCAgentSessionContent({
             workingDir,
             pending.files,
             pending.mentions,
-            (acceptTeamLeadInput && remoteDeviceId) || rejectTeamLeadInput || firstMessageIdentity || pending.vendorOptions ||
+            onRemoteAccepted || rejectTeamLeadInput || onRemoteFirstMessageFailure || firstMessageIdentity || pending.vendorOptions ||
               pending.quotesEncoded ||
               pending.voiceDictation ||
               pendingAgentReferences?.length ||
               pendingPastedTextRanges?.length ||
               pendingSlashCommandRanges !== undefined
               ? {
-                  ...(acceptTeamLeadInput && remoteDeviceId ? { onRemoteAccepted: acceptTeamLeadInput } : {}),
+                  ...(onRemoteAccepted ? { onRemoteAccepted } : {}),
                   ...(rejectTeamLeadInput && localTeamHandoff ? { onLocalInputRejected: rejectTeamLeadInput } : {}),
                   ...(rejectTeamLeadInput && remoteDeviceId ? { onRemoteInputRejected: rejectTeamLeadInput } : {}),
+                  ...(onRemoteFirstMessageFailure ? { onRemoteOptimisticFailure: onRemoteFirstMessageFailure } : {}),
                   ...(firstMessageIdentity ? { firstMessageIdentity } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -6413,19 +6674,21 @@ function CCAgentSessionContent({
         if (delivered) {
           if (newTaskTeam) {
             if (!remoteDeviceId) acceptTeamLeadInput?.();
-          } else void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch((err) => {
-            log.error('deferred Worker assignment after first message failed', err);
-            toast.error(t('newChat.collaboration.assignmentFailed'));
-          });
+          } else if (!dispatchRemoteDeferredUiAssignment) {
+            void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch((err) => {
+              log.error('deferred Worker assignment after first message failed', err);
+              toast.error(t('newChat.collaboration.assignmentFailed'));
+            });
+          }
         } else {
-          await restoreBuiltInHandoff();
+          await restorePendingHandoff(false);
           if (deferredUiAssignment) toast.error(t('newChat.collaboration.assignmentFailed'));
         }
       } catch (err) {
-        await restoreBuiltInHandoff();
+        await restorePendingHandoff(true);
         throw err;
       } finally {
-        if (holdComposer) setRemoteHandoffPreparing(false);
+        if (holdComposer) setRemoteHandoffPreparing(sessionId, false);
         releaseLocalTeamHandoff?.();
         if (localTeamHandoff && !sentFirstMessage && isDataOwnerGenerationCurrent(handoffOwner)) {
           restoreRecoverableHandoff('message');
@@ -6447,6 +6710,7 @@ function CCAgentSessionContent({
     sendMessage,
     session,
     sessionId,
+    worktreeCreation?.status,
   ]);
 
   const pendingGoalConsumedRef = useRef(false);
@@ -6462,11 +6726,12 @@ function CCAgentSessionContent({
     const handoffOwner = getDataOwnerGeneration();
     void (async () => {
       let deferredUiAssignment: DeferredUiAssignment | undefined;
-      setRemoteHandoffPreparing(true);
       const deviceId = getStickySessionDeviceId(sessionId);
       const goalSubscription = deviceId
         ? createRemoteSessionSubscription(deviceId, sessionId)
         : null;
+      setRemoteHandoffPreparing(sessionId, true);
+      const releaseGoalHandoff = worktreeCreationStore.holdFirstInputHandoff(sessionId);
       try {
         if (goalSubscription) {
           await goalSubscription.subscribe({ reuse: true });
@@ -6530,7 +6795,8 @@ function CCAgentSessionContent({
           toast.error(t('newChat.collaboration.assignmentFailed'));
         }
       } finally {
-        setRemoteHandoffPreparing(false);
+        setRemoteHandoffPreparing(sessionId, false);
+        releaseGoalHandoff();
         goalSubscription?.release();
       }
     })();
@@ -6580,16 +6846,14 @@ function CCAgentSessionContent({
     pendingGoalConsumedRef.current = false;
   }, [sessionId]);
 
-  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
+  const recoveryPending = recoveryRequested || syntheticContinuationPending || !!activeReconnect?.recoveryAction;
   const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
     && !recoveryPending && !error && !credentialSwitchWait
     && !isStreaming && !agentStatus.isRunning && !!sessionId;
-  const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
+  const showLiveErrorBanner = !readOnly && !!error && !recoveryRequested && !hasInlineOverloadRetry({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
   });
-  const liveBannerErrorClientId = showLiveErrorBanner
-    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId }, sessionId)
-    : null;
+  const liveBannerErrorClientId = showLiveErrorBanner ? liveErrorClientId : null;
   const providerGroupSwitch = usePluginGroupContinueOffer({
     sessionId,
     hostDeviceId: remoteDeviceId,
@@ -6689,16 +6953,21 @@ function CCAgentSessionContent({
     taskModelGroupSwitchBusy,
     triggerPendingSafetySwitchRetry,
   ]);
-  const handleModelPickerIdleClose = useCallback(() => {
+  const handleModelPickerIdleClose = useCallback((info?: {
+    hasPendingSelection?: boolean;
+    requestNonce?: number;
+  }) => {
+    clearFailedModelPickerRecoveryIfIdle(info);
     if (triggerPendingSafetySwitchRetry()) return;
-    if (sessionId && hasPendingAgentSwitchOperation(sessionId)) return;
+    if (info?.hasPendingSelection || (sessionId && hasPendingAgentSwitchOperation(sessionId))) return;
     updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
-  }, [sessionId, triggerPendingSafetySwitchRetry, updateSafetyRefusalEpisode]);
+  }, [clearFailedModelPickerRecoveryIfIdle, sessionId, triggerPendingSafetySwitchRetry, updateSafetyRefusalEpisode]);
   const canSwitchModelForSafetyRefusal =
     !hideRuntimeControls && !readOnly && !remoteWritesBlocked && session?.source !== 'review';
   const handleLiveSwitchModelAndRetry = useCallback(() => {
     const active = activeSafetyRefusalRef.current;
     if (!sessionId || !active || !canSwitchModelForSafetyRefusal) return;
+    failedModelPickerRecoveryRef.current = null;
     updateSafetyRefusalEpisode((prev) =>
       armSafetyRefusalAutoRetry(prev, {
         sessionId,
@@ -6712,6 +6981,7 @@ function CCAgentSessionContent({
   const handleTailSwitchModelAndRetry = useCallback(() => {
     const active = activeSafetyRefusalRef.current;
     if (!sessionId || !active || !canSwitchModelForSafetyRefusal) return;
+    failedModelPickerRecoveryRef.current = null;
     updateSafetyRefusalEpisode((prev) =>
       armSafetyRefusalAutoRetry(prev, {
         sessionId,
@@ -6813,6 +7083,7 @@ function CCAgentSessionContent({
     ),
     [firstMessagePreview, deferredCreationSend, messages, pendingQueue.length, sideChatCreatedAt],
   );
+  const { settleFilePickerDraft } = attachmentState;
   const pendingDraftSettledRef = useRef(false);
   useEffect(() => {
     if (pendingDraftSettledRef.current) return;
@@ -6822,8 +7093,9 @@ function CCAgentSessionContent({
     if (!hasSentUserMessage) return;
     if (getComposerDraftPresence(draftKeyProp)) return;
     pendingDraftSettledRef.current = true;
+    settleFilePickerDraft(draftKeyProp, confirmedSessionId);
     onPendingDraftSettled();
-  }, [awaitingCreation, confirmedSessionId, draftKeyProp, onPendingDraftSettled, pendingQueue.length, sideChatMessages]);
+  }, [awaitingCreation, confirmedSessionId, draftKeyProp, onPendingDraftSettled, pendingQueue.length, settleFilePickerDraft, sideChatMessages]);
   const timelineMessages = useMemo(
     () => visibleVoiceCallMessages(sideChatMessages, activeVoiceCallId),
     [sideChatMessages, activeVoiceCallId],
@@ -6877,6 +7149,45 @@ function CCAgentSessionContent({
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
+  const canEditLatestQueuedMessageFromComposer =
+    Boolean(sessionId) &&
+    !activeQueueComposerEdit &&
+    !queueComposerEditSaving &&
+    !readOnly &&
+    !queueAbortPending &&
+    !sessionHandoffPreparing &&
+    !remoteHandoffPreparing &&
+    session?.source !== 'review' &&
+    !creationFailed &&
+    !deferredCreationSend &&
+    !pendingReplyQuote &&
+    !sessionBinding.attached &&
+    !(sessionBinding.unavailable && !remoteDeviceId);
+  const latestEditableQueuedMessage = useMemo(
+    () =>
+      canEditLatestQueuedMessageFromComposer
+        ? findLatestEditableQueuedMessage(visiblePendingQueue, {
+            steeringClientIds: steeringQueueClientIds,
+            editLocks: queueEditLocks,
+            interactionLocks: queueInteractionLocks,
+            readOnly: readOnly || queueAbortPending,
+            editingClientId: null,
+          })
+        : null,
+    [
+      canEditLatestQueuedMessageFromComposer,
+      queueAbortPending,
+      queueEditLocks,
+      queueInteractionLocks,
+      readOnly,
+      steeringQueueClientIds,
+      visiblePendingQueue,
+    ],
+  );
+  const editLatestQueuedMessage = useCallback(() => {
+    if (!latestEditableQueuedMessage) return false;
+    return beginQueueComposerEdit(latestEditableQueuedMessage);
+  }, [beginQueueComposerEdit, latestEditableQueuedMessage]);
   const missingWorkdirClientId = blockedQueueHeadClientId ?? (
     !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey
       ? queueDispatchRow(pendingQueue, queueHoldPerMessage)?.clientId
@@ -6894,8 +7205,26 @@ function CCAgentSessionContent({
       requestId: pendingAskUser.requestId,
       questions: pendingAskUser.questions,
       isPending: true,
+      hasUnloadedOlderHistory: hasMoreMessages,
+      allowPendingAnchorTarget: false,
     });
-  }, [pendingAskUser, timelineMessages]);
+  }, [pendingAskUser, timelineMessages, hasMoreMessages]);
+  const handleJumpToPendingAskSource = useCallback(
+    (clientId: string) => {
+      const resolveAskAnchor =
+        pendingAskUser
+        && pendingAskSourceTarget?.resolveAroundAnchor
+        && pendingAskSourceTarget.clientId === clientId
+          ? {
+              persistId: pendingAskUser.persistId,
+              requestId: pendingAskUser.requestId,
+              questions: pendingAskUser.questions,
+            }
+          : undefined;
+      locateFocusMessage(clientId, resolveAskAnchor ? { resolveAskAnchor } : undefined);
+    },
+    [locateFocusMessage, pendingAskSourceTarget, pendingAskUser],
+  );
   const renderPendingMessage = (message: ChatMessage, pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates) => {
     const retained = unsentInputs?.find(({ item }) => item.clientId === message.clientId);
     const visibleIndex = visiblePendingQueue.findIndex((entry) => entry.clientId === message.clientId);
@@ -6932,7 +7261,9 @@ function CCAgentSessionContent({
       retainedUnsent={!!retained} hideRetryDelivery={hideRetryDelivery ||
         (!!botChatIdentity && !retained && !remoteDeviceId && entry.remoteDelivery?.state === 'unconfirmed')}
       missingWorkdirClientId={retained ? undefined : missingWorkdirClientId}
-      simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
+      simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)}
+      editShortcut={!retained && latestEditableQueuedMessage?.clientId === entry.clientId ? '↑' : undefined}
+      onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue}
       onMove={(clientId, visibleTargetIndex) => {
         moveQueueItem(clientId, mapVisibleQueueTargetIndex(pendingQueue, visiblePendingQueue, visibleTargetIndex));
@@ -6958,7 +7289,7 @@ function CCAgentSessionContent({
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
-  const composerBlocked = !isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
+  const composerBlocked = !decisionSending && !isSharedTaskPeer(remoteDeviceId ?? '') && (pendingPlanReview ||
     pendingPermission ||
     (pendingAskUser && askUserViewerState !== 'minimized') ||
     pendingPluginSetup ||
@@ -6978,7 +7309,7 @@ function CCAgentSessionContent({
   const petScope = localTaskComposer && viewVisible && sessionId && composerDraftKey === sessionId && !getSessionDeviceId(sessionId) &&
     (composerBlocked || (!takeoverMask && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive))
     ? sessionId : null;
-  const petWaiting = composerBlocked || pendingAskUser || pendingIssueConfirm || pendingGhostGrantConfirm ||
+  const petWaiting = composerBlocked || (!decisionSending && (pendingAskUser || pendingIssueConfirm || pendingGhostGrantConfirm)) ||
     pendingRemoteDesktopConfirmation || pendingInputHandoff || waitingRemoteStart || queuedWaiting ||
     credentialSwitchWait || usageLimitWait || networkRecoveryWait;
   const reselectFailedModel = !composerBlocked && !hideRuntimeControls && !readOnly && !remoteWritesBlocked
@@ -7016,6 +7347,8 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <ErrorTailErrorBanner
+                  failureId={toolFailureId}
+                  pendingModelSwitch={pendingToolModel}
                   onReselectFailedModel={reselectFailedModel}
                   onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleTailSwitchModelAndRetry : undefined}
                   modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
@@ -7030,6 +7363,7 @@ function CCAgentSessionContent({
                   errorCreatedAt={errorTailMsg?.createdAt}
                   usageResetAt={errorTailMsg?.errorUsageResetAt}
                   reconnectHandoff={errorTailMsg?.reconnectHandoff}
+                  modelGroupRecoveryStop={errorTailMsg?.modelGroupRecoveryStop}
                   toolLoop={errorTailMsg?.toolLoop}
                   outputLimit={errorTailMsg?.outputLimit}
                   actionRequired={errorTailMsg?.actionRequired}
@@ -7042,7 +7376,10 @@ function CCAgentSessionContent({
                   deviceLinkDeviceId={remoteDeviceId}
                 agentDeviceId={session?.agentDeviceId}
                   modelId={session?.model}
+                  pendingModelId={storedAgentSwitchIntent?.model}
                   providerId={session?.providerId}
+                  contextTokens={agentStatus.contextTokens}
+                  contextWindow={piOllamaContextWindow}
                   sessionSource={session?.source}
                   onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                   errorSourceProviderId={errorTailMsg?.errorProviderId ?? null}
@@ -7109,11 +7446,15 @@ function CCAgentSessionContent({
                 onSwitchModelAndRetry={canSwitchModelForSafetyRefusal ? handleLiveSwitchModelAndRetry : undefined}
                 modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                 onChooseComputer={sharedTaskRecovery.askAgain}
+                onResendAfterReroute={reroutedFailedTurn ? handleRetry : undefined}
                 error={error}
+                failureId={toolFailureId}
+                pendingModelSwitch={pendingToolModel}
                 savedInterruptedReply={savedInterruptedReply}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}
+                modelGroupRecoveryStop={liveRecoveryStop}
                 toolLoop={toolLoop}
                 outputLimit={outputLimit}
                 actionRequired={actionRequired}
@@ -7140,13 +7481,17 @@ function CCAgentSessionContent({
                 deviceLinkDeviceId={remoteDeviceId}
                 agentDeviceId={session?.agentDeviceId}
                 modelId={session?.model}
+                pendingModelId={storedAgentSwitchIntent?.model}
                 providerId={session?.providerId}
+                contextTokens={agentStatus.contextTokens}
+                contextWindow={piOllamaContextWindow}
                 sessionSource={session?.source}
                 onSwitchToClaudeSubscription={
                   canSwitchToClaudeSubscription ? handleSwitchToClaudeSubscription : undefined
                 }
                 onViewBalance={canAccessBilling ? handleViewBalance : undefined}
                 errorSourceProviderId={liveErrorSourceProviderId}
+                errorSourceProviderPending={liveErrorSourceProviderPending}
                 errorSourceProviderName={findPluginEngine(errorPluginEngines ?? [], liveErrorSourceProviderId)?.name}
                 silentEncryptedRetryEnabled={silentEncryptedRetryEnabled}
                 onForkStripEncrypted={
@@ -7209,9 +7554,17 @@ function CCAgentSessionContent({
     readingLocation?.sessionId !== sessionId;
   const embeddedWorker = navigationMode === 'sidebar-embedded' && isOrcaMode && !remoteDeviceId;
   const historyClearedAtMs = session?.clearedAt ? Date.parse(session.clearedAt) : null;
+  const cloudScrollbackBotId = resolveCompanionCloudScrollbackBotId({
+    botChatIdentity,
+    session,
+    companionStatus: leadCompanion?.status,
+    remoteDeviceId,
+    readOnly,
+    sideChatCreatedAt,
+  });
   const cloudScrollback = useCompanionCloudScrollback({
-    enabled: Boolean(botChatIdentity?.canonicalChat && !botChatIdentity.deviceId && !readOnly && !sideChatCreatedAt),
-    botId: botChatIdentity?.id ?? null,
+    enabled: cloudScrollbackBotId !== null,
+    botId: cloudScrollbackBotId,
     sessionId: confirmedSessionId,
     localHasMore: hasMoreMessages,
     clearedAtMs: historyClearedAtMs !== null && Number.isFinite(historyClearedAtMs) ? historyClearedAtMs : null,
@@ -7272,6 +7625,9 @@ function CCAgentSessionContent({
     </>
   ) : undefined;
   const streamInstanceKey = JSON.stringify([rightSidebarDeviceLinkDeviceId ?? null, messageStreamKey]);
+  const showKeepCurrentModel = storedAgentSwitchIntent?.preparation === 'failed'
+    || (queuePaused && visiblePendingQueue.length > 0 && !queueAbortPending
+      && !remoteWritesBlocked && !session?.remoteHostId && !session?.agentDeviceId);
   const sessionStreamProps: SessionMessageStreamProps = {
     switchView: switchingTask && (ownsRoute || embeddedWorker)
       ? (isOrcaLeadSessionView || embeddedWorker ? 'collaboration' : 'task')
@@ -7293,6 +7649,22 @@ function CCAgentSessionContent({
     header: effectiveMessageStreamHeader,
     footer: <>
       {queueNotices}
+      {sessionId && !remoteDeviceId && !readOnly && showKeepCurrentModel && agentSwitchWithdrawalToken && (
+        <Button
+          type="button"
+          size="sm"
+          tone="quiet"
+          compact
+          onClick={() => {
+            const owner = getDataOwnerGeneration();
+            void window.electronAPI.maker.withdrawFailedAgentSwitch(sessionId, agentSwitchWithdrawalToken).catch(() => {
+              if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ipcError.INTERNAL'));
+            });
+          }}
+        >
+          {t('newChat.chatInput.agentSwitch.keepCurrentModel')}
+        </Button>
+      )}
       {queueAbortPending && <div role="status" className="flex min-h-8 items-center gap-2 text-12 text-[var(--text-secondary)]"><Spinner size={14} />{t('newChat.pendingQueue.stopping')}</div>}
       {effectiveQueuePaused && visiblePendingQueue.length > 0 && !queueAbortPending && <div className="flex items-center justify-between gap-2 py-2 text-12 text-[var(--text-secondary)]">
         <span>{t(queuePaused ? 'newChat.pendingQueue.pausedFooter' : 'newChat.pendingQueue.executionPausedFooter')}</span>
@@ -7330,12 +7702,14 @@ function CCAgentSessionContent({
     assistantAvatar: botAssistantAvatar,
     liveAssistantAvatar: botLiveAssistantAvatar,
     simplifiedBotConversation: Boolean(botChatIdentity),
+    foldsSilentTurns: isCompanionMainChat(botChatIdentity),
     botUnreadBoundaryAt: botChatIdentity ? botUnreadBoundaryAt : null,
-    onBotReadThrough: viewVisible ? onBotReadThrough : undefined,
+    onBotReadThrough: viewVisible && onBotReadThrough ? reportReadThrough : undefined,
     messages: timelineMessages,
     activeErrorClientId: bannerErrorClientId,
     retryErrorClientId,
     onRetryError: handleDismissedErrorRetry,
+    onViewBalance: canAccessBilling ? handleViewBalance : undefined,
     onReselectFailedModel: !isStreaming && !agentStatus.isRunning ? reselectFailedModel : undefined,
     showSavedPiInterruptedReplies,
     activeVoiceCallId,
@@ -7350,6 +7724,7 @@ function CCAgentSessionContent({
     historyClearedAtMs: session?.clearedAt ? Date.parse(session.clearedAt) : null,
     taskUpdates,
     subagentRunStatuses,
+    settledSubagentTurn,
     isSessionStreaming: isStreaming || pluginEngineBackgroundWork,
     isPlanTurnWorking,
     continuationTurnClientId,
@@ -7357,6 +7732,7 @@ function CCAgentSessionContent({
     onLoadMore: handleLoadMoreMessages,
     isLoadingMore: effectiveIsLoadingMore,
     hasMoreMessages: effectiveHasMoreMessages,
+    hasMoreLocalMessages: hasMoreMessages,
     historyWindowHasIsland,
     bottomPadding: overlayHeight,
     bottomCenterClearanceOffset,
@@ -7364,7 +7740,7 @@ function CCAgentSessionContent({
     getContentWidth: getMessageWidth,
     focusMessageClientId: focusedMessageTarget?.clientId ?? null,
     focusMessageRequestId: focusedMessageTarget?.requestId ?? 0,
-    onJumpToMessage: requestFocusMessage,
+    onJumpToMessage: locateFocusMessage,
     reopenAskClientId: interruptedAwaitingAskClientId,
     pendingQueueClientIds,
     pendingAskUserRequestIds,
@@ -7389,6 +7765,26 @@ function CCAgentSessionContent({
     </BotChatQuoteProvider>
     </OrcaTeamCardActionsContext.Provider>
   );
+
+  const allowReviewSend = ownsRoute && viewVisible && sessionId && session?.id === sessionId &&
+    session.workingDir && !readOnly && !isSharedTaskPeer(rightSidebarDeviceLinkDeviceId ?? '') &&
+    !remoteWritesBlocked && !remoteHandoffPreparing && !sessionHandoffPreparing && !awaitingSessionCreation &&
+    !worktreePreparing && !creationFailed && !deferredCreationSend && !activeQueueComposerEdit &&
+    !composerBlocked && !takeoverMask && !remoteMakeCards.blocked && !cindyMakeInputLocked &&
+    !shareSelectionActive && session.source !== 'review';
+  useReviewSender(sessionId ?? '', rightSidebarDeviceLinkDeviceId ?? null, allowReviewSend && session
+    ? async (text, current) => {
+      const device = rightSidebarDeviceLinkDeviceId ?? null;
+      const beforeEnqueue = async () => current() && (getStickySessionDeviceId(session.id) ?? null) === device;
+      if (!await beforeEnqueue()) return false;
+      return sendReviewMessage(!!device, receipt => handleSend(
+        text, session.model, session.effort as Effort, session.permissionMode as PermissionMode,
+        undefined, undefined, {
+          literalText: true, independent: true, slashCommandRanges: [], beforeEnqueue,
+          providerId: session.providerId, ...receipt,
+        },
+      ));
+    } : null);
 
   const quickSend = useMemo<SessionQuickSend>(() => ({
     send: async (text, options) => {
@@ -7569,7 +7965,7 @@ function CCAgentSessionContent({
 
         {remoteSync.suspectStall ? (
           <RemoteSessionBanner
-            status="suspect-stall"
+            status={remoteSync.appNotRunning ? 'app-not-running' : 'suspect-stall'}
             onResync={remoteSync.resync}
             onFinalize={remoteSync.forceFinalize}
           />
@@ -7586,7 +7982,9 @@ function CCAgentSessionContent({
                       ? 'degraded'
                       : remoteConn === 'reconnecting'
                         ? 'reconnecting'
-                        : 'sync-halted'
+                        : remoteSync.appNotRunning
+                          ? 'app-not-running'
+                          : 'sync-halted'
             }
             issue={remoteLinkIssue}
             onResync={remoteSync.resync}
@@ -7637,6 +8035,7 @@ function CCAgentSessionContent({
         <DiffPanelContainer
           className="wallpaper-message-viewport relative min-h-0 flex-1"
           data-plugin-ui-element="messages"
+          data-plugin-ui-selection-task={viewVisible && localTaskComposer ? confirmedSessionId : undefined}
         >
           {import.meta.env.DEV ? (
             <Profiler id="message-stream" onRender={onStreamProfile}>
@@ -7664,7 +8063,7 @@ function CCAgentSessionContent({
               className="mx-auto grid grid-cols-1 grid-rows-1 items-center"
               style={{ width: inputWidth }}
             >
-              {!pendingPlanReview ? (
+              {!planReviewVisible ? (
                 <SessionRunningStatusBar
                   key={sessionId}
                   liveSessionId={confirmedSessionId}
@@ -7698,7 +8097,7 @@ function CCAgentSessionContent({
                     remoteBackground.stopping
                   }
                   suppressDone={showLiveErrorBanner || showErrorTailBanner}
-                  suppressContent={Boolean(pendingPlanReview) || errorReason === 'unexecuted-tool-markup'}
+                  suppressContent={planReviewVisible || errorReason === 'unexecuted-tool-markup'}
                   viewVisible={viewVisible}
                   backgroundCommands={
                     sessionId && !backgroundModelActive && backgroundBashTasks.length > 0
@@ -7724,12 +8123,42 @@ function CCAgentSessionContent({
               </div>
             )}
 
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !botChatIdentity && !session?.agentDeviceId && (
+              <SessionRecapCard
+                sessionId={sessionId}
+                ownerKey={dataOwnerGeneration}
+                active={historyLoaded}
+                busy={(isStreaming || agentStatus.isRunning) && !pendingAskUser && !pendingPlanReview}
+                style={{ width: inputWidth }}
+              />
+            )}
+
             {viewVisible && session && !readOnlyProp && (
               <TaskMoveBanner session={session} style={{ width: inputWidth }} />
             )}
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
-              <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
+              <WorktreeCheckoutNotice
+                sessionId={sessionId}
+                style={{ width: inputWidth }}
+                canRequestCheckout={readOnlySnapshot && !pluginEngineTask &&
+                  (session?.agentKind === 'codex' || session?.agentKind === 'cc') &&
+                  !composerBlocked && !takeoverMask && !activeQueueComposerEdit && !cindyMakeInputLocked &&
+                  !shareSelectionActive && !isAgentBusy}
+              />
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeBaseStaleBanner
+                key={sessionId}
+                sessionId={sessionId}
+                busy={isStreaming || agentStatus.isRunning}
+                style={{ width: inputWidth }}
+              />
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeDependenciesBanner sessionId={sessionId} style={{ width: inputWidth }} />
             )}
 
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
@@ -7767,6 +8196,9 @@ function CCAgentSessionContent({
               style={{ width: inputWidth }}
               data-chat-composer-stack
             >
+              {viewVisible && !readOnly && sessionId && botChatIdentity?.canonicalChat === true ? (
+                <MainChatDecisionReminder key={sessionId} bot={botChatIdentity} sessionId={sessionId} />
+              ) : null}
               {!readOnly && sessionId && <McpAppPermissionPrompt sessionId={sessionId} floating />}
               {!hideRuntimeControls && !readOnly && !session?.remoteHostId && (
                 <PluginUiEnablePrompt key={`${sessionId}:${remoteDeviceId ?? agentDeviceId ?? 'local'}`} deviceId={remoteDeviceId ?? agentDeviceId ?? undefined} />
@@ -7786,12 +8218,13 @@ function CCAgentSessionContent({
                     pendingInputHandoff
                   )
                 }
-                placeholder={
+                placeholder={decisionSending ? null :
                   <div className="w-full rounded-xl border border-dashed border-[var(--cmd-palette-border)] bg-[hsl(var(--content-area))] px-4 py-3 text-center text-12 text-[var(--cmd-palette-item-meta)]">
                     {t('ccAgent.layout.waitForReply')}
                   </div>
                 }
               >
+                <div className={decisionSending ? 'hidden' : 'contents'}>
                 {isSharedTaskPeer(remoteDeviceId ?? '') &&
                 !pendingPlanReview && !pendingPermission && !pendingAskUser &&
                 (pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation) ? (
@@ -7801,7 +8234,9 @@ function CCAgentSessionContent({
                   </div>
                 ) : pendingPlanReview ? (
                   <PlanReviewCards
+                    key={sessionId}
                     pending={pendingPlanReview}
+                    onAnnotationsChange={setPlanReviewAnnotations}
                     viewerState={planViewerState}
                     workingDir={session?.workingDir ?? ''}
                     lastExpandedState={lastExpandedPlanViewerState}
@@ -7809,22 +8244,24 @@ function CCAgentSessionContent({
                     onPlanContentChange={updatePlanContent}
                     onCancel={cancelPlanReview}
                     onRespond={respondToPlanReview}
-                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions && !decisionSending}
+                    inputDeviceActionsEnabled={ownsHardwareTaskActions && !decisionSending}
                   />
                 ) : pendingPermission ? (
                   <PermissionPrompt
                     permission={pendingPermission}
                     allowPersistentGrant={!remoteDeviceId || (!isSharedTaskPeer(remoteDeviceId) && !isScopedPeer(remoteDeviceId))}
-                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions && !decisionSending}
+                    inputDeviceActionsEnabled={ownsHardwareTaskActions && !decisionSending}
                     companion={botChatIdentity}
                     onRespond={respondToPermission}
                   />
                 ) : pendingAskUser ? (
                   <AskUserQuestionPrompt
-                    keyboardShortcutsEnabled={ownsHardwareTaskActions}
-                    voiceBridge={voiceModeOpen && voiceQuestionVisible ? voiceQuestionBridge : undefined}
+                    keyboardShortcutsEnabled={ownsHardwareTaskActions && !decisionSending}
+                    voiceBridge={voiceModeOpen && voiceQuestionVisible && !decisionSending ? voiceQuestionBridge : undefined}
                     voiceShortcutPreferred={isOrcaLeadSessionView}
-                    hostVisible={viewVisible}
+                    hostVisible={viewVisible && !decisionSending}
                     allowImageAttachments={!remoteDeviceId && !session?.remoteHostId}
                     sessionId={sessionId}
                     workingDir={session?.workingDir ?? ''}
@@ -7833,7 +8270,7 @@ function CCAgentSessionContent({
                     pendingQuestions={pendingAskUserQueue}
                     onSelectQuestion={selectAskUserQuestion}
                     sourceContextTarget={pendingAskSourceTarget}
-                    onJumpToMessage={requestFocusMessage}
+                    onJumpToMessage={handleJumpToPendingAskSource}
                     onAnswer={answerUserQuestion}
                     viewerState={askUserViewerState}
                     onViewerStateChange={setAskUserViewerState}
@@ -7870,7 +8307,8 @@ function CCAgentSessionContent({
                     pending={pendingGhostGrantConfirm}
                     onRespond={respondToGhostGrantConfirm}
                     readOnly={readOnly}
-                    shortcutsEnabled={!readOnly && viewVisible && ownsHardwareTaskActions}
+                    sshTask={isRemoteSession}
+                    shortcutsEnabled={!readOnly && viewVisible && ownsHardwareTaskActions && !decisionSending}
                   />
                 ) : pendingInputHandoff && sessionId && !isSharedTaskPeer(remoteDeviceId ?? '') ? (
                   <InputHandoffCard
@@ -7884,8 +8322,12 @@ function CCAgentSessionContent({
                     key={pendingRemoteDesktopConfirmation.requestId}
                   />
                 ) : null}
+                </div>
               </InteractionPromptHost>
               </div>
+              {sessionId && !remoteDeviceId && !readOnly ? (
+                <RestoredQuestionsBar sessionId={sessionId} liveQuestionActive={Boolean(pendingAskUser || pendingPermission || pendingPlanReview)} />
+              ) : null}
               {!hideRuntimeControls && !isSharedTaskPeer(remoteDeviceId ?? '') && !session?.taskMove && <GoalIndicator sessionId={sessionId} />}
               {voiceSurfaceAvailable && sessionId ? (
                 <VoiceCallComposerSlot sessionId={sessionId} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />
@@ -7932,11 +8374,14 @@ function CCAgentSessionContent({
                   readModelGroupDevices={modelGroupsInTask && viewVisible && modelGroupsTaskDeviceId ? deviceTaskModelGroups.read : undefined}
                   key={takeoverPicker ? 'takeover-picker' : 'composer'}
                   modelPickerOnly={takeoverPicker}
-                  onModelPickerSelectionApplied={takeoverPicker ? handleModelPickerSelectionApplied : undefined}
+                  onModelPickerSelectionApplied={handleModelPickerSelectionApplied}
                   modelPickerRequest={sharedTaskRecovery.modelPickerRequest}
                   onModelPickerRequestConsumed={takeoverPicker ? undefined : sharedTaskRecovery.consumeModelPickerRequest}
                   onModelPickerIdleClose={takeoverPicker
-                    ? () => sharedTaskRecovery.consumeModelPickerRequest(sharedTaskRecovery.modelPickerRequest)
+                    ? (info) => {
+                        clearFailedModelPickerRecoveryIfIdle(info);
+                        sharedTaskRecovery.consumeModelPickerRequest(sharedTaskRecovery.modelPickerRequest);
+                      }
                     : handleModelPickerIdleClose}
                   topSlot={cindyMakeRecoveryId && session ? (
                     <CindyMakeEditingActions
@@ -8012,19 +8457,22 @@ function CCAgentSessionContent({
                   onWorkingDirChange={handleWorkingDirChange}
                   isStreaming={isStreaming}
                   isAgentBusy={isAgentBusy}
+                  isSendStarting={isSendStarting}
                   manualCompacting={agentStatus.isRunning && agentStatus.manualCompact === true}
                   onStop={handleStopSession}
                   pendingQueue={pendingQueue}
                   queuePaused={queuePaused}
                   queueHoldPerMessage={queueHoldPerMessage}
-                  sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend)}
-                  disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}
+                  sendBlocked={sessionHandoffPreparing || creationFailed || Boolean(deferredCreationSend) || queueComposerEditSaving}
+                  disabled={readOnly || remoteHandoffPreparing || session?.source === 'review' || queueComposerEditSaving}
                   settingsLocked={
                     readOnly || sessionHandoffPreparing || awaitingSessionCreation || creationFailed || session?.source === 'review' || Boolean(activeQueueComposerEdit)
                   }
                   queueEditingClientId={activeQueueComposerEdit?.clientId ?? null}
+                  queueEditSaving={queueComposerEditSaving}
                   onQueueEditSubmit={submitQueueComposerEdit}
                   onQueueEditCancel={cancelQueueComposerEdit}
+                  onEditLatestQueuedMessage={takeoverPicker ? undefined : editLatestQueuedMessage}
                   onQueueSteer={steerUnsupported || executionPaused ? undefined : steerQueuedMessage}
                   steeringQueueClientIds={steeringQueueClientIds}
                   completedReplyRevision={viewVisible && session?.id === sessionId && session?.lastTurnEndedAt
@@ -8276,7 +8724,7 @@ function CCAgentSessionContent({
                     </div>
                   )}
 
-                  <div className={cn('flex min-w-0 max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
+                  <div className={cn('flex max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
                     {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" {...statusTarget} />}
                     {session?.usedProjectContext && (
                       <Tip text={t('ccAgent.layout.projectContextLoaded')} side="top">
@@ -8293,6 +8741,7 @@ function CCAgentSessionContent({
                       && !(taskAccountDeviceId === remoteDeviceId && remoteSessionUnavailable)
                       && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
                       <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine, hostedForDeviceId])}
+                        visible={viewVisible}
                         engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
                         providerId={usageChipProviderId}
                         modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
@@ -8309,6 +8758,7 @@ function CCAgentSessionContent({
                     )}
                     {!pluginUsageKey && (!pluginEngineTask || agentSwitchIntent) && (
                       <TodaySpendChip
+                        visible={viewVisible}
                         vendorKey={normalizeDbAgentKind(displayAgentKind)}
                         modelId={agentSwitchIntent?.model ?? session?.model ?? null}
                         modelName={taskMixedModelName}
@@ -8326,11 +8776,17 @@ function CCAgentSessionContent({
                       />
                     )}
                     </>)}</TaskMixedBalanceScope>
+                    {contextCompactionPending && (
+                      <span role="status" className="shrink-0 text-12 text-muted-foreground">
+                        {t('ccAgent.sidebar.sessionMenu.compacting')}
+                      </span>
+                    )}
                     <ContextCapacityRing
                       visible={viewVisible}
                       reportedOnly={pluginEngineTask}
                       isRunning={agentStatus.isRunning}
                       sessionId={confirmedSessionId}
+                      useSavedTaskRoute={!agentSwitchIntent && !remoteDeviceId && !contextAgentDeviceId && !session?.remoteHostId}
                       providerId={agentSwitchIntent ? agentSwitchIntent.providerId : session?.providerId}
                       providers={providersContextValue}
                       agentDeviceId={contextAgentDeviceId}
@@ -8354,6 +8810,7 @@ function CCAgentSessionContent({
                       onCompact={
                         !readOnly &&
                         !compactWriteBlocked &&
+                        !contextCompactionPending &&
                         compactChannel !== null &&
                         !(compactChannel === 'compact-session' && !!session?.remoteHostId) &&
                         session != null &&
@@ -8411,6 +8868,7 @@ function CCAgentSessionContent({
             sessionId={confirmedSessionId}
             nativeSessionId={session?.sdkSessionId}
             refreshKey={agentStatus.isRunning}
+            viewVisible={viewVisible}
           >
             <TopRightChipStackProvider>{content}</TopRightChipStackProvider>
           </SessionSubscriptionAccountProvider>
@@ -8727,7 +9185,9 @@ export function RunningStatusBar({
           ? t('chat.backgroundActivity.bashWorkStatus', { count: backgroundBashWorkCount })
           : t('chat.backgroundActivity.bashServiceStatus', { count: backgroundBashOnlyCount })
         : backgroundPluginEngine
-          ? t('chat.backgroundActivity.pluginEngineStatus')
+          ? agentKind === 'acp' && resolveRunningIndicatorPhase({ status }) === 'background'
+            ? localizeAgentStatus(status, t)
+            : t('chat.backgroundActivity.pluginEngineStatus')
           : t('chat.backgroundActivity.status')
       : localizeAgentStatus(status, t));
   const backgroundServiceOnly =

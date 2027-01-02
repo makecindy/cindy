@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  closeMultiboxAutoUpdate,
   getMultiboxAutoUpdateStatePath,
   runMultiboxAutoUpdateCheck,
   startMultiboxAutoUpdate,
@@ -242,6 +243,54 @@ describe('multiboxAutoUpdate', () => {
     );
     expect(persisted.consecutiveFailures).toBe(0);
     expect(persisted.backoffUntil).toBeUndefined();
+  });
+
+  it('closing aborts the running update, waits for it, and leaves no state behind', async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const stopped = vi.fn();
+    startMultiboxAutoUpdate({
+      getStateDir: () => stateDir,
+      startupDelayMs: 0,
+      checkOptions: {
+        allowInTest: true,
+        env: {},
+        isBusy: () => false,
+        probeVersion: async () => ({ available: true, version: '0.1.14' }),
+        execGit: (_args, _cwd, opts) => new Promise((_resolve, reject) => {
+          opts!.signal!.addEventListener('abort', () => setImmediate(() => { stopped(); reject(new Error('aborted')); }));
+          started.resolve(opts!.signal!);
+        }),
+      },
+    });
+    await started.promise;
+    await closeMultiboxAutoUpdate();
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(await fs.readdir(stateDir)).toEqual([]);
+  });
+
+  it('closing lets a state write that already started finish, and a later start checks again', async () => {
+    const check = { allowInTest: true, env: {}, isBusy: () => false, probeVersion: async () => ({ available: false, version: null }) };
+    const renamed = Promise.withResolvers<void>();
+    const rename = fs.rename.bind(fs);
+    const renaming = vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
+      await renamed.promise;
+      await rename(...args);
+    });
+    try {
+      startMultiboxAutoUpdate({ getStateDir: () => stateDir, startupDelayMs: 0, checkOptions: check });
+      await vi.waitFor(() => expect(renaming).toHaveBeenCalled());
+      const closed = closeMultiboxAutoUpdate().then(() => fs.readdir(stateDir));
+      renamed.resolve();
+      const files = [path.basename(getMultiboxAutoUpdateStatePath(stateDir))];
+      expect(await closed).toEqual(files);
+      await fs.rm(getMultiboxAutoUpdateStatePath(stateDir));
+      const passed = Promise.withResolvers<void>();
+      startMultiboxAutoUpdate({ getStateDir: () => stateDir, startupDelayMs: 0, checkOptions: check, onPassComplete: () => passed.resolve() });
+      await passed.promise;
+      expect(await fs.readdir(stateDir)).toEqual(files);
+    } finally {
+      renaming.mockRestore();
+    }
   });
 
   it('runs the first periodic check on time after the startup check and resumes persisted cooldown accurately', async () => {

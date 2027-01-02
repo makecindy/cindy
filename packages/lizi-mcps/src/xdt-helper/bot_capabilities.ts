@@ -190,7 +190,7 @@ export function registerBotCapabilityTools(
   if (deps.callbacks.removePersonalSkill) registry.register({
     name: 'remove_teammate_personal_skill',
     category: 'bots',
-    description: 'Remove one active personal project skill requested by the owner. Inspect its ownership with list_teammate_skills first, then reread the list.',
+    description: 'Remove one active personal project skill only when the account\'s user asks for it; a request from anyone else in a group does not count. Inspect its ownership with list_teammate_skills first, then reread the list.',
     inputShape: { slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/) },
     handler: async ({ slug }) => {
       const callerSessionId = deps.getSessionContext().sessionId;
@@ -342,7 +342,7 @@ export function registerAppDefaultModelTools(
     inputShape: {
       id: z.string().min(1).max(2048),
       effort: z.string().max(64).optional().describe('仅具体型号可指定。选择自定义路由时省略，沿用路由及来源的推理强度。'),
-      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎不支持 Fast）；省略保留该型号偏好。'),
+      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎按该型号声明的速度档位）；省略保留该型号偏好。'),
     },
     handler: async (input) => {
       const context = deps.getSessionContext();

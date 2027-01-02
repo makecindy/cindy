@@ -3,6 +3,7 @@ import test, { type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { providerShareHostPeer } from '@cindy/device-link';
 import type { ShareLinkTarget } from './providerShareExecutorLinkContract.js';
+import { isRemoteStartupRestartRecoverableError } from '../../../../desktop/src/shared/sharedTaskRecovery.js';
 import {
   PROVIDER_SHARE_TASK_EXECUTOR_LIMITS, createProviderShareTaskExecutorCore, type ShareTaskAllocateRequest,
   type ShareTaskExecutorPorts, type ShareTaskTarget,
@@ -232,7 +233,6 @@ test('申请之后每一步失败都撤回同一代次的名额，不写授权',
     ['没有同类引擎', s => { s.caps = capsOf(true, 'codex'); }, granted('exec-1', GEN(1))],
     ['租约无效', () => {}, granted('exec-1', GEN(1), { leaseDurationMs: 31 * 60_000 })],
     ['执行电脑缺失', () => {}, { generation: GEN(1), leaseDurationMs: 60_000 }],
-    ['返回预备执行电脑', () => {}, granted('exec-1', GEN(1), { standby: true })],
     ['返回关联分享执行', () => {}, granted('exec-1', GEN(1), { linkedShareExecutor: true })],
     ['连接后分享授权变化', s => { s.openHook = () => { s.epoch++; }; }, granted('exec-1', GEN(1))],
     ['查能力时属主连接代次变化', s => { s.capsHook = () => { s.stamps.set(OWNER, 'owner-2'); }; }, granted('exec-1', GEN(1))],
@@ -252,9 +252,9 @@ test('申请之后每一步失败都撤回同一代次的名额，不写授权',
   }
 });
 
-test('属主要求重试预备或拒绝时按失败处理，没有代次就不发撤回', async t => {
-  for (const reply of [{ standbyRetry: true }, { canPrepareStandby: true }, null, { deviceId: 'exec-1', generation: 'nope' }]) {
-    await t.test(JSON.stringify(reply), async st => {
+test('属主要求重试预备或答复不可用时按失败处理，没有代次就不发撤回', async t => {
+  for (const reply of [{ standbyRetry: true }, { canPrepareStandby: true }, undefined, 'exec-1', { deviceId: 'exec-1', generation: 'nope' }]) {
+    await t.test(JSON.stringify(reply) ?? 'undefined', async st => {
       const { state, executor } = harness(st);
       state.replies.push(reply);
       await assert.rejects(executor.handoff('s1', TARGET, noop, new AbortController().signal, TASK), refused);
@@ -746,6 +746,17 @@ test('续租回包带 standby 时照常续上（对照桌面续租）', async t 
   assert.deepEqual(h.state.releases, []);
 });
 
+test('首次申请回包带 standby 时照常交接，不当作预备执行电脑拒绝', async t => {
+  const { state, executor } = harness(t);
+  state.replies.push(granted('exec-1', GEN(1), { standby: true, canPrepareStandby: true }));
+  await executor.handoff('s1', TARGET, noop, new AbortController().signal, TASK);
+  const grant = executor.authorization('s1', TARGET.memberKey);
+  assert.equal(grant?.executorDeviceId, 'exec-1');
+  assert.equal(grant?.generation, GEN(1));
+  grant!.assertCurrent();
+  assert.deepEqual(state.opened, [exec('exec-1')]);
+});
+
 test('续租回包结构不可用（关联分享执行）时结束租约并撤回新代次', async t => {
   const h = harness(t);
   const ends: string[] = [];
@@ -884,5 +895,279 @@ test('别的会话交接时，换链续租保留有效访问，但不保留已�
         assert.equal(ends.length, 1);
       }
     });
+  }
+});
+
+const NATIVE = 'native-1';
+const HISTORY = Object.freeze({ ...TASK, nativeSessionId: NATIVE });
+const run = (executor: ReturnType<typeof createProviderShareTaskExecutorCore>, task: object = HISTORY, check = noop, signal = new AbortController().signal) =>
+  executor.handoff('s1', TARGET, check, signal, task as typeof HISTORY);
+
+function historian(t: TestContext, answer: () => unknown = () => ({ deviceId: 'exec-1' })) {
+  const located: { peer: string; request: unknown; before: number }[] = [];
+  const h = harness(t, {
+    async locate(target, request, signal, beforeWrite) {
+      assert.equal(target.role, 'owner');
+      beforeWrite();
+      signal.throwIfAborted();
+      located.push({ peer: target.wirePeer, request, before: h.state.allocations.length });
+      await nextTurn();
+      return answer();
+    },
+  });
+  return { ...h, located };
+}
+
+test('有原生会话又没有租约时先问属主历史在哪台，再指定那台申请；没有历史或没声明的会话照旧直接申请', async t => {
+  const { state, executor, located } = historian(t);
+  state.replies.push(granted('exec-1', GEN(1)));
+  await run(executor);
+  assert.deepEqual(located, [{ peer: OWNER, request: { op: 'direct-locate', sessionId: 's1' }, before: 0 }]);
+  assert.deepEqual(state.allocations, [{ op: 'allocate', sessionId: 's1', agentKind: 'claude-code', model: 'model-a', preferredExecutorDeviceId: 'exec-1' }]);
+  assert.equal(executor.authorization('s1', TARGET.memberKey)?.historyChecked, true);
+  for (const [task, declared] of [[{ ...TASK, nativeSessionId: null }, true], [TASK, false]] as const) {
+    const fresh = historian(t);
+    fresh.state.replies.push(granted('exec-7', GEN(1)));
+    await run(fresh.executor, task);
+    assert.deepEqual([fresh.located, fresh.state.allocations[0]?.preferredExecutorDeviceId], [[], undefined]);
+    const grant = fresh.executor.authorization('s1', TARGET.memberKey)!;
+    assert.deepEqual([grant.executorDeviceId, grant.historyChecked === true], ['exec-7', declared]);
+  }
+});
+
+test('查到历史在一台、属主却给了另一台时按 history 拒绝并撤回新名额', async t => {
+  const { state, executor } = historian(t);
+  state.replies.push(granted('exec-9', GEN(1)));
+  await assert.rejects(run(executor), /RECOVERY_history\] \[SHARED_TASK_STAGE_allocation/);
+  assert.deepEqual([state.opened, state.releases.map(r => r.generation), executor.authorization('s1', TARGET.memberKey)], [[], [GEN(1)], null]);
+});
+
+test('属主不认这个请求、答复不可用或本机没有查询口时都拒绝，不申请名额', async t => {
+  const coded = (code: string, message: string) => () => { throw Object.assign(new Error(message), { code }); };
+  const cases: [string, () => unknown, RegExp][] = [
+    ['属主没有提供位置', coded('IPC_ERROR', '[REMOTE_AGENT_INVALID] location is only for shared users'), /RECOVERY_unsupported/],
+    ['属主版本太旧', coded('REMOTE_AGENT_PEER_TOO_OLD', '[REMOTE_AGENT_PEER_TOO_OLD] too old'), /RECOVERY_unsupported/],
+    ['对端版本太旧', coded('PEER_TOO_OLD', 'too old'), /RECOVERY_unsupported/],
+    ['通道不放行', coded('CHANNEL_NOT_ALLOWED', 'not offered'), /RECOVERY_unsupported/],
+    ['空答复', () => undefined, /RECOVERY_unknown/],
+    ['电脑不是文字', () => ({ deviceId: 7 }), /RECOVERY_unknown/],
+    ['电脑为空', () => ({ deviceId: '' }), /RECOVERY_unknown/],
+  ];
+  for (const [name, answer, expected] of cases) {
+    const { state, executor, located } = historian(t, answer);
+    await assert.rejects(run(executor), expected, name);
+    assert.deepEqual([located.length, state.allocations, state.releases, executor.authorization('s1', TARGET.memberKey)], [1, [], [], null], name);
+  }
+  const bare = harness(t);
+  await assert.rejects(run(bare.executor), /RECOVERY_unsupported/);
+  assert.deepEqual(bare.state.allocations, []);
+});
+
+test('查位置时断线、离线、超时按可重试报出，不说成历史丢失，也不申请名额；分享暂停或移除原样报出', async t => {
+  const cases: [string, string, string][] = [
+    ['NOT_CONNECTED', 'not connected', 'relay'], ['DEVICE_LINK_NOT_CONNECTED', 'not connected', 'relay'], ['LINK_NOT_OPEN', 'x', 'relay'],
+    ['LINK_CLOSED', 'x', 'relay'], ['PEER_RESET', 'x', 'relay'], ['DEVICE_OFFLINE', 'x', 'offline'], ['DEVICE_LINK_DEVICE_OFFLINE', 'x', 'offline'],
+    ['TIMEOUT', 'x', 'timeout'], ['INVOKE_TIMEOUT', 'x', 'timeout'], ['DEVICE_UNRESPONSIVE', 'x', 'timeout'],
+    ['IPC_ERROR', '[REMOTE_AGENT_OFFLINE] the computer is offline', 'offline'],
+    ['IPC_ERROR', '[REMOTE_AGENT_UNAVAILABLE] [NOT_CONNECTED] no link', 'relay'],
+    ['IPC_ERROR', '[REMOTE_AGENT_TIMEOUT] no answer', 'timeout'],
+  ];
+  for (const [code, message, reason] of cases) {
+    const { state, executor } = historian(t, () => { throw Object.assign(new Error(message), { code }); });
+    const failure = await run(executor).then(() => null, (error: Error) => error);
+    assert.match(failure!.message, new RegExp(`RECOVERY_${reason}\\] \\[SHARED_TASK_STAGE_owner`), `${code} ${message}`);
+    assert.equal(isRemoteStartupRestartRecoverableError(failure!.message), true, code);
+    assert.deepEqual([state.allocations, state.releases], [[], []], code);
+  }
+  const lost = historian(t, () => {
+    lost.state.stamps.set(OWNER, 'owner-2');
+    throw Object.assign(new Error('[PERMISSION_DENIED] Shared provider peer link lost'), { code: 'PERMISSION_DENIED' });
+  });
+  await assert.rejects(run(lost.executor), /RECOVERY_relay\] \[SHARED_TASK_STAGE_owner/);
+  const revoked = historian(t, () => { throw Object.assign(new Error('[ACCESS_REVOKED] revoked'), { code: 'ACCESS_REVOKED' }); });
+  await assert.rejects(run(revoked.executor), /RECOVERY_denied/);
+  const paused = historian(t, () => { throw new Error('[REMOTE_AGENT_SHARE_PAUSED] paused by the owner'); });
+  await assert.rejects(run(paused.executor), /^Error: \[REMOTE_AGENT_SHARE_PAUSED\]/);
+  assert.deepEqual([lost, revoked, paused].map(h => h.state.allocations), [[], [], []]);
+});
+
+test('查位置途中会话、分享、连接变了或被停下时，不带着旧结果去申请', async t => {
+  type Historian = ReturnType<typeof historian>;
+  const changes: Record<string, (h: Historian, stop: AbortController, session: { ok: boolean }) => void> = {
+    会话变了: (_h, _stop, session) => { session.ok = false; },
+    分享授权变了: h => { h.state.epoch++; },
+    分享不在了: h => { h.state.shared = false; },
+    属主链路重建: h => { h.state.stamps.set(OWNER, 'owner-2'); },
+    切了区: h => { h.state.same = false; },
+    本轮停止: (_h, stop) => { stop.abort(new Error('aborted turn')); },
+    名额被放弃: h => { void h.executor.release('s1', TARGET); },
+    执行器关闭: h => { void h.executor.dispose(); },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const session = { ok: true }, stop = new AbortController();
+    const h: Historian = historian(t, () => { change(h, stop, session); return { deviceId: 'exec-1' }; });
+    await assert.rejects(run(h.executor, HISTORY, () => { if (!session.ok) throw new Error('stale share session'); }, stop.signal), Error, name);
+    assert.deepEqual([h.located.length, h.state.allocations, h.executor.authorization('s1', TARGET.memberKey)], [1, [], null], name);
+  }
+});
+
+test('申请真正写出前再核一次会话：等待写出期间变了就不写', async t => {
+  let ok = true;
+  const written: string[] = [];
+  const h = harness(t, {
+    locate: async () => ({ deviceId: 'exec-1' }),
+    async allocate(_target, request, _signal, beforeWrite) {
+      ok = false;
+      await nextTurn();
+      beforeWrite!();
+      written.push(request.sessionId);
+      return granted('exec-1', GEN(1));
+    },
+  });
+  await assert.rejects(run(h.executor, HISTORY, () => { if (!ok) throw new Error('stale share session'); }), /stale share session/);
+  assert.deepEqual([written, h.executor.authorization('s1', TARGET.memberKey)], [[], null]);
+});
+
+test('沿用租约重新申请时，写出前会话变了就不写，原来的租约不动，等调用方撤回', async t => {
+  let ok = true, waiting = false;
+  const written: string[] = [];
+  const h = harness(t, {
+    async allocate(_target, request, _signal, beforeWrite) {
+      if (waiting) { ok = false; await nextTurn(); }
+      beforeWrite!();
+      written.push(request.sessionId);
+      return granted('exec-1', GEN(written.length));
+    },
+  });
+  const task = { ...TASK, nativeSessionId: null };
+  await run(h.executor, task);
+  waiting = true;
+  await assert.rejects(run(h.executor, task, () => { if (!ok) throw new Error('stale share session'); }), /stale share session/);
+  assert.deepEqual([written.length, h.executor.authorization('s1', TARGET.memberKey)?.generation, h.state.releases.length], [1, GEN(1), 0]);
+  await h.executor.release('s1', TARGET);
+  assert.deepEqual([h.executor.authorization('s1', TARGET.memberKey), h.state.releases.length], [null, 1]);
+});
+
+test('租约能不能证明历史：交接时核实过的，之后清空、换了原生会话都在这台上，照样沿用；没声明过的重新问属主', async t => {
+  const cases: [string, object, object, number, (string | undefined)[], number][] = [
+    ['在这份租约下新开的会话', { ...TASK, nativeSessionId: null }, HISTORY, 0, [undefined, 'exec-1'], 0],
+    ['同一个原生会话', HISTORY, HISTORY, 1, ['exec-1', 'exec-1'], 0],
+    ['清空后没有历史', HISTORY, { ...TASK, nativeSessionId: null }, 1, ['exec-1', 'exec-1'], 0],
+    ['在这份租约下换了原生会话', HISTORY, { ...TASK, nativeSessionId: 'native-2' }, 1, ['exec-1', 'exec-1'], 0],
+    ['交接时没有声明', TASK, HISTORY, 1, [undefined, 'exec-1'], 1],
+    ['换了模型', HISTORY, { ...HISTORY, model: 'model-b' }, 2, ['exec-1', 'exec-1'], 1],
+  ];
+  for (const [name, first, second, locates, preferred, releases] of cases) {
+    const { state, executor, located } = historian(t);
+    state.replies.push(granted('exec-1', GEN(1)), granted('exec-1', GEN(2)));
+    await run(executor, first);
+    await run(executor, second);
+    assert.deepEqual([located.length, state.allocations.map(a => a.preferredExecutorDeviceId), state.releases.length], [locates, preferred, releases], name);
+    assert.equal(executor.authorization('s1', TARGET.memberKey)?.historyChecked, true, name);
+  }
+});
+
+test('续租后授权仍带着交接时核实过历史的标记', async t => {
+  const { state, executor, advance, located } = historian(t);
+  state.replies.push(granted('exec-1', GEN(1)), granted('exec-1', GEN(2)));
+  await run(executor);
+  await advance(20 * 60_000);
+  const grant = executor.authorization('s1', TARGET.memberKey);
+  assert.deepEqual([grant?.generation, grant?.historyChecked, located.length], [GEN(2), true, 1]);
+});
+
+const onOwner = (harnessed: ReturnType<typeof harness>) => {
+  const grant = harnessed.executor.authorization('s1', TARGET.memberKey)!;
+  return [grant.runsOnOwner, grant.executorDeviceId, grant.executorPeer, grant.hostDeviceId, grant.phase, grant.expiresAt];
+};
+const OWNER_RUN = [true, HOST, OWNER, HOST, 'granted', Infinity];
+const FRESH = Object.freeze({ ...TASK, nativeSessionId: null });
+
+test('属主不另派电脑时在属主那台跑：不占名额、不续租、不到期、不撤回', async t => {
+  const h = harness(t);
+  h.state.replies.push(null);
+  await run(h.executor, FRESH);
+  const grant = h.executor.authorization('s1', TARGET.memberKey)!;
+  assert.deepEqual(onOwner(h), OWNER_RUN);
+  assert.equal(grant.historyChecked, true);
+  assert.deepEqual(h.state.allocations, [{ op: 'allocate', sessionId: 's1', agentKind: 'claude-code', model: 'model-a' }]);
+  assert.deepEqual([h.state.opened, h.state.probed, h.state.timers.size], [[], [], 0]);
+  await h.advance(24 * 60 * 60_000);
+  grant.assertCurrent();
+  assert.deepEqual([h.state.allocations.length, h.executor.authorization('s1', TARGET.memberKey)], [1, grant]);
+  await h.executor.release('s1', TARGET);
+  assert.deepEqual([h.state.releases, h.executor.authorization('s1', TARGET.memberKey)], [[], null]);
+  assert.throws(() => grant.assertCurrent(), refused);
+});
+
+test('属主没有把历史派到别处时，原会话直接在属主那台接着跑，不再申请', async t => {
+  const h = historian(t, () => null);
+  await run(h.executor);
+  assert.deepEqual([h.located.length, h.state.allocations, h.state.opened], [1, [], []]);
+  assert.deepEqual([onOwner(h), h.executor.authorization('s1', TARGET.memberKey)!.historyChecked], [OWNER_RUN, true]);
+});
+
+test('指定了历史所在的电脑，属主却不派时按失败处理，不改到属主那台', async t => {
+  const h = historian(t);
+  h.state.replies.push(null);
+  await assert.rejects(run(h.executor), refused);
+  assert.deepEqual([h.state.allocations[0]?.preferredExecutorDeviceId, h.executor.authorization('s1', TARGET.memberKey)], ['exec-1', null]);
+});
+
+test('在属主那台跑的任务，链路没变就一直沿用，链路重建后重新核对', async t => {
+  const h = historian(t, () => null);
+  h.state.replies.push(null);
+  await run(h.executor, FRESH);
+  const first = h.executor.authorization('s1', TARGET.memberKey)!;
+  for (const task of [HISTORY, FRESH]) await run(h.executor, task);
+  assert.equal(h.executor.authorization('s1', TARGET.memberKey), first);
+  assert.deepEqual([h.state.allocations.length, h.located.length, h.state.ownerConnects], [1, 0, 1]);
+
+  h.state.stamps.set(OWNER, 'owner-2');
+  assert.throws(() => first.assertCurrent(), refused);
+  assert.equal(h.executor.authorization('s1', TARGET.memberKey), null);
+  await run(h.executor);
+  assert.deepEqual(onOwner(h), OWNER_RUN);
+  assert.deepEqual([h.state.allocations.length, h.located.length, h.state.releases], [1, 1, []]);
+});
+
+test('在属主那台跑的任务，分享撤回、断线、换模型或关闭时结束，都不向属主撤回名额', async t => {
+  const changes: [string, (h: ReturnType<typeof harness>) => Promise<unknown>][] = [
+    ['分享撤回', h => { h.state.epoch++; return h.invalidate(); }],
+    ['断线', h => { h.state.stamps.set(OWNER, null); return h.invalidate(); }],
+    ['切了区', h => { h.state.same = false; return h.invalidate(); }],
+    ['换模型', h => { h.state.replies.push(granted('exec-1', GEN(1))); return run(h.executor, { ...FRESH, model: 'model-b' }); }],
+    ['关闭', h => h.executor.dispose()],
+  ];
+  for (const [name, change] of changes) {
+    const h = harness(t);
+    const ends: string[] = [];
+    h.executor.onEnded(id => { ends.push(id); });
+    h.state.replies.push(null);
+    await run(h.executor, FRESH);
+    const grant = h.executor.authorization('s1', TARGET.memberKey)!;
+    await change(h);
+    assert.throws(() => grant.assertCurrent(), refused, name);
+    assert.deepEqual([ends, h.state.releases], [['s1'], []], name);
+  }
+});
+
+test('答复在属主那台跑的途中会话、分享、链路变了或被停下时，不写授权', async t => {
+  const changes: Record<string, (h: ReturnType<typeof harness>, stop: AbortController, session: { ok: boolean }) => void> = {
+    会话变了: (_h, _stop, session) => { session.ok = false; },
+    分享撤回: h => { h.state.epoch++; },
+    链路重建: h => { h.state.stamps.set(OWNER, 'owner-2'); },
+    本轮停止: (_h, stop) => { stop.abort(new Error('aborted turn')); },
+    名额被放弃: h => { void h.executor.release('s1', TARGET); },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    for (const [task, answers] of [[FRESH, false], [HISTORY, true]] as const) {
+      const session = { ok: true }, stop = new AbortController();
+      const answer = () => { change(h, stop, session); return null; };
+      const h: ReturnType<typeof harness> = answers ? historian(t, answer) : harness(t);
+      if (!answers) h.state.replies.push(async () => answer());
+      await assert.rejects(run(h.executor, task, () => { if (!session.ok) throw new Error('stale share session'); }, stop.signal), Error, name);
+      assert.deepEqual([h.executor.authorization('s1', TARGET.memberKey), h.state.releases], [null, []], name);
+    }
   }
 });

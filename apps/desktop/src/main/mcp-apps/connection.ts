@@ -113,7 +113,9 @@ function diagnosticFromInitializeFailure(
   recordedStatus: number | undefined,
   recordedHasAuthChallenge: boolean,
   networkFailed: boolean,
+  authorizationFailed: boolean,
 ): McpAppInitializeDiagnostic | undefined {
+  if (authorizationFailed) return { category: 'unauthorized', hasAuthChallenge: false };
   const errorCode =
     error instanceof StreamableHTTPError || error instanceof SseError ? error.code : undefined;
   if (errorCode !== undefined && Number.isInteger(errorCode)) {
@@ -227,21 +229,32 @@ export class AppConnection {
   async authorize(): Promise<void> {
     const { oauth, url, plugin, headers } = this.config;
     if (!oauth || plugin || hasAuthorizationHeader(headers)) throw new Error('MCP_OAUTH_UNAVAILABLE');
+    const signal = oauth.signal?.();
+    signal?.throwIfAborted();
+    oauth.assertCurrent?.();
     let canRetryAfterGrantCleared = !this.challenge && Boolean(oauth.read());
     while (!this.challenge) {
       try {
-        const client = await this.getClient();
+        const client = await this.getClient(signal);
         await client.close();
+        signal?.throwIfAborted();
+        oauth.assertCurrent?.();
         const probe = new AppConnection({ ...this.config, oauth: { ...oauth, read: () => '' } });
         try {
-          await probe.getClient();
-        } catch {
+          await probe.getClient(signal);
+        } catch (error) {
+          if (signal?.aborted || (error instanceof Error && (error.message === 'MCP_OAUTH_CHANGED' || error.message === 'MCP_OAUTH_STOPPED'))) {
+            throw error;
+          }
           this.challenge = probe.challenge;
         } finally {
           await probe.close();
         }
         if (!this.challenge) throw new Error('MCP_OAUTH_UNAVAILABLE');
-      } catch {
+      } catch (error) {
+        if (signal?.aborted || (error instanceof Error && (error.message === 'MCP_OAUTH_CHANGED' || error.message === 'MCP_OAUTH_STOPPED'))) {
+          throw error;
+        }
         if (this.challenge) break;
         if (!canRetryAfterGrantCleared || oauth.read()) throw new Error('MCP_OAUTH_UNAVAILABLE');
         canRetryAfterGrantCleared = false;
@@ -250,7 +263,9 @@ export class AppConnection {
     const challenge = this.challenge;
     this.challenge = undefined;
     await oauth.login(new URL(url), oauth, challenge);
-    await this.getClient();
+    signal?.throwIfAborted();
+    oauth.assertCurrent?.();
+    await this.getClient(signal);
   }
 
   async getClient(signal?: AbortSignal): Promise<Client> {
@@ -265,6 +280,7 @@ export class AppConnection {
       let initializeHttpStatus: number | undefined;
       let initializeHasAuthChallenge = false;
       let initializeNetworkFailed = false;
+      let initializeAuthorizationFailed = false;
       let initializePending = true;
       let bearerChallenge = false;
       const trackedFetch: FetchLike = async (input, init) => {
@@ -281,10 +297,11 @@ export class AppConnection {
               initializeHttpStatus = response.status;
               const challenge = response.headers.get('www-authenticate');
               initializeHasAuthChallenge = challenge !== null;
-              bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '');
+              bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '') && Boolean(oauth);
             } else {
               initializeHttpStatus = undefined;
               initializeHasAuthChallenge = false;
+              initializeAuthorizationFailed = false;
             }
             initializeNetworkFailed = false;
           }
@@ -293,7 +310,12 @@ export class AppConnection {
           if (initializePending) {
             initializeHttpStatus = undefined;
             initializeHasAuthChallenge = false;
-            initializeNetworkFailed = true;
+            initializeAuthorizationFailed =
+              error instanceof Error &&
+              (error.message === 'MCP_OAUTH_REQUIRED' || error.message === 'MCP_OAUTH_INVALID');
+            initializeNetworkFailed = !initializeAuthorizationFailed && !(
+              error instanceof Error && (error.message === 'MCP_OAUTH_STOPPED' || error.message === 'MCP_OAUTH_CHANGED')
+            );
           }
           throw error;
         }
@@ -304,8 +326,11 @@ export class AppConnection {
               requestInit,
               fetch: trackedFetch,
               eventSourceInit: {
-                fetch: (input, init) =>
-                  trackedFetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
+                fetch: (input, init) => {
+                  const headers = new Headers(this.config.headers);
+                  new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
+                  return trackedFetch(input, { ...init, headers });
+                },
               },
             })
           : new StreamableHTTPClientTransport(url!, { requestInit, fetch: trackedFetch });
@@ -352,6 +377,7 @@ export class AppConnection {
             initializeHttpStatus,
             initializeHasAuthChallenge,
             initializeNetworkFailed,
+            initializeAuthorizationFailed,
           );
           if (diagnostic) initializeDiagnostics.set(error, diagnostic);
           if (diagnostic?.httpStatus === 401 && diagnostic.hasAuthChallenge && bearerChallenge)

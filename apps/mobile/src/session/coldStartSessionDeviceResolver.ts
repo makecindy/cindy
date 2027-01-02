@@ -1,5 +1,6 @@
 import { toDeviceListItems } from '@cindy/maker-shared/device-list';
 import { isRetryableDeviceDirectoryError } from '@/device-link/deviceDirectoryRetry';
+import { appNotRunningI18nKey, type AppNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import { retryRemoteSyncRead, waitForRemoteSync } from '@/device-link/remoteSyncTask';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
@@ -18,7 +19,12 @@ export function isSessionDeniedError(error: unknown): boolean {
 
 type Candidate = { deviceId: string; deviceName: string };
 type Match = Candidate & { status: 'found'; session: RemoteSession };
-type Resolution = Match | { status: 'missing' | 'waiting' | 'failed' };
+type Resolution = Match | { status: 'missing' } | { status: 'waiting' } | { status: 'failed'; errorKey?: AppNotRunningI18nKey | null };
+
+function failedResolution(outcomes: readonly Resolution[]): Resolution {
+  const errorKeys = outcomes.map((outcome) => outcome.status === 'failed' ? outcome.errorKey : null);
+  return { status: 'failed', errorKey: errorKeys.every(Boolean) ? errorKeys[0] : null };
+}
 type Discovery = Pick<DeviceLinkContextValue, 'readDeviceList' | 'getPresenceAvailability' | 'openLink' | 'invoke'> & {
   sessionId: string;
   userId: string;
@@ -72,19 +78,26 @@ async function probeDevice(
   };
   signal.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(abort, SESSION_DEVICE_PROBE_TIMEOUT_MS);
+  let errorKey: AppNotRunningI18nKey | null = null;
   try {
     const session = await retryRemoteSyncRead({ signal: controller.signal, isStale }, async () => {
-      assertCurrent();
-      await openLink(deviceId);
-      assertCurrent();
-      return invoke<RemoteSession | null>(deviceId, 'local-db:sessions:get', [sessionId], { preSend: assertCurrent });
+      errorKey = null;
+      try {
+        assertCurrent();
+        await openLink(deviceId);
+        assertCurrent();
+        return await invoke<RemoteSession | null>(deviceId, 'local-db:sessions:get', [sessionId], { preSend: assertCurrent });
+      } catch (error) {
+        errorKey = appNotRunningI18nKey(error);
+        throw error;
+      }
     });
     assertCurrent();
     if (session === null) return { status: 'missing' };
     if (session?.id !== sessionId) return { status: 'failed' };
     return { status: 'found', deviceId, deviceName, session };
   } catch (error) {
-    return { status: revoked() || isSessionDeniedError(error) ? 'missing' : 'failed' };
+    return revoked() || isSessionDeniedError(error) ? { status: 'missing' } : { status: 'failed', errorKey };
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
@@ -98,6 +111,7 @@ export async function resolveColdStartSessionDevice(request: Discovery): Promise
   const unavailable = (id: string) => getPresenceAvailability(id) === false || unresponsiveDevicesStore.has(id);
   const tried = new Set<string>();
   let failed = false;
+  const outcomes: Resolution[] = [];
   const cached = await waitForRemoteSync(signal, () => findCachedHomeSession(userId, sessionId, scopeKey)).catch(() => null);
   if (cancelled()) return { status: 'waiting' };
   const cachedUnavailable = !!cached?.deviceId && !revokedDevicesStore.has(cached.deviceId) && unavailable(cached.deviceId);
@@ -106,18 +120,19 @@ export async function resolveColdStartSessionDevice(request: Discovery): Promise
     const result = await probeDevice(request, cached, signal);
     if (cancelled()) return { status: 'waiting' };
     if (result.status === 'found') return result;
+    outcomes.push(result);
     failed = result.status === 'failed';
   }
 
   for await (const roster of readSessionDirectories(request)) {
     if (cancelled()) return { status: 'waiting' };
-    const result = await probeDirectory(request, roster, tried, unavailable);
+    const result = await probeDirectory(request, roster, tried, unavailable, outcomes);
     if (cancelled()) return { status: 'waiting' };
     if (result.status === 'found') return result;
     if (result.status === 'failed') failed = true;
     if (!roster.stale && !roster.partial) {
       if (cachedUnavailable || result.status === 'waiting') return { status: 'waiting' };
-      return { status: failed ? 'failed' : 'missing' };
+      return failed ? failedResolution(outcomes) : { status: 'missing' };
     }
   }
   return { status: 'waiting' };
@@ -128,6 +143,7 @@ async function probeDirectory(
   roster: Awaited<ReturnType<Discovery['readDeviceList']>>,
   tried: Set<string>,
   unavailable: (id: string) => boolean,
+  outcomes: Resolution[],
 ): Promise<Resolution> {
   const { signal, isStale, scopeKey } = request;
   const cancelled = () => signal.aborted || isStale();
@@ -164,6 +180,7 @@ async function probeDirectory(
         stop();
         return result;
       }
+      outcomes.push(result);
       if (result.status === 'failed') failed = true;
     }
   };

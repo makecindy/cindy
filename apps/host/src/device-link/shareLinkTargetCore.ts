@@ -9,7 +9,7 @@ export const SHARE_LINK_TARGET_NOTES = {
 } as const;
 
 export const SHARE_OWNER_CONVERSATION_OPS: ReadonlySet<string> = new Set(['open', 'call', 'poll', 'push', 'reply', 'close', 'upload']);
-export const SHARE_OWNER_LINK_OPS: ReadonlySet<string> = new Set(['caps', 'allocate', 'direct-release']);
+export const SHARE_OWNER_LINK_OPS: ReadonlySet<string> = new Set(['caps', 'direct-locate', 'allocate', 'direct-release']);
 export const SHARE_PENDING_EXECUTOR_OPS: ReadonlySet<string> = new Set(['caps']);
 export const SHARE_GRANTED_EXECUTOR_OPS: ReadonlySet<string> = new Set(['caps', 'open', 'call', 'poll', 'push', 'reply', 'close', 'upload']);
 

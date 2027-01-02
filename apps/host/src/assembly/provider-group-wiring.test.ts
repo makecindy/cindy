@@ -24,8 +24,10 @@ import type { ProviderGroupView } from '../../../desktop/src/shared/providerGrou
 import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
+import { createHostSubscriptionFastPolicies } from '../agent/codex-runtime.js';
 import { createProfileHoldNotifier } from '../agent/profile-hold.js';
 import { createProviderGroupWriterSlot } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
+import { hostProviderGroupOpenAiAccounts } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
 import { createHostShareAccess, type ScopedShareRuntime } from '../agent/wave4/providerShareAccessCore.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
@@ -36,7 +38,8 @@ import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { hostProviderGroupInputs, type ProviderGroupInputServices } from './provider-group-inputs.js';
 import { createHostGroupStorage } from './provider-group-storage.js';
-import { wireProviderGroup, type ProviderGroupWiringServices, type ProviderGroupWiringSources } from './provider-group-wiring.js';
+import { wireProviderGroupServices, type ProviderGroupWiringServices, type ProviderGroupWiringSources } from './provider-group-wiring.js';
+import { quietFastPolicies } from '../test-support/quiet-fast-policies.js';
 
 const entry: HostIpcEntry = { ...PROVIDER_GROUP_COMMAND_IPC, nativeOnly: true, documentScope: 'connection' };
 const claude = (): ProviderView => ({
@@ -168,9 +171,9 @@ async function fixture(t: TestContext, options: Pick<ProviderGroupWiringSources,
   const holds = createProfileHoldNotifier();
   const owner = getActiveDataOwnerPushStamp;
   const controllers = createHostConfirmations({ current: () => !!owner().dataOwnerId });
-  const codexRuntime = (n: number) => ({ fastPolicies: { notifySubscriptionFastPolicyChanged: async () => { state.effects.push('fast policy ' + n); } } });
+  const fastPolicies = (n: number) => ({ notifySubscriptionFastPolicyChanged: async () => { state.effects.push('fast policy ' + n); } });
   const hosts = {
-    usage: null as ReturnType<typeof usageService> | null, codex: codexRuntime(1) as ReturnType<typeof codexRuntime> | null,
+    usage: null as ReturnType<typeof usageService> | null, fast: fastPolicies(1),
     config: { readKey: () => null } as ProviderGroupWiringServices['providerConfig'],
     graph: null as ProviderGroupWiringServices['agentGraph'], queued: new Set<string>(),
   };
@@ -188,7 +191,9 @@ async function fixture(t: TestContext, options: Pick<ProviderGroupWiringSources,
         snapshot: () => refused('snapshot'),
         reads: { changeSequence: () => generation, resolveWhenReady: async () => refused('resolve') },
       },
-      shareDirectory: { captureShareGuestAccess: () => refused('share'), readCatalog: async () => refused('share') },
+      shareDirectory: {
+        captureShareGuestAccess: () => refused('share'), readCatalog: async () => refused('share'), readModelSource: async () => refused('share'),
+      },
       owned: { loaded: () => [], onChanged: () => () => {} },
     };
     return runtime;
@@ -263,10 +268,10 @@ async function fixture(t: TestContext, options: Pick<ProviderGroupWiringSources,
     share,
     cutover,
     hostUsageService: () => hosts.usage as unknown as ReturnType<ProviderGroupWiringSources['hostUsageService']>,
-    codexRuntime: () => hosts.codex,
+    fastPolicies: () => hosts.fast,
     ...options,
   };
-  const wired = wireProviderGroup(services, group);
+  const wired = wireProviderGroupServices(services, group);
   cleanup.after(() => wired.close());
 
   const route = createHostIpcRoute({
@@ -318,7 +323,7 @@ async function fixture(t: TestContext, options: Pick<ProviderGroupWiringSources,
   const groupsFile = () => ownerScopedUserDataPath('provider-group-prefs.json');
   const files = [groupsFile(), ownerScopedUserDataPath('provider-group-fast-policy.json'), ownerScopedUserDataPath('provider-group-bindings.json')];
   return {
-    open, state, link, writer, storage, wired, holds, useDb, shareRuntime, swapShareRuntime, hosts, codexRuntime,
+    open, state, link, writer, storage, wired, holds, useDb, shareRuntime, swapShareRuntime, hosts, fastPolicies, services,
     exec: (sql: string) => db!.exec(sql),
     clearDb: () => clearCurrentDbClient(),
     snapshot: () => files.map(file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)),
@@ -570,9 +575,24 @@ test('an owner that cannot open leaves the writer free, reports it, and the next
   assert.equal(f.writer.policy(), null);
 });
 
-test('with no codex runtime the group saves and reads Claude groups under one owner and only skips the fast policy notice, and codex arriving later hands the owner over', async t => {
+test('on a computer without Codex, turning Fast off in a group stops it in a running task before the save returns', async t => {
+  const f = await fixture(t), task = 'running-task';
+  const { policies } = createHostSubscriptionFastPolicies(f.storage);
+  f.hosts.fast = policies as unknown as typeof f.hosts.fast;
+  const w = await f.open();
+  await w.invoke(save);
+  await f.storage.bindings.writeProviderGroupBinding(task, { providerId: 'anthropic', memberKey: 'local' });
+  const running = policies.createSubscriptionFastPolicy(task, () => 'anthropic');
+  t.mock.method(globalThis, 'setInterval', () => ({ unref() {} }), { times: 1 });
+  const told: boolean[] = [];
+  t.after(running.subscribe(async () => { told.push(running.isAllowed()); }));
+  assert.equal(running.isAllowed(), true);
+  await w.invoke({ ...save, config: { ...config, allowFast: false } });
+  assert.deepEqual(told, [false]);
+});
+
+test('a group saves and reads Claude groups under one owner without Codex, and Codex arriving later hands the owner and the Fast notice over', async t => {
   const f = await fixture(t);
-  f.hosts.codex = null;
   const w = await f.open();
   await w.invoke(save);
   const first = f.wired.providerGroupCommand(), firstWriter = f.writer.policy();
@@ -582,9 +602,10 @@ test('with no codex runtime the group saves and reads Claude groups under one ow
   assert.equal(f.storage.groups.readProviderGroup('anthropic')?.autoSwitch, false);
   assert.equal(f.wired.providerGroupCommand(), first);
   assert.equal(f.writer.policy(), firstWriter);
-  assert.deepEqual(f.state.effects.filter(effect => effect.startsWith('fast policy')), []);
+  assert.deepEqual([...new Set(f.state.effects.filter(effect => effect.startsWith('fast policy')))], ['fast policy 1']);
 
-  f.hosts.codex = f.codexRuntime(2);
+  f.state.effects.length = 0;
+  f.hosts.fast = f.fastPolicies(2);
   assert.equal(f.wired.providerGroupCommand(), null);
   assert.throws(() => firstWriter.check(), /PRECONDITION_FAILED\] Provider group owner retired/);
   await f.drained();
@@ -701,7 +722,7 @@ test('the assembled group inputs count a turn as running while the session runs 
     agentGraph: { maker: { getSession: (id: string) => ({ isTurnRunning: () => live.has(id) }) } },
     inputQueue: { isTurnRunning: (id: string) => running.has(id), isTurnRecovering: (id: string) => recovering.has(id) },
   } as unknown as ProviderGroupInputServices;
-  const owner = hostProviderGroupInputs(services, { hostUsageService: () => null, codexRuntime: () => null }, { readProviderGroupBinding: () => null })
+  const owner = hostProviderGroupInputs(services, { hostUsageService: () => null, fastPolicies: () => quietFastPolicies }, { readProviderGroupBinding: () => null })
     .open({ live: () => true, stamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 }, link: null });
   assert.deepEqual(['live', 'queued', 'recovering', 'idle'].map(id => owner.session.isTurnRunning(id)), [true, true, true, false]);
 });
@@ -730,4 +751,21 @@ test('get shows a local member running the Host turns by saved or implicit provi
   assert.equal(await runningOf(), 2);
   f.hosts.queued.delete('b2');
   assert.equal(await runningOf(), 1);
+});
+
+test('group API key reads come from the OpenAI accounts of the live bundle: one instance while it lives, none while the profile is held, a new one with the next bundle and none after closing', async t => {
+  const f = await fixture(t), w = await f.open();
+  await w.invoke(save);
+  const first = hostProviderGroupOpenAiAccounts(f.services);
+  assert.ok(first, 'the live bundle hands out its OpenAI account reads');
+  assert.equal(hostProviderGroupOpenAiAccounts(f.services), first, 'every read reaches the same instance');
+  f.hold();
+  assert.equal(hostProviderGroupOpenAiAccounts(f.services), null, 'a held profile has no bundle and so no reads');
+  f.unhold();
+  await f.drained();
+  await w.invoke(saveOff);
+  const second = hostProviderGroupOpenAiAccounts(f.services);
+  assert.ok(second && second !== first, 'the next bundle has its own instance');
+  await f.wired.close();
+  assert.equal(hostProviderGroupOpenAiAccounts(f.services), null, 'closing the wiring drops the reads');
 });

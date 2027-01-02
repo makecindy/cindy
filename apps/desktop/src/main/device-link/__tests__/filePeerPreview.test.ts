@@ -28,7 +28,7 @@ vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'preview-owner:0',
 }));
 vi.mock('../mediaTransfer.desktop', () => ({ removeRemote: vi.fn() }));
-vi.mock('../mediaFetch', () => ({ resolveAuthorizedMedia: mock.resolve }));
+vi.mock('../mediaFetch.desktop', () => ({ resolveAuthorizedMedia: mock.resolve }));
 vi.mock('../settings-store.desktop', () => ({ readDeviceLinkSettings: () => mock.settings }));
 vi.mock('../broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => mock.currentOwner,
@@ -482,6 +482,19 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     expect(cache.size()).toBe(0);
     expect(cache.bytes()).toBe(0);
     cache.clear();
+  });
+
+  it('expires preview cache entries on TTL when the wall clock moves backward', async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = createImagePreviewCache({ ttlMs: 5_000 });
+      expect(cache.set('a', Buffer.alloc(4, 1))).toBe(true);
+      vi.setSystemTime(Date.now() - 30 * 86_400_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(cache.size()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('serves videoCompat mp4 chunks and ranges over filePeer even when transcoded MP4 is larger than original WebM maxBytes', async () => {

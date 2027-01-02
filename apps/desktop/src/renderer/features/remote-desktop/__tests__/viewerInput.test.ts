@@ -1103,6 +1103,19 @@ it('coalesces a wheel burst on the input tick and flushes it before a button edg
     { kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 },
   ]);
 });
+it('keeps wheel reversal order and distance within one flush even at the per-event limit', () => {
+  for (const deltaY of [1800, 400, -120, -80, 200]) {
+    stage.dispatchEvent(new WheelEvent('wheel', { clientX: 500, clientY: 352, deltaY, bubbles: true, cancelable: true }));
+  }
+  vi.advanceTimersByTime(33);
+  expect(messages.filter(m => m.type === 'input')).toHaveLength(1);
+  expect(events().filter(e => e.kind === 'scroll')).toEqual([
+    { kind: 'scroll', dx: 0, dy: 1800 },
+    { kind: 'scroll', dx: 0, dy: 400 },
+    { kind: 'scroll', dx: 0, dy: -200 },
+    { kind: 'scroll', dx: 0, dy: 200 },
+  ]);
+});
 it('continues input over relay after the input channel closes without replacing video', async () => {
   const channel = {
     readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn(),
@@ -1427,6 +1440,26 @@ it('commits local IME text once, reports live composition preedit, and restores 
   viewer.receive({ type: 'inputMode', localIme: false });
   expect(document.activeElement).toBe(stage);
 });
+it.each([false, true])('keeps CapsLock local while desktop local IME is enabled (macKeyboard=%s)', (macKeyboard) => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    extendedKeys: true, macKeyboard });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  viewer.receive({ type: 'inputMode', localIme: true });
+  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
+  expect(document.activeElement).toBe(input);
+  messages = [];
+  const down = new KeyboardEvent('keydown', { code: 'CapsLock', key: 'CapsLock', bubbles: true, cancelable: true });
+  input.dispatchEvent(down);
+  const up = new KeyboardEvent('keyup', { code: 'CapsLock', key: 'CapsLock', bubbles: true, cancelable: true });
+  input.dispatchEvent(up);
+  vi.advanceTimersByTime(40);
+  expect(down.defaultPrevented).toBe(false);
+  expect(up.defaultPrevented).toBe(false);
+  expect(events().filter((e) => e.kind === 'key' && e.code === 'CapsLock')).toEqual([]);
+});
+
 it('releases held buttons on window blur and disposal removes all timers', () => {
   pointer('pointerdown');
   window.dispatchEvent(new Event('blur'));

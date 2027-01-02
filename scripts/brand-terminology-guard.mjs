@@ -24,7 +24,6 @@ const FORBIDDEN_RELATIONSHIP_TERMS = [
 ];
 
 const RELATIONSHIP_RULE_DOCS = new Set([
-  'AGENTS.md',
   'docs/product-rules/core-product-principles.md',
   'docs/design-rules/DESIGN.md',
   'docs/dev-rules/maker-core-and-agent-behavior.md',
@@ -82,6 +81,18 @@ const INTERACTIVE_VIEW_RULE_CITATION_RE = new RegExp(
 
 const PACKAGED_PARTNER_MANIFEST_RE = /^apps\/desktop\/resources\/bot-packages\/[^/]+\/[^/]+\/manifest\.json$/;
 const RUNTIME_PROMPT_OWNER_RE = /\b(?:your|my)\s+(?:owner\b|master\b(?!\s+(?:keys?|branch(?:es)?)\b))/i;
+const MODEL_TEXT_SOURCE_RE = new RegExp([
+  '^packages/lizi-mcps/src/',
+  '^packages/maker-core/src/memory/',
+  '^packages/maker-shared/src/executionPolicy\\.ts$',
+  '^apps/desktop/src/main/(?:mcp-integrations|input-handoff|session-share)/',
+  '^apps/desktop/src/main/maker-host/(?:[^/]*prompt[^/]*|auto-permission-reviewer\\.ts)$',
+  '^apps/desktop/src/main/maker-ipc/(?:botProjectTemplate|taskActionAuthorization)\\.ts$',
+  '^apps/desktop/resources/(?:system-skills|bot-packages)/',
+  '^deploy/linux-desktop/runtime-skills/',
+].join('|'));
+const UNQUALIFIED_OWNER_RE = /\bthe\s+owner\b(?!-)|^\W*owner\\?'s\b/i;
+const UNQUALIFIED_OWNER_REPLACEMENT = 'the user, or the task owner when guests are involved';
 const ENGLISH_RELATIONSHIP_RULE = {
   re: RUNTIME_PROMPT_OWNER_RE,
   replacement: 'the user / user (or person name directly)',
@@ -276,6 +287,15 @@ for (const file of files) {
               location: `${index + 1}`,
               term: match[0],
               replacement: ENGLISH_RELATIONSHIP_RULE.replacement,
+            });
+          }
+          const unqualified = MODEL_TEXT_SOURCE_RE.test(file) && line.match(UNQUALIFIED_OWNER_RE);
+          if (unqualified) {
+            relationshipViolations.push({
+              file,
+              location: `${index + 1}`,
+              term: unqualified[0].trim(),
+              replacement: UNQUALIFIED_OWNER_REPLACEMENT,
             });
           }
         }

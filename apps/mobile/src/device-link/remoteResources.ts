@@ -1,6 +1,7 @@
 import { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
 export { isRemoteResourcesUnsupported } from './remoteResourcesUnsupported';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import { normalizeUnreadCount } from './unreadCount';
 import { REMOTE_MANIFEST_REUSE_MS } from './remoteResourceAvailability';
 import {
   REMOTE_RESOURCE_GET_CHANNEL,
@@ -30,7 +31,8 @@ import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ
 
 import { normalizeRemoteActions, normalizeRemoteBlocks } from './remoteResourceContent';
 import type { RemoteInvoke } from './mobileMakerTransport';
-import { isTransientRemoteError } from './remoteRetry';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
+import { APP_NOT_RUNNING_MAX_RETRIES, isTransientRemoteError } from './remoteRetry';
 
 export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
   'status',
@@ -219,6 +221,10 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
   const subtitle = normalizeRemoteText(record.subtitle, 4_096);
   const preview = normalizeRemoteText(record.preview, 4_096);
   const timestamp = normalizeRemoteTimestamp(record.timestamp);
+  const unreadCount = normalizeUnreadCount(record.unreadCount);
+  const topicUnreadCount = normalizeUnreadCount(record.topicUnreadCount);
+  const topicPreview = normalizeRemoteText(record.topicPreview, 4_096);
+  const topicTimestamp = normalizeRemoteTimestamp(record.topicTimestamp);
   const avatar = normalizeRemoteAvatar(record.avatar);
   const status = normalizeRemoteStatus(record.status);
   const generation = recordOf(record.generation);
@@ -238,6 +244,10 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
     ...(timestamp !== undefined ? { timestamp } : {}),
     ...(normalizeRemoteTimestamp(record.lastReplyAt) !== undefined ? { lastReplyAt: record.lastReplyAt as number } : {}),
     ...(normalizeRemoteTimestamp(record.lastReadAt) !== undefined ? { lastReadAt: record.lastReadAt as number } : {}),
+    ...(unreadCount !== undefined ? { unreadCount } : {}),
+    ...(topicUnreadCount !== undefined ? { topicUnreadCount } : {}),
+    ...(topicPreview ? { topicPreview } : {}),
+    ...(topicTimestamp !== undefined ? { topicTimestamp } : {}),
     ...(inboxSnooze ? { inboxSnooze } : {}),
     ...(pinned !== undefined ? { pinned } : {}),
     ...(pinnedAt !== undefined ? { pinnedAt } : {}),
@@ -335,7 +345,8 @@ async function loadHomeManifest(
     try {
       return await loadRemoteResourceManifest(invoke, target, locale);
     } catch (error) {
-      if (!signal || signal.aborted || attempt >= delays.length || !isTransientRemoteError(error)) throw error;
+      const maxRetries = isPeerAppNotRunningError(error) ? APP_NOT_RUNNING_MAX_RETRIES : delays.length;
+      if (!signal || signal.aborted || attempt >= maxRetries || !isTransientRemoteError(error)) throw error;
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);

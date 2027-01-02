@@ -38,7 +38,13 @@ export {
   resolveReviewReadPath,
   type ReviewReadGrant,
 } from './agents/shared/review-read-scope.js';
-export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
+export {
+  isReviewSensitiveCredentialPath,
+  isReviewSensitiveCredentialPathWithinAnyRoot,
+  isReviewSensitiveCredentialPathWithinRoot,
+  isReviewSensitiveCredentialRoot,
+  isSensitiveCredentialPath,
+} from './agents/shared/sensitive-credential-paths.js';
 export { GITHUB_READ_ONLY_QUERIES, isReadOnlyGithubQueryArgs, permitsProjectQuery, resolveProjectQueryToolInput } from './agents/shared/project-query.js';
 export {
   buildStartupContextFootprint,
@@ -49,6 +55,9 @@ export {
   type ContextBlockFootprint,
   type ContextFootprintEngine,
   type ContextFootprintSessionMode,
+  type ContextSnapshotFallbackReason,
+  type ContextSnapshotFootprint,
+  type ContextSnapshotFootprintInput,
   type McpToolSchemaFootprint,
   type StartupContextFootprint,
 } from './agents/shared/context-footprint.js';
@@ -85,7 +94,8 @@ export type {
   PiCloseHandler,
   PiOversizedFrameHandler,
 } from './agents/pi/transport.js';
-export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
+export type { OneShotPart, ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
+export type { CodexCommandGateAdapter, CodexCommandGateBinding } from './agents/base-agent.js';
 export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity, AgentMcpSyncResult } from './agents/base-agent.js';
 export {
   buildAcpMcpFingerprints,
@@ -113,13 +123,16 @@ export {
   USER_MEMORY_SCOPE_KEY,
   parseBotMemoryScopeKey,
   memoryScopeDirName,
+  localMemoryPathIdentity,
   buildFilename,
   parseFilename,
+  findCoreHeading,
   isSafeMemoryMarkdownFilename,
   validateSlug,
   SSH_SCOPE_KEY_PREFIX,
   type MemoryStorageMeta,
 } from './memory/storage.js';
+export { activeMemoryScopeDirNames } from './memory/scope-directory.js';
 export {
   findListedMemoryProject,
   resolveMemoryScopeKey,

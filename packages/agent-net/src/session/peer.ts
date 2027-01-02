@@ -25,6 +25,7 @@ const RECEIVES: Record<Exclude<SessionRole, 'both'>, ReadonlySet<string>> = { ca
 
 export interface SessionPeerOptions {
   wire: SessionWire;
+  canStartRequest?(): boolean;
   role?: SessionRole;
   bodies?: boolean;
   laneFor(channel: string, background?: boolean): SessionLane;
@@ -34,10 +35,11 @@ export interface SessionPeerOptions {
   onPush?(channel: string, payload: unknown): void | Promise<void>;
   onPresence?(payload: unknown): void | Promise<void>;
   onDrain?(): void;
+  onResultDropped?(id: string): void;
   onBroken?(code: string): void;
 }
 
-export type SessionHandlers = Omit<SessionPeerOptions, 'wire' | 'laneFor' | 'role'>;
+export type SessionHandlers = Omit<SessionPeerOptions, 'wire' | 'laneFor' | 'role' | 'canStartRequest'>;
 export interface SessionConfig {
   laneFor(channel: string, background?: boolean): SessionLane;
   handlers(deviceId: string): SessionHandlers;
@@ -55,7 +57,7 @@ export interface SessionRequestOptions {
 export type SessionOpenOutcome = { opened: unknown } | { error: Error };
 
 export type SessionHandle = Pick<SessionPeer, 'open' | 'accept' | 'reject' | 'close' | 'presence' | 'request' | 'respond' | 'push'
-  | 'dispose' | 'bufferedAmount' | 'closedReason' | 'cancelRequest'>;
+  | 'dispose' | 'bufferedAmount' | 'closedReason' | 'cancelRequest' | 'canStartRequest'>;
 
 interface Pending {
   resolve(result: SessionResult): void; timer: ReturnType<typeof setTimeout> | null; written: boolean;
@@ -89,7 +91,10 @@ export class SessionPeer {
   private lagFloor: number | null = null;
   private peerClockLowerBound: number | undefined;
 
+  readonly canStartRequest?: () => boolean;
+
   constructor(private readonly options: SessionPeerOptions) {
+    this.canStartRequest = options.canStartRequest;
     const openBody = options.bodies ? options.wire.openBody?.bind(options.wire) : undefined;
     this.lanes = new SessionLanes({
       write: (lane, bytes) => options.wire.write(lane, bytes),
@@ -168,7 +173,7 @@ export class SessionPeer {
   }
 
   respond(id: string, result: SessionResult): void {
-    if (this.cancelledInFlight.delete(id)) { this.inboundLane.delete(id); return; }
+    if (this.cancelledInFlight.delete(id)) { this.inboundLane.delete(id); this.options.onResultDropped?.(id); return; }
     const lane = this.inboundLane.get(id) ?? 'normal';
     this.send(lane, 'result', { t: 'result', id, result, at: performance.now() }, { id });
     this.inboundLane.delete(id);

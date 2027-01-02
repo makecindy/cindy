@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,22 @@ import { createTerminalToolExecutor } from '../terminalToolAccess';
 import type { InstalledGhost } from '../../../shared/ghost';
 
 const execFileAsync = promisify(execFile);
+
+async function runWindowsTerminalFixture(args: string[], timeout: number): Promise<void> {
+  try {
+    await execFileAsync(process.execPath, args, { encoding: 'utf8', timeout, windowsHide: true });
+  } catch (cause) {
+    const error = cause as ExecFileException;
+    const summarize = (output?: string) => output === undefined ? 'unavailable'
+      : JSON.stringify(output.length > 512 ? '...' + output.slice(-512) : output);
+    throw new Error(
+      `Windows terminal fixture failed (args=${JSON.stringify(args)}, code=${error.code ?? 'unavailable'}, ` +
+      `signal=${error.signal ?? 'none'}, killed=${error.killed ?? 'unavailable'}, ` +
+      `stderr=${summarize(error.stderr)}, stdout=${summarize(error.stdout)})`,
+      { cause },
+    );
+  }
+}
 
 interface FakePty extends IPty {
   __triggerData: (chunk: string) => void;
@@ -220,6 +236,45 @@ describe('PtyManager.create', () => {
     lastSpawn!.__triggerData('hello');
     expect(dataPayloads).toHaveLength(1);
     expect(dataPayloads[0].target).toBe(ownerNew);
+  });
+
+  it('resizes after switching owners and sends synchronous redraws only to the new owner', () => {
+    const mgr = makeManager();
+    const a = makeFakeWebContents() as unknown as WebContents;
+    const b = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner: a });
+    const pty = lastSpawn!;
+    vi.mocked(pty.resize).mockImplementation((cols, rows) => {
+      pty.__resizes.push({ cols, rows });
+      pty.__triggerData('redraw');
+    });
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 120, rows: 40, owner: b });
+    expect(dataPayloads.map((entry) => entry.target)).toEqual([b]);
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 120, rows: 40, owner: b });
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner: a });
+    expect(pty.__resizes).toEqual([{ cols: 120, rows: 40 }, { cols: 80, rows: 24 }]);
+    expect(dataPayloads.map((entry) => entry.target)).toEqual([b, a]);
+    expect(allSpawns).toHaveLength(1);
+  });
+
+  it('reattaches even if resizing fails, and does not resize without both dimensions or after exit', () => {
+    const mgr = makeManager();
+    const a = makeFakeWebContents() as unknown as WebContents;
+    const b = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner: a });
+    const pty = lastSpawn!;
+    const resize = vi.mocked(pty.resize);
+    mgr.create({ id: 't1', cwd: '/tmp', owner: b });
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 120, owner: b });
+    expect(resize).not.toHaveBeenCalled();
+    resize.mockImplementationOnce(() => { throw new Error('resize failed'); });
+    expect(() => mgr.create({ id: 't1', cwd: '/tmp', cols: 120, rows: 40, owner: b })).not.toThrow();
+    expect(resize).toHaveBeenCalledTimes(1);
+    pty.__triggerData('output');
+    expect(dataPayloads.at(-1)?.target).toBe(b);
+    pty.__triggerExit({ exitCode: 0 });
+    expect(() => mgr.create({ id: 't1', cwd: '/tmp', cols: 100, rows: 30, owner: a })).toThrow(/already exists/);
+    expect(resize).toHaveBeenCalledTimes(1);
   });
 
   it('同 id 已 exit 时再 create 抛错(需走显式 restart)', () => {
@@ -606,6 +661,16 @@ describe('PtyManager.resize', () => {
     mgr.resize('t1', 0, 24);
     mgr.resize('t1', NaN, 40);
     mgr.resize('t1', 100, -1);
+    expect(lastSpawn!.__resizes).toEqual([]);
+  });
+
+  it('停止后、进程退出前 resize 忽略', () => {
+    const mgr = makeManager();
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner });
+    mgr.stop('t1');
+    expect(lastSpawn!.__killed).toBe(true);
+    mgr.resize('t1', 100, 30);
     expect(lastSpawn!.__resizes).toEqual([]);
   });
 
@@ -1593,24 +1658,18 @@ describe('terminal resources after shell exit', () => {
   it.skipIf(process.platform !== 'win32')('lets Node exit naturally after cmd closes, early stop, or dispose', async () => {
     const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
     for (const args of [[], ['--dispose'], ['--early-dispose'], ['--early-stop'], ['--ready-dispose']]) {
-      await execFileAsync(process.execPath, ['--import', 'tsx', fixture, ...args], {
-        encoding: 'utf8', timeout: 10_000, windowsHide: true,
-      });
+      await runWindowsTerminalFixture(['--import', 'tsx', fixture, ...args], 10_000);
     }
   }, 55_000);
 
   it.skipIf(process.platform !== 'win32')('reports PowerShell exit with a same-console background child and lets the terminal restart', async () => {
     const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
-    await execFileAsync(process.execPath, ['--import', 'tsx', fixture, '--background-child'], {
-      encoding: 'utf8', timeout: 20_000, windowsHide: true,
-    });
+    await runWindowsTerminalFixture(['--import', 'tsx', fixture, '--background-child'], 20_000);
   }, 22_000);
 
   it.skipIf(process.platform !== 'win32')('keeps the host alive with single exits and a usable retained terminal under concurrent create and stop stress', async () => {
     const fixture = fileURLToPath(new URL('./fixtures/windows-terminal-exit.ts', import.meta.url));
-    await execFileAsync(process.execPath, ['--import', 'tsx', fixture, '--concurrent-stress'], {
-      encoding: 'utf8', timeout: 60_000, windowsHide: true,
-    });
+    await runWindowsTerminalFixture(['--import', 'tsx', fixture, '--concurrent-stress'], 60_000);
   }, 65_000);
 });
 

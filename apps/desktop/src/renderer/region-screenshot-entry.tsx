@@ -34,6 +34,7 @@ const bridge: RegionScreenshotOverlayBridge | undefined = editor ? {
   onBegin: (callback) => editor.onBegin((payload) => { editorToken = payload.token; callback(payload); }),
   onEnd: (callback) => editor.onEnd(() => { editorToken = null; callback(); }),
   abandon: () => { if (editorToken) editor.cancel(editorToken); },
+  onCrossPreview: () => () => {}, crossDisplay: async () => false,
   onClear: () => () => {}, focused: () => {}, selectionStarted: () => {}, copyText: () => {},
   elementsAt: async () => null, autoScroll: async () => false, restoreEditor: async () => false,
   holdCapture: async () => {}, startLive: async () => null, liveFrame: async () => null, saveRecording: async () => false,

@@ -498,7 +498,23 @@ export function getActiveSidebarSessionId(): string | null | undefined {
 }
 
 export function setActiveSidebarSessionId(sessionId: string | null | undefined): void {
+  const previous = activeSidebarSessionId;
   activeSidebarSessionId = sessionId;
+  if (!previous || previous === sessionId || sidebarSessionLeaveListeners.size === 0) return;
+  queueMicrotask(() => {
+    if (activeSidebarSessionId === previous) return;
+    for (const listener of [...sidebarSessionLeaveListeners]) listener(previous);
+  });
+}
+
+type SidebarSessionLeaveListener = (sessionId: string) => void;
+const sidebarSessionLeaveListeners = new Set<SidebarSessionLeaveListener>();
+
+export function subscribeSidebarSessionLeave(listener: SidebarSessionLeaveListener): () => void {
+  sidebarSessionLeaveListeners.add(listener);
+  return () => {
+    sidebarSessionLeaveListeners.delete(listener);
+  };
 }
 
 export function isSidebarSessionActive(sessionId: string): boolean {

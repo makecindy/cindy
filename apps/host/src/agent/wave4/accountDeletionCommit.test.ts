@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { serializeAuthSessionRecord, type AuthMembership, type AuthRegion } from '@cindy/auth-client';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, onAppSessionCommitted, setAppSessionCommitBoundaryHook } from '../../../../desktop/src/main/appSessionState.js';
 import { emptyAuthAccountVault, readAuthAccountVaultFromStore, writeAuthAccountVaultToStore, writePassportSessionToVaultCore } from '../../../../desktop/src/main/authAccountVaultCore.js';
-import { AUTH_SESSION_KEY, ACCOUNT_DELETION_RECEIPT_KEY, PERSISTED_AUTH_CREDENTIAL_KEYS, LEGACY_REFRESH_TOKEN_KEY } from '../../../../desktop/src/main/authCredentialKeys.js';
+import { AUTH_SESSION_KEY, AUTH_ACCOUNT_VAULT_KEY, AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, ACCOUNT_DELETION_RECEIPT_KEY, PERSISTED_AUTH_CREDENTIAL_KEYS, LEGACY_REFRESH_TOKEN_KEY } from '../../../../desktop/src/main/authCredentialKeys.js';
 import { writeResourceSessionToVault } from '../../../../desktop/src/main/authRefreshCommit.js';
 import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -165,7 +165,7 @@ async function fixture(t: TestContext, legacy = false) {
   };
   const before = await snapshot();
   state.writes = 0;
-  return { session, owner, original, state, page, request, store, hold, file, snapshot, before,
+  return { session, owner, original, state, page, request, store, hold, file, profile, snapshot, before,
     confirm: (ctx = request.ctx) => session.confirm(ctx, input),
     navigate: () => navigation.abort(), replaceLease: () => { lease = { ...real }; }, release: occupancy.release,
     replaceDoc: () => docs.set(request.ctx, { ...registration, connection: Symbol() }) };
@@ -341,3 +341,30 @@ for (const reason of ['account', 'realm', 'lease', 'release', 'navigation', 'doc
     assert.throws(check);
   });
 }
+
+test('committed account deletion removes both .enc.bak and unreadable login backups from safe-storage', async t => {
+  const f = await fixture(t);
+  const safeStorageDir = path.join(f.profile, 'safe-storage');
+  const backupPath = f.store.writeRawBackup(AUTH_SESSION_KEY, 'stale-unreadable-ciphertext');
+  const vaultUnreadable = f.store.writeRawBackup(AUTH_ACCOUNT_VAULT_KEY, 'stale-unreadable-vault');
+  const tombUnreadable = f.store.writeRawBackup(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, 'stale-unreadable-tombstones');
+  fs.copyFileSync(
+    path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc`),
+    path.join(safeStorageDir, `${AUTH_SESSION_KEY}.enc.bak`),
+  );
+  fs.copyFileSync(
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc`),
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_VAULT_KEY}.enc.bak`),
+  );
+  fs.writeFileSync(
+    path.join(safeStorageDir, `${AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY}.enc.bak`),
+    f.store.encrypt(JSON.stringify({ version: 1, accountKeys: [] })),
+    { mode: 0o600 },
+  );
+  assert.equal(fs.existsSync(backupPath), true);
+  assert.equal(fs.existsSync(vaultUnreadable), true);
+  assert.equal(fs.existsSync(tombUnreadable), true);
+  await f.confirm();
+  const remainingBaks = fs.readdirSync(safeStorageDir).filter(name => name.endsWith('.bak'));
+  assert.deepEqual(remainingBaks, []);
+});

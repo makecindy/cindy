@@ -2,9 +2,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { isPathAllowedAgainst, stripWinNamespace } from './filePathPolicy.js';
-import { createLogger } from './logger.js';
 import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
+import { stripWinNamespace } from './filePathPolicy.js';
 
 import type { CindyPackageOpenResolution } from './cindy-brain/openFileInstallCore.js';
 import * as cindyMediaBlobStore from './cindy-media/blobStore.desktop.js';
@@ -59,7 +58,7 @@ export function resolveShellOpenPathTarget(
   return null;
 }
 
-export function isLocalOriginalForPluginOpen(
+export function isLocalOriginalFile(
   input: string,
   resolvedPath: string,
   managedCopyRoots: readonly string[],
@@ -79,45 +78,43 @@ export function isLocalOriginalForPluginOpen(
   });
 }
 
-function resolveManagedCopyRoots(roots: readonly string[], realpath: (path: string) => Promise<string>) {
-  return Promise.all(roots.filter(Boolean).map(async (root) => {
-    try {
-      return await realpath(root);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return root;
-      throw error;
-    }
-  }));
+interface OriginalFileSystem {
+  realpath(path: string): Promise<string>;
+  stat(path: string): Promise<{ isFile(): boolean }>;
 }
 
-export async function canRevealChatFile(
+async function resolveLocalOriginalFile(
+  input: string,
   filePath: string,
   managedCopyRoots: readonly string[],
-  deps: {
-    isPathAllowed(path: string): boolean;
-    platform?: NodeJS.Platform;
-    realpath?(path: string): Promise<string>;
-  },
-): Promise<boolean> {
-  const platform = deps.platform ?? process.platform;
-  const pathApi = platform === 'win32' ? path.win32 : path.posix;
-  const realpath = deps.realpath ?? fs.realpath;
-  const fold = (value: string) => platform === 'darwin' ? value.toLowerCase() : value;
-  const isAllowed = (value: string, roots = managedCopyRoots) =>
-    deps.isPathAllowed(value) && isPathAllowedAgainst(fold(value), roots.map(fold), platform);
-  const target = await resolveRealpathWithPercentFallback(pathApi.normalize(filePath), {
-    isAllowed, realpathFn: realpath,
-  });
-  if (!target.ok) return false;
+  isPathAllowed: (filePath: string) => boolean,
+  files: OriginalFileSystem,
+  allowFallback: boolean,
+) {
+  if (!isLocalOriginalFile(input, filePath, managedCopyRoots)) return null;
   try {
-    const roots = await resolveManagedCopyRoots(managedCopyRoots, realpath);
-    return isAllowed(target.realPath, [...managedCopyRoots, ...roots]);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    createLogger('shell:can-reveal-chat-file').warn('Cache root check failed', {
-      code: code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' ? code : 'UNKNOWN',
-    });
-    return false;
+    const [resolved, ...roots] = await Promise.all([
+      resolveRealpathWithPercentFallback(filePath, {
+        allowFallback,
+        isAllowed: isPathAllowed,
+        realpathFn: (file) => files.realpath(file),
+      }),
+      ...managedCopyRoots.filter(Boolean).map(async (root) => {
+        try {
+          return await files.realpath(root);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return root;
+          throw error;
+        }
+      }),
+    ]);
+    if (!resolved.ok || !isPathAllowed(resolved.realPath)) return null;
+    const allRoots = [...managedCopyRoots, ...roots];
+    if (!isLocalOriginalFile(input, resolved.absPath, allRoots)
+      || !isLocalOriginalFile(input, resolved.realPath, allRoots)) return null;
+    return (await files.stat(resolved.realPath)).isFile() ? resolved : null;
+  } catch {
+    return null;
   }
 }
 
@@ -126,24 +123,22 @@ export async function resolveLocalOriginalForPluginOpen(
   filePath: string,
   managedCopyRoots: readonly string[],
   isPathAllowed: (filePath: string) => boolean,
-  files: {
-    realpath(path: string): Promise<string>;
-    stat(path: string): Promise<{ isFile(): boolean }>;
-  } = fs,
+  files: OriginalFileSystem = fs,
 ): Promise<string | null> {
-  if (!isLocalOriginalForPluginOpen(input, filePath, managedCopyRoots)) return null;
-  try {
-    const [target, roots] = await Promise.all([
-      files.realpath(filePath),
-      resolveManagedCopyRoots(managedCopyRoots, (root) => files.realpath(root)),
-    ]);
-    if (!isPathAllowed(target) || !isLocalOriginalForPluginOpen(input, target, [...managedCopyRoots, ...roots])) {
-      return null;
-    }
-    return (await files.stat(target)).isFile() ? target : null;
-  } catch {
-    return null;
-  }
+  const original = await resolveLocalOriginalFile(input, filePath, managedCopyRoots, isPathAllowed, files, false);
+  return original?.realPath ?? null;
+}
+
+export async function resolveChatFileForReveal(
+  filePath: string,
+  managedCopyRoots: readonly string[],
+  isPathAllowed: (filePath: string) => boolean,
+): Promise<string | null> {
+  if (!path.isAbsolute(filePath)) return null;
+  const original = await resolveLocalOriginalFile(
+    filePath, path.normalize(filePath), managedCopyRoots, isPathAllowed, fs, true,
+  );
+  return original?.absPath ?? null;
 }
 
 export async function resolveLocalCindyPackageForOpen(

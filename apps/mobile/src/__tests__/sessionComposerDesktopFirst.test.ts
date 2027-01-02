@@ -92,6 +92,7 @@ describe('mobile session composer desktop-first surface', () => {
     for (const path of ['app/sessions/[sessionId].tsx', 'app/sessions/new.tsx']) {
       const source = readTextLf(resolve(process.cwd(), path), 'utf8');
       expect(source).toMatch(/const composerCardActive =[\s\S]*?\|\| holdToTalk\.minimized !== null/);
+      expect(source).toMatch(/useComposerHoldToTalk\(\{[\s\S]*?focused:\s*(?:screenFocused|isShareTargetFocused)/);
       expect(source).toContain('bodyDragEnabled: holdToTalk.minimized === null');
       expect(source).toContain('recordingContent={holdToTalk.minimized ? (');
       expect(source).toContain('snapshot={voiceDraftSnapshotRef.current}');
@@ -116,7 +117,7 @@ describe('mobile session composer desktop-first surface', () => {
 
   it('uses icon controls for attachment quick actions near the composer', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
-    const voiceStart = source.indexOf('const startVoiceRecording = useCallback(async () => {');
+    const voiceStart = source.indexOf('const startVoiceRecording = async () => {');
     const voiceEnd = source.indexOf('const removeRemoteFileAttachment = useCallback', voiceStart);
     const voiceSource = source.slice(voiceStart, voiceEnd);
     const finishVoiceStart = source.indexOf('const finishVoiceRecording = useCallback(async (options: { sendAfterTranscribe?: boolean; focusInput?: boolean } = {}) => {');
@@ -284,7 +285,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('function formatComposerActivityRateValue');
     const activityPillSource = readTextLf(resolve(process.cwd(), 'src/session/ComposerActivityPill.tsx'), 'utf8');
     expect(source).toContain('<ComposerActivityPill label={activityText} live={Boolean(reconnectAttempt) || (Boolean(slowSendPhase) && !preparationLabel)}>');
-    expect(source).toContain('const composerActivitySignal = isSessionStreaming || messageHandoffActive || creationRunning;');
+    expect(source).toContain('const composerActivitySignal = isSessionStreaming || messageHandoffActive || creationRunning || stopPhase !== null;');
     expect(source).toContain('slowSendPhase={creationSlowPhase}');
     expect(source).toContain('const composerActivityStartedAtMs = creationTurnStartedAt ?? remoteSessionRunStatus.startedAt ?? composerActivityStartedAt;');
     expect(activityPillSource).toContain("accessibilityLiveRegion={live ? 'polite' : 'none'}");
@@ -454,7 +455,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('if (options.sendAfterTranscribe && (composerDocumentHasContent(latestDocument) || attachments.length > 0))');
     expect(source).toContain('() => remoteSessionStore.isCurrentReplyStreaming(sessionId, sideChatBoundary)');
     expect(source).toContain('const canStopCurrentRun = (remoteSessionRunning || currentTurnStreaming)');
-    expect(source).toContain('const canStopComposer = canStopQueue || canStopCurrentRun;');
+    expect(source).toContain('const hostStoppable = canStopQueue || canStopCurrentRun || sessionStarting;');
     expect(source).toContain('canStop: canStopComposer,');
     expect(source).toContain(
       'const composerStopDisabled = composerLayout.stop.disabled || remoteStopUnavailable;',
@@ -666,7 +667,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('if (!canUseRemoteSessionControls || !currentSession || !modelSheetSelection) return;');
     expect(source).toContain('<MountOnFirstOpen open={modelSheetOpen && canConfigureSessionModel}>');
     expect(source).toContain('visible={modelSheetOpen && canConfigureSessionModel}');
-    expect(source).toContain('disabled={controlBusy || !canUseRemoteSessionControls}');
+    expect(source).toContain('disabled={!canUseRemoteSessionControls}');
     expect(source).toContain('createMobileCindyVoiceCredential');
     expect(source).toContain('const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(deviceId) ?? Promise.resolve(null));');
     expect(source).not.toContain('const [prewarmedVoice, localVoiceInputHistory] = await Promise.all([');
@@ -742,7 +743,7 @@ describe('mobile session composer desktop-first surface', () => {
   it('projects mobile voice feedback into the composer draft with the recording timer pill', () => {
     const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
     const sharedSource = readTextLf(resolve(process.cwd(), 'src/session/MobileComposerInputRow.tsx'), 'utf8');
-    const voiceStart = source.indexOf('const startVoiceRecording = useCallback(async () => {');
+    const voiceStart = source.indexOf('const startVoiceRecording = async () => {');
     const voiceEnd = source.indexOf('const removeRemoteFileAttachment = useCallback', voiceStart);
     const voiceSource = source.slice(voiceStart, voiceEnd);
     const composerInputStart = source.indexOf('<ResizableComposerInputRow');

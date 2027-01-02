@@ -35,7 +35,7 @@ import { buildDesktopOverview, isVerifiedComputerDriverVersion, resolveComputerD
 import { cropZoomRegion, mapZoomPoints, type ZoomFrame, type ZoomRegion } from './computer-zoom.js';
 import {
   computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget,
-  isTextEntryStep, readManagedPng, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
+  WindowReadTiming, isTextEntryStep, readManagedPng, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
 } from '@cindy/mcps/computer';
 import { probeWindowsInputTarget, type WindowsInputRefusalReason } from './windowsSecureInput.js';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
@@ -233,7 +233,6 @@ function withStandardDriverProgress(
 }
 export interface ComputerRuntimePorts {
   downloadEdition: 'cn' | 'global' | 'dev';
-  separateWindowsMcpProbeTimeout?: boolean;
   assertAvailable?(): void;
   assertInputAvailable?(): void;
   beforeCall?(): Promise<void>;
@@ -247,8 +246,16 @@ export interface ComputerRuntimePorts {
   };
   outboundFetch: typeof fetch;
   resolveOutboundProxy(url: string): string | null | undefined | Promise<string | null | undefined>;
-  isSecureTarget: NonNullable<ComputerMcpDeps['isSecureTarget']>;
+  isSecureTarget: NonNullable<ComputerMcpDeps['isSecureTarget']> | 'unavailable';
 }
+
+export function desktopSecureInputGuard(probe: NonNullable<ComputerMcpDeps['isSecureTarget']>):
+  Pick<ComputerMcpDeps, 'isSecureTarget' | 'checksSecureFocusOnDispatch'> {
+  if (process.platform === 'darwin') return { isSecureTarget: probe };
+  if (process.platform === 'win32') return { checksSecureFocusOnDispatch: true };
+  return {};
+}
+
 export function createComputerRuntime(ports: ComputerRuntimePorts) {
 const app = { getPath: ports.getPath };
 const { powerMonitor, outboundFetch } = ports;
@@ -2581,9 +2588,7 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
       return client.connect(transport);
     }
     const startupLabel = `cua-driver mcp session ${sessionId} startup`;
-    const connected = ports.separateWindowsMcpProbeTimeout && process.platform === 'win32'
-      ? connect(await withTimeout(probe, MCP_STARTUP_TIMEOUT_MS, startupLabel))
-      : probe.then(connect);
+    const connected = connect(await withTimeout(probe, MCP_STARTUP_TIMEOUT_MS, startupLabel));
     return withTimeout(
       connected.then(async () => {
         let cursor: string | undefined;
@@ -2604,7 +2609,7 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
             throw new ComputerDriverError('Driver tools/list pagination did not terminate.');
           if (cursor) seen.add(cursor);
         } while (cursor);
-        if ((process.platform === 'win32' || process.platform === 'darwin') && probeFailed
+        if (probeFailed
           && entry.toolSchemas.has('apps') && entry.toolSchemas.has('computer')
           && !Array.from(entry.toolSchemas.keys()).some((name) => getComputerTool(name))) {
           throw new ComputerContractError('Installed driver advertises only packed MCP tools after its help probe failed. Request the window list again to re-probe the driver; if the tools are still missing, check for an update or reinstall a compatible driver.');
@@ -2903,19 +2908,6 @@ async function readDesktopOverview(entry: CuaMcpSessionEntry, timeoutMs: number,
   return overview;
 }
 
-function isWindowsTextEntry(name: ComputerMcpToolName, args: Record<string, unknown>): boolean {
-  if (name !== 'hotkey' || !Array.isArray(args.keys)) return isTextEntryStep(name, args);
-  if (isTextEntryStep(name, args)) return true;
-  const modifiers: string[] = [];
-  let key: string | undefined;
-  for (const part of args.keys) {
-    if (typeof part !== 'string') continue;
-    if (/^(ctrl|control|shift|alt|win|windows|cmd|command)$/i.test(part)) modifiers.push(part);
-    else key = part;
-  }
-  return isTextEntryStep('press_key', { key, modifiers });
-}
-
 const WINDOWS_INPUT_REFUSAL_DETAILS: Record<WindowsInputRefusalReason, string> = {
   'focus-unconfirmed': ' Keyboard focus could not be confirmed on a single control in the target window.',
   'password-property-unsupported': ' The focused control does not report whether it is a password field.',
@@ -2955,7 +2947,7 @@ async function callCuaMcpToolWithTypeTextChunks(
   signal?.throwIfAborted();
   const initialActive = assertActive();
   if (initialActive) await initialActive;
-  const checkFocus = process.platform === 'win32' && isWindowsTextEntry(name, args)
+  const checkFocus = process.platform === 'win32' && isTextEntryStep(name, args)
     && name !== 'set_value' && args.element_token === undefined && args.element_index === undefined;
   let target: { pid: number; windowId: number } | undefined;
   if (checkFocus) {
@@ -2963,7 +2955,10 @@ async function callCuaMcpToolWithTypeTextChunks(
       return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE');
     }
     const windowId = args.window_id === undefined
-      ? await resolveWindowsInputWindow(entry, args.pid, signal).catch(() => undefined)
+      ? await resolveWindowsInputWindow(entry, args.pid, signal).catch((error) => {
+          if (isMissingListWindowsToolError(error)) throw error;
+          return undefined;
+        })
       : args.window_id;
     signal?.throwIfAborted();
     if (windowId === 'ambiguous') {
@@ -4383,6 +4378,7 @@ async function callComputerDriverTool(
     }
     const result = name === 'get_desktop_state'
       ? await readDesktopState(args, context)
+      : name === 'get_window_state' ? await readWindowWithTiming(args, context)
       : await callComputerDriverToolImpl(name, args, context);
     if (explicitObservation && startedIdle && !context?.signal?.aborted
       && !(desktop ? isUnavailableDesktopObservation(result) : isUnavailableWindowObservation(result, args)) && computerResultOutcome(name, result).ok
@@ -4432,9 +4428,29 @@ async function callComputerDriverTool(
     return ports.prepareIdleSample?.(ifExpired ? { ifExpired: true } : undefined);
   };
   const prepared = prepareIdleSample(false);
-  if (prepared) await prepared;
+  if (prepared) {
+    await prepared;
+    if (sessionId && inputObservations.get(sessionId) !== observations) {
+      throw new ComputerDriverError('Computer Use session closed; no further action was dispatched.', 'REQUEST_CANCELLED');
+    }
+  }
   assertCurrent();
   return callComputerDriverToolImpl(name, args, context, assertCurrent, () => prepareIdleSample(true));
+}
+
+async function readWindowWithTiming(args: Record<string, unknown>, context?: ComputerMcpCallContext) {
+  const timing = new WindowReadTiming('session', context?.windowReadId);
+  let outcome: 'ok' | 'timeout' | 'failed' = 'failed';
+  try {
+    const result = await callComputerDriverToolImpl('get_window_state', args, context, undefined, undefined, timing);
+    outcome = isUnavailableWindowObservation(result, args) ? 'failed' : 'ok';
+    return result;
+  } catch (error) {
+    if (error instanceof ComputerDriverTimeoutError) outcome = 'timeout';
+    throw error;
+  } finally {
+    timing.finish(logger, 'desktop', context?.signal?.aborted ? 'cancelled' : outcome);
+  }
 }
 
 async function callComputerDriverToolImpl(
@@ -4443,6 +4459,7 @@ async function callComputerDriverToolImpl(
   context?: ComputerMcpCallContext,
   assertInputCurrent: () => void = () => {},
   prepareIdleIfExpired?: () => Promise<void> | void,
+  timing?: WindowReadTiming,
 ): Promise<unknown> {
   const signal = context?.signal;
   signal?.throwIfAborted();
@@ -4525,6 +4542,7 @@ async function callComputerDriverToolImpl(
     if (activeBeforeDispatch) await activeBeforeDispatch;
     const invoke = () => callCuaMcpToolWithTypeTextChunks(entry, name, driverArgs, timeoutMs, signal, assertActive,
       () => cleanupCuaMcpSessionAfterError(sessionId, entry), () => { inputDispatched = true; }, context?.onManagedScreenshot);
+    timing?.enter('driver');
     const result = getComputerTool(name)?.readOnly === true ? await invoke()
       : await withAgentDesktopInput(async () => {
         for (const [otherSessionId, observation] of inputObservations) {
@@ -4539,6 +4557,7 @@ async function callComputerDriverToolImpl(
           if (observation) observation.desktopCapture = undefined;
         }
       }, { signal, assertCurrent: assertActive });
+    timing?.enter('result');
     if (
       managedWindowScreenshotPath
       && (
@@ -4549,10 +4568,13 @@ async function callComputerDriverToolImpl(
     ) {
       cleanupManagedWindowScreenshot();
     } else if (managedWindowScreenshotPath) {
+      timing?.enter('image');
       await attachManagedScreenshot(context, managedWindowScreenshotPath, result);
+      timing?.enter('result');
     }
     return name === 'list_windows' ? enrichAndFilterListWindowsResult(result, rawArgs) : result;
   } catch (err) {
+    timing?.enter('recovery');
     logger.warn('cua-driver MCP tool call failed', {
       tool: name,
       sessionId,
@@ -4573,6 +4595,7 @@ async function callComputerDriverToolImpl(
       if (getComputerTool(name)?.readOnly !== true) {
         cleanupManagedWindowScreenshot();
         await cleanup.catch(() => undefined);
+        if (err instanceof ComputerContractError) throw err;
         if (isDriverDisconnectedBeforeSend(err)) {
           throw new ComputerDriverError('The driver connection had already closed, so this action was not sent. A new driver connection starts with the next call: take fresh state for this window, then retry the action.', 'STALE_SNAPSHOT');
         }
@@ -4607,6 +4630,7 @@ async function callComputerDriverToolImpl(
         }
         let freshEntry: CuaMcpSessionEntry;
         try {
+          timing?.enter('session');
           freshEntry = await getCuaMcpSession(sessionId, signal);
         } catch (freshErr) {
           return handleSessionStartFailure(freshErr);
@@ -4620,9 +4644,12 @@ async function callComputerDriverToolImpl(
             sessionCloseVersion, signal, assertActive);
           const activeBeforeRetryDispatch = assertActive();
           if (activeBeforeRetryDispatch) await activeBeforeRetryDispatch;
+          timing?.enter('driver');
           retryResult = await callCuaMcpToolWithTypeTextChunks(
             freshEntry, name, freshArgs, timeoutMs, signal, assertActive, undefined, undefined, context?.onManagedScreenshot);
+          timing?.enter('result');
         } catch (retryErr) {
+          timing?.enter('recovery');
           cleanupManagedWindowScreenshot();
           if (signal?.aborted || getCuaMcpSessionCloseVersion(sessionId) !== sessionCloseVersion
             || shouldCleanupCuaMcpSessionAfterError(retryErr)) {
@@ -4640,7 +4667,9 @@ async function callComputerDriverToolImpl(
         ) {
           cleanupManagedWindowScreenshot();
         } else if (managedWindowScreenshotPath) {
+          timing?.enter('image');
           await attachManagedScreenshot(context, managedWindowScreenshotPath, retryResult);
+          timing?.enter('result');
         }
         return name === 'list_windows' ? enrichAndFilterListWindowsResult(retryResult, rawArgs) : retryResult;
       }
@@ -4739,6 +4768,7 @@ async function cleanupAllComputerDriverSessions(): Promise<void> {
 }
 
 function getComputerMcpDeps(options: ComputerMcpDepsOptions = {}): ComputerMcpDeps {
+  const { isSecureTarget } = ports;
   let runtimePreparation: Promise<void> | null = null;
   const ensureRuntime = async (): Promise<void> => {
     if (options.prepareRuntimeBeforeUse) {
@@ -4774,7 +4804,9 @@ function getComputerMcpDeps(options: ComputerMcpDepsOptions = {}): ComputerMcpDe
       plugin?.assertCurrent();
       return callComputerDriverTool(name, args, context);
     },
-    isSecureTarget: async target => { await ensureRuntime(); return ports.isSecureTarget(target); },
+    ...(isSecureTarget === 'unavailable'
+      ? { isSecureTarget: async () => { throw new Error('HOST_SECURE_INPUT_PROBE_UNAVAILABLE'); } }
+      : desktopSecureInputGuard(async target => { await ensureRuntime(); return isSecureTarget(target); })),
     describeDesktop: async () => { await ensureRuntime(); return { screen_locked: isDesktopScreenLocked() }; },
     logger,
   };

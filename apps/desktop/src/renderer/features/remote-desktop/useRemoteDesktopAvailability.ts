@@ -163,13 +163,14 @@ export function useRemoteDesktopAvailability(deviceId: string) {
         : null;
   const reachabilityReason = reachabilityUnavailableReason(reachability);
   const reason = blockedReason ?? reachabilityReason ?? matchedChecked?.reason ?? null;
+  const available = !blockedReason && reachability === 'reachable' && matchedChecked?.reason === null;
   return {
     checking: !reason && matchedChecked === null,
-    available:
-      !blockedReason &&
-      reachability === 'reachable' &&
-      matchedChecked !== null &&
-      matchedChecked.reason === null,
+    available,
+    prepare: () => {
+      if (available && window.electronAPI?.platform === 'win32')
+        void window.electronAPI.prepareRemoteDesktop?.().catch(() => {});
+    },
     reason,
     retryable:
       !blockedReason &&

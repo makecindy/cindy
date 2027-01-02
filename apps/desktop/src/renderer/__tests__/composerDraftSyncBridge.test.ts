@@ -9,6 +9,7 @@ import {
   COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
   type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
+  type ComposerDraftGetResult,
   type ComposerDraftMutateResult,
   type ComposerDraftMutation,
   type ComposerDraftRecord,
@@ -29,7 +30,7 @@ import {
   composerDocumentToPlainText,
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
-import type { AttachedFile } from '@/lib/fileTypes';
+import type { AttachedFile, ImageAnnotationStroke } from '@/lib/fileTypes';
 import {
   buildUserMessageAttachmentPayload,
   isRemoteMaterializationValid,
@@ -38,7 +39,11 @@ import {
 import {
   clearDraft,
   getDraft,
+  markRemoteDraftDeviceReconnected,
+  observeRemoteDraftDevicePresence,
+  restoreRemoteOptimisticDraft,
   waitForComposerDraftHydration,
+  watchRemoteComposerDraft,
   flushComposerDraftPersistence,
   mergeIncomingAttachments,
   moveDraftToSession,
@@ -50,6 +55,7 @@ import {
 } from '@/lib/composerDraftStore';
 import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { needsAnnotationMaterialize } from '@/lib/annotationBurnIn';
 
 describe('composerDraftSyncBridge', () => {
   let ownerId = 'user-1';
@@ -1043,6 +1049,105 @@ describe('composerDraftSyncBridge', () => {
     await vi.waitFor(() => {
       expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('after clear');
     });
+  });
+
+  it.each(['startup', 'reconnect'])('hydrates missed text when an attachment push beats the %s list', async (phase) => {
+    setDataOwnerGeneration(ownerId, 1);
+    let notify!: (state: { status: string; connection: number }) => void;
+    Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
+      onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
+    } });
+    const sessionKey = 'sess-missed-text';
+    const revision = phase === 'startup' ? 2 : 3;
+    const draft = {
+      sessionKey, revision, updatedAt: 3000, text: 'words typed on phone',
+      attachments: [{
+        id: 'shot', name: 'shot.png', mimeType: 'image/png', size: 10, ext: '.png',
+        category: 'image' as const, mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`, addedAt: 3000,
+      }],
+    };
+    if (phase === 'reconnect') {
+      localList.mockResolvedValueOnce({
+        revision: 1, clearedBySessionKey: {},
+        drafts: [{ sessionKey, text: 'old words', attachments: [], revision: 1, updatedAt: 1000 }],
+      });
+    }
+    let finishList!: () => void;
+    localList.mockImplementationOnce(() => new Promise((resolve) => {
+      finishList = () => resolve({ revision, drafts: [draft], clearedBySessionKey: {} });
+    }));
+    try {
+      setComposerDraftOwner(ownerId);
+      if (phase === 'reconnect') {
+        await waitForComposerDraftHydration();
+        notify({ status: 'connected', connection: 1 });
+        notify({ status: 'disconnected', connection: 1 });
+        notify({ status: 'connected', connection: 2 });
+      }
+      await vi.waitFor(() => expect(finishList).toBeDefined());
+      localPushCb?.({ sessionKey, revision, op: 'addAttachment', updatedAt: 3000, draft },
+        { dataOwnerId: ownerId, ownerGeneration: 1 });
+      expect(getDraft(sessionKey)?.attachments.map((att) => att.id)).toEqual(['shot']);
+      finishList();
+      await vi.waitFor(() => expect(composerDocumentToPlainText(getDraft(sessionKey)?.text ?? null)).toBe(draft.text));
+      expect(getDraft(sessionKey)?.attachments.map((att) => att.id)).toEqual(['shot']);
+    } finally {
+      resetComposerDraftSyncForTest();
+    }
+  });
+
+  it('does not resurrect a locally removed attachment when refresh sees the same revision after an attachment push', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    let notify!: (state: { status: string; connection: number }) => void;
+    Object.assign(window.electronAPI!, {
+      hostClientMode: true,
+      hostConnection: {
+        onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
+      },
+    });
+    const sessionKey = 'sess-remove-att-refresh';
+    const mediaUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    const hostAtt = {
+      id: 'att-removed', name: 'shot.png', mimeType: 'image/png', size: 10, ext: '.png',
+      category: 'image' as const, mediaUrl, addedAt: 2000,
+    };
+    localList.mockResolvedValueOnce({
+      revision: 1, clearedBySessionKey: {},
+      drafts: [{ sessionKey, text: 'hello', attachments: [], revision: 1, updatedAt: 1000 }],
+    });
+    let finishRemove!: (value: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise((resolve) => { finishRemove = resolve; }));
+    try {
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      notify({ status: 'connected', connection: 1 });
+
+      localPushCb?.({
+        sessionKey, op: 'addAttachment', revision: 2, updatedAt: 2000,
+        draft: { sessionKey, text: 'hello', attachments: [hostAtt], revision: 2, updatedAt: 2000 },
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+      expect(getDraft(sessionKey)?.attachments.map((att) => att.id)).toEqual(['att-removed']);
+
+      saveDraft(sessionKey, { text: plainTextToComposerDocument('hello'), attachments: [] });
+      expect(getDraft(sessionKey)?.attachments).toEqual([]);
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(1));
+
+      localList.mockResolvedValueOnce({
+        revision: 2, clearedBySessionKey: {},
+        drafts: [{ sessionKey, text: 'hello', attachments: [hostAtt], revision: 2, updatedAt: 2000 }],
+      });
+      notify({ status: 'disconnected', connection: 1 });
+      notify({ status: 'connected', connection: 2 });
+      await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(getDraft(sessionKey)?.attachments).toEqual([]);
+      finishRemove({ applied: true, draft: { sessionKey, text: 'hello', attachments: [], revision: 3, updatedAt: 3000 }, revision: 3 });
+      await Promise.resolve();
+    } finally {
+      resetComposerDraftSyncForTest();
+    }
   });
 
   it('keeps a new edit after an already seen Host clear when reconnect reports a newer global revision', async () => {
@@ -2860,6 +2965,726 @@ describe('composerDraftSyncBridge', () => {
     expect(taggedCalls).toHaveLength(0);
   });
 
+  describe('removing an attachment during its pre-upload', () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const file = (id: string): AttachedFile => ({
+      id, name: `${id}.zip`, path: `/synthetic/${id}.zip`, ext: '.zip', size: 512, category: 'file', mimeType: 'application/zip',
+    });
+    type Request = { op: string; id: string; resolve: (value: unknown) => void; reject: (error: Error) => void };
+    let requests: Request[];
+    const sent = () => requests.map(({ op, id }) => `${op}:${id}`);
+    const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const show = (bridge: ReturnType<typeof createBridge>, ...files: AttachedFile[]) => {
+      activeAttachments.set(key, files);
+      return bridge.syncAttachmentDiff(key, files);
+    };
+    const added = (id: string, revision: number) => ({
+      applied: true, revision, attachment: { ...file(id), path: undefined, stagedPath: `/host/${id}.zip`, addedAt: 1 },
+    });
+    const start = async () => {
+      requests = [];
+      remoteInvoke.mockImplementation((_deviceId: string, _channel: string, args: unknown[]) => {
+        const mutation = args[0] as { op: string; attachmentId?: string; attachment?: { id: string } };
+        return new Promise((resolve, reject) => {
+          requests.push({ op: mutation.op, id: mutation.attachmentId ?? mutation.attachment?.id ?? '', resolve, reject });
+        });
+      });
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      return bridge;
+    };
+
+    it('asks for the removal once, at once, and leaves the other upload alone', async () => {
+      const bridge = await start();
+      await show(bridge, file('a'), file('b'));
+      await show(bridge, file('b'));
+      await show(bridge, file('b'));
+      expect(sent()).toEqual(['addAttachment:a', 'addAttachment:b', 'removeAttachment:a']);
+      requests[0]!.reject(new Error('UPLOAD_CANCELLED'));
+      requests[2]!.resolve({ applied: false, draft: null, revision: 1 });
+      requests[1]!.resolve(added('b', 2));
+      await settled();
+      expect(taggedCalls.map((item) => item.attachmentId)).toEqual(['b']);
+      expect(sent()).toHaveLength(3);
+      expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())
+        .flatMap(({ snapshot }) => snapshot.pendingRemovedAttachmentIds ?? [])).toEqual([]);
+    });
+
+    it('uploads an identical attachment added back before the removal settles', async () => {
+      const bridge = await start();
+      await show(bridge, file('a'));
+      await show(bridge);
+      await show(bridge, file('a'));
+      expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a']);
+      requests[0]!.reject(new Error('UPLOAD_CANCELLED'));
+      requests[1]!.resolve({ applied: false, draft: null, revision: 1 });
+      await vi.waitFor(() => expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a', 'addAttachment:a']));
+      requests[2]!.resolve(added('a', 2));
+      await settled();
+      expect(taggedCalls.map((item) => item.attachmentId)).toEqual(['a']);
+      expect(sent()).toHaveLength(3);
+    });
+
+    it('starts the same file under a new attachment id without waiting', async () => {
+      const bridge = await start();
+      await show(bridge, file('a'));
+      await show(bridge);
+      await show(bridge, { ...file('a'), id: 'a2' });
+      expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a', 'addAttachment:a2']);
+    });
+
+    it('keeps the removal pending while disconnected and applies it on reconnect', async () => {
+      const bridge = await start();
+      await show(bridge, file('a'));
+      await show(bridge);
+      requests[0]!.reject(new Error('disconnected'));
+      requests[1]!.reject(new Error('disconnected'));
+      await settled();
+      expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())
+        .flatMap(({ snapshot }) => snapshot.pendingRemovedAttachmentIds ?? [])).toEqual(['a']);
+      void bridge.markRemoteDeviceReconnected('mac-mini');
+      await vi.waitFor(() => expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a', 'removeAttachment:a']));
+    });
+
+    const pendingRemovals = () => readPersistedRemoteComposerDrafts(currentOwnerPrefix())
+      .flatMap(({ snapshot }) => snapshot.pendingRemovedAttachmentIds ?? []);
+
+    it.each(['before', 'after'])('does not retry a failed removal over an attachment added back %s the failure', async (when) => {
+      const bridge = await start();
+      await show(bridge, file('a'));
+      await show(bridge);
+      if (when === 'before') await show(bridge, file('a'));
+      requests[0]!.reject(new Error('disconnected'));
+      requests[1]!.reject(new Error('disconnected'));
+      await settled();
+      if (when === 'after') {
+        expect(pendingRemovals()).toEqual(['a']);
+        await show(bridge, file('a'));
+      }
+      expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a', 'addAttachment:a']);
+      expect(pendingRemovals()).toEqual([]);
+      void bridge.markRemoteDeviceReconnected('mac-mini');
+      await settled();
+      requests[2]!.resolve(added('a', 2));
+      await settled();
+      expect(sent().filter((op) => op.startsWith('removeAttachment'))).toHaveLength(1);
+      expect(taggedCalls.map((item) => item.attachmentId)).toEqual(['a']);
+    });
+
+    it('skips a queued retry for an attachment added back while another retry is running', async () => {
+      const bridge = await start();
+      await show(bridge, file('a'), file('b'));
+      await show(bridge);
+      for (const request of requests) request.reject(new Error('disconnected'));
+      await settled();
+      expect(pendingRemovals()).toEqual(['a', 'b']);
+      void bridge.markRemoteDeviceReconnected('mac-mini');
+      await settled();
+      expect(sent().slice(4)).toEqual(['removeAttachment:a']);
+      await show(bridge, file('b'));
+      requests[4]!.resolve({ applied: false, draft: null, revision: 1 });
+      await settled();
+      expect(sent().slice(4)).toEqual(['removeAttachment:a', 'addAttachment:b']);
+      expect(pendingRemovals()).toEqual([]);
+    });
+
+    it('keeps a newer removal queued when an earlier retry finishes late', async () => {
+      const bridge = await start();
+      await show(bridge, file('a'));
+      await show(bridge);
+      for (const request of requests) request.reject(new Error('disconnected'));
+      await settled();
+      void bridge.markRemoteDeviceReconnected('mac-mini');
+      await settled();
+      await show(bridge, file('a'));
+      await show(bridge);
+      expect(sent().slice(2)).toEqual(['removeAttachment:a', 'addAttachment:a', 'removeAttachment:a']);
+      requests[2]!.resolve({ applied: false, draft: null, revision: 1 });
+      await settled();
+      expect(pendingRemovals()).toEqual(['a']);
+    });
+
+    it('keeps a newer failed removal queued when the first removal answers late', async () => {
+      const bridge = await start();
+      await show(bridge, file('a'), file('b'));
+      requests[0]!.resolve(added('a', 2));
+      requests[1]!.resolve(added('b', 3));
+      await settled();
+      await show(bridge);
+      await show(bridge, file('a'));
+      await show(bridge);
+      expect(sent().slice(2)).toEqual([
+        'removeAttachment:a', 'removeAttachment:b', 'addAttachment:a', 'removeAttachment:a',
+      ]);
+      requests[4]!.reject(new Error('disconnected'));
+      requests[5]!.reject(new Error('disconnected'));
+      requests[2]!.resolve({ applied: true, draft: null, revision: 4 });
+      requests[3]!.resolve({ applied: true, draft: null, revision: 5 });
+      await settled();
+      expect(pendingRemovals()).toEqual(['a']);
+    });
+
+    describe('when an attachment added back over a failed removal cannot upload', () => {
+      const bridgeRef: { current: ReturnType<typeof createBridge> | null } = { current: null };
+      let hostIds: Set<string>;
+      let revision: number;
+      const answer = (request: Request) => {
+        const present = request.op === 'addAttachment';
+        if (present) hostIds.add(request.id);
+        else hostIds.delete(request.id);
+        revision += 1;
+        request.resolve(present ? added(request.id, revision) : { applied: true, draft: null, revision });
+      };
+      const hostDraft = () => ({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        revision,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: '', updatedAt: revision, revision,
+          attachments: [...hostIds].map((id) => added(id, revision).attachment),
+        },
+      });
+      const addBackAndFail = async (fail: (request: Request) => void) => {
+        const bridge = await start();
+        bridgeRef.current = bridge;
+        hostIds = new Set();
+        revision = 1;
+        const mutate = remoteInvoke.getMockImplementation()!;
+        remoteInvoke.mockImplementation((deviceId: string, channel: string, args: unknown[]) => {
+          if (channel !== COMPOSER_DRAFT_GET_CHANNEL) return mutate(deviceId, channel, args);
+          return Promise.resolve(hostDraft());
+        });
+        bridge.watchRemoteDraft('mac-mini', COMPOSER_DRAFT_NEW_SESSION_KEY);
+        await settled();
+        await show(bridge, file('a'));
+        answer(requests[0]!);
+        await settled();
+        await show(bridge);
+        requests[1]!.reject(new Error('disconnected'));
+        await settled();
+        expect(pendingRemovals()).toEqual(['a']);
+        await show(bridge, file('a'));
+        fail(requests[2]!);
+        await settled();
+        expect(sent().slice(0, 3)).toEqual(['addAttachment:a', 'removeAttachment:a', 'addAttachment:a']);
+        expect([...hostIds]).toEqual(['a']);
+        return bridge;
+      };
+      const failures: Array<[string, (request: Request) => void]> = [
+        ['fails', (request) => request.reject(new Error('disconnected'))],
+        ['is refused', (request) => request.resolve({ applied: false, draft: null, revision })],
+      ];
+      const reconnect = async (bridge: ReturnType<typeof createBridge>) => {
+        const answered = requests.length;
+        const done = bridge.markRemoteDeviceReconnected('mac-mini');
+        await settled();
+        for (const request of requests.slice(answered)) answer(request);
+        await done;
+        await settled();
+      };
+
+      it.each(failures)('does not bring the old copy back once it is removed again (upload %s)', async (_name, fail) => {
+        const bridge = await addBackAndFail(fail);
+        await show(bridge);
+        requests[3]?.reject(new Error('disconnected'));
+        await settled();
+        await reconnect(bridge);
+        expect(activeAttachments.get(key)?.map(({ id }) => id)).toEqual([]);
+        expect([...hostIds]).toEqual([]);
+      });
+
+      it.each(['sent', 'another account'])('forgets the old copy when the upload fails after the draft was %s', async (change) => {
+        const bridge = await addBackAndFail((request) => {
+          if (change === 'sent') {
+            activeAttachments.set(key, []);
+            void bridgeRef.current!.pushClear(key, 'sent');
+          } else {
+            ownerId = 'user-2';
+            bridgeRef.current!.resetOwnerState();
+          }
+          request.reject(new Error('disconnected'));
+        });
+        await show(bridge);
+        expect(sent().filter((op) => op.startsWith('removeAttachment'))).toHaveLength(1);
+        expect(pendingRemovals()).toEqual([]);
+      });
+
+      it('keeps an attachment restored by a failed send out of the draft store once it is removed again', async () => {
+        await start();
+        hostIds = new Set();
+        revision = 1;
+        const mutate = remoteInvoke.getMockImplementation()!;
+        remoteInvoke.mockImplementation((deviceId: string, channel: string, args: unknown[]) =>
+          channel === COMPOSER_DRAFT_GET_CHANNEL ? Promise.resolve(hostDraft()) : mutate(deviceId, channel, args));
+        setComposerDraftOwner('stale-copy-owner');
+        let unwatch = () => {};
+        try {
+          await waitForComposerDraftHydration();
+          unwatch = watchRemoteComposerDraft('mac-mini', COMPOSER_DRAFT_NEW_SESSION_KEY);
+          await settled();
+          saveDraft(key, { text: null, attachments: [file('a')] });
+          await settled();
+          const sentFiles = getDraft(key)!.attachments;
+          saveDraft(key, { text: null, attachments: [] });
+          await settled();
+          expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a']);
+          hostIds.add('a');
+          revision += 1;
+          for (const request of requests) request.reject(new Error('response lost'));
+          await settled();
+          restoreRemoteOptimisticDraft(key, { clientId: 'failed-send', text: null, attachments: sentFiles, browserComments: [] });
+          await settled();
+          expect(getDraft(key)?.attachments.map(({ id }) => id)).toEqual(['a']);
+          expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a', 'addAttachment:a']);
+          requests[2]!.reject(new Error('disconnected'));
+          await settled();
+          saveDraft(key, { text: null, attachments: [] });
+          await settled();
+          const answered = requests.length;
+          for (const request of requests) request.reject(new Error('disconnected'));
+          await settled();
+          expect([...hostIds]).toEqual(['a']);
+          const done = markRemoteDraftDeviceReconnected('mac-mini');
+          await settled();
+          for (const request of requests.slice(answered)) answer(request);
+          await done;
+          await settled();
+          expect(getDraft(key)?.attachments.map(({ id }) => id)).toEqual([]);
+          expect([...hostIds]).toEqual([]);
+        } finally {
+          unwatch();
+          clearDraft(key);
+          setComposerDraftOwner(null);
+          resetComposerDraftSyncForTest();
+        }
+      });
+
+      it.each(failures)('uploads it again without removing it while it stays in the draft (upload %s)', async (_name, fail) => {
+        const bridge = await addBackAndFail(fail);
+        expect(pendingRemovals()).toEqual([]);
+        await show(bridge, file('a'));
+        expect(sent().slice(3)).toEqual(['addAttachment:a']);
+        answer(requests[3]!);
+        await settled();
+        await reconnect(bridge);
+        expect(sent().filter((op) => op.startsWith('removeAttachment'))).toHaveLength(1);
+        expect(activeAttachments.get(key)?.map(({ id }) => id)).toEqual(['a']);
+      });
+    });
+
+    describe('when an upload times out but may still land on the other device', () => {
+      const lost = () => new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_TIMEOUT] no invoke-result within 30000ms after first socket write");
+      const removals = () => sent().filter((op) => op.startsWith('removeAttachment'));
+      const shown = () => activeAttachments.get(key)?.map(({ id }) => id) ?? [];
+      const draftWith = (revision: number, ...ids: string[]) => ({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'kept', updatedAt: Date.now(), revision,
+        attachments: ids.map((id) => added(id, revision).attachment),
+      });
+      const push = async (revision: number, ...ids: string[]) => {
+        remotePushCb!({
+          deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+          payload: { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, op: 'addAttachment', revision, updatedAt: revision, draft: draftWith(revision, ...ids) },
+        });
+        await settled();
+      };
+      const absent = (revision: number) => ({ applied: false, draft: null, revision });
+      const removeAfterTimeout = async (bridge: ReturnType<typeof createBridge>, order: string) => {
+        await show(bridge, file('a'));
+        if (order === 'while uploading') await show(bridge);
+        requests[0]!.reject(lost());
+        await settled();
+        if (order === 'after the timeout') await show(bridge);
+        expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a']);
+        requests[1]!.resolve(absent(1));
+        await settled();
+      };
+
+      it.each(['while uploading', 'after the timeout'])('does not bring back an attachment removed %s when the upload lands late', async (order) => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, order);
+        await push(2, 'a', 'other');
+        expect(shown()).toEqual(['other']);
+        expect(removals()).toHaveLength(2);
+        requests[2]!.resolve({ applied: true, draft: draftWith(3, 'other'), revision: 3 });
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+        await push(4, 'a', 'other');
+        expect(shown()).toEqual(['a', 'other']);
+        expect(sent()).toHaveLength(3);
+      });
+
+      it('keeps waiting without asking again while the late upload never lands', async () => {
+        const now = vi.spyOn(Date, 'now');
+        try {
+          const bridge = await start();
+          await removeAfterTimeout(bridge, 'while uploading');
+          let time = Date.now();
+          for (let round = 0; round < 5; round += 1) {
+            now.mockReturnValue(time += 60_000);
+            bridge.observeRemoteDevicePresence({ deviceId: 'mac-mini', online: true });
+            await settled();
+            for (const request of requests.slice(2)) request.resolve({ sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft: null, revision: 1 });
+            await settled();
+          }
+          expect(removals()).toHaveLength(1);
+          expect(requests.length).toBeLessThanOrEqual(3);
+          expect(pendingRemovals()).toEqual(['a']);
+        } finally {
+          now.mockRestore();
+        }
+      });
+
+      it.each([false, true])('removes a copy that landed while disconnected (host was cleared before: %s)', async (cleared) => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        const reconnect = async (draft: ReturnType<typeof draftWith> | null, revision: number) => {
+          const done = bridge.markRemoteDeviceReconnected('mac-mini');
+          await settled();
+          expect(requests.at(-1)!.op).toBeUndefined();
+          requests.at(-1)!.resolve({ sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft, revision, ...(cleared && !draft ? { clearedAt: 1 } : {}) });
+          await done;
+          await settled();
+        };
+        await reconnect(null, 1);
+        expect(removals()).toHaveLength(1);
+        expect(pendingRemovals()).toEqual(['a']);
+        await reconnect(draftWith(2, 'a'), 2);
+        expect(shown()).toEqual([]);
+        expect(removals()).toHaveLength(2);
+      });
+
+      it('retries the follow-up removal through the normal reconnect path when it fails', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await push(2, 'a');
+        requests[2]!.reject(new Error('disconnected'));
+        await settled();
+        expect(pendingRemovals()).toEqual(['a']);
+        void bridge.markRemoteDeviceReconnected('mac-mini');
+        await settled();
+        expect(removals()).toHaveLength(3);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 3 });
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+      });
+
+      it('shows the attachment once it is added back, and still guards the older upload after another removal', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        expect(pendingRemovals()).toEqual([]);
+        requests[2]!.resolve(added('a', 2));
+        await settled();
+        await push(3, 'a');
+        expect(shown()).toEqual(['a']);
+        expect(removals()).toHaveLength(1);
+        await show(bridge);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 4 });
+        await settled();
+        await push(5, 'a');
+        expect(shown()).toEqual([]);
+      });
+
+      it.each(['before', 'after'])('still guards the older upload when the newer one is announced %s its receipt', async (order) => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        if (order === 'before') await push(2, 'a');
+        requests[2]!.resolve(added('a', 2));
+        await settled();
+        if (order === 'after') await push(2, 'a');
+        expect(shown()).toEqual(['a']);
+        await show(bridge);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 3 });
+        await settled();
+        expect(pendingRemovals()).toEqual(['a']);
+        await push(4, 'a', 'other');
+        expect(shown()).toEqual(['other']);
+        expect(removals()).toHaveLength(3);
+        requests[4]!.resolve({ applied: true, draft: draftWith(5, 'other'), revision: 5 });
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+        await push(6, 'other');
+        expect(sent()).toHaveLength(5);
+      });
+
+      it('stops guarding once the older upload is known to have landed before the newer one', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        await push(2, 'a');
+        requests[2]!.resolve(added('a', 3));
+        await settled();
+        await show(bridge);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 4 });
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+      });
+
+      it('guards the upload that is still missing when both time out and only one is seen', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        await push(2, 'a');
+        requests[2]!.reject(lost());
+        await settled();
+        await show(bridge);
+        requests[3]!.resolve({ applied: true, draft: null, revision: 3 });
+        await settled();
+        expect(pendingRemovals()).toEqual(['a']);
+        await push(4, 'a');
+        expect(shown()).toEqual([]);
+        expect(removals()).toHaveLength(3);
+      });
+
+      it('still guards the older upload when the newer one is removed before its receipt', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, file('a'));
+        await show(bridge);
+        requests[2]!.resolve(added('a', 2));
+        requests[3]!.resolve({ applied: true, draft: null, revision: 3 });
+        await settled();
+        for (const request of requests.slice(4)) request.resolve(absent(3));
+        await settled();
+        expect(pendingRemovals()).toEqual(['a']);
+        const before = removals().length;
+        await push(4, 'a');
+        expect(shown()).toEqual([]);
+        expect(removals()).toHaveLength(before + 1);
+      });
+
+      it.each([[1, 1], [3, 0]])('asks again only for a copy newer than the removal receipt (receipt revision %s)', async (revision, extra) => {
+        const bridge = await start();
+        await show(bridge, file('a'));
+        await show(bridge);
+        requests[0]!.reject(lost());
+        await settled();
+        await push(2, 'a', 'other');
+        expect(removals()).toHaveLength(1);
+        requests[1]!.resolve({ applied: revision === 3, draft: null, revision });
+        await settled();
+        expect(removals()).toHaveLength(1 + extra);
+        requests[2]?.resolve({ applied: true, draft: draftWith(3, 'other'), revision: 3 });
+        await settled();
+        expect(removals()).toHaveLength(1 + extra);
+        expect(pendingRemovals()).toEqual([]);
+        expect(shown()).toEqual(['other']);
+      });
+
+      it('does not ask again once the attachment is back in the draft, and can still remove that copy later', async () => {
+        const bridge = await start();
+        await show(bridge, file('a'));
+        await show(bridge);
+        requests[0]!.reject(lost());
+        await settled();
+        await push(2, 'a');
+        await show(bridge, file('a'));
+        requests[1]!.resolve(absent(1));
+        await settled();
+        expect(sent()).toEqual(['addAttachment:a', 'removeAttachment:a', 'addAttachment:a']);
+        expect(pendingRemovals()).toEqual([]);
+        requests[2]!.reject(new Error('disconnected'));
+        await settled();
+        await show(bridge);
+        expect(removals()).toHaveLength(2);
+      });
+
+      describe('when an attachment the other device already stored is put back', () => {
+        const stored = (id: string): AttachedFile => ({ ...file(id), remoteTargetDeviceId: 'mac-mini', remoteStagedPath: `/host/${id}.zip`,
+          remoteMaterializedSourcePath: file(id).path });
+        const removedAfterRetry = async (bridge: ReturnType<typeof createBridge>) => {
+          await show(bridge, file('a'));
+          requests[0]!.reject(lost());
+          await settled();
+          await show(bridge, file('a'));
+          requests[1]!.resolve(added('a', 2));
+          await settled();
+          await show(bridge);
+          requests[2]!.resolve({ applied: true, draft: null, revision: 3 });
+          await settled();
+          expect(pendingRemovals()).toEqual(['a']);
+        };
+
+        it('keeps it when the older upload lands, without uploading or removing anything', async () => {
+          const bridge = await start();
+          await removedAfterRetry(bridge);
+          await show(bridge, stored('a'));
+          expect(pendingRemovals()).toEqual([]);
+          await push(4, 'a');
+          expect(shown()).toEqual(['a']);
+          expect(sent()).toHaveLength(3);
+        });
+
+        it('guards the older upload again once it is removed again', async () => {
+          const bridge = await start();
+          await removedAfterRetry(bridge);
+          await show(bridge, stored('a'));
+          await show(bridge);
+          requests[3]!.resolve(absent(3));
+          await settled();
+          await push(4, 'a');
+          expect(shown()).toEqual([]);
+          expect(removals()).toHaveLength(3);
+        });
+
+        it('drops a failed removal, and can still remove the stored copy later', async () => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          requests[0]!.resolve(added('a', 2));
+          await settled();
+          await show(bridge);
+          requests[1]!.reject(new Error('disconnected'));
+          await settled();
+          await show(bridge, stored('a'));
+          expect(pendingRemovals()).toEqual([]);
+          expect(sent()).toHaveLength(2);
+          await show(bridge);
+          expect(removals()).toHaveLength(2);
+        });
+
+        it.each(['push', 'reconnect'])('is not removed when it came back while the removal was still settling (%s)', async (next) => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          await show(bridge);
+          await show(bridge, stored('a'));
+          requests[0]!.reject(lost());
+          await settled();
+          if (next === 'push') await push(2, 'a');
+          else {
+            void bridge.markRemoteDeviceReconnected('mac-mini');
+            await settled();
+          }
+          requests[1]!.resolve(absent(1));
+          await settled();
+          expect(removals()).toHaveLength(1);
+          expect(pendingRemovals()).toEqual([]);
+          await push(3, 'a');
+          expect(shown()).toEqual(['a']);
+          expect(sent().filter((op) => op.startsWith('addAttachment'))).toHaveLength(1);
+        });
+
+        it('is removed when it came back and was removed again while settling', async () => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          await show(bridge);
+          await show(bridge, stored('a'));
+          await show(bridge);
+          requests[0]!.reject(lost());
+          await settled();
+          await push(2, 'a');
+          requests[1]!.resolve(absent(1));
+          await settled();
+          expect(shown()).toEqual([]);
+          expect(removals()).toHaveLength(2);
+        });
+
+        it('is removed when the last removal came after its upload already timed out', async () => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          await show(bridge);
+          requests[0]!.reject(lost());
+          await settled();
+          await show(bridge, file('a'));
+          await show(bridge);
+          requests[1]!.resolve(absent(1));
+          await settled();
+          await push(2, 'a');
+          expect(shown()).toEqual([]);
+          expect(removals()).toHaveLength(2);
+        });
+
+        it('does not mistake being hidden by a push for another removal', async () => {
+          const bridge = await start();
+          await show(bridge, file('a'));
+          await show(bridge);
+          await show(bridge, stored('a'));
+          requests[0]!.reject(lost());
+          await settled();
+          await push(2, 'a');
+          expect(shown()).toEqual([]);
+          await show(bridge, stored('b'));
+          requests[1]!.resolve(absent(1));
+          await settled();
+          expect(removals()).toHaveLength(1);
+          await push(3, 'a');
+          expect(shown()).toEqual(['a']);
+        });
+
+        it('leaves the removal of another attachment in place', async () => {
+          const bridge = await start();
+          await removedAfterRetry(bridge);
+          await show(bridge, stored('b'));
+          expect(pendingRemovals()).toEqual(['a']);
+        });
+      });
+
+      it('does not hold back the same file under a new attachment id', async () => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        await show(bridge, { ...file('a'), id: 'a2' });
+        requests[2]!.resolve(added('a2', 2));
+        await settled();
+        await push(3, 'a', 'a2');
+        expect(shown()).toEqual(['a2']);
+        expect(sent().slice(2)).toEqual(['addAttachment:a2', 'removeAttachment:a']);
+      });
+
+      it.each([
+        ['the upload never left this device', new Error('[DEVICE_LINK_MEDIA_TRANSFER_FAILED] UPLOAD_CANCELLED')],
+        ['the link never opened', new Error('[DEVICE_LINK_TIMEOUT] no link-accept within 15000ms after first socket write')],
+      ])('does not keep the removal when %s', async (_name, error) => {
+        const bridge = await start();
+        await show(bridge, file('a'));
+        await show(bridge);
+        requests[0]!.reject(error);
+        requests[1]!.resolve(absent(1));
+        await settled();
+        expect(pendingRemovals()).toEqual([]);
+      });
+
+      it.each(['sent', 'another account', 'cleared on the other device'])('forgets the late upload once the draft is %s', async (change) => {
+        const bridge = await start();
+        await removeAfterTimeout(bridge, 'while uploading');
+        if (change === 'sent') void bridge.pushClear(key, 'sent');
+        else if (change === 'another account') {
+          ownerId = 'user-2';
+          bridge.resetOwnerState();
+        } else {
+          remotePushCb!({
+            deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+            payload: { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, op: 'clear', draft: null, revision: 2, updatedAt: 2, clearedAt: 2 },
+          });
+        }
+        await settled();
+        await show(bridge);
+        expect(removals()).toHaveLength(1);
+        expect(pendingRemovals()).toEqual([]);
+      });
+    });
+
+    it('does not ask for a removal when the draft was sent', async () => {
+      const bridge = await start();
+      await show(bridge, file('a'));
+      activeAttachments.set(key, []);
+      void bridge.pushClear(key, 'sent');
+      await show(bridge);
+      expect(sent().filter((op) => op.startsWith('removeAttachment'))).toEqual([]);
+    });
+
+    it('ignores receipts from the previous account', async () => {
+      const bridge = await start();
+      await show(bridge, file('a'));
+      await show(bridge);
+      ownerId = 'user-2';
+      bridge.resetOwnerState();
+      requests[0]!.resolve(added('a', 2));
+      requests[1]!.resolve({ applied: true, draft: null, revision: 3 });
+      await settled();
+      expect(taggedCalls).toEqual([]);
+      expect(sent()).toHaveLength(2);
+    });
+  });
+
   it('keeps newer dirty text in persisted snapshot when acknowledging an older overlapping setText', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();
@@ -4467,10 +5292,11 @@ describe('composerDraftSyncBridge', () => {
     ]);
   });
 
-  it('does not re-upload synced clipboard or unburned annotated images when host metadata matches', async () => {
+  it('syncs unburned image annotation changes without duplicating identical metadata and strips strokes after burn-in', async () => {
     const initialBlob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     const burnedBlob = `cindy-media://blobs/${'b'.repeat(64)}.png`;
     const sessionKey = 'session-clipboard-image';
+    const strokes = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] }];
     const clipboardImage: AttachedFile = {
       id: 'clip-1',
       name: 'paste.png',
@@ -4484,34 +5310,26 @@ describe('composerDraftSyncBridge', () => {
     localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
       if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: 1 };
       const revision = localMutate.mock.calls.length;
+      const persistedAtt: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: mutation.attachment.mediaUrl,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        ...(mutation.attachment.annotationImageSize ? { annotationImageSize: mutation.attachment.annotationImageSize } : {}),
+        addedAt: 1000 + revision,
+      };
       return {
         applied: true,
         revision,
-        attachment: {
-          id: mutation.attachment.id,
-          name: mutation.attachment.name,
-          mimeType: mutation.attachment.mimeType,
-          size: mutation.attachment.size,
-          ext: mutation.attachment.ext,
-          category: mutation.attachment.category,
-          mediaUrl: mutation.attachment.mediaUrl,
-          addedAt: 1000 + revision,
-        },
+        attachment: persistedAtt,
         draft: {
           sessionKey,
           text: '',
-          attachments: [
-            {
-              id: mutation.attachment.id,
-              name: mutation.attachment.name,
-              mimeType: mutation.attachment.mimeType,
-              size: mutation.attachment.size,
-              ext: mutation.attachment.ext,
-              category: mutation.attachment.category,
-              mediaUrl: mutation.attachment.mediaUrl,
-              addedAt: 1000 + revision,
-            },
-          ],
+          attachments: [persistedAtt],
           revision,
           updatedAt: 1000 + revision,
         },
@@ -4550,19 +5368,13 @@ describe('composerDraftSyncBridge', () => {
     };
     localPushCb?.(syncedEvent, { dataOwnerId: ownerId, ownerGeneration: 1 });
 
-    await bridge.syncAttachmentDiff(sessionKey, [
-      {
-        ...clipboardImage,
-        annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] }],
-      },
-    ]);
+    await bridge.syncAttachmentDiff(sessionKey, [clipboardImage]);
     expect(localMutate).toHaveBeenCalledTimes(1);
 
     await bridge.syncAttachmentDiff(sessionKey, [
       {
         ...clipboardImage,
-        url: burnedBlob,
-        annotated: true,
+        annotationStrokes: strokes,
       },
     ]);
     expect(localMutate).toHaveBeenCalledTimes(2);
@@ -4570,15 +5382,42 @@ describe('composerDraftSyncBridge', () => {
       expect.objectContaining({
         op: 'addAttachment',
         sessionKey,
-        attachment: expect.objectContaining({ id: clipboardImage.id, mediaUrl: burnedBlob }),
+        attachment: expect.objectContaining({
+          id: clipboardImage.id,
+          mediaUrl: initialBlob,
+          annotationStrokes: strokes,
+        }),
       }),
     );
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        annotationStrokes: strokes,
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(2);
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        url: burnedBlob,
+        annotated: true,
+        annotationStrokes: strokes,
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(3);
+    const burnedMutation = localMutate.mock.calls[2]![0] as Extract<ComposerDraftMutation, { op: 'addAttachment' }>;
+    expect(burnedMutation.attachment.id).toBe(clipboardImage.id);
+    expect(burnedMutation.attachment.mediaUrl).toBe(burnedBlob);
+    expect(burnedMutation.attachment.annotationStrokes).toBeUndefined();
   });
 
-  it('includes cindy-media stagedPath in remote attachment signatures so updated remote blob paths still upload', async () => {
+  it('includes cindy-media stagedPath and annotations in remote attachment signatures so updated paths and annotations sync', async () => {
     const firstPath = `cindy-media://blobs/${'1'.repeat(64)}.png`;
     const secondPath = `cindy-media://blobs/${'2'.repeat(64)}.png`;
     const remoteKey = remoteNewMakerDraftKey('mac-mini');
+    const strokes = [{ points: [{ x: 0.2, y: 0.2 }, { x: 0.5, y: 0.5 }] }];
     remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
       const mutation = args[0] as ComposerDraftMutation;
@@ -4595,6 +5434,7 @@ describe('composerDraftSyncBridge', () => {
           ext: mutation.attachment.ext,
           category: mutation.attachment.category,
           mediaUrl: `cindy-media://blobs/${String(revision).repeat(64)}.png`,
+          ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
           addedAt: 1000 + revision,
         },
         draft: null,
@@ -4617,18 +5457,13 @@ describe('composerDraftSyncBridge', () => {
     await bridge.syncAttachmentDiff(remoteKey, [baseAttachment]);
     expect(remoteInvoke).toHaveBeenCalledTimes(1);
 
-    await bridge.syncAttachmentDiff(remoteKey, [
-      {
-        ...baseAttachment,
-        annotationStrokes: [{ points: [{ x: 0.2, y: 0.2 }, { x: 0.5, y: 0.5 }] }],
-      },
-    ]);
+    await bridge.syncAttachmentDiff(remoteKey, [baseAttachment]);
     expect(remoteInvoke).toHaveBeenCalledTimes(1);
 
     await bridge.syncAttachmentDiff(remoteKey, [
       {
         ...baseAttachment,
-        path: secondPath,
+        annotationStrokes: strokes,
       },
     ]);
     expect(remoteInvoke).toHaveBeenCalledTimes(2);
@@ -4636,8 +5471,1058 @@ describe('composerDraftSyncBridge', () => {
       expect.objectContaining({
         op: 'addAttachment',
         sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        attachment: expect.objectContaining({
+          id: baseAttachment.id,
+          stagedPath: firstPath,
+          annotationStrokes: strokes,
+        }),
+      }),
+    ]);
+
+    await bridge.syncAttachmentDiff(remoteKey, [
+      {
+        ...baseAttachment,
+        path: secondPath,
+      },
+    ]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(3);
+    expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({
+        op: 'addAttachment',
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
         attachment: expect.objectContaining({ id: baseAttachment.id, stagedPath: secondPath }),
       }),
     ]);
+  });
+
+  it('persists image annotation strokes and crop across restart so restored attachments still require burn-in', async () => {
+    const blobUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const sessionKey = 'session-annot-restart';
+    const strokes = [
+      { points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] },
+      { kind: 'crop' as const, points: [{ x: 0.1, y: 0.1 }, { x: 0.7, y: 0.7 }] },
+    ];
+    const imageSize = { width: 1000, height: 800 };
+    const storedDrafts = new Map<string, ComposerDraftRecord>();
+    let rev = 0;
+
+    localList.mockImplementation(async () => ({
+      drafts: [...storedDrafts.values()],
+      revision: rev,
+    }));
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        ...(mutation.attachment.mediaUrl ? { mediaUrl: mutation.attachment.mediaUrl } : {}),
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        ...(mutation.attachment.annotationImageSize ? { annotationImageSize: mutation.attachment.annotationImageSize } : {}),
+        addedAt: 1000 + ++rev,
+      };
+      const record: ComposerDraftRecord = {
+        sessionKey: mutation.sessionKey,
+        text: '',
+        attachments: [att],
+        revision: rev,
+        updatedAt: 1000 + rev,
+      };
+      storedDrafts.set(mutation.sessionKey, record);
+      return { applied: true, revision: rev, draft: record, attachment: att };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'img-restart-1',
+      name: 'private.png',
+      path: 'clipboard://private.png',
+      ext: '.png',
+      size: 2048,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+    };
+    saveDraft(sessionKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(storedDrafts.get(sessionKey)?.attachments).toHaveLength(1));
+
+    saveDraft(sessionKey, {
+      text: null,
+      attachments: [{ ...baseImage, annotationStrokes: strokes, annotationImageSize: imageSize }],
+    });
+    await vi.waitFor(() => {
+      expect(storedDrafts.get(sessionKey)?.attachments[0]?.annotationStrokes).toEqual(strokes);
+    });
+
+    resetComposerDraftSyncForTest();
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const restored = getDraft(sessionKey)?.attachments[0];
+    expect(restored).toBeDefined();
+    expect(restored?.annotationStrokes).toEqual(strokes);
+    expect(restored?.annotationImageSize).toEqual(imageSize);
+    expect(needsAnnotationMaterialize(restored ? [restored] : [])).toBe(true);
+    resetComposerDraftSyncForTest();
+  });
+
+  it('syncs remote image annotation additions and removals using target mediaUrl without re-uploading image bytes', async () => {
+    resetComposerDraftSyncForTest();
+    const localBlob = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+    const remoteBlob = `cindy-media://blobs/${'2'.repeat(64)}.png`;
+    const remoteKey = remoteNewMakerDraftKey('mac-mini');
+    const strokes = [
+      { points: [{ x: 0.2, y: 0.2 }, { x: 0.6, y: 0.6 }] },
+      { kind: 'crop' as const, points: [{ x: 0.1, y: 0.1 }, { x: 0.8, y: 0.8 }] },
+    ];
+    const imageSize = { width: 1280, height: 720 };
+    let rev = 0;
+
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: remoteBlob,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        ...(mutation.attachment.annotationImageSize ? { annotationImageSize: mutation.attachment.annotationImageSize } : {}),
+        addedAt: 1000 + rev,
+      };
+      return {
+        applied: true,
+        revision: rev,
+        attachment: att,
+        draft: {
+          sessionKey: mutation.sessionKey,
+          text: '',
+          attachments: [att],
+          revision: rev,
+          updatedAt: 1000 + rev,
+        },
+      };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const getAddAttachmentMutations = () =>
+      remoteInvoke.mock.calls
+        .filter(
+          ([, ch, args]) =>
+            ch === COMPOSER_DRAFT_MUTATE_CHANNEL &&
+            (args as ComposerDraftMutation[])[0]?.op === 'addAttachment',
+        )
+        .map(([, , args]) => (args as Array<{ op: 'addAttachment'; sessionKey: string; attachment: Record<string, unknown> }>)[0]!);
+
+    const baseImage: AttachedFile = {
+      id: 'remote-annot-1',
+      name: 'shot.png',
+      path: 'clipboard://shot.png',
+      ext: '.png',
+      size: 1024,
+      category: 'image',
+      mimeType: 'image/png',
+      url: localBlob,
+    };
+    saveDraft(remoteKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => {
+      expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob);
+    });
+    expect(getAddAttachmentMutations()).toHaveLength(1);
+
+    const materialized = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: strokes, annotationImageSize: imageSize }],
+    });
+    await vi.waitFor(() => expect(getAddAttachmentMutations()).toHaveLength(2));
+    expect(getAddAttachmentMutations()[1]).toMatchObject({
+      op: 'addAttachment',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      attachment: {
+        id: 'remote-annot-1',
+        mediaUrl: remoteBlob,
+        remoteMaterializedOnTarget: true,
+        annotationStrokes: strokes,
+        annotationImageSize: imageSize,
+      },
+    });
+
+    const annotated = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...annotated, annotationStrokes: undefined, annotationImageSize: undefined }],
+    });
+    await vi.waitFor(() => expect(getAddAttachmentMutations()).toHaveLength(3));
+    const lastMutation = getAddAttachmentMutations()[2]!;
+    expect(lastMutation.op).toBe('addAttachment');
+    expect(lastMutation.attachment.mediaUrl).toBe(remoteBlob);
+    expect(lastMutation.attachment.remoteMaterializedOnTarget).toBe(true);
+    expect(lastMutation.attachment.annotationStrokes).toBeUndefined();
+    resetComposerDraftSyncForTest();
+  });
+
+  it('degrades cleanly without looping when a legacy remote host ignores annotationStrokes', async () => {
+    resetComposerDraftSyncForTest();
+    const localBlob = `cindy-media://blobs/${'3'.repeat(64)}.png`;
+    const remoteBlob = `cindy-media://blobs/${'4'.repeat(64)}.png`;
+    const remoteKey = remoteNewMakerDraftKey('legacy-mac');
+    const strokes = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.5, y: 0.5 }] }];
+    let rev = 0;
+
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: remoteBlob,
+        addedAt: 1000 + rev,
+      };
+      return {
+        applied: true,
+        revision: rev,
+        attachment: att,
+        draft: {
+          sessionKey: mutation.sessionKey,
+          text: '',
+          attachments: [att],
+          revision: rev,
+          updatedAt: 1000 + rev,
+        },
+      };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'legacy-annot-1',
+      name: 'shot.png',
+      path: 'clipboard://shot.png',
+      ext: '.png',
+      size: 512,
+      category: 'image',
+      mimeType: 'image/png',
+      url: localBlob,
+    };
+    saveDraft(remoteKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => {
+      expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob);
+    });
+
+    const materialized = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: strokes }],
+    });
+    await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(2));
+
+    remotePushCb?.({
+      deviceId: 'legacy-mac',
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'addAttachment',
+        revision: 2,
+        updatedAt: 1002,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: '',
+          attachments: [
+            {
+              id: 'legacy-annot-1',
+              name: 'shot.png',
+              mimeType: 'image/png',
+              size: 512,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: remoteBlob,
+              addedAt: 1002,
+            },
+          ],
+          revision: 2,
+          updatedAt: 1002,
+        },
+      },
+    });
+
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(strokes);
+    saveDraft(remoteKey, {
+      text: plainTextToComposerDocument('still typing'),
+      attachments: getDraft(remoteKey)!.attachments,
+    });
+    await Promise.resolve();
+    const addAttachmentCalls = remoteInvoke.mock.calls.filter(
+      ([, ch, args]) =>
+        ch === COMPOSER_DRAFT_MUTATE_CHANNEL &&
+        (args as ComposerDraftMutation[])[0]?.op === 'addAttachment',
+    );
+    expect(addAttachmentCalls).toHaveLength(2);
+    resetComposerDraftSyncForTest();
+  });
+
+  it('applies annotation updates and clears pushed from another window once local annotations are synced', async () => {
+    resetComposerDraftSyncForTest();
+    const blobUrl = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+    const sessionKey = 'session-other-window-annot';
+    const firstStrokes = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] }];
+    const secondStrokes = [
+      { points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] },
+      { kind: 'crop' as const, points: [{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.8 }] },
+    ];
+    let rev = 0;
+
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: mutation.attachment.mediaUrl,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        addedAt: 1000 + rev,
+      };
+      return {
+        applied: true,
+        revision: rev,
+        attachment: att,
+        draft: {
+          sessionKey: mutation.sessionKey,
+          text: '',
+          attachments: [att],
+          revision: rev,
+          updatedAt: 1000 + rev,
+        },
+      };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'shared-win-img',
+      name: 'shot.png',
+      path: blobUrl,
+      ext: '.png',
+      size: 512,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+      annotationStrokes: firstStrokes,
+    };
+    saveDraft(sessionKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(1));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    localPushCb?.({
+      sessionKey,
+      op: 'addAttachment',
+      revision: 2,
+      updatedAt: 2000,
+      draft: {
+        sessionKey,
+        text: '',
+        attachments: [
+          {
+            id: 'shared-win-img',
+            name: 'shot.png',
+            mimeType: 'image/png',
+            size: 512,
+            ext: '.png',
+            category: 'image',
+            mediaUrl: blobUrl,
+            annotationStrokes: secondStrokes,
+            addedAt: 2000,
+          },
+        ],
+        revision: 2,
+        updatedAt: 2000,
+      },
+    });
+    expect(getDraft(sessionKey)?.attachments[0]?.annotationStrokes).toEqual(secondStrokes);
+
+    localPushCb?.({
+      sessionKey,
+      op: 'addAttachment',
+      revision: 3,
+      updatedAt: 3000,
+      draft: {
+        sessionKey,
+        text: '',
+        attachments: [
+          {
+            id: 'shared-win-img',
+            name: 'shot.png',
+            mimeType: 'image/png',
+            size: 512,
+            ext: '.png',
+            category: 'image',
+            mediaUrl: blobUrl,
+            addedAt: 3000,
+          },
+        ],
+        revision: 3,
+        updatedAt: 3000,
+      },
+    });
+    expect(getDraft(sessionKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+    resetComposerDraftSyncForTest();
+  });
+
+  it('preserves pending local annotation clears when an earlier in-flight add pushes a snapshot with the old strokes', async () => {
+    resetComposerDraftSyncForTest();
+    const deviceId = 'mac-clear-race';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const localBlob = `cindy-media://blobs/${'5'.repeat(64)}.png`;
+    const remoteBlob = `cindy-media://blobs/${'6'.repeat(64)}.png`;
+    const cropStrokes: ImageAnnotationStroke[] = [
+      { kind: 'crop', points: [{ x: 0.1, y: 0.1 }, { x: 0.8, y: 0.8 }] },
+    ];
+    let resolvePendingAnnotate!: () => void;
+    const pendingAnnotateGate = new Promise<void>((resolve) => {
+      resolvePendingAnnotate = resolve;
+    });
+    const mutateCalls: Array<Record<string, unknown>> = [];
+    let rev = 0;
+
+    remoteInvoke.mockImplementation(async (_devId: string, channel: string, args: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as Record<string, unknown>;
+      mutateCalls.push(mutation);
+      const attInput = mutation.attachment as Record<string, unknown>;
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: attInput.id as string,
+        name: attInput.name as string,
+        mimeType: attInput.mimeType as string,
+        size: attInput.size as number,
+        ext: attInput.ext as string,
+        category: 'image',
+        mediaUrl: remoteBlob,
+        ...(attInput.annotationStrokes ? { annotationStrokes: attInput.annotationStrokes as ComposerDraftAttachment['annotationStrokes'] } : {}),
+        ...(attInput.annotationImageSize ? { annotationImageSize: attInput.annotationImageSize as ComposerDraftAttachment['annotationImageSize'] } : {}),
+        addedAt: mutation.updatedAt as number,
+      };
+      const draft: ComposerDraftRecord = {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        text: '',
+        attachments: [att],
+        revision: rev,
+        updatedAt: 1000 + rev,
+      };
+      if (mutateCalls.length === 2) {
+        await pendingAnnotateGate;
+      }
+      return { applied: true, revision: rev, attachment: att, draft };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'remote-img-clear-race',
+      name: 'shot.png',
+      path: 'clipboard://shot.png',
+      ext: '.png',
+      size: 1024,
+      category: 'image',
+      mimeType: 'image/png',
+      url: localBlob,
+    };
+    saveDraft(remoteKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob));
+    expect(mutateCalls).toHaveLength(1);
+
+    const materialized = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: cropStrokes, annotationImageSize: { width: 800, height: 600 } }],
+    });
+    await vi.waitFor(() => expect(mutateCalls).toHaveLength(2));
+
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: undefined, annotationImageSize: undefined }],
+    });
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+
+    remotePushCb?.({
+      deviceId,
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'addAttachment',
+        revision: 2,
+        updatedAt: 2000,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: '',
+          attachments: [
+            {
+              id: 'remote-img-clear-race',
+              name: 'shot.png',
+              mimeType: 'image/png',
+              size: 1024,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: remoteBlob,
+              annotationStrokes: cropStrokes,
+              annotationImageSize: { width: 800, height: 600 },
+              addedAt: mutateCalls[1]!.updatedAt as number,
+            },
+          ],
+          revision: 2,
+          updatedAt: 2000,
+        },
+      },
+    });
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationImageSize).toBeUndefined();
+
+    resolvePendingAnnotate();
+    await vi.waitFor(() => expect(mutateCalls).toHaveLength(3));
+    const thirdAtt = mutateCalls[2]!.attachment as Record<string, unknown>;
+    expect(thirdAtt.remoteMaterializedOnTarget).toBe(true);
+    expect(thirdAtt.mediaUrl).toBe(remoteBlob);
+    expect(thirdAtt.annotationStrokes).toBeUndefined();
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+    resetComposerDraftSyncForTest();
+  });
+
+  it('preserves local image annotations exceeding the serialization budget across host snapshots', async () => {
+    resetComposerDraftSyncForTest();
+    const blobUrl = `cindy-media://blobs/${'7'.repeat(64)}.png`;
+    const sessionKey = 'session-oversized-annot';
+    const oversizedStrokes: ImageAnnotationStroke[] = [
+      {
+        kind: 'pen',
+        points: Array.from({ length: 20_000 }, (_, i) => ({
+          x: Number(((i % 1000) / 1000).toFixed(4)),
+          y: Number(((Math.floor(i / 1000) % 1000) / 1000).toFixed(4)),
+        })),
+      },
+      { kind: 'crop', points: [{ x: 0.1, y: 0.1 }, { x: 0.7, y: 0.7 }] },
+    ];
+    const imageSize = { width: 1440, height: 900 };
+    let rev = 0;
+
+    localList.mockResolvedValue({ drafts: [], revision: 0 });
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: ++rev };
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: mutation.attachment.mediaUrl,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        addedAt: 1000 + rev,
+      };
+      return {
+        applied: true,
+        revision: rev,
+        attachment: att,
+        draft: {
+          sessionKey: mutation.sessionKey,
+          text: '',
+          attachments: [att],
+          revision: rev,
+          updatedAt: 1000 + rev,
+        },
+      };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'oversized-annot-img',
+      name: 'shot.png',
+      path: blobUrl,
+      ext: '.png',
+      size: 512,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+    };
+    saveDraft(sessionKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(1));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    saveDraft(sessionKey, {
+      text: null,
+      attachments: [{ ...baseImage, annotationStrokes: oversizedStrokes, annotationImageSize: imageSize }],
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(localMutate).toHaveBeenCalledTimes(1);
+
+    localPushCb?.({
+      sessionKey,
+      op: 'setText',
+      revision: 2,
+      updatedAt: 2000,
+      draft: {
+        sessionKey,
+        text: 'hello from another window',
+        attachments: [
+          {
+            id: 'oversized-annot-img',
+            name: 'shot.png',
+            mimeType: 'image/png',
+            size: 512,
+            ext: '.png',
+            category: 'image',
+            mediaUrl: blobUrl,
+            addedAt: 1001,
+          },
+        ],
+        revision: 2,
+        updatedAt: 2000,
+      },
+    });
+
+    const afterPush = getDraft(sessionKey)?.attachments[0];
+    expect(afterPush?.annotationStrokes).toEqual(oversizedStrokes);
+    expect(afterPush?.annotationImageSize).toEqual(imageSize);
+    expect(needsAnnotationMaterialize(afterPush ? [afterPush] : [])).toBe(true);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+    resetComposerDraftSyncForTest();
+  });
+
+  it('uploads an annotated image once to a peer that ignores annotations while its link keeps reconnecting', async () => {
+    resetComposerDraftSyncForTest();
+    const adds: ComposerDraftMutation[] = [];
+    const remoteBlob = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+    let record: ComposerDraftRecord | null = null;
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft: record, revision: record?.revision ?? 0 };
+      }
+      const mutation = args[0] as Extract<ComposerDraftMutation, { op: 'addAttachment' }>;
+      adds.push(mutation);
+      const { id, name, mimeType, size, ext, category } = mutation.attachment;
+      const attachment: ComposerDraftAttachment = { id, name, mimeType, size, ext, category, mediaUrl: remoteBlob, addedAt: 1000 };
+      record = { sessionKey: mutation.sessionKey, text: '', attachments: [attachment], revision: adds.length, updatedAt: 1000 };
+      return { applied: true, revision: adds.length, attachment, draft: record };
+    });
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+    const deviceId = 'mac-ignores-annotations';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const strokes: ImageAnnotationStroke[] = [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] }];
+    observeRemoteDraftDevicePresence({ deviceId, online: true, appVersion: '0.1.200' });
+    saveDraft(remoteKey, { text: null, attachments: [{
+      id: 'annotated', name: 'shot.png', path: 'clipboard://shot.png', ext: '.png', size: 1024,
+      category: 'image', mimeType: 'image/png', url: `cindy-media://blobs/${'8'.repeat(64)}.png`,
+      annotationStrokes: strokes,
+    }] });
+    await vi.waitFor(() => expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob));
+    for (let reconnect = 0; reconnect < 5; reconnect += 1) {
+      await markRemoteDraftDeviceReconnected(deviceId);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    expect(adds).toHaveLength(1);
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(strokes);
+    resetComposerDraftSyncForTest();
+  });
+
+  it('preserves dirty local image annotations after a failed remote update and retries on reconnect', async () => {
+    resetComposerDraftSyncForTest();
+    const deviceId = 'mac-offline-annot';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const localBlob = `cindy-media://blobs/${'8'.repeat(64)}.png`;
+    const remoteBlob = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+    const firstStrokes: ImageAnnotationStroke[] = [
+      { points: [{ x: 0.1, y: 0.1 }, { x: 0.3, y: 0.3 }] },
+    ];
+    const updatedStrokes: ImageAnnotationStroke[] = [
+      { kind: 'crop', points: [{ x: 0.2, y: 0.2 }, { x: 0.7, y: 0.7 }] },
+    ];
+    const peerStrokes: ImageAnnotationStroke[] = [
+      { kind: 'rect', points: [{ x: 0.05, y: 0.05 }, { x: 0.4, y: 0.4 }] },
+    ];
+    let offline = false;
+    let rev = 0;
+    const remoteState: { draft: ComposerDraftRecord | null } = { draft: null };
+    const addMutations: Array<Extract<ComposerDraftMutation, { op: 'addAttachment' }>> = [];
+
+    remoteInvoke.mockImplementation(async (_devId: string, channel: string, args: unknown[]) => {
+      if (offline) throw new Error('[NOT_CONNECTED] offline');
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        const result: ComposerDraftGetResult = {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          draft: remoteState.draft,
+          revision: rev,
+        };
+        return result;
+      }
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: remoteState.draft, revision: ++rev };
+      addMutations.push(mutation);
+      rev += 1;
+      const att: ComposerDraftAttachment = {
+        id: mutation.attachment.id,
+        name: mutation.attachment.name,
+        mimeType: mutation.attachment.mimeType,
+        size: mutation.attachment.size,
+        ext: mutation.attachment.ext,
+        category: mutation.attachment.category,
+        mediaUrl: remoteBlob,
+        ...(mutation.attachment.annotationStrokes ? { annotationStrokes: mutation.attachment.annotationStrokes } : {}),
+        ...(mutation.attachment.annotationImageSize ? { annotationImageSize: mutation.attachment.annotationImageSize } : {}),
+        addedAt: 1000 + rev,
+      };
+      remoteState.draft = {
+        sessionKey: mutation.sessionKey,
+        text: '',
+        attachments: [att],
+        revision: rev,
+        updatedAt: 1000 + rev,
+      };
+      return { applied: true, revision: rev, attachment: att, draft: remoteState.draft };
+    });
+
+    setComposerDraftOwner(ownerId);
+    await waitForComposerDraftHydration();
+
+    const baseImage: AttachedFile = {
+      id: 'remote-offline-img',
+      name: 'shot.png',
+      path: 'clipboard://shot.png',
+      ext: '.png',
+      size: 1024,
+      category: 'image',
+      mimeType: 'image/png',
+      url: localBlob,
+      annotationStrokes: firstStrokes,
+    };
+    saveDraft(remoteKey, { text: null, attachments: [baseImage] });
+    await vi.waitFor(() => expect(getDraft(remoteKey)?.attachments[0]?.remoteMediaUrl).toBe(remoteBlob));
+    expect(addMutations).toHaveLength(1);
+    expect(remoteState.draft?.attachments[0]?.annotationStrokes).toEqual(firstStrokes);
+
+    offline = true;
+    const materialized = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...materialized, annotationStrokes: updatedStrokes }],
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(updatedStrokes);
+    expect(remoteState.draft?.attachments[0]?.annotationStrokes).toEqual(firstStrokes);
+
+    offline = false;
+    markRemoteDraftDeviceReconnected(deviceId);
+    await vi.waitFor(() => expect(addMutations).toHaveLength(2));
+    expect(addMutations[1]?.attachment.mediaUrl).toBe(remoteBlob);
+    expect(addMutations[1]?.attachment.annotationStrokes).toEqual(updatedStrokes);
+    expect(remoteState.draft?.attachments[0]?.annotationStrokes).toEqual(updatedStrokes);
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(updatedStrokes);
+
+    offline = true;
+    const afterRetry = getDraft(remoteKey)!.attachments[0]!;
+    saveDraft(remoteKey, {
+      text: null,
+      attachments: [{ ...afterRetry, annotationStrokes: undefined, annotationImageSize: undefined }],
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+
+    offline = false;
+    markRemoteDraftDeviceReconnected(deviceId);
+    await vi.waitFor(() => expect(addMutations).toHaveLength(3));
+    expect(addMutations[2]?.attachment.mediaUrl).toBe(remoteBlob);
+    expect(addMutations[2]?.attachment.annotationStrokes).toBeUndefined();
+    expect(remoteState.draft?.attachments[0]?.annotationStrokes).toBeUndefined();
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toBeUndefined();
+
+    remotePushCb?.({
+      deviceId,
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'addAttachment',
+        revision: rev + 1,
+        updatedAt: 5000,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: '',
+          attachments: [
+            {
+              id: 'remote-offline-img',
+              name: 'shot.png',
+              mimeType: 'image/png',
+              size: 1024,
+              ext: '.png',
+              category: 'image',
+              mediaUrl: remoteBlob,
+              annotationStrokes: peerStrokes,
+              addedAt: 5000,
+            },
+          ],
+          revision: rev + 1,
+          updatedAt: 5000,
+        },
+      },
+    });
+    expect(getDraft(remoteKey)?.attachments[0]?.annotationStrokes).toEqual(peerStrokes);
+    resetComposerDraftSyncForTest();
+  });
+
+  describe('isDraftSaved empty-text and rich-node guards', () => {
+    const blobUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    const sampleAttachment: AttachedFile = {
+      id: 'att-1',
+      name: 'shot.png',
+      path: 'clipboard://att-1',
+      ext: '.png',
+      size: 128,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+    };
+    const emptyParagraphDoc: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
+    const richEmptyPlainDoc: JSONContent = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'mentionChip', attrs: {} }] }],
+    };
+
+    it('blocks local handover while cleared text on an attachment draft is still pending, in flight, or failed', async () => {
+      const bridge = createBridge();
+      const key = 'sess-local-clear';
+      const initialDoc = plainTextToComposerDocument('hello');
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment') {
+          return {
+            applied: true,
+            revision: 1,
+            draft: {
+              sessionKey: key,
+              text: '',
+              attachments: [{
+                id: sampleAttachment.id,
+                name: sampleAttachment.name,
+                mimeType: sampleAttachment.mimeType,
+                size: sampleAttachment.size,
+                ext: sampleAttachment.ext,
+                category: 'image',
+                mediaUrl: blobUrl,
+                addedAt: 1000,
+              }],
+              revision: 1,
+              updatedAt: 1000,
+            },
+          };
+        }
+        return {
+          applied: true,
+          revision: 2,
+          draft: {
+            sessionKey: key,
+            text: mutation.op === 'setText' ? mutation.text : '',
+            richDoc: mutation.op === 'setText' ? (mutation.richDoc ?? undefined) : undefined,
+            richDocText: mutation.op === 'setText' && mutation.richDoc ? mutation.text : undefined,
+            attachments: [{
+              id: sampleAttachment.id,
+              name: sampleAttachment.name,
+              mimeType: sampleAttachment.mimeType,
+              size: sampleAttachment.size,
+              ext: sampleAttachment.ext,
+              category: 'image',
+              mediaUrl: blobUrl,
+              addedAt: 1000,
+            }],
+            revision: 2,
+            updatedAt: 2000,
+          },
+        };
+      });
+
+      activeAttachments.set(key, [sampleAttachment]);
+      activeText.set(key, initialDoc);
+      await bridge.syncAttachmentDiff(key, [sampleAttachment]);
+      await bridge.pushText(key, initialDoc);
+      expect(bridge.isDraftSaved(key)).toBe(true);
+
+      activeText.set(key, emptyParagraphDoc);
+      pendingLocalTimerKeys.add(key);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      pendingLocalTimerKeys.delete(key);
+      let resolveClear!: (result: ComposerDraftMutateResult) => void;
+      localMutate.mockImplementationOnce(() => new Promise<ComposerDraftMutateResult>((resolve) => {
+        resolveClear = resolve;
+      }));
+      const clearing = bridge.pushText(key, emptyParagraphDoc);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      resolveClear({
+        applied: true,
+        revision: 3,
+        draft: {
+          sessionKey: key,
+          text: '',
+          richDoc: emptyParagraphDoc,
+          richDocText: '',
+          attachments: [{
+            id: sampleAttachment.id,
+            name: sampleAttachment.name,
+            mimeType: sampleAttachment.mimeType,
+            size: sampleAttachment.size,
+            ext: sampleAttachment.ext,
+            category: 'image',
+            mediaUrl: blobUrl,
+            addedAt: 1000,
+          }],
+          revision: 3,
+          updatedAt: 3000,
+        },
+      });
+      await clearing;
+      expect(bridge.isDraftSaved(key)).toBe(true);
+    });
+
+    it('blocks local handover for rich nodes whose plain text is empty until confirmed', async () => {
+      const bridge = createBridge();
+      const key = 'sess-local-rich-empty';
+      activeText.set(key, richEmptyPlainDoc);
+      activeAttachments.set(key, []);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+    });
+
+    it('allows a never-typed empty local draft', () => {
+      const bridge = createBridge();
+      const key = 'sess-local-never-typed';
+      activeText.set(key, emptyParagraphDoc);
+      activeAttachments.set(key, []);
+      expect(bridge.isDraftSaved(key)).toBe(true);
+    });
+
+    it('blocks remote handover while cleared text on an attachment draft is still pending or in flight, and allows never-typed empty drafts', async () => {
+      const bridge = createBridge();
+      const key = 'remote-sess-clear';
+      const initialDoc = plainTextToComposerDocument('remote hello');
+      remoteInvoke.mockImplementation(async (_deviceId: string, _channel: string, [mutation]: [ComposerDraftMutation]) => {
+        if (mutation.op === 'addAttachment') {
+          return {
+            applied: true,
+            revision: 1,
+            attachment: {
+              id: sampleAttachment.id,
+              name: sampleAttachment.name,
+              mimeType: sampleAttachment.mimeType,
+              size: sampleAttachment.size,
+              ext: sampleAttachment.ext,
+              category: 'image',
+              mediaUrl: blobUrl,
+              addedAt: 1000,
+            },
+          };
+        }
+        return {
+          applied: true,
+          revision: 2,
+          draft: {
+            sessionKey: key,
+            text: mutation.op === 'setText' ? mutation.text : '',
+            richDoc: mutation.op === 'setText' ? (mutation.richDoc ?? undefined) : undefined,
+            richDocText: mutation.op === 'setText' && mutation.richDoc ? mutation.text : undefined,
+            attachments: [{
+              id: sampleAttachment.id,
+              name: sampleAttachment.name,
+              mimeType: sampleAttachment.mimeType,
+              size: sampleAttachment.size,
+              ext: sampleAttachment.ext,
+              category: 'image',
+              mediaUrl: blobUrl,
+              addedAt: 1000,
+            }],
+            revision: 2,
+            updatedAt: 2000,
+          },
+        };
+      });
+
+      const neverTypedKey = 'remote-sess-never-typed';
+      activeText.set(neverTypedKey, emptyParagraphDoc);
+      activeAttachments.set(neverTypedKey, []);
+      expect(bridge.isDraftSaved(neverTypedKey)).toBe(true);
+
+      activeText.set(key, richEmptyPlainDoc);
+      activeAttachments.set(key, []);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      activeAttachments.set(key, [sampleAttachment]);
+      activeText.set(key, initialDoc);
+      await bridge.syncAttachmentDiff(key, [sampleAttachment]);
+      await vi.waitFor(() => expect(bridge.isDraftSaved(key)).toBe(false));
+      await bridge.pushText(key, initialDoc);
+      expect(bridge.isDraftSaved(key)).toBe(true);
+
+      activeText.set(key, emptyParagraphDoc);
+      pendingLocalTimerKeys.add(key);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      pendingLocalTimerKeys.delete(key);
+      let resolveClear!: (result: ComposerDraftMutateResult) => void;
+      remoteInvoke.mockImplementationOnce(() => new Promise<ComposerDraftMutateResult>((resolve) => {
+        resolveClear = resolve;
+      }));
+      const clearing = bridge.pushText(key, emptyParagraphDoc);
+      expect(bridge.isDraftSaved(key)).toBe(false);
+
+      resolveClear({
+        applied: true,
+        revision: 3,
+        draft: {
+          sessionKey: key,
+          text: '',
+          richDoc: emptyParagraphDoc,
+          richDocText: '',
+          attachments: [{
+            id: sampleAttachment.id,
+            name: sampleAttachment.name,
+            mimeType: sampleAttachment.mimeType,
+            size: sampleAttachment.size,
+            ext: sampleAttachment.ext,
+            category: 'image',
+            mediaUrl: blobUrl,
+            addedAt: 1000,
+          }],
+          revision: 3,
+          updatedAt: 3000,
+        },
+      });
+      await clearing;
+      expect(bridge.isDraftSaved(key)).toBe(true);
+    });
   });
 });

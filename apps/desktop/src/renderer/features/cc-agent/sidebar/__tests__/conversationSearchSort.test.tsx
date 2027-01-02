@@ -1,7 +1,7 @@
 import { setSearchDraft, setSearchMatchAll } from '@/features/cc-agent/sidebar/conversationSearchDraft';
 // @vitest-environment jsdom
 
-import { act, cleanup, render, renderHook } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SEARCH_SORT_BY_KEY, __resetSearchSortByStoreForTests } from '../conversationSearchPrefs';
@@ -220,13 +220,15 @@ describe('useConversationSearch visibility scope', () => {
   });
 });
 
-describe('SearchFilterMenu trigger', () => {
-  function renderFilterMenu() {
+describe('SearchFilterMenu', () => {
+  function renderFilterMenu(onSortChange = vi.fn()) {
     return render(
       <SearchFilterMenu
-        status="all"
-        agentKind="all"
-        lastActivity="all"
+        status="archived"
+        agentKind="codex"
+        lastActivity="7d"
+        matchAll={false}
+        onMatchAllChange={vi.fn()}
         projects="all"
         sortBy="activityDesc"
         allKnownProjects={[]}
@@ -237,7 +239,7 @@ describe('SearchFilterMenu trigger', () => {
         onAgentKindChange={vi.fn()}
         onLastActivityChange={vi.fn()}
         onProjectsChange={vi.fn()}
-        onSortChange={vi.fn()}
+        onSortChange={onSortChange}
         onReset={vi.fn()}
         compact
       />,
@@ -253,5 +255,33 @@ describe('SearchFilterMenu trigger', () => {
     expect(aria).toContain('ccAgent.search.filterAria');
     expect(aria).not.toContain('ccAgent.search.sortAria');
     expect(aria).toContain('ccAgent.search.sort.activityDesc');
+  });
+
+  it('reports the current choice of every single-choice submenu', async () => {
+    const onSortChange = vi.fn();
+    renderFilterMenu(onSortChange);
+    fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
+    const openSubmenu = async (heading: string) => {
+      const name = new RegExp(`^${heading.replaceAll('.', '\\.')}`);
+      fireEvent.keyDown(await screen.findByRole('menuitem', { name }), { key: 'ArrowRight' });
+      return screen.findByRole('menu', { name });
+    };
+    const choices = (menu: HTMLElement) =>
+      within(menu).getAllByRole('menuitemradio').map((row) => [row.textContent?.split('.').at(-1), row.getAttribute('aria-checked')]);
+
+    expect(choices(await openSubmenu('ccAgent.search.match.label'))).toEqual([['any', 'true'], ['all', 'false']]);
+    expect(choices(await openSubmenu('ccAgent.sidebar.filterStatusHeading'))).toEqual([
+      ['active', 'false'], ['archived', 'true'], ['all', 'false'],
+    ]);
+    expect(choices(await openSubmenu('ccAgent.sidebar.filterAgentHeading'))).toEqual([
+      ['all', 'false'], ['cc', 'false'], ['codex', 'true'], ['pi', 'false'], ['acp', 'false'],
+    ]);
+    expect(choices(await openSubmenu('ccAgent.sidebar.filterLastActivityHeading'))).toEqual([
+      ['1d', 'false'], ['3d', 'false'], ['7d', 'true'], ['30d', 'false'], ['all', 'false'],
+    ]);
+    const sort = await openSubmenu('ccAgent.sidebar.filterSortByHeading');
+    expect(choices(sort)).toEqual([['relevance', 'false'], ['activityDesc', 'true'], ['activityAsc', 'false']]);
+    fireEvent.click(within(sort).getByRole('menuitemradio', { name: 'ccAgent.search.sort.activityAsc' }));
+    expect(onSortChange).toHaveBeenCalledWith('activityAsc');
   });
 });

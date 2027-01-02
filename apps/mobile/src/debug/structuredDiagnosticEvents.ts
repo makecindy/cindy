@@ -7,13 +7,18 @@ import {
   type StructuredDiagnosticMeta,
 } from '@cindy/maker-shared/diagnostic-events';
 import type { PeerPlaybackStage } from '@/device-link/peerPlaybackStart';
+import type { SubscriptionWaitPhase } from '@/device-link/subscriptionWait';
+import type { VoiceCallAudioFailure } from '@/session/mobileVoiceDiagnostics';
+import { stallPhases } from './stallWork';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
-import { isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
+import { classifySyncErrorCode as classifyMobileSyncError, isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
+import { uploadFailureReason, type UploadFailurePoint } from './uploadFailureEvidence';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
 import {
   JS_ERROR_NAMES,
+  MAX_JS_ERROR_FRAMES,
   safeJsErrorBundleSource,
   safeJsErrorComponent,
   safeJsErrorReason,
@@ -55,27 +60,13 @@ function compactMeta(entries: Record<string, string | number | boolean | null | 
 
 export type StructuredJsErrorKind = 'render' | 'uncaught';
 
-function formatJsErrorFrameStack(
-  fields: {
-    line1?: unknown;
-    column1?: unknown;
-    line2?: unknown;
-    column2?: unknown;
-    line3?: unknown;
-    column3?: unknown;
-  },
-): string | undefined {
+function formatJsErrorFrameStack(fields: Readonly<Record<string, unknown>>): string | undefined {
   const frames: string[] = [];
-  const pairs: readonly [unknown, unknown][] = [
-    [fields.line1, fields.column1],
-    [fields.line2, fields.column2],
-    [fields.line3, fields.column3],
-  ];
-  for (let index = 0; index < pairs.length; index += 1) {
-    const line = boundedCount(pairs[index]![0]);
-    const column = boundedCount(pairs[index]![1]);
+  for (let index = 1; index <= MAX_JS_ERROR_FRAMES; index += 1) {
+    const line = boundedCount(fields[`line${index}`]);
+    const column = boundedCount(fields[`column${index}`]);
     if (line === undefined || column === undefined) continue;
-    frames.push(`#${index + 1} ${line}:${column}`);
+    frames.push(`#${index} ${line}:${column}`);
   }
   return frames.length > 0 ? frames.join('\n') : undefined;
 }
@@ -219,7 +210,7 @@ export function buildLaunchJsCrashDiagnostic(
   now?: number,
 ): StructuredDiagnosticEventInput {
   const name = JS_ERROR_NAMES.find((value) => value === record.name) ?? 'other';
-  const stack = formatJsErrorFrameStack(record);
+  const stack = formatJsErrorFrameStack({ ...record });
   const stage = record.stage === 'runtime' ? 'runtime' : 'launch';
   const isLaunch = stage === 'launch';
   return {
@@ -339,6 +330,7 @@ export function buildProjectCatalogReadFailureDiagnostic(
     meta: compactMeta({
       source: 'new-session',
       phase: 'project-catalog',
+      reason: classifyMobileSyncError(error),
       durationMs: boundedCount(input.durationMs),
       retryCount: boundedCount(input.consecutiveFailures),
     }),
@@ -355,6 +347,7 @@ export interface MediaUploadFailureDiagnosticInput {
   mimeType?: string | null;
   sizeBytes?: number | null;
   stage: 'composer' | 'outbox';
+  at?: UploadFailurePoint;
 }
 
 const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'text', 'application']);
@@ -384,8 +377,10 @@ export function buildMediaUploadFailureDiagnostic(input: MediaUploadFailureDiagn
     meta: compactMeta({
       uploadKind: input.uploadKind,
       mediaType: mediaTypeOf(input.mimeType),
-      sizeBucket: sizeBytes === undefined ? undefined : bucketMediaSizeBytes(sizeBytes),
+      sizeBucket: sizeBytes ? bucketMediaSizeBytes(sizeBytes) : undefined,
       stage: input.stage,
+      phase: input.at?.phase ?? 'unknown',
+      reason: input.at?.reason ?? uploadFailureReason(input.error),
       httpStatus: httpStatusOf(input.error),
     }),
   };
@@ -431,34 +426,63 @@ export function recordTurnConfigDiagnostic(input: TurnConfigDiagnosticInput): vo
   emit(() => buildTurnConfigDiagnostic(input));
 }
 
-const REMOTE_DESKTOP_FALLBACK_REASONS: Readonly<Record<string, string>> = {
-  failed: 'ICE_CONNECTION_FAILED',
-  disconnected: 'ICE_CONNECTION_FAILED',
-  'connect-timeout': 'ICE_CONNECTION_FAILED',
-  answer: 'RTC_SIGNALING_FAILED',
-  offer: 'RTC_SIGNALING_FAILED',
-};
-const SILENT_REMOTE_DESKTOP_FALLBACK_REASONS = new Set(['background', 'host', 'closed']);
+const REMOTE_DESKTOP_FALLBACK_CODES: ReadonlyMap<unknown, string> = new Map([
+  ['failed', 'ICE_CONNECTION_FAILED'],
+  ['disconnected', 'ICE_CONNECTION_FAILED'],
+  ['connect-timeout', 'ICE_CONNECTION_FAILED'],
+  ['answer', 'RTC_SIGNALING_FAILED'],
+  ['offer', 'RTC_SIGNALING_FAILED'],
+  ['transport', 'RTC_MEDIA_FALLBACK'],
+  ['candidates', 'RTC_MEDIA_FALLBACK'],
+  ['answer-timeout', 'RTC_MEDIA_FALLBACK'],
+  ['first-frame-timeout', 'RTC_MEDIA_FALLBACK'],
+  ['setup', 'RTC_MEDIA_FALLBACK'],
+  ['unsupported', 'RTC_MEDIA_FALLBACK'],
+  ['capture-pending', 'RTC_MEDIA_FALLBACK'],
+]);
+const SILENT_REMOTE_DESKTOP_FALLBACK_REASONS: ReadonlySet<unknown> = new Set(['background', 'host', 'closed']);
 
-export function buildRemoteDesktopMediaFallbackDiagnostic(reason: unknown): StructuredDiagnosticEventInput | null {
-  const known = typeof reason === 'string' ? reason : 'other';
-  if (SILENT_REMOTE_DESKTOP_FALLBACK_REASONS.has(known)) return null;
-  const code = REMOTE_DESKTOP_FALLBACK_REASONS[known];
+export function remoteDesktopFallbackReason(reason: unknown): string {
+  return typeof reason === 'string' &&
+    (REMOTE_DESKTOP_FALLBACK_CODES.has(reason) || SILENT_REMOTE_DESKTOP_FALLBACK_REASONS.has(reason))
+    ? reason
+    : 'other';
+}
+
+const FIRST_FRAME_PATHS: ReadonlySet<unknown> = new Set(['direct', 'relay']);
+const FIRST_FRAME_MEDIA: ReadonlySet<unknown> = new Set(['not-growing', 'receiving', 'decoding']);
+
+function firstFrameMeta(evidence: { path?: unknown; media?: unknown } | undefined) {
+  return {
+    channel: FIRST_FRAME_PATHS.has(evidence?.path) ? String(evidence?.path) : 'unknown',
+    phase: FIRST_FRAME_MEDIA.has(evidence?.media) ? String(evidence?.media) : 'unknown',
+  };
+}
+
+export function buildRemoteDesktopMediaFallbackDiagnostic(
+  reason: unknown,
+  evidence?: { path?: unknown; media?: unknown },
+): StructuredDiagnosticEventInput | null {
+  if (SILENT_REMOTE_DESKTOP_FALLBACK_REASONS.has(reason)) return null;
   return {
     level: 'warn',
     category: 'transport-issue',
-    code: code ?? 'RTC_MEDIA_FALLBACK',
+    code: REMOTE_DESKTOP_FALLBACK_CODES.get(reason) ?? 'RTC_MEDIA_FALLBACK',
     message: 'remote desktop media fell back',
     meta: compactMeta({
       service: 'remote-desktop',
       stage: 'media',
-      reason: code ? known : 'other',
+      reason: remoteDesktopFallbackReason(reason),
+      ...(reason === 'first-frame-timeout' ? firstFrameMeta(evidence) : {}),
     }),
   };
 }
 
-export function recordRemoteDesktopMediaFallbackDiagnostic(reason: unknown): void {
-  emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason));
+export function recordRemoteDesktopMediaFallbackDiagnostic(
+  reason: unknown,
+  evidence?: { path?: unknown; media?: unknown },
+): void {
+  emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason, evidence));
 }
 
 const MOBILE_ROUTES = new Set([
@@ -475,11 +499,42 @@ const HEALTH_MEASUREMENTS = [
   'durationMs', 'connectMs', 'subscribeMs', 'contentMs', 'foregroundElapsedMs', 'stallCount', 'previousItemCount',
   'heapMiBTotal', 'heapGrowthMiBTotal', 'heapSizeMiBTotal', 'externalMiBTotal', 'gcCount', 'messageCacheMiBTotal',
   'evictedCount', 'historyMessageCount', 'historyConsumerCount', 'detachedCount', 'storeSubscriberCount',
-  'mountedWebViewCount', 'openedTaskCount', 'storeRebuildMs', 'storeNotifyMs', 'homeBuildMs',
+  'mountedWebViewCount', 'openedTaskCount', 'longTaskMs', 'frameHandleMs', 'messageBuildMs', 'cryptoMs',
 ];
 
 function healthMeasurements(fields: Record<string, unknown>): Record<string, number | undefined> {
   return Object.fromEntries(HEALTH_MEASUREMENTS.map((key) => [key, boundedCount(fields[key])]));
+}
+
+function stallMeasurements(fields: Record<string, unknown>, burst: boolean) {
+  const values = healthMeasurements(fields);
+  if (values.frameHandleMs === undefined) return values;
+  delete values.heapSizeMiBTotal;
+  delete values.externalMiBTotal;
+  delete values.gcCount;
+  if (burst) delete values.storeSubscriberCount;
+  const longestCallMs = fields.longestCallMs as Record<string, unknown> | undefined;
+  let phase = 'none';
+  let phaseMs = 0;
+  let phaseLongestMs: number | undefined;
+  let classifiedMs = (values.messageBuildMs ?? 0) + (values.cryptoMs ?? 0);
+  for (const key of [...stallPhases, 'frameHandleMs']) {
+    const ms = fields[key];
+    if (typeof ms !== 'number' || boundedCount(ms) === undefined) return values;
+    classifiedMs += ms;
+    if (ms > phaseMs) {
+      phase = key === 'frameHandleMs' ? 'frame_handle' : key;
+      phaseMs = ms;
+      phaseLongestMs = boundedCount(longestCallMs?.[key]);
+    }
+  }
+  delete values.historyConsumerCount;
+  delete values.mountedWebViewCount;
+  delete values.frameHandleMs;
+  delete values.stallCount;
+  delete values.storeSubscriberCount;
+  const unclassifiedMs = boundedCount(Math.max(0, Number(fields.durationMs) - classifiedMs));
+  return { ...values, phase, phaseMs: Math.round(phaseMs), phaseLongestMs, unclassifiedMs };
 }
 
 export function buildJsStallDiagnostic(
@@ -492,9 +547,15 @@ export function buildJsStallDiagnostic(
     code: 'JS_STALL_SEVERE',
     message: 'js thread stalled',
     ...(context?.route ? { route: mobileDiagnosticRoute(context.route) } : {}),
-    meta: compactMeta({ ...healthMeasurements({ ...context, durationMs: stalledMs }), appState: 'active' }),
+    meta: compactMeta({ ...stallMeasurements({ ...context, durationMs: stalledMs }, false), appState: 'active' }),
   };
 }
+
+export type VoiceCallMicrophoneStage =
+  | 'startup_timeout'
+  | 'start_failed'
+  | 'not_resumable'
+  | 'recovery_exhausted';
 
 type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | ({
@@ -508,11 +569,18 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | {
     code: 'MOBILE_RECOVERY_SLOW'; action: string; durationMs: number;
     connectMs: number; subscribeMs: number; contentMs: number;
+    phase?: SubscriptionWaitPhase; retryCount?: number;
   }
   | { code: 'MOBILE_HISTORY_FALLBACK'; action: string; previousItemCount: number }
   | { code: 'MOBILE_HISTORY_CLEARED'; action: string; previousItemCount: number; durationMs: number }
   | {
-    code: 'MOBILE_VOICE_CALL_DROPPED' | 'MOBILE_VOICE_INPUT_FAILED' | 'MOBILE_VOICE_RESULT_LOST';
+    code: 'MOBILE_VOICE_CALL_DROPPED';
+    action: string; phase: string; durationMs: number;
+    stage?: VoiceCallMicrophoneStage; reason?: VoiceCallAudioFailure; source?: VoiceCallAudioFailure;
+    capturedAudioMs?: number;
+  }
+  | {
+    code: 'MOBILE_VOICE_INPUT_FAILED' | 'MOBILE_VOICE_RESULT_LOST';
     action: string; phase: string; durationMs: number;
     engine?: string; retryCount?: number; capturedAudioMs?: number;
   }
@@ -564,11 +632,6 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
   if (last !== undefined && now >= last && now - last < 60_000) return false;
   const accepted = emit(() => {
     const fields: Record<string, unknown> = { ...signal };
-    if (signal.code === 'JS_STALL_BURST' && signal.storeNotifyMs !== undefined) {
-      delete fields.heapSizeMiBTotal;
-      delete fields.externalMiBTotal;
-      delete fields.gcCount;
-    }
     return {
       level: 'warn',
       ...HEALTH_EVENTS[code],
@@ -576,13 +639,20 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
       meta: compactMeta({
         appState: code.startsWith('MOBILE_VOICE_') ? undefined : 'active',
         action: healthLabel(fields.action),
-        phase: healthLabel(fields.phase),
+        phase: code === 'JS_STALL_BURST' ? undefined : healthLabel(fields.phase),
+        ...(code === 'MOBILE_VOICE_CALL_DROPPED' ? {
+          stage: healthLabel(fields.stage),
+          reason: healthLabel(fields.reason),
+          source: healthLabel(fields.source),
+          capturedAudioMs: boundedCount(fields.capturedAudioMs),
+        } : {}),
         ...(code === 'MOBILE_VOICE_INPUT_FAILED' || code === 'MOBILE_VOICE_RESULT_LOST' ? {
           engine: voiceEngine(fields.engine),
           retryCount: boundedCount(fields.retryCount),
           capturedAudioMs: boundedCount(fields.capturedAudioMs),
         } : {}),
-        ...healthMeasurements(fields),
+        ...(code === 'MOBILE_RECOVERY_SLOW' ? { retryCount: boundedCount(fields.retryCount) } : {}),
+        ...(code === 'JS_STALL_BURST' ? stallMeasurements(fields, true) : healthMeasurements(fields)),
       }),
     };
   });

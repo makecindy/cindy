@@ -20,11 +20,14 @@ import {
 import { projectOrcaLeadInboxSignals } from '@/session/offlineInboxSignals';
 import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
 import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
+import { buildQueuedTextMessage } from '@/session/inputProjection';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { SESSION_STARTING_TTL_MS } from '@/session/sessionStarting';
+import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { invalidateRunningSessionScheduleEntries, restoreSessionScheduleIndexEntries } from '@/session/scheduleIndex';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { collectMobileOrcaLeadFollowingKeys } from '@/session/teammateWorkspaceTasks';
-import type { RemoteSession } from '@/session/types';
+import type { QueuedRemoteMessage, RemoteSession } from '@/session/types';
 
 const disk = vi.hoisted(() => new Map<string, string>());
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
@@ -165,7 +168,7 @@ function readInbox({ hideTaskCreated = false } = {}) {
   const running = collectOrcaLeadsWithRunningWorkers(
     sessions, createOrcaWorkerRunningReader(remoteSessionStore, isAutomationRunning));
   for (const { id } of tasks) {
-    if (remoteSessionStore.isSessionRunning(id) || isAutomationRunning(id)) running.add(id);
+    if (remoteSessionStore.isSessionRunningOrStarting(id) || isAutomationRunning(id)) running.add(id);
   }
   const home = buildMobileHomePresentation({
     inboxMode: true,
@@ -175,7 +178,7 @@ function readInbox({ hideTaskCreated = false } = {}) {
     scheduleIndex: automations,
     pendingInteractionIndex: questions.pendingCounts,
     liveActivityIndex: new Map(tasks.flatMap(({ id }) => {
-      const activity = remoteSessionStore.getSessionLiveActivity(id);
+      const activity = remoteSessionStore.isSessionStarting(id) ? null : remoteSessionStore.getSessionLiveActivity(id);
       return activity ? [[id, activity] as const] : [];
     })),
   });
@@ -230,15 +233,26 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it('keeps a result in Pending during a background follow-up, offline and after reopening the app', async () => {
-  remoteSessionStore.applySessionActivity(MAC, {
-    sessionId: 'idle', phase: 'running', compactDetail: 'Checking', attention: false, autoRunStartedAtMs: NOW,
+it('moves a result to Working during an automatic follow-up, keeps it there offline and after reopening the app, then returns it', async () => {
+  const report = (activity: object) => remoteSessionStore.applySessionActivity(MAC, {
+    sessionId: 'idle', compactDetail: '', attention: false, ...activity,
   });
-  expectSectionsUnchanged();
+  const during = {
+    ...SECTIONS,
+    inbox: SECTIONS.inbox.filter(id => id !== 'idle'),
+    working: [...SECTIONS.working, 'idle'].sort(),
+  };
+  report({ phase: 'running', autoRunStartedAtMs: NOW });
+  expect(readInbox()).toEqual(during);
   disconnect();
-  expectSectionsUnchanged();
+  expect(readInbox()).toEqual(during);
   await reopenWithoutNetwork();
-  expectSectionsUnchanged();
+  expect(readInbox()).toEqual(during);
+
+  connect();
+  report({ phase: 'completed' });
+  expect(readInbox().inbox).toContain('idle');
+  expect(readInbox().working).not.toContain('idle');
 });
 
 it('keeps every task in its section while its computer is offline, however often it drops', () => {
@@ -374,4 +388,178 @@ it.each(['connected', 'offline'])('keeps sections and filters when reopened with
 
   connect(TASKS, [], new Map());
   expect(readInbox().working).toEqual([]);
+});
+
+it('keeps an unread result in progress across an offline reopen while the next automatic run is due soon', async () => {
+  const recent = new Date(NOW - 60_000).toISOString();
+  const tasks = TASKS.map(row => row.id === 'unread' ? { ...row, userSendAt: recent, lastActivityAt: recent } : row);
+  const automations = new Map(AUTOMATIONS);
+  automations.set('unread', automation({
+    hasActiveFollowUp: true,
+    autoRuns: [{ scheduleId: 'follow-up', nextFireAt: NOW + 5 * 60_000 }],
+  }));
+  connect(tasks, LIVE, automations);
+  expect(readInbox().working).toContain('unread');
+
+  disconnect();
+  expect(readInbox().working).toContain('unread');
+
+  await reopenWithoutNetwork();
+  expect(readInbox().working).toContain('unread');
+});
+
+describe('a message just sent from this phone', () => {
+  const SENT_AT = new Date(NOW).toISOString();
+  const sectionOf = (id: string) => Object.entries(readInbox()).find(([, ids]) => ids.includes(id))?.[0];
+
+  function send(id: string, message: Partial<QueuedRemoteMessage> = {}) {
+    let accept!: (projection: unknown) => void;
+    let refuse!: (error: Error) => void;
+    const invoke = vi.fn(() => new Promise((resolve, reject) => { accept = resolve; refuse = reject; }));
+    const maker = createMobileMakerTransport({ deviceId: MAC, invoke: invoke as RemoteInvoke });
+    const result = maker.input.enqueue(id, {
+      ...buildQueuedTextMessage(task(id), 'Go on', new Date(NOW), `message-${id}`),
+      ...message,
+    });
+    result.catch(() => undefined);
+    return vi.waitFor(() => expect(invoke).toHaveBeenCalled()).then(() => ({ accept, refuse, result, maker }));
+  }
+  const noteSendOnComputer = (id: string) => remoteSessionStore.applySessionPatch(MAC, id, {
+    userSendAt: SENT_AT, lastActivityAt: SENT_AT, updatedAt: SENT_AT,
+  });
+
+  it.each(['idle', 'unread', 'failed'])('keeps the %s task in Working until the computer reports the run', async (id) => {
+    const { accept, result } = await send(id);
+    expect(sectionOf(id)).toBe('working');
+    noteSendOnComputer(id);
+    expect(sectionOf(id)).toBe('working');
+    accept({ sessionId: id, pendingQueue: [], queuePaused: false, error: null });
+    await result;
+    expect(sectionOf(id)).toBe('working');
+
+    remoteSessionStore.applySessionActivity(MAC, { sessionId: id, phase: 'running', compactDetail: '', attention: false });
+    expect(sectionOf(id)).toBe('working');
+    remoteSessionStore.applySessionActivity(MAC, {
+      sessionId: id, phase: 'completed', attention: true, completionToken: 'next-result',
+    });
+    expect(sectionOf(id)).toBe('inbox');
+  });
+
+  it.each(['idle', 'failed'])('puts the %s task back when the message cannot be sent', async (id) => {
+    const { refuse, result } = await send(id);
+    expect(sectionOf(id)).toBe('working');
+    refuse(new Error('PRECONDITION_FAILED'));
+    await expect(result).rejects.toThrow('PRECONDITION_FAILED');
+    expect(sectionOf(id)).toBe('inbox');
+  });
+
+  it('keeps the task in Working when the reply is lost, since the computer may have accepted it', async () => {
+    const { refuse, result } = await send('idle');
+    refuse(new Error('INVOKE_TIMEOUT'));
+    await expect(result).rejects.toThrow('INVOKE_TIMEOUT');
+    expect(sectionOf('idle')).toBe('working');
+    vi.advanceTimersByTime(SESSION_STARTING_TTL_MS);
+    expect(sectionOf('idle')).toBe('inbox');
+  });
+
+  it('leaves the task in Pending when the computer holds it with an execution pause', async () => {
+    const paused = await send('idle');
+    paused.accept({
+      sessionId: 'idle', pendingQueue: [], queuePaused: false, queueInteractionLocks: ['execution-pause'], error: null,
+    });
+    await paused.result;
+    expect(sectionOf('idle')).toBe('inbox');
+  });
+
+  it('keeps a brand-new task in Working when the computer announces it before the first run', async () => {
+    let accept!: (value: unknown) => void;
+    const invoke = vi.fn(() => new Promise((resolve) => { accept = resolve; }));
+    const maker = createMobileMakerTransport({ deviceId: MAC, invoke: invoke as RemoteInvoke });
+    const created = task('brand-new', { userSendAt: SENT_AT, lastActivityAt: SENT_AT, createdAt: SENT_AT });
+    const result = maker.createSessionAndEnqueue!({
+      id: 'brand-new', agentKind: 'claude-code',
+      firstMessage: buildQueuedTextMessage(created, 'Start', new Date(NOW), 'message-brand-new') as unknown as Record<string, unknown>,
+    } as Parameters<NonNullable<typeof maker.createSessionAndEnqueue>>[0]);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
+    remoteSessionStore.upsertDeviceSession(MAC, 'Mac', created);
+    expect(sectionOf('brand-new')).toBe('working');
+    accept({ status: 'accepted', sessionId: 'brand-new', projection: { sessionId: 'brand-new', pendingQueue: [], accepted: true } });
+    await result;
+    expect(sectionOf('brand-new')).toBe('working');
+  });
+
+  it('keeps a task started with a goal in Working, and puts it back when the goal is refused', async () => {
+    let settle!: { resolve: (value: unknown) => void; reject: (error: Error) => void };
+    const invoke = vi.fn(() => new Promise((resolve, reject) => { settle = { resolve, reject }; }));
+    const maker = createMobileMakerTransport({ deviceId: MAC, invoke: invoke as RemoteInvoke });
+    const refused = maker.goal.set({ sessionId: 'idle', objective: 'Ship it' });
+    noteSendOnComputer('idle');
+    expect(sectionOf('idle')).toBe('working');
+    settle.reject(new Error('PRECONDITION_FAILED'));
+    await expect(refused).rejects.toThrow('PRECONDITION_FAILED');
+    expect(sectionOf('idle')).toBe('inbox');
+
+    const accepted = maker.goal.set({ sessionId: 'idle', objective: 'Ship it' });
+    settle.resolve({ ok: true });
+    await accepted;
+    expect(sectionOf('idle')).toBe('working');
+  });
+
+  it('leaves the task in Pending when the computer holds the message instead of running it', async () => {
+    const paused = await send('idle');
+    paused.accept({ sessionId: 'idle', pendingQueue: [], queuePaused: true, error: null });
+    await paused.result;
+    expect(sectionOf('idle')).toBe('inbox');
+
+    await send('unread', { held: true });
+    expect(sectionOf('unread')).toBe('inbox');
+  });
+
+  it('ignores replays and late reports of the previous turn but follows the new turn ending unseen', async () => {
+    const previous = { sessionId: 'idle', phase: 'completed', attention: true, completionToken: 'previous-result' };
+    remoteSessionStore.applySessionActivity(MAC, previous);
+    await send('idle');
+    remoteSessionStore.applySessionActivity(MAC, previous);
+    remoteSessionStore.applySessionActivity(MAC, { sessionId: 'idle', phase: 'completed', attention: true });
+    expect(sectionOf('idle')).toBe('working');
+
+    remoteSessionStore.applySessionPatch(MAC, 'idle', { lastTurnEndedAt: NOW - 5_000 });
+    expect(sectionOf('idle')).toBe('working');
+    noteSendOnComputer('idle');
+    remoteSessionStore.applySessionPatch(MAC, 'idle', { lastTurnEndedAt: NOW - 1_000 });
+    expect(sectionOf('idle')).toBe('working');
+
+    remoteSessionStore.applySessionPatch(MAC, 'idle', { lastTurnEndedAt: NOW + 1 });
+    expect(sectionOf('idle')).toBe('inbox');
+  });
+
+  it('does not take a result seen before the send for the new run, even after the live activity was cleared', async () => {
+    remoteSessionStore.applySessionActivity(MAC, {
+      sessionId: 'idle', phase: 'completed', attention: true, completionToken: 'seen-before',
+    });
+    remoteSessionStore.applySessionActivity(MAC, { sessionId: 'idle', phase: 'idle', attention: false });
+    await send('idle');
+    remoteSessionStore.applySessionActivity(MAC, {
+      sessionId: 'idle', phase: 'completed', attention: true, completionToken: 'seen-before',
+    });
+    expect(sectionOf('idle')).toBe('working');
+  });
+
+  it('returns to Pending when stopped, or when the run never starts', async () => {
+    const { maker } = await send('idle');
+    void maker.input.stop('idle').catch(() => undefined);
+    expect(sectionOf('idle')).toBe('inbox');
+
+    await send('idle');
+    expect(sectionOf('idle')).toBe('working');
+    vi.advanceTimersByTime(SESSION_STARTING_TTL_MS);
+    expect(sectionOf('idle')).toBe('inbox');
+  });
+
+  it('stays in Working without showing a run when the computer drops before it starts', async () => {
+    await send('idle');
+    disconnect();
+    expect(sectionOf('idle')).toBe('working');
+    expect(remoteSessionStore.isSessionRunningOrStarting('idle')).toBe(false);
+  });
 });

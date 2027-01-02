@@ -750,6 +750,18 @@ it('v2: carries long base64 strings as their bytes and hands every string back e
   expect(sent).toBeLessThan(JSON.stringify(message).length - 2 * (file.length - file.length * 3 / 4) + 1024);
 });
 
+it('keeps native file block decoding canonical at the fast path boundaries', () => {
+  const { canonicalBase64Bytes } = base64Codec({ Buffer });
+  for (const length of [16384, 349528, 524288, 524292]) {
+    const prefix = 'A'.repeat(length - 4);
+    const encoded = prefix + 'QQ==';
+    expect(canonicalBase64Bytes(encoded)?.at(-1)).toBe(65);
+    for (const suffix of ['QR==', 'Q===', 'QU-_', 'Q Q=', 'QQ=\n', 'ŁAAA']) {
+      expect(canonicalBase64Bytes(prefix + suffix)).toBeNull();
+    }
+  }
+});
+
 it.each(['buffer', 'atob', 'table'] as const)('v2: encodes and decodes body bytes the same with %s', (mode) => {
   const platform = mode === 'buffer' ? { Buffer } : mode === 'atob' ? { atob, btoa } : {};
   const { base64Of, canonicalBase64Bytes } = base64Codec(platform as Base64Platform);

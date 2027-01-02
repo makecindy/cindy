@@ -305,8 +305,8 @@ function nativeSound() {
 }
 
 it.each([
-  [undefined, 60, 'balanced', 60, 20_000_000, 'motion'],
-  ['auto', 60, 'balanced', 60, 20_000_000, 'motion'],
+  [undefined, 60, 'balanced', 60, 20_000_000, 'detail'],
+  ['auto', 60, 'balanced', 60, 20_000_000, 'detail'],
   ['saver', 60, 'maintain-framerate', 60, 2_000_000, 'motion'],
   ['saver', 30, 'maintain-framerate', 30, 2_000_000, 'motion'],
   ['hd', 60, 'maintain-resolution', 60, 20_000_000, 'text'],
@@ -763,6 +763,47 @@ it('keeps retrying locally after replaceTrack rejects without dropping the video
   await vi.advanceTimersByTimeAsync(DESKTOP_AUDIO_RETRY_MS[1]);
   expect(h.peers[0].audio.sender.replaceTrack).toHaveBeenLastCalledWith(recovered.sound);
   expect(h.peers[0].close).not.toHaveBeenCalled();
+});
+
+it('reports renewals the host answered slowly, counting the ones it leaves out', async () => {
+  const h = setup();
+  const diagnostic = vi.fn(async (_lease: string, _entry: { event: string }) => {});
+  Object.assign(h.api, { diagnostic });
+  h.offer(false);
+  await flush();
+  const [peer] = h.peers as any[];
+  const channel: any = {
+    label: 'input-v1',
+    readyState: 'open',
+    bufferedAmount: 0,
+    send: vi.fn(),
+    close: vi.fn(),
+  };
+  peer.ondatachannel({ channel });
+  let now = 1000;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const renew = async (elapsedMs: number, op = 'heartbeat') => {
+    h.api.request.mockImplementationOnce(async () => {
+      now += elapsedMs;
+      return { ok: true, result: { controlling: true } };
+    });
+    const request = op === 'heartbeat' ? { op, lease: 'lease' } : { op, lease: 'lease', enabled: true };
+    channel.onmessage({ data: JSON.stringify({ type: 'request', id: `${op}-${now}`, request }) });
+    await flush();
+  };
+  await renew(999);
+  await renew(6000, 'hostMute');
+  await renew(6000);
+  await renew(1200);
+  await renew(1200);
+  now += 60_000;
+  await renew(1300);
+  expect(
+    diagnostic.mock.calls.filter(([, entry]) => entry.event === 'slow-heartbeat'),
+  ).toEqual([
+    ['lease', { event: 'slow-heartbeat', attemptId: 'attempt', elapsedMs: 6000, skipped: 0 }],
+    ['lease', { event: 'slow-heartbeat', attemptId: 'attempt', elapsedMs: 1300, skipped: 2 }],
+  ]);
 });
 
 it('answers control requests on the input channel without risking the session', async () => {

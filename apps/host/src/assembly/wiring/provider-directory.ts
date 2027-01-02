@@ -6,9 +6,13 @@ import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { requireHostWindowBinding } from '../../ipc/document-lifetime.js';
 import { catalogOptions } from '../../agent/wave4/providerCatalogReadCore.js';
-import { createReceivedDirectory, type ProviderDirectoryServices } from '../../agent/wave4/receivedCatalogCore.js';
+import {
+  createReceivedDirectory,
+  type ProviderDirectoryServices,
+  type ReceivedShareHostSession,
+} from '../../agent/wave4/receivedCatalogCore.js';
 
-export type { ProviderDirectoryServices };
+export type { ProviderDirectoryServices, ReceivedShareHostSession };
 const directories = new WeakMap<ProviderDirectoryServices, ReturnType<typeof createReceivedDirectory>>();
 
 export function attachReceivedCatalogTransport(...ports: Parameters<typeof createReceivedDirectory>) {

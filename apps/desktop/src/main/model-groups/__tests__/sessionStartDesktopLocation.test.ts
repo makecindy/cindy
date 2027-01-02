@@ -26,7 +26,9 @@ vi.mock('../../device-link/settings-store.desktop.js', () => ({
 }));
 vi.mock('../../i18n.desktop.js', () => ({
   getResolvedMainLocale: () => 'zh-CN',
-  t: vi.fn((key: string) => key === 'providerShare.received.fromOwner' ? '来自 {{name}} 的分享' : key),
+  t: vi.fn((key: string, locale?: string) => key === 'providerShare.received.fromOwner'
+    ? locale === 'en' ? 'Shared by {{name}}' : '来自 {{name}} 的分享'
+    : key),
 }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn }),
@@ -44,7 +46,12 @@ vi.mock('../desktopResolver.js', () => ({
   resolveDesktopBoundScheduleModelGroup: vi.fn(),
   resolver: { resolve: vi.fn(), commit: vi.fn() },
 }));
-vi.mock('../sessionBindings.js', () => ({ bindModelGroupSession: vi.fn() }));
+vi.mock('../sessionBindings.js', () => ({
+  bindModelGroupSession: vi.fn(),
+  clearModelGroupSessionState: vi.fn(),
+  isModelGroupSessionBound: vi.fn(),
+  readModelGroupSessionBindingRevision: vi.fn(),
+}));
 vi.mock('../startBridge.js', () => ({ registerModelGroupStartBridge: vi.fn() }));
 
 import { createMainI18n } from '../../i18n.js';
@@ -59,6 +66,7 @@ describe('resolveDesktopModelGroupLocationName', () => {
     state.shares.set('s1', { owner: { displayName: 'Alice' } });
 
     expect(resolveDesktopModelGroupLocationName('share:s1')).toBe('来自 Alice 的分享');
+    expect(resolveDesktopModelGroupLocationName('share:s1', 'en')).toBe('Shared by Alice');
     expect(resolveDesktopModelGroupLocationName('share:missing')).toBe('bots.cloud.unknownDevice');
     expect(resolveDesktopModelGroupLocationName('dev-workstation')).toBe('Workstation');
     expect(resolveDesktopModelGroupLocationName('dev-bad')).toBe('bots.cloud.unknownDevice');

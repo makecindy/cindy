@@ -10,7 +10,7 @@ import {
   type DbSlimmingRequestRecord,
 } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
 import type { OpenOwnerDatabaseOptions } from '../../../../desktop/src/main/localDb/startupCore.js';
-import type { WorkspaceMaintenanceCheck } from '../../../../desktop/src/main/workspace-migration/service.js';
+import type { WorkspaceMaintenanceStartupCheck } from '../../../../desktop/src/main/workspace-migration/service.js';
 import type { BoundReceipt } from '../../maintenance-launch.js';
 import { classifyHostDbSlimmingStartupStage } from './databaseSlimmingStartupCore.js';
 import {
@@ -38,7 +38,7 @@ type StartupOutcome =
 
 export interface DbSlimmingStartupHandoverOptions {
   readonly resolveSuccessor: (ownerId: string, receiptId: string) => Promise<BoundReceipt | undefined>;
-  readonly writerCheck: (resolve: (receiptId: string) => BoundReceipt | undefined) => WorkspaceMaintenanceCheck;
+  readonly writerCheck: (resolve: (receiptId: string) => BoundReceipt | undefined) => WorkspaceMaintenanceStartupCheck;
   readonly discardUnclaimedRequests?: boolean;
   readonly log?: { warn(message: string, meta?: Record<string, unknown>): void };
   readonly run: (
@@ -145,13 +145,14 @@ async function verifyHandover(
     ) {
       return false;
     }
-    await options.writerCheck((id) => (id === request.id ? bound : undefined))({
+    const decision = await options.writerCheck((id) => (id === request.id ? bound : undefined))({
       id: record.id,
       botId: record.botId,
       pid: record.pid,
       processIdentity: { ...record.processIdentity },
       processToken: record.processToken,
     });
+    if (decision === 'hold') return false;
     return !fresh || readDatabaseFileIdentity(args.dbFilePath) === record.databaseIdentity;
   } catch {
     return false;
@@ -167,12 +168,12 @@ export function createDbSlimmingStartupHandoverGate(options: DbSlimmingStartupHa
       if (args.leaseKind === 'writer' && request === null) settleOrphans(profileDir, args.ownerId, undefined);
       return UNHANDLED;
     }
+    const fresh = classifyHostDbSlimmingStartupStage(args.dbFilePath, request) === 'fresh';
     const journal = readDbSlimmingReceipt(profileDir, request.id);
-    if (journal.state === 'absent') {
+    if (journal.state === 'absent' && fresh) {
       if (discard) discardUnclaimedRequest(options, args, request);
       return UNHANDLED;
     }
-    const fresh = classifyHostDbSlimmingStartupStage(args.dbFilePath, request) === 'fresh';
     if (args.leaseKind !== 'writer') {
       if (fresh) return UNHANDLED;
       throw new Error('DB_SLIMMING_RECOVERY_REQUIRES_WRITER_LEASE');

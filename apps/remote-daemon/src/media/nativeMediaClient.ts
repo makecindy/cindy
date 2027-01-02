@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { REMOTE_DESKTOP_MAX_FRAME_BYTES } from '@cindy/device-link';
 import type {
   DesktopIceServer,
   DesktopInput,
@@ -338,6 +339,14 @@ export class NativeMediaClient {
 
   async ping(): Promise<string> {
     return this.request<string>({ op: 'ping' }, 5_000);
+  }
+
+  async startupPreview(lease: string, attemptId: string): Promise<string | null> {
+    const child = this.child;
+    if (!child || !this.isRunning || !this.readyInfo?.features.includes('startupPreview')) return null;
+    const jpeg = await this.request<unknown>({ op: 'startup-preview', lease, attemptId }, 250);
+    return this.child === child && typeof jpeg === 'string' && jpeg.startsWith('/9j/') &&
+      jpeg.length <= Math.ceil(REMOTE_DESKTOP_MAX_FRAME_BYTES / 3) * 4 ? jpeg : null;
   }
 
   async videoStats(lease: string) {

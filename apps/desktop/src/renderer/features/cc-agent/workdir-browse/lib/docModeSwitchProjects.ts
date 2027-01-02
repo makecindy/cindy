@@ -81,13 +81,13 @@ export function projectFilesRoute(
   project: Pick<ProjectNode, 'projectKey' | 'sessions'>,
   activeSessionId: string | undefined,
   sessions: readonly Session[],
-  localPlatform: string = '',
+  scope: ProjectKeyComparisonScope = '',
 ): string | null {
-  const projectIdentity = projectKeyComparisonKey(project.projectKey, localPlatform);
+  const projectIdentity = projectKeyComparisonKey(project.projectKey, scope);
   if (!projectIdentity) return null;
   const inProject = (s: Session) =>
     !!s.workingDir && s.status !== 'deleted'
-    && projectKeyComparisonKey(projectIdentityKeyForSession(s), localPlatform) === projectIdentity;
+    && projectKeyComparisonKey(projectIdentityKeyForSession(s), scope) === projectIdentity;
   const active = (s: Session) => s.id === activeSessionId && inProject(s);
   const target =
     sessions.find(active) ?? project.sessions.find(active) ??

@@ -14,6 +14,7 @@
   "reconnect": "Voltar a ligar",
   "restart": "Reiniciar",
   "retry": "Tentar novamente",
+  "confirmMultiline": "Enviar várias linhas? Os comandos podem ser executados de imediato.",
   "send": "Enviar",
   "inputPlaceholder": "Introduza um comando ou entrada…",
   "ctrlArmedPlaceholder": "Ctrl ativo — introduza uma tecla (ex. d, l, z)…",

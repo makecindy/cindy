@@ -170,4 +170,78 @@ describe.runIf(runnable)('代输入 askpass with real programs', () => {
       await rm(scratch, { recursive: true, force: true });
     }
   });
+
+  it('does not recreate its temp directory or server when close races prepare alive check', async () => {
+    const scratch = await mkdtemp(path.join(os.tmpdir(), 'cindy-ih-race-'));
+    try {
+      const beforeListeners = process.listenerCount('exit');
+      const host = new AskpassHost({
+        isDisabledForSession: async () => false,
+        startTerminalPrompt: () => ({ ok: false }),
+        tmpRoot: scratch,
+      });
+      await host.prepare();
+      const recheck = host.prepare();
+      await host.close();
+      await recheck;
+
+      expect(host.socketPath).toBeNull();
+      expect(host.helperPath).toBeNull();
+      expect(await readdir(scratch)).toEqual([]);
+      expect(process.listenerCount('exit')).toBe(beforeListeners);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('closes active askpass connections and keeps exit cleanup active until directory removal finishes', async () => {
+    const scratch = await mkdtemp(path.join(os.tmpdir(), 'cindy-ih-open-'));
+    let req: http.ClientRequest | null = null;
+    const probeGate: { release: (() => void) | null } = { release: null };
+    let requestArrived!: () => void;
+    const arrived = new Promise<void>((resolve) => {
+      requestArrived = resolve;
+    });
+    const host = new AskpassHost({
+      isDisabledForSession: async () => false,
+      startTerminalPrompt: () => ({ ok: false }),
+      tmpRoot: scratch,
+      probe: {
+        facts: () => new Promise((resolve) => {
+          requestArrived();
+          probeGate.release = () => resolve(null);
+        }),
+        executable: async () => null,
+      },
+    });
+    try {
+      const beforeListeners = process.listenerCount('exit');
+      await host.prepare();
+      const env = host.envFor('task-open');
+      req = http.request({
+        socketPath: host.socketPath!,
+        path: '/askpass',
+        method: 'POST',
+        headers: {
+          'x-cindy-route': env[INPUT_HANDOFF_ROUTE_ENV],
+          'x-cindy-pid': String(process.pid),
+        },
+      });
+      req.on('error', () => {});
+      req.end('prompt=Password:');
+      await arrived;
+
+      const closePromise = host.close();
+      expect(process.listenerCount('exit')).toBe(beforeListeners + 1);
+      await closePromise;
+
+      expect(await readdir(scratch)).toEqual([]);
+      expect(process.listenerCount('exit')).toBe(beforeListeners);
+    } finally {
+      probeGate.release?.();
+      req?.destroy();
+      await host.close();
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
 });

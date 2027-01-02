@@ -96,6 +96,21 @@ function unavailable() {
   return button;
 }
 
+it.each(['win32', 'darwin'])('only prepares a reachable Windows viewer on intent from %s', async (platform) => {
+  const prepare = vi.fn(async () => {});
+  Object.assign(window.electronAPI, { platform, prepareRemoteDesktop: prepare });
+  render(<TaskRemoteDesktopButton deviceId="remote" />);
+  const button = screen.getByRole('button', { name: 'Checking remote desktop…' });
+  fireEvent.mouseEnter(button);
+  expect(prepare).not.toHaveBeenCalled();
+  await act(async () => {});
+  expect(prepare).not.toHaveBeenCalled();
+  fireEvent.mouseEnter(button);
+  expect(prepare).toHaveBeenCalledTimes(platform === 'win32' ? 1 : 0);
+  expect(open).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledOnce();
+});
+
 it('checks the computer, then opens its remote desktop', async () => {
   render(<TaskRemoteDesktopButton deviceId="remote" />);
   const action = screen.getByRole('button', { name: 'Checking remote desktop…' });
@@ -179,6 +194,21 @@ it('does not recheck a definitive refusal on hover', async () => {
   fireEvent.mouseEnter(screen.getByRole('button'));
   await act(async () => {});
   expect(invoke).toHaveBeenCalledOnce();
+});
+
+it('hides the task shortcut while the computer says it has no remote desktop and restores it after an upgrade', async () => {
+  invoke.mockRejectedValue(
+    new Error("Error invoking remote method 'device-link:invoke': Error: [NOT_SUPPORTED] requestRemoteDesktop is not available on this Host"),
+  );
+  const view = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(screen.queryByRole('button')).toBeNull();
+  invoke.mockResolvedValue(capabilities);
+  fixture.devices = [{ ...device(), appVersion: '2' }];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+  expect(invoke).toHaveBeenCalledTimes(2);
 });
 
 it('coalesces repeated clicks and explains a failed open in StrictMode', async () => {

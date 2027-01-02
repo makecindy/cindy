@@ -6,6 +6,7 @@ import { AppState } from 'react-native';
 import {
   DL_VOICE_CALL_CHANNEL,
   isInFlightDeviceLinkError,
+  type RemoteVoiceCallHandoff,
   type RemoteVoiceCallSelection,
 } from '@cindy/device-link';
 import { isDeviceUnresponsiveRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -225,35 +226,70 @@ export function buildWatchTranscriptItems(
 ): { liveDraft: string; items: WatchTranscriptItem[] } {
   if (!isLive) return { liveDraft: '', items: [] };
   const turns = snapshot.callRecord?.turns ?? [];
-  const handoffs = new Map(
-    (snapshot.callRecord?.handoffs ?? []).map((h) => [h.inputId, h]),
-  );
+  const handoffsByInput = new Map<string, RemoteVoiceCallHandoff[]>();
+  for (const handoff of snapshot.callRecord?.handoffs ?? []) {
+    const list = handoffsByInput.get(handoff.inputId);
+    if (list) {
+      const idx = list.findIndex((item) => item.id === handoff.id);
+      if (idx >= 0) list[idx] = handoff;
+      else list.push(handoff);
+    } else {
+      handoffsByInput.set(handoff.inputId, [handoff]);
+    }
+  }
   const chronological: WatchTranscriptItem[] = [];
 
   for (const turn of turns) {
-    const handoff = handoffs.get(turn.id);
-    handoffs.delete(turn.id);
-    const text = (turn.text.trim() || handoff?.text.trim() || '').trim();
-    if (!text && !handoff) continue;
-    chronological.push({
-      id: turn.id,
-      kind: turn.role,
-      text: (text || handoff?.text.trim() || '').slice(0, 512),
-      ...(handoff ? { handoffState: handoff.state } : {}),
-      ...(turn.failed && turn.role === 'user' && !handoff ? { failed: true } : {}),
-      time: formatWatchClock(turn.at),
-    });
+    const turnHandoffs = handoffsByInput.get(turn.id) ?? [];
+    handoffsByInput.delete(turn.id);
+    const time = formatWatchClock(turn.at);
+    if (turnHandoffs.length <= 1) {
+      const handoff = turnHandoffs[0];
+      const text = (turn.text.trim() || handoff?.text.trim() || '').trim();
+      if (!text && !handoff) continue;
+      chronological.push({
+        id: turn.id,
+        kind: turn.role,
+        text: (text || handoff?.text.trim() || '').slice(0, 512),
+        ...(handoff ? { handoffState: handoff.state } : {}),
+        ...(turn.failed && turn.role === 'user' && !handoff ? { failed: true } : {}),
+        time,
+      });
+    } else {
+      const turnText = turn.text.trim();
+      if (turnText) {
+        chronological.push({
+          id: turn.id,
+          kind: turn.role,
+          text: turnText.slice(0, 512),
+          time,
+        });
+      }
+      for (const handoff of turnHandoffs) {
+        const taskText = (handoff.text.trim() || turnText).trim();
+        if (!taskText) continue;
+        chronological.push({
+          id: handoff.id,
+          kind: 'task',
+          text: taskText.slice(0, 512),
+          handoffState: handoff.state,
+          time,
+        });
+      }
+    }
   }
 
-  for (const handoff of handoffs.values()) {
-    const text = handoff.text.trim();
-    if (!text) continue;
-    chronological.push({
-      id: handoff.id,
-      kind: 'task',
-      text: text.slice(0, 512),
-      handoffState: handoff.state,
-    });
+  for (const list of handoffsByInput.values()) {
+    for (const handoff of list) {
+      const text = handoff.text.trim();
+      if (!text) continue;
+      chronological.push({
+        id: handoff.id,
+        kind: 'task',
+        text: text.slice(0, 512),
+        handoffState: handoff.state,
+      });
+    }
   }
 
   return {
@@ -305,7 +341,11 @@ export function WatchVoiceBridge({
     const inFlightInteractions = new Set<string>();
     let publishedApprovals: WatchApprovalItem[] = [];
     let publishedQuestions: WatchQuestionItem[] = [];
-    const submittedMessageClientIds = new Set<string>();
+    const submittedMessageClientIds = new Map<
+      string,
+      { state: 'in_flight' | 'delivered'; deviceId: string; sessionId: string }
+    >();
+    const MAX_SUBMITTED_REPLY_RECEIPTS = 256;
     const createdSessionRequests = new Map<string, DispatchEntry>();
     const dispatchOwner = () => {
       const { isAuthenticated, user, accountGeneration } = latestAuth.current;
@@ -828,6 +868,7 @@ export function WatchVoiceBridge({
       if (!ownerCurrent() || !reachable) return;
       const reportStartFailure = (error: WatchVoiceErrorCode, nextReason?: WatchUnavailableReason) => {
         if (nextReason) reason = nextReason;
+        const reportCompanionId = requestedCompanionId ?? selected?.id ?? '';
         void sendEvent({
           type: 'call_state',
           call: {
@@ -835,8 +876,8 @@ export function WatchVoiceBridge({
             ...(startRequestId ? { startRequestId } : {}),
             phase: 'error',
             audioMode,
-            companionId: selected?.id ?? '',
-            companionName: selected?.name ?? 'Cindy',
+            companionId: reportCompanionId,
+            companionName: selected?.id === reportCompanionId ? selected.name : 'Cindy',
             muted: false,
             level: 0,
             playbackGeneration: watchVoiceAudioBridge.getPlaybackGeneration(),
@@ -915,6 +956,11 @@ export function WatchVoiceBridge({
           : selected
             ? bots.find((item) => item.id === selected?.id) ?? null
             : null;
+        if (requestedCompanionId && !targetActor) {
+          failPending('invalid_companion', bots.length > 0 ? 'ready' : 'noCompanions');
+          void refreshRoster();
+          return;
+        }
         if (!targetActor) {
           cindyIds = await api.client.cindyCompanionIds(bots, cindyIds, valid);
           targetActor = selectCarPlayCompanion(bots, saved, cindyIds) ?? bots[0] ?? null;
@@ -1154,9 +1200,11 @@ export function WatchVoiceBridge({
       let written = false;
       const onRequestWritten = () => { written = true; };
       const unconfirmed = (error: unknown) => stable && (
-        previous?.receipt?.error === 'unconfirmed' || isInFlightDeviceLinkError(error) ||
-        (written && (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error) ||
-          (error instanceof Error && 'code' in error && error.code === 'PEER_RESET'))));
+        previous?.receipt?.error === 'unconfirmed' || (
+          written && (isInFlightDeviceLinkError(error) || isTransientRemoteError(error) ||
+            isDeviceUnresponsiveRemoteError(error) ||
+            (error instanceof Error && 'code' in error && error.code === 'PEER_RESET'))
+        ));
       try {
         const create = async (): Promise<WatchSessionSummary> => {
           const readDefaults = (agentKind: HostTaskAgent) => latestLink.current.invoke<HostTaskDefaults>(
@@ -1344,13 +1392,44 @@ export function WatchVoiceBridge({
       deliver: () => Promise<unknown>,
     ) => {
       if (!ownerCurrent() || !reachable) return;
-      if (submittedMessageClientIds.has(cmd.clientId)) return;
-      submittedMessageClientIds.add(cmd.clientId);
-      const releaseConn = latestLink.current.holdBackgroundConnection?.();
       const result = { type: 'session_message_result', clientId: cmd.clientId, sessionId: cmd.sessionId } as const;
+      const existing = submittedMessageClientIds.get(cmd.clientId);
+      if (existing) {
+        if (
+          existing.state === 'delivered' &&
+          existing.deviceId === cmd.deviceId &&
+          existing.sessionId === cmd.sessionId
+        ) {
+          void sendEvent({ ...result, ok: true });
+          invalidateFocusedDetail(cmd.deviceId, cmd.sessionId);
+        }
+        return;
+      }
+      submittedMessageClientIds.set(cmd.clientId, {
+        state: 'in_flight',
+        deviceId: cmd.deviceId,
+        sessionId: cmd.sessionId,
+      });
+      if (submittedMessageClientIds.size > MAX_SUBMITTED_REPLY_RECEIPTS) {
+        for (const [key, entry] of submittedMessageClientIds) {
+          if (entry.state === 'delivered') {
+            submittedMessageClientIds.delete(key);
+            if (submittedMessageClientIds.size <= MAX_SUBMITTED_REPLY_RECEIPTS) break;
+          }
+        }
+      }
+      const releaseConn = latestLink.current.holdBackgroundConnection?.();
       try {
         await deliver();
-        if (!ownerCurrent()) return;
+        if (!ownerCurrent()) {
+          submittedMessageClientIds.delete(cmd.clientId);
+          return;
+        }
+        submittedMessageClientIds.set(cmd.clientId, {
+          state: 'delivered',
+          deviceId: cmd.deviceId,
+          sessionId: cmd.sessionId,
+        });
         void sendEvent({ ...result, ok: true });
         invalidateFocusedDetail(cmd.deviceId, cmd.sessionId);
       } catch (err) {
@@ -1447,11 +1526,9 @@ export function WatchVoiceBridge({
       update?: { selection: WatchVoiceSelection | null },
     ) => {
       if (!ownerCurrent() || !reachable) return;
-      const targetActor =
-        (companionId ? actors.find((a) => a.id === companionId) : null) ??
-        selected ??
-        actors[0] ??
-        null;
+      const targetActor = companionId
+        ? actors.find((a) => a.id === companionId) ?? null
+        : selected ?? actors[0] ?? null;
       if (!targetActor || !targetActor.homeDeviceId || !targetActor.externalId) {
         void sendEvent({
           type: 'voice_settings',
@@ -1461,7 +1538,7 @@ export function WatchVoiceBridge({
             models: [],
             selection: null,
             resolvedDefault: null,
-            error: 'offline',
+            error: companionId && !targetActor ? 'failed' : 'offline',
           },
         });
         return;

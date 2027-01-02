@@ -16,6 +16,7 @@ import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostAutoResume } from './auto-resume.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createInputQueue } from './input-queue.mjs';
+import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { createHostScheduler } from './scheduler.ts';
 import { createStartupResumeDispatcher, type StartupResumeDispatcherPorts } from './startupResumeDispatcher.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
@@ -545,6 +546,7 @@ async function setupLiveSchedulerRun(t: test.TestContext) {
     modelGroupStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false },
     resolveBoundModelGroup: async () => ({ kind: 'missing' }),
     commitBoundModelGroupDecision: () => {},
+    remoteSourceName: () => null,
     applyPiModelSelectionUnderLock: async () => ({ status: 'applied' }),
     readAutoReviewHistory: async () => [],
     scriptBroker: { call: async () => ({}) },
@@ -655,4 +657,251 @@ test('live Host profile hold and release settles an orphaned waiting scheduled a
   await h.queue.dispose();
   h.markCleaned();
   assert.equal(h.failedEvents.length, 1);
+});
+
+test('when groupRecovery is omitted, hostCoordinatorDeps and createInputQueue keep existing behavior unchanged', async (t) => {
+  const published: unknown[] = [];
+  const publish = (projection: unknown) => { published.push(projection); };
+  const dir = mkdtempSync(path.join(tmpdir(), 'dormant-group-recovery-'));
+  const sqlite = new Database(path.join(dir, 'dormant.db'));
+  for (const table of [sessions, messages]) {
+    const columns = Object.values(getTableColumns(table))
+      .map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`);
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(', ')})`);
+  }
+  for (const sid of ['s-plugin-unreceipted', 's-plugin-authorized', 's-bg-live', 's-bg-hold']) {
+    sqlite.prepare(`INSERT INTO sessions (id, title, agent_kind, model, working_dir, workspace_kind, status, source,
+      permission_mode, plan_mode_enabled, created_at, updated_at) VALUES (?, ?, 'codex', 'gpt-6-astra', ?, 'project',
+      'active', 'desktop', 'ask', 0, 1, 1)`).run(sid, sid, dir);
+  }
+  configureUserDataDir(dir);
+  configureHostOwner({ userDataDir: dir, ownerId: 'owner-dormant' });
+  const db = drizzle(sqlite);
+  setCurrentDbClient({ sqlite, drizzle: db } as never, 'owner-dormant');
+  const owner = { id: 'owner-dormant' };
+  const maker = createFakeMaker();
+  const cleanupQueue = createInputQueue({
+    getMaker: () => maker,
+    getOwner: () => owner,
+    hub: { publish() {} },
+    readSession: async (id: string) => ({
+      id,
+      source: 'desktop',
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: null,
+      workingDir: dir,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+    statDirectory: async () => ({ isDirectory: () => true }),
+    persistMessage: async () => {},
+    readAuthorizationHistory: async () => [],
+    hasAssistantProgressAfter: async () => false,
+    admitLocalRoute: async () => {},
+    sent() {},
+  });
+  t.after(async () => {
+    try { await cleanupQueue.dispose(); } finally {
+      clearCurrentDbClient();
+      sqlite.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const autoRes = autoResume();
+  t.after(() => autoRes.cleanup());
+  const baseCoordinatorCtx = {
+    deps: {
+      getMaker: () => maker as never,
+      readSession: async () => ({ id: 's-dormant' } as never),
+      hasAssistantProgressAfter: async () => false,
+      rewindPersistedUserMessageAfterClear: async () => {},
+      loadClearBoundary: async () => 0,
+      getPersistedClientIds: async () => new Set(),
+      resolveSessionReferences: async () => [],
+      supersedeRetriedUserTurn: async () => {},
+      touchSessionActivity: async () => {},
+      hub: { publish() {} },
+    } as never,
+    executor: {
+      send: async () => ({ kind: 'session-dispatch', source: 'test', dispatched: true }) as never,
+      steer: async () => {},
+      abort: async () => {},
+      isRunning: () => false,
+      isSettling: () => false,
+      reconcileIdle: async () => {},
+      beforeDispatchUserTurn: async () => undefined,
+      onUndispatchedUserTurn() {},
+      persistTerminalSendError: async () => {},
+      autoResumeHistory: () => ({ getLastAssistantTranscriptUuid: () => undefined }),
+      onPersistedSendRejected() {},
+      closeRuntime: async () => {},
+    } as never,
+    coordinator: () => ({ getProjection: () => ({}), hasActiveDispatchedTurn: () => false, hasQueuedItemWhere: () => false, getClearBoundaryMs: () => 0 }) as never,
+    scheduleBridge: () => ({
+      onPersistedSendRejected() {},
+      recoverySourceClientId: () => undefined,
+      modelFallbackAllowed: () => false,
+      rejectStartup() {},
+    }),
+    assertCurrent() {},
+    mayStartQueuedDispatch: () => true,
+    noteAborting() {},
+    publish: publish as never,
+    persist: async () => {},
+    flushed: async () => {},
+    loadQueueSnapshot: async () => [],
+    restoreQueueAttachments: async () => {},
+    sealDiscardedInput() {},
+    afterSnapshot() {},
+    attachmentOwnership: { getCurrentReceipts: () => [], markPersistenceStarted() {}, settleDurable: async () => {}, markPersistenceFailed() {}, transferCurrent() {}, getCurrentOwnerId: () => undefined, markDurable: async () => {}, discardClient() {} } as never,
+    acceptedCallbacks: { run: async () => {}, rollback: async () => {}, discard() {} } as never,
+    schedulePreparations: new Map(),
+    scheduleDiscardWatchers: new Map(),
+    autoResume: autoRes.instance,
+    rollover: () => null,
+    noteQuietArchiveUserAction() {},
+    takeQuietHandoff: () => undefined,
+  };
+  for (const depsWithout of [
+    hostCoordinatorDeps(baseCoordinatorCtx),
+    hostCoordinatorDeps({ ...baseCoordinatorCtx, groupRecovery: null }),
+  ]) {
+    assert.equal(depsWithout.emitProjection, publish);
+    assert.equal(depsWithout.providerGroupSwitchCandidate, undefined);
+    assert.equal(depsWithout.onUsageLimitedTurnError, undefined);
+    assert.equal(depsWithout.onNetworkRecoverableError, undefined);
+    assert.equal(depsWithout.onSchedulerQueueHeadRetryClaim, undefined);
+  }
+
+  await maker.createSession({ id: 's-plugin-unreceipted', agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir });
+  await cleanupQueue.enqueue('s-plugin-unreceipted', {
+    clientId: 'plugin-target:unreceipted',
+    text: 'blocked plugin target',
+    workingDir: dir,
+    model: 'gpt-6-astra',
+    effort: 'medium',
+    permissionMode: 'ask',
+    createOpts: { agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir },
+  } as never);
+  await waitUntil(
+    () => Boolean(cleanupQueue.projection('s-plugin-unreceipted').error)
+      && cleanupQueue.projection('s-plugin-unreceipted').pendingQueue.length === 0,
+    'unreceipted plugin-target rejected without reaching engine',
+  );
+  assert.equal(maker.getSession('s-plugin-unreceipted')?.sent.length ?? 0, 0);
+
+  const acceptedTargets: Array<[string, string]> = [];
+  const unbindPlugin = cleanupQueue.bindPluginTaskLifecycle({
+    onAccepted: async () => {},
+    onDiscarded() {},
+    onSettled() {},
+    onTargetAccepted: async (id: string, item: { clientId: string }) => { acceptedTargets.push([id, item.clientId]); },
+  });
+  await maker.createSession({ id: 's-plugin-authorized', agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir });
+  await cleanupQueue.enqueue('s-plugin-authorized', {
+    clientId: 'plugin-target:authorized',
+    text: 'allowed plugin target',
+    workingDir: dir,
+    model: 'gpt-6-astra',
+    effort: 'medium',
+    permissionMode: 'ask',
+    createOpts: { agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir },
+  } as never);
+  await waitUntil(() => (maker.getSession('s-plugin-authorized')?.sent.length ?? 0) === 1, 'authorized plugin-target sent');
+  assert.deepEqual(acceptedTargets, [['s-plugin-authorized', 'plugin-target:authorized']]);
+  unbindPlugin();
+
+  const steered: string[] = [];
+  await maker.createSession({ id: 's-bg-live', agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir });
+  await cleanupQueue.enqueue('s-bg-live', {
+    clientId: 'bg-first',
+    text: 'first',
+    workingDir: dir,
+    model: 'gpt-6-astra',
+    effort: 'medium',
+    permissionMode: 'ask',
+    createOpts: { agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir },
+  } as never);
+  await waitUntil(() => (maker.getSession('s-bg-live')?.sent.length ?? 0) === 1, 'bg-first sent');
+  const bgSession = maker.getSession('s-bg-live');
+  assert.ok(bgSession);
+  bgSession.capabilities = { ...bgSession.capabilities, sameTurnSteer: { supported: true } };
+  let bgAwaiting = false;
+  bgSession.isAwaitingBackgroundTasks = () => bgAwaiting;
+  bgSession.isTurnRunning = () => true;
+  bgSession.steer = async (msg: { content: string }) => { bgAwaiting = false; steered.push(msg.content); return { accepted: true }; };
+  await cleanupQueue.enqueue('s-bg-live', {
+    clientId: 'bg-second',
+    text: 'second',
+    workingDir: dir,
+    model: 'gpt-6-astra',
+    effort: 'medium',
+    permissionMode: 'ask',
+    createOpts: { agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir },
+  } as never);
+  await settleLoops();
+  assert.deepEqual(steered, []);
+  bgAwaiting = true;
+  bgSession.emit({ type: 'done', turnContinuationId: 0 });
+  await waitUntil(() => steered.length === 1, 'live background-wait steer without groupRecovery');
+  assert.match(steered[0]!, /second/);
+
+  await cleanupQueue.enqueue('s-bg-live', {
+    clientId: 'bg-third-after-stop',
+    text: 'third after stop',
+    workingDir: dir,
+    model: 'gpt-6-astra',
+    effort: 'medium',
+    permissionMode: 'ask',
+    createOpts: { agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir },
+  } as never);
+  bgAwaiting = true;
+  cleanupQueue.beginStop();
+  bgSession.emit({ type: 'done', turnContinuationId: 0 });
+  await settleLoops();
+  assert.equal(steered.length, 1);
+
+  await cleanupQueue.dispose();
+  assert.equal(cleanupQueue.isHeldForDesktop(), false);
+
+  const holdSteered: string[] = [];
+  await maker.createSession({ id: 's-bg-hold', agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir });
+  await cleanupQueue.enqueue('s-bg-hold', {
+    clientId: 'bg-hold-first',
+    text: 'hold first',
+    workingDir: dir,
+    model: 'gpt-6-astra',
+    effort: 'medium',
+    permissionMode: 'ask',
+    createOpts: { agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir },
+  } as never);
+  await waitUntil(() => (maker.getSession('s-bg-hold')?.sent.length ?? 0) === 1, 'bg-hold-first sent');
+  const holdSession = maker.getSession('s-bg-hold');
+  assert.ok(holdSession);
+  holdSession.capabilities = { ...holdSession.capabilities, sameTurnSteer: { supported: true } };
+  let holdAwaiting = true;
+  holdSession.isAwaitingBackgroundTasks = () => holdAwaiting;
+  holdSession.isTurnRunning = () => true;
+  holdSession.steer = async (msg: { content: string }) => { holdAwaiting = false; holdSteered.push(msg.content); return { accepted: true }; };
+  await cleanupQueue.enqueue('s-bg-hold', {
+    clientId: 'bg-hold-second',
+    text: 'hold second',
+    workingDir: dir,
+    model: 'gpt-6-astra',
+    effort: 'medium',
+    permissionMode: 'ask',
+    createOpts: { agentKind: 'codex', model: 'gpt-6-astra', workingDir: dir },
+  } as never);
+  cleanupQueue.holdForDesktop('desktop hold');
+  assert.equal(cleanupQueue.isHeldForDesktop(), true);
+  holdSession.emit({ type: 'done', turnContinuationId: 0 });
+  await settleLoops();
+  assert.deepEqual(holdSteered, []);
+  holdSession.isTurnRunning = () => false;
+  holdSession.emit({ type: 'done', data: {} });
+  await waitUntil(() => !cleanupQueue.hasRunningTurns(), 'hold turn ended');
+  assert.equal(await cleanupQueue.releaseDesktopHold(), true);
 });

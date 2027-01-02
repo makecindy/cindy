@@ -7,7 +7,6 @@ import { SessionEntryError, sessionEntryFailure } from '@/features/cc-agent/Sess
 import { RemoteQueueStatus } from '@/components/chat/PendingQueueBubble';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { Spinner } from '@/components/ui/spinner';
-import { useTabGroupHost } from '@/features/right-sidebar/tabGroupHost';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { useCompanionCloud } from './companionCloudStore';
@@ -145,13 +144,7 @@ function BotSessionGateView() {
     && !!cloudCompanionAt(cloud, cloud.selfDeviceId ?? undefined, botId)
     && !localCompanionNeedsRecovery(cloud, botId);
   const verifiedLocalHome = canonicalHomeHere && gate.verified;
-  const setCompanionVerificationPending = useTabGroupHost()?.setCompanionVerificationPending;
   const verifying = !shadowed && (gate.kind === 'loading' || (gate.kind === 'ready' && !gate.verified));
-  useLayoutEffect(() => {
-    if (!verifying || !setCompanionVerificationPending) return;
-    setCompanionVerificationPending(true);
-    return () => setCompanionVerificationPending(false);
-  }, [setCompanionVerificationPending, verifying]);
   const remoteOrigin = useStickyRemoteSessionDeviceId(canonicalHomeHere ? sessionId : undefined);
   const outboxConflict = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     canonicalHomeHere && sessionId && botId ? remoteProjectsStore.getCompanionOutboxConflict(sessionId, botId) : undefined);
@@ -167,7 +160,7 @@ function BotSessionGateView() {
   const readyMentions = gate.kind === 'ready' ? gate.mentions : null;
   const mentions = useMemo(() => (readyMentions ? withoutShadowedBots(readyMentions, cloud) : []), [readyMentions, cloud]);
   const ownedSessionId = gate.kind === 'ready' && !oldRemoteOrigin ? sessionId ?? null : null;
-  useBotPluginFocusedSession(ownedSessionId);
+  useBotPluginFocusedSession(ownedSessionId, verifying);
   const liveProfile = useBotProfiles().find((profile) => profile.id === botId);
   const liveName = homeActor?.name || liveProfile?.name;
   const liveAvatar = liveProfile?.avatar;

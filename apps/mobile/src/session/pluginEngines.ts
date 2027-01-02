@@ -2120,6 +2120,7 @@ export function useControlledRemotePluginEngines(input: {
   enabled: boolean;
   pushRefreshActive: boolean;
   discoverAll?: boolean;
+  pickerOpen?: boolean;
   refreshOnDiscoveryOpen?: boolean;
   invoke: RemoteInvoke | null;
   remoteCatalogs?: readonly RemoteAgentCatalog[];
@@ -2234,6 +2235,7 @@ export function useControlledRemotePluginEngines(input: {
 
   const lastInvalidationVersionRef = useRef(currentInvalidationVersion);
   const openDiscoveryDevice = useRef<string | null>(null);
+  const openDiscoveryWasAll = useRef(false);
   const prevConnectionRef = useRef<{ deviceId: string; epoch: number | undefined }>({
     deviceId: controlledDeviceId,
     epoch: input.connectionEpoch,
@@ -2250,13 +2252,16 @@ export function useControlledRemotePluginEngines(input: {
     if (reconnected) {
       resetControlledPluginEnginesBackoff(controlledDeviceId);
     }
-    const openingDevice = visible && discoverAll && input.refreshOnDiscoveryOpen ? controlledDeviceId : null;
-    const force = openingDevice !== null && openingDevice !== openDiscoveryDevice.current;
+    const refreshOpen = input.pickerOpen ?? discoverAll;
+    const openingDevice = visible && refreshOpen && input.refreshOnDiscoveryOpen ? controlledDeviceId : null;
+    const upgradingToDiscovery = discoverAll && !openDiscoveryWasAll.current;
+    const force = openingDevice !== null && (openingDevice !== openDiscoveryDevice.current || upgradingToDiscovery);
     openDiscoveryDevice.current = openingDevice;
+    openDiscoveryWasAll.current = openingDevice !== null && discoverAll;
     if (!visible) return;
     fetchAll(force, () => hasActiveControlledReader(controlledDeviceId), false);
     lastInvalidationVersionRef.current = currentInvalidationVersion;
-  }, [visible, controlledDeviceId, fetchAll, input.connectionEpoch, discoverAll, input.refreshOnDiscoveryOpen]);
+  }, [visible, controlledDeviceId, fetchAll, input.connectionEpoch, discoverAll, input.pickerOpen, input.refreshOnDiscoveryOpen]);
 
   useEffect(() => {
     if (!visible) return;

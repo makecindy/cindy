@@ -1,3 +1,4 @@
+import { offersFastMode } from '@cindy/maker-shared/agent-capabilities';
 import { randomUUID } from 'node:crypto';
 import {
   connectedProvidersForAgent,
@@ -55,13 +56,13 @@ export function getPluginModelPickerAgents(): readonly string[] {
   return agentProvider();
 }
 
-type PluginEngineReader = (providerId?: string) => Promise<readonly PluginEngineView[]>;
+type PluginEngineReader = (providerId?: string, model?: string) => Promise<readonly PluginEngineView[]>;
 let pluginEnginesProvider: PluginEngineReader = async () => [];
 export function setPluginModelPickerPluginEnginesProvider(provider: PluginEngineReader): void {
   pluginEnginesProvider = provider;
 }
-export function getPluginModelPickerPluginEngines(providerId?: string): Promise<readonly PluginEngineView[]> {
-  return pluginEnginesProvider(providerId);
+export function getPluginModelPickerPluginEngines(providerId?: string, model?: string): Promise<readonly PluginEngineView[]> {
+  return pluginEnginesProvider(providerId, model);
 }
 
 export function chooseModelPickerWindow<W>(
@@ -113,7 +114,7 @@ export function isPluginEngineModelRouteAvailable(
   engines: readonly PluginEngineView[],
   views?: readonly ProviderView[],
 ): boolean {
-  if (route.agentKind !== 'acp' || route.fastMode !== false) return false;
+  if (route.agentKind !== 'acp') return false;
   const key = pluginEngineKeyFromProviderId(route.providerId);
   if (!key) return false;
   const engine = engines.find((item) => item.key === key || item.providerId === route.providerId);
@@ -122,7 +123,7 @@ export function isPluginEngineModelRouteAvailable(
   if (!model) return false;
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(route.providerId);
   if (hostProviderId) {
-    if (route.agentDeviceId || engine.accountProviderOf || engine.key.includes('~')) return false;
+    if (route.fastMode || route.agentDeviceId || engine.accountProviderOf || engine.key.includes('~')) return false;
     const view = views?.find((item) => item.id === hostProviderId);
     if (!view) return false;
     const resolved = resolveHostRoutedPluginProviderModel(engine, view, model);
@@ -139,7 +140,7 @@ export function isPluginEngineModelRouteAvailable(
     const offered = engine.models.find((item) => item.id === model)?.efforts ?? [];
     if (!isPluginEngineEffort(route.effort) || !offered.includes(route.effort)) return false;
   }
-  return true;
+  return !route.fastMode || offersFastMode(engine.models.find((item) => item.id === model)?.speeds, route.fastMode);
 }
 
 export function isPluginModelPickerRouteAvailable(
@@ -182,7 +183,7 @@ export async function isGhostCardModelRouteAvailable(
   if (base.agentKind === 'acp') {
     const isHostRouted = !!pluginEngineHostProviderIdFromProviderId(base.providerId);
     if (!agentDeviceId) {
-      const engines = await sources.localPluginEngines?.(base.providerId) ?? [];
+      const engines = await sources.localPluginEngines?.(base.providerId, base.model) ?? [];
       const views = isHostRouted ? await sources.localViews() : undefined;
       return isPluginEngineModelRouteAvailable(base, engines, views);
     }

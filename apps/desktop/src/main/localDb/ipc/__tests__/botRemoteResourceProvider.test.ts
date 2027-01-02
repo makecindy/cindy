@@ -7,21 +7,26 @@ import type { BotRemoteResourceSource } from '../bots.js';
 const activity = vi.hoisted(() => ({ snapshot: vi.fn(), snapshots: vi.fn(), copy: vi.fn(async () => ({ text: 'Checking…' })), subscribe: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../../../agent-island/service.js', () => ({ getAgentIslandService: () => ({ getSessionActivitySnapshot: activity.snapshot, getSessionActivitySnapshots: activity.snapshots, subscribeSessionActivity: activity.subscribe }) }));
 vi.mock('../../../maker-ipc/botRemoteResourceInvalidation.js', () => ({ scheduleBotRemoteResourceChangedForSession: activity.invalidate }));
-const readState = vi.hoisted(() => ({ positions: {} as Record<string, number> }));
+const readState = vi.hoisted(() => ({ positions: {} as Record<string, number>, acknowledged: {} as Record<string, number> }));
 vi.mock('../../../maker-ipc/botReadStateStore.js', () => ({
   markBotReadPositions: vi.fn((positions: Record<string, number>) => {
-    for (const [key, at] of Object.entries(positions)) readState.positions[key] = Math.max(readState.positions[key] ?? 0, at);
+    for (const [key, at] of Object.entries(positions)) {
+      readState.positions[key] = Math.max(readState.positions[key] ?? 0, at);
+      readState.acknowledged[key] = Math.max(readState.acknowledged[key] ?? 0, at);
+    }
   }),
   readBotReadPosition: (key: string) => readState.positions[key] ?? null,
+  readAcknowledgedBotReadPosition: (key: string) => readState.acknowledged[key] ?? null,
 }));
 
-const db = vi.hoisted(() => ({ get: vi.fn(), list: vi.fn(), update: vi.fn(), current: true, client: null as any }));
+const db = vi.hoisted(() => ({ resolveTopicRead: vi.fn(async (_id: string, at: number) => Math.min(at, 400)), get: vi.fn(), list: vi.fn(), update: vi.fn(), current: true, client: null as any }));
 vi.mock('../../client/current.js', () => ({ getDbClient: () => db.client }));
 vi.mock('../../../maker-ipc/workingStatus.js', () => ({ getWorkingStatusCopy: activity.copy }));
 vi.mock('../../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: () => ({}), isDataOwnerBroadcastScopeCurrent: () => db.current }));
 vi.mock('../bots.js', () => ({
   getBotRemoteResourceSource: db.get,
   listBotRemoteResourceSources: db.list,
+  resolveBotTopicReadAt: db.resolveTopicRead,
   updateBotProfile: db.update,
 }));
 
@@ -196,8 +201,10 @@ it('reads a private-chat topic on its own position, only for the teammate\'s own
     resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' }, input,
   });
   await expect(read({ at: 300, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 300 });
-  const future = await read({ at: Date.now() + 86_400_000, threadSessionId: 'topic-1' }) as unknown as { lastReadAt: number };
-  expect(future.lastReadAt).toBeLessThanOrEqual(Date.now());
+  await expect(read({ at: Date.now() + 86_400_000, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 400 });
+  await expect(read({ at: 200, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 400 });
+  db.resolveTopicRead.mockResolvedValueOnce(0);
+  await expect(read({ at: 900, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 400 });
   for (const threadSessionId of ['topic-gone', 'topic-2', 'session-9', 'missing'])
     await expect(read({ at: 300, threadSessionId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(read({ at: 300, threadSessionId: 'bad id' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });

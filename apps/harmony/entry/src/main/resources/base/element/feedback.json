@@ -2,6 +2,9 @@
   "string": [
     { "name": "feedback_invalid_pr_url", "value": "请输入有效的 PR 或 MR 链接" },
     { "name": "feedback_duplicate_picture", "value": "草稿中已有相同图片" },
+    {"name": "feedback_resume_neutral", "value": "重新连接"},
+    {"name": "feedback_resume_succeeded", "value": "已重新连接"},
+    {"name": "feedback_resume_failed", "value": "重新连接未成功"},
     { "name": "feedback_action_unavailable", "value": "当前电脑或任务无法使用此操作" },
     {
       "name": "feedback_push_enabled",
@@ -158,6 +161,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "发送结果待确认"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "停止没有送到那台电脑，任务可能仍在运行"
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "请求已过期或已由另一端处理"
     },
     {
       "name": "feedback_send_not_received",

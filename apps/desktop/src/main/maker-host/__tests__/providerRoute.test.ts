@@ -32,6 +32,8 @@ import {
   getProviderRouteCredentialRevision,
   getSessionRoutingDescriptor,
   needsClaudeMidConversationSystemFallback,
+  resolveProviderRouteById,
+  resolveProviderRouteDecision,
   resolveSessionRoute,
   resolveCodexLocalAuthPolicy,
   captureCodexLocalAuthPolicy,
@@ -957,28 +959,292 @@ describe('none (无鉴权自定义代理 buildRouteDecision)', () => {
     });
   });
 
-  it('本地 Chat 桥也剥掉复制配置里残留的鉴权与账号头', () => {
-    expect(
-      buildLocalHandlerHeaders(
-        {
-          providerId: 'local',
-          providerSource: 'user',
-          routing: {
-            ...routing,
-            headerOverride: {
-              Authorization: 'Bearer must-not-leak',
-              'X-API-Key': 'must-not-leak',
-              'ChatGPT-Account-ID': 'acct',
-              'X-Proxy-Tenant': 'local',
-            },
+  it('本地 Chat 桥保留显式非空自定义 Codex 头并仍剥掉鉴权头与未配置账号头', () => {
+    const result = buildLocalHandlerHeaders(
+      {
+        providerId: 'local',
+        providerSource: 'user',
+        routing: {
+          ...routing,
+          headerOverride: {
+            Authorization: 'Bearer must-not-leak',
+            'X-API-Key': 'must-not-leak',
+            'ChatGPT-Account-ID': 'acct',
+            'X-Proxy-Tenant': 'local',
           },
-          apiKey: null,
-          oauthToken: null,
         },
-        'codex',
-      ),
-    ).toMatchObject({
-      headers: { 'X-Proxy-Tenant': 'local' },
+        apiKey: null,
+        oauthToken: null,
+      },
+      'codex',
+    );
+    expect(result.headers).toEqual({
+      'ChatGPT-Account-ID': 'acct',
+      'X-Proxy-Tenant': 'local',
+    });
+    expect(result.headerDelete).toEqual([
+      'authorization',
+      'x-api-key',
+      'openai-beta',
+      'originator',
+      'session_id',
+    ]);
+  });
+
+  it('无鉴权 Codex 路由允许显式非空自定义 Codex 头并仍剥掉空值、未配置账号头和凭证', () => {
+    const decision = buildRouteDecision(
+      {
+        ...routing,
+        headerOverride: {
+          Authorization: 'Bearer must-not-leak',
+          'X-API-Key': 'must-not-leak',
+          Originator: 'codex_cli_rs',
+          'OpenAI-Beta': '   ',
+          'X-Proxy-Tenant': 'local',
+        },
+      },
+      KEY,
+      'codex',
+      null,
+    );
+    expect(decision).toEqual({
+      upstreamOverride: 'http://127.0.0.1:4000/v1',
+      headerOverride: {
+        Originator: 'codex_cli_rs',
+        'OpenAI-Beta': '   ',
+        'X-Proxy-Tenant': 'local',
+      },
+      headerDelete: [
+        'authorization',
+        'x-api-key',
+        'chatgpt-account-id',
+        'openai-beta',
+        'session_id',
+      ],
+    });
+  });
+});
+
+describe('Codex 自定义请求头覆盖 CODEX_ACCOUNT_HEADERS 边界', () => {
+  it('api-key-header 显式非空配置覆盖对应 Codex 账号头（含大小写变体），未配置与空白值仍删除', () => {
+    const routing: RoutingDescriptor = {
+      upstream: 'https://relay.example.invalid/v1',
+      authStrategy: 'api-key-header',
+      headerOverride: {
+        Originator: 'codex_cli_rs',
+        'OpenAI-Beta': 'responses=custom',
+        Session_ID: '   ',
+        'User-Agent': 'codex_cli_rs/0.118.0',
+      },
+    };
+    const decision = buildRouteDecision(routing, KEY, 'codex', 'sk-custom');
+    expect(decision).toEqual({
+      upstreamOverride: 'https://relay.example.invalid/v1',
+      headerOverride: {
+        Originator: 'codex_cli_rs',
+        'OpenAI-Beta': 'responses=custom',
+        Session_ID: '   ',
+        'User-Agent': 'codex_cli_rs/0.118.0',
+        authorization: 'Bearer sk-custom',
+      },
+      headerDelete: ['chatgpt-account-id', 'session_id'],
+    });
+  });
+
+  it('api-key-header 存在大小写重复键时按最后值生效，末值为空仍删除', () => {
+    const decision = buildRouteDecision(
+      {
+        upstream: 'https://relay.example.invalid/v1',
+        authStrategy: 'api-key-header',
+        headerOverride: {
+          originator: 'codex_cli_rs',
+          Originator: '  ',
+        },
+      },
+      KEY,
+      'codex',
+      'sk-custom',
+    );
+    expect(decision?.headerDelete).toEqual(CODEX_ACCOUNT_HEADER_DELETE);
+  });
+
+  it('routing 显式声明的 headerDelete 仍优先于自定义 headerOverride', () => {
+    const decision = buildRouteDecision(
+      {
+        upstream: 'https://relay.example.invalid/v1',
+        authStrategy: 'api-key-header',
+        headerDelete: ['originator'],
+        headerOverride: {
+          Originator: 'codex_cli_rs',
+        },
+      },
+      KEY,
+      'codex',
+      'sk-custom',
+    );
+    expect(decision?.headerDelete).toEqual([
+      'originator',
+      'chatgpt-account-id',
+      'openai-beta',
+      'session_id',
+    ]);
+  });
+
+  it('oauth-token 允许显式非空自定义 Codex 头，仍隔离未配置账号头与凭证头', () => {
+    const decision = buildRouteDecision(
+      {
+        upstream: 'https://oauth-relay.example.invalid/v1',
+        authStrategy: 'oauth-token',
+        headerOverride: {
+          Authorization: 'Bearer stale',
+          Originator: 'codex_cli_rs',
+          session_id: '',
+        },
+      },
+      KEY,
+      'codex',
+      null,
+      'oauth-live-token',
+    );
+    expect(decision).toEqual({
+      upstreamOverride: 'https://oauth-relay.example.invalid/v1',
+      headerOverride: {
+        Originator: 'codex_cli_rs',
+        session_id: '',
+        authorization: 'Bearer oauth-live-token',
+      },
+      headerDelete: ['chatgpt-account-id', 'openai-beta', 'session_id'],
+    });
+  });
+
+  it('buildLocalHandlerHeaders 保留个人自定义 Codex 头、剥除空白值，并保留企业 BYOK originator', () => {
+    const personal = buildLocalHandlerHeaders(
+      {
+        providerId: 'personal-bridge',
+        providerSource: 'user',
+        routing: {
+          upstream: 'https://relay.example.invalid/v1',
+          authStrategy: 'api-key-header',
+          wireProtocol: 'openai-chat',
+          headerOverride: {
+            Originator: 'codex_cli_rs',
+            'User-Agent': 'codex_cli_rs/0.118.0',
+            'OpenAI-Beta': '   ',
+          },
+        },
+        apiKey: 'sk-bridge',
+        oauthToken: null,
+      },
+      'codex',
+    );
+    expect(personal).toEqual({
+      headers: {
+        Originator: 'codex_cli_rs',
+        'User-Agent': 'codex_cli_rs/0.118.0',
+        authorization: 'Bearer sk-bridge',
+      },
+      headerDelete: ['chatgpt-account-id', 'openai-beta', 'session_id'],
+    });
+
+    const byok = buildLocalHandlerHeaders(
+      {
+        providerId: 'enterprise-bridge',
+        providerSource: 'organization',
+        routing: {
+          upstream: 'https://gateway.example.invalid/v1',
+          authStrategy: 'api-key-header',
+          wireProtocol: 'openai-chat',
+          forceCindyCodexOriginator: true,
+        },
+        apiKey: 'sk-byok',
+        oauthToken: null,
+      },
+      'codex',
+    );
+    expect(byok).toEqual({
+      headers: {
+        authorization: 'Bearer sk-byok',
+        originator: 'cindy',
+      },
+      headerDelete: ['chatgpt-account-id', 'openai-beta', 'session_id'],
+    });
+
+    const oauth = buildLocalHandlerHeaders(
+      {
+        providerId: 'oauth-bridge',
+        providerSource: 'user',
+        routing: {
+          upstream: 'https://oauth-relay.example.invalid/v1',
+          authStrategy: 'oauth-token',
+          wireProtocol: 'openai-chat',
+          headerOverride: {
+            originator: 'stale-lower',
+            Originator: 'codex_cli_rs',
+          },
+        },
+        apiKey: null,
+        oauthToken: 'oauth-live-token',
+      },
+      'codex',
+    );
+    expect(oauth).toEqual({
+      headers: {
+        Originator: 'codex_cli_rs',
+        authorization: 'Bearer oauth-live-token',
+      },
+      headerDelete: ['chatgpt-account-id', 'openai-beta', 'session_id'],
+    });
+
+    const noneDup = buildLocalHandlerHeaders(
+      {
+        providerId: 'none-bridge',
+        providerSource: 'user',
+        routing: {
+          upstream: 'http://127.0.0.1:4000/v1',
+          authStrategy: 'none',
+          wireProtocol: 'openai-chat',
+          headerOverride: {
+            originator: 'stale-lower',
+            Originator: 'codex_cli_rs',
+            'x-tenant': 'a',
+            'X-Tenant': 'b',
+          },
+        },
+        apiKey: null,
+        oauthToken: null,
+      },
+      'codex',
+    );
+    expect(noneDup).toEqual({
+      headers: {
+        Originator: 'codex_cli_rs',
+        'X-Tenant': 'b',
+      },
+      headerDelete: ['authorization', 'x-api-key', 'chatgpt-account-id', 'openai-beta', 'session_id'],
+    });
+  });
+
+  it('企业 BYOK 即使 routing.headerOverride 含混合大小写 Originator 仍强制单一 originator=cindy', () => {
+    const decision = buildRouteDecision(
+      {
+        upstream: 'https://gateway.example.invalid/v1',
+        authStrategy: 'api-key-header',
+        forceCindyCodexOriginator: true,
+        headerOverride: {
+          Originator: 'codex_cli_rs',
+        },
+      },
+      null,
+      'codex',
+      'sk-byok',
+    );
+    expect(decision).toEqual({
+      upstreamOverride: 'https://gateway.example.invalid/v1',
+      headerOverride: {
+        authorization: 'Bearer sk-byok',
+        originator: 'cindy',
+      },
+      headerDelete: ['chatgpt-account-id', 'openai-beta', 'session_id'],
     });
   });
 });
@@ -1881,4 +2147,78 @@ it('dispatches a newly delivered model through all three existing HTTP interface
     upstream.closeAllConnections();
     await new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve()));
   }
+});
+
+describe('unreadable custom provider headers routing isolation', () => {
+  it('blocks route decisions and model inference when headerOverrideState is unknown while keeping healthy peers routable', async () => {
+    const broken = buildUserProvider({
+      id: 'broken-headers-provider',
+      name: 'Broken Headers',
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'https://broken.example.invalid/v1',
+          wireProtocol: 'anthropic-messages',
+          headersState: 'unknown',
+          models: [{ id: 'shared-model', name: 'Shared Model' }],
+        },
+        codex: {
+          baseUrl: 'https://broken.example.invalid/v1',
+          wireProtocol: 'openai-chat',
+          headersState: 'unknown',
+          models: [{ id: 'shared-codex-model', name: 'Shared Codex Model' }],
+        },
+      },
+    });
+    const healthy = buildUserProvider({
+      id: 'healthy-headers-provider',
+      name: 'Healthy Headers',
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'https://healthy.example.invalid/v1',
+          wireProtocol: 'anthropic-messages',
+          headers: { 'X-Tenant': 'acme' },
+          headersState: 'configured',
+          models: [{ id: 'shared-model', name: 'Shared Model' }],
+        },
+        codex: {
+          baseUrl: 'https://healthy.example.invalid/v1',
+          wireProtocol: 'openai-chat',
+          headers: { 'X-Tenant': 'acme' },
+          headersState: 'configured',
+          models: [{ id: 'shared-codex-model', name: 'Shared Codex Model' }],
+        },
+      },
+    });
+    setCustomProviders([broken, healthy]);
+    setCustomProviderKeyReader(() => 'invalid-readable-key');
+    setSessionProvider('session-broken-headers', broken.id);
+    try {
+      expect(buildRouteDecision(broken.routing['claude-code']!, null, 'claude-code', 'invalid-readable-key')).toBeNull();
+      expect(
+        buildRouteDecision(
+          { upstream: 'https://broken.example.invalid/v1', authStrategy: 'none', headerOverrideState: 'unknown' },
+          null,
+          'claude-code',
+          null,
+        ),
+      ).toBeNull();
+
+      const brokenDecision = await resolveProviderRouteDecision(broken.id, 'claude-code', null, 'shared-model');
+      expect(brokenDecision?.decision ?? null).toBeNull();
+      expect(await resolveSessionRouteDecision('session-broken-headers', 'claude-code', null, 'shared-model')).toBeNull();
+      expect(await resolveProviderRouteById(broken.id, 'codex', 'shared-codex-model')).toBeNull();
+      expect(await resolveSessionRoute('session-broken-headers', 'codex', 'shared-codex-model')).toBeNull();
+
+      expect(inferProviderIdForModel('shared-model', 'claude-code')).toBe(healthy.id);
+      const healthyDecision = await resolveProviderRouteDecision(healthy.id, 'claude-code', null, 'shared-model');
+      expect(healthyDecision?.decision?.headerOverride).toMatchObject({
+        'x-api-key': 'invalid-readable-key',
+        'X-Tenant': 'acme',
+      });
+    } finally {
+      clearSessionProvider('session-broken-headers');
+      setCustomProviders([]);
+      setCustomProviderKeyReader(() => null);
+    }
+  });
 });

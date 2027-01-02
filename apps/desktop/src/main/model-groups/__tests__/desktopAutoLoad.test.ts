@@ -1009,6 +1009,43 @@ it('skips single-account local pools when cooling, live-cached exhausted, empty,
   expect(pluginUnavailable.trace[0]).toMatchObject({ providerId: engine.providerId, state: 'skipped', why: 'unavailable' });
 });
 
+it.each([
+  { source: 'account pool', windowsTruncated: undefined, expected: 'second-source' },
+  { source: 'account pool', windowsTruncated: true as const, expected: 'acp-plugin:agy:agy' },
+  { source: 'single account', windowsTruncated: undefined, expected: 'second-source' },
+  { source: 'single account', windowsTruncated: true as const, expected: 'acp-plugin:agy:agy' },
+])('routes on $source usage only when the report is complete (shortened $windowsTruncated)', async ({ source, windowsTruncated, expected }) => {
+  const now = Date.now();
+  const resetsAt = now + 3_600_000;
+  const providerId = 'acp-plugin:agy:agy';
+  host.engines = [{
+    key: 'agy:agy', providerId, ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+    permissionModes: [], defaultPermissionMode: 'ask',
+  }];
+  host.route = {
+    id: 'shortened-usage', name: 'Auto', strategy: 'order',
+    candidates: [
+      { agentKind: 'acp', providerId, model: 'gemini-4-neon' },
+      { agentKind: 'codex', providerId: 'second-source', model: 'gpt-6' },
+    ],
+  };
+  if (source === 'account pool') {
+    host.pluginPoolSources.set(providerId, [{
+      id: 'a1', label: 'A1', paused: false, usable: true, admissible: true, running: 0,
+      usage: { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 0, resetsAt }], windowsTruncated },
+    }]);
+  } else {
+    host.quotaSources = [{
+      kind: 'subscription', id: providerId, providerId, family: 'plugin', logoSvg: '', brand: 'Antigravity',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now, windowsTruncated,
+      windows: [{ kind: 'week', label: 'Weekly', usedPercent: 100, resetsAtMs: resetsAt, windowMinutes: 10_080 }],
+    }];
+  }
+  const resolved = await resolver.resolve({ selection: { type: 'route', id: host.route.id }, dryRun: true });
+  expect(resolved).toMatchObject({ outcome: 'routed', route: { providerId: expected } });
+});
+
 it('skips unflattened local plugin engines whose account pool has no usable account while keeping non-pooled engines', async () => {
   const pooledEngine: PluginEngineView = {
     key: 'agy:agy',
@@ -1943,4 +1980,26 @@ it('preserves short session classification when windowMinutes is 0 while keeping
     ['Gemini Models · weekly', 0],
     ['monthly', 0],
   ]);
+});
+
+it('reads remote plugin engines for admission unless the read is a background refresh', async () => {
+  const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
+  const { desktopModelGroupRuntime } = await import('../desktopResolver.js');
+  const agentDeviceId = 'background-peer';
+  host.locations = [{ agentDeviceId }];
+  const read = vi.mocked(readRemotePluginEngines);
+  const optionsFor = () => read.mock.calls.filter(([id]) => id === agentDeviceId).map(([, options]) => options);
+  let clock = Date.now() + 10 * 60_000;
+  const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  try {
+    desktopModelGroupRuntime.invalidateRemoteCatalogs();
+    await desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    expect(optionsFor()).toEqual([expect.objectContaining({ catalog: true, forAdmission: true, live: true })]);
+    clock += 61_000;
+    await desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
+    await vi.waitFor(() => expect(optionsFor()).toHaveLength(2));
+    expect(optionsFor()[1]).toEqual({ catalog: true });
+  } finally {
+    now.mockRestore();
+  }
 });

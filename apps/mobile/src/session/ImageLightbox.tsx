@@ -20,12 +20,13 @@ import {
 } from 'react-native';
 import { Text } from '@/components/AppText';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
-import { Download, Maximize, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
+import { Download, FolderDown, Maximize, MessageSquarePlus, Pen, Share as ShareIcon, Undo2,
   Redo2,
   X,
 } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme';
+import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { Gesture, GestureDetector, GestureHandlerRootView } from '@/platform/gestureHandler';
 import Animated, {
@@ -44,6 +45,8 @@ import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 import { NativeVideoPlayer, type SlowVideoStart } from '@/session/NativeVideoPlayer';
+import { useVideoPreviewChrome } from './useVideoPreviewChrome';
+import type { VideoPreviewOptions } from './VideoPreviewControls';
 import { PreviewNavigationContext } from './PreviewNavigation';
 import { videoCompatForPlatform } from './videoCompat';
 import { PreviewPager, usePreviewPager } from './PreviewPager';
@@ -75,6 +78,7 @@ import {
   isLightboxZoomed,
   lightboxBackgroundOpacity,
   lightboxContainedSize,
+  lightboxDismissTarget,
   lightboxDoubleTapTranslate,
   lightboxImageLayers,
   lightboxInitialIndex,
@@ -116,7 +120,7 @@ type PageResolveState = (
   | { status: 'loading'; media?: MobileResolvedRemoteMedia }
   | { status: 'ready'; media: MobileResolvedRemoteMedia }
   | { status: 'error'; error?: unknown; media?: MobileResolvedRemoteMedia }
-) & { sourceUnavailable?: boolean; autoPlay?: boolean };
+) & { sourceUnavailable?: boolean; autoPlay?: boolean; startAt?: number };
 
 export interface ImageLightboxAction {
   key: string;
@@ -158,7 +162,7 @@ function visual(entry: LightboxEntry | undefined) {
 export interface ImageLightboxProps<T extends LightboxEntry = MobileMessageGalleryImage> {
   imageOpen?: MessageImageOpen;
   images: readonly T[];
-  embedded?: { onZoomChange(zoomed: boolean): void; width: number };
+  embedded?: { onDragAway(): void; onZoomChange(zoomed: boolean): void; width: number };
   initialUrl: string;
   initialImageKey?: string;
   onClose(): void;
@@ -170,6 +174,12 @@ export interface ImageLightboxProps<T extends LightboxEntry = MobileMessageGalle
     displayUri: string,
     mimeType?: string,
     sizeBytes?: number,
+  ) => void | Promise<void>;
+  onSaveFile?: (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
   ) => void | Promise<void>;
   extraActions?: readonly ImageLightboxAction[];
   showFileHeader?: boolean;
@@ -188,6 +198,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   resolveOpaqueSource = false,
   onReleaseRemoteMedia,
   onShareImage,
+  onSaveFile,
   extraActions,
   annotation: imageAnnotation,
   autoAnnotate = false,
@@ -248,6 +259,8 @@ export const ImageLightbox = memo(function ImageLightbox({
   const [loadedImageKeys, setLoadedImageKeys] = useState<ReadonlySet<string>>(new Set());
   const [previewMap, setPreviewMap] = useState<Record<string, string>>({});
   const dismissY = useSharedValue(0);
+  const dismissing = useSharedValue(0);
+  const [leaving, setLeaving] = useState(false);
   const chromeHidden = useSharedValue(0);
   const handleChromeBusy = useCallback((busy: boolean) => {
     setChromeInteractive(!busy);
@@ -425,15 +438,18 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [isAnnotating, prewarmAnnotation]);
 
   const imageErrorRetryUsedRef = useRef<Set<string>>(new Set());
-  const resolvingImagesRef = useRef(new Map<string, AbortController>());
+  const resolvingImagesRef = useRef(new Map<string, {
+    request: AbortController;
+    kind: MobileMessageGalleryImage['payload']['media']['kind'];
+  }>());
   useEffect(() => {
     const requests = resolvingImagesRef.current;
     return () => {
-      for (const request of requests.values()) request.abort();
+      for (const { request } of requests.values()) request.abort();
       requests.clear();
     };
   }, []);
-  const smallerVideosRef = useRef(new Map<string, { original: MobileResolvedRemoteMedia; request: AbortController }>());
+  const smallerVideosRef = useRef(new Map<string, { original: MobileResolvedRemoteMedia; request: AbortController; slow: SlowVideoStart }>());
   const originalVideosRef = useRef(new Set<string>());
   useEffect(() => {
     const requests = smallerVideosRef.current;
@@ -476,7 +492,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     const timing = front && key === initialUrl ? imageOpen : undefined;
     timing?.request();
     const request = new AbortController();
-    resolvingImagesRef.current.set(key, request);
+    resolvingImagesRef.current.set(key, { request, kind: media.kind });
     setResolveMap((prev) => {
       return { ...prev, [key]: { status: 'loading', media: leavingSmallerVideo ? undefined : prev[key]?.media,
         sourceUnavailable: prev[key]?.sourceUnavailable } };
@@ -502,7 +518,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           sourceUnavailable: prev[key]?.sourceUnavailable } }));
       })
       .finally(() => {
-        if (resolvingImagesRef.current.get(key) === request) resolvingImagesRef.current.delete(key);
+        if (resolvingImagesRef.current.get(key)?.request === request) resolvingImagesRef.current.delete(key);
       });
     if (!forceRefresh && !resolveOpaqueSource) {
       void onResolveRemoteMedia(
@@ -527,22 +543,38 @@ export const ImageLightbox = memo(function ImageLightbox({
     const { kind, url, previewable } = image.payload.media;
     const waiting = resolveMapRef.current[key]?.media;
     if (!onResolveRemoteMedia || resolveOpaqueSource || previewable || !waiting || waiting.playbackPreview || Platform.OS !== 'ios'
-      || originalVideosRef.current.has(key) || smallerVideosRef.current.get(key)?.original === waiting
+      || originalVideosRef.current.has(key)
       || videoCompatForPlatform(url, Platform.OS) || videoCompatForPlatform(image.title, Platform.OS)) return;
+    const inFlight = smallerVideosRef.current.get(key);
+    if (inFlight?.original === waiting) {
+      inFlight.slow = slow;
+      return;
+    }
     const request = new AbortController();
-    smallerVideosRef.current.get(key)?.request.abort();
-    smallerVideosRef.current.set(key, { original: waiting, request });
-    void onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
+    inFlight?.request.abort();
+    const pending = { original: waiting, request, slow };
+    smallerVideosRef.current.set(key, pending);
+    return onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
       .then((smaller) => {
+        const current = smallerVideosRef.current.get(key)?.request === request ? smallerVideosRef.current.get(key)!.slow : slow;
         if (request.signal.aborted || selectedUrlRef.current !== key || resolveMapRef.current[key]?.media !== waiting
-          || !smaller.playbackPreview || !smaller.previewable || !slow.needed()) {
+          || !smaller.playbackPreview || !smaller.previewable || !current.needed()) {
           smaller.closeUnusedStream?.();
+          if (smaller.playbackPreview && smallerVideosRef.current.get(key)?.request === request) smallerVideosRef.current.delete(key);
           return;
         }
-        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller, autoPlay: slow.playRequested() } }));
+        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller,
+          autoPlay: current.playRequested(), startAt: current.startAt() } }));
       })
       .catch(() => undefined);
   }, [onResolveRemoteMedia, resolveOpaqueSource]);
+
+  const handleResumeUsed = useCallback((image: MobileMessageGalleryImage) => {
+    setResolveMap((prev) => {
+      const current = prev[image.url];
+      return current?.startAt ? { ...prev, [image.url]: { ...current, startAt: undefined } } : prev;
+    });
+  }, []);
 
   const playOriginalVideo = useCallback((image: MobileMessageGalleryImage) => {
     originalVideosRef.current.add(image.url);
@@ -585,10 +617,10 @@ export const ImageLightbox = memo(function ImageLightbox({
   useEffect(() => {
     const active = visual(images[activeIndex]);
     if (!resolveOpaqueSource) {
-      for (const [url, request] of resolvingImagesRef.current) {
+      for (const [url, { request, kind }] of resolvingImagesRef.current) {
         if (url === active?.url) continue;
         if (url === images[activeIndex - 1]?.url || url === images[activeIndex + 1]?.url) continue;
-        if (images.find(item => item.url === url)?.payload?.media.kind !== 'image') continue;
+        if ((images.find(item => item.url === url)?.payload?.media.kind ?? kind) !== 'image') continue;
         request.abort();
         resolvingImagesRef.current.delete(url);
       }
@@ -634,14 +666,16 @@ export const ImageLightbox = memo(function ImageLightbox({
     return preview === displayUriFor(image) ? null : preview;
   }, [previewMap, displayUriFor]);
 
+  const isEmbedded = !!embedded;
   const backdropStyle = useAnimatedStyle(() => ({
-    opacity: lightboxBackgroundOpacity(dismissY.value, height),
+    opacity: isEmbedded ? 1 : lightboxBackgroundOpacity(dismissY.value, height) * (1 - dismissing.value),
   }));
+  const chromeStyle = useAnimatedStyle(() => ({ opacity: 1 - dismissing.value }));
   const activeImage = activeImageForDraw ?? null;
   const activeIsVideo = activeImage?.payload.media.kind === 'video';
-  const [videoChrome, setVideoChrome] = useState(true);
+  const videoChrome = useVideoPreviewChrome();
   const chromeShown = chromeToggledVisible || isAnnotating || activeIsVideo;
-  const videoControlsHidden = activeIsVideo && !videoChrome;
+  const videoControlsHidden = activeIsVideo && !videoChrome.visible;
   const activeUri = activeImage ? displayUriFor(activeImage) : null;
   const activeResolveState = activeImage ? resolveMap[activeImage.url] : undefined;
   const activeVideoSource = activeResolveState?.sourceUnavailable
@@ -671,6 +705,37 @@ export const ImageLightbox = memo(function ImageLightbox({
   const shareVisible = !!onShareImage && !!activeImage && !activeIsVideo
     && (!activeUri || canShareLightboxImage(activeUri));
   const shareEnabled = shareVisible && activeActionsReady;
+  const saveFileVisible = !!onSaveFile && !!activeImage && !activeIsVideo && !isAnnotating;
+  const saveFileEnabled = saveFileVisible && activeActionsReady && !sharing && !annotationSubmitting;
+
+  const saveAbort = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => saveAbort.current?.abort(), []);
+  const handleSaveFile = useCallback(() => {
+    if (!saveFileEnabled || !activeImage || !activeUri || !onSaveFile || sharingRef.current || submittingRef.current) return;
+    const state = resolveMap[activeImage.url];
+    const mimeType = (state?.status === 'ready' ? state.media.mimeType : undefined)
+      ?? activeImage.payload.media.mimeType;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
+    const request = new AbortController();
+    saveAbort.current = request;
+    const page = sharePageEpoch.current;
+    sharingRef.current = true;
+    setSharing(true);
+    void Promise.resolve()
+      .then(() => {
+        if (!request.signal.aborted) return onSaveFile(activeImage.payload.media, activeUri, mimeType, request.signal);
+      })
+      .catch((error) => {
+        if (request.signal.aborted || (error instanceof Error && error.message === 'FILE_SAVE_CANCELLED')) return;
+        if (sharePageEpoch.current === page) Alert.alert(t('files.preview.saveFailed'));
+      })
+      .finally(() => {
+        releaseFile?.();
+        saveAbort.current = null;
+        sharingRef.current = false;
+        setSharing(false);
+      });
+  }, [activeImage, activeUri, saveFileEnabled, onSaveFile, resolveMap, t]);
 
   const handleShare = useCallback(() => {
     if (!activeImage || !activeUri || !activeActionsReady || !onShareImage || sharingRef.current || submittingRef.current) return;
@@ -827,6 +892,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   const requestCloseRef = useRef(requestCloseImpl);
   requestCloseRef.current = requestCloseImpl;
   const handleRequestClose = useCallback(() => requestCloseRef.current(), []);
+  const handleDragAway = useStableCallback(() => (embedded ? embedded.onDragAway() : handleRequestClose()));
 
   const outerNavigation = useContext(PreviewNavigationContext);
   const locked = zoomed || isAnnotating || annotationSubmitting || sharing;
@@ -837,7 +903,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     setNearPageKey(image.key);
     if (index === activeIndex) return;
     if (index !== initialIndex) imageOpen?.record('left');
-    setVideoChrome(true);
+    videoChrome.reset();
     setChromeToggledVisible(true);
     setActivePage({ key: image.key, url: image.url, galleryImageKey: image.payload?.galleryImageKey,
       galleryImageSlot: image.payload?.galleryImageSlot, index });
@@ -864,12 +930,13 @@ export const ImageLightbox = memo(function ImageLightbox({
     <PreviewNavigationContext.Provider value={pageNavigation}>
       <GestureHandlerRootView
         onAccessibilityEscape={handleRequestClose}
+        pointerEvents={leaving ? 'none' : 'auto'}
         style={styles.root}
         testID="message.imageLightbox"
       >
         <Animated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
         <PreviewPager
-          embedded={!!embedded}
+          embedded={isEmbedded}
           pageIndex={activeIndex}
           pageWidth={width}
           isVideo={item => item.payload ? item.payload.media.kind === 'video' : !!item.video}
@@ -908,10 +975,11 @@ export const ImageLightbox = memo(function ImageLightbox({
               insetBottom={chromeBottom}
               insetTop={chromeTop}
               onPlayOriginal={playOriginalVideo}
+              onResumeUsed={handleResumeUsed}
               onRetry={handleRetryPage}
               onSlowStart={handleSlowVideo}
               onSourceUnavailable={handleVideoSourceUnavailable}
-              onControlsVisible={setVideoChrome}
+              videoPreview={videoChrome.preview}
               onToggleChrome={toggleChrome}
               previewUri={previewUriFor(item)}
                 resolveOpaqueSource={resolveOpaqueSource}
@@ -932,6 +1000,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               chromeHidden={chromeHidden}
               chromeVisible={chromeShown && chromeInteractive}
               dismissY={dismissY}
+              dismissing={dismissing}
               height={height}
               image={item}
               interactionDisabled={annotationSubmitting || index !== activeIndex}
@@ -942,7 +1011,8 @@ export const ImageLightbox = memo(function ImageLightbox({
               onImageError={handleImageLoadError}
               onImageLoaded={handleImageLoaded}
               onNaturalSize={handleNaturalSize}
-              onRequestClose={handleRequestClose}
+              onLeave={setLeaving}
+              onDragAway={handleDragAway}
               onRetry={handleRetryPage}
               onToggleChrome={toggleChrome}
               onZoomChange={setZoomed}
@@ -964,10 +1034,10 @@ export const ImageLightbox = memo(function ImageLightbox({
           windowSize={3}
         />
         {activeImage && chromeShown ? (
-          <View pointerEvents={videoControlsHidden ? 'none' : 'box-none'}
+          <Animated.View pointerEvents={videoControlsHidden ? 'none' : 'box-none'}
             accessibilityElementsHidden={videoControlsHidden}
             importantForAccessibility={videoControlsHidden ? 'no-hide-descendants' : 'auto'}
-            style={[StyleSheet.absoluteFill, videoControlsHidden && styles.hidden]}>
+            style={[StyleSheet.absoluteFill, chromeStyle, videoControlsHidden && styles.hidden]}>
           <PreviewHeader
             accessory={activeIsVideo ? (
               <VideoDownloadButton key={activeImage?.key} source={activeVideoSource} mimeType={activeMimeType}
@@ -987,6 +1057,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               </PreviewGlassGroup>
             ) : null}
             sheetMenu={Platform.OS === "android"}
+            onMenuOpenChange={activeIsVideo ? videoChrome.onMenuOpenChange : undefined}
             name={
               activeImage?.title ||
               previewSourceName(
@@ -1027,6 +1098,12 @@ export const ImageLightbox = memo(function ImageLightbox({
                 onPress: handleSave,
                 disabled: !saveEnabled,
               }] : []),
+              ...(saveFileVisible ? [{
+                key: "saveToPhone",
+                label: t("files.preview.saveToPhone"),
+                onPress: handleSaveFile,
+                disabled: !saveFileEnabled,
+              }] : []),
               ...(shareVisible
                 ? [
                     {
@@ -1058,9 +1135,10 @@ export const ImageLightbox = memo(function ImageLightbox({
               })),
             ]}
           />
-        </View>
+        </Animated.View>
         ) : null}
         {activeImage && chromeShown && !activeIsVideo ? (
+          <Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill, chromeStyle]}>
           <PreviewFooter
             loading={activeLoading ? t("message.lightbox.loadingOriginal") : undefined}
             loadingTestID="message.imageLightboxLoadingBar"
@@ -1118,6 +1196,17 @@ export const ImageLightbox = memo(function ImageLightbox({
                     disabled={!saveEnabled}
                   />
                 ) : null}
+                {saveFileVisible ? (
+                  <PreviewIconButton
+                    testID="message.imageLightboxSaveFile"
+                    label={t("files.preview.saveToPhone")}
+                    title={t("files.preview.saveToPhone")}
+                    icon={FolderDown}
+                    systemImage="folder"
+                    onPress={handleSaveFile}
+                    disabled={!saveFileEnabled}
+                  />
+                ) : null}
                 {annotateVisible ? (
                   <PreviewIconButton
                     testID="message.imageLightboxAnnotateButton"
@@ -1164,6 +1253,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               </>
             )}
         </PreviewFooter>
+          </Animated.View>
         ) : null}
       </GestureHandlerRootView>
     </PreviewNavigationContext.Provider>
@@ -1194,6 +1284,7 @@ const LightboxPage = memo(function LightboxPage({
   chromeHidden,
   chromeVisible,
   dismissY,
+  dismissing,
   height,
   image,
   interactionDisabled,
@@ -1204,7 +1295,8 @@ const LightboxPage = memo(function LightboxPage({
   onImageError,
   onImageLoaded,
   onNaturalSize,
-  onRequestClose,
+  onLeave,
+  onDragAway,
   onRetry,
   onToggleChrome,
   onZoomChange,
@@ -1223,6 +1315,7 @@ const LightboxPage = memo(function LightboxPage({
   chromeHidden: SharedValue<number>;
   chromeVisible: boolean;
   dismissY: SharedValue<number>;
+  dismissing: SharedValue<number>;
   height: number;
   image: MobileMessageGalleryImage;
   naturalSize: { width: number; height: number } | null;
@@ -1240,7 +1333,8 @@ const LightboxPage = memo(function LightboxPage({
   onImageError?: (image: MobileMessageGalleryImage) => void;
   onImageLoaded(image: MobileMessageGalleryImage, media?: MobileResolvedRemoteMedia): void;
   onNaturalSize(imageKey: string, size: { width: number; height: number }): void;
-  onRequestClose(): void;
+  onLeave(leaving: boolean): void;
+  onDragAway(): void;
   onRetry(image: MobileMessageGalleryImage): void;
   onToggleChrome(): void;
   onZoomChange(zoomed: boolean): void;
@@ -1280,6 +1374,7 @@ const LightboxPage = memo(function LightboxPage({
   const panSettling = useSharedValue(0);
   const panCaught = useSharedValue(0);
   const zoomSettling = useSharedValue(0);
+  const dragStartY = useSharedValue(0);
   const dragY = useSharedValue(0);
   const [loadedUri, setLoadedUri] = useState<string | null>(null);
   const [failedPreviewUri, setFailedPreviewUri] = useState<string | null>(null);
@@ -1298,10 +1393,11 @@ const LightboxPage = memo(function LightboxPage({
   const resolvedUnsupported = resolveState?.status === 'ready' && !resolveState.media.previewable;
   const originalFailed = resolveState?.status === 'error' || resolvedUnsupported
     || (!retryable && fullFailed) || (!uri && !retryable && !media.previewable);
+  const fullLoaded = !!uri && loadedUri === uri && !fullFailed;
   const layers = lightboxImageLayers({
     fullUri: uri,
     previewUri,
-    fullLoaded: !!uri && loadedUri === uri && !fullFailed,
+    fullLoaded,
     previewFailed: !!previewUri && failedPreviewUri === previewUri,
     fullFailedTerminally: originalFailed,
   });
@@ -1317,6 +1413,7 @@ const LightboxPage = memo(function LightboxPage({
     }
   };
 
+  const reduceMotion = useReduceMotionEnabled();
   const reportZoomed = useStableCallback(onZoomChange);
 
   const springToTransform = useCallback((target: { scale: number; x: number; y: number }) => {
@@ -1563,8 +1660,6 @@ const LightboxPage = memo(function LightboxPage({
         stopTransformAnimation();
         hideChrome();
         runOnJS(reportZoomed)(true);
-        dragY.value = 0;
-        dismissY.value = 0;
         anchorPinch(event.focalX, event.focalY, 1);
         pinchPointers.value = event.numberOfPointers ?? 2;
         lastFocalX.value = event.focalX;
@@ -1677,38 +1772,59 @@ const LightboxPage = memo(function LightboxPage({
         maybeShowChrome();
       });
 
+    const settleDismiss = (velocity: number) => {
+      'worklet';
+      dragY.value = withSpring(0, { ...LIGHTBOX_SETTLE_SPRING, velocity });
+      dismissY.value = withSpring(0, { ...LIGHTBOX_SETTLE_SPRING, velocity });
+    };
     const panDismiss = Gesture.Pan()
       .enabled(!annotating && !interactionDisabled)
       .maxPointers(1)
       .onTouchesDown((_event, state) => {
-        if (isLightboxZoomed(scale.value)) state.fail();
+        if (dismissing.value || isLightboxZoomed(scale.value)) {
+          state.fail();
+          return;
+        }
+        cancelAnimation(dragY);
+        cancelAnimation(dismissY);
       })
       .onTouchesMove((_event, state) => {
         if (isLightboxZoomed(scale.value)) state.fail();
       })
       .activeOffsetY([-16, 16])
       .failOffsetX([-12, 12])
-      .onUpdate((event) => {
-        if (isLightboxZoomed(scale.value)) {
-          dragY.value = 0;
-          dismissY.value = 0;
-          return;
-        }
-        dragY.value = event.translationY;
-        dismissY.value = event.translationY;
+      .onStart(() => {
+        dragStartY.value = dragY.value;
       })
-      .onEnd((event) => {
-        if (shouldDismissLightbox(event.translationY, event.velocityY, scale.value)) {
-          runOnJS(onRequestClose)();
+      .onUpdate((event) => {
+        const next = isLightboxZoomed(scale.value) ? 0 : dragStartY.value + event.translationY;
+        dragY.value = next;
+        dismissY.value = next;
+      })
+      .onEnd((event, success) => {
+        if (!success) return;
+        const releasedY = dragStartY.value + event.translationY;
+        if (!shouldDismissLightbox(releasedY, event.velocityY, scale.value)) {
+          settleDismiss(event.velocityY);
           return;
         }
-        dragY.value = withSpring(0, { damping: 20, stiffness: 240 });
-        dismissY.value = withSpring(0, { damping: 20, stiffness: 240 });
+        if (reduceMotion) {
+          runOnJS(onDragAway)();
+          return;
+        }
+        runOnJS(onLeave)(true);
+        dismissing.value = withTiming(1, { duration: motionDuration.enter }, (finished) => {
+          'worklet';
+          if (finished) runOnJS(onDragAway)();
+        });
+        dragY.value = withSpring(
+          lightboxDismissTarget(releasedY, event.velocityY, height, displayedH.value),
+          { ...LIGHTBOX_SETTLE_SPRING, velocity: event.velocityY },
+        );
       })
       .onFinalize((_event, success) => {
-        if (success) return;
-        dragY.value = 0;
-        dismissY.value = 0;
+        if (success || dismissing.value || !dragY.value) return;
+        settleDismiss(0);
       });
 
     const doubleTap = Gesture.Tap()
@@ -1789,12 +1905,14 @@ const LightboxPage = memo(function LightboxPage({
     interactionDisabled,
     width,
     height,
-    onRequestClose,
+    onLeave,
+    onDragAway,
     reportZoomed,
     onDrawPoint,
     onChromeBusy,
     onToggleChrome,
     springToTransform,
+    reduceMotion,
   ]);
 
   const imageStyle = useAnimatedStyle(() => ({
@@ -1808,7 +1926,7 @@ const LightboxPage = memo(function LightboxPage({
       { translateY: -originY.value },
     ],
   }));
-
+  const noticeStyle = useAnimatedStyle(() => ({ opacity: 1 - dismissing.value }));
 
   const annotationBase = useMemo(
     () =>
@@ -1902,10 +2020,10 @@ const LightboxPage = memo(function LightboxPage({
               ) : null}
             </Animated.View>
             {layers.showSpinner ? (
-              <View pointerEvents="none" style={styles.pageSpinnerLayer}>
+              <Animated.View pointerEvents="none" style={[styles.pageSpinnerLayer, noticeStyle]}>
                 <ActivityIndicator color={colors.textSecondary}
                   testID="message.imageLightboxLoading" />
-              </View>
+              </Animated.View>
             ) : null}
             {overlayVisible ? (
               <Animated.View
@@ -1986,10 +2104,17 @@ const LightboxPage = memo(function LightboxPage({
           ) : null}
         </Pressable>
       )}
-      {showOriginalNotice ? (
-        <View pointerEvents="box-none" style={[styles.originalNotice, {
+      {active && chromeVisible && fullLoaded && resolveState?.media?.cachedOriginalFallback ? (
+        <Animated.View pointerEvents="none" style={[styles.originalNotice, styles.cachedNotice, {
           top: insets.top + 64, left: insets.left + 16, right: insets.right + 16,
-        }]}>
+        }, noticeStyle]}>
+          <Text accessibilityLiveRegion="polite" style={styles.stateText}>{t('message.lightbox.cachedOriginal')}</Text>
+        </Animated.View>
+      ) : null}
+      {showOriginalNotice ? (
+        <Animated.View pointerEvents="box-none" style={[styles.originalNotice, {
+          top: insets.top + 64, left: insets.left + 16, right: insets.right + 16,
+        }, noticeStyle]}>
           <ErrorNotice
             message={t(originalFailed ? 'message.lightbox.originalUnavailable' : 'message.lightbox.loadingOriginal')}
             description={originalFailed ? t(mediaLoadFailureKey(resolveState?.status === 'error' ? resolveState.error : undefined)) : undefined}
@@ -2004,7 +2129,7 @@ const LightboxPage = memo(function LightboxPage({
               />
             ) : undefined}
           />
-        </View>
+        </Animated.View>
       ) : null}
     </View>
   );
@@ -2025,10 +2150,11 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetBottom,
   insetTop,
   onPlayOriginal,
+  onResumeUsed,
   onRetry,
   onSlowStart,
   onSourceUnavailable,
-  onControlsVisible,
+  videoPreview,
   onToggleChrome,
   previewUri,
   resolveState,
@@ -2042,10 +2168,11 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetBottom: number;
   insetTop: number;
   onPlayOriginal(image: MobileMessageGalleryImage): void;
+  onResumeUsed(image: MobileMessageGalleryImage): void;
   onRetry(image: MobileMessageGalleryImage): void;
-  onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): void;
+  onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): Promise<void> | void;
   timing?: MessageImageOpen;
-  onControlsVisible(visible: boolean): void;
+  videoPreview: VideoPreviewOptions;
   onSourceUnavailable(image: MobileMessageGalleryImage, source: MobileResolvedRemoteMedia, error: unknown): void;
   onToggleChrome(): void;
   previewUri: string | null;
@@ -2088,6 +2215,10 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
     }
   }, [active, protectLocalFile, retainSource, uri]);
   const smallerVideo = !!resolveState?.media?.playbackPreview;
+  const resumeAt = resolveState?.startAt;
+  useEffect(() => {
+    if (active && uri && resumeAt) onResumeUsed(image);
+  }, [active, image, onResumeUsed, resumeAt, uri]);
   const handleNativeError = useCallback(() => {
     if (smallerVideo) onPlayOriginal(image);
     else if (uri) setNativeFailedUri(uri);
@@ -2141,8 +2272,9 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
         key={uri}
         timing={timing}
         style={StyleSheet.absoluteFill}
-        preview={{ onControlsVisible }}
+        preview={videoPreview}
         autoPlay={resolveState?.autoPlay}
+        startAt={resumeAt}
         onSlowStart={(slow) => onSlowStart(image, slow)}
         onError={handleNativeError}
         testID="message.imageLightboxVideoPlayer"
@@ -2183,6 +2315,7 @@ const makeStyles = (colors: ThemeColors) =>
   pagePreviewLayer: { ...absoluteFill },
   pageSpinnerLayer: { ...absoluteFill, alignItems: 'center', justifyContent: 'center' },
   originalNotice: { position: 'absolute' },
+  cachedNotice: { backgroundColor: colors.surface, paddingVertical: spacing.sm, borderRadius: radius.container },
   stateText: {
     color: colors.textSecondary,
     fontSize: typeScale.bodySmall,
