@@ -16,6 +16,7 @@ import {
   createChatHistory,
   type ChatHistoryMessage,
   type ChatHistoryState,
+  type ChatHistoryStore,
 } from '@cindy/maker-shared/chat-history';
 
 let db: Database.Database;
@@ -50,6 +51,44 @@ const store = (
   current = () => true,
   now?: () => number,
 ) => createSqliteChatHistoryStore(client, endpoint, human, reader, current, now);
+
+const coldHistory = (cache: ChatHistoryStore) => createChatHistory({
+  store: cache, current: () => true, newGeneration: () => 'unused', api: async () => { throw new Error('unexpected network read'); },
+});
+
+it('clears a cold room by version without loading messages or writing to an empty cache', async () => {
+  await store().write('room', state());
+  db.prepare('UPDATE chat_cache_messages SET payload=?').run('invalid JSON');
+  txCalls.length = 0;
+  const cold = coldHistory(store());
+  await cold.clear('room', () => true);
+  await cold.clear('room', () => true);
+  expect(txCalls).toEqual([
+    expect.objectContaining({ action: 'readVersion' }),
+    expect.objectContaining({ action: 'write', version: 1, generation: 'one', state: null }),
+    expect.objectContaining({ action: 'readVersion' }),
+  ]);
+  expect(await store().read('room')).toBeUndefined();
+  expect(db.prepare('SELECT count(*) AS n FROM chat_cache_messages').get()).toEqual({ n: 0 });
+});
+
+it('does not retry a detached clear against a newly created generation with the same version', async () => {
+  const writer = store();
+  await writer.write('room', state());
+  const cache = store();
+  const replacement = { ...state('30'), generation: 'rebuilt' };
+  const cold = coldHistory({
+    ...cache,
+    prepareClear: async room => {
+      const exists = await cache.prepareClear!(room);
+      await writer.write(room, null);
+      await writer.write(room, replacement);
+      return exists;
+    },
+  });
+  await expect(cold.clear('room', () => true)).rejects.toThrow('CHAT_CACHE_CONFLICT');
+  expect(await store().read('room')).toEqual(replacement);
+});
 
 it('rolls back cursor, page coverage and tombstone together, then survives a new store instance', async () => {
   const cache = store(); await cache.read('room'); await cache.write('room', state());
