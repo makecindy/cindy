@@ -101,6 +101,7 @@ import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-brid
 import { createResponsesCallIdLimitObserver, isResponsesReplayPath, responsesCallIdLengthRule, shortenCodexCallIds, shortenOpenAiReplayCallIds } from './codex-call-id-length.js';
 import { randomUUID } from 'node:crypto';
 import type { LocalRequestBodyLimit } from '@cindy/maker-shared/context-overflow-error';
+import { isRemoteCompactEncryptedContentError } from '@cindy/maker-shared/error-redaction';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -302,6 +303,7 @@ const CODEX_CAPACITY_MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
 const CODEX_CAPACITY_WS_INSPECT_MAX_BYTES = 64 * 1024;
 const CODEX_CAPACITY_HTTP_INSPECT_MAX_BYTES = 16 * 1024;
 const CODEX_CAPACITY_COMPRESSED_BUFFER_MAX_BYTES = 2 * 1024 * 1024;
+const CODEX_ENCRYPTED_SSE_FRAME_MAX_BYTES = 256 * 1024;
 
 function parseBoundedRetryAfterMs(
   retryAfterHeader: string | string[] | undefined,
@@ -869,6 +871,221 @@ function createCodexResponseErrorObserver(): ResponseObserver {
   };
 }
 
+function isResponsesStreamPath(url: string): boolean {
+  const reqPath = url.split('?', 1)[0]?.replace(/\/+$/, '') ?? '';
+  return reqPath === '/responses' || reqPath.endsWith('/responses');
+}
+
+function stableEncryptedRecoveryThreadId(headers: Readonly<Record<string, string>>): string | null {
+  const selected = selectedThreadIdFromHeaders(headers);
+  if (selected && selected !== 'unknown') return selected;
+  return (headerValue(headers, 'session_id') || headerValue(headers, 'x-claude-code-session-id')) || null;
+}
+
+function codexEncryptedRecoveryScope(
+  ctx: Pick<RequestTransformCtx, 'url' | 'headers' | 'upstreamBase'>,
+  model: string,
+  frozenAuthInjection?: CodexProxyAuthInjection,
+  frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
+): string {
+  const upstreamBase = (ctx.upstreamBase ?? '').replace(/\/+$/, '');
+  const customPath = parseCodexCustomProviderPath(ctx.url);
+  if (customPath.kind === 'route') {
+    const route = customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes);
+    return `custom:${route?.providerId ?? customPath.routeId}:${customPath.routeId}\0${upstreamBase}`;
+  }
+  const providerId = providerContextForRequest(ctx.headers, model, ctx.url).providerId
+    ?? gatewayProviderIdForRewrittenModel(model)
+    ?? (frozenAuthInjection ?? getCodexProxyAuthInjection());
+  return `provider:${providerId}\0${upstreamBase}`;
+}
+
+function createEncryptedSseStripTransform(
+  frozenAuthInjection?: CodexProxyAuthInjection,
+  frozenCustomProviderRoutes?: readonly CodexCustomProviderRoute[],
+): RequestTransform {
+  return (body, ctx) => {
+    if (ctx.method !== 'POST' || !isResponsesStreamPath(ctx.url) || !isPlainObject(body)) return null;
+    const model = typeof body.model === 'string' ? body.model.trim() : '';
+    const threadId = stableEncryptedRecoveryThreadId(ctx.headers);
+    if (!threadId || !model) return null;
+    const scope = codexEncryptedRecoveryScope(ctx, model, frozenAuthInjection, frozenCustomProviderRoutes);
+    encryptedSseTargetByHeaders.set(ctx.headers, { threadId, model, scope, sessionId: threadToSession.get(threadId) });
+    latestEncryptedSseRequestByThread.set(threadId, new WeakRef(ctx.headers));
+    codexEncryptedSseStripController.reconcile(threadId, model, scope);
+    if (!isSilentEncryptedRetryEnabled() || !codexEncryptedSseStripController.shouldStrip(threadId)) return null;
+    const stripped = stripEncryptedContentFromBody(Buffer.from(JSON.stringify(body), 'utf8'));
+    if (!stripped) return null;
+    try { return JSON.parse(stripped.toString('utf8')); } catch { return null; }
+  };
+}
+
+function createCodexEncryptedSseRecoveryObserver(isAlive: () => boolean): ResponseObserver {
+  return (ctx) => {
+    if (ctx.method !== 'POST' || !isResponsesStreamPath(ctx.url)) return null;
+    if (ctx.status < 200 || ctx.status >= 300 || !isSilentEncryptedRetryEnabled()) return null;
+    if (!headerValue(ctx.responseHeaders, 'content-type').toLowerCase().includes('text/event-stream')) return null;
+    const target = encryptedSseTargetByHeaders.get(ctx.requestHeaders);
+    if (!target || !ctx.requestBody.includes('encrypted_content')) return null;
+    const encoding = parseContentEncoding(headerValue(ctx.responseHeaders, 'content-encoding'));
+    if (encoding === 'unsupported') return null;
+
+    const disposeGeneration = _disposeGeneration;
+    let requestBody: Buffer | null = ctx.requestBody;
+    const utf8Decoder = new StringDecoder('utf8');
+    let done = false;
+    let pending = '';
+    let pendingBytes = 0;
+    let frameOverflowed = false;
+    let sepCarry = '';
+    let compressedChunks: Buffer[] | null = encoding === 'identity' ? null : [];
+    let compressedBytes = 0;
+    let decompressor: ReturnType<typeof createStreamingDecompressor> | null = null;
+
+    const finish = () => {
+      if (done) return;
+      done = true;
+      pending = '';
+      pendingBytes = 0;
+      sepCarry = '';
+      requestBody = null;
+      compressedChunks = null;
+      decompressor?.destroy();
+    };
+
+    const processFrame = (frame: string) => {
+      if (done || (!frame.includes('error') && !frame.includes('response.failed'))) return;
+      const evt = readSseFrame(frame);
+      if (!evt?.data) return;
+      const frameType = responseStringField(evt.data, 'type');
+      const isErrorFrame = frameType === 'error' || frameType === 'response.failed'
+        || (frameType === null && (evt.event === 'error' || evt.event === 'response.failed'));
+      if (!isErrorFrame) return;
+
+      const errorObj = codexResponseError(evt.data) ?? (frameType === 'error' ? evt.data : null);
+      const errorParts = errorObj
+        ? (['code', 'type', 'message'] as const)
+          .map((field) => errorObj[field])
+          .filter((val): val is string => typeof val === 'string' && val.length > 0)
+        : [];
+      if (typeof evt.data.error === 'string' && evt.data.error.length > 0) errorParts.push(evt.data.error);
+      const errorText = errorParts.join('\n');
+      if (!errorText || !isSilentEncryptedRetryEnabled() || isRemoteCompactEncryptedContentError(errorText)) return;
+      if (!encryptedContentRecoveryRule.matches(errorText)) return;
+      if (!isAlive() || _disposeGeneration !== disposeGeneration) return;
+      if (target.sessionId && threadToSession.get(target.threadId) !== target.sessionId) return;
+      if (latestEncryptedSseRequestByThread.get(target.threadId)?.deref() !== ctx.requestHeaders) return;
+      if (!requestBody || !stripEncryptedContentFromBody(requestBody)) return;
+
+      codexEncryptedSseStripController.markActive(target.threadId, target.model, target.scope);
+      log.info('codex HTTP 200 SSE encrypted content recovery strip activated', {
+        reqId: ctx.reqId,
+        threadId: target.threadId,
+        model: target.model,
+        upstreamOrigin: sanitizeUpstreamOriginForLog(ctx.upstreamBase),
+        terminalEvent: frameType ?? evt.event ?? 'error',
+      });
+      finish();
+    };
+
+    const feedText = (decoded: string) => {
+      if (done || !decoded) return;
+      const input = sepCarry + decoded;
+      let start = 0;
+      for (const boundary of input.matchAll(/\r?\n\r?\n/g)) {
+        const segment = input.slice(start, boundary.index);
+        if (!frameOverflowed && pendingBytes + Buffer.byteLength(segment, 'utf8') <= CODEX_ENCRYPTED_SSE_FRAME_MAX_BYTES) {
+          processFrame(pending + segment);
+        }
+        pending = '';
+        pendingBytes = 0;
+        frameOverflowed = false;
+        if (done) { sepCarry = ''; return; }
+        start = boundary.index + boundary[0].length;
+      }
+      const rest = input.slice(start);
+      sepCarry = /\r?\n\r?$|\r$/.exec(rest.slice(-3))?.[0] ?? '';
+      const tail = rest.slice(0, rest.length - sepCarry.length);
+      if (!frameOverflowed && tail) {
+        const tailBytes = Buffer.byteLength(tail, 'utf8');
+        if (pendingBytes + tailBytes > CODEX_ENCRYPTED_SSE_FRAME_MAX_BYTES) {
+          frameOverflowed = true;
+          pending = '';
+          pendingBytes = 0;
+        } else {
+          pending += tail;
+          pendingBytes += tailBytes;
+        }
+      }
+    };
+
+    const flush = () => {
+      if (done) return;
+      feedText(utf8Decoder.end());
+      if (!done && !frameOverflowed && (pending + sepCarry).trim()) processFrame(pending + sepCarry);
+      finish();
+    };
+
+    if (encoding === 'identity') {
+      return {
+        onData: (chunk: Buffer) => { if (!done) feedText(utf8Decoder.write(chunk)); },
+        onEnd: flush,
+        onError: finish,
+      };
+    }
+
+    const startStreamingDecompressor = () => {
+      const stream = createStreamingDecompressor(encoding);
+      decompressor = stream;
+      stream.on('data', (chunk: Buffer) => { if (!done) feedText(utf8Decoder.write(chunk)); });
+      stream.on('end', flush);
+      stream.on('error', finish);
+      const buffered = compressedChunks;
+      compressedChunks = null;
+      if (buffered) {
+        for (const piece of buffered) {
+          if (done) return;
+          if (stream.writableLength + piece.length > CODEX_CAPACITY_COMPRESSED_BUFFER_MAX_BYTES) { finish(); return; }
+          try { stream.write(piece); } catch { finish(); return; }
+        }
+      }
+    };
+
+    return {
+      onData: (chunk: Buffer) => {
+        if (done) return;
+        if (compressedChunks) {
+          if (compressedBytes + chunk.length <= CODEX_ENCRYPTED_SSE_FRAME_MAX_BYTES) {
+            compressedChunks.push(Buffer.from(chunk));
+            compressedBytes += chunk.length;
+            return;
+          }
+          startStreamingDecompressor();
+          if (done) return;
+        }
+        if (!decompressor || decompressor.writableLength + chunk.length > CODEX_CAPACITY_COMPRESSED_BUFFER_MAX_BYTES) {
+          finish();
+          return;
+        }
+        try { decompressor.write(chunk); } catch { finish(); }
+      },
+      onEnd: () => {
+        if (done) return;
+        if (compressedChunks) {
+          const decoded = decompressBufferSync(encoding, Buffer.concat(compressedChunks, compressedBytes));
+          compressedChunks = null;
+          if (decoded) feedText(utf8Decoder.write(decoded));
+          flush();
+          return;
+        }
+        if (!decompressor) return;
+        try { decompressor.end(); } catch { finish(); }
+      },
+      onError: finish,
+    };
+  };
+}
+
 function getRejectedCodexDownshiftModel(sessionId: string, threadId: string, turnId: string): CodexDownshiftModelRejection | undefined {
   if (sessionToThread.get(sessionId) !== threadId) return;
   const request = downshiftByThread.get(threadId);
@@ -950,6 +1167,15 @@ let rejectedWebSocketToolAudio = createThreadStripController();
 let responsesToolAudioStripController = createThreadStripController();
 let responsesCallIdLengthStripController = createThreadStripController();
 let emptyResponsesAssistantStripController = createThreadStripController();
+let codexEncryptedSseStripController = createThreadStripController();
+type EncryptedSseRecoveryTarget = {
+  threadId: string;
+  model: string;
+  scope: string;
+  sessionId: string | undefined;
+};
+const encryptedSseTargetByHeaders = new WeakMap<Readonly<Record<string, string>>, EncryptedSseRecoveryTarget>();
+const latestEncryptedSseRequestByThread = new Map<string, WeakRef<object>>();
 
 const CODEX_AUTO_REVIEW_MODEL = 'codex-auto-review';
 const CODEX_GUARDIAN_SUBAGENT = 'guardian';
@@ -4577,15 +4803,26 @@ function createTransformRequestChain(
   execFunctionAdapterTransform.onRequestSettled = (requestId) => {
     execAdapter.releaseResponse(requestId);
   };
+  const baseEncryptedStripTransform = createActiveStripTransform({
+    controller: encryptedStripController,
+    enabled: isSilentEncryptedRetryEnabled,
+    strip: stripEncryptedContentFromBody,
+  });
+  const encryptedSseStripTransform = createEncryptedSseStripTransform(
+    frozenAuthInjection,
+    frozenCustomProviderRoutes,
+  );
+  const encryptedRecoveryTransform: RequestTransform = (body, ctx) => {
+    const sseStripped = encryptedSseStripTransform(body, ctx);
+    if (sseStripped !== null) return sseStripped;
+    return isCodexCustomProviderNamespacePath(ctx.url) ? null : baseEncryptedStripTransform(body, ctx);
+  };
+  namespacedResponsesTransforms.add(encryptedRecoveryTransform);
   namespacedResponsesTransforms.add(execFunctionAdapterTransform);
   namespacedResponsesTransforms.add(replayedToolsTransform);
   const transforms: RequestTransform[] = [
     createArmedHttpRecoveryStripTransform(),
-    createActiveStripTransform({
-      controller: encryptedStripController,
-      enabled: isSilentEncryptedRetryEnabled,
-      strip: stripEncryptedContentFromBody,
-    }),
+    encryptedRecoveryTransform,
     createActiveStripTransform({
       controller: imageGenerationStripController,
       enabled: () => true,
@@ -5563,6 +5800,7 @@ async function createCodexProxyHandle(
       observeUsagePricing,
       createResponsesCallIdLimitObserver((threadId, model, upstreamBase) =>
         responsesCallIdLengthStripController.markActive(threadId, model, upstreamBase)),
+      createCodexEncryptedSseRecoveryObserver(() => alive),
       createCodexResponseErrorObserver(),
       createCodexResponseObserver(),
       createProviderUpstreamErrorObserver({
@@ -5986,6 +6224,8 @@ function clearCodexThreadState(threadId: string): void {
   rejectedWebSocketToolAudio.clear(threadId);
   emptyResponsesAssistantStripController.clear(threadId);
   responsesCallIdLengthStripController.clear(threadId);
+  codexEncryptedSseStripController.clear(threadId);
+  latestEncryptedSseRequestByThread.delete(threadId);
 }
 
 function clearSessionThreads(sessionId: string): string[] {
@@ -6069,6 +6309,8 @@ function clearSessionThreads(sessionId: string): string[] {
   rejectedWebSocketToolAudio = createThreadStripController();
   responsesCallIdLengthStripController = createThreadStripController();
   emptyResponsesAssistantStripController = createThreadStripController();
+  codexEncryptedSseStripController = createThreadStripController();
+  latestEncryptedSseRequestByThread.clear();
 
   if (_startPromise) {
     await _startPromise.catch(() => undefined);
