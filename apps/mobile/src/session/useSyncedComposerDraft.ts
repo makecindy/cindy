@@ -2275,13 +2275,18 @@ export function useSyncedComposerDraft(
           }
           const stale = res.revision < revisionRef.current;
           if (!res.applied) {
-            if (res.clearedAt === undefined || record?.attachments.some(item => item.id === attachment.id)) return;
-            if (stale && syncedAttachmentIdsRef.current.has(attachment.id)) return;
-            const current = optionsRef.current.getCurrentAttachments();
-            if (current.includes(attachment)) {
-              optionsRef.current.onApplyRemoteAttachments(current.filter(item => item !== attachment));
+            const replacement = record?.sessionKey === targetSessionKey && record.revision === res.revision ? record : null;
+            if (!replacement && res.clearedAt === undefined) return;
+            const confirmed = stale
+              ? syncedAttachmentIdsRef.current.has(attachment.id)
+              : replacement?.attachments.some(item => item.id === attachment.id);
+            if (!confirmed) {
+              const current = optionsRef.current.getCurrentAttachments();
+              if (current.includes(attachment)) {
+                optionsRef.current.onApplyRemoteAttachments(current.filter(item => item !== attachment));
+              }
+              return;
             }
-            return;
           }
           if (stale) return;
           if (record) {

@@ -1020,7 +1020,12 @@ describe('session file send draft sync', () => {
     expect(host.calls.map(call => call.op).filter(Boolean)).toEqual(['addAttachment', 'removeAttachment']);
   });
 
-  it.each([false, true])('settles a delayed clear rejection after a newer upload without replaying it (desktop re-added=%s)', async (readded) => {
+  it.each([
+    { receipt: 'clear', readded: false },
+    { receipt: 'clear', readded: true },
+    { receipt: 'replacement draft', readded: false },
+    { receipt: 'replacement draft', readded: true },
+  ])('settles a delayed clear rejection without replaying the upload ($receipt, desktop re-added=$readded)', async ({ receipt, readded }) => {
     const host = createHostDraftBackend();
     await uploadWhileAway(host, uploadedFile('plan'));
     const gate = Promise.withResolvers<void>();
@@ -1035,6 +1040,10 @@ describe('session file send draft sync', () => {
         ]);
         if (readded) host.seedDesktopDraft('a', '', [{ ...mutation.attachment, addedAt: Date.now() }]);
         await gate.promise;
+        if (receipt === 'replacement draft') {
+          const draft = host.drafts.get(mutation.sessionKey)!;
+          return { applied: false, revision: draft.revision, draft } as T;
+        }
         return { ...cleared, applied: false, draft: null } as T;
       },
     });
@@ -1061,6 +1070,37 @@ describe('session file send draft sync', () => {
     expect(settled).toEqual(expected);
     expect(back.current().attachments.map(item => item.id)).toEqual(expected);
     expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(expected);
+  });
+
+  it('does not replay an upload already confirmed by the replacement draft in a rejected add', async () => {
+    const host = createHostDraftBackend();
+    await uploadWhileAway(host, uploadedFile('plan'));
+    const session = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        const mutation = args?.[0] as ComposerDraftMutation;
+        if (mutation?.op !== 'addAttachment') return host.invoke<T>(device, channel, args);
+        await host.invoke(device, channel, [{ op: 'clear', sessionKey: mutation.sessionKey }]);
+        const draft = host.seedDesktopDraft('a', '', [{ ...mutation.attachment, addedAt: Date.now() }]);
+        return { applied: false, revision: draft.revision, draft } as T;
+      },
+    });
+    expect(session.current().attachments.map(item => item.id)).toEqual(['plan']);
+    session.unmount();
+    const offline = await mountSyncedSession('a', host, {}, false);
+    expect(offline.current().attachments.map(item => item.id)).toEqual(['plan']);
+    expect(offline.current().local.getUploadedSource('plan')).toBeUndefined();
+    offline.unmount();
+    const get = Promise.withResolvers<void>();
+    const back = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) await get.promise;
+        return host.invoke<T>(device, channel, args);
+      },
+    });
+    get.resolve();
+    await settleAsync();
+    expect(back.current().attachments.map(item => item.id)).toEqual(['plan']);
+    expect(host.calls.filter(call => call.op === 'addAttachment')).toHaveLength(0);
   });
 
   it('retries with the original timestamp and retires an upload rejected by a newer clear', async () => {
