@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
-import { SCHEDULE_WEBHOOK_PRESETS } from '@cindy/maker-scheduler/webhook-formats';
+import { resolveScheduleWebhookFormat, SCHEDULE_WEBHOOK_PRESETS, type WebhookFormat } from '@cindy/maker-scheduler/webhook-formats';
 import { parseWebhookFormatText, validGithubRepositories } from '../lib/scheduleFormLogic';
 import { GithubAppCard } from '@/features/cc-agent/GithubAppCard';
 import { WebhookEventSelect } from './WebhookEventSelect';
@@ -41,6 +41,7 @@ interface WebhookSourceFieldsProps {
   preset: string;
   signed: boolean;
   formatText: string;
+  lastSignature?: WebhookFormat['signature'];
   events: string;
   repositories?: string;
   onRepositoriesChange?(value: string): void;
@@ -49,7 +50,7 @@ interface WebhookSourceFieldsProps {
   onPresetChange(value: string): void;
   onConnectionChange?(value: string): void;
   onSignedChange(value: boolean): void;
-  onFormatChange(value: string): void;
+  onFormatChange(value: string, previousSignature?: WebhookFormat['signature']): void;
   pluginSources?: readonly SchedulePluginEventSource[];
   pluginCandidates?: readonly GhostEventSourceCandidate[] | null;
   onPluginSourcesChange?(value: SchedulePluginEventSource[]): void;
@@ -66,6 +67,7 @@ export function WebhookSourceFields({
   preset,
   signed,
   formatText,
+  lastSignature,
   events,
   repositories = '',
   onRepositoriesChange,
@@ -87,7 +89,10 @@ export function WebhookSourceFields({
   gitlabPluginFields,
 }: WebhookSourceFieldsProps) {
   const { t } = useTranslation();
-  const [advancedOpen, setAdvancedOpen] = useState(!signed);
+  const custom = preset === 'custom' ? parseWebhookFormatText(formatText) : null;
+  const verificationEnabled = preset === 'custom' ? !!custom?.format.signature : signed;
+  const verificationUnavailable = preset === 'custom' && !custom;
+  const [advancedOpen, setAdvancedOpen] = useState(!verificationEnabled);
   const connectionId = useId();
   const scopeId = useId();
   const family = familyOf(preset);
@@ -133,7 +138,7 @@ export function WebhookSourceFields({
     onPresetChange(repositoryConnection(value) ?? FAMILY_PRESETS[value].item);
   };
   const formatInvalid =
-    preset === 'custom' && formatText.trim() !== '' && !parseWebhookFormatText(formatText);
+    preset === 'custom' && formatText.trim() !== '' && !custom;
 
   return (
     <div className="flex min-w-0 flex-col gap-4 border-t border-[var(--border-default)] pt-4">
@@ -234,7 +239,7 @@ export function WebhookSourceFields({
           )}
         </FormField>
       ) : null}
-      {!appSource && addressSettings && (!itemScope || itemNeedsConnection) && preset !== 'custom' && !signed && (
+      {!appSource && addressSettings && (!itemScope || itemNeedsConnection) && !verificationUnavailable && !verificationEnabled && (
         <p className="text-12 leading-relaxed text-[var(--text-primary)]">
           {t('scheduler.editor.webhook.unsignedWarning')}
         </p>
@@ -260,21 +265,25 @@ export function WebhookSourceFields({
         </div>
         <Collapse open={advancedOpen}>
           <div className="flex flex-col gap-4 pt-4">
-            {preset !== 'custom' && (
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex min-w-0 flex-col gap-1">
-                  <span className="text-13 font-medium text-[var(--text-primary)]">
-                    {t('scheduler.editor.webhook.signedLabel')}
-                  </span>
-                  <span className={hintClass}>{t('scheduler.editor.webhook.signedHint')}</span>
-                </div>
-                <Switch
-                  aria-label={t('scheduler.editor.webhook.signedLabel')}
-                  checked={signed}
-                  onCheckedChange={onSignedChange}
-                />
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="text-13 font-medium text-[var(--text-primary)]">
+                  {t('scheduler.editor.webhook.signedLabel')}
+                </span>
+                <span className={hintClass}>{t('scheduler.editor.webhook.signedHint')}</span>
               </div>
-            )}
+              <Switch
+                aria-label={t('scheduler.editor.webhook.signedLabel')}
+                checked={verificationEnabled}
+                disabled={verificationUnavailable}
+                onCheckedChange={(enabled) => {
+                  if (preset !== 'custom') return onSignedChange(enabled);
+                  if (!custom) return;
+                  const signature = enabled ? lastSignature ?? resolveScheduleWebhookFormat(undefined)!.signature : null;
+                  onFormatChange(JSON.stringify({ ...custom.format, signature }, null, 2), custom.format.signature);
+                }}
+              />
+            </div>
             <p className={hintClass}>{t('scheduler.editor.webhook.quotaHint')}</p>
           </div>
         </Collapse>

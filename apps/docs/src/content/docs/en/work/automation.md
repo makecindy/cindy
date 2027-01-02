@@ -47,6 +47,10 @@ When archiving a task on desktop, check the names before selecting **Delete link
 
 If archiving doesn't complete, check the status in Automations and resume any automation you want to keep running. If the task was archived but deletion failed, check the names and delete the remaining automations manually.
 
+## Verify custom Webhook signatures
+
+Toggle **Verify signatures** under **Advanced settings**. When verification is off, anyone with the URL can trigger the automation. Saving writes `signature: null` and discards the previous rule. Turning verification back on in the same edit restores the rule. After reopening an unsigned configuration, enabling verification fills in an HMAC-SHA256 example. Check the rule and secret against your sender’s requirements.
+
 ## Check a manual Webhook address
 
 Open the automation details and expand Connection Settings in the manual GitHub Webhook section. While Cindy waits for the first address, the detail view shows “Preparing the receiving URL…”. If an existing address cannot be refreshed for ten minutes, Cindy hides it and shows “The receiving address is unavailable right now.” The address reappears after a successful refresh.
