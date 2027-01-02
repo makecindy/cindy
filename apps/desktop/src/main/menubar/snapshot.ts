@@ -62,7 +62,6 @@ import {
   type MenubarSourceGroup,
   type MenubarStatusTextMode,
   type MenubarStrings,
-  type MenubarTask,
   type MenubarUsage,
   type MenubarUsageBreakdown,
   type MenubarUsageLens,
