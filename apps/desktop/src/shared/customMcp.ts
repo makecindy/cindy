@@ -6,7 +6,14 @@ export { isStdioMcpConfig } from './stdioMcp.js';
 export type { StdioMcpConfig } from './stdioMcp.js';
 
 export const MCP_TRANSPORTS = ['http', 'sse', 'stdio'] as const;
+export const MCP_TOOL_SCHEMA_INVALID = 'MCP_TOOL_SCHEMA_INVALID';
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
+
+export class McpToolSchemaError extends Error {
+  constructor() {
+    super(MCP_TOOL_SCHEMA_INVALID);
+  }
+}
 
 export function hasAuthorizationHeader(headers: Record<string, string> = {}): boolean {
   return Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');

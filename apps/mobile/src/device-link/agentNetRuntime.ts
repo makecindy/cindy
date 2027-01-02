@@ -464,7 +464,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     guard();
     await membership.refresh();
     guard();
-    if (membership.lists(options.deviceId) === false) throw new Error('AGENT_NET_DEVICE_REGISTRATION_PENDING');
+    if (membership.lists(options.deviceId) !== true) throw new Error('AGENT_NET_DEVICE_REGISTRATION_PENDING');
   }
   let identity: Awaited<ReturnType<typeof ensureMobileAgentNetIdentity>>;
   try {

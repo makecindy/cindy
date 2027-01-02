@@ -66,6 +66,7 @@ vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
       read,
       invalidateIfChanged() {},
       onChanged: () => () => {},
+      refuseEditBuiltOnDefaults() {},
       writePatch(patch: Partial<T>) {
         h.files.set(options.filePath(), options.normalize({ ...read(), ...patch }));
       },

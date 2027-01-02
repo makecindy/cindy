@@ -1,8 +1,11 @@
-import { hasAuthorizationHeader } from '../../shared/customMcp.js';
+import { hasAuthorizationHeader, McpToolSchemaError } from '../../shared/customMcp.js';
 import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { McpOAuth } from './oauth.js';
 import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { AnySchema, SchemaOutput } from '@modelcontextprotocol/sdk/server/zod-compat.js';
+import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import { z } from 'zod';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
@@ -10,6 +13,7 @@ import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotoc
 import { homedir } from 'node:os';
 import { STDIO_MCP_STARTUP_TIMEOUT_MS, type StdioMcpConfig } from '../../shared/stdioMcp.js';
 import {
+  ListToolsResultSchema,
   ToolListChangedNotificationSchema,
   ResourceListChangedNotificationSchema,
   PromptListChangedNotificationSchema,
@@ -20,6 +24,7 @@ import {
   type Notification,
   type ClientCapabilities,
   type RequestId,
+  type Request,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 
@@ -55,6 +60,40 @@ export function localMcpEnvironment(overrides: Record<string, string>, platform 
   if (platform !== 'win32') return { ...defaults, ...overrides };
   return Object.fromEntries([...Object.entries(defaults), ...Object.entries(overrides)]
     .map(([name, value]) => [name.toUpperCase(), value]));
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const customHttpToolListSchema = z.unknown().transform((value) => {
+  if (isJsonObject(value) && Array.isArray(value.tools)) {
+    for (const tool of value.tools) {
+      if (!isJsonObject(tool)) continue;
+      for (const schema of [tool.inputSchema, tool.outputSchema]) {
+        if (!isJsonObject(schema) || !isJsonObject(schema.properties)) continue;
+        for (const [key, property] of Object.entries(schema.properties)) {
+          if (typeof property === 'boolean') schema.properties[key] = property ? {} : { not: {} };
+        }
+      }
+    }
+  }
+  const parsed = ListToolsResultSchema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  if (parsed.error.issues.some(({ path }) => path[0] === 'tools' &&
+      (path[2] === 'inputSchema' || path[2] === 'outputSchema'))) {
+    throw new McpToolSchemaError();
+  }
+  throw parsed.error;
+});
+
+class CustomHttpMcpClient extends Client {
+  override request<T extends AnySchema>(request: Request, resultSchema: T, options?: RequestOptions): Promise<SchemaOutput<T>> {
+    const schema = request.method === 'tools/list' && Object.is(resultSchema, ListToolsResultSchema)
+      ? customHttpToolListSchema as unknown as T
+      : resultSchema;
+    return super.request(request, schema, options);
+  }
 }
 
 export interface AppServerConfig {
@@ -183,7 +222,8 @@ export function mcpAppInitializeDiagnostic(error: unknown): McpAppInitializeDiag
 export class AppConnection {
   private createClient(): Client {
     const capabilities = this.config.plugin ? {} : this.peer?.capabilities() ?? {};
-    const client = new Client(
+    const McpClient = !this.config.plugin && this.config.transport === 'http' ? CustomHttpMcpClient : Client;
+    const client = new McpClient(
       { name: 'Cindy', version: '1.0.0' },
       {
         capabilities: {

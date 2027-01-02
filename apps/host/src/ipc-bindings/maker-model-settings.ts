@@ -961,9 +961,16 @@ export function makerModelSettingsIpcBindings(
         await requirePriceTargetModel(target);
         assertCanWrite(ownerScope, 'active account changed before persisting price override');
         try {
+          const existing = readPriceView(target);
+          const existingCurrency =
+            existing.override?.currency ?? existing.effective?.currency ?? existing.reference?.currency;
+          const preservedTimeOfUse =
+            existing.timeOfUseSchedule && existing.override?.timeOfUse && existingCurrency === desired.currency
+              ? existing.override.timeOfUse
+              : undefined;
           setModelPriceOverride(
             target,
-            desired,
+            preservedTimeOfUse ? { ...desired, timeOfUse: preservedTimeOfUse } : desired,
             getActiveCatalog().modelRegistry,
             displayPricingProvider(target.providerId),
           );

@@ -21,6 +21,7 @@ import { inspectCindyFile } from '../../cindy-files/cindyFilesCore';
 import { getLocalThemesDir, loadLocalThemes, loadLocalThemesSync, resetLocalThemesMigrationForTest } from '../loader';
 import { installThemePackage, readThemePackageResource, removeInstalledTheme } from '../packages';
 import { importThemePackageFromTask } from '../agent';
+import { LOCAL_THEME_ID_MAX_LENGTH, LOCAL_THEME_SUFFIX } from '../../../shared/local-themes';
 import * as atomicWrites from '../../utils/atomicWriteFile';
 
 let root: string;
@@ -287,6 +288,18 @@ describe('theme package installation and loading', () => {
     const movedTheme = moved.themes.find(theme => theme.id === 'mist-light-local')!;
     expect(movedTheme.brand!.icon).toContain(movedHome);
     expect(fs.readFileSync(movedTheme.brand!.icon!)).toEqual(icon);
+  });
+
+  it('accepts the longest theme id that can still be removed and rejects one character more before publication', async () => {
+    const dir = getLocalThemesDir();
+    const longest = 'a'.repeat(LOCAL_THEME_ID_MAX_LENGTH - LOCAL_THEME_SUFFIX.length);
+    await installThemePackage(await packageFile([{ ...light, id: longest, family: undefined, brand: undefined }]), dir);
+    expect(await removeInstalledTheme(`${longest}${LOCAL_THEME_SUFFIX}`, dir)).toMatchObject({ success: true });
+
+    const tooLong = `${longest}a`;
+    await expect(installThemePackage(await packageFile([{ ...light, id: tooLong, family: undefined, brand: undefined }]), dir))
+      .rejects.toMatchObject({ code: 'invalid' });
+    expect(fs.existsSync(path.join(dir, '.packages', 'installed.json')) && fs.readFileSync(path.join(dir, '.packages', 'installed.json'), 'utf8')).not.toContain(tooLong);
   });
 
   it('installs a package with unusable color values and loads it, then and later, without them', async () => {

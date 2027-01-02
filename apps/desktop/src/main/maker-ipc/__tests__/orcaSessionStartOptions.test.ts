@@ -1,3 +1,4 @@
+import { renderOrcaLeadSystemPrompt } from '@cindy/orca-workflow';
 import { AcpAgent, createConsoleLogger, LOCAL_AGENT_CLIENT, type AcpLineTransport } from '@cindy/maker-core';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -589,5 +590,88 @@ describe('ordinary Orca discovery at session startup', () => {
     } finally {
       await session.close();
     }
+  });
+});
+
+describe('Lead turn-notification rule assembly across production entry points', () => {
+  it('propagates Lead rule 11 through every Lead prompt assembly entry point without leaking into Worker prompts', async () => {
+    const expectedRule11 = renderOrcaLeadSystemPrompt(null)
+      .split('\n')
+      .find((line) => line.startsWith('11. Turn notifications:')) ?? '';
+    expect(expectedRule11).toMatch(
+      /When this turn needs user attention or a final deliverable.*notify_current_turn.*ok=true.*otherwise keep a silent turn silent/,
+    );
+
+    const leadCodexOpts: MakerSessionCreateOpts = {
+      id: 'lead-codex',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: '',
+      userPrompt: 'Base host instructions',
+      vendorOptions: { orcaRole: 'lead', orcaWorkflowId: 'team-1', orcaLeadSessionId: 'lead-codex' },
+    };
+    await preparePersistedOrcaSessionStart('lead-codex', leadCodexOpts, {
+      getSessionRole: async () => 'lead',
+      getWorkerLink: async () => null,
+      listWorkersByLead: async () => [],
+      warn: vi.fn(),
+    });
+
+    const acpInitialOpts: MakerSessionCreateOpts = {
+      id: 'lead-acp-init',
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: '',
+      vendorOptions: { orcaRole: 'lead', orcaWorkflowId: 'team-1', orcaLeadSessionId: 'lead-acp-init' },
+    };
+    const initialHandoff = createAcpLeadBriefingHandoff({
+      currentOwner: () => 'owner',
+      readActiveTeamId: async () => 'team-1',
+      readRole: async () => 'lead',
+    });
+    await prepareAcpRoleBriefingForStart(acpInitialOpts, initialHandoff);
+    const acpInitialPrompt = acpInitialOpts.pluginEngineBriefing ?? acpInitialOpts.readPluginEngineRoleBriefing?.()?.text ?? '';
+
+    let promotedPatch: Record<string, unknown> = {};
+    const promotedHandoff = createAcpLeadBriefingHandoff({
+      currentOwner: () => 'owner',
+      readActiveTeamId: async () => 'team-1',
+      readRole: async () => 'lead',
+    });
+    await applyLeadVendorOptions(
+      promotedHandoff,
+      { leadSessionId: 'lead-acp-live', teamId: 'team-1', newTeam: true },
+      {
+        agentKind: 'acp',
+        workDir: '/repo',
+        setVendorOptions: async (patch) => {
+          promotedPatch = patch;
+        },
+      },
+      () => {},
+    );
+    const readPromoted = promotedPatch.pluginEngineRoleBriefing as (() => { text: string } | undefined) | undefined;
+    const acpPromotedPrompt = readPromoted?.()?.text ?? '';
+
+    for (const assembled of [leadCodexOpts.userPrompt ?? '', acpInitialPrompt, acpPromotedPrompt]) {
+      expect(assembled).toContain(expectedRule11);
+    }
+
+    const workerPrompt = renderOrcaRoleInstructions({
+      id: 'worker-1',
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: '',
+      vendorOptions: {
+        orcaRole: 'worker',
+        orcaWorkerId: 'w-1',
+        orcaWorkerSessionId: 'worker-1',
+        orcaWorkflowId: 'team-1',
+        orcaLeadSessionId: 'lead-acp-init',
+      },
+    }) ?? '';
+    expect(workerPrompt).toContain('15. Silent reports:');
+    expect(workerPrompt).not.toContain('11. Turn notifications:');
+    expect(workerPrompt).not.toContain('silence_current_turn');
   });
 });

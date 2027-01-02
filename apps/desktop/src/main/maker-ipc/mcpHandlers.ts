@@ -5,7 +5,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isCloudManagementInvocation } from '../host-settings/managementCalls.js';
 import { ALL_MAKER_ENGINE_KINDS, type MakerAgentKindWire } from '../../shared/agentKindConversion.js';
-import { customMcpConnectionBinding, type CustomMcpListContext, type CustomMcpOAuthState } from '../../shared/customMcp.js';
+import { customMcpConnectionBinding, McpToolSchemaError, type CustomMcpListContext, type CustomMcpOAuthState } from '../../shared/customMcp.js';
 import type { McpDuplicateChoice, McpDuplicateReport } from '../../shared/customMcp.js';
 import { BOT_MODEL_CHAIN_INPUT_MAX, normalizeBotModelRoute, type BotModelRoute } from '../../shared/botModelChain.js';
 import type { BotProfileRuntimeDeps } from './botProfileRuntime.js';
@@ -213,10 +213,15 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     const parsed = z.object({ id: z.string().min(1), url: z.string(), transport: z.enum(['http', 'sse']) }).strict().safeParse(input);
     if (!parsed.success || !deps.authorizeMcp) return false;
     try {
-      await deps.authorizeMcp(parsed.data);
+      const schemaError = await deps.authorizeMcp(parsed.data).catch((error: unknown) => {
+        if (error instanceof McpToolSchemaError) return error;
+        throw error;
+      });
       await afterChange();
+      if (schemaError) throw schemaError;
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof McpToolSchemaError) throwIpcError('PRECONDITION_FAILED', error.message);
       return false;
     }
   });

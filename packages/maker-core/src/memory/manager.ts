@@ -131,6 +131,8 @@ interface PooledEntry {
   db: Database.Database;
   independent: boolean;
   generation: number;
+  evictWhenIdle?: boolean;
+  reacquiredWhileBusy?: boolean;
 }
 
 const MEMORY_SUBDIR = 'maker-memory';
@@ -537,6 +539,13 @@ export class MakerMemoryManager {
     const cached = this.stores.get(storeKey);
     if (cached) {
       if (cached.independent || cached.generation === this.poolGeneration) {
+        cached.evictWhenIdle = false;
+        if (cached.store.isBusy()) {
+          cached.reacquiredWhileBusy = true;
+          cached.store.notifyWhenIdle(() => {
+            cached.reacquiredWhileBusy = false;
+          });
+        }
         this.stores.delete(storeKey);
         this.stores.set(storeKey, cached);
         return cached.store;
@@ -709,6 +718,13 @@ export class MakerMemoryManager {
     const existing = this.stores.get(storeKey);
     if (existing) {
       if (existing.independent || existing.generation === this.poolGeneration) {
+        existing.evictWhenIdle = false;
+        if (existing.store.isBusy()) {
+          existing.reacquiredWhileBusy = true;
+          existing.store.notifyWhenIdle(() => {
+            existing.reacquiredWhileBusy = false;
+          });
+        }
         try {
           db.close();
         } catch {
@@ -742,20 +758,17 @@ export class MakerMemoryManager {
       ? Math.floor(rawLimit)
       : 32;
     const userKey = localMemoryPathIdentity(normalizeLocalMemoryPath(USER_MEMORY_SCOPE_KEY));
+    const pickIdleVictim = (allowUser: boolean): string | undefined => {
+      for (const [candidate, entry] of this.stores) {
+        if (candidate === keepKey) continue;
+        if (!allowUser && candidate === userKey) continue;
+        if (entry.store.isBusy()) continue;
+        return candidate;
+      }
+      return undefined;
+    };
     while (this.stores.size > limit) {
-      let victimKey: string | undefined;
-      for (const candidate of this.stores.keys()) {
-        if (candidate === keepKey || candidate === userKey) continue;
-        victimKey = candidate;
-        break;
-      }
-      if (victimKey === undefined) {
-        for (const candidate of this.stores.keys()) {
-          if (candidate === keepKey) continue;
-          victimKey = candidate;
-          break;
-        }
-      }
+      const victimKey = pickIdleVictim(false) ?? pickIdleVictim(true);
       if (victimKey === undefined) break;
       const victim = this.stores.get(victimKey);
       this.stores.delete(victimKey);
@@ -764,6 +777,23 @@ export class MakerMemoryManager {
           victim.db.close();
         } catch {
         }
+      }
+    }
+    if (this.stores.size > limit) {
+      for (const [candidate, entry] of this.stores) {
+        if (candidate === keepKey || !entry.store.isBusy() || entry.reacquiredWhileBusy) continue;
+        entry.evictWhenIdle = true;
+        entry.store.notifyWhenIdle(() => {
+          if (!entry.evictWhenIdle) return;
+          if (this.stores.get(candidate) !== entry) return;
+          if (this.stores.size <= limit || entry.store.isBusy()) return;
+          entry.evictWhenIdle = false;
+          this.stores.delete(candidate);
+          try {
+            entry.db.close();
+          } catch {
+          }
+        });
       }
     }
   }

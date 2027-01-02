@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentKind, EngineKind, McpProvider } from '@cindy/maker-core';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import { McpToolSchemaError } from '../../../desktop/src/shared/customMcp.js';
 import {
   BOT_MODEL_CHAIN_INPUT_MAX,
   readExplicitBotModelChain,
@@ -633,11 +634,18 @@ export function makerMcpIpcBindings(
       if (!customMcp.authorizeMcp) return false;
       const input = raw as Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>;
       try {
-        await customMcp.authorizeMcp(input, ctx.signal);
+        const schemaError = await customMcp.authorizeMcp(input, ctx.signal).catch((error: unknown) => {
+          if (!ctx.signal?.aborted && error instanceof McpToolSchemaError) return error;
+          throw error;
+        });
         if (!deps.isOwnerCurrent(ctx.owner)) return false;
         await afterChange(ctx.owner);
+        if (schemaError) throw schemaError;
         return true;
-      } catch {
+      } catch (error) {
+        if (error instanceof McpToolSchemaError && !ctx.signal?.aborted && deps.isOwnerCurrent(ctx.owner)) {
+          throwIpcError('PRECONDITION_FAILED', error.message);
+        }
         return false;
       }
     },

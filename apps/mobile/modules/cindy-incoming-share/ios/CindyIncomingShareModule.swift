@@ -282,6 +282,9 @@ public final class CindyIncomingShareModule: Module {
     Function("consumeOpenFileFailure") { () -> Bool in
       IncomingShareOpenFileFailureNotice.shared.consume()
     }
+    Function("consumeOpenFileFailureReason") { () -> String? in
+      IncomingShareOpenFileFailureNotice.shared.consumeReason()
+    }
     Function("getShareContainerUri") { () -> String? in
       guard let group = try? self.group,
             let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)

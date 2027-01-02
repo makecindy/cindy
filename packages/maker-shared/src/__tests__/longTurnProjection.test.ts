@@ -119,15 +119,22 @@ describe('projections of more rows than a call can take as arguments', () => {
   });
 
   it('hands off history whose expanded work holds every row', () => {
-    const messages = rows((index) => ({ clientId: `row-${index}`, role: 'tool_use', createdAt: '2026-01-01T00:00:00.000Z' }));
+    const messages = rows((index) => ({
+      id: String(index), clientId: `row-${index}`, role: 'tool_use', content: '', createdAt: '2026-01-01T00:00:00.000Z',
+    }));
     const handoff = new HistoryViewHandoff<(typeof messages)[number]>(() => false);
     const snapshot = {
-      ready: true, stale: false, hasMore: false, items: [], readReceipt: undefined,
-      details: new Map([['work', { messages, complete: true }]]),
-    } as unknown as Parameters<typeof handoff.reconcile>[0];
+      ready: true, stale: false, hasMore: false, items: [], expanded: new Set(['work']),
+      nextCursor: null, loading: false, error: null,
+      details: new Map([['work', {
+        messages, complete: true, loading: false, error: null, revision: 'v1', lastMessageId: messages.at(-1)!.id,
+      }]]),
+    };
     const liveCopy = { ...messages.at(-1)!, role: 'assistant' };
     const result = handoff.reconcile(snapshot, [liveCopy]);
     expect(result.pending.size).toBe(0);
     expect(result.messages).toHaveLength(ROW_COUNT);
+    expect(result.messages[0]).toBe(messages[0]);
+    expect(result.messages.at(-1)).toBe(messages.at(-1));
   });
 });

@@ -1355,6 +1355,20 @@ describe('CarPlay recents', () => {
     expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
   });
 
+  it.each([
+    ['a background turn', { turnScope: 'background' }],
+    ['a subagent', { parentToolUseId: 'toolu_subagent_1' }],
+    ['a persisted subagent parentUuid', { parentUuid: 'toolu_subagent_2' }],
+  ])('reads the main task answer instead of %s output that is newer', async (_name, agentMeta) => {
+    h.messages.unshift(
+      { role: 'assistant', content: '后台整理已经完成。', agentMeta },
+      { role: 'user', content: '请去整理后台资料', agentMeta },
+    );
+    await mountBoth();
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
+  });
+
   it.each(['user', 'error'])('does not read past a newer %s after a call ends', async role => {
     h.messages.unshift(
       { role: 'assistant', content: '', agentMeta: { voiceCall: { callId: 'ended' } } },
@@ -1623,4 +1637,61 @@ describe('CarPlay recents', () => {
     expect(native.speak).not.toHaveBeenCalled();
     expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'noResult');
   });
+
+  it.each([
+    ['paused', 'read:1'],
+    ['paused', 'resume:1'],
+    ['paused', 'start'],
+    ['error', 'read:1'],
+    ['error', 'resume:1'],
+    ['error', 'start'],
+  ] as const)(
+    'reports busy for %s phone call on %s and restores ready to start a new call once the phone call ends',
+    async (phase, action) => {
+      await mountBoth();
+      if (phase === 'error') {
+        h.startVoiceCallAudio.mockRejectedValueOnce(new Error('audio failed'));
+      }
+      await act(async () => {
+        mobileVoiceCallStore.startCall({
+          deviceId: 'pc',
+          deviceName: 'Mac',
+          sessionId: 'phone-call',
+          kind: 'session',
+          botName: 'Work',
+        });
+        await Promise.resolve();
+      });
+      if (phase === 'paused') {
+        await emitAppState('background');
+        await emitConnection(false, false);
+        await emitAppState('active');
+        await emitConnection(true, true);
+      }
+      expect(mobileVoiceCallStore.getState().snapshot.phase).toBe(phase);
+      native.stopReading.mockClear();
+      native.configure.mockClear();
+      native.update.mockClear();
+      h.startVoiceCallAudio.mockClear();
+
+      await emitCommand(action);
+
+      expect(native.speak).not.toHaveBeenCalled();
+      if (action === 'read:1') {
+        expect(native.stopReading).toHaveBeenCalledWith(h.scope);
+      }
+      expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'busy');
+      expect(native.update).toHaveBeenLastCalledWith(h.scope, 'unavailable');
+
+      await act(async () => {
+        mobileVoiceCallStore.endCall();
+        await Promise.resolve();
+      });
+      expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'ready');
+      expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
+
+      await emitCommand('start');
+      expect(h.startVoiceCallAudio).toHaveBeenCalledTimes(1);
+    },
+  );
 });

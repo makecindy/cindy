@@ -9,6 +9,9 @@ import { messages } from '../schema';
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
   const contains = (marker: string) => sql`instr(CAST(${body} AS BLOB), CAST(${marker} AS BLOB)) > 0`;
+  const plainString = sql`${body} GLOB ${'"[^ {\\]*'} AND NOT ${contains('_')}`;
+  const fileResult = sql`${contains(':')} AND (${contains('xdt-file:')} OR ${contains('cindy-media:')})
+    AND (json_valid(${body}) OR ((${contains('xdt-file://')} OR ${contains('cindy-media://')}) AND length(${body}) <= 16384))`;
   const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
   const pluginTarget = (path: string) => sql`CASE WHEN json_type(${body}, ${`${path}.namespace`}) IS NULL
     THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
@@ -26,9 +29,12 @@ export function historyOutlineContent(): SQL<string> {
       ELSE 0 END`;
   return sql<string>`CASE
     WHEN ${messages.role} NOT IN ('thinking', 'tool_use', 'tool_result', 'assistant') THEN ${body}
+    WHEN ${messages.role} = 'tool_result' AND ${fileResult} THEN ${body}
+    WHEN ${messages.role} = 'tool_result' AND ${plainString}
+      THEN json_quote(CASE WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') = 'true'
+        THEN '<tool_use_error>' ELSE '' END)
     WHEN NOT json_valid(${body}) THEN CASE
       WHEN ${messages.role} <> 'tool_result' THEN ${body}
-      WHEN length(${body}) <= 16384 AND (${contains('xdt-file://')} OR ${contains('cindy-media://')}) THEN ${body}
       ELSE json_quote(CASE WHEN CASE
         WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') = 'true' THEN 1
         WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') = 'false' THEN 0
@@ -73,9 +79,9 @@ export function historyOutlineContent(): SQL<string> {
             FROM json_each(${body}, '$.input.changes')), '[]')))
         END)
     WHEN ${messages.role} = 'tool_result'
-      AND NOT (${contains('xdt_')} OR ${contains('xdt-file:')} OR ${contains('cindy-media:')})
-      AND NOT (length(${body}) <= 16384 AND (
-        (${contains('"target_session_id"')} AND ${contains('"wake_kind"')}) OR ${contains('cindy_process_media')}))
+      AND NOT ${contains('xdt_')}
+      AND NOT (((${contains('"target_session_id"')} AND ${contains('"wake_kind"')}) OR ${contains('cindy_process_media')})
+        AND length(${body}) <= 16384)
       THEN json_quote(CASE WHEN CASE
         WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') IN ('true', 'false')
           THEN json_extract(${messages.agentMeta}, '$.toolResultIsError')

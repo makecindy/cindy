@@ -89,4 +89,17 @@ describe('更换所有 IM 模型', () => {
     expect(defaults.mock.calls.map(([, channel]) => channel)).toEqual([undefined, 'telegram']);
     expect(follow.mock.calls).toEqual([[['picked']]]);
   });
+
+  it('没配置机器人的渠道没有换默认，那里的个人任务保持原样也不计入结果', async () => {
+    const { api, follow } = fakeApi({
+      tasks: [
+        task('unconfigured-picked', { channel: 'wechat' }),
+        task('configured-picked'),
+        task('unconfigured-project', { channel: 'wechat', workspace: 'own' }),
+      ],
+    });
+
+    expect(await changeAllImModels(api, CHOICE, [TELEGRAM], LABELS)).toEqual({ failed: [], unsupported: [], tasks: 2 });
+    expect(follow.mock.calls).toEqual([[['configured-picked', 'unconfigured-project']]]);
+  });
 });

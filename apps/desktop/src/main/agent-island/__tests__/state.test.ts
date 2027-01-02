@@ -3862,4 +3862,67 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(snapshot()?.workingPhase).toBe('reviewing-memory');
     expect(snapshot()?.lastActivityAt).toBe(4_500);
   });
+
+  it('does not leave a completed session stuck in needs-interaction when two interaction cards open and close after done', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'done-two-cards', agentKind: 'claude-code' as const };
+    const snap = () => buildAllSessionActivitySnapshots(state).find((s) => s.sessionId === 'done-two-cards');
+    const shown = (now: number) => buildAgentIslandDisplayState(state, now).sessions.find((s) => s.sessionId === 'done-two-cards');
+
+    applyAgentIslandUserPrompt(state, meta, 'Run task', 1_000);
+    applyAgentIslandEvent(state, meta, { type: 'done', data: {} }, 5_000);
+    expect(snap()?.phase).toBe('completed');
+    expect(shown(5_000)?.startedAt).toBe(1_000);
+
+    applyAgentIslandInteractionRequest(state, meta, {
+      requestId: 'req-1',
+      kind: 'ask_user_question',
+      questions: [{ question: 'Q1', header: 'Q1' }],
+    }, 8_000);
+    applyAgentIslandEvent(state, meta, { type: 'done', data: {} }, 8_500);
+    applyAgentIslandInteractionRequest(state, meta, { requestId: 'req-2', kind: 'issue_confirm', detail: 'Confirm issue' }, 9_000);
+    expect(snap()?.phase).toBe('needs-interaction');
+
+    applyAgentIslandInteractionDismissed(state, 'done-two-cards', 'req-1', 9_500);
+    expect(snap()?.phase).toBe('needs-interaction');
+
+    applyAgentIslandInteractionDismissed(state, 'done-two-cards', 'req-2', 10_000);
+    expect(snap()?.phase).not.toBe('needs-interaction');
+    expect(snap()?.phase).toBe('completed');
+    expect(shown(10_000)?.startedAt).toBe(1_000);
+  });
+
+  it('restores original startedAt when dismissing an interaction card on a completed session', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'done-duration', agentKind: 'claude-code' as const };
+    const shown = (now: number) => buildAgentIslandDisplayState(state, now).sessions.find((s) => s.sessionId === 'done-duration');
+
+    applyAgentIslandUserPrompt(state, meta, 'Build release', 1_000);
+    applyAgentIslandEvent(state, meta, { type: 'done', data: {} }, 5_000);
+    expect(shown(5_000)?.startedAt).toBe(1_000);
+
+    applyAgentIslandInteractionRequest(state, meta, { requestId: 'req-a', kind: 'issue_confirm', detail: 'Confirm issue' }, 20_000);
+    applyAgentIslandInteractionDismissed(state, 'done-duration', 'req-a', 21_000);
+
+    expect(shown(21_000)?.phase).toBe('completed');
+    expect(shown(21_000)?.startedAt).toBe(1_000);
+  });
+
+  it('initializes completedAt when done arrives while a permission interaction is pending', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'done-during-perm', agentKind: 'claude-code' as const };
+
+    applyAgentIslandUserPrompt(state, meta, 'Deploy', 1_000);
+    applyAgentIslandInteractionRequest(state, meta, {
+      requestId: 'perm-1',
+      kind: 'permission',
+      toolName: 'Bash',
+      input: {},
+    }, 4_000);
+    applyAgentIslandEvent(state, meta, { type: 'done', data: {} }, 8_500);
+
+    const record = state.sessions.get('done-during-perm');
+    expect(record?.phase).toBe('completed');
+    expect(record?.completedAt).toBe(8_500);
+  });
 });

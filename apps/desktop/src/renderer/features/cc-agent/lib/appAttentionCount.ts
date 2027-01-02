@@ -1,5 +1,7 @@
 import type { Session } from '@/lib/ccAgent.types';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import { taskInboxSection, type TurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
+import type { InboxAutoRunReader } from '@/features/scheduler/lib/inboxAutoRuns';
 import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import {
@@ -31,6 +33,28 @@ export interface AppAttentionCountInput {
   localSchedules: ReadonlyMap<string, ScheduleAttention>;
   orcaLeadWorkerAttention?: ReadonlyMap<string, OrcaLeadWorkerAttentionKind>;
   isSessionHidden?: (session: Session) => boolean;
+  autoRunsFor?: InboxAutoRunReader;
+  turnInboxPolicies?: ReadonlyMap<string, TurnInboxPolicy>;
+  now?: number;
+}
+
+function isHeldForAutoRun(session: Session, input: AppAttentionCountInput): boolean {
+  const autoRuns = input.autoRunsFor?.(session);
+  if (!autoRuns?.length) return false;
+  return (
+    taskInboxSection(
+      session,
+      {
+        unread: true,
+        waiting: false,
+        running: false,
+        teammate: false,
+        turnInboxPolicy: input.turnInboxPolicies?.get(session.id),
+        autoRuns,
+      },
+      input.now ?? Date.now(),
+    ) === 'working'
+  );
 }
 
 export function collectAppAttentionStatuses(
@@ -68,6 +92,7 @@ export function collectAppAttentionStatuses(
     if (status === 'done' && input.localSchedules.get(session.id)?.hasUnreadRun === true) {
       continue;
     }
+    if (status === 'done' && isHeldForAutoRun(session, input)) continue;
     if (status === 'done' || status === 'awaiting' || status === 'error') {
       const existing = attentionStatuses.get(session.id);
       if (existing === undefined || ATTENTION_STATUS_PRIORITY[status] > ATTENTION_STATUS_PRIORITY[existing]) {

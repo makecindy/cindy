@@ -505,6 +505,86 @@ describe('useMobileModelQuotas, useBalancePools & useMixedBalanceSnapshot SWR', 
     expect(frameQuotas.at(-1)).toBeUndefined();
   });
 
+  it('keeps showing fallback plugin engine usage on read failure without renewing persisted TTL', async () => {
+    const { entries, port } = createMemoryPort();
+    installModelQuotaStorage(port);
+    setMobileAuthOwner('acct-plugin-fail-ttl', 'global');
+    const accountKey = getMobileAuthOwner().accountKey;
+    await activateModelQuotaScope(accountKey, 'official');
+
+    const engines = normalizePluginEngines([{
+      providerId: 'acp-plugin:_ns__local__antigravity:ag',
+      ghostId: '_ns__local__antigravity',
+      name: 'Antigravity',
+      reportsUsage: true,
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-3.1-pro', displayName: 'Gemini 3.1 Pro', efforts: ['high'] }],
+      permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    }]);
+    const engineKey = engines[0]!.key;
+
+    const baseNow = 1_750_000_000_000;
+    let fakeNow = baseNow;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const observed: Array<number | undefined> = [];
+    function PluginProbe({ visible }: { visible: boolean }) {
+      const view = useMobileModelQuotas('["acct-plugin-fail-ttl","host-1"]', visible, [], [], undefined, engines);
+      observed.push(view.pluginEngineQuotas[engines[0]!.providerId]?.windows?.[0]?.remainingPercent);
+      return null;
+    }
+
+    try {
+      h.invoke.mockResolvedValueOnce({
+        updatedAt: baseNow,
+        windows: [{ label: 'Weekly', remainingPercent: 80, windowMinutes: 10080, resetsAt: baseNow + 86_400_000 }],
+      });
+      await act(async () => root.render(createElement(PluginProbe, { visible: true })));
+      await flushModelQuotaCache();
+      expect(observed.at(-1)).toBe(80);
+      const initialCached = getCachedPluginEngineUsage('host-1', engineKey, fakeNow);
+      expect(initialCached?.fetchedAt).toBe(baseNow);
+      expect(initialCached?.expiresAt).toBe(baseNow + MODEL_QUOTA_SWR_TTL_MS);
+      expect(entries.size).toBe(1);
+
+      port.setItem.mockClear();
+      fakeNow = baseNow + 10 * 60_000;
+      h.invoke.mockRejectedValueOnce(new Error('offline'));
+      await act(async () => root.render(createElement(PluginProbe, { visible: false })));
+      await act(async () => root.render(createElement(PluginProbe, { visible: true })));
+      await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); });
+      await flushModelQuotaCache();
+
+      expect(h.invoke).toHaveBeenCalledTimes(2);
+      expect(observed.at(-1)).toBe(80);
+      const afterReject = getCachedPluginEngineUsage('host-1', engineKey, fakeNow);
+      expect(afterReject?.fetchedAt).toBe(baseNow);
+      expect(afterReject?.expiresAt).toBe(baseNow + MODEL_QUOTA_SWR_TTL_MS);
+      expect(port.setItem).not.toHaveBeenCalled();
+
+      fakeNow = baseNow + 15 * 60_000;
+      h.invoke.mockResolvedValueOnce({
+        readFailed: true,
+        updatedAt: baseNow,
+        windows: [{ label: 'Weekly', remainingPercent: 80, windowMinutes: 10080, resetsAt: baseNow + 86_400_000 }],
+      });
+      await act(async () => root.render(createElement(PluginProbe, { visible: false })));
+      await act(async () => root.render(createElement(PluginProbe, { visible: true })));
+      await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); });
+      await flushModelQuotaCache();
+
+      expect(h.invoke).toHaveBeenCalledTimes(3);
+      expect(observed.at(-1)).toBe(80);
+      const afterHostReadFailed = getCachedPluginEngineUsage('host-1', engineKey, fakeNow);
+      expect(afterHostReadFailed?.fetchedAt).toBe(baseNow);
+      expect(afterHostReadFailed?.expiresAt).toBe(baseNow + MODEL_QUOTA_SWR_TTL_MS);
+      expect(port.setItem).not.toHaveBeenCalled();
+
+      expect(getCachedPluginEngineUsage('host-1', engineKey, baseNow + MODEL_QUOTA_SWR_TTL_MS + 1)).toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('renders cached RouteQuotaSamples on frame 0 in useMixedBalanceSnapshot and refreshes in background', async () => {
     setMobileAuthOwner('acct-route', 'global');
     const now = Date.now();

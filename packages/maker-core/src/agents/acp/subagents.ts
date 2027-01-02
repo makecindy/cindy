@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { AgentEvent } from '../../types/events.js';
 import type { SubagentRunStatus, SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-workspace';
 import type { AcpUpdateTranslator } from './translator.js';
-import { asNonEmptyString, asRecord, type AcpRecord } from './protocol.js';
+import { asNonEmptyString, asRecord, normalizeConfigOptions, type AcpRecord } from './protocol.js';
+import { currentEffort, findEffortOption, findModelOption } from './capabilities.js';
 
 type Entry = Omit<SubagentTranscriptEntry, 'sequence'>;
 type Message = { id: string; content: string; occurredAt: number; role: 'parent' | 'subagent' | 'peer' };
@@ -14,6 +15,11 @@ interface Child {
   title?: string;
   description?: string;
   summary?: string;
+  model?: string;
+  reasoningEffort?: string;
+  activeSince?: number;
+  activeMs?: number;
+  toolUseIds: Set<string>;
   cwd?: string;
   directories?: string[];
   confirmedRunning?: boolean;
@@ -66,6 +72,9 @@ export class AcpSubagents {
   }
 
   private update(child: Child, kind: 'spawn' | 'progress' | 'terminal', transcript?: Entry[]) {
+    const activeMs = child.activeSince === undefined
+      ? child.activeMs
+      : (child.activeMs ?? 0) + (performance.now() - child.activeSince);
     this.emit([
       {
         type: 'agent_task_update',
@@ -77,6 +86,12 @@ export class AcpSubagents {
           reportedActivity: child.reportedActivity,
           title: child.title,
           description: child.description,
+          model: child.model,
+          reasoningEffort: child.reasoningEffort,
+          usage: {
+            ...(activeMs !== undefined ? { durationMs: Math.round(activeMs) } : {}),
+            ...(activeMs !== undefined || child.toolUseIds.size ? { toolUses: child.toolUseIds.size } : {}),
+          },
           ...(child.summary !== undefined ? { summary: child.summary } : {}),
           subagentObservation: {
             kind,
@@ -88,6 +103,12 @@ export class AcpSubagents {
         },
       },
     ]);
+  }
+
+  private finishActiveInterval(child: Child) {
+    if (child.activeSince === undefined) return;
+    child.activeMs = (child.activeMs ?? 0) + (performance.now() - child.activeSince);
+    child.activeSince = undefined;
   }
 
   private write(child: Child, entries: Entry[]) {
@@ -136,6 +157,7 @@ export class AcpSubagents {
         reportedActivity: 'unknown',
         messages: new Map(),
         dirty: new Set(),
+        toolUseIds: new Set(),
         translator: this.createTranslator(taskId),
       };
       this.children.set(id, child);
@@ -197,6 +219,8 @@ export class AcpSubagents {
       ]);
     if ('state' in update) {
       child.confirmedRunning = state.state === 'running' || state.state === 'requires_action';
+      if (child.confirmedRunning) child.activeSince ??= performance.now();
+      else if (state.state === 'idle') this.finishActiveInterval(child);
       if (state.state === 'requires_action') child.reportedActivity = 'requires_action';
       else if (state.state === 'idle' && !state.stopReason) child.reportedActivity = 'idle';
       else if (state.state === 'idle' || state.state === 'running') child.reportedActivity = 'observed';
@@ -226,14 +250,26 @@ export class AcpSubagents {
       ]);
   }
 
-  handle(root: string, owner: string, update: AcpRecord) {
+  handle(root: string, owner: string, update: AcpRecord, replay = false) {
     if (update.sessionUpdate === 'subagent_update') {
-      this.announce(root, owner, update);
+      this.announce(root, owner, update, replay);
       return true;
     }
     const child = this.children.get(owner);
     if (!child) return false;
     const kind = update.sessionUpdate;
+    if (kind === 'config_option_update') {
+      if (!Array.isArray(update.configOptions)) return true;
+      const options = normalizeConfigOptions(update.configOptions);
+      const model = asNonEmptyString(findModelOption(options)?.currentValue) ?? child.model;
+      const reasoningEffort = currentEffort(findEffortOption(options)) ?? '';
+      if (model !== child.model || reasoningEffort !== child.reasoningEffort) {
+        child.model = model;
+        child.reasoningEffort = reasoningEffort;
+        if (!replay) this.update(child, child.status === 'running' ? 'progress' : 'terminal');
+      }
+      return true;
+    }
     if (
       kind === 'agent_message_chunk' ||
       kind === 'user_message_chunk' ||
@@ -292,6 +328,9 @@ export class AcpSubagents {
     for (const event of events) {
       const data = asRecord(event.data);
       if (typeof data.toolUseId !== 'string') continue;
+      if ((event.type === 'tool_use' || event.type === 'tool_result_full') && data.runtimeActivity !== 'snapshot') {
+        child.toolUseIds.add(data.toolUseId);
+      }
       const base = {
         childId: child.id,
         occurredAt: Date.now(),
@@ -322,8 +361,10 @@ export class AcpSubagents {
 
   close() {
     for (const child of this.children.values()) {
+      const wasActive = child.activeSince !== undefined;
+      this.finishActiveInterval(child);
       this.flush(child);
-      if (child.confirmedRunning) {
+      if (child.confirmedRunning || wasActive) {
         child.confirmedRunning = false;
         child.reportedActivity = 'unknown';
         this.update(child, 'progress');

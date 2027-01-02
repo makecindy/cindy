@@ -84,6 +84,7 @@ interface State {
   admissionEpoch: Map<string, number>;
   unlistedGuestRoutes: Set<string>;
   listedGuestTasks: Map<string, unknown>;
+  listedGuestTaskSequence: Map<string, number>;
   binding?: { client: RoutedDeviceLinkClient; options: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> };
   writes: Promise<void>;
   livePending: Map<string, Promise<Live>>;
@@ -390,7 +391,7 @@ async function stateFor(context: MobileSharingContext): Promise<State> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) throw new Error('AGENT_NET_SHARING_SEED_UNREADABLE');
     const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(), closedOrdinaryOwnedTaskSources: new Map(), activeListSequences: new Set(), ordinaryCloses: new Set(),
       ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, listSequence: 0,
-      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), parkedTransportSnapshots: new Map(), lastParkedListSequence: new Map(), admissionEpoch: new Map(), unlistedGuestRoutes: new Set(), listedGuestTasks: new Map(), livePending: new Map(), userRetryHosts: new Map(), writes: Promise.resolve() };
+      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), parkedTransportSnapshots: new Map(), lastParkedListSequence: new Map(), admissionEpoch: new Map(), unlistedGuestRoutes: new Set(), listedGuestTasks: new Map(), listedGuestTaskSequence: new Map(), livePending: new Map(), userRetryHosts: new Map(), writes: Promise.resolve() };
     guard(); current = state; return state;
   })();
   pending = { key, value }; try { return await value; } finally { if (pending?.value === value) pending = null; }
@@ -542,6 +543,7 @@ async function remember(
       const now = Date.now();
       const serverRetry = state.transportBackoff.get(key)?.serverRetry;
       state.listedGuestTasks.delete(route.resourceId);
+      state.listedGuestTaskSequence.delete(route.resourceId);
       if (serverRetry && mobileServerRetryAt(serverRetry, now) > now) {
         state.transportBackoff.set(key, { failures: 0, retryAt: route.kind === 'provider-share' ? serverRetry.wallUntil : 0, serverRetry });
       } else {
@@ -901,6 +903,8 @@ async function requestSharedTask(path: string, options: SharingRequestOptions, c
             else if (!state.transportBackoff.get(existingKey)?.parked) pendingGuestPeers.add(sharedTaskHostPeer(existing.resourceId, existing.hostDeviceId));
             continue;
           }
+          if (sequence < (state.listedGuestTaskSequence.get(existing.resourceId) ?? 0)) continue;
+          state.listedGuestTaskSequence.set(existing.resourceId, sequence);
           if (listed === undefined) {
             state.listedGuestTasks.delete(existing.resourceId);
             const previousServerRetry = state.transportBackoff.get(existingKey)?.serverRetry;
