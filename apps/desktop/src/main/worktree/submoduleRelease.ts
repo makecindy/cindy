@@ -188,7 +188,11 @@ export async function inspectWorktreeSubmodules(worktreePath: string): Promise<W
       );
       const masked = await listTrackedPathsMaskedByIndex(checkout, READ_OPTS);
       if (status || masked.length > 0) {
-        block('WORKTREE_SUBMODULE_DIRTY', label, status, await fileEvidence(checkout, [...changedFiles(status), ...masked], true));
+        const [{ stdout: index }, { stdout: head }] = await Promise.all([
+          gitExec(['ls-files', '--stage', '-z'], checkout, READ_OPTS),
+          gitExec(['rev-parse', '--verify', 'HEAD'], checkout, READ_OPTS),
+        ]);
+        block('WORKTREE_SUBMODULE_DIRTY', label, status, index, head.trim(), await fileEvidence(checkout, [...changedFiles(status), ...masked], true));
       }
       await visit(checkout, `${label}/`);
     });

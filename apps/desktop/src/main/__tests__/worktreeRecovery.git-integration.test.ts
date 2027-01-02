@@ -1278,6 +1278,25 @@ process.stdin.on('end', () => process.exit(0));
     expect((await readRecycleRecord(meta.path))!).toMatchObject({ reason: 'submodule-dirty', retryPolicy: { state: 'paused' } });
   }, 30_000);
 
+  it('drops a delete confirmation when only the submodule index changes', async () => {
+    const { meta, child } = await createSubmoduleFixture('submodule-discard-index');
+    await fs.writeFile(path.join(child, 'child.txt'), 'staged\n');
+    await git(child, 'add', 'child.txt');
+    await fs.writeFile(path.join(child, 'child.txt'), 'working\n');
+    expect(await recycle(meta)).toBe(false);
+    const paused = (await readRecycleRecord(meta.path))!;
+    await controlWorktreeRecycle({ id: paused.id, generation: paused.generation, action: 'discard' });
+
+    const restaged = path.join(state.root, 'restaged.txt');
+    await fs.writeFile(restaged, 'restaged\n');
+    const blob = await git(child, 'hash-object', '-w', restaged);
+    await git(child, 'update-index', '--cacheinfo', `100644,${blob.trim()},child.txt`);
+    expect(await git(child, 'status', '--porcelain')).toBe('MM child.txt');
+    expect(await recycle(meta)).toBe(false);
+    expect(await exists(child)).toBe(true);
+    expect((await readRecycleRecord(meta.path))!).toMatchObject({ reason: 'submodule-dirty', retryPolicy: { state: 'paused' } });
+  }, 30_000);
+
   it('drops an earlier delete confirmation when the user keeps the directory or retries', async () => {
     const { meta, child } = await createSubmoduleFixture('submodule-keep');
     await fs.writeFile(path.join(child, 'child.txt'), 'edit\n');
