@@ -1772,6 +1772,8 @@ export interface AgentSessionHandle {
   getPendingTurnUsage?(): Record<string, unknown> | undefined;
   isCompactingDeliveredReply?(): boolean;
 
+  isCompacting?(): boolean;
+
   getContextUsage?(): Promise<ContextUsageData>;
 
   setInteractionResolver(resolver: InteractionResolver): void;
