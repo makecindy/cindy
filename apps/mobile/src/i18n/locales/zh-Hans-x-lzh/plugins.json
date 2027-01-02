@@ -274,6 +274,8 @@
       "codeDetail": "于独立沙箱中行，不能访君之卷与网络。",
       "resident": "常驻而行(生效即启，不唤亦守幕后之进程)",
       "residentDetail": "闲时亦占少许内存；停用或卸之后，进程即阖。",
+      "selfUpdate": "可自 GitHub 发布之页更新其身",
+      "selfUpdateDetail": "唯自 {{repository}} 取新出之正式版，验其档而后装。新版若求更多权限，仍候君允。",
       "subscribeTopics": "旁听君之差事动静(每轮往来与差事之事，不含讯之内容)",
       "subscribeActivity": "旁听 AI 何时方思、何时候君",
       "subscribeActivityDetail": "唯知其时：思何时始终，及 AI 何时候君准许或候君作答。不见所思之内容、待准之举、所涉之命令与卷、谋之正文、问与君之答，亦不能代君准许。",

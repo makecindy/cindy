@@ -2341,6 +2341,9 @@ function getCindyGhostsMcpDeps(
         if (device && device !== 'local') {
           return runDeviceOperation(device, false, signal, remote => remote ? remote.search(query) : marketTools.search(query));
         }
+        if (device === 'local') {
+          return marketTools.search(query);
+        }
         const remoteService = getRemotePluginCallService();
         const caller = captureRemoteCaller();
         const remoteAllowedBefore = Boolean(remoteService && caller.allowed);

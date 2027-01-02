@@ -279,6 +279,7 @@ export async function runModelGroupBeforeSend(
     scheduledOffline?: ScheduledOfflineRecovery;
     forceCurrentUnavailable?: boolean;
     hardDisabledOnly?: boolean;
+    resumingRemoteRun?: boolean;
     expectedScheduledBaseline?: string;
     signal?: AbortSignal;
   } = {},
@@ -299,7 +300,7 @@ export async function runModelGroupBeforeSend(
     if (expectedBaseline !== undefined && expectedBaseline !== row?.scheduledModelBaseline) throw baselineConflict();
     const binding = ports.resolveDeferredSelection || restoringDisabledBaseline || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
       ? await readModelGroupBindingForDispatch(sessionId) : null;
-    const stored = (ports.resolveDeferredSelection || restoringDisabledBaseline) ? await ports.readDeferredChoice?.(sessionId) : null;
+    const stored = ports.readDeferredChoice ? await ports.readDeferredChoice(sessionId) : null;
     if (restoringDisabledBaseline && stored) throw baselineConflict();
     if ((options.hardDisabledOnly || offline) && stored) return { switched: false };
     const readRestorationState = async () => {
@@ -328,7 +329,7 @@ export async function runModelGroupBeforeSend(
       applyingDeferredChoice = false;
       return { switched: false };
     }
-    if (stored?.choice.kind === 'manual') {
+    if (stored?.choice.kind === 'manual' || (deferred && !ports.resolveDeferredSelection)) {
       throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
     }
     if (stored?.choice.kind === 'applied') {
@@ -488,6 +489,7 @@ export async function runModelGroupBeforeSend(
         ...(offline ? { scheduledOffline: offline } : {}),
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
         ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
+        ...(options.resumingRemoteRun ? { resumingRemoteRun: true } : {}),
       });
     }
 
@@ -747,6 +749,7 @@ export async function runModelGroupBeforeSend(
               ...(offline ? { scheduledOffline: offline } : {}),
               ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
               ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
+              ...(options.resumingRemoteRun ? { resumingRemoteRun: true } : {}),
             });
       } catch (error) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);

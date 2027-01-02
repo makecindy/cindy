@@ -1,6 +1,6 @@
-import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_ERROR_PROMPT, CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON, isRemoteRunEndedContinuationPrompt } from '@cindy/maker-shared/synthetic-trigger';
 import { parseProviderSharePeer, parseRemoteAgentRequest, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
-import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity, type RecoveredRemoteEvent, type RemoteRunReadCheckpoint } from '../../remote-agent/controller/readRecovery.js';
+import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity, remoteRunResume, type RecoveredRemoteEvent, type RemoteRunReadCheckpoint } from '../../remote-agent/controller/readRecovery.js';
 import { ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { EventEmitter } from 'node:events';
 import { StartupInterruptedAutoResumeRunner } from '../startupInterruptedAutoResume.js';
@@ -39,7 +39,7 @@ import {
   type SavedNetworkRecoveryWait,
 } from '../networkRecoveryStore.js';
 import { PROVIDER_SHARE_UNAVAILABLE_MESSAGE, parseProviderShareAgentDeviceId } from '../../device-link/providerShareGuestCore.js';
-import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
+import { AgentInputCoordinator, markManualSchedulerContinuation, type AgentInputSendOpts } from '../agent-input-coordinator.js';
 import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
@@ -2019,6 +2019,39 @@ function createCoordinatorDeps(overrides: Partial<ConstructorParameters<typeof A
   } satisfies ConstructorParameters<typeof AgentInputCoordinator>[0];
 }
 
+function loadRemoteContinuationWiring(bindings: Record<string, unknown>): {
+  sendToAgent: ConstructorParameters<typeof AgentInputCoordinator>[0]['sendToAgent'];
+  applyPendingAgentSwitch(sessionId: string, options: { autoResume?: boolean }): Promise<void>;
+} {
+  const none = async () => undefined;
+  bindings = {
+    remoteRunResume, readRemoteRunResume, isRemoteRunEndedContinuationPrompt, remoteRunRecoveryRoute: () => 'ready',
+    readInterruptedTurnAutoResumeSettings: () => ({ enabled: true }), getStableSessionForTurnBoundary: () => undefined,
+    readTaskRuntimePluginSettings: () => ({}), welcomeDispatchReceipts: { hasWelcome: () => false },
+    orcaInterAgentDispatcher: {
+      settleQueuedOrcaInterAgentAcceptedCallback: none, rollbackQueuedOrcaInterAgentAcceptedCallback: none,
+    },
+    queuedSendClientIds: () => [], retainQueuedBatchCallbacks: () => false,
+    agentSwitchPending: new Map(), agentInputCoordinatorHolder: undefined, agentSwitchDeps: {},
+    scheduledModelScope: { restoreBeforeSend: none }, applySilentGatewaySwitchForSend: none, applyPendingAgentSwitchIfIdle: none,
+    recoverRenamedSessionModelOnSend: none, replayPendingSessionContextWindowBudgetUnderLock: none,
+    runProviderGroupBeforeSend: none, providerGroupService: undefined, log: { info: () => {}, warn: () => {} },
+    ...bindings,
+  };
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const sendStart = source.indexOf('    sendToAgent: async (sessionId, message, createOpts, sendOpts) => {',
+    source.indexOf('const inputCoordinator: AgentInputCoordinator ='));
+  const sendEnd = source.indexOf('    isResumableTurnErrorCandidate:', sendStart);
+  const switchStart = source.indexOf('    applyPendingAgentSwitch: async (sessionId, options) => {');
+  const switchEnd = source.indexOf('    prepareCleanSafetyRebuild:', switchStart);
+  if (Math.min(sendStart, sendEnd, switchStart, switchEnd) < 0) throw new Error('Remote continuation wiring not found');
+  const program = transpileModule(
+    `return ({${source.slice(sendStart, sendEnd)}${source.slice(switchStart, switchEnd)}});`,
+    { compilerOptions: { target: ScriptTarget.ES2022 } },
+  ).outputText;
+  return new Function(...Object.keys(bindings), program)(...Object.values(bindings));
+}
+
 function loadRemoteProbeAuthorization(bindings: Record<string, unknown>):
   NonNullable<NetworkRecoveryAutoResumeDeps['remoteDeviceProbe']>['authorizationEpoch'] {
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
@@ -2996,6 +3029,80 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       expect(take).toHaveBeenCalledOnce();
     }
   });
+  it.each(['stays', 'moves', 'stays after a failed start', 'moves after a failed start'] as const)(
+    'continues an ended remote run when the original computer returns: the task %s', async scenario => {
+    const sessionId = 'ended-remote-run';
+    const moves = scenario.startsWith('moves');
+    const startFails = scenario.endsWith('failed start');
+    const run = { runId: '12345678-1234-4234-8234-123456789012', cursor: 0, nativeId: 'native-1', deviceId: 'studio', target: 'studio' };
+    const now = Date.now();
+    const row = { id: sessionId, source: 'desktop', status: 'active', agentDeviceId: 'studio', sdkSessionId: 'native-1' as string | null,
+      activeTurnStartedAt: now - 60_000 };
+    const endedRemoteRuns = new Map<string, { scope: string; read: typeof run }>();
+    const waits: Array<{ token: number; signals: { reason?: string } }> = [];
+    const starts: Array<{ text: string; pinned: boolean }> = [];
+    const route = vi.fn(async (_id: string, options: { resumingRemoteRun?: true }) => {
+      if (!moves || !options.resumingRemoteRun) return { switched: false };
+      Object.assign(row, { agentDeviceId: 'share:other', sdkSessionId: null });
+      return { switched: true };
+    });
+    let startsToFail = startFails ? 1 : 0;
+    const wiring = loadRemoteContinuationWiring({
+      endedRemoteRuns, activeOwnerScopeKey: () => 'owner', networkRecoverySuspended: false,
+      getSessionRowSnapshot: async () => row, getSessionRowSnapshotStrict: async () => row,
+      runDesktopModelGroupBeforeSend: route,
+      sendToAgentAccepted: async (id: string, message: { content: string }, _opts: object, sendOpts: AgentInputSendOpts) => {
+        await wiring.applyPendingAgentSwitch(id, { autoResume: true });
+        const pin = remoteRunResume.getStore();
+        starts.push({ text: message.content, pinned: !!pin && !pin.released });
+        if (message.content.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT) && startsToFail-- > 0) {
+          return { outcome: { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED', source: 'test', context: 'test',
+            message: '[REMOTE_AGENT_DEVICE_UNREACHABLE] target device offline' } };
+        }
+        await sendOpts.persistUserMessage?.onPersisted?.(sendOpts.signal);
+        return { outcome: { kind: 'session-dispatch', source: 'test', dispatched: true } };
+      },
+    });
+    const coordinator: AgentInputCoordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      getSdkSessionId: async () => row.sdkSessionId ?? undefined,
+      hasAssistantProgressAfter: async () => true,
+      sendToAgent: wiring.sendToAgent,
+      onNetworkRecoverableError: (_id, signals, _item, token) => { waits.push({ token, signals }); },
+      onDiscardedQueuedMessage: (_id, item) => { coordinator.restoreAutoResumeRecovery(sessionId, item.clientId, null); },
+    }));
+    await coordinator.enqueue(sessionId, makeQueuedItem('original-turn', 'Run the next step'));
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    endedRemoteRuns.set(sessionId, { scope: 'owner', read: run });
+    coordinator.onTurnEvent(sessionId, 'error', 'Remote agent stream closed (missing)', { reason: REMOTE_RUN_ENDED_REASON });
+    coordinator.onTurnEvent(sessionId, 'done');
+
+    const resume = async (attempt: number) => {
+      const { token } = waits[attempt - 1];
+      const ended = coordinator.isEndedRemoteRunWait(sessionId, token);
+      const read = ended ? endedRemoteRuns.get(sessionId)?.read : undefined;
+      expect(!!read).toBe(ended);
+      endedRemoteRuns.delete(sessionId);
+      expect(coordinator.armNetworkRecoveryWait(sessionId, token, now + NETWORK_RECOVERY_MAX_WAIT_MS, 'remote-device')).toBe(true);
+      const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt, maxAttempts: 3, sessionTotal: 0 };
+      await expect(coordinator.continueAfterNetworkRecovery(sessionId, token, info, undefined,
+        read ? { ...read, sessionId } : undefined)).resolves.toBe('resumed');
+      await vi.waitFor(() => expect(starts).toHaveLength(attempt + 1));
+    };
+    expect(waits).toHaveLength(1);
+    await resume(1);
+    expect(route.mock.calls.map(([, options]) => options.resumingRemoteRun === true)).toEqual([false, true]);
+    expect(starts[1]).toEqual({ text: expect.stringContaining(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT), pinned: !moves });
+    if (startFails) {
+      await vi.waitFor(() => expect(waits).toHaveLength(2));
+      await resume(2);
+      expect(starts[2]).toEqual({
+        text: expect.stringContaining(moves ? CONTINUE_AFTER_ERROR_PROMPT : CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT), pinned: !moves,
+      });
+    }
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(true));
+    expect(coordinator.getProjection(sessionId).error).toBeNull();
+  });
+
   it.each([
     { at: 'arm', message: 'ECONNREFUSED' },
     { at: 'wake', message: 'Overloaded', errorStatus: 529 },

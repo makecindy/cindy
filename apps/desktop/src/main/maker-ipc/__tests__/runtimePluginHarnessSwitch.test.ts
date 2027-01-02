@@ -196,4 +196,38 @@ describe('runtime plugin pending harness selection', () => {
     });
     await expect(readProfiles('s1')).resolves.toBeNull();
   });
+
+  it('reads pendingIntent in the same turn as control snapshot after awaiting DB baseline', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const readProfiles = createReadSessionRuntimeProfiles({
+      maker: { getSessionMeta: async () => currentMeta('codex') as never, getSession: () => undefined },
+      agentSwitchPending: pending,
+      log: { debug: vi.fn() } as never,
+    });
+
+    let releaseStage!: () => void;
+    dbLimit.mockImplementationOnce(() => new Promise<unknown[]>((resolve) => {
+      releaseStage = () => resolve([]);
+    }));
+    const stagedRead = readProfiles('s1');
+    await Promise.resolve();
+    pending.set('s1', stagedIntent('pi'));
+    releaseStage();
+    const afterStage = await stagedRead;
+    expect(afterStage?.pendingMutation).toMatchObject({
+      source: 'user',
+      profile: { agentKind: 'pi', model: 'pi-model', providerId: 'pending-provider' },
+    });
+
+    let releaseClear!: () => void;
+    dbLimit.mockImplementationOnce(() => new Promise<unknown[]>((resolve) => {
+      releaseClear = () => resolve([]);
+    }));
+    const clearedRead = readProfiles('s1');
+    await Promise.resolve();
+    pending.clear('s1');
+    releaseClear();
+    const afterClear = await clearedRead;
+    expect(afterClear?.pendingMutation).toBeNull();
+  });
 });

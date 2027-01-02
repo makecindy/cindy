@@ -135,9 +135,9 @@ export async function changeAllImModels(
   if (result.failed.length > 0) return result;
 
   await attempt(labels.tasks, async () => {
-    const skipped = new Set<string>(bots.filter(({ name }) => result.unsupported.includes(name)).map(({ channel }) => channel));
+    const updated = new Set<string>(bots.filter(({ name }) => !result.unsupported.includes(name)).map(({ channel }) => channel));
     const { tasks } = await api.maker.imExistingTasksList();
-    const reached = tasks.filter((task) => !(task.personal && task.workspace === null && skipped.has(task.channel)));
+    const reached = tasks.filter((task) => !(task.personal && task.workspace === null) || updated.has(task.channel));
     const apart = reached.filter((task) => !task.followsDefault).map((task) => task.sessionId);
     if (apart.length > 0) await api.maker.imExistingTasksFollowDefault(apart);
     result.tasks = reached.length;

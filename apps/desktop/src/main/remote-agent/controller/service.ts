@@ -162,6 +162,7 @@ interface DirectGuestSession {
 
 const liveDirectGuestSessions = new Map<string, DirectGuestSession & {
   identity: object;
+  usesGrant?(ownerRoute: string, target: string, model: string): boolean;
   failedStartCleanup?(): void;
 }>();
 const DIRECT_GRANT_ID = /^[0-9a-f-]{36}$/;
@@ -377,7 +378,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     requireCurrent();
     const sessionId = opts.sessionId;
     const pin = remoteRunResume.getStore();
-    const pinned = pin && pin.sessionId === sessionId ? pin : undefined;
+    const pinned = pin && !pin.released && pin.sessionId === sessionId ? pin : undefined;
     if (pinned && (pinned.deviceId !== input.deviceId || pinned.nativeId !== opts.resumeSessionId
       || pinned.shareIdentity !== shareIdentity)) {
       throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation is no longer available on this device.');
@@ -413,7 +414,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       await clearAgentNetStandbyPlacement(placement, sessionId, assertSameOwner)
         .catch(error => log.warn('could not clear unused standby task location', { error: String(error) }));
     };
-    const releaseFailedDirectAllocation = async (generation: string | undefined): Promise<void> => {
+    const releaseFailedDirectAllocation = async (generation: string | undefined, keepGrant = false): Promise<void> => {
       if (!sessionId || !generation) return;
       forgetSharedTaskAuthorization(input.deviceId, sessionId, generation);
       if (selectedDirectRoute?.standby) return;
@@ -421,6 +422,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         await reportShareAvailabilityStatus(shareId, sessionId, generation, false).catch(() => undefined);
         return;
       }
+      if (keepGrant) return;
       try {
         await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{
           op: 'direct-release', sessionId, generation,
@@ -825,6 +827,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         identity: directIdentity,
         ownerRoute: input.deviceId,
         target,
+        usesGrant: (ownerRoute, executor, model) => ownerRoute === input.deviceId && executor === target && model === opts.model
+          && Date.now() < wallDeadline && performance.now() < leaseDeadline
+          && activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending()
+          && findReceivedShareForExecution(shareId, { existingLease: true })?.status === 'active'
+          && providerShareAccessEpoch(shareId) === initialAccessEpoch,
         async requestSwitch() {
           const result = await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{ op: 'direct-switch', sessionId }]);
           const token = result && typeof result === 'object' ? (result as { token?: unknown }).token : undefined;
@@ -1325,6 +1332,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       let changingModel = false;
       let renewing = false;
       let stopped = false;
+      let closedForNavigation = false;
+      const reopenedTaskNeedsGrant = (model: string): boolean => closedForNavigation
+        && (captureSharedTaskAuthorizationCheck(input.deviceId, sessionId, agentKind, model, target) !== null
+          || liveDirectGuestSessions.get(sessionId)?.usesGrant?.(input.deviceId, target, model) === true);
       let rescheduleRenewal: () => void = () => {};
       const clearLiveTarget = trackLiveSharedTaskTarget(sessionId, input.deviceId, target,
         () => !stopped && permissionCurrent() && Date.now() < Math.min(authorizedUntil, wallDeadline) && performance.now() < leaseDeadline);
@@ -1366,7 +1377,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         }
         const releaseStoppedGrant = async (): Promise<never> => {
           const generation = typeof row.generation === 'string' && DIRECT_GRANT_ID.test(row.generation) ? row.generation : undefined;
-          await releaseFailedDirectAllocation(generation);
+          await releaseFailedDirectAllocation(generation, reopenedTaskNeedsGrant(model));
           throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared task has closed');
         };
         if (stopped || !isCurrent() || performance.now() >= leaseDeadline
@@ -1672,6 +1683,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         if (options?.reason !== 'navigation' && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity) {
           directTasks.delete(taskKey); forgetSharedTaskAuthorization(input.deviceId, sessionId);
         }
+        if (options?.reason === 'navigation') closedForNavigation = true;
         stop(); await close(options);
       };
       if (permissionCurrent() && (!preparedAdmission || authorizedModel !== opts.model)) rememberSharedTaskAuthorization(input.deviceId, sessionId, agentKind, authorizedModel,

@@ -367,7 +367,7 @@ import {
   requiresSessionLink,
   type AcceptedRemoteHandshake,
 } from './linkRecovery';
-import { noteLocalNetworkControlEnabled, noteLocalNetworkRelayOnlyPeers, onLocalNetworkGranted } from '../local-network/index.js';
+import { noteLocalNetworkControlDisabled, noteLocalNetworkControlEnabled, noteLocalNetworkRelayOnlyPeers, onLocalNetworkGranted } from '../local-network/index.js';
 import { invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import {
   createResponsivenessTracker,
@@ -1824,10 +1824,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     taskActivityPublisher.dispose();
     startupNotice?.dispose();
   });
-  remoteCredentialHost.currentIdentity = () => {
-    const membership = authManager.getCurrentUserId();
-    return membership ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId() } : null;
-  };
+  remoteCredentialHost.currentIdentity = () => authManager.getSignedInAccountDevice();
   const accountToken = async (): Promise<string | null> => {
     const token = authManager.getAccessToken();
     if (token) return token;
@@ -3400,6 +3397,7 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
       taskActivityShareChanged?.();
       log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
       if (enabled) noteLocalNetworkControlEnabled();
+      else noteLocalNetworkControlDisabled();
     },
   );
 }

@@ -44,6 +44,14 @@ describe('GitHub plugin release', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('skips pre-releases when only stable releases are wanted', async () => {
+    const fetch = vi.fn(async () => Response.json([release('0.3.0'), { ...release('0.2.15'), prerelease: false }]));
+    const stable = await checkGithubPluginRelease(fetch, null, 'example/plugin', 'example-plugin', '0.2.14', true);
+    expect(stable.check).toMatchObject({ status: 'available', release: { version: '0.2.15' } });
+    const any = await checkGithubPluginRelease(fetch, null, 'example/plugin', 'example-plugin', '0.2.14');
+    expect(any.check).toMatchObject({ status: 'available', release: { version: '0.3.0' } });
+  });
+
   it('requires authorized GitHub access when the release is hidden from anonymous requests', async () => {
     const fetch = vi.fn(async () => new Response(null, { status: 404 }));
     const anonymous = await checkGithubPluginRelease(fetch, null, 'example/plugin', 'example-plugin', '0.2.11');

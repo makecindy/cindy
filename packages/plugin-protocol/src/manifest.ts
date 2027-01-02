@@ -646,6 +646,7 @@ export interface GhostManifest {
   imEntrance?: boolean;
   imEntranceMetadata?: { name: string };
   githubRelease?: unknown;
+  selfUpdate?: unknown;
   slots?: LegacyGhostSlot[];
   card?: GhostCardNeeds;
   tools?: GhostToolDecl[];
@@ -838,6 +839,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'imEntrance',
   'imEntranceMetadata',
   'githubRelease',
+  'selfUpdate',
   'slots',
   'card',
   'mail',
@@ -921,6 +923,12 @@ export function getGhostGithubReleaseRepository(manifest: { githubRelease?: unkn
       !/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i.test(githubRelease) ||
       /\/(?:\.|\.\.)$/.test(githubRelease)) return;
   return githubRelease.toLowerCase();
+}
+
+export function getGhostSelfUpdateRepository(
+  manifest: { selfUpdate?: unknown; githubRelease?: unknown; settingsHtml?: unknown },
+): string | undefined {
+  return manifest.selfUpdate === true ? getGhostGithubReleaseRepository(manifest) : undefined;
 }
 
 type PreparedGhostManifest = {
@@ -1415,6 +1423,9 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
   }
   if (raw.githubRelease !== undefined && !preserveHistoricalParameterSize && !getGhostGithubReleaseRepository(raw)) {
     return { ok: false, reason: 'githubRelease requires settingsHtml and a GitHub owner/repository' };
+  }
+  if (raw.selfUpdate !== undefined && !preserveHistoricalParameterSize && !getGhostSelfUpdateRepository(raw)) {
+    return { ok: false, reason: 'selfUpdate must be true and requires githubRelease' };
   }
   if (raw.imEntrance !== undefined && !preserveHistoricalParameterSize) {
     if (typeof raw.imEntrance !== 'boolean') return { ok: false, reason: 'imEntrance 必须是布尔值' };
@@ -3546,6 +3557,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         ? { showTaskPreferences: raw.showTaskPreferences as boolean }
         : {}),
       ...(raw.githubRelease !== undefined ? { githubRelease: raw.githubRelease } : {}),
+      ...(raw.selfUpdate !== undefined ? { selfUpdate: raw.selfUpdate } : {}),
       ...(raw.imEntrance !== undefined ? { imEntrance: raw.imEntrance as boolean } : {}),
       ...(imEntranceMetadata ? { imEntranceMetadata } : {}),
       ...(prepared.schemaVersion === 2 ? { slots } : {}),

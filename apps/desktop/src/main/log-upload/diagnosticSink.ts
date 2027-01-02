@@ -182,6 +182,7 @@ function backpressureCause(message?: string): string {
     case 'Agent-Net session send backlog is full': return 'SESSION_SEND_BUFFER_FULL';
     case 'invoke expired before session dispatch': return 'SESSION_QUEUE_EXPIRED';
     case 'remote invoke execution queue is full': return 'REMOTE_EXECUTION_QUEUE_FULL';
+    case 'Too many pending requests': return 'REMOTE_REPLY_TABLE_FULL';
     default: return 'OTHER';
   }
 }

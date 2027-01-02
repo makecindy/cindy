@@ -1104,6 +1104,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         else {
           checkBeforeResend();
           sentPath = this.options.path?.(dst);
+          this.maybeWatchDirectNullRtt(dst, peer, DIRECT_NULL_RTT_STALL_MS, sentPath);
           if (resyncTopics) {
             if (this.stopped || this.peers.get(dst) !== peer || this.live(dst) !== activeSession
               || activeSession === originalSession || peer.outbound !== 'open' || generation <= originalGeneration

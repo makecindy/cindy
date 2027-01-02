@@ -121,11 +121,17 @@ import {
 import { createLocalRouteAdmission } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
 import { hostManagedLocalModelNotReady, type HostManagedModelPreflight } from './pi-native-providers.ts';
 import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.ts';
-import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
+import {
+  createSessionModelChoiceStore,
+  finalizeAppliedSessionModelChoice,
+  parseSessionModelChoice,
+  type StoredSessionModelChoice,
+} from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
 import { getSessionRowSnapshot, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import {
   captureSessionRuntimeControlOwnerEpoch,
   clearOwnerScopedSessionRuntimeSelection,
+  sessionRuntimeControlOwnerEpochMatches,
   getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot,
   isPendingSessionRuntimeRouteExplicit,
@@ -354,6 +360,20 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     }
     return getDbClient();
   });
+  const settleAppliedModelChoice = async (
+    sessionId: string,
+    knownChoice?: StoredSessionModelChoice,
+    assertCurrent?: () => void,
+  ) => {
+    const owner = captureSessionRuntimeControlOwnerEpoch();
+    await finalizeAppliedSessionModelChoice(modelChoices, sessionId, binding => {
+      if (!sessionRuntimeControlOwnerEpochMatches(owner)) {
+        throwIpcError('PRECONDITION_FAILED', 'Host account changed while applying the route');
+      }
+      assertCurrent?.();
+      persistAppliedModelGroupBinding(sessionId, binding);
+    }, knownChoice);
+  };
   const pendingSwitches = createPendingAgentSwitchRegistry({
     ...modelChoices,
     limitToLocalModels: task => task.source === 'desktop' && !task.orcaRole && !task.scheduledModelBaseline,
@@ -1033,8 +1053,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         const landed = await modelChoices.read(sessionId);
         check();
         if (landed?.choice.kind === 'applied' && landed.revision === parseSessionModelChoice(savedChoice)?.revision) {
-          await finalizeAppliedSessionModelChoice(modelChoices, sessionId,
-            binding => persistAppliedModelGroupBinding(sessionId, binding), landed);
+          await settleAppliedModelChoice(sessionId, landed, check);
         }
       }
     });
@@ -1412,6 +1431,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       {
         readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
         evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
+        readDeferredChoice: modelChoices.read,
+        clearDeferredChoice: modelChoices.clear,
+        settleAppliedChoice: (sid) => settleAppliedModelChoice(sid, undefined, assertRoute),
         retireScheduledBaseline,
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution }) =>
           applySessionRuntimeSelection(

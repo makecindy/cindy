@@ -43,6 +43,7 @@ import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { isKnownOrcaWorkerSession } from './orcaManualInterrupt.js';
 import {
   acceptTaskActionRecoveryCopy,
+  applyGhostMessageRewrite,
   assertTaskActionCurrent,
   bindTaskActionInput,
   combineInputGuards,
@@ -220,7 +221,6 @@ import {
   projectionRetryText,
   isPriorHeldInput,
   queueRowAtFront,
-  rewriteQueuedMessageText,
   sanitizeQueuedMessageForPersistence,
   updateQueuedMessageContent,
   updateQueuedMessageText,
@@ -1017,6 +1017,7 @@ interface PendingAutoResumeRecovery {
   stickyError: string | null;
   autoResumeInfo: AutoResumeInfo | null;
   attemptToken: number | null;
+  remoteRun?: RemoteRunResumePin;
 }
 
 type InputBoundary = Pick<SessionInputState, 'generation' | 'clearBoundaryMs' | 'fencedStaleTerminal'>;
@@ -1301,6 +1302,7 @@ interface SteerObservation {
   providerAccepted: AgentInputQueuedMessage | null;
   policyBlocked: boolean;
   attempted: boolean;
+  controlBlockedBeforeDispatch?: boolean;
   failureReason?: ControlSteerFallbackReason | 'STEER_REJECTED' | 'STEER_UNCERTAIN';
   failureMessage?: string;
   uncertainIsolated?: boolean;
@@ -4478,6 +4480,7 @@ export class AgentInputCoordinator {
       ? state.pendingQueue.find((queued) => queued.clientId === item.clientId)
       : undefined;
     const steersStoredQueueItem = storedItem !== undefined;
+    let queuedSteerItem = storedItem;
     if (opts?.removeFromQueue) {
       if (sharedTask) assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.edit', storedItem);
       if (storedItem) {
@@ -4614,7 +4617,10 @@ export class AgentInputCoordinator {
         if (steersStoredQueueItem) {
           const latestState = this.getState(sessionId);
           const idx = latestState.pendingQueue.findIndex((queued) => queued.clientId === item.clientId);
-          if (idx >= 0) latestState.pendingQueue[idx] = item;
+          if (idx >= 0) {
+            latestState.pendingQueue[idx] = item;
+            queuedSteerItem = item;
+          }
         }
       }
     }
@@ -4784,7 +4790,10 @@ export class AgentInputCoordinator {
         steerGeneration,
         steerRequestToken,
       );
-      if (!ownsCurrentRequest || !matchesExpectedTurn()) {
+      const rewriteIndex = queuedSteerItem && verdict.action === 'rewrite'
+        ? cur.pendingQueue.indexOf(queuedSteerItem)
+        : undefined;
+      if (!ownsCurrentRequest || !matchesExpectedTurn() || rewriteIndex === -1) {
         if (
           ownsCurrentRequest &&
           this.clearSteeringMarker(cur, item.clientId, {
@@ -4840,15 +4849,11 @@ export class AgentInputCoordinator {
       }
       if (verdict.action === 'rewrite') {
         const originalText = item.text;
-        const rewritten = rewriteQueuedMessageText(item, verdict.text);
-        Object.assign(item, rewritten);
-        if (!rewritten.manualMergeSections) delete item.manualMergeSections;
-        if (!rewritten.sessionRefs) delete item.sessionRefs;
-        if (!rewritten.trustedSessionReferenceContexts) delete item.trustedSessionReferenceContexts;
-        if (!rewritten.sessionReferencesRequireTrustedSnapshot) {
-          delete item.sessionReferencesRequireTrustedSnapshot;
+        applyGhostMessageRewrite(sessionId, item, verdict.text);
+        if (rewriteIndex !== undefined && item !== queuedSteerItem) {
+          if (storedItem && this.restoredQueueItems.has(storedItem)) this.restoredQueueItems.add(item);
+          cur.pendingQueue[rewriteIndex] = item;
         }
-        delete item.agentReferences;
         this.deps.onUserMessageRewritten?.(sessionId, item, {
           ghostId: verdict.ghostId,
           ghostName: verdict.ghostName,
@@ -4897,17 +4902,19 @@ export class AgentInputCoordinator {
       const deliveryRuntimeCurrent = !(deliveryHint instanceof Promise)
         || ((steerVendorTurnGeneration === null || this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration)
           && (!steerRuntime || this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime));
+      const controlBlocked = opts?.controlInput !== undefined && this.isControlSteerBlocked(
+        sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
+      );
       if (!matchesExpectedTurn() || !deliveryRuntimeCurrent || current.queueInteractionLocks.length > 0
         || current.queueAbortPending || inputBoundarySignal.aborted || steerAbort.signal.aborted
         || !this.isCurrentSteerRequest(current, item.clientId, steerGeneration, steerRequestToken)
-        || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
-          sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
-        ))
+        || controlBlocked
         || (opts?.removeFromQueue === true && (
           this.isQueueRowProtectedFromSteer(current, item.clientId)
           || this.isQueueItemEditLocked(current, item.clientId)
           || (steersStoredQueueItem && !current.pendingQueue.some((queued) => queued.clientId === item.clientId))
         ))) {
+        if (controlBlocked) observation.controlBlockedBeforeDispatch = true;
         const latest = current;
         const clearedHere = this.clearSteeringMarker(latest, item.clientId, {
           generation: steerGeneration,
@@ -6531,6 +6538,7 @@ export class AgentInputCoordinator {
           stickyError: previousStickyError,
           autoResumeInfo: previousAutoResumeInfo,
           attemptToken,
+          ...(remoteRunEnded && networkWait?.remoteRun ? { remoteRun: networkWait.remoteRun } : {}),
         });
       }
       if (quotaOrigin) this.quotaScheduleOrigins.set(item, quotaOrigin);
@@ -9581,21 +9589,37 @@ export class AgentInputCoordinator {
     this.backgroundWaitSteerAttempts.add(item);
     const expectedTurnSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? undefined;
     const expectedTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? undefined;
-    const accepted = await this.steer(sessionId, item, {
-      removeFromQueue: true,
-      fallbackToTurn: false,
-      expectedTurnSession,
-      expectedTurnGeneration,
-    }).catch((error: unknown) => {
+    const observed = await this.resumeDrainAfterSteer(sessionId, () =>
+      this.steerObserved(sessionId, item, {
+        removeFromQueue: true,
+        fallbackToTurn: false,
+        expectedTurnSession,
+        expectedTurnGeneration,
+        controlInput: { fromQueue: true },
+      }),
+    ).catch((error: unknown): SteerObservation & { accepted: boolean } => {
       log.warn('background-wait steer failed', {
         sessionId,
         clientId: item.clientId,
         error: errorMessage(error),
       });
-      return false;
+      return {
+        accepted: false,
+        attempted: true,
+        policyBlocked: false,
+        providerAccepted: null,
+        controlBlockedBeforeDispatch: false,
+      };
     });
-    log.info('background-wait steer settled', { sessionId, clientId: item.clientId, accepted });
-    if (!accepted) this.scheduleDrain(sessionId, 'background-wait-steer-not-accepted');
+    if (!observed.accepted && observed.controlBlockedBeforeDispatch) {
+      this.backgroundWaitSteerAttempts.delete(item);
+    }
+    log.info('background-wait steer settled', {
+      sessionId,
+      clientId: item.clientId,
+      accepted: observed.accepted,
+    });
+    if (!observed.accepted) this.scheduleDrain(sessionId, 'background-wait-steer-not-accepted');
   }
 
   private scheduleDrain(sessionId: string, reason: string): void {
@@ -9987,17 +10011,8 @@ export class AgentInputCoordinator {
           }
           if (verdict.action === 'rewrite') {
             const originalText = item.text;
-            const rewritten = rewriteQueuedMessageText(item, verdict.text);
-            Object.assign(item, rewritten);
-            if (!rewritten.manualMergeSections) delete item.manualMergeSections;
+            applyGhostMessageRewrite(sessionId, item, verdict.text);
             this.localSessionReconnectTargets.delete(item);
-            if (!rewritten.sessionRefs) delete item.sessionRefs;
-            if (!rewritten.trustedSessionReferenceContexts)
-              delete item.trustedSessionReferenceContexts;
-            if (!rewritten.sessionReferencesRequireTrustedSnapshot) {
-              delete item.sessionReferencesRequireTrustedSnapshot;
-            }
-            delete item.agentReferences;
             revokeTrustedDesktopQueuedOrigin(item);
             this.deps.onUserMessageRewritten?.(sessionId, item, {
               ghostId: verdict.ghostId,
@@ -12668,7 +12683,7 @@ export class AgentInputCoordinator {
       return 'superseded';
     }
     state.error = pending.error;
-    state.errorReason = pending.errorReason;
+    state.errorReason = pending.remoteRun?.released ? 'remote_agent_restarted' : pending.errorReason;
     state.errorInstanceId = pending.errorInstanceId;
     state.errorPersistBinding = pending.errorPersistBinding;
     state.toolLoop = pending.toolLoop;

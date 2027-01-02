@@ -205,8 +205,8 @@ function Card({ view, now, hidden, pinned }: { pinned?: boolean; view: MenubarVi
         }}>{s[key]}{count > 0 && <small>{count}</small>}</button>;
       })}</nav>
       {tab === 'tabUsage' && (() => {
-        const totalTokens = view.tasks.reduce((total, row) => total + row.tokens, 0);
-        const totalValue = view.tasks.reduce((total, row) => total + row.value, 0);
+        const totalTokens = view.taskTotals?.tokens ?? view.tasks.reduce((total, row) => total + row.tokens, 0);
+        const totalValue = view.taskTotals?.value ?? view.tasks.reduce((total, row) => total + row.value, 0);
         return <div className="section-caption task-summary"><small>{view.taskSummary}</small>
           <b className="metric">{totalTokens > 0 || totalValue <= 0
             ? <>{tokens(totalTokens)} <small>{s.tokenUnit}</small></>

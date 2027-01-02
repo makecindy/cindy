@@ -112,7 +112,14 @@ export function createProductTurnFailureFinalizer(deps: {
       if (!deps.isCurrentOwner(owner)) return;
     }
     deps.commitActivity(sessionId);
-    if (owner) deps.settlePluginTasks(sessionId, owner.originalExecution ?? owner, owner.pluginTargetInputIds);
+    if (owner) {
+      const target = owner.originalExecution ?? owner;
+      deps.settlePluginTasks(
+        sessionId,
+        { instanceId: target.instanceId, generation: target.generation },
+        owner.pluginTargetInputIds,
+      );
+    }
     await deps.interrupt(sessionId, owner);
   };
 }

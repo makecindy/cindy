@@ -715,7 +715,9 @@ export function projectModelGroupSessionBinding(params: {
       ...(entry && matchedCurrent && currentRoute ? { currentSelection: entry.selection } : {}),
       ...currentAccountFields,
       ...(cleanDeferredEffort ? { deferredEffort: cleanDeferredEffort } : {}),
-      ...(deferredFastMode === true || deferredFastMode === 'ultrafast' ? { deferredFastMode } : {}),
+      ...(deferredFastMode === true || deferredFastMode === false || deferredFastMode === 'ultrafast'
+        ? { deferredFastMode }
+        : {}),
     };
   }
   if (!entry) return null;

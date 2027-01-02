@@ -36,6 +36,7 @@ vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammat
 vi.mock('@/session/BotGroupCreateSheet', () => ({ BotGroupCreateSheet: (props: any) => { h.groupSheet = props; return null; } }));
 
 import { useTeammateCreateController } from '@/session/TeammateCreateController';
+import { HomePopupsDismissedContext } from '@/session/homePopupState';
 
 function Trigger(props: { onPress(): void }) { h.button = props; return null; }
 function Create(props: Parameters<typeof useTeammateCreateController>[0]) {
@@ -48,11 +49,11 @@ const hosts = [{ deviceId: 'mac', deviceName: 'Mac' }, { deviceId: 'pc', deviceN
 let root: Root | undefined;
 let node: HTMLDivElement | undefined;
 
-async function render(targets = hosts, groupTargets: typeof hosts = [], extra: Record<string, unknown> = {}) {
+async function render(targets = hosts, groupTargets: typeof hosts = [], extra: Record<string, unknown> = {}, dismissed = false) {
   if (!root) { node = document.createElement('div'); document.body.appendChild(node); root = createRoot(node); }
-  await act(async () => root!.render(createElement(Create, {
+  await act(async () => root!.render(createElement(HomePopupsDismissedContext.Provider, { value: dismissed }, createElement(Create, {
     targets, groupTargets, preferredDeviceId: 'pc', onCreated: h.created, onGroupCreated: h.groupCreated, ...extra,
-  })));
+  }))));
 }
 
 beforeEach(() => {
@@ -150,4 +151,94 @@ it('fences old menu and form callbacks after an account replacement', async () =
   await render();
   await act(async () => { oldMenu.onAction('group'); oldSheet.onCreated({ collectionId: 'teammates', kind: 'bot', id: 'confirmed' }); oldSheet.onClosed(); });
   expect(h.created).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['group', () => h.groupSheet, 'old-group', h.groupCreated],
+  ['bot', () => h.sheet, { collectionId: 'teammates', kind: 'bot', id: 'old-bot' }, h.created],
+] as const)('does not jump to a %s created after its form was forced shut once the form is reopened and closed', async (kind, sheet, receipt, opened) => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction(kind));
+  const submitting = sheet();
+  await render(hosts, hosts, {}, true);
+  await act(async () => sheet().onClosed());
+  await act(async () => { submitting.onCreated(receipt); submitting.onClose(); });
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction(kind));
+  await act(async () => { sheet().onClose(); sheet().onClosed(); });
+  expect(opened).not.toHaveBeenCalled();
+});
+
+it('still opens the created group when its form closes normally', async () => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction('group'));
+  await act(async () => { h.groupSheet.onCreated('new-group'); h.groupSheet.onClose(); });
+  await act(async () => h.groupSheet.onClosed());
+  expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'new-group');
+});
+
+it.each([
+  ['group', () => h.groupSheet, 'fresh-group', h.groupCreated],
+  ['bot', () => h.sheet, { collectionId: 'teammates', kind: 'bot', id: 'fresh-bot' }, h.created],
+] as const)('ignores a delayed onClosed from an earlier %s form after a newer form opens, so the newer creation still opens', async (kind, sheet, receipt, opened) => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction(kind));
+  const previousSheet = sheet();
+  await render(hosts, hosts, {}, true);
+  await render(hosts, hosts, {}, false);
+  await act(async () => h.menu.onAction(kind));
+  const currentSheet = sheet();
+  await act(async () => previousSheet.onClosed());
+  await act(async () => { currentSheet.onCreated(receipt); currentSheet.onClose(); });
+  await act(async () => currentSheet.onClosed());
+  expect(opened).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), receipt);
+});
+
+it('keeps a reopened group form visible and submittable when a stale creation invokes onCreated and onClose', async () => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction('group'));
+  const staleSheet = h.groupSheet;
+  await render(hosts, hosts, {}, true);
+  await act(async () => h.groupSheet.onClosed());
+  await render(hosts, hosts, {}, false);
+  await act(async () => h.menu.onAction('group'));
+  expect(h.groupSheet.visible).toBe(true);
+
+  await act(async () => { staleSheet.onCreated('stale-group'); staleSheet.onClose(); });
+  expect(h.groupSheet.visible).toBe(true);
+  expect(h.groupCreated).not.toHaveBeenCalled();
+
+  await act(async () => { h.groupSheet.onCreated('fresh-group'); h.groupSheet.onClose(); });
+  expect(h.groupSheet.visible).toBe(false);
+  await act(async () => h.groupSheet.onClosed());
+  expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'fresh-group');
+});
+
+it('keeps a reopened group form closable when a late onClosed arrives on the latest callback while visible', async () => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction('group'));
+  await render(hosts, hosts, {}, true);
+  await render(hosts, hosts, {}, false);
+  await act(async () => h.menu.onAction('group'));
+  expect(h.groupSheet.visible).toBe(true);
+
+  await act(async () => h.groupSheet.onClosed());
+  expect(h.groupSheet.visible).toBe(true);
+
+  await act(async () => { h.groupSheet.onCreated('fresh-group'); h.groupSheet.onClose(); });
+  expect(h.groupSheet.visible).toBe(false);
+  await act(async () => h.groupSheet.onClosed());
+  expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'fresh-group');
+});
+
+it('navigates normally when onClose and onClosed fire synchronously in the same dismiss tick', async () => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction('group'));
+  await act(async () => {
+    h.groupSheet.onCreated('sync-group');
+    h.groupSheet.onClose();
+    h.groupSheet.onClosed();
+  });
+  expect(h.groupSheet.visible).toBe(false);
+  expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'sync-group');
 });

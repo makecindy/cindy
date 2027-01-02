@@ -84,6 +84,44 @@ const userPrompt = (answer: boolean | Error) =>
 
 const reviewedDigest = 'a'.repeat(64);
 
+it('asks once before a plugin may update itself and never widens the source silently', async () => {
+  const base = { ...manifest(['api.weather.test']), settingsHtml: 'settings.html', githubRelease: 'example/plugin' };
+  const previous = installed(base);
+  const next: GhostManifest = { ...base, selfUpdate: true };
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, previous, next, reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+  const granted = { ...installed(next), approvedSelfUpdate: 'example/plugin' };
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, granted, { ...next, version: '9.0.0' }, reviewedDigest))
+    .resolves.toEqual({ mode: 'unprompted' });
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, granted, { ...next, githubRelease: 'other/plugin' }, reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+});
+
+it('grants self-update only when this computer showed it, even if an older version approved the whole package', async () => {
+  const next: GhostManifest = { ...manifest(['api.weather.test']), settingsHtml: 'settings.html', githubRelease: 'example/plugin', selfUpdate: true };
+  const old = installed(next);
+  const upgrade = { ...next, version: '9.0.0' };
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, old, upgrade, reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+  const approve = async (flags: object, policy: object = {}) => {
+    const prompt = Object.assign(userPrompt(true), flags);
+    const decision = await obtainGhostInstallConsent(
+      { mode: 'prompt', prompt, initiator: 'user', origin: 'local-file', ...policy }, old, upgrade, reviewedDigest);
+    return { prompt, granted: verifyGhostPackageApproval(decision, old, upgrade, reviewedDigest).approvedSelfUpdate };
+  };
+  const local = await approve({});
+  expect(local.prompt).toHaveBeenCalledWith(expect.objectContaining({
+    facts: expect.objectContaining({ added: [expect.objectContaining({ key: 'self-update:example/plugin' })] }),
+  }));
+  expect(local.granted).toBe('example/plugin');
+  expect((await approve({ selfUpdateApproval: false })).granted).toBeUndefined();
+  const silent = await approve({}, { initiator: 'agent', origin: 'forge', autoApproveForge: true });
+  expect(silent.prompt).not.toHaveBeenCalled();
+  expect(silent.granted).toBeUndefined();
+  const exempt = await obtainGhostInstallConsent({ mode: 'exempt', reason: 'server-default-install' }, old, upgrade, reviewedDigest);
+  expect(verifyGhostPackageApproval(exempt, old, upgrade, reviewedDigest).approvedSelfUpdate).toBeUndefined();
+});
+
 it('keeps existing install policies when Node environment inheritance is enabled', async () => {
   const node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' as const };
   const previous = installed({ ...manifest(['api.weather.test']), node });

@@ -52,6 +52,7 @@ function consentPrompt(prompt: GhostInstallConsentPrompt, current: () => void): 
   }, {
     ...(prompt.uiCapabilityApproval !== undefined ? { uiCapabilityApproval: prompt.uiCapabilityApproval } : {}),
     ...(prompt.composerPetApproval !== undefined ? { composerPetApproval: prompt.composerPetApproval } : {}),
+    ...(prompt.selfUpdateApproval !== undefined ? { selfUpdateApproval: prompt.selfUpdateApproval } : {}),
   });
 }
 

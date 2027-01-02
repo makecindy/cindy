@@ -120,7 +120,11 @@ export function createRegionalTeammateDrain(
       inbound = () => [];
     },
     drain(round: Round, finish: () => Promise<void>, active: () => Promise<unknown>[] = () => []) {
-      if (fenced && !sameRound(round)) return Promise.reject(new Error('IM_TEAMMATES_WRONG_ROUND'));
+      if (fenced && !sameRound(round)) {
+        if (!proof || attempt || unfinished) return Promise.reject(new Error('IM_TEAMMATES_WRONG_ROUND'));
+        fenced = undefined;
+        proof = undefined;
+      }
       if (attempt) return attempt;
       if (unfinished) return Promise.reject(new Error(`IM_TEAMMATES_STILL_DRAINING:${outstanding()}`));
       if (proof) return Promise.resolve().then(assertEmpty);

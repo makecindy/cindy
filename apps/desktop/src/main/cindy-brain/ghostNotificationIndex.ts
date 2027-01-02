@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { isValidPluginInstallRelId } from '../../shared/pluginIdentity.js';
+import { isPathWatchLive, watchPath, type PathWatcher } from '../pathWatch.js';
 
 const SNAPSHOT_TTL_MS = 60_000;
 const ROOT_STAT_TTL_MS = 2_000;
@@ -15,7 +16,7 @@ export class GhostNotificationIndex {
   private rootsKey = '';
   private watchedRootPaths: string[] = [];
   private lastRootStatAt = Number.NEGATIVE_INFINITY;
-  private watchers: fs.FSWatcher[] = [];
+  private watchers: PathWatcher[] = [];
   private watched = false;
   private watchEpoch = 0;
   private watchDirty = false;
@@ -100,7 +101,7 @@ export class GhostNotificationIndex {
     const epoch = this.watchEpoch;
     try {
       for (const [index, root] of roots.entries()) {
-        const watcher = fs.watch(root, { recursive: true, persistent: false }, (_event, filename) => {
+        const watcher = watchPath(root, { recursive: true, persistent: false }, (_event, filename) => {
           if (epoch !== this.watchEpoch) return;
           if (filename === null || notificationDiscoveryFileChanged(index, String(filename))) {
             this.scheduleWatchInvalidation(epoch);
@@ -136,14 +137,14 @@ export class GhostNotificationIndex {
     if (!canReuseRoots) {
       this.observeRoots(roots, now);
     }
-    if (this.snapshot?.generation === this.generation && this.snapshot.expires > now) {
+    if (this.snapshot?.generation === this.generation && this.snapshot.expires > now && this.watchers.every(isPathWatchLive)) {
       return Promise.resolve(this.snapshot.ghosts);
     }
     if (this.pending?.generation === this.generation) return this.pending.promise;
     const generation = this.generation;
     const pending = { generation, promise: this.deps.scan().then(ghosts => {
       const candidates = ghosts.filter(ghost => ghost.enabled && ghost.manifest.subscribe?.topics?.length);
-      if (this.watched && !this.watchDirty && generation === this.generation) {
+      if (this.watched && this.watchers.every(isPathWatchLive) && !this.watchDirty && generation === this.generation) {
         this.snapshot = { generation, ghosts: candidates, expires: (this.deps.now?.() ?? Date.now()) + SNAPSHOT_TTL_MS };
       }
       return candidates;

@@ -2325,7 +2325,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     remoteDesktop: {
       stop: async (peer, lockScreen, reason) => { await deps.remoteDesktop?.stop(peer, lockScreen, reason); },
-      signalingLost: () => deps.remoteDesktop?.signalingLost(),
+      signalingLost: peer => deps.remoteDesktop?.signalingLost(peer),
     },
     requestRemoteDesktop: async (peer, value) => {
       if (!deps.remoteDesktop) throw new Error('[NOT_SUPPORTED] requestRemoteDesktop is not available on this Host');
@@ -2886,7 +2886,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return current() && deps.canRegister() ? deps.getToken() : null;
   };
   let announcedDesktop = false;
-  const desktopIdentityRefused = () => issue === 'device-removed' || agentNet?.identityRefused() === true;
+  let compatibilityIssue: string | null = null;
+  const desktopIdentityRefused = () => issue === 'device-removed' || agentNet?.identityRefused() === true
+    || (compatibilityIssue === 'device-removed' && agentNet?.active() === true);
   const desktopOffered = () => deps.remoteDesktop !== undefined && current() && !desktopIdentityRefused()
     && settings.readDeviceLinkSettings().remoteDesktopEnabled;
   const announceDesktop = () => announcedDesktop = desktopOffered();
@@ -2941,7 +2943,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   let canStartOnSession: (peer: string) => boolean = () => false;
   let primaryEncrypted = () => false;
-  let compatibilityIssue: string | null = null;
   const compatibility: {
     watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null;
     watchStatus: ((cb: (carriedBy: (id: string) => boolean, status: string) => void) => () => void) | null;
@@ -3379,6 +3380,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       agentNet.noteIdentityRefused('relay closed 4410');
       setTimeout(() => { client.stop(); client.start(); }, 0);
     }
+    if (value?.kind === 'device-removed') syncRemoteDesktop(settings.readDeviceLinkSettings());
     if (value?.kind === 'auth-failed' && current() && deps.refreshToken && !authRecovery) {
       if (deps.maintenance?.closed) deps.maintenance.invalidate();
       authRecovery = deps.refreshToken().catch(() => { issue = 'auth-failed'; currentConnectionIssue = { kind: 'auth-failed', at: Date.now() }; }).finally(() => { authRecovery = null; });
@@ -3387,6 +3389,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offCompatibilityIssue = compatibility.watch?.((value) => {
     compatibilityIssue = value?.kind ?? null;
     if (value) log.warn(`compatibility connection issue: ${value.kind}`);
+    if (value?.kind === 'device-removed') syncRemoteDesktop(settings.readDeviceLinkSettings());
     if (value?.kind === 'auth-failed' && current() && deps.refreshToken && !authRecovery) {
       if (deps.maintenance?.closed) deps.maintenance.invalidate();
       authRecovery = deps.refreshToken().catch(() => undefined).finally(() => { authRecovery = null; });

@@ -301,7 +301,8 @@ function useOptimisticGoal(sessionId: string | null | undefined) {
   async function run(next: GoalStatusPayload | null, action: () => Promise<unknown>, onError: (error: unknown) => void) {
     if (!sessionId || pending) return;
     const before = confirmedRef.current;
-    setShown({ sessionId, goal: next });
+    const started = { sessionId, goal: next };
+    setShown(started);
     let failed = false;
     try {
       await action();
@@ -310,10 +311,9 @@ function useOptimisticGoal(sessionId: string | null | undefined) {
       if (sessionRef.current === sessionId) onError(error);
     }
     const latest = await goalApiFor(sessionId).getGoalStatus(sessionId).catch(() => undefined);
-    if (sessionRef.current !== sessionId) return;
-    if (confirmedRef.current !== before) return setShown(null);
+    const superseded = sessionRef.current !== sessionId || confirmedRef.current !== before;
     const goal = latest === undefined ? failed ? before : next : latest;
-    setShown({ sessionId, goal, confirmed: before });
+    setShown((entry) => entry !== started ? entry : superseded ? null : { sessionId, goal, confirmed: before });
   }
 
   return { goal: current ? shown!.goal : confirmed, pending, run };

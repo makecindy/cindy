@@ -76,12 +76,13 @@ export const nativeWorkspaceSettings = {
       const previous = before.value.entries.find(row => row.workspaceId === id), next = entries.find(row => row.workspaceId === id);
       if (settingsValuesEqual(previous, next)) continue;
       const key = keys.get(id); if (!key) throw new HostSettingsError('CONFLICT');
-      updates.push({ channel: key.channel, teamId: key.teamId, workspace: key.workspace, patch: { agentKind: next?.harness ?? null, model: next?.modelId ?? null, effort: next?.effort ?? null, permissionMode: next?.permissionMode ?? null } });
+      const routeChanged = !next || next.harness !== (previous?.harness ?? null) || next.modelId !== (previous?.modelId ?? null);
+      updates.push({ channel: key.channel, teamId: key.teamId, workspace: key.workspace, routeChanged, patch: { agentKind: next?.harness ?? null, model: next?.modelId ?? null, effort: next?.effort ?? null, permissionMode: next?.permissionMode ?? null } });
     }
     const result = project(await commitHostWorkspacePrefs(updates, { ...options, assertCurrent }));
     if (result.status !== 'ready') throw new HostSettingsError('UNREADABLE');
     for (const update of updates) {
-      if (update.patch.agentKind !== undefined || update.patch.model !== undefined) {
+      if (update.routeChanged) {
         const providerId = getWorkspaceProviderSource(update.channel, update.teamId, update.workspace);
         if (providerId) {
           setWorkspaceProviderSource(update.channel, update.teamId, update.workspace, providerId, null, null);

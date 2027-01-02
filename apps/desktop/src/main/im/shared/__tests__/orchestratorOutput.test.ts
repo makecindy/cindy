@@ -19,10 +19,11 @@ const mocks = vi.hoisted(() => ({
   hasFeishuAssociation: vi.fn(),
   resolveReplyInput: vi.fn(),
   deliveryFailure: vi.fn(),
+  logWarn: vi.fn(),
 }));
 vi.mock('../replyInput', () => ({ readChannelReplyInput: mocks.replyInput }));
 vi.mock('../../feishu/notificationOrigin', () => ({ hasFeishuOutputAssociation: mocks.hasFeishuAssociation }));
-vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
+vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: mocks.logWarn }) }));
 vi.mock('../../../localDb/client/current', () => {
   const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: mocks.limit }), innerJoin: () => ({ where: () => ({ limit: mocks.limit }) }) }) }) } };
   return { getDbClient: () => db };
@@ -826,6 +827,7 @@ describe('background output route recovery', () => {
     expect(channelTurnSourceFor(other, true)).toBeUndefined();
     expect(channelTurnSourceFor({ ...other, senderSessionId: '' }, false)).toBeUndefined();
     expect(channelTurnSourceFor({ kind: 'scheduler', scheduleId: 's' }, false)).toBe('scheduled-followup');
+    expect(channelTurnSourceFor({ kind: 'goal', goalSessionId: 's' }, false)).toBe('local-only');
   });
 
   it.each([true, false])('marks a harness wake-up synchronously without a cold lookup (relay: %s)', (relay) => {
@@ -1054,6 +1056,93 @@ describe('personal WeChat desktop reply mirroring', () => {
       mocks.limit.mockResolvedValue([wechatRow]);
       await publishChannelTurn(session, 'starting');
       expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('does not mirror goal continuation turns while still mirroring subsequent local user turns', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      const observer = createChannelTurnObserver(session);
+      observer.onTurnReserved();
+      channelTurnReservation(session, channelTurnSourceFor({ kind: 'goal', goalSessionId: session.id }, false))?.(1);
+      await observer.beforeProviderStart();
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.limit).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, 'local-only');
+
+      mocks.note.mockClear();
+      observer.onTurnReserved();
+      await observer.beforeProviderStart();
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, 'wx-peer', expect.objectContaining({
+        attached: false, nativeChannel: true, mirrorLocal: true,
+      }), undefined);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('logs warnings with allowlisted diagnostic codes and redacts raw error messages when personal WeChat local mirror fails', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.logWarn.mockClear();
+      mocks.mirrorLocalTurns.mockImplementationOnce(() => {
+        throw Object.assign(new Error('secret-settings-token-123'), { code: 'EACCES' });
+      });
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror setting check failed', { code: 'EACCES' });
+
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('secret-db-row-wx-peer'), { code: 'SQLITE_BUSY' }));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'SQLITE_BUSY' });
+
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('corrupt-db-page'), { cause: { code: 'SQLITE_CORRUPT' } }));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'SQLITE_CORRUPT' });
+
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('snapshot-row'), { code: 'SQLITE_BUSY_SNAPSHOT' }));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'SQLITE_BUSY' });
+
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('x'), { cause: { code: 'SQLITE_IOERR_SECRET_PEER_TOKEN_9' } }));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'SQLITE_IOERR' });
+
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'SQLITE_UNKNOWN_SECRET_SUFFIX' }));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'UNKNOWN_ERROR' });
+
+      mocks.limit.mockResolvedValue([wechatRow]);
+      mocks.attach.mockImplementationOnce(() => {
+        throw Object.assign(new Error('sensitive-user-payload'), { code: 'CUSTOM_SECRET_CODE' });
+      });
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror output attach failed', { code: 'UNKNOWN_ERROR' });
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('secret');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('sensitive');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('CUSTOM_SECRET_CODE');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('SECRET_PEER_TOKEN');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('SNAPSHOT');
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('clears channel turn source when a non-starting phase arrives for local-only or other-task turns', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.note.mockClear();
+      await publishChannelTurn(session, 'undispatched', 'local-only');
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+
+      mocks.note.mockClear();
+      await publishChannelTurn(session, 'undispatched', 'other-task');
       expect(mocks.note).toHaveBeenCalledWith(session, undefined);
     } finally {
       output.unregister();

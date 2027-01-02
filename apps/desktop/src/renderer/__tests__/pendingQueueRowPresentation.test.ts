@@ -22,7 +22,6 @@ import {
   UI_ACTION_TRIGGER_PREFIX,
 } from '../../shared/interruptedTurn';
 import {
-  findLatestEditableQueuedMessage,
   getPendingQueueRowPresentation,
   resolvePendingQueueEditSubmission,
   resolvePendingQueueRowAvailability,
@@ -846,10 +845,9 @@ describe('PendingQueuePanel hidden remote-exec wakeups', () => {
   });
 });
 
-describe('findLatestEditableQueuedMessage and PendingQueueBubble edit shortcut', () => {
-  it('picks the latest editable visible message and skips non-editable trailing entries', () => {
-    const editableOld = queuedMessage({ clientId: 'user-1', text: 'first' });
-    const editableLatest = queuedMessage({ clientId: 'user-2', text: 'second' });
+describe('queued message edit availability', () => {
+  it('offers edit only for the user’s own idle messages', () => {
+    const editable = queuedMessage({ clientId: 'user-1', text: 'first' });
     const otherTask = queuedMessage({
       clientId: 'session-3',
       text: 'from task',
@@ -874,10 +872,6 @@ describe('findLatestEditableQueuedMessage and PendingQueueBubble edit shortcut',
       clientId: 'sys-7',
       text: CONTINUE_AFTER_APP_EXIT_PROMPT,
     });
-    const hidden = queuedMessage({
-      clientId: 'remote-exec-bg:mid-8',
-      text: `${UI_ACTION_TRIGGER_PREFIX}wakeup`,
-    });
     const pendingEnqueue = queuedMessage({
       clientId: 'pending-9',
       text: 'sending',
@@ -891,58 +885,29 @@ describe('findLatestEditableQueuedMessage and PendingQueueBubble edit shortcut',
     const steering = queuedMessage({ clientId: 'steer-11', text: 'steering' });
     const editLocked = queuedMessage({ clientId: 'locked-12', text: 'locked' });
 
-    const queue = [
-      editableOld,
-      editableLatest,
-      otherTask,
-      scheduled,
-      pluginMsg,
-      orcaMsg,
-      synthetic,
-      hidden,
-      pendingEnqueue,
-      remoteOutbox,
-      steering,
-      editLocked,
-    ];
-
-    const picked = findLatestEditableQueuedMessage(queue, {
-      steeringClientIds: ['steer-11'],
-      editLocks: ['locked-12'],
-      interactionLocks: [EXECUTION_PAUSE_LOCK_ID],
-    });
-    expect(picked?.clientId).toBe('user-2');
-
-    expect(
-      findLatestEditableQueuedMessage(queue, {
-        steeringClientIds: ['steer-11'],
-        editLocks: ['locked-12'],
-        interactionLocks: ['pending-queue-panel'],
-      }),
-    ).toBeNull();
-
-    expect(
-      findLatestEditableQueuedMessage(queue, {
-        steeringClientIds: [],
-        editLocks: [],
-        interactionLocks: [],
-        readOnly: true,
-      }),
-    ).toBeNull();
-
-    expect(
+    const canEdit = (entry: QueuedMessage, interactionLocks = [EXECUTION_PAUSE_LOCK_ID], readOnly = false) =>
       resolvePendingQueueRowAvailability({
-        entry: remoteOutbox,
+        entry,
         index: 0,
         count: 1,
-        steeringClientIds: [],
-        editLocks: [],
-        interactionLocks: [],
-      }).canEdit,
-    ).toBe(false);
+        steeringClientIds: ['steer-11'],
+        editLocks: ['locked-12'],
+        interactionLocks,
+        readOnly,
+        readOnlyReason: readOnly ? 'read-only' : null,
+      }).canEdit;
+
+    expect(canEdit(editable)).toBe(true);
+    for (const entry of [
+      otherTask, scheduled, pluginMsg, orcaMsg, synthetic, pendingEnqueue, remoteOutbox, steering, editLocked,
+    ]) {
+      expect(canEdit(entry), entry.clientId).toBe(false);
+    }
+    expect(canEdit(editable, ['pending-queue-panel'])).toBe(false);
+    expect(canEdit(editable, [], true)).toBe(false);
   });
 
-  it('shows the Up Arrow shortcut hint on the Edit menu item without changing its accessible name', () => {
+  it('shows no shortcut hint on the Edit menu item', () => {
     const entry = queuedMessage({
       clientId: 'shortcut-1',
       text: 'latest editable',
@@ -967,7 +932,6 @@ describe('findLatestEditableQueuedMessage and PendingQueueBubble edit shortcut',
               steeringClientIds: [],
               editLocks: [],
               interactionLocks: [],
-              editShortcut: '↑',
               onEdit: vi.fn(),
               onMove: vi.fn(),
               onRemove: vi.fn(),
@@ -980,7 +944,7 @@ describe('findLatestEditableQueuedMessage and PendingQueueBubble edit shortcut',
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
     fireEvent.click(trigger);
     const editItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
-    expect(editItem.getAttribute('aria-keyshortcuts')).toBe('ArrowUp');
-    expect(editItem.textContent).toContain('↑');
+    expect(editItem.getAttribute('aria-keyshortcuts')).toBeNull();
+    expect(editItem.textContent).not.toContain('↑');
   });
 });

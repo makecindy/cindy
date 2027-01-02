@@ -59,7 +59,6 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (original) => ({
 }));
 
 const SESSION_A = 'session-arrow-up-a';
-const SESSION_B = 'session-arrow-up-b';
 const TASK_READY_TIMEOUT_MS = 4_000;
 
 function makeSession(id: string, title: string, patch: Partial<Session> = {}): Session {
@@ -170,12 +169,10 @@ function emitProjection(next: AgentInputProjection): void {
 function installBridge(): void {
   projections = new Map([
     [SESSION_A, makeProjection(SESSION_A, [])],
-    [SESSION_B, makeProjection(SESSION_B, [])],
   ]);
   projectionListeners = new Set();
   sessionsById = new Map([
     [SESSION_A, makeSession(SESSION_A, 'Task A')],
-    [SESSION_B, makeSession(SESSION_B, 'Task B')],
   ]);
   messagesBySession = new Map();
 
@@ -342,6 +339,14 @@ function pressArrowUp(editor: Element): void {
   });
 }
 
+async function editFromMenu(clientId: string): Promise<void> {
+  const row = document.querySelector(`[data-pending-queue-message="${clientId}"]`) as HTMLElement;
+  const trigger = within(row).getByRole('button', { name: /Queued/i });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole('menuitem', { name: /^Edit$/i }));
+}
+
 function pressEscape(editor: Element): void {
   act(() => {
     editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
@@ -353,11 +358,9 @@ beforeEach(async () => {
   setDataOwnerGeneration(h.owner);
   setComposerDraftOwner(h.owner);
   clearDraft(SESSION_A);
-  clearDraft(SESSION_B);
   remoteProjectsStore.clear();
   remoteProjectsStore.__resetPinnedOriginsForTest();
   makerChatStore.purgeSession(SESSION_A);
-  makerChatStore.purgeSession(SESSION_B);
   installBridge();
 });
 
@@ -367,13 +370,11 @@ afterEach(() => {
   });
   cleanup();
   clearDraft(SESSION_A);
-  clearDraft(SESSION_B);
   makerChatStore.purgeSession(SESSION_A);
-  makerChatStore.purgeSession(SESSION_B);
   vi.unstubAllGlobals();
 });
 
-describe('CCAgentSessionView ArrowUp queued message edit', () => {
+describe('CCAgentSessionView queued message edit', () => {
   function queueEditableMessagesBeforeNonEditableOnes(): void {
     const q1 = makeQueued('q-1', 'First queued');
     const q2 = makeQueued('q-2', 'Second queued');
@@ -394,35 +395,12 @@ describe('CCAgentSessionView ArrowUp queued message edit', () => {
     ]);
   }
 
-  it('shows the edit shortcut only on the latest editable queued message', async () => {
-    queueEditableMessagesBeforeNonEditableOnes();
-    renderSession(SESSION_A);
-    await waitForTaskReady('Second queued');
-
-    const firstRow = document.querySelector('[data-pending-queue-message="q-1"]') as HTMLElement;
-    const firstTrigger = within(firstRow).getByRole('button', { name: /Queued/i });
-    fireEvent.pointerDown(firstTrigger, { button: 0, ctrlKey: false });
-    fireEvent.click(firstTrigger);
-    const firstEditItem = await screen.findByRole('menuitem', { name: /^Edit$/i });
-    expect(firstEditItem.getAttribute('aria-keyshortcuts')).toBeNull();
-    fireEvent.keyDown(firstEditItem, { key: 'Escape' });
-
-    const secondRow = document.querySelector('[data-pending-queue-message="q-2"]') as HTMLElement;
-    const secondTrigger = within(secondRow).getByRole('button', { name: /Queued/i });
-    fireEvent.pointerDown(secondTrigger, { button: 0, ctrlKey: false });
-    fireEvent.click(secondTrigger);
-    const secondEditItem = await screen.findByRole('menuitem', { name: /^Edit$/i });
-    expect(secondEditItem.getAttribute('aria-keyshortcuts')).toBe('ArrowUp');
-    expect(secondEditItem.textContent).toContain('↑');
-    fireEvent.keyDown(secondEditItem, { key: 'Escape' });
-  });
-
-  it('edits the latest editable queued message, skips non-editable trailing entries, and recovers after Escape', async () => {
+  it('opens a queued message from its menu, keeps it on ArrowUp, and restores the composer on Escape', async () => {
     queueEditableMessagesBeforeNonEditableOnes();
     renderSession(SESSION_A);
     const editor = await waitForTaskReady('Second queued');
 
-    pressArrowUp(editor);
+    await editFromMenu('q-2');
     await waitFor(() => {
       expect(setEditLockMock).toHaveBeenCalledWith(SESSION_A, 'q-2', true);
       expect(editor.textContent).toContain('Second queued');
@@ -437,49 +415,26 @@ describe('CCAgentSessionView ArrowUp queued message edit', () => {
       expect(setEditLockMock).toHaveBeenCalledWith(SESSION_A, 'q-2', false);
       expect(editor.textContent).toBe('');
     });
-
-    pressArrowUp(editor);
-    await waitFor(() => {
-      expect(setEditLockMock).toHaveBeenLastCalledWith(SESSION_A, 'q-2', true);
-      expect(editor.textContent).toContain('Second queued');
-    });
   });
 
-  it('falls back to sent history when queued items are steering, locked, or read-only', async () => {
-    const q1 = makeQueued('q-steer', 'Steering message');
-    projections.set(
-      SESSION_A,
-      makeProjection(SESSION_A, [q1], { steeringQueueClientIds: ['q-steer'] }),
-    );
-    messagesBySession.set(SESSION_A, [
-      {
-        id: 'm-1',
-        sessionId: SESSION_A,
-        clientId: 'hist-1',
-        role: 'user',
-        content: 'History fallback prompt',
-        createdAt: '2026-12-11T00:00:00Z',
-      },
-    ]);
-
+  it('browses sent history on ArrowUp even when a queued message is editable', async () => {
+    queueEditableMessagesBeforeNonEditableOnes();
     renderSession(SESSION_A);
-    const editor = await waitForTaskReady('History fallback prompt');
+    const editor = await waitForTaskReady('Earlier sent prompt');
 
     pressArrowUp(editor);
-    await waitFor(() => {
-      expect(editor.textContent).toContain('History fallback prompt');
-    });
+    await waitFor(() => expect(editor.textContent).toContain('Earlier sent prompt'));
     expect(setEditLockMock).not.toHaveBeenCalled();
   });
 
-  it('saves an edited queued message and allows pressing ArrowUp again from the restored empty composer', async () => {
+  it('saves an edited queued message and restores the empty composer', async () => {
     const q1 = makeQueued('q-save', 'Before edit');
     projections.set(SESSION_A, makeProjection(SESSION_A, [q1]));
 
     renderSession(SESSION_A);
     const editor = await waitForTaskReady('Before edit');
 
-    pressArrowUp(editor);
+    await editFromMenu('q-save');
     await waitFor(() => {
       expect(setEditLockMock).toHaveBeenCalledWith(SESSION_A, 'q-save', true);
       expect(editor.textContent).toContain('Before edit');
@@ -510,105 +465,5 @@ describe('CCAgentSessionView ArrowUp queued message edit', () => {
       expect(setEditLockMock).toHaveBeenLastCalledWith(SESSION_A, 'q-save', false);
       expect(editor.textContent).toBe('');
     });
-
-    pressArrowUp(editor);
-    await waitFor(() => {
-      expect(setEditLockMock).toHaveBeenLastCalledWith(SESSION_A, 'q-save', true);
-      expect(editor.textContent).toContain('After edit');
-    });
-  });
-
-  it('does not trigger queue edit when session is read-only or queue abort is pending', async () => {
-    projections.set(SESSION_A, makeProjection(SESSION_A, [makeQueued('q-ro', 'Queued read-only')]));
-
-    const view = renderSession(SESSION_A, { readOnly: true });
-    const roEditor = await waitForTaskReady('Queued read-only', document.body, '[contenteditable]');
-
-    pressArrowUp(roEditor);
-    expect(setEditLockMock).not.toHaveBeenCalled();
-    view.unmount();
-
-    makerChatStore.purgeSession(SESSION_A);
-    projections.set(
-      SESSION_A,
-      makeProjection(SESSION_A, [makeQueued('q-abort', 'Queued during abort')], { queueAbortPending: true }),
-    );
-    renderSession(SESSION_A);
-    const abortEditor = await waitForTaskReady('Queued during abort');
-
-    pressArrowUp(abortEditor);
-    expect(setEditLockMock).not.toHaveBeenCalled();
-  });
-
-  it('skips queued messages with pending remoteDelivery and edits the latest editable entry', async () => {
-    const editable = makeQueued('q-ok', 'Editable queued');
-    const waitingRemote = makeQueued('q-remote-wait', 'Waiting remote outbox', {
-      isPendingEnqueue: true,
-      remoteDelivery: { state: 'waiting' },
-    });
-    projections.set(SESSION_A, makeProjection(SESSION_A, [editable, waitingRemote]));
-
-    renderSession(SESSION_A);
-    const editor = await waitForTaskReady('Editable queued');
-
-    pressArrowUp(editor);
-    await waitFor(() => {
-      expect(setEditLockMock).toHaveBeenCalledWith(SESSION_A, 'q-ok', true);
-      expect(editor.textContent).toContain('Editable queued');
-    });
-  });
-
-  it('affects only the focused task in split-pane rendering', async () => {
-    projections.set(SESSION_A, makeProjection(SESSION_A, [makeQueued('q-a', 'Pane A queued')]));
-    projections.set(SESSION_B, makeProjection(SESSION_B, [makeQueued('q-b', 'Pane B queued')]));
-
-    render(
-      <ConfirmDialogProvider>
-        <WorktreeProvider>
-          <PrRefsProvider>
-            <Tooltip.Provider>
-              <FeatureSidebarSlotProvider isCollapsed={false}>
-                <MemoryRouter initialEntries={[`/cc-agent/${SESSION_A}`]}>
-                  <div data-testid="pane-a">
-                    <CCAgentSessionView
-                      sessionIdProp={SESSION_A}
-                      routeOwner
-                      navigationMode="route-owner"
-                      viewVisible
-                      chatRealtime
-                    />
-                  </div>
-                  <div data-testid="pane-b">
-                    <CCAgentSessionView
-                      sessionIdProp={SESSION_B}
-                      routeOwner={false}
-                      navigationMode="split-pane"
-                      disableAutofocus
-                      viewVisible
-                      chatRealtime
-                    />
-                  </div>
-                </MemoryRouter>
-              </FeatureSidebarSlotProvider>
-            </Tooltip.Provider>
-          </PrRefsProvider>
-        </WorktreeProvider>
-      </ConfirmDialogProvider>,
-    );
-
-    const paneA = screen.getByTestId('pane-a');
-    const paneB = screen.getByTestId('pane-b');
-    const [editorA, editorB] = await waitFor(
-      () => [getReadyEditor('Pane A queued', paneA), getReadyEditor('Pane B queued', paneB)],
-      { timeout: TASK_READY_TIMEOUT_MS },
-    );
-
-    pressArrowUp(editorA);
-    await waitFor(() => {
-      expect(setEditLockMock).toHaveBeenCalledWith(SESSION_A, 'q-a', true);
-      expect(editorA.textContent).toContain('Pane A queued');
-    });
-    expect(setEditLockMock).not.toHaveBeenCalledWith(SESSION_B, 'q-b', true);
-    expect(editorB.textContent).toBe('');
   });
 });

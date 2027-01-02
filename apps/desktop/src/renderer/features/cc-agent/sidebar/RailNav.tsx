@@ -33,6 +33,7 @@ import {
   type SidebarClickModifiers,
 } from '@/lib/sidebarNewWindowActivation';
 import { toast } from '@/lib/toast';
+import { useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 export { remoteLampOf } from './railActivity';
 
 const PREVIEW_WIDTH = 208;
@@ -179,13 +180,14 @@ export function RailNav({
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const restoredAwaitingQuestions = useRestoredAwaitingQuestions();
 
   const aggregateSessions = useCallback(
     (rows: readonly RailLampSession[]) => aggregateRailActivity(
       rows, runningSessionIds, notifications, attentionKinds, urgentSessionIds,
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 remoteLampOf 读到的整表内容
-    [runningSessionIds, notifications, attentionKinds, urgentSessionIds, remoteActivityRevision],
+    [runningSessionIds, notifications, attentionKinds, urgentSessionIds, remoteActivityRevision, restoredAwaitingQuestions],
   );
 
   const projectLampSessions = useMemo(

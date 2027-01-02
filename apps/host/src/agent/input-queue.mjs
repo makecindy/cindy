@@ -750,6 +750,8 @@ export function createInputQueue(deps) {
     const productTurn = createHostProductTurn({ getBoundSession: id => executor.boundSession(id),
       getOrcaTeam: () => deps.getOrca?.()?.team,
       isPeerCollabEnabled: () => deps.getOrca?.()?.peerCollabHub?.isEnabled() === true,
+      settlePluginTasks: (id, execution, inputClientIds) =>
+        pluginTaskLifecycle?.onSettled(id, execution, 'failed', undefined, inputClientIds),
       touchActivity: deps.touchSessionActivity, log });
     const modelGroupInputs = new WeakMap();
     const sshInputs = new WeakMap();
@@ -812,7 +814,7 @@ export function createInputQueue(deps) {
       getAutoResume: () => autoResume,
       productTurn,
       isAutoResumeHeld,
-      activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
+      activeInputClientIds: (id, vendorGeneration) => coordinator.getActiveInputClientIds(id, vendorGeneration),
       silentStopCoordinator: {
         hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
         noteHostTurnContinuation: (id, generation) => coordinator.noteHostTurnContinuation(id, generation),
@@ -911,8 +913,8 @@ export function createInputQueue(deps) {
         }
       },
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
-      onPluginTerminal: (id, execution, event, error, outputId) =>
-        pluginTaskLifecycle?.onSettled(id, execution, pluginTaskOutcome(event, error), outputId),
+      onPluginTerminal: (id, execution, event, error, outputId, inputClientIds) =>
+        pluginTaskLifecycle?.onSettled(id, execution, pluginTaskOutcome(event, error), outputId, inputClientIds),
       onTerminal: (id, type, error, meta, direct, handedOver, terminal) => {
         if (terminal && resumeOrigins.get(id) !== terminal.activeInputClientId) finishGroupInput(terminal);
         if (direct || handedOver) coordinator.wakeSession(id, 'host-turn-settled');
@@ -3252,7 +3254,7 @@ export function createInputQueue(deps) {
       },
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
-      activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
+      activeInputClientIds: (id, vendorGeneration) => coordinator.getActiveInputClientIds(id, vendorGeneration),
       isActiveInputAccountScoped: id => !isSharedGuestTurnActive(id) && coordinator.isActiveInputAccountScoped(id),
       hasQueuedWorkerUserInput: id => coordinator.hasQueuedWorkerUserInput(id),
       async inputDelivery(id, deliveryClientIds, supportsUnsentInputs) {

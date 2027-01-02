@@ -14,6 +14,10 @@ export class LocalNetworkReminderState {
     this.controlAt = this.deps.now();
   }
 
+  controlDisabled(): void {
+    this.controlAt = null;
+  }
+
   relayOnly(deviceIds: readonly string[]): boolean {
     const next = [...new Set(deviceIds)].sort();
     const added = next.some((id) => !this.relay.includes(id));

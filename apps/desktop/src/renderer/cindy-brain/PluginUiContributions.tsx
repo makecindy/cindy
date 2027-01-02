@@ -567,7 +567,8 @@ function InlineComposerActionButton({ entry, active, disabled, title, controlTit
     aria-busy={running}
     onMouseDown={event => { if (event.button === 0 && scope.editor.isFocused) event.preventDefault(); }}
     onClick={event => scope.open(entry, key, title, event.currentTarget)}>
-    {running && (!header || iconOnly) ? <Spinner size={header ? 14 : 16} /> : label}
+    {running && <Spinner size={header ? 14 : 16} aria-hidden="true" />}
+    {(!running || header && !iconOnly) && label}
   </Button>;
   return <Tip text={header ? controlTitle : title} contentClassName={header ? HEADER_TOOLTIP_CLASS : undefined}>{button}</Tip>;
 }

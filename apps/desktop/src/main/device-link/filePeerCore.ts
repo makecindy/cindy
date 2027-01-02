@@ -1660,7 +1660,7 @@ async function receivePeerFile(
     }
     if (signal?.aborted || !isCurrent())
       throw new Error('FILE_PEER_CANCELLED');
-    if (resume?.staged && (yielded || isInterruptedFileRead(error) || out.sessionClosed) && streamTransport(peer)) {
+    if (resume?.staged && (yielded || isInterruptedFileRead(error) || out.sessionClosed) && out.stream) {
       log.debug(`download paused peer=${short(peer)} received=${resume.staged.received}/${resume.staged.source.size} yielded=${yielded}`);
       return null;
     }

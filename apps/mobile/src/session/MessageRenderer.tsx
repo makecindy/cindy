@@ -509,6 +509,7 @@ import {
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
   DEFAULT_TURN_TOP_PADDING_PX,
   doesMobileReplyOverflowViewport,
+  estimateMobileEntryRowHeight,
   evaluateMessageWindowUpdate,
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
@@ -534,6 +535,7 @@ import {
   mobileMessageListEffectiveContentHeight,
   parseMobileFollowLatestRequest,
   resolveMobileNearBottomOnScroll,
+  seekMobileMessageListEnd,
   shouldAnimateMobileFocusScroll,
   shouldAutoLoadEarlier,
   shouldAnchorTurnToQuestion,
@@ -646,7 +648,6 @@ const noReadingPositionSubscription = () => () => {};
 const MOBILE_PROGRAMMATIC_SCROLL_SETTLE_MS = 1000;
 const MOBILE_PROGRAMMATIC_ANIMATED_SCROLL_SETTLE_MS = 1400;
 const MAX_INITIAL_HISTORY_AUTOFILL_PAGES = 3;
-const MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE = 100;
 const MOBILE_HISTORY_ANCHOR_VERIFY_MAX_FRAMES = 180;
 const MOBILE_HISTORY_ANCHOR_VERIFY_MAX_MS = 3000;
 const MOBILE_HISTORY_ANCHOR_STABLE_FRAMES = 2;
@@ -965,6 +966,7 @@ export function MessageRenderer(incomingProps: {
   topOverlayHeight?: number;
   focusedItemKey?: string | null;
   focusedRequestKey?: number | string | null;
+  opensAtMessage?: boolean;
   followLatestRequestKey?: number | string | null;
   detachedReading?: boolean;
   detachedReadingPosition?: {
@@ -983,6 +985,7 @@ export function MessageRenderer(incomingProps: {
   emptyTestID?: string;
   emptyMessage?: string;
   queueFooter?: ReactNode;
+  inlineFeedbackInteraction?: boolean;
   hasPendingInteraction?: boolean;
   onUserScrollBegin?: () => void;
   scrollResetKey?: string;
@@ -1097,7 +1100,9 @@ export function MessageRenderer(incomingProps: {
   loadingEarlier,
   loadEarlierProgressKey,
   focusedRequestKey,
+  opensAtMessage = false,
   queueFooter,
+  inlineFeedbackInteraction,
   hasPendingInteraction = false,
   onUserScrollBegin,
   scrollResetKey,
@@ -1187,6 +1192,7 @@ export function MessageRenderer(incomingProps: {
   const listMetricsRef = useRef<LegendListMetrics>({ footerSize: 0, headerSize: 0 });
   const listTopPaddingRef = useRef(0);
   const listBottomPaddingRef = useRef(0);
+  const opensAwayFromEndRef = useRef(false);
   const shareableMessageViewsRef = useRef(new Map<string, ViewInstance>());
   const windowDimensions = usePaneViewport();
   const paneEdge = useSettledPaneEdge();
@@ -1793,7 +1799,8 @@ export function MessageRenderer(incomingProps: {
         },
         seekEnd: (animated) => {
           markProgrammaticScroll(animated);
-          return listRef.current?.scrollToEnd({ animated });
+          if (opensAwayFromEndRef.current) return listRef.current?.scrollToEnd({ animated });
+          return seekMobileMessageListEnd(listRef.current, animated, listBottomPaddingRef.current);
         },
         correctOffset: (offset) => {
           markProgrammaticScroll(false);
@@ -4271,9 +4278,15 @@ export function MessageRenderer(incomingProps: {
   ]);
 
   const handleListMetricsChange = useCallback((metrics: LegendListMetrics) => {
+    const previousFooterSize = listMetricsRef.current.footerSize;
     listMetricsRef.current = metrics;
     reconcileReopeningAnchor();
-    if (!readingOlderRef.current) return;
+    if (!readingOlderRef.current) {
+      if (metrics.footerSize !== previousFooterSize) {
+        getTailFollower().contentChanged();
+      }
+      return;
+    }
     const transaction = historyPrependTransactionRef.current;
     if (!transaction) return;
     if (
@@ -4283,7 +4296,7 @@ export function MessageRenderer(incomingProps: {
     ) {
       scheduleHistoryAnchorRestore(transaction.generation);
     }
-  }, [reconcileReopeningAnchor, scheduleHistoryAnchorRestore]);
+  }, [getTailFollower, reconcileReopeningAnchor, scheduleHistoryAnchorRestore]);
 
   const holdForOpenDisclosure = useCallback(() => {
     if (nearBottomRef.current) disclosureFollowSuspendedRef.current = true;
@@ -4493,6 +4506,16 @@ export function MessageRenderer(incomingProps: {
     seekCompanionFirstUnread,
   ]);
 
+  const hasListRows = listData.length > 0;
+  const opensAwayFromEnd = useMemo(() => Boolean(
+    opensAtMessage || focusedItemKeyRef.current || bookmarkHydrating || shouldRestoreSavedPosition
+    || (companion && companionEntry && (companionEntry.readAt === undefined
+      || findFirstUnreadCompanionReplyIndex(listDataRef.current, companionEntry.readAt) >= 0)),
+  ), [historyViewportKey, hasListRows]);
+  opensAwayFromEndRef.current = opensAwayFromEnd;
+  const entryRowHeight = useMemo(
+    () => estimateMobileEntryRowHeight(opensAwayFromEnd ? [] : listDataRef.current), [historyViewportKey, hasListRows],
+  );
   useLayoutEffect(() => {
     if (initialAnchorDoneRef.current) return;
     if (!historyPositioning) return;
@@ -5051,7 +5074,7 @@ export function MessageRenderer(incomingProps: {
         alwaysRender={isAwayFromBottom && disclosureFollowSuspendedRef.current && disclosureResizePendingRef.current.size > 0
           ? { ...alwaysRender, bottom: DISCLOSURE_TAIL_ROWS } : alwaysRender}
         viewabilityConfigCallbackPairs={tableDocuments.viewability}
-        estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
+        estimatedItemSize={entryRowHeight}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         alignItemsAtEnd={bottomAligned}
         maintainScrollAtEnd={false}
@@ -5061,7 +5084,7 @@ export function MessageRenderer(incomingProps: {
         contentContainerStyle={[
           styles.messages,
           bottomAligned ? styles.messagesNativelyAtEnd : styles.messagesWithRoot,
-          conversationHeader ? styles.messagesBelowOriginal : undefined,
+          conversationHeader || inlineFeedbackInteraction ? styles.messagesMeasuredByContent : undefined,
           { paddingBottom: bottomPadding, paddingTop: topPadding },
           viewportLayout.wideViewport && styles.messagesWide,
           viewportLayout.wideViewport && { maxWidth: viewportLayout.contentMaxWidth },
@@ -12209,7 +12232,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   messageListScroller: Platform.OS === 'android' ? { flex: 1, overflow: 'visible' } : { flex: 1 },
   jumpAnchor: { bottom: 0, position: 'absolute', top: 0, width: '100%' },
   messagesWithRoot: { justifyContent: 'flex-start' },
-  messagesBelowOriginal: Platform.OS === 'android' ? { position: 'absolute', width: '100%', minHeight: '100%' } : {},
+  messagesMeasuredByContent: Platform.OS === 'android' ? { position: 'absolute', width: '100%', minHeight: '100%' } : {},
   messagesAtEnd: { marginTop: Platform.OS === 'android' ? 'auto' : undefined },
   messagesNativelyAtEnd: { minHeight: Platform.OS === 'android' ? 0 : undefined },
   messages: {

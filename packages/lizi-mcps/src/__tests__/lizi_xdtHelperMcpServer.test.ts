@@ -2383,7 +2383,13 @@ it('keeps the control directory compact and reports gaps and invalid continuatio
     expect((root.domains as unknown[]).length).toBe(13);
     expect(JSON.stringify(root).length).toBeLessThan(2500);
     expect(await read({ key: 'mobile.preferences' })).toMatchObject({ control: { availability: 'not_exposed', operations: [] } });
-    expect(await read({ key: 'teammates.profile' })).toMatchObject({ control: { availability: 'unavailable_in_context', operations: [] } });
+    const buddySettings = await read({ toolQuery: '伙伴性格与工作规则' });
+    expect((buddySettings.items as Array<{ key: string }>)[0]?.key).toBe('teammates.profile');
+    expect(await read({ key: 'teammates.profile' })).toMatchObject({ control: {
+      availability: 'unavailable_in_context', operations: [], notes: expect.stringMatching(
+        /桌面端：.*右上角「设置」→「性格与说话习惯」。iOS \/ Android：.*「伙伴设置」→「资料与性格」.*鸿蒙端.*没有直接编辑 AGENTS\.md.*勿提供应用级「个性化」链接/,
+      ),
+    } });
     expect(await read({ key: 'native.set_current_session_title' })).toMatchObject({ control: { operations: [expect.objectContaining({ name: 'set_current_session_title' })] } });
     const entries = await client.listTools();
     expect(entries.tools.find(tool => tool.name === 'list_tools')?.description).not.toContain('send_to_session');

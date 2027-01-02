@@ -46,7 +46,9 @@ vi.mock('../../logger.js', () => ({
 }));
 
 import { AppConnection } from '../../mcp-apps/connection.js';
-import { desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcpOAuth.desktop.js';
+import { getCustomMcpServer } from '../../maker-host/custom-mcp-store.desktop.js';
+import { McpToolSchemaError } from '../../../shared/customMcp.js';
+import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcpOAuth.desktop.js';
 
 afterEach(() => {
   setMcpOAuthReloginListener(undefined);
@@ -54,6 +56,27 @@ afterEach(() => {
   state.secrets.clear();
   state.failRead = false;
   state.failWrite = false;
+  state.log.warn.mockClear();
+  vi.restoreAllMocks();
+});
+
+it('keeps discovery schema failures distinct from authorization failures', async () => {
+  const config = { id: 'tools', name: 'Tools', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };
+  vi.mocked(getCustomMcpServer).mockResolvedValue(config);
+  desktopMcpOAuth(config)!.write('fixture grant');
+  const authorize = vi.spyOn(AppConnection.prototype, 'authorize').mockResolvedValue(undefined);
+  const schemaError = new McpToolSchemaError();
+  const tools = vi.spyOn(AppConnection.prototype, 'tools').mockRejectedValue(schemaError);
+
+  await expect(authorizeMcp(config)).rejects.toBe(schemaError);
+  expect(desktopMcpOAuth(config)?.state()).toBe('connected');
+  expect(tools).toHaveBeenCalledOnce();
+  expect(state.log.warn.mock.calls).toEqual([['tools/list MCP_TOOL_SCHEMA_INVALID']]);
+
+  authorize.mockRejectedValueOnce(new Error('authorization challenge failed'));
+  await expect(authorizeMcp(config)).rejects.toThrow('MCP_OAUTH_FAILED');
+  expect(tools).toHaveBeenCalledOnce();
+  expect(state.log.warn).toHaveBeenLastCalledWith('MCP_OAUTH_FAILED');
 });
 
 function grant(origin: string, tokens: { access_token?: string; refresh_token?: string } = {}) {
