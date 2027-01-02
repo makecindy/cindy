@@ -575,10 +575,20 @@ export function removeRemoteSessionActivityEntry(
 
 export function removeRemoteSessionActivityForDevice(deviceId: string): void {
   suppressedByDevice.delete(deviceId);
+  clearDisconnectedRemoteSessionActivityForDevice(deviceId);
+}
+
+export function clearDisconnectedRemoteSessionActivityForDevice(deviceId: string): void {
   liveGenerations.delete(deviceId);
   dropRemoteErrorExpiriesForDevice(deviceId);
   deleteRemoteRunningActivityForDevice(deviceId);
   if (activityByDevice.delete(deviceId)) emit(deviceId);
+}
+
+export function clearDisconnectedRemoteSessionActivity(matchesDevice: (deviceId: string) => boolean): void {
+  for (const deviceId of new Set([...activityByDevice.keys(), ...liveGenerations.keys()])) {
+    if (matchesDevice(deviceId)) clearDisconnectedRemoteSessionActivityForDevice(deviceId);
+  }
 }
 
 export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) => boolean): void {

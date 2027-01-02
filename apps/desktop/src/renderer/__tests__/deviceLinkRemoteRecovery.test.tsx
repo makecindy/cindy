@@ -50,7 +50,12 @@ import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
 import { clearCachedDevice, readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
-import { registerActiveViewedSession, registerViewedSessionSource } from '@/lib/sessionAttentionStore';
+import {
+  clearSystemSessionAttention,
+  hasPendingRemoteReceiptRetry,
+  registerActiveViewedSession,
+  registerViewedSessionSource,
+} from '@/lib/sessionAttentionStore';
 import { useSelectedMachinePlaceholder } from '@/features/device-link/useMachineSwitcher';
 import {
   MACHINE_ALL,
@@ -1172,6 +1177,81 @@ describe('wake-from-sleep recovery', () => {
       await vi.advanceTimersByTimeAsync(ms);
     });
   };
+
+  it.each(['peer offline', 'relay reconnect timeout', 'relay offline'] as const)(
+    'keeps a read completion receipt through %s without keeping the running lamp',
+    async (disconnect) => {
+      const running = { sessionId: 'running-task', phase: 'running' };
+      const completed = {
+        sessionId: `read-task-${disconnect}`,
+        phase: 'completed',
+        attention: true,
+        completionToken: 'read-token',
+      };
+      const receiptChannel = 'notification:clear-session-attention';
+      let rejectReceipt = true;
+      invoke.mockImplementation(async (peer, channel) => {
+        if (channel === receiptChannel && rejectReceipt) {
+          throw new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] target is unresponsive');
+        }
+        if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+        if (peer === 'slow' && channel === 'local-db:sessions:list') {
+          return [running, completed].map(({ sessionId: id }) => ({
+            id,
+            title: id,
+            workingDir: null,
+            model: 'gpt-x',
+            status: 'active',
+            agentKind: 'codex',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          }));
+        }
+        return [];
+      });
+
+      renderHook(() => useDeviceLinkRemoteProjects());
+      await settle();
+      const receiptCalls = () => invoke.mock.calls.filter(([, channel]) => channel === receiptChannel);
+      const expectRead = () => expect(remoteLampOf(completed.sessionId, 'slow')).toBeNull();
+      applyRemoteSessionActivity('slow', running);
+      applyRemoteSessionActivity('slow', completed);
+      expect(remoteLampOf(running.sessionId, 'slow')?.running).toBe(true);
+      expect(remoteLampOf(completed.sessionId, 'slow')?.tone).toBe('done');
+      clearSystemSessionAttention(completed.sessionId, 'explicit', 'slow');
+      await settle();
+      expect(receiptCalls()).toHaveLength(1);
+      expect(hasPendingRemoteReceiptRetry('slow')).toBe(true);
+      expectRead();
+
+      if (disconnect === 'peer offline') {
+        act(() => listeners.onPresenceChanged({ ...peers[0], deviceName: 'slow', online: false }));
+      } else {
+        act(() => listeners.onStatusChanged({ status: disconnect === 'relay offline' ? 'offline' : 'connecting' }));
+        if (disconnect === 'relay reconnect timeout') await advance(20_000);
+      }
+      expect(remoteLampOf(running.sessionId, 'slow')).toBeNull();
+
+      rejectReceipt = false;
+      act(() => {
+        if (disconnect === 'peer offline') {
+          listeners.onPresenceChanged({ ...peers[0], deviceName: 'slow' });
+        } else {
+          listeners.onStatusChanged({ status: 'online' });
+        }
+        applyRemoteSessionActivity('slow', completed);
+      });
+      expectRead();
+      expect(hasPendingRemoteReceiptRetry('slow')).toBe(true);
+      await settle();
+      const receipt = ['slow', receiptChannel, [completed.sessionId, 'explicit', completed.completionToken]];
+      expect(receiptCalls()).toEqual([receipt, receipt]);
+      expect(hasPendingRemoteReceiptRetry('slow')).toBe(false);
+      expectRead();
+      applyRemoteSessionActivity('slow', running);
+      expect(remoteLampOf(running.sessionId, 'slow')?.running).toBe(true);
+    },
+  );
 
   it('a stale directory reporting a reachable device offline does not strand it after wake', async () => {
     renderHook(() => useDeviceLinkRemoteProjects());

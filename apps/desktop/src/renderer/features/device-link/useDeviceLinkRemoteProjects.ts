@@ -35,6 +35,8 @@ import {
   type RemoteSessionStatus,
 } from './remoteProjectsStore';
 import {
+  clearDisconnectedRemoteSessionActivity,
+  clearDisconnectedRemoteSessionActivityForDevice,
   clearRemoteSessionActivity,
   removeRemoteSessionActivityForDevice,
 } from './remoteSessionActivityStore';
@@ -491,11 +493,11 @@ export function useDeviceLinkRemoteProjects(
       !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId);
     const markPeerDisconnected = (deviceId: string): void => {
       remoteProjectsStore.markDeviceDisconnected(deviceId);
-      if (usesOnlyPrimaryRelay(deviceId)) removeRemoteSessionActivityForDevice(deviceId);
+      if (usesOnlyPrimaryRelay(deviceId)) clearDisconnectedRemoteSessionActivityForDevice(deviceId);
     };
     const markRelayPeersDisconnected = (): void => {
       remoteProjectsStore.markAllDisconnected(usesOnlyPrimaryRelay);
-      clearRemoteSessionActivity(usesOnlyPrimaryRelay);
+      clearDisconnectedRemoteSessionActivity(usesOnlyPrimaryRelay);
     };
     let linkStatusPushSeen = false;
     let connectingGraceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1739,7 +1741,7 @@ export function useDeviceLinkRemoteProjects(
           if (!isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId)) remoteProjectAliases.remove(deviceId);
         }
         cancelSessionListPersist();
-        clearRemoteSessionActivity(usesOnlyPrimaryRelay);
+        clearDisconnectedRemoteSessionActivity(usesOnlyPrimaryRelay);
         if (p.status === 'stopped') {
           stoppedGeneration += 1;
           invalidateModelCatalogTransportProbe();
