@@ -2,6 +2,9 @@ import * as typingAccountBoundary from '../../accountBoundary';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -5531,6 +5534,62 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
 
     expect(first.send).toHaveBeenCalledTimes(1);
     expect(second.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('frees tasks closed outside the channel after the channel has wired a task', async () => {
+    const agent = {
+      kind: 'claude-code', capabilities: {},
+      startSession: async () => {
+        let end!: () => void;
+        const ended = new Promise<void>(resolve => { end = resolve; });
+        return {
+          id: 'runtime', agentKind: 'claude-code', model: 'm',
+          send: async () => {}, close: async () => { end(); },
+          isTurnRunning: () => false, setInteractionResolver() {},
+          async *events() { await ended; yield* [] as AgentEvent[]; },
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent;
+    const storage = {
+      get: async () => null, create: async (meta: object) => ({ ...meta, createdAt: 1, updatedAt: 1 }),
+      update: async () => {}, list: async () => [], delete: async () => {},
+    } as unknown as SessionStorage;
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const maker = new Maker({ agents: { 'claude-code': agent }, storage, logger });
+    v8.setFlagsFromString('--expose-gc');
+    const collect = vm.runInNewContext('gc') as () => void;
+    v8.setFlagsFromString('--no-expose-gc');
+    const NativeWeakRef = WeakRef;
+    const closed: WeakRef<object>[] = [];
+    const bookkeeping: WeakRef<object>[] = [];
+    const alive = (refs: WeakRef<object>[]) => refs.filter(ref => ref.deref()).length;
+    mocks.getMaker.mockReturnValue(maker);
+    try {
+      await runDefaultTurn();
+      const wired = maker.getSession('feishu-session');
+      expect(getRunner().getMakerSessionById('feishu-session')).toBe(wired);
+      vi.stubGlobal('WeakRef', class<T extends WeakKey> extends NativeWeakRef<T> {
+        constructor(target: T) { super(target); bookkeeping.push(new NativeWeakRef(this)); }
+      });
+      for (let index = 0; index < 20; index += 1) {
+        const id = `unrelated-${index}`;
+        closed.push(new NativeWeakRef(await maker.createSession({
+          id, agentKind: 'claude-code', workingDir: '/repo', model: 'm',
+        })));
+        await maker.closeSession(id);
+      }
+      for (let round = 0; round < 20 && alive([...closed, ...bookkeeping]) > 0; round += 1) {
+        await nextTurn();
+        collect();
+      }
+      expect(closed).toHaveLength(20);
+      expect({ tasks: alive(closed), bookkeeping: alive(bookkeeping) }).toEqual({ tasks: 0, bookkeeping: 0 });
+      expect(getRunner().getMakerSessionById('feishu-session')).toBe(wired);
+    } finally {
+      vi.unstubAllGlobals();
+      await getRunner().disposeAllSessions();
+      await maker.closeSession('feishu-session');
+    }
   });
 
   it('allows Claude Code IM sessions explicitly routed to an authenticated Anthropic provider without XD key', async () => {
