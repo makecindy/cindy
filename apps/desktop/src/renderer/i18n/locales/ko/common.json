@@ -31376,6 +31376,7 @@
     "payloadTooLarge": "원격 플러그인 응답이 전송 제한(2 MiB)을 초과했습니다. 범위를 줄이거나 대상 컴퓨터에서 직접 실행하세요.",
     "busyGlobal": "대상 컴퓨터의 동시 원격 플러그인 호출 한도에 도달했습니다. 잠시 후 다시 시도하세요.",
     "busyPerCaller": "이 기기에서 대상 컴퓨터로의 동시 호출 한도에 도달했습니다. 이전 호출이 끝날 때까지 기다리세요.",
+    "receiptEvicted": "This call already finished, but its result was evicted from the cache and will not be run again. This does not mean the call failed: check on the plugin’s computer whether the action took effect before retrying, to avoid duplicate writes.",
     "cancelled": "원격 플러그인 호출이 취소되었습니다.",
     "cancelledBeforeSend": "원격 플러그인 호출이 전송 전에 취소되었습니다.",
     "cancelledAfterSend": "전송 승인 또는 전송 이후 취소되어 결과를 확인할 수 없습니다. 쓰기 작업은 실제 상태를 먼저 확인하세요.",

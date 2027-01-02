@@ -2705,10 +2705,21 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     notifyChanged: () => broadcastSshDeviceHostsChanged(),
   });
   createDesktopWebTunnelTarget((deviceId) => hasDirectDesktopFilePath(deviceId));
+  let lastRemotePluginDisabledControl = new Set<string>(readDeviceLinkSettings().disabledControlDeviceIds);
   const stopSshAccessSettingsWatch = onDeviceLinkSettingChanged(() => {
     refreshRemoteStatus();
     sshAccessTarget?.settingsChanged();
     sshAccessController?.settingsChanged();
+    const nextDisabled = new Set(readDeviceLinkSettings().disabledControlDeviceIds);
+    for (const id of nextDisabled) {
+      if (!lastRemotePluginDisabledControl.has(id)) remotePluginCallService.onPeerControlDisabled(id);
+    }
+    for (const id of lastRemotePluginDisabledControl) {
+      if (!nextDisabled.has(id) && isRemotePluginPeerBaseEligible(id)) {
+        remotePluginCallService.onPeerOnline(id);
+      }
+    }
+    lastRemotePluginDisabledControl = nextDisabled;
   });
   onQuit('ssh-access-target', () => {
     stopSshAccessSettingsWatch();

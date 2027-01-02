@@ -2487,4 +2487,110 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
     await inFlightPublish;
     expect(pushedSnapshots).toHaveLength(2);
   });
+
+  it('drops oldest receipt bodies on byte pressure but keeps dedupe so the same callId never re-executes', async () => {
+    let nowMs = 1_000;
+    const executed: string[] = [];
+    const sent: Array<{ callId: string; ok: boolean; errorCode?: string }> = [];
+    const manager = new RemotePluginCallManager({
+      execute: async (_caller, req) => {
+        executed.push(req.callId);
+        return { ok: true, result: { blob: 'x'.repeat(2_000), id: req.callId } };
+      },
+      sendReceipt: (_caller, frame) => {
+        sent.push({
+          callId: frame.callId,
+          ok: frame.response.ok,
+          ...(frame.response.ok ? {} : { errorCode: frame.response.errorCode }),
+        });
+      },
+      now: () => nowMs,
+      maxReceiptCacheBytes: 5_000,
+    });
+
+    for (const callId of ['c-1', 'c-2', 'c-3']) {
+      nowMs += 10;
+      const submit = manager.submit('dev-caller', {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        op: 'call-submit',
+        callId,
+        ghostId: 'feishu',
+        namespace: null,
+        tool: 'read',
+        args: {},
+        expectedApprovalToken: 'approved:rev-1',
+      });
+      expect(submit.ok).toBe(true);
+      await new Promise((r) => setImmediate(r));
+    }
+
+    expect(manager.getStatus('dev-caller', 'c-1')).toMatchObject({
+      ok: true,
+      state: 'done',
+      response: { ok: false, errorCode: 'RECEIPT_EVICTED' },
+    });
+    expect(manager.getStatus('dev-caller', 'c-2')).toMatchObject({ ok: true, state: 'done', response: { ok: true } });
+    expect(manager.getStatus('dev-caller', 'c-3')).toMatchObject({ ok: true, state: 'done', response: { ok: true } });
+
+    const resubmit = manager.submit('dev-caller', {
+      version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+      op: 'call-submit',
+      callId: 'c-1',
+      ghostId: 'feishu',
+      namespace: null,
+      tool: 'read',
+      args: {},
+      expectedApprovalToken: 'approved:rev-1',
+    });
+    expect(resubmit).toMatchObject({ ok: true, accepted: true, deduped: true });
+    await new Promise((r) => setImmediate(r));
+    expect(executed).toEqual(['c-1', 'c-2', 'c-3']);
+    expect(sent.at(-1)).toEqual({ callId: 'c-1', ok: false, errorCode: 'RECEIPT_EVICTED' });
+
+    manager.cancelForCaller('dev-caller', { clearReceipts: true });
+    expect(manager.getStatus('dev-caller', 'c-1')).toEqual({ ok: true, state: 'not_found' });
+  });
+
+  it('hides cached catalog entries immediately when a peer becomes ineligible for control', async () => {
+    let peerEligible = true;
+    const svc = createRemotePluginCallService({
+      isPeerEligible: (peerId) => peerId === 'dev-target' && peerEligible,
+      canAcceptInboundFrom: () => true,
+      listOnlinePeerIds: () => ['dev-target'],
+      sendPush: () => {},
+      invokePeer: async () => ({ ok: false }),
+      listLocalReadyPlugins: async () => [],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'INTERNAL', message: 'unused' }),
+    });
+
+    svc.handshake.probe('dev-target');
+    const pendingNonce = (svc.handshake as unknown as { pending: Map<string, { nonce: string }> }).pending.get('dev-target')?.nonce;
+    expect(pendingNonce).toBeTruthy();
+    svc.handshake.receive('dev-target', { version: 1, kind: 'authorized', nonce: pendingNonce! });
+    svc.catalogStore.applySnapshot('dev-target', {
+      version: 1,
+      kind: 'snapshot',
+      deviceName: 'Target',
+      catalogVersion: 'cat-1',
+      revocationEpoch: 1,
+      plugins: [{
+        ghostId: 'feishu',
+        namespace: null,
+        name: '飞书',
+        catalogVersion: 'cat-1',
+        approvalToken: 'approved:rev-1',
+      }],
+    });
+
+    expect((await svc.listRemotePlugins()).entries).toHaveLength(1);
+    expect((await svc.searchRemotePlugins('飞书')).entries).toHaveLength(1);
+    expect(svc.findMatchingRemotePlugins('feishu', null)).toHaveLength(1);
+
+    peerEligible = false;
+
+    expect((await svc.listRemotePlugins()).entries).toHaveLength(0);
+    expect((await svc.searchRemotePlugins('飞书')).entries).toHaveLength(0);
+    expect(svc.findMatchingRemotePlugins('feishu', null)).toHaveLength(0);
+  });
 });
