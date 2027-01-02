@@ -694,7 +694,7 @@ function ImageLightboxContent({
     setIsAnnotating(false);
     drawingPointerIdRef.current = null;
     editor.reset(editableItemStrokes(galleryItems[index], failedAnnotationSourcesRef.current));
-    setNaturalSize(null);
+    setNaturalSize((size) => (size?.src === currentSrc ? size : null));
   }, [index, resetViewport]);
 
   useEffect(() => {
