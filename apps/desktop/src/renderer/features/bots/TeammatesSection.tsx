@@ -1,3 +1,4 @@
+import { useTeammateOrder } from './useTeammateOrder';
 import { companionDragProps } from './companionDragProps';
 import { partnerTaskDoneVisitRoute } from './PartnerTaskDoneVisit';
 import { createLogger } from '@/lib/logger';
@@ -96,7 +97,7 @@ import { useStableCallback } from '@/hooks/useStableCallback';
 import { useAgentIslandActivitiesFor } from '@/state/agentIslandActivity';
 import { setRemoteBotPinned, useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
 import { companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
-import { cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
+import { cloudCompanionAt, cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
 import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -801,35 +802,49 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [groups, visibleGroups, railCollapsed]);
-  const visibleChats = [
+  const chatOrderIdentity = (bot: (typeof visibleBots)[number]) => {
+    if (cindyOptions.some(option => option.bot === bot)) return { orderKey: 'cindy' };
+    const device = 'deviceId' in bot ? bot.deviceId : null;
+    const botKey = JSON.stringify(['bot', device, bot.id]);
+    const orderDevice = device ?? cloud.selfDeviceId;
+    const actor = cloudCompanionAt(cloud, orderDevice ?? undefined, bot.id);
+    if (!actor?.id || cloud.actors.some(other => other !== actor &&
+      (other.id === actor.id || other.externalId === bot.id))) return { orderKey: botKey, botKey, orderDevice };
+    return { orderKey: JSON.stringify(['actor', actor.id]), botKey, orderDevice };
+  };
+  const automaticChats = [
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
+      ...chatOrderIdentity(bot),
+      pinUnknown: 'deviceId' in bot && bot.pinned === undefined,
       pinned: 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt),
       pinnedAt: bot.pinnedAt ?? 0,
       pinTieKey: 'deviceId' in bot ? remoteBotKey(bot) : bot.id,
       activityAt: chatActivityAt(bot) })),
     ...visibleGroups.map(group => {
       const groupPinnedAt = pinnedGroups[group.id] ?? 0;
-      return { kind: 'group' as const, group, pinned: groupPinnedAt > 0,
+      return { kind: 'group' as const, group, orderKey: JSON.stringify(['group', group.id]), pinned: groupPinnedAt > 0,
         pinnedAt: groupPinnedAt,
         pinTieKey: group.id,
         activityAt: botGroupActivityAt(group) };
     }),
-    ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, pinned: cindyOptions.some(({ bot }) => 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt)),
+    ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, orderKey: 'cindy', pinned: cindyOptions.some(({ bot }) => 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt)),
       pinnedAt: 0,
       pinTieKey: 'cindy-devices',
       activityAt: Math.max(...cindyOptions.map(option => chatActivityAt(option.bot))) }] : []),
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.activityAt - a.activityAt);
 
-  const datedPins = visibleChats
+  const datedPins = automaticChats
     .filter(entry => entry.pinnedAt > 0)
     .sort((a, b) => b.pinnedAt - a.pinnedAt || a.pinTieKey.localeCompare(b.pinTieKey) || a.kind.localeCompare(b.kind));
   let nextDatedPin = 0;
-  visibleChats.forEach((entry, index) => {
+  automaticChats.forEach((entry, index) => {
     if (entry.pinnedAt > 0) {
-      visibleChats[index] = datedPins[nextDatedPin++]!;
+      automaticChats[index] = datedPins[nextDatedPin++]!;
     }
   });
 
+  const teammateOrder = useTeammateOrder(dataOwnerId, automaticChats);
+  const visibleChats = teammateOrder.rows;
   const hasPinnedVisibleChat = visibleChats.some((entry) => entry.pinned);
   useEffect(() => {
     if (!dataOwnerId || !profilesLoaded || !hasPinnedVisibleChat) return;
@@ -1774,6 +1789,10 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     </div>
   ) : null;
 
+  const renderOrderedChatRow = (entry: (typeof visibleChats)[number]) => (
+    <div key={entry.orderKey} {...teammateOrder.props(entry)}>{renderChatRow(entry)}</div>
+  );
+
   const renderChatRow = (entry: (typeof visibleChats)[number]) => {
     if (entry.kind === 'group') return renderGroupRow(entry.group);
     if (entry.kind === 'cindy') {
@@ -2330,6 +2349,11 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                   </DropdownMenuCheckboxItem>
                 </>
               ) : null}
+              {teammateOrder.manual && (
+                <DropdownMenuItem onSelect={teammateOrder.reset}>
+                  {t('bots.list.restoreAutoOrder')}
+                </DropdownMenuItem>
+              )}
               {canRecoverGroups && (
                 <>
                   <DropdownMenuSeparator />
@@ -2551,7 +2575,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
           ) : null
         ) : (
           <div className="flex flex-col gap-0.5">
-            {displayedChats.map(renderChatRow)}
+            {displayedChats.map(renderOrderedChatRow)}
             {!collapsed && visibleChats.length > (showAllChats ? CHAT_PREVIEW_LIMIT : previewChats.length) ? (
               <button
                 type="button"
@@ -2633,7 +2657,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
           <RailPanelBody>
             {rosterLoading}
             {profileLoadState === 'error' ? <BotRosterLoadError /> : null}
-            {visibleChats.map(renderChatRow)}
+            {visibleChats.map(renderOrderedChatRow)}
             {visibleChats.length === 0 && profilesLoaded && profileLoadState === 'ready' ? (
               <div className="px-2.5 py-2">
                 <BotCreateMenu label={t('bots.add')} />
