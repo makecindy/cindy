@@ -185,6 +185,7 @@ export class RemoteDaemonEdgeManager {
   private configInFlight = false;
   private readonly configWaiters: Array<() => void> = [];
   private configGeneration = 0;
+  private desktopTurnRevocationGeneration = 0;
   private persisted: string | undefined;
   private readonly unconfirmedWrites = new Set<string>();
   private get proof() { return path.join(this.daemon.store.paths.stateDir, 'edge-revocation-proof.json'); }
@@ -504,19 +505,80 @@ export class RemoteDaemonEdgeManager {
       const legacyTokenUpdated =
         next.fallbackAccessToken !== previous.fallbackAccessToken ||
         next.fallbackExpiresAt !== previous.fallbackExpiresAt;
-      this.activeConfig = next;
-      if (!renewed && this.credentialStore && !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn)) {
-        await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
-      }
+      const turnRevocationGen = this.desktopTurnRevocationGeneration;
       if (renewed) {
-        const liveSocket = activeEdge.getActiveAgentNetSocket();
-        const replacement = liveSocket?.replaceClient(this.createAgentNetClient(next)).catch(() => {});
         if (this.credentialStore) {
-          await this.persist(sanitizeAgentNetForPersistence(next));
+          try {
+            await this.persist(sanitizeAgentNetForPersistence(next));
+          } catch (error) {
+            if (
+              next.desktopTurn &&
+              (this.disposed || this.activeConfig === null || this.desktopTurnRevocationGeneration !== turnRevocationGen)
+            ) {
+              await Promise.race([
+                this.revokeTurn(next).catch(() => {}),
+                new Promise<void>(resolve => setTimeout(resolve, 1200).unref?.()),
+              ]);
+            }
+            throw error;
+          }
+          const current = this.activeConfig;
+          if (
+            this.disposed ||
+            current?.mode !== 'agent-net' ||
+            current.certificate.signature !== previous.certificate.signature
+          ) {
+            if (
+              next.desktopTurn &&
+              (!current || current.mode !== 'agent-net' || !isDeepStrictEqual(current.desktopTurn, next.desktopTurn))
+            ) {
+              await Promise.race([
+                this.revokeTurn(next).catch(() => {}),
+                new Promise<void>(resolve => setTimeout(resolve, 1200).unref?.()),
+              ]);
+            }
+            return;
+          }
         }
-        await replacement;
+        const turnRevoked = this.desktopTurnRevocationGeneration !== turnRevocationGen;
+        const committed = turnRevoked ? { ...next, desktopTurn: undefined } : next;
+        this.activeConfig = committed;
+        if (turnRevoked && next.desktopTurn) {
+          void this.revokeTurn(next).catch(() => {});
+          if (this.credentialStore) {
+            try {
+              await this.persist(sanitizeAgentNetForPersistence(committed));
+              if (this.activeConfig === committed) this.retryPersistence = false;
+            } catch {
+              if (this.activeConfig === committed) this.retryPersistence = true;
+            }
+          }
+        } else if (this.credentialStore) {
+          this.retryPersistence = false;
+        }
+        if (this.disposed || this.activeEdge !== activeEdge || this.activeConfig !== committed) {
+          return;
+        }
+        const liveSocket = activeEdge.getActiveAgentNetSocket();
+        await liveSocket?.replaceClient(this.createAgentNetClient(committed)).catch(() => {});
         if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
           return;
+        }
+      } else {
+        this.activeConfig = next;
+        if (
+          this.credentialStore &&
+          (this.retryPersistence || !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn))
+        ) {
+          try {
+            await this.persist(sanitizeAgentNetForPersistence(next));
+            if (this.activeConfig === next) this.retryPersistence = false;
+          } catch {
+            if (this.activeConfig === next) this.retryPersistence = true;
+          }
+          if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
+            return;
+          }
         }
       }
       if (legacyTokenUpdated && next.fallbackAccessToken && this.legacyIssue === 'auth-failed') {
@@ -984,13 +1046,15 @@ export class RemoteDaemonEdgeManager {
     this.remoteDesktopEnabledSnapshot = settings.remoteDesktopEnabled;
 
     if (newlyRevoked.length > 0 || controlDisabled || desktopDisabled) {
+      this.desktopTurnRevocationGeneration += 1;
       const config = this.activeConfig;
       if (config?.mode === 'agent-net' && config.desktopTurn) {
         const next = { ...config, desktopTurn: undefined };
         this.activeConfig = next;
         void this.withConfigLock(async () => {
-          if (this.activeConfig === next && this.credentialStore) {
-            await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
+          const current = this.activeConfig;
+          if (current?.mode === 'agent-net' && !current.desktopTurn && this.credentialStore) {
+            await this.persist(sanitizeAgentNetForPersistence(current)).catch(() => {});
           }
           await this.revokeTurn(config).catch(() => {});
         });

@@ -717,6 +717,138 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(openAgentNetSocket).toHaveBeenCalledTimes(1);
   });
 
+  it('persists renewed Agent-Net certificate before updating activeConfig and replacing the live client', async () => {
+    const now = Date.now();
+    const rootKey = crypto.generateKeyPairSync('ed25519').privateKey;
+    const relayUrl = 'https://fixture.example.test';
+    const initial = createSignedAgentNetConfig({ relayUrl, rootKey, now: now - 5_000 });
+    const renewed = createSignedAgentNetConfig({ relayUrl, rootKey, now, identity: initial });
+    const socket = Object.assign(new EventEmitter(), { close: vi.fn(), replaceClient: vi.fn(async () => {}) });
+    const credStore = createMemoryCredentialStore();
+    const baseWrite = credStore.store.write;
+    const revokedGrantIds: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://turn.example.test') && url.includes('revoke') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { grantId?: string };
+        if (typeof body.grantId === 'string') {
+          revokedGrantIds.push(body.grantId);
+        }
+      }
+      return Response.json({ ok: true });
+    };
+    let failNextWrite = false;
+    credStore.store.write = async (cfg) => {
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw new Error('disk full');
+      }
+      await baseWrite(cfg);
+    };
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-renewal-persist-order'),
+      version: '0.1.0',
+      adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    edgeManager = new RemoteDaemonEdgeManager({
+      daemon,
+      credentialStore: credStore.store,
+      fetchImpl,
+      openAgentNetSocket: async () => socket as never,
+    });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    await edgeManager.applyConfig(initial);
+    await vi.waitFor(() => expect(edgeManager?.edge?.getActiveAgentNetSocket()).toBe(socket));
+
+    failNextWrite = true;
+    await expect(edgeManager.applyConfig(renewed)).rejects.toThrow('EDGE_CONFIG_PERSISTENCE_FAILED');
+    expect(socket.replaceClient).not.toHaveBeenCalled();
+
+    await edgeManager.applyConfig(renewed);
+    expect(socket.replaceClient).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ certificate: renewed.certificate }));
+    expect(credStore.stored).toMatchObject({ mode: 'agent-net', certificate: renewed.certificate });
+
+    const renewedWhileStandby = createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 5_000, identity: initial });
+    let releasePersist!: () => void;
+    const persistGate = new Promise<void>((resolve) => { releasePersist = resolve; });
+    credStore.store.write = async (cfg) => {
+      await persistGate;
+      await baseWrite(cfg);
+    };
+    const standbyRenewal = edgeManager.applyConfig(renewedWhileStandby);
+    await Promise.resolve();
+    edgeManager.setStandby(true);
+    releasePersist();
+    await standbyRenewal;
+    credStore.store.write = baseWrite;
+    edgeManager.setStandby(false);
+    await vi.waitFor(() => expect(edgeManager?.edge?.getActiveAgentNetSocket()).toBe(socket));
+    expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string } } }).activeConfig.certificate?.signature)
+      .toBe(renewedWhileStandby.certificate.signature);
+    const callsAfterStandbyResume = socket.replaceClient.mock.calls.length;
+    await edgeManager.applyConfig(renewedWhileStandby);
+    expect(socket.replaceClient).toHaveBeenCalledTimes(callsAfterStandbyResume);
+
+    const renewedWithTurn = {
+      ...createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 10_000, identity: initial }),
+      desktopTurn: { baseUrl: 'https://turn.example.test', grantId: 'A'.repeat(43), expiresAt: now + 60_000 },
+    };
+    let releaseTurnPersist!: () => void;
+    let turnWriteAttempt = 0;
+    const turnPersistGate = new Promise<void>((resolve) => { releaseTurnPersist = resolve; });
+    credStore.store.write = async (cfg) => {
+      turnWriteAttempt += 1;
+      if (turnWriteAttempt === 1) {
+        await turnPersistGate;
+        await baseWrite(cfg);
+        return;
+      }
+      if (turnWriteAttempt === 2) {
+        throw new Error('corrective strip write failed');
+      }
+      await baseWrite(cfg);
+    };
+    socket.replaceClient.mockRejectedValueOnce(new Error('relay reconnect failed'));
+    const turnRenewal = edgeManager.applyConfig(renewedWithTurn as never);
+    await Promise.resolve();
+    edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] });
+    releaseTurnPersist();
+    await turnRenewal;
+    expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string }; desktopTurn?: unknown } }).activeConfig)
+      .toMatchObject({ certificate: renewedWithTurn.certificate, desktopTurn: undefined });
+    expect((credStore.stored as { desktopTurn?: { grantId?: string } })?.desktopTurn?.grantId).toBe('A'.repeat(43));
+
+    const callsAfterConnectError = socket.replaceClient.mock.calls.length;
+    await edgeManager.applyConfig({ ...renewedWithTurn, desktopTurn: undefined } as never);
+    credStore.store.write = baseWrite;
+    expect(socket.replaceClient).toHaveBeenCalledTimes(callsAfterConnectError);
+    expect((credStore.stored as { desktopTurn?: unknown })?.desktopTurn).toBeUndefined();
+
+    edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
+    const renewedWithRevokedGrant = {
+      ...createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 15_000, identity: initial }),
+      desktopTurn: { baseUrl: 'https://turn.example.test', grantId: 'R'.repeat(43), expiresAt: now + 90_000 },
+    };
+    let releaseRevokePersist!: () => void;
+    const revokePersistGate = new Promise<void>((resolve) => { releaseRevokePersist = resolve; });
+    credStore.store.write = async (cfg) => {
+      await revokePersistGate;
+      await baseWrite(cfg);
+    };
+    const inFlightRenewal = edgeManager.applyConfig(renewedWithRevokedGrant as never);
+    await Promise.resolve();
+    const revokePromise = edgeManager.revoke('disabled');
+    await Promise.resolve();
+    releaseRevokePersist();
+    const [, receipt] = await Promise.all([inFlightRenewal, revokePromise]);
+    credStore.store.write = baseWrite;
+    expect(receipt).toEqual({ status: 'confirmed' });
+    expect(revokedGrantIds).toContain('R'.repeat(43));
+    expect(credStore.stored).toBeNull();
+  });
+
   it('requires complete authorization after daemon startup and keeps authorized remote desktop alive after bridge disconnects', async () => {
     relay = await createTestRelay();
     const bundlePath = path.join(tmpRoot, 'daemon.mjs');
