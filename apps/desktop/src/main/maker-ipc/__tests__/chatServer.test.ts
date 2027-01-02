@@ -4447,6 +4447,31 @@ describe('Chat Server result delivery and refresh', () => {
       expect(input!.message.length).toBeLessThanOrEqual(33_000);
     });
 
+    it('omits a quoted message from background history even when it fits within the history budget', async () => {
+      const quotedBody = 'QUOTED_IN_BUDGET_FULL_BODY_A027_UNIQUE_PAYLOAD';
+      const quotedMsg = message(1, peerId, quotedBody);
+      history.push(quotedMsg);
+      history.push(message(2, peerId, 'Neighbor context line'));
+      const quote = buildBotGroupQuoteCard({
+        messageId: quotedMsg.id,
+        authorName: 'Ann',
+        authorKind: 'user',
+        excerpt: 'short excerpt',
+        sequence: 1,
+        attachmentCount: 0,
+        attachmentName: null,
+      });
+      history.push(message(3, selfId, '', { content: [quote, { type: 'text', text: '@Cindy check this' }] }));
+      queue.push(request(3));
+      await vi.advanceTimersByTimeAsync(12_000);
+
+      const [input] = dispatched();
+      expect(input).toBeDefined();
+      expect(input!.message).toContain(quotedBody);
+      expect(input!.message).toContain('Neighbor context line');
+      expect(input!.message.split(quotedBody)).toHaveLength(2);
+    });
+
     it('stops the exact public Cindy task input when another device requests a stop', async () => {
       await ask(5, 'Wait until stopped');
       const [input] = dispatched();
