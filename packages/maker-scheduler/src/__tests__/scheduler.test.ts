@@ -10333,13 +10333,18 @@ describe('interval phase preservation and pr-status watch concurrency guard', ()
       const clock = new FakeClock();
       clock.setTo(at('2027-01-02T12:00:00'));
       seed(storage);
-      const { scheduler } = makeHarness({ storage, clock, runnerImpl: async () => ({ sessionId: '', deferred: true }) });
+      let attempts = 0;
+      const { scheduler } = makeHarness({ storage, clock, runnerImpl: async () => {
+        attempts += 1;
+        return { sessionId: '', deferred: true };
+      } });
       await scheduler.start();
       const missed = async () => (await storage.listRuns('once')).find(run => run.firedAt === planned)?.status;
 
       const accepted = await scheduler.runNow('once', { returnOnAccept: true });
       expect(accepted.runId).toBeTruthy();
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      await vi.waitFor(async () => expect(await storage.listRuns('once')).toHaveLength(1));
       expect(await missed()).toBe('failed');
       await scheduler.stop();
     });

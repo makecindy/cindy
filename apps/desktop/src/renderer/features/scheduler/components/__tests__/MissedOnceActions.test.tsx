@@ -96,6 +96,17 @@ it('moves it to the picked time and refuses a past or too distant one', async ()
   expect(toast.error).not.toHaveBeenCalled();
 });
 
+it('refuses a picked time that passed while the dialog stayed open', async () => {
+  show();
+  await press('scheduler.missedOnce.reschedule');
+  const input = screen.getByLabelText<HTMLInputElement>('scheduler.missedOnce.newTime');
+  fireEvent.change(input, { target: { value: '2027-01-02T12:30' } });
+  vi.setSystemTime(new Date(2027, 0, 2, 12, 31));
+  await press('scheduler.missedOnce.save');
+  expect(schedule.update).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith('ccAgent.sidebar.inbox.invalidTime');
+});
+
 it('answers on the computer that owns the task and reports a failed answer', async () => {
   show('other-mac');
   invoke.mockRejectedValue(new Error('offline'));

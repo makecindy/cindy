@@ -1454,6 +1454,14 @@ export class Scheduler extends EventEmitter {
       .filter((run) => run.status === 'failed' && isOnceMissedRun(run));
   }
 
+  private async answerMissedOnceAfterRun(schedule: Schedule, runId: string): Promise<void> {
+    if (schedule.status !== 'expired' || schedule.recurring) return;
+    const run = (await this.storage.listRuns(schedule.id, Number.MAX_SAFE_INTEGER)).find((item) => item.id === runId);
+    if (run && (run.status === 'success' || run.status === 'failed' || run.status === 'skipped')) {
+      await this.answerMissedOnce(schedule);
+    }
+  }
+
   private async answerMissedOnce(schedule: Schedule): Promise<void> {
     if (schedule.status !== 'expired' || schedule.recurring) return;
     try {
@@ -1876,7 +1884,7 @@ export class Scheduler extends EventEmitter {
       }
       onDetached?.();
       void background
-        .then((result) => (result.deferred ? undefined : this.answerMissedOnce(schedule)))
+        .then(() => this.answerMissedOnceAfterRun(schedule, runId))
         .catch((err) => {
           this.logger?.warn?.('schedule detached runNow failed', {
             scheduleId: schedule.id,
@@ -2805,7 +2813,7 @@ export class Scheduler extends EventEmitter {
       detached = true;
       onDetached?.();
     });
-    if (!result.deferred && !detached) await this.answerMissedOnce(schedule);
+    if (!detached) await this.answerMissedOnceAfterRun(schedule, runId);
     return result;
     } catch (error) {
       if (recovery && !continuationAccepted && this.inflightAttempts.has(runId) && !this.abandonedRuns.has(runId)) {

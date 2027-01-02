@@ -132,7 +132,10 @@ function RescheduleDialog({
       confirmText={t('scheduler.missedOnce.save')}
       confirmDisabled={!at}
       onConfirm={() => {
-        if (at) onConfirm(at);
+        const current = Date.now();
+        const fresh = parseTaskSnoozeTime(value, current);
+        if (fresh && fresh.getTime() <= current + ONCE_SCHEDULE_MAX_AHEAD_MS) onConfirm(fresh);
+        else toast.error(t('ccAgent.sidebar.inbox.invalidTime'));
       }}
       content={
         <FormField
