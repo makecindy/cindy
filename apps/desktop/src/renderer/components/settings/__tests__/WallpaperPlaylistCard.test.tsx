@@ -75,3 +75,55 @@ it('keeps the stopped snapshot when an older import reply arrives after its refr
   await act(async () => finish(playing));
   expect(stop()).toBeNull();
 });
+
+it('clears a previous read error after a playlist change refresh succeeds', async () => {
+  const loaded: WallpaperPlaylist = {
+    ...EMPTY_PLAYLIST, entries: [{ key: 'dune-dawn', name: 'Restored wallpaper' }],
+  };
+  let notify!: () => void;
+  const read = vi.fn()
+    .mockRejectedValueOnce(new Error('Playlist temporarily unavailable'))
+    .mockResolvedValue(loaded);
+  vi.stubGlobal('electronAPI', { appearanceSettings: {
+    wallpaperPlaylist: read,
+    onWallpaperPlaylistChanged: (listener: () => void) => { notify = listener; return () => {}; },
+  } });
+  render(<WallpaperPlaylistCard />);
+  expect(await screen.findByRole('alert')).toBeTruthy();
+
+  await act(async () => notify());
+
+  expect(read.mock.calls).toEqual([[{ type: 'get' }], [{ type: 'get' }]]);
+  expect(screen.getByText('Restored wallpaper')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('does not hide a failed user action when an independent playlist refresh succeeds', async () => {
+  let saved: WallpaperPlaylist = {
+    ...EMPTY_PLAYLIST, entries: [{ key: 'dune-dawn', name: 'Original wallpaper' }],
+  };
+  let notify!: () => void;
+  const importWallpaper = vi.fn()
+    .mockRejectedValueOnce(new Error('Import failed'))
+    .mockImplementation(async () => saved);
+  vi.stubGlobal('electronAPI', { appearanceSettings: {
+    wallpaperPlaylist: (action: PlaylistAction) => action.type === 'import'
+      ? importWallpaper()
+      : Promise.resolve(saved),
+    onWallpaperPlaylistChanged: (listener: () => void) => { notify = listener; return () => {}; },
+  } });
+  render(<WallpaperPlaylistCard />);
+  expect(await screen.findByText('Original wallpaper')).toBeTruthy();
+  const importButton = screen.getByRole('button', { name: 'settings.appearance.wallpaper.playlist.import' });
+  fireEvent.click(importButton);
+  expect(await screen.findByRole('alert')).toBeTruthy();
+
+  saved = { ...saved, entries: [{ key: 'dune-dawn', name: 'Updated wallpaper' }] };
+  await act(async () => notify());
+  expect(screen.getByText('Updated wallpaper')).toBeTruthy();
+  expect(screen.getByRole('alert')).toBeTruthy();
+
+  await act(async () => fireEvent.click(importButton));
+  expect(importWallpaper).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
