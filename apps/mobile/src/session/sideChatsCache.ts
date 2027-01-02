@@ -28,12 +28,14 @@ export interface CachedSideChatsEntry {
   confirmedHostIds?: string[];
   count?: number;
   updatedAt: number;
+  revision?: number;
 }
 
 const MAX_SIDE_CHAT_ENTRIES = 64;
 
-type StoredEntry = CachedSideChatsEntry & { deviceId: string };
+type StoredEntry = CachedSideChatsEntry & { deviceId: string; revision: number };
 const cache = new Map<string, StoredEntry>();
+let nextCacheRevision = 0;
 
 let lastOwnerKey = '';
 let lastOwnerGen = -1;
@@ -109,9 +111,9 @@ function entryKey(
   ]);
 }
 
-function setBounded(key: string, entry: StoredEntry): void {
+function setBounded(key: string, entry: Omit<StoredEntry, 'revision'>): void {
   cache.delete(key);
-  cache.set(key, entry);
+  cache.set(key, { ...entry, revision: ++nextCacheRevision });
   while (cache.size > MAX_SIDE_CHAT_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) return;
@@ -188,6 +190,7 @@ export function getCachedSideChats(
       confirmedHostIds: found.entry.confirmedHostIds ? [...found.entry.confirmedHostIds] : undefined,
       count: found.entry.count,
       updatedAt: found.entry.updatedAt,
+      revision: found.entry.revision,
     };
   }
   if (!deviceId?.trim() || !captureSideChatsCacheScope(deviceId.trim())) return null;

@@ -76,7 +76,8 @@ function readKnownSideChatRows(deviceId: string, parentId: string): RemoteSessio
 const SIDE_CHAT_FETCH_CONCURRENCY = 4;
 let activeFetches = 0;
 const fetchWaiters: Array<() => void> = [];
-const fetchesInFlight = new Map<string, Promise<RemoteSession | null>>();
+type InFlightFetch = { revocation: object | undefined; promise: Promise<RemoteSession | null> };
+const fetchesInFlight = new WeakMap<Pick<MobileMakerTransport, 'getSession'>, Map<string, InFlightFetch>>();
 
 async function runInSlot<T>(task: () => Promise<T>): Promise<T> {
   try {
@@ -104,16 +105,25 @@ function fetchSideChatRow(
   id: string,
   maker: Pick<MobileMakerTransport, 'getSession'>,
 ): Promise<RemoteSession | null> {
+  let byMaker = fetchesInFlight.get(maker);
+  if (!byMaker) {
+    byMaker = new Map();
+    fetchesInFlight.set(maker, byMaker);
+  }
   const key = JSON.stringify([
     scope.owner.accountKey, scope.owner.generation, scope.relayKey, scope.relayGeneration,
     scope.deviceId, parentId, id,
   ]);
-  const running = fetchesInFlight.get(key);
-  if (running) return running;
-  const request = runLimited(() => maker.getSession(id).catch(() => null))
-    .finally(() => { fetchesInFlight.delete(key); });
-  fetchesInFlight.set(key, request);
-  return request;
+  const running = byMaker.get(key);
+  if (running && running.revocation === scope.revocation) return running.promise;
+  const entry: InFlightFetch = {
+    revocation: scope.revocation,
+    promise: runLimited(() => maker.getSession(id).catch(() => null)).finally(() => {
+      if (byMaker.get(key) === entry) byMaker.delete(key);
+    }),
+  };
+  byMaker.set(key, entry);
+  return entry.promise;
 }
 
 export async function loadSideChatRows({ deviceId, parentId, hostIds, maker }: {
@@ -147,16 +157,24 @@ export async function resolveSideChatEntry({ parent, deviceId, maker, remoteAvai
 }): Promise<SideChatEntry> {
   const scope = captureSideChatsCacheScope(deviceId);
   if (parent.status !== 'active' || !scope) return { kind: 'list' };
-  const cachedHostIds = getCachedSideChats(deviceId, parent.id)?.confirmedHostIds;
+  const cachedEntry = getCachedSideChats(deviceId, parent.id);
+  const cachedHostIds = cachedEntry?.confirmedHostIds;
+  const cachedRevision = cachedEntry?.revision;
   let hostIds: readonly string[] | undefined = cachedHostIds?.length || !remoteAvailable ? cachedHostIds : undefined;
   if (!hostIds && remoteAvailable) {
     try {
-      hostIds = (await maker.listSideChats(parent.id)).map(row => row.id);
-      if (cachedHostIds) {
-        putCachedSideChats(scope, deviceId, parent.id, {
-          confirmedHostIds: hostIds,
-          count: Math.max(hostIds.length, getCachedSideChats(deviceId, parent.id)?.count ?? 0),
-        });
+      const listedIds = (await maker.listSideChats(parent.id)).map(row => row.id);
+      const latestEntry = getCachedSideChats(deviceId, parent.id);
+      if (latestEntry?.revision !== cachedRevision) {
+        hostIds = latestEntry?.confirmedHostIds !== undefined ? latestEntry.confirmedHostIds : listedIds;
+      } else {
+        hostIds = listedIds;
+        if (cachedHostIds) {
+          putCachedSideChats(scope, deviceId, parent.id, {
+            confirmedHostIds: hostIds,
+            count: Math.max(hostIds.length, latestEntry?.count ?? 0),
+          });
+        }
       }
     } catch (error) {
       if (!isUnsupportedHostError(error)) return { kind: 'list' };

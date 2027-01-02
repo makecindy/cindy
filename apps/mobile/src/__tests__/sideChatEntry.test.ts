@@ -370,4 +370,42 @@ describe('loading side chat rows from the computer', () => {
     expect((await second).map(row => row.id)).toEqual(['one', 'two']);
     expect(maker.getSession).toHaveBeenCalledTimes(2);
   });
+
+  it('does not share an in-flight read across different maker connections', async () => {
+    cacheHostIds('one');
+    let failFirst!: (error: Error) => void;
+    const oldMaker = {
+      getSession: vi.fn(() => new Promise<RemoteSession>((_done, reject) => { failFirst = reject; })),
+    };
+    const newMaker = {
+      getSession: vi.fn(async (id: string) => chat(id, 2)),
+    };
+    const first = loadSideChatRows({ deviceId, parentId: parent.id, hostIds: ['one'], maker: oldMaker });
+    const second = loadSideChatRows({ deviceId, parentId: parent.id, hostIds: ['one'], maker: newMaker });
+    failFirst(new Error('disconnected'));
+    expect(await first).toEqual([]);
+    expect((await second).map(row => row.id)).toEqual(['one']);
+    expect(newMaker.getSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not overwrite newer confirmedHostIds when a stale listSideChats finishes late', async () => {
+    cacheHostIds();
+    let resolveList!: (rows: Array<{ id: string }>) => void;
+    const maker = {
+      listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; })),
+      getSession: vi.fn(async (id: string) => chat(id, 5)),
+    };
+    const pending = resolveSideChatEntry({
+      parent,
+      deviceId,
+      maker,
+      remoteAvailable: true,
+      readPending: async () => [],
+    });
+    cacheHostIds('newer');
+    resolveList([]);
+    const entry = await pending;
+    expect(entry).toEqual({ kind: 'open', row: expect.objectContaining({ id: 'newer' }) });
+    expect(getCachedSideChats(deviceId, parent.id)?.confirmedHostIds).toEqual(['newer']);
+  });
 });
