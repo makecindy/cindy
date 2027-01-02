@@ -1129,6 +1129,10 @@ describe('remote provider file paths', () => {
         .toBe(`part=-backup; bash -c "test -f /tmp/x && part=''; cat '${localSibling}'$part/file"`);
       expect(workspace.mapCommand(`unset part; part=-backup; bash -c "test -f /tmp/x && part=''; cat '${SHADOW}'\\$part/file"`))
         .toBe(`unset part; part=-backup; bash -c "test -f /tmp/x && part=''; cat '${localWorkspace}'\\$part/file"`);
+      expect(workspace.mapCommand(`test -f /tmp/x && unset part; bash -c 'cat "${SHADOW}"$part/file'`))
+        .toBe(`test -f /tmp/x && unset part; bash -c 'cat "${localSibling}"$part/file'`);
+      expect(workspace.mapCommand(`test -f /tmp/x && part=/sub; bash -c 'cat "${SHADOW}"$part/file'`))
+        .toBe(`test -f /tmp/x && part=/sub; bash -c 'cat "${localSibling}"$part/file'`);
       expect(workspace.mapCommand(`part=-backup; false && part=/sub; cat "${SHADOW}"$part/file`))
         .toBe(`part=-backup; false && part=/sub; cat "${localSibling}"$part/file`);
       expect(workspace.mapCommand(`part=-backup; bash -c ": # \\"; part=/sub; :"\nfalse && part=/sub; cat "${SHADOW}"$part/file`))

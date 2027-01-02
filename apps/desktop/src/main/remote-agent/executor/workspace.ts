@@ -563,7 +563,6 @@ function assignedVariableValue(
         if (standalone && prefix?.[2] === name) {
           if (assigned.value !== scope.value) {
             scope.value = undefined;
-            scope.assigned = true;
           }
           if (prefix[1] && scope.exported === false) {
             scope.exported = undefined;
@@ -575,7 +574,6 @@ function assignedVariableValue(
         if (unsetNames?.includes(name)) {
           if (scope.value !== '') {
             scope.value = undefined;
-            scope.assigned = true;
           }
           if (scope.exported === true) {
             scope.exported = undefined;
