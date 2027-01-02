@@ -310,10 +310,21 @@ function findClosingBacktick(source: string, openIndex: number): number {
   return -1;
 }
 
+interface MatcherCache {
+  arith: Map<number, number>;
+  cmdSub: Map<number, number>;
+  unterminatedHeredocStarts: Set<number>;
+}
+
+function createMatcherCache(): MatcherCache {
+  return { arith: new Map(), cmdSub: new Map(), unterminatedHeredocStarts: new Set() };
+}
+
 export function findMatchingLegacyArithmeticClose(
   source: string,
   openBracketIndex: number,
   depth = 0,
+  cache: MatcherCache = createMatcherCache(),
 ): number {
   if (depth >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
   if (source[openBracketIndex] !== '[') return -1;
@@ -340,7 +351,7 @@ export function findMatchingLegacyArithmeticClose(
       } else if (ch === '$' && next === '$') {
         i += 1;
       } else if (ch === '$' && next === '(') {
-        const end = findMatchingCommandSubClose(source, i + 1, depth + bracketDepth);
+        const end = findMatchingCommandSubClose(source, i + 1, depth + bracketDepth, cache);
         if (end < 0) return end;
         i = end;
       } else if (ch === '$' && next === '[') {
@@ -363,7 +374,7 @@ export function findMatchingLegacyArithmeticClose(
       continue;
     }
     if (ch === '$' && next === '(') {
-      const end = findMatchingCommandSubClose(source, i + 1, depth + bracketDepth);
+      const end = findMatchingCommandSubClose(source, i + 1, depth + bracketDepth, cache);
       if (end < 0) return end;
       i = end;
       continue;
@@ -391,10 +402,91 @@ export function findMatchingLegacyArithmeticClose(
   return -1;
 }
 
+export function findMatchingArithmeticDoubleParenClose(
+  source: string,
+  openParenIndex: number,
+  depth = 0,
+  cache: MatcherCache = createMatcherCache(),
+): number {
+  if (depth >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
+  if (source[openParenIndex] !== '(' || source[openParenIndex + 1] !== '(') return -1;
+  const cached = cache.arith.get(openParenIndex);
+  if (cached !== undefined) return cached;
+  const disallowSemicolon = openParenIndex > 0 && source[openParenIndex - 1] === '$';
+  let parenDepth = 1;
+  for (let i = openParenIndex + 2; i < source.length; i += 1) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (ch === '\\') {
+      if (next === '\r' && source[i + 2] === '\n') {
+        i += 2;
+        continue;
+      }
+      if (next === '\n') {
+        i += 1;
+        continue;
+      }
+      cache.arith.set(openParenIndex, -1);
+      return -1;
+    }
+    if (ch === "'" || ch === '"' || ch === '`' || (disallowSemicolon && ch === ';')) {
+      cache.arith.set(openParenIndex, -1);
+      return -1;
+    }
+    if (ch === '$' && next === '$') {
+      i += 1;
+      continue;
+    }
+    if (ch === '$' && next === '(') {
+      const end = findMatchingCommandSubClose(source, i + 1, depth + parenDepth, cache);
+      if (end === MATCH_DEPTH_EXCEEDED) return MATCH_DEPTH_EXCEEDED;
+      if (end < 0) {
+        cache.arith.set(openParenIndex, -1);
+        return -1;
+      }
+      i = end;
+      continue;
+    }
+    if (ch === '$' && next === '[') {
+      const end = findMatchingLegacyArithmeticClose(source, i + 1, depth + parenDepth, cache);
+      if (end === MATCH_DEPTH_EXCEEDED) return MATCH_DEPTH_EXCEEDED;
+      if (end < 0) {
+        cache.arith.set(openParenIndex, -1);
+        return -1;
+      }
+      i = end;
+      continue;
+    }
+    if (ch === '$' && next === '{') {
+      const skipped = skipBalancedOnLine(source, i + 2, '{', '}');
+      if (!skipped.closed) {
+        cache.arith.set(openParenIndex, -1);
+        return -1;
+      }
+      i = skipped.end - 1;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      if (depth + parenDepth >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        const result = next === ')' ? i + 1 : -1;
+        cache.arith.set(openParenIndex, result);
+        return result;
+      }
+    }
+  }
+  cache.arith.set(openParenIndex, -1);
+  return -1;
+}
+
 interface ParenFrame {
   quote: "'" | '"' | null;
   atWordStart: boolean;
-  inArithmetic: boolean;
   closeChar: ')' | '}';
   inDoubleQuotes: boolean;
 }
@@ -403,13 +495,23 @@ export function findMatchingCommandSubClose(
   source: string,
   openParenIndex: number,
   depth = 0,
+  cache: MatcherCache = createMatcherCache(),
 ): number {
   if (depth >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
-  const inArithmetic = source[openParenIndex + 1] === '(';
+  const cached = cache.cmdSub.get(openParenIndex);
+  if (cached !== undefined) return cached;
+  const finish = (result: number): number => {
+    if (result !== MATCH_DEPTH_EXCEEDED) cache.cmdSub.set(openParenIndex, result);
+    return result;
+  };
+  if (openParenIndex > 0 && source[openParenIndex - 1] === '$' && source[openParenIndex + 1] === '(') {
+    const arithEnd = findMatchingArithmeticDoubleParenClose(source, openParenIndex, depth, cache);
+    if (arithEnd === MATCH_DEPTH_EXCEEDED) return MATCH_DEPTH_EXCEEDED;
+    if (arithEnd >= 0) return finish(arithEnd);
+  }
   const frames: ParenFrame[] = [{
     quote: null,
     atWordStart: true,
-    inArithmetic,
     closeChar: ')',
     inDoubleQuotes: false,
   }];
@@ -441,32 +543,30 @@ export function findMatchingCommandSubClose(
       } else if (ch === '$' && next === '$') {
         i += 1;
       } else if (ch === '$' && next === '(') {
-        if (depth + frames.length >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
-        frames.push({
-          quote: null,
-          atWordStart: true,
-          inArithmetic: source[i + 2] === '(',
-          closeChar: ')',
-          inDoubleQuotes: false,
-        });
-        i += 1;
+        const end = findMatchingCommandSubClose(source, i + 1, depth + frames.length, cache);
+        if (end < 0) {
+          if (cache.unterminatedHeredocStarts.has(i + 1)) {
+            cache.unterminatedHeredocStarts.add(openParenIndex);
+          }
+          return finish(end);
+        }
+        i = end;
       } else if (ch === '$' && next === '[') {
-        const end = findMatchingLegacyArithmeticClose(source, i + 1, depth + frames.length);
-        if (end < 0) return end;
+        const end = findMatchingLegacyArithmeticClose(source, i + 1, depth + frames.length, cache);
+        if (end < 0) return finish(end);
         i = end;
       } else if (ch === '$' && next === '{') {
         if (depth + frames.length >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
         frames.push({
           quote: null,
           atWordStart: false,
-          inArithmetic: false,
           closeChar: '}',
           inDoubleQuotes: true,
         });
         i += 1;
       } else if (ch === '`') {
         const btEnd = findClosingBacktick(source, i);
-        if (btEnd < 0) return -1;
+        if (btEnd < 0) return finish(-1);
         i = btEnd;
       }
       continue;
@@ -483,8 +583,8 @@ export function findMatchingCommandSubClose(
       continue;
     }
     if (ch === '$' && next === '[') {
-      const end = findMatchingLegacyArithmeticClose(source, i + 1, depth + frames.length);
-      if (end < 0) return end;
+      const end = findMatchingLegacyArithmeticClose(source, i + 1, depth + frames.length, cache);
+      if (end < 0) return finish(end);
       i = end;
       frame.atWordStart = false;
       continue;
@@ -494,23 +594,25 @@ export function findMatchingCommandSubClose(
       frames.push({
         quote: null,
         atWordStart: false,
-        inArithmetic: false,
         closeChar: '}',
         inDoubleQuotes: frame.inDoubleQuotes,
       });
       i += 1;
       continue;
     }
-    if (ch === '$' && next === '(') {
-      if (depth + frames.length >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
-      frames.push({
-        quote: null,
-        atWordStart: true,
-        inArithmetic: source[i + 2] === '(',
-        closeChar: ')',
-        inDoubleQuotes: false,
-      });
-      i += 1;
+    if (
+      (ch === '$' || (frame.closeChar === ')' && !frame.inDoubleQuotes && (ch === '<' || ch === '>')))
+      && next === '('
+    ) {
+      const end = findMatchingCommandSubClose(source, i + 1, depth + frames.length, cache);
+      if (end < 0) {
+        if (cache.unterminatedHeredocStarts.has(i + 1)) {
+          cache.unterminatedHeredocStarts.add(openParenIndex);
+        }
+        return finish(end);
+      }
+      i = end;
+      frame.atWordStart = false;
       continue;
     }
     if (frame.closeChar === ')' && ch === '#' && frame.atWordStart) {
@@ -524,10 +626,13 @@ export function findMatchingCommandSubClose(
       frame.atWordStart = false;
       continue;
     }
-    if (frame.closeChar === ')' && !frame.inArithmetic && ch === '<' && next === '<' && source[i + 2] !== '<') {
+    if (frame.closeChar === ')' && ch === '<' && next === '<' && source[i + 2] !== '<') {
       const spec = parseHeredocOperator(source, i);
       if (spec) {
-        if (spec.unresolved) return -1;
+        if (spec.unresolved) {
+          cache.unterminatedHeredocStarts.add(openParenIndex);
+          return finish(-1);
+        }
         pendingHeredocs.push({ delimiter: spec.delimiter, stripTabs: spec.stripTabs, quoted: spec.quoted });
         i = spec.endIndex;
         frame.atWordStart = false;
@@ -535,11 +640,17 @@ export function findMatchingCommandSubClose(
       }
     }
     if (ch === '\n' && pendingHeredocs.length > 0) {
-      if (frame.closeChar !== ')') return -1;
+      if (frame.closeChar !== ')') {
+        cache.unterminatedHeredocStarts.add(openParenIndex);
+        return finish(-1);
+      }
       let bodyCursor = i + 1;
       for (const hd of pendingHeredocs) {
         const consumed = consumeHeredocLines(source, bodyCursor, hd.delimiter, hd.stripTabs, hd.quoted);
-        if (!consumed.terminated) return -1;
+        if (!consumed.terminated) {
+          cache.unterminatedHeredocStarts.add(openParenIndex);
+          return finish(-1);
+        }
         i = consumed.nextIndex;
         bodyCursor = consumed.nextIndex + 1;
       }
@@ -554,21 +665,29 @@ export function findMatchingCommandSubClose(
     }
     if (ch === '`') {
       const btEnd = findClosingBacktick(source, i);
-      if (btEnd < 0) return -1;
+      if (btEnd < 0) return finish(-1);
       i = btEnd;
       frame.atWordStart = false;
       continue;
     }
-    if (frame.closeChar === ')' && !frame.inArithmetic && frame.atWordStart && ch === 'c' && source.startsWith('case', i)) {
+    if (frame.closeChar === ')' && frame.atWordStart && ch === 'c' && source.startsWith('case', i)) {
       const after = source[i + 4];
-      if (after === undefined || isWordStartDelimiter(after)) return -1;
+      if (after === undefined || isWordStartDelimiter(after)) return finish(-1);
     }
     if (frame.closeChar === ')' && ch === '(') {
+      if (frame.atWordStart && next === '(') {
+        const arithEnd = findMatchingArithmeticDoubleParenClose(source, i, depth + frames.length, cache);
+        if (arithEnd === MATCH_DEPTH_EXCEEDED) return MATCH_DEPTH_EXCEEDED;
+        if (arithEnd >= 0) {
+          i = arithEnd;
+          frame.atWordStart = true;
+          continue;
+        }
+      }
       if (depth + frames.length >= MAX_MATCHER_DEPTH) return MATCH_DEPTH_EXCEEDED;
       frames.push({
         quote: null,
         atWordStart: true,
-        inArithmetic: frame.inArithmetic || (frame.atWordStart && next === '('),
         closeChar: ')',
         inDoubleQuotes: false,
       });
@@ -576,13 +695,13 @@ export function findMatchingCommandSubClose(
     }
     if (ch === frame.closeChar) {
       frames.pop();
-      if (frames.length === 0) return i;
+      if (frames.length === 0) return finish(i);
       frames[frames.length - 1]!.atWordStart = frame.closeChar === ')';
       continue;
     }
     frame.atWordStart = isWordStartDelimiter(ch);
   }
-  return -1;
+  return finish(-1);
 }
 
 function joinUnquotedBodyContinuations(body: string): string {
@@ -647,11 +766,17 @@ export function rewriteUnquotedHeredocSubstitutions(
   return out;
 }
 
-export function extractHeredocSubstitutions(body: string, depth = 0): string[] {
+interface ExtractedHeredocSub {
+  text: string;
+  fromDoubleParen: boolean;
+}
+
+function extractHeredocSubstitutionsInternal(body: string, depth = 0): ExtractedHeredocSub[] {
   if (!body.includes('$') && !body.includes('`')) return [];
-  if (depth >= MAX_MATCHER_DEPTH) return [body];
+  if (depth >= MAX_MATCHER_DEPTH) return [{ text: body, fromDoubleParen: false }];
   const normalized = joinUnquotedBodyContinuations(body);
-  const subs: string[] = [];
+  const cache = createMatcherCache();
+  const subs: ExtractedHeredocSub[] = [];
   for (let i = 0; i < normalized.length; i += 1) {
     const ch = normalized[i]!;
     const next = normalized[i + 1];
@@ -660,23 +785,27 @@ export function extractHeredocSubstitutions(body: string, depth = 0): string[] {
       continue;
     }
     if (ch === '$' && next === '(') {
-      const end = findMatchingCommandSubClose(normalized, i + 1);
+      const end = findMatchingCommandSubClose(normalized, i + 1, depth, cache);
       if (end > i + 1) {
         const inner = normalized.slice(i + 2, end);
-        const isArithmetic = normalized[i + 2] === '('
-          && inner.startsWith('(')
-          && inner.endsWith(')')
+        const isDoubleParen = normalized[i + 2] === '(';
+        const arithEnd = isDoubleParen
+          ? findMatchingArithmeticDoubleParenClose(normalized, i + 1, depth, cache)
+          : -1;
+        const isArithmetic = arithEnd === end
           && !inner.includes(';')
           && !inner.includes('\n');
         if (isArithmetic) {
-          subs.push(...extractHeredocSubstitutions(inner.slice(1, -1), depth + 1));
+          subs.push(...extractHeredocSubstitutionsInternal(inner.slice(1, -1), depth + 1));
         } else if (inner.trim().length > 0) {
-          subs.push(inner);
+          subs.push({ text: inner, fromDoubleParen: isDoubleParen });
         }
         i = end;
       } else {
         const rest = normalized.slice(i + 2);
-        if (rest.trim().length > 0) subs.push(rest);
+        if (rest.trim().length > 0) {
+          subs.push({ text: rest, fromDoubleParen: normalized[i + 2] === '(' });
+        }
         break;
       }
       continue;
@@ -685,11 +814,11 @@ export function extractHeredocSubstitutions(body: string, depth = 0): string[] {
       const end = findClosingBacktick(normalized, i);
       if (end > i) {
         const inner = normalized.slice(i + 1, end).replace(/\\([`$\\])/g, '$1');
-        if (inner.trim().length > 0) subs.push(inner);
+        if (inner.trim().length > 0) subs.push({ text: inner, fromDoubleParen: false });
         i = end;
       } else {
         const rest = normalized.slice(i + 1).replace(/\\([`$\\])/g, '$1');
-        if (rest.trim().length > 0) subs.push(rest);
+        if (rest.trim().length > 0) subs.push({ text: rest, fromDoubleParen: false });
         break;
       }
     }
@@ -697,26 +826,170 @@ export function extractHeredocSubstitutions(body: string, depth = 0): string[] {
   return subs;
 }
 
-export function preprocessShellHeredocs(
+export function extractHeredocSubstitutions(body: string, depth = 0): string[] {
+  return extractHeredocSubstitutionsInternal(body, depth).map((entry) => entry.text);
+}
+
+function appendInlineSubshell(target: string[], innerChunks: string[]): void {
+  const nonEmpty = innerChunks.filter((chunk) => chunk.trim().length > 0);
+  if (nonEmpty.length > 0) {
+    target.push('(', ...nonEmpty, ')');
+  }
+}
+
+type PreprocessedShellHeredocsInternal = PreprocessedShellHeredocs & {
+  heredocBodyHasHazard: boolean;
+};
+
+function hasDoubleParenHeredocHazard(body: string): boolean {
+  return body.includes('(')
+    || body.includes(')')
+    || body.includes("'")
+    || body.includes('"')
+    || body.includes('`')
+    || body.includes('<<');
+}
+
+function preprocessArithmeticSpan(
+  source: string,
+  start: number,
+  arithEnd: number,
+  opts: { powerShellQuotes?: boolean; depth?: number } | undefined,
+  depth: number,
+  cache: MatcherCache,
+): {
+  text: string;
+  hasHeredoc: boolean;
+  unterminatedHeredoc: boolean;
+  heredocBodyHasHazard: boolean;
+  inlineChunks: string[];
+} {
+  const rawSpan = source.slice(start, arithEnd + 1);
+  const isLegacyBracket = source[start] === '$' && source[start + 1] === '[';
+  const bodyStart = isLegacyBracket ? start + 2 : source[start] === '$' ? start + 3 : start + 2;
+  const bodyEnd = isLegacyBracket ? arithEnd : arithEnd - 1;
+  const closeToken = isLegacyBracket ? ']' : '))';
+  const body = source.slice(bodyStart, bodyEnd);
+  if (!body.includes('<<') || !body.includes('$(')) {
+    return { text: rawSpan, hasHeredoc: false, unterminatedHeredoc: false, heredocBodyHasHazard: false, inlineChunks: [] };
+  }
+  if (depth >= MAX_HEREDOC_DEPTH) {
+    return { text: rawSpan, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, inlineChunks: [] };
+  }
+  let out = source.slice(start, bodyStart);
+  let hasHeredoc = false;
+  let unterminatedHeredoc = false;
+  let heredocBodyHasHazard = false;
+  const inlineChunks: string[] = [];
+  for (let i = bodyStart; i < bodyEnd; i += 1) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (ch === '\\') {
+      if (next === '\r' && source[i + 2] === '\n') {
+        out += '\\\r\n';
+        i += 2;
+      } else {
+        out += ch + (next ?? '');
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '$' && next === '$') {
+      out += '$$';
+      i += 1;
+      continue;
+    }
+    if (ch === '$' && next === '[') {
+      const end = findMatchingLegacyArithmeticClose(source, i + 1, 0, cache);
+      if (end === MATCH_DEPTH_EXCEEDED) {
+        return { text: rawSpan, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, inlineChunks: [] };
+      }
+      if (end > i + 1 && end < bodyEnd) {
+        const nested = preprocessArithmeticSpan(source, i, end, opts, depth + 1, cache);
+        hasHeredoc ||= nested.hasHeredoc;
+        unterminatedHeredoc ||= nested.unterminatedHeredoc;
+        heredocBodyHasHazard ||= nested.heredocBodyHasHazard;
+        out += nested.text;
+        inlineChunks.push(...nested.inlineChunks);
+        i = end;
+        continue;
+      }
+    }
+    if (ch === '$' && next === '{') {
+      const skipped = skipBalancedOnLine(source, i + 2, '{', '}');
+      if (skipped.closed && skipped.end <= bodyEnd) {
+        out += source.slice(i, skipped.end);
+        i = skipped.end - 1;
+        continue;
+      }
+    }
+    if (ch === '$' && next === '(') {
+      const nestedArithEnd = source[i + 2] === '('
+        ? findMatchingArithmeticDoubleParenClose(source, i + 1, 0, cache)
+        : -1;
+      if (nestedArithEnd === MATCH_DEPTH_EXCEEDED) {
+        return { text: rawSpan, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, inlineChunks: [] };
+      }
+      if (nestedArithEnd > i + 1 && nestedArithEnd < bodyEnd) {
+        const nested = preprocessArithmeticSpan(source, i, nestedArithEnd, opts, depth + 1, cache);
+        hasHeredoc ||= nested.hasHeredoc;
+        unterminatedHeredoc ||= nested.unterminatedHeredoc;
+        heredocBodyHasHazard ||= nested.heredocBodyHasHazard;
+        out += nested.text;
+        inlineChunks.push(...nested.inlineChunks);
+        i = nestedArithEnd;
+        continue;
+      }
+      const end = findMatchingCommandSubClose(source, i + 1, 0, cache);
+      if (end === MATCH_DEPTH_EXCEEDED) {
+        return { text: rawSpan, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, inlineChunks: [] };
+      }
+      if (end > i + 1 && end < bodyEnd) {
+        const innerSource = source.slice(i + 2, end);
+        if (innerSource.includes('<<')) {
+          const inner = preprocessShellHeredocsInternal(innerSource, { ...opts, depth: depth + 1 });
+          hasHeredoc ||= inner.hasHeredoc;
+          unterminatedHeredoc ||= inner.unterminatedHeredoc || inner.heredocBodyHasHazard;
+          heredocBodyHasHazard ||= inner.heredocBodyHasHazard;
+          out += `$(${inner.command})`;
+          if (inner.chunks.length > 1) {
+            appendInlineSubshell(inlineChunks, inner.chunks);
+          }
+        } else {
+          out += source.slice(i, end + 1);
+        }
+        i = end;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  out += closeToken;
+  return { text: out, hasHeredoc, unterminatedHeredoc, heredocBodyHasHazard, inlineChunks };
+}
+
+function preprocessShellHeredocsInternal(
   source: string,
   opts?: { powerShellQuotes?: boolean; depth?: number },
-): PreprocessedShellHeredocs {
+): PreprocessedShellHeredocsInternal {
   if (!source.includes('<<')) {
-    return { command: source, hasHeredoc: false, unterminatedHeredoc: false, chunks: [source] };
+    return { command: source, hasHeredoc: false, unterminatedHeredoc: false, heredocBodyHasHazard: false, chunks: [source] };
   }
   const depth = opts?.depth ?? 0;
   if (depth >= MAX_HEREDOC_DEPTH) {
-    return { command: source, hasHeredoc: true, unterminatedHeredoc: true, chunks: [source] };
+    return { command: source, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, chunks: [source] };
   }
+  const cache = createMatcherCache();
   let out = '';
   let quote: "'" | '"' | null = null;
   let atWordStart = true;
-  let arithmeticDepth = 0;
   let lineStartInOut = 0;
   let chunkStartInOut = 0;
   let hasHeredoc = false;
   let unterminatedHeredoc = false;
+  let heredocBodyHasHazard = false;
   const chunks: string[] = [];
+  const deferredInlineChunks: string[] = [];
   const pendingHeredocs: Array<HeredocSpec & { outStart: number; outEnd: number }> = [];
   const flushOutChunk = (): void => {
     if (chunkStartInOut < out.length) {
@@ -724,11 +997,24 @@ export function preprocessShellHeredocs(
       chunkStartInOut = out.length;
     }
   };
-  const appendInlineSubshell = (target: string[], innerChunks: string[]): void => {
-    const nonEmpty = innerChunks.filter((chunk) => chunk.trim().length > 0);
-    if (nonEmpty.length > 0) {
-      target.push('(', ...nonEmpty, ')');
+  const emitInlineChunks = (items: string[], nestedHasHeredoc = false): void => {
+    if (depth > 0 && pendingHeredocs.length > 0 && nestedHasHeredoc) {
+      unterminatedHeredoc = true;
     }
+    if (items.length === 0) return;
+    if (quote !== null || pendingHeredocs.length > 0) {
+      deferredInlineChunks.push(...items);
+      return;
+    }
+    flushOutChunk();
+    chunks.push(...items);
+  };
+  const emitInlineSubshell = (innerChunks: string[], nestedHasHeredoc: boolean): void => {
+    const wrapped: string[] = [];
+    if (innerChunks.length > 1) {
+      appendInlineSubshell(wrapped, innerChunks);
+    }
+    emitInlineChunks(wrapped, nestedHasHeredoc);
   };
 
   for (let i = 0; i < source.length; i += 1) {
@@ -765,38 +1051,61 @@ export function preprocessShellHeredocs(
         continue;
       }
       if (ch === '$' && next === '[') {
-        const end = findMatchingLegacyArithmeticClose(source, i + 1);
+        const end = findMatchingLegacyArithmeticClose(source, i + 1, 0, cache);
         if (end === MATCH_DEPTH_EXCEEDED) {
-          return { command: source, hasHeredoc: true, unterminatedHeredoc: true, chunks: [source] };
+          return { command: source, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, chunks: [source] };
         }
         if (end > i + 1) {
-          out += source.slice(i, end + 1);
+          const handled = preprocessArithmeticSpan(source, i, end, opts, depth, cache);
+          hasHeredoc ||= handled.hasHeredoc;
+          unterminatedHeredoc ||= handled.unterminatedHeredoc;
+          heredocBodyHasHazard ||= handled.heredocBodyHasHazard;
+          out += handled.text;
+          emitInlineChunks(handled.inlineChunks, handled.hasHeredoc);
           i = end;
           continue;
         }
       }
       if (ch === '$' && next === '(') {
-        const end = findMatchingCommandSubClose(source, i + 1);
+        const arithEnd = source[i + 2] === '('
+          ? findMatchingArithmeticDoubleParenClose(source, i + 1, 0, cache)
+          : -1;
+        if (arithEnd === MATCH_DEPTH_EXCEEDED) {
+          return { command: source, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, chunks: [source] };
+        }
+        if (arithEnd > i + 1) {
+          const handled = preprocessArithmeticSpan(source, i, arithEnd, opts, depth, cache);
+          hasHeredoc ||= handled.hasHeredoc;
+          unterminatedHeredoc ||= handled.unterminatedHeredoc;
+          heredocBodyHasHazard ||= handled.heredocBodyHasHazard;
+          out += handled.text;
+          emitInlineChunks(handled.inlineChunks, handled.hasHeredoc);
+          i = arithEnd;
+          continue;
+        }
+        const end = findMatchingCommandSubClose(source, i + 1, 0, cache);
         if (end === MATCH_DEPTH_EXCEEDED) {
-          return { command: source, hasHeredoc: true, unterminatedHeredoc: true, chunks: [source] };
+          return { command: source, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, chunks: [source] };
         }
         if (end > i + 1) {
           const innerSource = source.slice(i + 2, end);
-          const isArithmetic = source[i + 2] === '(';
-          if (!isArithmetic && innerSource.includes('<<')) {
-            const inner = preprocessShellHeredocs(innerSource, { ...opts, depth: depth + 1 });
+          if (innerSource.includes('<<')) {
+            const inner = preprocessShellHeredocsInternal(innerSource, { ...opts, depth: depth + 1 });
             hasHeredoc ||= inner.hasHeredoc;
-            unterminatedHeredoc ||= inner.unterminatedHeredoc;
+            unterminatedHeredoc ||= inner.unterminatedHeredoc
+              || (source[i + 2] === '(' && inner.heredocBodyHasHazard);
+            heredocBodyHasHazard ||= inner.heredocBodyHasHazard;
             out += `$(${inner.command})`;
-            if (inner.chunks.length > 1) {
-              flushOutChunk();
-              appendInlineSubshell(chunks, inner.chunks);
-            }
+            emitInlineSubshell(inner.chunks, inner.hasHeredoc);
           } else {
             out += source.slice(i, end + 1);
           }
           i = end;
           continue;
+        }
+        if (cache.unterminatedHeredocStarts.has(i + 1)) {
+          hasHeredoc = true;
+          unterminatedHeredoc = true;
         }
       }
       if (ch === '`') {
@@ -811,6 +1120,11 @@ export function preprocessShellHeredocs(
       if (ch === '"') {
         quote = null;
         atWordStart = false;
+        if (pendingHeredocs.length === 0 && deferredInlineChunks.length > 0) {
+          flushOutChunk();
+          chunks.push(...deferredInlineChunks);
+          deferredInlineChunks.length = 0;
+        }
       }
       continue;
     }
@@ -828,12 +1142,17 @@ export function preprocessShellHeredocs(
       continue;
     }
     if (ch === '$' && next === '[') {
-      const end = findMatchingLegacyArithmeticClose(source, i + 1);
+      const end = findMatchingLegacyArithmeticClose(source, i + 1, 0, cache);
       if (end === MATCH_DEPTH_EXCEEDED) {
-        return { command: source, hasHeredoc: true, unterminatedHeredoc: true, chunks: [source] };
+        return { command: source, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, chunks: [source] };
       }
       if (end > i + 1) {
-        out += source.slice(i, end + 1);
+        const handled = preprocessArithmeticSpan(source, i, end, opts, depth, cache);
+        hasHeredoc ||= handled.hasHeredoc;
+        unterminatedHeredoc ||= handled.unterminatedHeredoc;
+        heredocBodyHasHazard ||= handled.heredocBodyHasHazard;
+        out += handled.text;
+        emitInlineChunks(handled.inlineChunks, handled.hasHeredoc);
         i = end;
         atWordStart = false;
         continue;
@@ -850,22 +1169,37 @@ export function preprocessShellHeredocs(
       continue;
     }
     if ((ch === '$' || ch === '<' || ch === '>') && next === '(') {
-      const end = findMatchingCommandSubClose(source, i + 1);
+      const arithEnd = ch === '$' && source[i + 2] === '('
+        ? findMatchingArithmeticDoubleParenClose(source, i + 1, 0, cache)
+        : -1;
+      if (arithEnd === MATCH_DEPTH_EXCEEDED) {
+        return { command: source, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, chunks: [source] };
+      }
+      if (arithEnd > i + 1) {
+        const handled = preprocessArithmeticSpan(source, i, arithEnd, opts, depth, cache);
+        hasHeredoc ||= handled.hasHeredoc;
+        unterminatedHeredoc ||= handled.unterminatedHeredoc;
+        heredocBodyHasHazard ||= handled.heredocBodyHasHazard;
+        out += handled.text;
+        emitInlineChunks(handled.inlineChunks, handled.hasHeredoc);
+        i = arithEnd;
+        atWordStart = false;
+        continue;
+      }
+      const end = findMatchingCommandSubClose(source, i + 1, 0, cache);
       if (end === MATCH_DEPTH_EXCEEDED) {
-        return { command: source, hasHeredoc: true, unterminatedHeredoc: true, chunks: [source] };
+        return { command: source, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, chunks: [source] };
       }
       if (end > i + 1) {
         const innerSource = source.slice(i + 2, end);
-        const isArithmetic = ch === '$' && source[i + 2] === '(';
-        if (!isArithmetic && innerSource.includes('<<')) {
-          const inner = preprocessShellHeredocs(innerSource, { ...opts, depth: depth + 1 });
+        if (innerSource.includes('<<')) {
+          const inner = preprocessShellHeredocsInternal(innerSource, { ...opts, depth: depth + 1 });
           hasHeredoc ||= inner.hasHeredoc;
-          unterminatedHeredoc ||= inner.unterminatedHeredoc;
+          unterminatedHeredoc ||= inner.unterminatedHeredoc
+            || (source[i + 2] === '(' && inner.heredocBodyHasHazard);
+          heredocBodyHasHazard ||= inner.heredocBodyHasHazard;
           out += `${ch}(${inner.command})`;
-          if (inner.chunks.length > 1) {
-            flushOutChunk();
-            appendInlineSubshell(chunks, inner.chunks);
-          }
+          emitInlineSubshell(inner.chunks, inner.hasHeredoc);
         } else {
           out += source.slice(i, end + 1);
         }
@@ -873,20 +1207,27 @@ export function preprocessShellHeredocs(
         atWordStart = false;
         continue;
       }
+      if (cache.unterminatedHeredocStarts.has(i + 1)) {
+        hasHeredoc = true;
+        unterminatedHeredoc = true;
+      }
     }
     if (atWordStart && ch === '(' && next === '(') {
-      arithmeticDepth += 1;
-      out += '((';
-      i += 1;
-      atWordStart = false;
-      continue;
-    }
-    if (arithmeticDepth > 0 && ch === ')' && next === ')') {
-      arithmeticDepth -= 1;
-      out += '))';
-      i += 1;
-      atWordStart = true;
-      continue;
+      const arithEnd = findMatchingArithmeticDoubleParenClose(source, i, 0, cache);
+      if (arithEnd === MATCH_DEPTH_EXCEEDED) {
+        return { command: source, hasHeredoc: true, unterminatedHeredoc: true, heredocBodyHasHazard: false, chunks: [source] };
+      }
+      if (arithEnd > i + 1) {
+        const handled = preprocessArithmeticSpan(source, i, arithEnd, opts, depth, cache);
+        hasHeredoc ||= handled.hasHeredoc;
+        unterminatedHeredoc ||= handled.unterminatedHeredoc;
+        heredocBodyHasHazard ||= handled.heredocBodyHasHazard;
+        out += handled.text;
+        emitInlineChunks(handled.inlineChunks, handled.hasHeredoc);
+        i = arithEnd;
+        atWordStart = true;
+        continue;
+      }
     }
     if (ch === '`') {
       const end = findClosingBacktick(source, i);
@@ -905,14 +1246,15 @@ export function preprocessShellHeredocs(
       atWordStart = false;
       continue;
     }
-    if (arithmeticDepth === 0 && ch === '<' && next === '<' && source[i + 2] !== '<') {
+    if (ch === '<' && next === '<' && source[i + 2] !== '<') {
       const spec = parseHeredocOperator(source, i);
       if (spec) {
         hasHeredoc = true;
         let outStart = out.length;
         let fdStart = out.length;
-        while (fdStart > lineStartInOut && /[0-9]/.test(out[fdStart - 1]!)) fdStart -= 1;
-        if (fdStart < out.length && (fdStart === lineStartInOut || isWordStartDelimiter(out[fdStart - 1]!))) {
+        const fdBoundary = Math.max(lineStartInOut, chunkStartInOut);
+        while (fdStart > fdBoundary && /[0-9]/.test(out[fdStart - 1]!)) fdStart -= 1;
+        if (fdStart < out.length && (fdStart === fdBoundary || isWordStartDelimiter(out[fdStart - 1]!))) {
           outStart = fdStart;
         }
         out += source.slice(i, spec.endIndex + 1);
@@ -936,12 +1278,16 @@ export function preprocessShellHeredocs(
             : consumeHeredocLines(source, bodyCursor, hd.delimiter, hd.stripTabs, hd.quoted);
           i = consumed.nextIndex;
           bodyCursor = consumed.nextIndex + 1;
+          if (hasDoubleParenHeredocHazard(consumed.body)) {
+            heredocBodyHasHazard = true;
+          }
           if (!consumed.terminated) {
             unterminatedHeredoc = true;
             if (consumed.body.length > 0) {
               if (!hd.quoted || hd.unresolved) {
                 for (const sub of extractHeredocSubstitutions(consumed.body)) {
-                  const inner = preprocessShellHeredocs(sub, { ...opts, depth: depth + 1 });
+                  const inner = preprocessShellHeredocsInternal(sub, { ...opts, depth: depth + 1 });
+                  heredocBodyHasHazard ||= inner.heredocBodyHasHazard;
                   appendInlineSubshell(inlineChunks, inner.chunks);
                 }
               }
@@ -953,12 +1299,15 @@ export function preprocessShellHeredocs(
           }
           blankSpans.push({ start: hd.outStart, end: hd.outEnd });
           const bodyForInspection = hd.quoted ? consumed.body : joinUnquotedBodyContinuations(consumed.body);
-          const inner = preprocessShellHeredocs(bodyForInspection, { ...opts, depth: depth + 1 });
+          const inner = preprocessShellHeredocsInternal(bodyForInspection, { ...opts, depth: depth + 1 });
+          heredocBodyHasHazard ||= inner.heredocBodyHasHazard;
           appendInlineSubshell(inlineChunks, inner.chunks);
           if (!hd.quoted) {
-            for (const sub of extractHeredocSubstitutions(consumed.body)) {
-              const subInner = preprocessShellHeredocs(sub, { ...opts, depth: depth + 1 });
-              unterminatedHeredoc ||= subInner.unterminatedHeredoc;
+            for (const sub of extractHeredocSubstitutionsInternal(consumed.body)) {
+              const subInner = preprocessShellHeredocsInternal(sub.text, { ...opts, depth: depth + 1 });
+              unterminatedHeredoc ||= subInner.unterminatedHeredoc
+                || (sub.fromDoubleParen && subInner.heredocBodyHasHazard);
+              heredocBodyHasHazard ||= subInner.heredocBodyHasHazard;
               appendInlineSubshell(inlineChunks, subInner.chunks);
             }
           }
@@ -967,9 +1316,10 @@ export function preprocessShellHeredocs(
           const span = blankSpans[s]!;
           out = `${out.slice(0, span.start)} ${out.slice(span.end)}`;
         }
-        if (inlineChunks.length > 0) {
+        if (deferredInlineChunks.length > 0 || inlineChunks.length > 0) {
           flushOutChunk();
-          chunks.push(...inlineChunks);
+          chunks.push(...deferredInlineChunks, ...inlineChunks);
+          deferredInlineChunks.length = 0;
         }
         pendingHeredocs.length = 0;
       }
@@ -987,5 +1337,16 @@ export function preprocessShellHeredocs(
   }
   if (pendingHeredocs.length > 0) unterminatedHeredoc = true;
   flushOutChunk();
-  return { command: out, hasHeredoc, unterminatedHeredoc, chunks };
+  if (deferredInlineChunks.length > 0) {
+    chunks.push(...deferredInlineChunks);
+  }
+  return { command: out, hasHeredoc, unterminatedHeredoc, heredocBodyHasHazard, chunks };
+}
+
+export function preprocessShellHeredocs(
+  source: string,
+  opts?: { powerShellQuotes?: boolean; depth?: number },
+): PreprocessedShellHeredocs {
+  const { command, hasHeredoc, unterminatedHeredoc, chunks } = preprocessShellHeredocsInternal(source, opts);
+  return { command, hasHeredoc, unterminatedHeredoc, chunks };
 }
