@@ -165,6 +165,8 @@ export const MAKER_INVOKE = {
   MEMORY_ENTRIES_READ: 'maker:memory-entries:read',
   MEMORY_ENTRIES_UPDATE: 'maker:memory-entries:update',
   MEMORY_ENTRIES_DELETE: 'maker:memory-entries:delete',
+  MEMORY_ENTRIES_SHARING: 'maker:memory-entries:sharing',
+  MEMORY_ENTRIES_SET_SHARING: 'maker:memory-entries:set-sharing',
   MEMORY_GET_SETTINGS: 'maker:memory:get-settings',
   MEMORY_GET_SETTINGS_STATE: 'maker:memory:get-settings-state',
   MEMORY_PRESERVE_LEGACY_MAKER_DISABLED: 'maker:memory:preserve-legacy-maker-disabled',

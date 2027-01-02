@@ -3,7 +3,7 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { createMakerMemoryEntriesService } from '../../../desktop/src/main/maker-ipc/makerMemoryEntriesService.js';
 import type { BotMemoryDetail, BotMemorySummary } from '../../../desktop/src/shared/botMemory.js';
-import type { MakerMemoryScopesResult, MakerMemoryScopeSummary } from '../../../desktop/src/shared/makerMemoryEntries.js';
+import type { MakerMemoryScopesResult, MakerMemoryScopeSummary, MakerMemorySharingResult } from '../../../desktop/src/shared/makerMemoryEntries.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { holdError, type ProfileHold } from '../agent/profile-hold.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
@@ -46,6 +46,10 @@ const ENTRY_DETAIL_FIELDS = {
   updatedAt: 'required',
 } as const satisfies ResultFields<BotMemoryDetail>;
 
+const SHARING_RESULT_FIELDS = {
+  approved: 'required',
+} as const satisfies ResultFields<MakerMemorySharingResult>;
+
 export const MAKER_MEMORY_ENTRIES_RESULT_FIELDS: HostIpcResultFields = {
   'maker:memory-entries:list': {
     'result[]': ENTRY_SUMMARY_FIELDS,
@@ -56,6 +60,12 @@ export const MAKER_MEMORY_ENTRIES_RESULT_FIELDS: HostIpcResultFields = {
   'maker:memory-entries:scopes': {
     result: SCOPES_RESULT_FIELDS,
     'result.scopes[]': SCOPE_SUMMARY_FIELDS,
+  },
+  'maker:memory-entries:set-sharing': {
+    result: SHARING_RESULT_FIELDS,
+  },
+  'maker:memory-entries:sharing': {
+    result: SHARING_RESULT_FIELDS,
   },
   'maker:memory-entries:update': {
     result: ENTRY_DETAIL_FIELDS,
@@ -112,6 +122,10 @@ export function makerMemoryEntriesIpcBindings({ memoryEntries: deps }: MakerMemo
       serviceFor(ctx, 'read').read(scopeKey, filename),
     'maker:memory-entries:scopes': ([task], ctx) =>
       serviceFor(ctx, 'read').scopes(task),
+    'maker:memory-entries:set-sharing': ([body], ctx) =>
+      serviceFor(ctx, 'write').setSharing(body),
+    'maker:memory-entries:sharing': (_args, ctx) =>
+      serviceFor(ctx, 'read').sharing(),
     'maker:memory-entries:update': ([body], ctx) =>
       serviceFor(ctx, 'write').update(body),
   };

@@ -30,3 +30,13 @@ export interface MakerMemoryScopesResult {
   scopes: MakerMemoryScopeSummary[];
   taskScopeKey: string | null;
 }
+
+export interface MakerMemorySharingInput {
+  filename: string;
+  expectedUpdatedAt: string;
+  shared: boolean;
+}
+
+export interface MakerMemorySharingResult {
+  approved: string[];
+}

@@ -994,7 +994,7 @@
       "detailNote": "O Agent é executado no computador de {{name}} ou em outro computador providenciado por {{name}}, usando o login e a cota dessa pessoa. O conteúdo da conversa e os arquivos lidos pelo Agent passam pelo computador de {{name}} e são salvos no computador que executa a tarefa. Para usar, selecione-o na lista de modelos ao iniciar uma tarefa.",
       "credentialConsent": {
         "label": "Confiar em {{name}}",
-        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, e projetos comuns podem usar a memória local do projeto (sem memórias pessoais ou de outros projetos). Aplica-se apenas a este computador.",
+        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, e projetos comuns podem usar a memória local do projeto (sem memórias de outros projetos; das pessoais, só as que você permitir uma a uma). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
         "writeFailed": "Não foi possível salvar a configuração de confiança"
       },
@@ -6859,7 +6859,10 @@
         "openInSettings": "Ver em Memórias salvas",
         "missing": "Esta memória foi excluída ou não existe mais.",
         "remoteUnsupported": "O Cindy neste computador ainda não oferece suporte à visualização remota de memórias salvas. Atualize-o para ver e editar memórias aqui.",
-        "remoteScopeNote": "Armazenada em outro computador"
+        "remoteScopeNote": "Armazenada em outro computador",
+        "sharedTag": "Compartilhada",
+        "shareLabel": "Usar também com provedores compartilhados confiáveis",
+        "shareHint": "Quando você usar um provedor compartilhado em que confia, o Cindy também seguirá esta memória, e o texto passará pelo computador de quem compartilhou. Ative de novo se o texto mudar."
       },
       "maker": {
         "label": "Cindy",

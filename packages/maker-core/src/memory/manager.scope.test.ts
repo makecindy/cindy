@@ -1031,7 +1031,7 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     });
   }
 
-  const record = (type: 'user' | 'project', name: string) => ({
+  const record = (type: 'user' | 'feedback' | 'project' | 'reference', name: string) => ({
     type, name, title: `title-${name}`, description: `about ${name}`, body: `body of ${name}`,
   });
 
@@ -1252,6 +1252,146 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     expect(await manager.getPromptIndex(DIALOGUE_DIR, { projectOnly: true })).toBe('');
     const ctx = await loadMemoryContext({ manager, scopeKey: WORKDIR, projectOnly: true });
     expect(ctx.index).toBe(index);
+  });
+
+  describe('受信任的共享来源: 只带用户逐条批准过的「你的要求」', () => {
+    const share = async (filename: string, shared = true) => {
+      const { frontmatter } = await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).read(filename);
+      return manager.setUserMemorySharing({ filename, expectedUpdatedAt: frontmatter.updatedAt, shared });
+    };
+    const sharedIndex = () => manager.getPromptIndex(WORKDIR, { projectOnly: true });
+
+    it('批准后进入索引, 取消后移出; 没批准的始终不出现', async () => {
+      const store = await manager.getStore(USER_MEMORY_SCOPE_KEY);
+      await store.write(record('feedback', 'reply-in-chinese'));
+      await store.write(record('feedback', 'private-habit'));
+      expect(await sharedIndex()).not.toContain('reply-in-chinese');
+
+      await share('feedback_reply-in-chinese.md');
+      const index = await sharedIndex();
+      expect(index).toContain('[feedback_reply-in-chinese.md]');
+      expect(index).not.toContain('private-habit');
+      expect(index).toContain('read-only here');
+
+      await share('feedback_reply-in-chinese.md', false);
+      expect(await sharedIndex()).not.toContain('reply-in-chinese');
+    });
+
+    it.each(['user', 'project', 'reference'] as const)('%s 类不能批准', async (type) => {
+      await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).write(record(type, 'account'));
+      await expect(share(`${type}_account.md`)).rejects.toMatchObject({ code: 'invalid-type' });
+      expect(await sharedIndex()).not.toContain(`${type}_account.md`);
+    });
+
+    it('批准后内容被改过就失效, 批准别的条目也不会让它复活', async () => {
+      const store = await manager.getStore(USER_MEMORY_SCOPE_KEY);
+      await store.write(record('feedback', 'tone'));
+      await store.write(record('feedback', 'other'));
+      await share('feedback_tone.md');
+      await store.write({ ...record('feedback', 'tone'), body: 'now mentions a home address', mode: 'update' });
+      expect(await sharedIndex()).not.toContain('feedback_tone.md');
+      await share('feedback_other.md');
+      expect((await manager.listSharedUserMemories()).map((item) => item.filename)).toEqual(['feedback_other.md']);
+    });
+
+    it('打开后被改过的条目、写入许可已收回时都不落批准', async () => {
+      await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).write(record('feedback', 'tone'));
+      await expect(manager.setUserMemorySharing({
+        filename: 'feedback_tone.md', expectedUpdatedAt: '2020-01-01T00:00:00.000Z', shared: true,
+      })).rejects.toMatchObject({ code: 'version-conflict' });
+      const { frontmatter } = await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).read('feedback_tone.md');
+      await expect(manager.setUserMemorySharing(
+        { filename: 'feedback_tone.md', expectedUpdatedAt: frontmatter.updatedAt, shared: true },
+        () => { throw new Error('held'); },
+      )).rejects.toThrow('held');
+      expect(await manager.listSharedUserMemories()).toEqual([]);
+    });
+
+    it('批准文件损坏时当作都没批准; 清空全部一并删除批准', async () => {
+      await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).write(record('feedback', 'tone'));
+      await share('feedback_tone.md');
+      const file = path.join(rootA, 'user-memory', 'shared-approvals.json');
+      const saved = await readFile(file, 'utf8');
+      await writeFile(file, '{');
+      expect(await sharedIndex()).not.toContain('feedback_tone.md');
+      await writeFile(file, saved);
+      expect(await sharedIndex()).toContain('feedback_tone.md');
+      await manager.resetAll();
+      expect(existsSync(file)).toBe(false);
+    });
+  });
+
+  describe('仓库外层文件夹的记忆', () => {
+    const seed = async (dir: string, name: string) => {
+      await mkdir(dir, { recursive: true });
+      await (await manager.getStore(dir)).write(record('project', name));
+    };
+
+    it('带上外面每一层有记忆的文件夹, 近的在前, 排在项目之后', async () => {
+      const outer = path.join(rootB, 'work');
+      const nearest = path.join(outer, 'game');
+      const repo = path.join(nearest, 'client', 'repo');
+      await seed(outer, 'outer');
+      await seed(nearest, 'nearest');
+      await seed(repo, 'own');
+      const index = await manager.getPromptIndex(repo);
+      expect(headings(index)).toEqual([
+        expect.stringContaining('scope "user"'),
+        expect.stringContaining('scope "project"'),
+        expect.stringContaining('scope "parent": "game"'),
+        expect.stringContaining('scope "parent": "work"'),
+      ]);
+      expect(index).toContain('[project_nearest.md]');
+      expect(index).toContain('[project_outer.md]');
+    });
+
+    it('同名时近的优先, 被覆盖的外层条目不进启动索引, _ 和 - 算同一个名字', async () => {
+      const outer = path.join(rootB, 'work');
+      const nearest = path.join(outer, 'game');
+      const repo = path.join(nearest, 'client');
+      await seed(outer, 'shared-rule');
+      await seed(outer, 'only-outer');
+      await seed(nearest, 'shared_rule');
+      await seed(repo, 'own');
+      const index = await manager.getPromptIndex(repo);
+      expect(index).toContain('[project_shared_rule.md]');
+      expect(index).not.toContain('[project_shared-rule.md]');
+      expect(index).toContain('[project_only-outer.md]');
+    });
+
+    it('共享来源、别人也能说话的对话不带', async () => {
+      const repo = path.join(rootB, 'folder', 'repo');
+      await seed(path.dirname(repo), 'folder-note');
+      await seed(repo, 'own');
+      expect(await manager.getPromptIndex(repo, { projectOnly: true })).not.toContain('folder-note');
+      expect(await manager.getPromptIndex(repo, { withholdUser: true })).not.toContain('folder-note');
+      expect(await manager.getPromptIndex(repo)).toContain('folder-note');
+    });
+
+    it('主目录和它以上的记忆不算任何仓库的上级', async () => {
+      const home = path.join(rootB, 'home');
+      const atHome = new MakerMemoryManager({
+        basePath: rootA, sqliteFactory: trackingSqlite().factory, agents: {}, logger: noopLogger,
+        initialEnabled: true, homeDir: () => home,
+      });
+      try {
+        for (const dir of [rootB, home]) {
+          await mkdir(dir, { recursive: true });
+          await (await atHome.getStore(dir)).write(record('project', 'too-wide'));
+        }
+        expect(await atHome.findParentScopes(path.join(home, 'code', 'repo'))).toEqual([]);
+        expect(await atHome.findParentScopes(home)).toEqual([]);
+      } finally {
+        atHome.dispose();
+      }
+    });
+
+    it('没有外层记忆时索引与原来一致, 也不建目录', async () => {
+      const repo = path.join(rootB, 'alone', 'repo');
+      await seed(repo, 'own');
+      expect(headings(await manager.getPromptIndex(repo))).toHaveLength(2);
+      expect(existsSync(path.join(rootA, 'maker-memory', memoryScopeDirName(path.dirname(repo))))).toBe(false);
+    });
   });
 
   it('伙伴的项目: 带账号级索引和读写说明, 不带项目索引; 别人也能说话时只留说明; 总开关关着时只剩自己那一份', async () => {

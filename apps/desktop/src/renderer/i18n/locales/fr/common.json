@@ -994,7 +994,7 @@
       "detailNote": "L'Agent s'exécute sur l'ordinateur de {{name}} ou sur un autre ordinateur choisi par {{name}}, avec sa connexion et son quota. Le contenu des conversations et les fichiers lus par l'Agent transitent par l'ordinateur de {{name}} et sont enregistrés sur l'ordinateur qui exécute la tâche. Pour l'utiliser, choisissez-le dans la liste des modèles lorsque vous démarrez une tâche.",
       "credentialConsent": {
         "label": "Faire confiance à {{name}}",
-        "description": "Lorsque cette option est activée, les tâches qui utilisent ce partage ne demandent plus de confirmation avant de lire des clés ou d'autres informations sensibles, et les projets ordinaires peuvent utiliser la mémoire locale du projet (sans mémoire personnelle ni d'autres projets). S'applique uniquement à cet ordinateur.",
+        "description": "Lorsque cette option est activée, les tâches qui utilisent ce partage ne demandent plus de confirmation avant de lire des clés ou d'autres informations sensibles, et les projets ordinaires peuvent utiliser la mémoire locale du projet (sans mémoire d'autres projets ; côté personnel, uniquement les souvenirs autorisés un par un). S'applique uniquement à cet ordinateur.",
         "ariaLabel": "Faire confiance à {{name}} ({{provider}})",
         "writeFailed": "Impossible d'enregistrer le paramètre de confiance"
       },
@@ -6859,7 +6859,10 @@
         "openInSettings": "Ouvrir dans Souvenirs enregistrés",
         "missing": "Ce souvenir a été supprimé ou n’existe plus.",
         "remoteUnsupported": "Cindy sur cet ordinateur ne prend pas encore en charge l’affichage à distance des souvenirs enregistrés. Mettez-le à jour pour les consulter et les modifier ici.",
-        "remoteScopeNote": "Enregistré sur un autre ordinateur"
+        "remoteScopeNote": "Enregistré sur un autre ordinateur",
+        "sharedTag": "Partagé",
+        "shareLabel": "Utiliser aussi avec les fournisseurs partagés de confiance",
+        "shareHint": "Avec un fournisseur partagé auquel vous faites confiance, Cindy tient aussi compte de ce souvenir, dont le texte passe par l’ordinateur de la personne qui partage. Réactivez cette option si le texte change."
       },
       "maker": {
         "label": "Cindy",

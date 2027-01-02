@@ -106,6 +106,23 @@ export function MemoryEntriesPanel({
   }, [loadScopes, owner]);
 
   const selected = scopes?.find((scope) => scope.scopeKey === scopeKey) ?? null;
+  const accountSelected = selected?.kind === 'user';
+  const [sharing, setSharing] = useState<{ owner: DataOwnerGeneration; approved: ReadonlySet<string> } | null>(null);
+  const applySharing = useCallback((approved: readonly string[], reqOwner: DataOwnerGeneration) => {
+    if (isDataOwnerGenerationCurrent(reqOwner)) setSharing({ owner: reqOwner, approved: new Set(approved) });
+  }, []);
+  const loadSharing = useCallback(async () => {
+    const reqOwner = getDataOwnerGeneration();
+    try {
+      applySharing((await api().sharing()).approved, reqOwner);
+    } catch {
+      if (isDataOwnerGenerationCurrent(reqOwner)) setSharing(null);
+    }
+  }, [applySharing]);
+  useEffect(() => {
+    if (accountSelected) void loadSharing();
+  }, [accountSelected, loadSharing, owner]);
+  const approved = accountSelected && sharing?.owner === owner ? sharing.approved : null;
   const scopeName = useCallback(
     (scope: MakerMemoryScopeSummary) =>
       scope.kind === 'user' ? t('settings.memory.entries.userScope') : (scope.name ?? scope.scopeKey),
@@ -126,11 +143,27 @@ export function MemoryEntriesPanel({
               }
             },
             read: (filename) => api().read(scopeKey, filename),
-            update: (input) => api().update({ scopeKey, ...input }),
+            update: async (input) => {
+              const saved = await api().update({ scopeKey, ...input });
+              if (approved?.has(input.filename)) void loadSharing();
+              return saved;
+            },
             delete: (input) => api().delete({ scopeKey, ...input }),
+            ...(approved
+              ? {
+                  sharing: {
+                    approved,
+                    refresh: loadSharing,
+                    set: async (input) => {
+                      const reqOwner = getDataOwnerGeneration();
+                      applySharing((await api().setSharing(input)).approved, reqOwner);
+                    },
+                  },
+                }
+              : {}),
           }
         : null,
-    [scopeKey],
+    [applySharing, approved, loadSharing, scopeKey],
   );
   const texts = useMemo<MemoryEntriesTexts>(
     () => ({

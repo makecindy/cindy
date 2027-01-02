@@ -474,6 +474,8 @@ describe('MemoryEntriesPanel (Cindy memory)', () => {
     read: vi.fn(async () => detail),
     update: vi.fn(),
     delete: vi.fn(async () => undefined),
+    sharing: vi.fn(async () => ({ approved: [] as string[] })),
+    setSharing: vi.fn(async ({ filename, shared }: { filename: string; shared: boolean }) => ({ approved: shared ? [filename] : [] })),
   };
   const renderPanel = (initialTask: MakerMemoryTaskLocation | null, initialEntry: string | null = null) =>
     render(
@@ -518,6 +520,41 @@ describe('MemoryEntriesPanel (Cindy memory)', () => {
     expect(await screen.findByText('bots.memory.empty')).toBeTruthy();
     expect(entries.list).toHaveBeenCalledWith('user:account', undefined);
     expect(screen.getByText('settings.memory.entries.userScopeNote')).toBeTruthy();
+  });
+
+  it('lets a saved request be used with trusted shared providers only from About you', async () => {
+    renderPanel(null);
+    await openDetail();
+    fireEvent.click(await screen.findByRole('switch', { name: 'settings.memory.entries.shareLabel' }));
+    await waitFor(() => expect(entries.setSharing).toHaveBeenCalledWith({
+      filename: 'feedback_verify.md', expectedUpdatedAt: detail.updatedAt, shared: true,
+    }));
+    await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true'));
+    cleanup();
+
+    entries.sharing.mockClear();
+    renderPanel(TASK);
+    await openDetail();
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(entries.sharing).not.toHaveBeenCalled();
+  });
+
+  it('reloads the approved set when switching hits a version conflict', async () => {
+    renderPanel(null);
+    await openDetail();
+    const sw = await screen.findByRole('switch', { name: 'settings.memory.entries.shareLabel' });
+    entries.setSharing.mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', BOT_MEMORY_CHANGED));
+    entries.sharing.mockClear();
+    fireEvent.click(sw);
+    await waitFor(() => expect(entries.sharing).toHaveBeenCalledTimes(1));
+  });
+
+  it('keeps memories readable without the switch when the sharing state cannot be read', async () => {
+    entries.sharing.mockRejectedValueOnce(new Error('unavailable'));
+    renderPanel(null);
+    await openDetail();
+    expect(screen.getByRole('button', { name: 'bots.memory.delete' })).toBeTruthy();
+    expect(screen.queryByRole('switch')).toBeNull();
   });
 
   it('opens directly on initialEntry detail when deep-linked from a read receipt and falls back to list if missing', async () => {

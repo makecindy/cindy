@@ -3,5 +3,7 @@
   "maker:memory-entries:list": "ed3a93f7c7d568b1",
   "maker:memory-entries:read": "3147b8e3a9bea89f",
   "maker:memory-entries:scopes": "fad433af5ec07cac",
+  "maker:memory-entries:set-sharing": "af7a49d0bf5bb4c7",
+  "maker:memory-entries:sharing": "d5e4bca717af47df",
   "maker:memory-entries:update": "52b0db3044566434"
 }

@@ -983,7 +983,7 @@
       "detailNote": "The agent runs on {{name}}’s computer or another computer {{name}} arranges, using their sign-in and quota. Chat content and files the agent reads pass through {{name}}’s computer and are saved on the computer that runs the session. To use it, choose it in the model list when you start a session.",
       "credentialConsent": {
         "label": "Trust {{name}}",
-        "description": "When on, sessions using this share no longer ask before reading keys or other sensitive information, and regular projects can use local project memory (excluding personal and cross-project memories). Applies to this computer only.",
+        "description": "When on, sessions using this share no longer ask before reading keys or other sensitive information, and regular projects can use local project memory (excluding memories from other projects; personal memories only include the requests you allow one by one under About You). Applies to this computer only.",
         "ariaLabel": "Trust {{name}} ({{provider}})",
         "writeFailed": "Could not save the trust setting"
       },
@@ -6780,7 +6780,10 @@
         "openInSettings": "View in Saved Memories",
         "missing": "This memory was deleted or no longer exists.",
         "remoteUnsupported": "Cindy on this computer doesn’t support viewing saved memories remotely yet. Update it to view and edit memories here.",
-        "remoteScopeNote": "Stored on another computer"
+        "remoteScopeNote": "Stored on another computer",
+        "sharedTag": "Shared",
+        "shareLabel": "Also Use with Trusted Shared Providers",
+        "shareHint": "When you use a shared provider you trust, Cindy follows this too, and its text passes through the sharer’s computer. Turn it on again after the text changes."
       },
       "maker": {
         "label": "Cindy",

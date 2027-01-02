@@ -8374,6 +8374,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:memory-entries:update', body),
       delete: (body: unknown): Promise<void> =>
         ipcRenderer.invoke('maker:memory-entries:delete', body),
+      sharing: (): Promise<unknown> => ipcRenderer.invoke('maker:memory-entries:sharing'),
+      setSharing: (body: unknown): Promise<unknown> =>
+        ipcRenderer.invoke('maker:memory-entries:set-sharing', body),
     },
 
     memoryGetSettings: (): Promise<{

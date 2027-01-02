@@ -983,7 +983,7 @@
       "detailNote": "Agent berjalan di komputer {{name}} atau komputer lain yang {{name}} atur, memakai login dan kuota orang itu. Isi obrolan dan berkas yang dibaca Agent melewati komputer {{name}}, lalu disimpan di komputer yang benar-benar menjalankan tugas itu. Untuk memakainya, pilih model itu di daftar model ketika membuat tugas baru.",
       "credentialConsent": {
         "label": "Percayai {{name}}",
-        "description": "Saat aktif, tugas yang memakai berbagi ini tidak lagi menampilkan konfirmasi sebelum membaca kunci atau informasi sensitif lain, dan proyek biasa dapat memakai memori proyek lokal (tanpa memori pribadi atau lintas proyek). Hanya berlaku di komputer ini.",
+        "description": "Saat aktif, tugas yang memakai berbagi ini tidak lagi menampilkan konfirmasi sebelum membaca kunci atau informasi sensitif lain, dan proyek biasa dapat memakai memori proyek lokal (tanpa memori proyek lain; memori pribadi hanya yang Anda izinkan satu per satu). Hanya berlaku di komputer ini.",
         "ariaLabel": "Percayai {{name}} ({{provider}})",
         "writeFailed": "Gagal menyimpan pengaturan kepercayaan"
       },
@@ -6766,7 +6766,10 @@
         "openInSettings": "Lihat di Memori tersimpan",
         "missing": "Memori ini telah dihapus atau tidak lagi ada.",
         "remoteUnsupported": "Cindy di komputer ini belum mendukung melihat memori tersimpan dari jarak jauh. Perbarui Cindy di sana untuk melihat dan mengedit memori di sini.",
-        "remoteScopeNote": "Tersimpan di komputer lain"
+        "remoteScopeNote": "Tersimpan di komputer lain",
+        "sharedTag": "Dibagikan",
+        "shareLabel": "Gunakan juga dengan penyedia bersama tepercaya",
+        "shareHint": "Saat Anda memakai penyedia bersama yang dipercaya, Cindy juga mengikuti memori ini dan isinya melewati komputer pembagi. Aktifkan lagi jika isinya berubah."
       },
       "maker": {
         "label": "Cindy",

@@ -325,13 +325,32 @@ describe('Cindy memory entries service', () => {
       { scopeKey: PROJECT, kind: 'project' as const, count: 1 },
       { scopeKey: 'ssh:build%20box:/srv/app', kind: 'project' as const, count: 2 },
     ]);
+    const listSharedUserMemories = vi.fn(async () => []);
+    const setUserMemorySharing = vi.fn<MakerMemoryManager['setUserMemorySharing']>(
+      async ({ filename }) => [await storage.read(filename)],
+    );
     const service = createMakerMemoryEntriesService({
-      getManager: () => ({ listScopes, getStore }),
+      getManager: () => ({ listScopes, getStore, listSharedUserMemories, setUserMemorySharing }),
       resolveTaskScopeKey: async () => options.taskScopeKey ?? null,
       captureOwner: () => ({ assertCurrent: options.owner ?? (() => {}) }),
     });
-    return { service, getStore };
+    return { service, getStore, setUserMemorySharing };
   }
+
+  it('hands a sharing choice to the store with the write check, and rejects anything that is not one', async () => {
+    const assertCurrent = vi.fn();
+    const { service, setUserMemorySharing } = setupEntries({ owner: assertCurrent });
+    const expectedUpdatedAt = (await storage.read(FILE)).frontmatter.updatedAt;
+    expect(await service.sharing()).toEqual({ approved: [] });
+    expect(await service.setSharing({ filename: FILE, expectedUpdatedAt, shared: true })).toEqual({ approved: [FILE] });
+    assertCurrent.mockClear();
+    setUserMemorySharing.mock.calls[0]![1]!();
+    expect(assertCurrent).toHaveBeenCalledOnce();
+    for (const bad of [{ shared: 'yes' }, { shared: true, filename: '../x.md' }, {}]) {
+      await expect(service.setSharing({ filename: FILE, expectedUpdatedAt, ...bad })).rejects.toThrow('[INVALID_PARAMS]');
+    }
+    expect(setUserMemorySharing).toHaveBeenCalledOnce();
+  });
 
   it('lists the account scope first, then projects with a folder name, path and SSH host', async () => {
     expect(await setupEntries().service.scopes()).toEqual({

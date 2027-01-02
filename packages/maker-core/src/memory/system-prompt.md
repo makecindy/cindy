@@ -35,6 +35,8 @@ Scope: `user`-type entries go to the `user` scope and everything else to `projec
 
 Before creating a new entry, check the indexes (already in your context). If a related entry exists, read it via `memory_read` and use `mode: "update"` instead of creating a duplicate. Creating a duplicate name returns `ALREADY_EXISTS`.
 
+When the user corrects you again on something a memory already covers, update that memory with `correctedAgain: true` and follow the `nextStep` it returns: a note that did not hold needs a setting, a Skill step, or a check instead.
+
 ## Using memories
 
 Each index line ends with the date the memory was last updated. A memory records what was true when it was written; it is not proof of the current state. Before acting on one that names a file, command, setting, person or decision, check it against the code or with the user. When a memory is wrong, reversed, or superseded — including when the rule has moved into code, CI, a scheduled task, or repo docs — delete it via `memory_delete` (or update it to keep only what still holds); never leave "(superseded)" tombstones in the index.

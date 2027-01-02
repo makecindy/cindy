@@ -144,6 +144,7 @@ it('captures read receipt ownership before storage, emits for full and unchanged
         scopeKey === 'user:account' ? userStore : scopeKey === '/other' ? otherStore : projectStore,
       memoryScopesFor: (scopeKey: string) => ({ user: 'user:account', project: scopeKey }),
       listScopes: async () => [{ scopeKey: '/other', kind: 'project', count: 1 }],
+      findParentScopes: async () => [],
     }),
   } as unknown as MemoryMcpDeps;
   const registry = new MemoryToolRegistry();
