@@ -1,3 +1,5 @@
+import { projectRichEvidence, richEvidenceEntries } from "./richAnswerEvidence";
+
 export { RICH_COLOR_ROLES, richColor, richVisualStyle, richVector, richWrappedHeight, type RichColorRole, type RichPalette } from "./richAnswerVisual";
 export { youtubeVideo } from "./youtubeVideo";
 export const RICH_ANSWER_LANGUAGE = "cindy-ui";
@@ -40,6 +42,7 @@ export const RICH_ANSWER_KINDS = [
   "badge",
   "repeat",
   "annotate",
+  "evidence",
 ] as const;
 export type RichAnswerKind = (typeof RICH_ANSWER_KINDS)[number];
 export type RichValue = string | number | boolean;
@@ -418,6 +421,8 @@ export class RichAnswerStream {
   private rejectedCount = 0;
   private failedFinalLine: { offset: number; seq: number; issues: number; rejectedCount: number } | null = null;
   private sourceTooLong = false;
+  private hasEvidence = false;
+  constructor(private readonly options: { projectEvidence?: boolean } = {}) {}
   update(source: string, complete = false): RichDocument {
     if (!source.startsWith(this.source)) {
       this.source = "";
@@ -431,6 +436,7 @@ export class RichAnswerStream {
       this.rejectedLines = [];
       this.rejectedCount = 0;
       this.failedFinalLine = null;
+      this.hasEvidence = false;
       this.revision++;
     } else if (this.failedFinalLine && source.length > this.source.length && source.length <= MAX_SOURCE) {
       this.offset = this.failedFinalLine.offset;
@@ -463,8 +469,19 @@ export class RichAnswerStream {
     return this.snapshot();
   }
   private snapshot(): RichDocument {
+    let projected: Map<string, RichNode> | undefined;
+    for (const node of this.hasEvidence && this.options.projectEvidence !== false ? this.nodes.values() : []) {
+      if (node.kind !== "evidence") continue;
+      projected ??= new Map(this.nodes);
+      const view = projectRichEvidence(node);
+      if (projected.size + view.length - 1 <= MAX_NODES && this.depth(node.id) + 4 <= MAX_DEPTH) {
+        for (const part of view) projected.set(part.id, part);
+      } else {
+        projected.set(node.id, { ...node, kind: "text", props: { text: node.props.emptyLabel ?? "Evidence is unavailable." } });
+      }
+    }
     return {
-      nodes: this.nodes,
+      nodes: projected ?? this.nodes,
       roots: this.roots,
       revision: this.revision,
       rejectedLines: this.rejectedLines,
@@ -497,6 +514,7 @@ export class RichAnswerStream {
         if (op.kind === undefined) throw new RejectedOperation("missing", "kind");
         if (!RICH_ANSWER_KINDS.includes(op.kind as RichAnswerKind))
           throw new RejectedOperation("invalid", "kind");
+        if (op.kind === "evidence") this.hasEvidence = true;
         const parent =
           op.parent === undefined || op.parent === "root"
             ? null
@@ -702,6 +720,7 @@ export class RichAnswerStream {
       const declared =
         typeof draft.id === "string" && ID.test(draft.id) && !this.nodes.has(draft.id);
       const id = declared ? (draft.id as string) : this.inlineChildId(parentId, offset + 1);
+      if (draft.kind === "evidence") this.hasEvidence = true;
       this.nodes.set(id, {
         id,
         kind: draft.kind as RichAnswerKind,
@@ -2189,7 +2208,7 @@ export function compactRichAnswer(source: string): string {
       if (part.kind !== "rich") {
         return source.slice(part.key, parts[index + 1]?.key ?? source.length);
       }
-      const doc = new RichAnswerStream().update(part.source, true);
+      const doc = new RichAnswerStream({ projectEvidence: false }).update(part.source, true);
       const events: string[] = [];
       const visit = (id: string, parent?: string) => {
         const node = doc.nodes.get(id);
@@ -2233,8 +2252,17 @@ export function richAnswerMediaSources(source: string): ReadonlySet<string> {
   const urls = new Set<string>();
   for (const part of splitRichAnswer(source)) {
     if (part.kind !== 'rich') continue;
-    const doc = new RichAnswerStream().update(part.source, true);
+    const doc = new RichAnswerStream({ projectEvidence: false }).update(part.source, true);
     for (const node of doc.nodes.values()) {
+      if (node.kind === 'evidence') {
+        for (const entry of richEvidenceEntries(node)) {
+          for (const src of [entry.expectedSrc, entry.actualSrc]) {
+            const url = richMediaSource({ ...node, kind: 'image', props: { src } });
+            if (url) urls.add(url);
+          }
+        }
+        continue;
+      }
       if (node.kind !== 'image' && node.kind !== 'video' && node.kind !== 'audio') continue;
       const url = richMediaSource(node);
       if (url) urls.add(url);

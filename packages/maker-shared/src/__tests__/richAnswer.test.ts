@@ -1,7 +1,25 @@
 import { youtubeVideo } from '../richAnswer';
+import { richAnswerMediaSources } from '../richAnswer';
 import { describe, expect, it } from 'vitest';
 import { RichAnswerStream, RichInteractionMemory, compactRichAnswer, hasDraftFrame, hasRichAnswer, parseDraftFrameAttrs, richAnswerText, splitRichAnswer, richDefaults, richEvaluate, richLabel, richResolvedValues, richChart, richCalculationUnavailable, richVisualStyle, richVector, richLinePlot, richMediaSource, type RichPalette, type RichValues } from '../richAnswer';
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
+it('preserves evidence records in compacted blocks and discovers every permitted attachment', () => {
+  const create = line(1, { op: 'create', id: 'qa', kind: 'evidence', props: { items: [
+    { id: 'first', label: 'First scene', expectedSrc: 'https://example.com/first.png', actual: 'First result' },
+    { id: 'second', label: 'Second scene', actualSrc: 'https://example.com/second.png', expectedSrc: 'javascript:alert(1)' },
+  ] } });
+  const source = '```cindy-ui\n' + create + '```\n';
+  const compacted = compactRichAnswer(source);
+  expect(compacted).toContain('"kind":"evidence"');
+  expect(richAnswerText(compacted)).toContain('First result');
+  expect([...richAnswerMediaSources(compacted)]).toEqual(['https://example.com/first.png', 'https://example.com/second.png']);
+
+  const stream = new RichAnswerStream();
+  const before = stream.update(create);
+  const updated = stream.update(create + line(2, { op: 'patch', id: 'qa', props: { items: [{ id: 'third', label: 'Third scene' }] } }));
+  expect(before.nodes.get('$evidence:qa:all')?.props.default).toBe('first');
+  expect(updated.nodes.get('$evidence:qa:all')?.props.default).toBe('third');
+});
 describe('streaming answer documents', () => {
   it('counts physical lines and preserves safe identifiers without exposing rejected content', () => {
     const parser = new RichAnswerStream();

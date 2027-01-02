@@ -66,6 +66,7 @@ const PLUGIN_DATA_GUIDE = `Data, lists and actions:
 - steps direction:"row" lays steps out horizontally, e.g. each record's approval flow inside a repeat.
 - image/video/audio src may be an expression reading an address or managed media reference from data, e.g. a processed image returned by a call; the media appears once it resolves.
 - expand:true on a container, table, image or annotate adds a full-view control.
+- evidence: QA result browser. Query the rich-answers-evidence capability.
 - annotate: an image the user can zoom, pan and mark. src (literal or expression), bind?, tools? (subset of point, box, brush, arrow), label?/alt. Marks are labelled A1, A2…; the bound value is a list of {id,type,x,y,w?,h?,x2?,y2?,points?} in 0–1 image coordinates. Pair it with an input for the instruction and a send (include json(marks)) or call button (pass the marks) so the user can write "make A1 brighter".
 - Older Cindy clients skip repeat and annotate with a short notice and ignore the other new properties, so state the essential facts in visible text too.
 - button/form call:{plugin,tool,args}: runs a plugin tool that you can call with ghost_call, using the same plugin id and tool name. args is an object whose values are literals, expressions, or literal lists/objects containing expressions. result:"key" stores the returned JSON so other nodes can ref it, e.g. a Search button that refreshes a table or chart, or a Submit button whose result shows the new request. once:true for submissions so the same values cannot be sent twice. Use only one of send, set or call. The host shows progress and errors, runs the tool only on an explicit click under the task's normal permissions, and does not tell you the result. Fetch the current data yourself first and render it as rows, defaults or chart data so the page is useful before any click.`;
@@ -75,6 +76,12 @@ export const RICH_ANSWER_GUIDE = `${COMPONENT_SYNTAX_GUIDE}
 ${PLUGIN_DATA_GUIDE}
 
 ${CORE_GUIDELINES}`;
+
+export const RICH_ANSWER_EVIDENCE_GUIDE = `Use kind:"evidence" inside a cindy-ui block (see rich-answers for the operation syntax). The browser compares expected and actual evidence and lets the user filter failures locally.
+- props.items: up to 100 records with stable, unique, nonempty string id and label. Include the scenario and step in each label.
+- Optional fields: status ("failed" is included in failures-only mode), statusLabel (visible localized status), expected, actual, expectedSrc, actualSrc (existing image references), url (HTTP(S) link to original evidence).
+- Localize with props.label, filterLabel, detailLabel, expectedLabel, actualLabel, sourceLabel and emptyLabel.
+- Place outside repeat scopes. Only the selected record's pictures are displayed. Include the key outcome and original report link in Markdown for older clients.`;
 
 const LOOKUP = `{"name":"get_capabilities","args":{"key":"rich-answers"}}`;
 

@@ -1,4 +1,4 @@
-import { RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
+import { RICH_ANSWER_EVIDENCE_GUIDE, RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { LEGACY_FEISHU_PLUGIN_ID, PUBLIC_FEISHU_PLUGIN_ID } from '@cindy/maker-shared/feishu-plugin';
 import { PUBLIC_SLACK_PLUGIN_ID } from '@cindy/maker-shared/slack-plugin';
@@ -37,6 +37,12 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     title: '流式正文与可组合组件',
     oneLiner: '模型可自由组合正文图文、图表与交互控件，增量更新；按需查询组件协议，不要求另存 HTML。',
     detail: RICH_ANSWER_GUIDE,
+  },
+  {
+    key: 'rich-answers-evidence',
+    title: '验收证据浏览器',
+    oneLiner: '筛选失败记录，逐条查看预期、实际与截图，打开原始证据。',
+    detail: RICH_ANSWER_EVIDENCE_GUIDE,
   },
   {
     key: 'grok-login',

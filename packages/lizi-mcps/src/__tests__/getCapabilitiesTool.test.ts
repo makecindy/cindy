@@ -178,6 +178,13 @@ describe('get_capabilities tool', () => {
         name: 'get_capabilities', args: { key: 'rich-answers' },
       } }));
       expect(payload).toMatchObject({ ok: true, capability: { key: 'rich-answers', detail: RICH_ANSWER_GUIDE } });
+      expect(RICH_ANSWER_GUIDE).toContain('rich-answers-evidence');
+      const evidence = parsePayload(await h.client.callTool({ name: 'call_tool', arguments: {
+        name: 'get_capabilities', args: { key: 'rich-answers-evidence' },
+      } }));
+      expect(evidence).toMatchObject({ ok: true, capability: {
+        key: 'rich-answers-evidence', detail: expect.stringContaining('kind:"evidence"'),
+      } });
     } finally { await h.cleanup(); }
   });
   it('forwards runtime tool search and pagination through the actual MCP entry', async () => {

@@ -35,6 +35,48 @@ vi.stubGlobal(
   },
 );
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
+it('browses acceptance evidence, loading screenshots only for the selected record', async () => {
+  const source = line(1, { op: 'create', id: 'qa', kind: 'evidence', props: { items: [
+    { id: 'normal', label: 'Standard quote', status: 'passed', actual: 'Quote produced' },
+    { id: 'stock', label: 'Catalog search', status: 'failed', statusLabel: 'Failed',
+      expected: 'Find listed item', actual: 'No item found', actualSrc: 'https://example.com/stock.png',
+      url: 'https://example.com/evidence' },
+  ] } });
+  const renderMedia = vi.fn((node: RichNode) => <span>{String(node.props.src)}</span>);
+  await act(async () => {
+    render(<RichAnswer source={source} stateKey="evidence-browser" complete renderMarkdown={text => text} renderMedia={renderMedia} />);
+  });
+  const picker = () => screen.getByRole('combobox', { name: 'Evidence' });
+  const filter = screen.getByRole('checkbox', { name: 'Only failures' });
+  expect(screen.getByText('Quote produced')).toBeTruthy();
+  expect(screen.queryByText('No item found')).toBeNull();
+  expect(renderMedia).not.toHaveBeenCalled();
+
+  fireEvent.change(picker(), { target: { value: 'stock' } });
+  expect(screen.getByText('Find listed item')).toBeTruthy();
+  expect(screen.getByText('No item found')).toBeTruthy();
+  expect(screen.getByText('https://example.com/stock.png')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Open original' }).getAttribute('title')).toBe('https://example.com/evidence');
+
+  fireEvent.click(filter);
+  expect(screen.queryByRole('option', { name: 'Standard quote' })).toBeNull();
+  expect(screen.getByRole('option', { name: 'Catalog search' })).toBeTruthy();
+  fireEvent.click(filter);
+  expect(screen.getByRole('option', { name: 'Standard quote' })).toBeTruthy();
+  expect(screen.getByText('No item found')).toBeTruthy();
+});
+
+it('shows an empty result for the failure filter when all evidence passed', async () => {
+  const source = line(1, { op: 'create', id: 'qa', kind: 'evidence', props: { items: [
+    { id: 'normal', label: 'Standard quote', status: 'passed', actual: 'Quote produced' },
+  ] } });
+  await act(async () => {
+    render(<RichAnswer source={source} stateKey="evidence-empty" complete renderMarkdown={text => text} />);
+  });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Only failures' }));
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.getByText('No matching evidence.')).toBeTruthy();
+});
 it('locates a rejected create between readable components without enabling actions', () => {
   const source =
     line(1, { op: 'create', id: 'a', kind: 'text', props: { text: 'Visible first' } }) +
