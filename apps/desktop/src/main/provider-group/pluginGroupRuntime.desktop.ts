@@ -14,7 +14,10 @@ export function desktopPluginGroupPorts(): PluginGroupLocalPorts {
         const models = new Map(listPluginEnginePoolSources(engine.providerId)?.map(source => [source.id, source]) ?? []);
         return facts?.map((fact, index) => {
           const source = models.get(pool.accounts[index]!.id);
-          return { ...fact, eligible: fact.eligible && source?.admissible !== false, models: source?.supportedModelIds };
+          return {
+            ...fact, eligible: fact.eligible && source?.admissible !== false,
+            models: source?.supportedModelIds ?? source?.declaredModelIds,
+          };
         }) ?? null;
       }
       if (!engine.reportsUsage) return null;

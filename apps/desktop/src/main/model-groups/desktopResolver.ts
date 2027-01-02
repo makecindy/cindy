@@ -233,6 +233,7 @@ function readPoolQuota(
     modelName: string;
     agentKind: ModelGroupAgentKind;
     reservePercent?: number;
+    session?: { sessionId?: string; nativeSessionId?: string };
   },
   now: number,
   quota?: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
@@ -280,7 +281,11 @@ function readPoolQuota(
   }
 
   if (source.agentKind === 'acp' && !hostProviderId) {
-    const live = listPluginEnginePoolSources?.(source.providerId, source.model) ?? null;
+    const live = listPluginEnginePoolSources?.(
+      source.providerId,
+      source.model,
+      source.session ? { session: source.session } : undefined,
+    ) ?? null;
     if (live !== null) {
       if (live.length === 0) return { available: false, windows: null };
       const prevById = new Map((matchedPool?.accounts ?? []).map((account) => [account.id, account]));
@@ -495,20 +500,22 @@ async function warmLocalAccounts(
       return list.some((item) => !item.paused && !item.apiConnectionId && (!item.accountKey || !item.label));
     })
     .map((view) => view.id);
-  const coldPluginIds = (pluginEngines ?? [])
+  const pluginWarms = (pluginEngines ?? [])
     .filter((engine) => !engine.suspended && engine.availability.state !== 'unavailable' && !!engine.accounts?.methods.length)
-    .filter((engine) => {
+    .flatMap((engine) => {
       const list = listPluginEnginePoolSources(engine.providerId);
-      if (!list || list.length < 2) return false;
-      return list.some((item) => !item.paused && (!item.accountKey || !item.label));
-    })
-    .map((engine) => engine.providerId);
-  if (coldIds.length === 0 && coldPluginIds.length === 0) return;
-  const warmOne = (run: () => Promise<unknown>) => {
+      if (!list) return [];
+      const cold = list.length >= 2 && list.some((item) => !item.paused && (!item.accountKey || !item.label));
+      const refreshModels = !cold && list.some((item) => !item.paused && item.needsModelRefresh);
+      if (!cold && !refreshModels) return [];
+      return [{ providerId: engine.providerId, statusOnly: refreshModels }];
+    });
+  if (coldIds.length === 0 && pluginWarms.length === 0) return;
+  const warmOne = (run: () => Promise<unknown>, refresh: () => void) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     const warm = run().then(() => {
-      if (settled) desktopModelGroupRuntime.refreshLocalAccounts();
+      if (settled) refresh();
     }, () => undefined);
     return Promise.race([
       warm,
@@ -519,8 +526,11 @@ async function warmLocalAccounts(
     });
   };
   await Promise.all([
-    ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId))),
-    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId, { background: true }))),
+    ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId), desktopModelGroupRuntime.refreshLocalAccounts)),
+    ...pluginWarms.map(({ providerId, statusOnly }) => warmOne(
+      () => (statusOnly ? warmPluginEnginePoolAccounts(providerId, { statusOnly: true }) : warmPluginEnginePoolAccounts(providerId, { background: true })),
+      desktopModelGroupRuntime.refreshLocalPluginEngines,
+    )),
   ]);
 }
 

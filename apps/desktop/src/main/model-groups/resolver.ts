@@ -82,6 +82,11 @@ export interface LocalPluginEngineProbeResult {
   wait?: () => Promise<boolean>;
 }
 
+export interface LocalPluginEngineProbeSession {
+  sessionId?: string;
+  nativeSessionId?: string;
+}
+
 export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
   plan?: RoutingQuotaPlan;
   agent?: AgentKind;
@@ -136,6 +141,7 @@ export interface ModelGroupResolverDeps {
       modelName: string;
       agentKind: ModelGroupCandidate['agentKind'];
       reservePercent?: number;
+      session?: LocalPluginEngineProbeSession;
     },
     now: number,
     quota?: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
@@ -148,7 +154,7 @@ export interface ModelGroupResolverDeps {
     providerId: string,
     model: string,
     accountId?: string,
-    options?: { mode?: 'cached' | 'budget' | 'wait' },
+    options?: { mode?: 'cached' | 'budget' | 'wait'; session?: LocalPluginEngineProbeSession },
   ): boolean | LocalPluginEngineProbeResult | Promise<boolean | LocalPluginEngineProbeResult>;
   localCandidateAvailable?(view: ProviderView, agent: AgentKind, model: string): boolean;
   localSubscriptionQuota?(
@@ -392,6 +398,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     freshQuota = false,
     boundQuotaSource?: ModelGroupCandidateFactsOptions['boundQuotaSource'],
     failoverCovers?: ReadonlyMap<string, readonly string[]>,
+    continuingSession?: ModelGroupCandidateFactsOptions['continuingSession'],
   ) {
     const now = deps.now();
     const agents = deps.agents();
@@ -463,15 +470,17 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       model: string,
       accountId: string | undefined,
       mode: 'cached' | 'budget' | 'wait',
+      session?: LocalPluginEngineProbeSession,
     ): Promise<{ available: boolean; pending: boolean; wait?: () => Promise<boolean> }> => {
       if (!deps.localPluginEngineAvailable) {
         const available = accountId ? (!deps.localAccount || deps.localAccount(providerId, accountId, model, 'acp')?.available === true) : true;
         return Promise.resolve({ available, pending: false });
       }
-      const cacheKey = `${providerId}\u0000${model}\u0000${accountId ?? ''}\u0000${mode}`;
+      const cacheKey = `${providerId}\u0000${model}\u0000${accountId ?? ''}\u0000${mode}\u0000${session?.sessionId ?? ''}\u0000${session?.nativeSessionId ?? ''}`;
       const cached = localPluginPoolCache.get(cacheKey);
       if (cached !== undefined) return cached;
-      const next = Promise.resolve(deps.localPluginEngineAvailable(providerId, model, accountId, { mode })).then(normalizePluginProbe);
+      const probeOptions = session ? { mode, session } : { mode };
+      const next = Promise.resolve(deps.localPluginEngineAvailable(providerId, model, accountId, probeOptions)).then(normalizePluginProbe);
       localPluginPoolCache.set(cacheKey, next);
       return next;
     };
@@ -842,9 +851,24 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const fastMode = wantedFast && offersFastMode(modelEntry?.speeds, wantedFast) ? wantedFast : undefined;
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
+        const candidateSession = !agentDeviceId && continuingSession?.key === candidateKey
+          ? {
+              sessionId: continuingSession.sessionId,
+              ...(continuingSession.nativeSessionId ? { nativeSessionId: continuingSession.nativeSessionId } : {}),
+            }
+          : undefined;
         const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
           const poolFact = baseEligible && !candidate.accountId && deps.poolQuota
-            ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, sourceName: baseSourceName, model: candidate.model, modelName, agentKind: 'acp', reservePercent: candidateReservePercent(route, candidate) }, now, quota)
+            ? deps.poolQuota({
+                agentDeviceId,
+                providerId: candidate.providerId,
+                sourceName: baseSourceName,
+                model: candidate.model,
+                modelName,
+                agentKind: 'acp',
+                reservePercent: candidateReservePercent(route, candidate),
+                ...(candidateSession ? { session: candidateSession } : {}),
+              }, now, quota)
             : null;
           const available = baseEligible && (poolFact?.available ?? true)
             && (probeAvailable || (!agentDeviceId && poolFact?.inner?.limited === true));
@@ -899,7 +923,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         if (!baseEligible) return buildFact(false);
         if (agentDeviceId) return buildFact(!candidate.accountId);
         const probe = (mode: 'cached' | 'budget' | 'wait') =>
-          checkLocalPluginEngine(candidate.providerId, candidate.model, candidate.accountId, mode);
+          checkLocalPluginEngine(candidate.providerId, candidate.model, candidate.accountId, mode, candidateSession);
         const initialProbe = await probe(refreshed ? 'wait' : 'cached');
         if (initialProbe.pending) {
           pendingLocalAcp.set(index, {
@@ -1216,10 +1240,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       options?.freshQuota === true,
       options?.boundQuotaSource,
       options?.failoverCovers,
+      options?.continuingSession,
     );
     const needsImage = context?.hasImages === true && (route.strategy === 'expiring' || !!route.exceptions?.some((item) => item.when.type === 'image'));
-    const continuingIdx = options?.continuingSourceKey
-      ? route.candidates.findIndex((candidate) => modelGroupCandidateKey(candidate) === options.continuingSourceKey)
+    const continuingKey = options?.continuingSourceKey ?? options?.continuingSession?.key;
+    const continuingIdx = continuingKey
+      ? route.candidates.findIndex((candidate) => modelGroupCandidateKey(candidate) === continuingKey)
       : -1;
     return inspected.settlePending(
       { now: deps.now(), needsImage, context },

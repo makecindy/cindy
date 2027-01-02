@@ -79,6 +79,8 @@ import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
+import * as pluginAgent from '../../plugin-engine-accounts/agent.js';
+import * as pluginFailover from '../../plugin-engine-accounts/failover.js';
 
 const limits = vi.hoisted(() => ({ target: 272_000 as number | null }));
 vi.mock('../../maker-host/model-context-limit-store.js', () => ({
@@ -1908,8 +1910,11 @@ describe('Pi account-pool model window selection', () => {
 
 describe('busy ACP session runtime deferral and settlement', () => {
   function setupBusyAcp(options: {
+    unstarted?: boolean;
+    recover?: () => Promise<void>;
     providerId: string;
     initialModel: string;
+    switchModelSupported?: boolean;
     remote?: { offered: readonly FastMode[]; live?: true };
     onLiveSetModel?: (model: string, opts?: { effort?: unknown }) => Promise<void>;
     onLiveSetFastMode?: (fastMode: FastMode) => Promise<void>;
@@ -1928,7 +1933,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       fastMode: false,
       remoteHostId: null as string | null,
       orcaRole: null as string | null,
-      sdkSessionId: 'native-acp-busy-1',
+      sdkSessionId: options.unstarted ? null : 'native-acp-busy-1',
       scheduledModelBaseline: null,
     };
     const setModel = vi.fn(async (model: string, opts?: { effort?: unknown }) => {
@@ -1942,8 +1947,12 @@ describe('busy ACP session runtime deferral and settlement', () => {
     });
     const live = {
       id,
+      sdkSessionId: row.sdkSessionId ?? undefined,
       agentKind: 'acp' as const,
       model: options.initialModel,
+      ...(options.switchModelSupported === false
+        ? { capabilities: { switchModel: { supported: false }, effort: { supported: false } } }
+        : {}),
       isTurnRunning: () => inTurn,
       setModel,
       setEffort: vi.fn(async () => {}),
@@ -1982,7 +1991,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const handleSetModel = createHandleSetModel(() => ({
       maker: {
-        getSession: () => options.remote && !options.remote.live ? undefined : live,
+        getSession: () => options.unstarted || (options.remote && !options.remote.live) ? undefined : live,
         getSessionMeta: async () => row,
         closeSession: vi.fn(),
         closeSessionIfCurrent,
@@ -2007,7 +2016,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       wakeSessionInputAfterCredentialSwitch: vi.fn(),
       getPendingCredentialSwitchTarget: vi.fn(),
       recordSessionContextSnapshot: vi.fn(async () => {}),
-      contextOverflowRolloverHolder: { prepareModelWindowSwitch: vi.fn(async () => 'not-needed' as const) },
+      contextOverflowRolloverHolder: { prepareModelWindowSwitch: vi.fn(async () => 'not-needed' as const), prepareNativeSessionRecovery: options.recover },
       persistSessionFields,
       updateScheduledPreference: vi.fn(async () => true),
       broadcastSessionPatched: vi.fn(),
@@ -2083,6 +2092,83 @@ describe('busy ACP session runtime deferral and settlement', () => {
       },
     };
   }
+
+  it('prepares a bound account before saving an unstarted task without rebuilding a session', async () => {
+    const recover = vi.fn(async () => {});
+    const fixture = setupBusyAcp({ providerId: 'acp-plugin:fixture:engine', initialModel: 'hydrogen', unstarted: true, recover });
+    const handoff = vi.spyOn(pluginFailover, 'preparePluginEngineModelSwitch').mockImplementation(async (id, row, model, deps) => {
+      expect(row.sdkSessionId).toBeNull();
+      expect(model).toBe('neon');
+      expect(deps.assertSelectionCurrent).toBeTypeOf('function');
+      await deps.rebuild(id, () => {});
+      return true;
+    });
+    try {
+      fixture.setBusy(false);
+      await fixture.writer({ targetSessionId: fixture.id, expectedGeneration: 0, patch: { model: 'neon' } });
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(recover).not.toHaveBeenCalled();
+      expect(fixture.row.model).toBe('neon');
+    } finally {
+      handoff.mockRestore();
+    }
+  });
+
+  it('rebuilds before saving a supplemented model without calling setModel on the previous account', async () => {
+    const recover = vi.fn(async () => {});
+    const fixture = setupBusyAcp({ providerId: 'acp-plugin:fixture:engine', initialModel: 'hydrogen', recover });
+    const handoff = vi.spyOn(pluginFailover, 'preparePluginEngineModelSwitch').mockImplementation(async (id, row, model, deps) => {
+      expect(row.model).toBe('hydrogen');
+      expect(model).toBe('neon');
+      await deps.rebuild(id, () => {});
+      return true;
+    });
+    try {
+      fixture.setBusy(false);
+      await fixture.writer({ targetSessionId: fixture.id, expectedGeneration: 0, patch: { model: 'neon' } });
+      expect(recover).toHaveBeenCalledWith(fixture.id, 'retain-route', expect.any(Function), undefined, expect.objectContaining({ accountSelection: true }));
+      expect(fixture.setModel).not.toHaveBeenCalled();
+      expect(fixture.row.model).toBe('neon');
+    } finally {
+      handoff.mockRestore();
+    }
+  });
+
+  it('syncs tracked plugin engine admission state after persisting default when switchModel is unsupported', async () => {
+    const fixture = setupBusyAcp({
+      providerId: 'acp-plugin:fixture:engine',
+      initialModel: 'neon',
+      switchModelSupported: false,
+    });
+    const sync = vi.spyOn(pluginAgent, 'syncPluginEngineLiveModel');
+    try {
+      fixture.setBusy(false);
+      fixture.persistSessionFields.mockRejectedValueOnce(new Error('disk full'));
+      await expect(fixture.applySessionRuntimeSelection(
+        fixture.id,
+        'default',
+        'acp-plugin:fixture:engine',
+        { effort: null, fastMode: false },
+        { source: 'user', routeExplicit: true, effortExplicit: true, fastExplicit: true },
+      )).rejects.toThrow('disk full');
+      expect(fixture.setModel).not.toHaveBeenCalled();
+      expect(sync).not.toHaveBeenCalled();
+
+      await fixture.applySessionRuntimeSelection(
+        fixture.id,
+        'default',
+        'acp-plugin:fixture:engine',
+        { effort: null, fastMode: false },
+        { source: 'user', routeExplicit: true, effortExplicit: true, fastExplicit: true },
+      );
+      expect(fixture.setModel).not.toHaveBeenCalled();
+      expect(fixture.row.model).toBe('default');
+      expect(sync).toHaveBeenCalledExactlyOnceWith(fixture.id, 'default', fixture.live.sdkSessionId);
+      expect(fixture.persistSessionFields.mock.invocationCallOrder.at(-1)!).toBeLessThan(sync.mock.invocationCallOrder[0]!);
+    } finally {
+      sync.mockRestore();
+    }
+  });
 
   it.each(['', 'medium'] as const)(
     'returns the persisted effectiveEffort for immediate ACP model switches: %j',

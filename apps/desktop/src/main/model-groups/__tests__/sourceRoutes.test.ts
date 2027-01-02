@@ -12,7 +12,11 @@ import {
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate } from '../pick.js';
 import { createModelGroupResolver } from '../resolver.js';
-import { augmentRouteWithSameAccountRemoteFailovers, effectiveModelGroupsConfig } from '../sourceRoutes.js';
+import {
+  augmentRouteWithSameAccountRemoteFailovers,
+  effectiveModelGroupsConfig,
+  withContinuingPluginCandidate,
+} from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer } from '../switchOffer.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
@@ -807,6 +811,12 @@ describe('provider routes', () => {
       ],
     });
     const agyChildren = childrenOf(config, 'auto:antigravity');
+    const inherited = effectiveModelGroupsConfig(stored, {
+      views: [OTHER], pluginEngines: [agy], agents: AGENTS, available: () => true,
+      localAccounts: new Map([[agyProviderId, accounts.map(account => ({ ...account, declaredModelIds: new Set(['claude-opus-5']) }))]]),
+    });
+    const extra = childrenOf(inherited, 'auto:antigravity').find(route => route.candidates[0]?.model === 'gemini-4-neon');
+    expect(extra?.candidates.map(candidate => candidate.accountId)).toEqual(['a2']);
     const opus = agyChildren.find((r) => r.candidates[0]?.model === 'claude-opus-5')!;
     const gemini = agyChildren.find((r) => r.candidates[0]?.model === 'gemini-4-neon')!;
     expect(opus.candidates).toEqual([
@@ -830,6 +840,47 @@ describe('provider routes', () => {
       available: () => true,
     });
     expect(singleAccount.sourceRoutes?.find((r) => r.id === 'auto:antigravity')).toBeUndefined();
+
+    const continuingConfig = effectiveModelGroupsConfig(stored, {
+      views: [OTHER],
+      pluginEngines: [agy],
+      agents: AGENTS,
+      available: () => true,
+      localAccounts: new Map([[agyProviderId, [
+        { id: 'a1', label: 'a1@example.test', usable: true, declaredModelIds: new Set(['claude-opus-5']), continuingModelIds: new Set(['gemini-4-neon']) },
+        { id: 'a2', label: 'a2@example.test', usable: true, supportedModelIds: new Set(['claude-opus-5']), continuingModelIds: new Set(['gemini-4-neon']) },
+        { id: 'a3', label: 'a3@example.test', usable: true, declaredModelIds: new Set(['claude-opus-5', 'gemini-4-neon']) },
+      ]]]),
+    });
+    const continuingGemini = childrenOf(continuingConfig, 'auto:antigravity').find(route => route.candidates[0]?.model === 'gemini-4-neon')!;
+    expect(continuingGemini.candidates.map(candidate => candidate.accountId)).toEqual(['a3', 'a1']);
+
+    const omittedFromExpanded = {
+      ...continuingGemini,
+      candidates: continuingGemini.candidates.filter(candidate => candidate.accountId !== 'a1'),
+    };
+    const preserved = withContinuingPluginCandidate(omittedFromExpanded, continuingConfig, {
+      agentKind: 'acp',
+      providerId: agyProviderId,
+      model: 'gemini-4-neon',
+      accountId: 'a1',
+    });
+    expect(preserved.candidates).toEqual([
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon', weight: 4 },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon', off: true },
+    ]);
+    expect(withContinuingPluginCandidate(preserved, continuingConfig, {
+      agentKind: 'acp',
+      providerId: agyProviderId,
+      model: 'gemini-4-neon',
+      accountId: 'a1',
+    })).toBe(preserved);
+    expect(withContinuingPluginCandidate(omittedFromExpanded, continuingConfig, {
+      agentKind: 'acp',
+      providerId: agyProviderId,
+      model: 'gemini-4-neon',
+      accountId: 'removed-account',
+    })).toBe(omittedFromExpanded);
   });
 
   it('skips paused or emptied local plugin engine account pools while keeping selected-route failover to remote', async () => {

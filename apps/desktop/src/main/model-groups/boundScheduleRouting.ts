@@ -30,6 +30,7 @@ import type { ModelGroupResolveLimits } from './resolver.js';
 import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
 import type { ModelGroupStartRoute } from './sessionStart.js';
 import { createModelGroupRetryFilter, type ModelGroupStartFailure } from './startRetry.js';
+import { withContinuingPluginCandidate } from './sourceRoutes.js';
 
 export interface BoundScheduleTargetSnapshot {
   source?: string | null;
@@ -84,7 +85,7 @@ export interface BoundScheduleModelGroupPorts {
     sessionId: string,
     permanentTarget: BoundSchedulePermanentTarget,
   ): Promise<ModelGroupSelection | null>;
-  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
+  readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): import('./sourceRoutes.js').SameAccountFailoverExpansion;
   candidateFacts(
     route: ModelGroupRoute,
@@ -169,12 +170,27 @@ export async function resolveBoundScheduleModelGroup(
     && request.target.lastTurnEndedAt > 0;
 
   if (!request.retry && hasActiveScheduledBaseline && hasRunNativeThread && currentDbAgentKind && request.target.providerId && request.target.model) {
+    const currentLocation = request.target.agentDeviceId || undefined;
+    const nativeSessionId = currentDbAgentKind === 'acp' && !currentLocation && !sshHostId
+      ? (request.target.sdkSessionId || undefined)
+      : undefined;
+    const currentAccountId = !currentLocation
+      ? ports.readTaskAccount?.(request.sessionId, request.target.providerId, nativeSessionId)
+      : undefined;
     const augmented = !location && !sshHostId && ports.augmentFailoverRoute
       ? ports.augmentFailoverRoute(targetRoute.route, config)
       : { route: targetRoute.route, failoverCovers: undefined };
+    const baseRoute = currentDbAgentKind === 'acp' && !currentLocation && !sshHostId && nativeSessionId && currentAccountId
+      ? withContinuingPluginCandidate(augmented.route, config, {
+          agentKind: currentDbAgentKind,
+          providerId: request.target.providerId,
+          model: request.target.model,
+          accountId: currentAccountId,
+        })
+      : augmented.route;
     const constrainedRoute: ModelGroupRoute = {
-      ...augmented.route,
-      candidates: augmented.route.candidates.map((candidate) => {
+      ...baseRoute,
+      candidates: baseRoute.candidates.map((candidate) => {
         if (excludeCandidate(candidate)) return { ...candidate, off: true };
         if (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId) {
           return { ...candidate, off: true };
@@ -188,10 +204,6 @@ export async function resolveBoundScheduleModelGroup(
         return candidate;
       }),
     };
-    const currentLocation = request.target.agentDeviceId || undefined;
-    const currentAccountId = !currentLocation
-      ? ports.readTaskAccount?.(request.sessionId, request.target.providerId)
-      : undefined;
     const currentBaseKey = modelGroupCandidateKey({
       agentKind: currentDbAgentKind,
       providerId: request.target.providerId,
@@ -214,10 +226,18 @@ export async function resolveBoundScheduleModelGroup(
     if (matchingIndices.length > 0) {
       const primaryCandidate = constrainedRoute.candidates[matchingIndices[0]];
       const currentKey = modelGroupCandidateKey(primaryCandidate);
+      const continuingSession = currentDbAgentKind === 'acp' && !currentLocation && !sshHostId
+        ? {
+            key: currentKey,
+            sessionId: request.sessionId,
+            ...(nativeSessionId ? { nativeSessionId } : {}),
+          }
+        : undefined;
       const facts = await ports.candidateFacts(constrainedRoute, routeContext, {
         ...(sshHostId ? { sshHostId } : {}),
         cachedQuota: true,
         continuingSourceKey: currentKey,
+        ...(continuingSession ? { continuingSession } : {}),
         ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
       });
       const fullPick = pickModelGroupCandidate(constrainedRoute, facts, {

@@ -1,3 +1,4 @@
+import { GHOST_HARNESS_MODEL_ID_MAX } from '@cindy/plugin-protocol';
 import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { taskAccountRestore, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
@@ -28,6 +29,9 @@ export interface PluginEnginePoolConfig {
 export interface PluginEngineBinding {
   accountId: string;
   via?: string;
+  provisional?: true;
+  verifiedModel?: string;
+  verifiedCatalogKey?: string;
 }
 
 interface PoolFile {
@@ -98,9 +102,18 @@ export function normalizePluginEngineAccountsFile(raw: unknown): PoolFile {
     if (key.length > 512 || !binding || !isPluginEngineAccountId(binding.accountId)) continue;
     const engineKey = key.slice(0, key.indexOf('|'));
     if (!ENGINE_KEY_RE.test(engineKey)) continue;
+    const verifiedModel = typeof binding.verifiedModel === 'string'
+      && binding.verifiedModel.trim().length > 0 && binding.verifiedModel.length <= GHOST_HARNESS_MODEL_ID_MAX
+      ? binding.verifiedModel : undefined;
+    const verifiedCatalogKey = typeof binding.verifiedCatalogKey === 'string'
+      && binding.verifiedCatalogKey.startsWith(`${engineKey}|${binding.accountId}|`)
+      && binding.verifiedCatalogKey.length <= 512
+      ? binding.verifiedCatalogKey : undefined;
     bindings[key] = {
       accountId: binding.accountId,
       ...(typeof binding.via === 'string' && binding.via.length <= 300 ? { via: binding.via } : {}),
+      ...(binding.provisional === true ? { provisional: true as const } : {}),
+      ...(verifiedModel && verifiedCatalogKey ? { verifiedModel, verifiedCatalogKey } : {}),
     };
   }
   return { engines, bindings };
@@ -151,16 +164,41 @@ export function readPluginEngineBinding(engineKey: string, key: string): PluginE
   return store.read().bindings[bindingKey(engineKey, key)];
 }
 
+export function listPluginEngineVerifiedModels(
+  engineKey: string,
+  accountId: string,
+  catalogKey: string,
+): string[] {
+  store.invalidateIfChanged();
+  const prefix = `${engineKey}|`;
+  const models = new Set<string>();
+  for (const [id, binding] of Object.entries(store.read().bindings)) {
+    if (!id.startsWith(prefix)) continue;
+    if (binding.accountId !== accountId || binding.provisional) continue;
+    if (binding.verifiedModel && binding.verifiedCatalogKey === catalogKey) {
+      models.add(binding.verifiedModel);
+    }
+  }
+  return [...models];
+}
+
 export async function writePluginEngineBindings(
   engineKey: string,
   keys: readonly string[],
   account: string | { inferredAccountId: string },
   via?: string,
-  { onReplaced, assertCurrent }: TaskAccountBindingOptions = {},
+  { onReplaced, assertCurrent, provisional, verified }: TaskAccountBindingOptions & {
+    provisional?: true;
+    verified?: { model: string; catalogKey: string };
+  } = {},
 ): Promise<void> {
   const inferred = typeof account !== 'string';
   const accountId = inferred ? account.inferredAccountId : account;
-  const through = via ? { via } : {};
+  const through = {
+    ...(via ? { via } : {}),
+    ...(provisional ? { provisional: true as const } : {}),
+    ...(verified ? { verifiedModel: verified.model, verifiedCatalogKey: verified.catalogKey } : {}),
+  };
   let restore: (() => Promise<void>) | undefined;
   await updateAtomically(({ value }) => {
     if (onReplaced && keys.length === 1) {
@@ -179,6 +217,29 @@ export async function writePluginEngineBindings(
     return { bindings };
   }, { assertWritable: assertCurrent });
   if (restore) onReplaced?.(restore);
+}
+
+export async function updatePluginEngineBindingVerifiedModel(
+  engineKey: string,
+  keys: readonly string[],
+  accountId: string,
+  verified?: { model: string; catalogKey: string },
+  assertCurrent?: () => void,
+): Promise<void> {
+  await updateAtomically(({ value }) => {
+    const bindings = { ...value.bindings };
+    let changed = false;
+    for (const key of keys.filter(Boolean)) {
+      const id = bindingKey(engineKey, key);
+      const existing = bindings[id];
+      if (!existing || existing.accountId !== accountId) continue;
+      if (existing.verifiedModel === verified?.model && existing.verifiedCatalogKey === verified?.catalogKey) continue;
+      const { verifiedModel: _model, verifiedCatalogKey: _catalogKey, ...base } = existing;
+      bindings[id] = verified ? { ...base, verifiedModel: verified.model, verifiedCatalogKey: verified.catalogKey } : base;
+      changed = true;
+    }
+    return changed ? { bindings } : null;
+  }, { assertWritable: assertCurrent });
 }
 
 export async function deletePluginEngineBindings(

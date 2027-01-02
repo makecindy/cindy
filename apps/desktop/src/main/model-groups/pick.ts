@@ -39,6 +39,11 @@ export interface ModelGroupCandidateFactsOptions {
   cachedQuota?: boolean;
   freshQuota?: boolean;
   continuingSourceKey?: string;
+  continuingSession?: {
+    key: string;
+    sessionId: string;
+    nativeSessionId?: string;
+  };
   boundQuotaSource?: { key: string; accountId: string };
   failoverCovers?: ReadonlyMap<string, readonly string[]>;
 }

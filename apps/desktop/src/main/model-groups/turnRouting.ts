@@ -39,6 +39,7 @@ import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recove
 import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
 import type { ModelGroupPendingAlignment, ModelGroupSessionBinding } from './sessionBindings.js';
 import { carryCooldownSource } from './sourceCooldown.js';
+import { withContinuingPluginCandidate } from './sourceRoutes.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
@@ -232,28 +233,44 @@ export async function evaluateModelGroupBeforeSend(
   const currentStatus = bindingActive ? sourceStatus?.(current) : undefined;
   const hard = currentStatus?.kind === 'disabled';
   if (turn.hardDisabledOnly && !hard) return { action: 'keep', reason: 'current-optimal' };
+  const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
+    && (current.lastTurnEndedAt ?? 0) > 0;
   const augmented = !sshHostId && !current.readOnlyLocal && deps.augmentFailoverRoute
     ? deps.augmentFailoverRoute(target.route, config)
     : { route: target.route, failoverCovers: undefined };
+  const baseRoute = bindingActive && hasRunNativeThread && current.agentKind === 'acp'
+    && !currentLocation && !sshHostId && !current.readOnlyLocal && !offline && nativeSessionId && currentAccountId
+    ? withContinuingPluginCandidate(augmented.route, config, {
+        agentKind: current.agentKind,
+        providerId: current.providerId,
+        model: current.model,
+        accountId: currentAccountId,
+      })
+    : augmented.route;
   const route: ModelGroupRoute = sshHostId || current.readOnlyLocal || offline
     ? {
-        ...augmented.route,
-        candidates: augmented.route.candidates.map(candidate => {
+        ...baseRoute,
+        candidates: baseRoute.candidates.map(candidate => {
           const excludedDevice = candidate.agentDeviceId && (sshHostId || current.readOnlyLocal
             || offline?.unavailableDeviceIds.has(candidate.agentDeviceId));
           return excludedDevice || candidate.agentKind === 'acp' ? { ...candidate, off: true } : candidate;
         }),
       }
-    : augmented.route;
+    : baseRoute;
 
-  const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
-    && (current.lastTurnEndedAt ?? 0) > 0;
   const alignmentRoute = !sshHostId && !current.readOnlyLocal && !selection.deviceId && modelGroupUsesAlignment(route.strategy);
   const continuingSourceKey = hasRunNativeThread || (alignmentRoute && currentLocation) ? currentKey : undefined;
+  const continuingSession = current.agentKind === 'acp' && !currentLocation && !sshHostId && !current.readOnlyLocal
+    ? {
+        key: currentKey,
+        sessionId,
+        ...(nativeSessionId ? { nativeSessionId } : {}),
+      }
+    : undefined;
   const context = recoveryContext(bindingActive ? storedBinding : null, current, turn);
   const boundCandidate = bindingActive && !currentLocation && !sshHostId && route.candidates.find((candidate) =>
     !candidate.accountId && modelGroupCandidateKey(candidate) === currentKey && candidateReservePercent(route, candidate) > 0);
-  const boundQuotaAccount = boundCandidate ? deps.readTaskAccount?.(sessionId, current.providerId) : undefined;
+  const boundQuotaAccount = boundCandidate ? deps.readTaskAccount?.(sessionId, current.providerId, nativeSessionId) : undefined;
   const inspected = await deps.candidateFacts(
     route,
     context,
@@ -261,6 +278,7 @@ export async function evaluateModelGroupBeforeSend(
       ...(sshHostId ? { sshHostId } : {}),
       cachedQuota: true,
       continuingSourceKey,
+      ...(continuingSession ? { continuingSession } : {}),
       ...(boundQuotaAccount ? { boundQuotaSource: { key: currentKey, accountId: boundQuotaAccount } } : {}),
       ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
     },
