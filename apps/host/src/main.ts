@@ -7225,6 +7225,7 @@ function startDeviceLink(): void {
           canRemove: async () => {
             if (inputQueue.profileHoldReason()) return false;
             try {
+              assertLease?.();
               const [row] = await getDbClient()
                 .drizzle.select({
                   status: sessionTable.status,
@@ -7234,6 +7235,7 @@ function startDeviceLink(): void {
                 .from(sessionTable)
                 .where(eq(sessionTable.id, sessionId))
                 .limit(1);
+              assertLease?.();
               return canDiscardOrphanWorktreeForRow(row, worktreePath);
             } catch {
               return false;

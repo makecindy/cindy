@@ -9648,11 +9648,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           onNameSelected,
         },
       ),
-    discardOrphanWorktree: async (sessionId, worktreePath) => {
+    discardOrphanWorktree: async (sessionId, worktreePath, assertCurrent) => {
       await worktreeManager.discardPrecreatedWorktree(sessionId, worktreePath, {
+        assertWriteAllowed: assertCurrent,
         canRemove: async () => {
           if (isAppSessionBoundaryPending()) return false;
           try {
+            assertCurrent?.();
             const [row] = await getDbClient()
               .drizzle.select({
                 status: sessions.status,
@@ -9662,6 +9664,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               .from(sessions)
               .where(eq(sessions.id, sessionId))
               .limit(1);
+            assertCurrent?.();
             return canDiscardOrphanWorktreeForRow(row, worktreePath);
           } catch {
             return false;

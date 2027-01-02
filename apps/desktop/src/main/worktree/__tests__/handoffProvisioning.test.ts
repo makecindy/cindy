@@ -1376,4 +1376,97 @@ describe('handoffProvisioning', () => {
     expect(canDiscardOrphanWorktreeForRow({ status: 'archived', workingDir: wt, worktreePath: null }, wt)).toBe(false);
     expect(canDiscardOrphanWorktreeForRow({ status: 'active', workingDir: wt, worktreePath: wt }, wt)).toBe(false);
   });
+
+  it.each(['resolve', 'reject'] as const)(
+    'does not discard old owner worktree when cancelled during bind and owner switches before bind %s',
+    async (bindOutcome) => {
+      vi.useFakeTimers();
+      const createGate = deferred<PrepareHandoffWorktreeResult>();
+      const bindStarted = deferred<void>();
+      const bindRelease = deferred<void>();
+      let currentOwner: object = { owner: 'account-A' };
+      const onWorktreeBound = vi.fn();
+
+      const h = await createHarness({
+        captureOwnerToken: () => currentOwner,
+        isOwnerTokenCurrent: (token) => token === currentOwner,
+        createWorktree: async () => createGate.promise,
+        bindWorktreeToSession: async () => {
+          bindStarted.resolve();
+          await bindRelease.promise;
+          if (bindOutcome === 'reject') {
+            throw new Error('bind failed after cancel');
+          }
+        },
+        onWorktreeBound,
+      });
+
+      const beginPromise = h.service.beginProvisioning({
+        sessionId: `s-cancel-owner-switch-${bindOutcome}`,
+        baseRepo: '/repo',
+        workingDir: '/repo',
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect((await beginPromise).state).toBe('provisioning');
+
+      const meta = makeMeta(
+        `s-cancel-owner-switch-${bindOutcome}`,
+        `/repo/.cindy-worktrees/owner-switch-${bindOutcome}`,
+      );
+      createGate.resolve({ ok: true, sessionId: `s-cancel-owner-switch-${bindOutcome}`, meta });
+      await bindStarted.promise;
+
+      const idle = h.service.whenIdle(`s-cancel-owner-switch-${bindOutcome}`);
+      h.service.cancelProvisioning(`s-cancel-owner-switch-${bindOutcome}`);
+      currentOwner = { owner: 'account-B' };
+      bindRelease.resolve();
+      await idle;
+
+      expect(h.discarded).toEqual([]);
+      expect(onWorktreeBound).not.toHaveBeenCalled();
+    },
+  );
+
+  it('re-checks owner token inside discardOrphanWorktree admission callback before actual removal', async () => {
+    vi.useFakeTimers();
+    const createGate = deferred<PrepareHandoffWorktreeResult>();
+    const bindStarted = deferred<void>();
+    const bindRelease = deferred<void>();
+    let currentOwner: object = { owner: 'account-A' };
+    let discarded = false;
+
+    const h = await createHarness({
+      captureOwnerToken: () => currentOwner,
+      isOwnerTokenCurrent: (token) => token === currentOwner,
+      createWorktree: async () => createGate.promise,
+      bindWorktreeToSession: async () => {
+        bindStarted.resolve();
+        await bindRelease.promise;
+      },
+      discardOrphanWorktree: async (_sessionId, _worktreePath, assertCurrent) => {
+        currentOwner = { owner: 'account-B' };
+        assertCurrent?.();
+        discarded = true;
+      },
+    });
+
+    const beginPromise = h.service.beginProvisioning({
+      sessionId: 's-cancel-mid-discard-switch',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+    });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect((await beginPromise).state).toBe('provisioning');
+
+    const meta = makeMeta('s-cancel-mid-discard-switch', '/repo/.cindy-worktrees/mid-discard');
+    createGate.resolve({ ok: true, sessionId: 's-cancel-mid-discard-switch', meta });
+    await bindStarted.promise;
+
+    const idle = h.service.whenIdle('s-cancel-mid-discard-switch');
+    h.service.cancelProvisioning('s-cancel-mid-discard-switch');
+    bindRelease.resolve();
+    await idle;
+
+    expect(discarded).toBe(false);
+  });
 });
