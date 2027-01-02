@@ -267,7 +267,7 @@ const PROJECT_INDEX_HEADING = `${MEMORY_INDEX_HEADING} — project (scope "proje
 const WITHHELD_USER_INDEX = [
   USER_INDEX_HEADING,
   '',
-  '_(not listed in this conversation: people other than the owner can talk to you here. Look entries up with `memory_list` / `memory_search` (scope "user") when they are needed; a lookup made for someone other than the owner waits for the owner\'s confirmation.)_',
+  '_(not listed in this conversation: people other than the account\'s user can talk to you here. Look entries up with `memory_list` / `memory_search` (scope "user") when they are needed; a lookup made for anyone else waits for the account\'s user to confirm, not for whoever is speaking.)_',
   '',
 ].join('\n');
 const PROJECT_ONLY_USER_INDEX = [

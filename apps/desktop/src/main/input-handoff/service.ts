@@ -397,10 +397,10 @@ export class InputHandoffService {
     const recent = (this.recentStarts.get(sessionId) ?? []).filter((at) => now - at < INPUT_HANDOFF_RATE_WINDOW_MS);
     this.recentStarts.set(sessionId, recent);
     if (recent.length >= INPUT_HANDOFF_MAX_PER_TASK)
-      return { ok: false, errorCode: 'RATE_LIMITED', message: 'Too many input handoffs in this task recently. Tell the owner what is blocked instead of asking again.' };
+      return { ok: false, errorCode: 'RATE_LIMITED', message: 'Too many input handoffs in this task recently. Tell the user what is blocked instead of asking again.' };
     const waiting = [...this.entries.values()].filter((entry) => entry.sessionId === sessionId && !entry.snapshot?.terminal);
     if (waiting.some((entry) => entry.silent))
-      return { ok: false, errorCode: 'HANDOFF_ACTIVE', message: 'An input handoff is already waiting for the owner in this task.' };
+      return { ok: false, errorCode: 'HANDOFF_ACTIVE', message: 'An input handoff is already waiting for the user in this task.' };
     for (const entry of waiting) {
       entry.silent = true;
       entry.session.cancel('cancelled');
@@ -512,7 +512,7 @@ export class InputHandoffService {
 
   ownerMessageNote(sessionId: string): string | null {
     if (!this.ownerMessageNotes.has(sessionId)) return null;
-    return 'Your input handoff card was closed because the owner sent the message below. Check the screen yourself before relying on it; ask again if a field still needs them.';
+    return 'Your input handoff card was closed because the user sent the message below. Check the screen yourself before relying on it; ask again if a field still needs them.';
   }
 
   ownerMessageNoteDelivered(sessionId: string): void {
