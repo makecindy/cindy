@@ -1741,6 +1741,8 @@ export async function acquirePluginEngineAccount(
           retryAt = cooling.until;
         }
       }
+      const activeRuns = state.running.get(key);
+      const reservedSlot = reserved?.accountId === account.id && activeRuns?.has(reserved.token) ? 1 : 0;
       return {
         id: account.id,
         key: account.id,
@@ -1754,7 +1756,7 @@ export async function acquirePluginEngineAccount(
         reserveHold,
         usable: eligibleBeforeModel && modelSupported,
         paused: account.paused,
-        running: state.running.get(key)?.size ?? 0,
+        running: Math.max(0, (activeRuns?.size ?? 0) - reservedSlot),
         limit: effectiveConcurrencyLimit(account),
         weight: account.weight,
         urgency: usage.urgency,
@@ -1765,6 +1767,11 @@ export async function acquirePluginEngineAccount(
       };
     });
     const representatives = new Map<string, (typeof members)[number]>();
+    const priorityTarget = effectivePinnedTarget ?? provisionalTarget;
+    const priorityMember = priorityTarget
+      ? members.find(member => member.id === priorityTarget && member.fingerprint && member.usable && !member.paused && !exclude?.has(member.id))
+      : undefined;
+    if (priorityMember?.fingerprint) representatives.set(priorityMember.fingerprint, priorityMember);
     for (const member of members) {
       if (member.fingerprint && member.usable && !member.paused && !exclude?.has(member.id) && !representatives.has(member.fingerprint))
         representatives.set(member.fingerprint, member);
@@ -1778,8 +1785,7 @@ export async function acquirePluginEngineAccount(
     }
     const strategy = providerStrategy(latest, selectionSuffix);
     const preferred = provisionalTarget && !exclude?.has(provisionalTarget)
-      ? members.find(entry => entry.id === provisionalTarget && entry.usable && !entry.paused
-        && entry.running - (reserved?.accountId === entry.id ? 1 : 0) < entry.limit)
+      ? members.find(entry => entry.id === provisionalTarget && entry.usable && !entry.paused && entry.running < entry.limit)
       : undefined;
     const picked = effectivePinnedTarget === undefined && !preferred ? pickRouteMember(members, strategy, {
       exclude, lastPicked: state.lastPicked.get(selectionProvider),
@@ -1794,7 +1800,8 @@ export async function acquirePluginEngineAccount(
       pinned = true;
     }
     const member = members.find(entry => entry.id === choice);
-    if (reserved && member && member.running - (reserved.accountId === choice ? 1 : 0) >= member.limit)
+    const capacity = member?.fingerprint ? representatives.get(member.fingerprint) ?? member : member;
+    if (reserved && capacity && capacity.running >= capacity.limit)
       throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice && routeMembersFull(members, { exclude })) throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice || !member) {

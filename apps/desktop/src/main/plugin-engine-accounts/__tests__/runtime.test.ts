@@ -3859,6 +3859,53 @@ describe('plugin engine account pool', () => {
     await handle.close();
   });
 
+  it('honors a provisional failover target and its reserved slot across same-fingerprint deduplication', async () => {
+    await updatePluginEnginePool(ENGINE, () => ({
+      strategy: 'order',
+      accounts: [
+        { id: A, paused: false, limit: 1, limitSet: true as const, weight: 1 },
+        { id: B, paused: false, limit: 1, limitSet: true as const, weight: 1 },
+      ],
+    }));
+    h.status.set(A, { state: 'signed-in', identity: { email: 'same@example.com' }, fingerprint: 'same-login' });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'same@example.com' }, fingerprint: 'same-login' });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+
+    const initial = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', ['task:same-fp-failover'], { routedAccountId: A });
+    await initial!.bind(['task:same-fp-failover', 'native:same-fp-old']);
+    initial!.observeFailure({ message: 'used up', usageLimit: true, usageResetAt: Date.now() + 3_600_000 }, 'hydrogen', 'run');
+    initial!.release();
+
+    const readSession = async () => ({
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'same-fp-old',
+    });
+    const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
+    expect(await preparePluginEngineAccountForSend('same-fp-failover', { readSession, isRunning: () => false, rebuild })).toBe(true);
+    expect(readPluginEngineBinding(ENGINE, 'task:same-fp-failover')).toEqual({ accountId: B, via: PROVIDER, provisional: true });
+
+    await expect(acquirePluginEngineAccount(PROVIDER, 'hydrogen', ['task:same-fp-other'], { resuming: false }))
+      .rejects.toThrow('SUBSCRIPTION_ACCOUNTS_FULL');
+
+    const acquired = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', ['task:same-fp-failover'], { resuming: false });
+    expect(acquired).toMatchObject({ accountId: B, pinned: false });
+    acquired!.release();
+
+    await writePluginEngineBindings(ENGINE, ['task:same-fp-paused', 'native:same-fp-old-2'], A, PROVIDER);
+    expect(await preparePluginEngineAccountForSend('same-fp-paused', {
+      readSession: async () => ({
+        status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'same-fp-old-2',
+      }),
+      isRunning: () => false,
+      rebuild,
+    })).toBe(true);
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, accounts: pool.accounts.map(account => account.id === B ? { ...account, paused: true } : account),
+    }));
+    const fallback = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', ['task:same-fp-paused'], { resuming: false });
+    expect(fallback).toMatchObject({ accountId: A, pinned: false });
+    fallback!.release();
+  });
+
   it('rebuilds a bound task once on the account reporting the extra model and retains the old native binding', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
     h.status.set('default', { state: 'signed-in' });
